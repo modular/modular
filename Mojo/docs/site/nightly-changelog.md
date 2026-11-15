@@ -944,7 +944,6 @@ Most code that no longer compiles matches one of these patterns:
 - Fixed `exp()` for `float64` inputs of large magnitude, which was accurate to
   only about 10 significant digits.
 
-- [#7036](https://github.com/modular/modular/issues/7036) - Defining a
-  `__moveinit__()` or `__copyinit__()` method, which were removed, now reports
-  an error that names the `__init__()` overload to use instead. Previously, the
-  error was `'None' has no attributes` on the first use of `self`.
+- Defining the removed `__moveinit__()` or `__copyinit__()` methods now
+  reports an error naming the `__init__()` overload to use, instead of
+  `'None' has no attributes`.
