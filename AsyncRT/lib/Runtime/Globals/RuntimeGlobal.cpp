@@ -41,11 +41,12 @@ static CPUDeviceOptions &storedGlobalCPUDeviceCreationOptionsImpl() {
 
 size_t CPUDeviceOptions::getConfiguredNumThreads() {
   static const size_t count = []() -> size_t {
-    if (auto config = Config::open(); !config.isError()) {
-      size_t value;
-      if (llvm::to_integer(config->getValue("runtime.num_threads"), value))
-        return value;
-    }
+    Config config;
+    if (auto configOr = Config::open(); !configOr.isError())
+      config = configOr.takeValue();
+    size_t value;
+    if (llvm::to_integer(config.getValue("runtime.num_threads"), value))
+      return value;
     return 0;
   }();
   return count;

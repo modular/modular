@@ -85,6 +85,21 @@ def test_session_thread_argument(
     )
 
 
+def test_thread_override_with_malformed_config(tmp_path: Path) -> None:
+    (tmp_path / "modular.cfg").write_text("malformed line\n")
+    _run(
+        r"""
+        import pytest
+        from max.engine import InferenceSession
+
+        with pytest.raises(ValueError, match=r"runtime[.]num_threads=2\b"):
+            InferenceSession(num_threads=1)
+        """,
+        tmp_path,
+        num_threads=2,
+    )
+
+
 @pytest.mark.parametrize("num_threads", [1, 2])
 @pytest.mark.parametrize(
     "first",
