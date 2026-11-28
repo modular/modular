@@ -358,6 +358,19 @@ def take_if_case_tuple_linear_payload() -> Int:
         return payload^.take()
 
 
+def pop_optional_linear_payload(mut count: Int) -> Optional[LinearPayload]:
+    if count == 0:
+        return None
+    count -= 1
+    return LinearPayload(count)
+
+
+def consume_while_case_optional_linear_payload():
+    var count = 2
+    while case .Some(var payload) = pop_optional_linear_payload(count):
+        print("while-case-moved-linear:", payload^.take())
+
+
 def classify_while_case(var pair: Tuple[Int, Int]) -> String:
     var result = String("miss")
     while case ((0, value) | (value, 1)) as matched = pair:
@@ -720,6 +733,10 @@ def test_while_case():
     print(classify_while_case_break((0, 5)))
     # CHECK: miss:done
     print(classify_while_case_break((4, 4)))
+
+    # CHECK: while-case-moved-linear: 1
+    # CHECK-NEXT: while-case-moved-linear: 0
+    consume_while_case_optional_linear_payload()
 
 
 def test_comptime_match():

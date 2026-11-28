@@ -350,6 +350,32 @@ struct StmtParser : public ParserBase {
                  PatternMatchBuilder &matchBuilder,
                  PatternEmitState &emissionState, bool inMatchCase);
 
+  enum class PatternBindingMode {
+    Borrow,
+    Consume,
+  };
+
+  /// Stabilize a pattern subject without discarding ownership or reference
+  /// mutability. Lazy lvalues become borrowed values so their getter runs once,
+  /// while register rvalues get owned storage for field projections.
+  CValue preparePatternSubject(CValue subject, ExprNode *subjectExpr);
+
+  /// Compute the values used to initialize a pattern's bindings. Consuming
+  /// patterns transfer children out of owned aggregate subjects; borrowing
+  /// patterns preserve the subject so a failed guard can try a later case.
+  LogicalResult preparePatternBindingValues(IREmitter &emitter,
+                                            PatternEmitState &emissionState,
+                                            ArrayRef<PatternBoundName> bindings,
+                                            PatternBindingMode mode,
+                                            SmallVectorImpl<CValue> &values);
+
+  /// Prepare and install a pattern's bindings in the current declaration
+  /// scope. Guard statements use `preparePatternBindingValues` directly
+  /// because their bindings initialize slots outside the match region.
+  LogicalResult materializePatternBindings(PatternEmitState &emissionState,
+                                           ArrayRef<PatternBoundName> bindings,
+                                           PatternBindingMode mode);
+
   /// Materialize a pattern binding, reusing an existing declaration for
   /// Or-patterns and otherwise leaving a name binding unresolved for
   /// IREmitter::emitResult to install directly.
@@ -499,6 +525,70 @@ bool StmtParser::isInModuleScope() const {
 void StmtParser::emitControlFlowNotInFunctionError(SMLoc loc,
                                                    StringRef stmtName) {
   emitError(loc) << "'" << stmtName << "' must be contained in a function";
+}
+
+/// Stabilize a pattern subject without discarding ownership or reference
+/// mutability. Lazy lvalues become borrowed values so their getter runs once,
+/// while register rvalues get owned storage for field projections.
+CValue StmtParser::preparePatternSubject(CValue subject,
+                                         ExprNode *subjectExpr) {
+  if (subject.getIfDLValue()) {
+    subject = getEmitter().emitBValue({subject, subjectExpr}, EC_MatchSubject);
+    if (!subject)
+      return {};
+  }
+
+  if (subject.getIfSRValue())
+    subject = getEmitter().emitMRValue({subject, subjectExpr}, EC_MatchSubject);
+  return subject;
+}
+
+/// Compute the values used to initialize a pattern's bindings. Consuming
+/// patterns transfer children out of owned aggregate subjects; borrowing
+/// patterns preserve the subject so a failed guard can try a later case.
+LogicalResult StmtParser::preparePatternBindingValues(
+    IREmitter &emitter, PatternEmitState &emissionState,
+    ArrayRef<PatternBoundName> bindings, PatternBindingMode mode,
+    SmallVectorImpl<CValue> &values) {
+  if (mode == PatternBindingMode::Consume) {
+    if (failed(
+            emissionState.getConsumedBindingValues(emitter, bindings, values)))
+      return failure();
+  } else {
+    values.clear();
+    for (const PatternBoundName &binding : bindings)
+      values.push_back(binding.value);
+  }
+
+  if (mode == PatternBindingMode::Borrow) {
+    for (auto [binding, value] : llvm::zip(bindings, values)) {
+      if (binding.bindingKind != PatternDeclKind::kVar || !value.getIfRValue())
+        continue;
+      DeclRefNode nameNode(binding.name);
+      BValue borrowed =
+          emitter.emitBValue({value, &nameNode}, EC_VarInitMatchBinding);
+      if (!borrowed)
+        return failure();
+      value = borrowed;
+    }
+  }
+  return success();
+}
+
+/// Prepare and install a pattern's bindings in the current declaration scope.
+LogicalResult
+StmtParser::materializePatternBindings(PatternEmitState &emissionState,
+                                       ArrayRef<PatternBoundName> bindings,
+                                       PatternBindingMode mode) {
+  IREmitter emitter = getEmitter();
+  SmallVector<CValue, 4> values;
+  if (failed(preparePatternBindingValues(emitter, emissionState, bindings, mode,
+                                         values)))
+    return failure();
+  for (auto [binding, value] : llvm::zip(bindings, values))
+    if (failed(emitPatternBinding(emitter, binding, value)))
+      return failure();
+  return success();
 }
 
 LogicalResult StmtParser::emitPatternBinding(IREmitter &emitter,
@@ -1979,20 +2069,9 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
                                                  EC_MatchSubject);
     if (!subject)
       return failure();
-    if (subject.getIfDLValue()) {
-      BValue subjectBValue = getEmitter().emitBValue(
-          {subject, currentClause.conditionExpr}, EC_MatchSubject);
-      if (!subjectBValue)
-        return failure();
-      subject = subjectBValue;
-    }
-    if (subject.getIfSRValue()) {
-      MRValue subjectMRValue = getEmitter().emitMRValue(
-          {subject, currentClause.conditionExpr}, EC_MatchSubject);
-      if (!subjectMRValue)
-        return failure();
-      subject = subjectMRValue;
-    }
+    subject = preparePatternSubject(subject, currentClause.conditionExpr);
+    if (!subject)
+      return failure();
     // Keep existing memory value categories intact: `ref` bindings need the
     // mutability of an MLValue, while `var` bindings may consume an MRValue.
     // Register subjects need stable storage when a binding can escape from the
@@ -2050,8 +2129,9 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
 
     IREmitter caseEmitter = getEmitter();
     SmallVector<CValue, 4> bindingValues;
-    if (failed(emissionState.getConsumedBindingValues(caseEmitter, bindings,
-                                                      bindingValues)))
+    if (failed(preparePatternBindingValues(caseEmitter, emissionState, bindings,
+                                           PatternBindingMode::Consume,
+                                           bindingValues)))
       return failure();
     if (caseEmitter.builder)
       builder = *caseEmitter.builder;
@@ -2102,16 +2182,7 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
     for (auto [bindingIndex, binding] : llvm::enumerate(bindings)) {
       SMLoc bindingLoc = binding.expr ? binding.expr->getLoc() : guardLoc;
       SyntheticNode bindingExpr(bindingLoc);
-      CValue bindingValue =
-          bindingValues.empty() ? binding.value : bindingValues[bindingIndex];
-      if (binding.bindingKind == PatternDeclKind::kVar &&
-          emissionState.rootSubject.getIfRValue() && binding.path &&
-          bindingValues.empty()) {
-        bindingValue = emissionState.getPathValue(
-            bindingInitEmitter, binding.path, binding.expr, /*consume=*/true);
-        if (!bindingValue)
-          return failure();
-      }
+      CValue bindingValue = bindingValues[bindingIndex];
       const PatternBoundName &declaredBinding = declaredBindings[bindingIndex];
       LValue destination = declaredBinding.value.getIfMLValue()
                                ? LValue(declaredBinding.value.getIfMLValue())
@@ -2205,13 +2276,9 @@ ParseResult StmtParser::parseWhileStmt(size_t curIndent) {
     CValue subject = getEmitter().emitExprCValue(condExp, EC_MatchSubject);
     if (!subject)
       return success();
-    if (subject.getIfRValue() || subject.getIfDLValue()) {
-      BValue subjectBValue =
-          getEmitter().emitBValue({subject, condExp}, EC_MatchSubject);
-      if (!subjectBValue)
-        return success();
-      subject = subjectBValue;
-    }
+    subject = preparePatternSubject(subject, condExp);
+    if (!subject)
+      return success();
 
     PatternMatchBuilder matchBuilder(*curDeclScope, EC_Type);
     const PatternPath *rootPath =
@@ -2243,11 +2310,9 @@ ParseResult StmtParser::parseWhileStmt(size_t curIndent) {
       llvm::SaveAndRestore<ASTDecl *> keepDecl(curDeclScope);
       pushChildScope(scopeGuard, keepDecl);
 
-      IREmitter emitter = getEmitter();
-      for (const PatternBoundName &binding : bindings) {
-        if (failed(emitPatternBinding(emitter, binding, binding.value)))
-          return success();
-      }
+      if (failed(materializePatternBindings(emissionState, bindings,
+                                            PatternBindingMode::Consume)))
+        return success();
 
       if (failed(parseSuite(curIndent)))
         return failure();
@@ -2380,21 +2445,9 @@ ParseResult StmtParser::parseMatchStmt(size_t curIndent, bool isComptime) {
     return success();
   }
 
-  // Resolve lazy subjects once before branching into cases. We don't want to
-  // call the getter multiple times for each subpattern.
-  if (subject.getIfDLValue()) {
-    subject = getEmitter().emitBValue({subject, subjectExpr}, EC_MatchSubject);
-    if (!subject)
-      return failure();
-  }
-
-  // If the subject is an SRValue, dump it into an MRValue so projections for
-  // borrowed references don't move it away from the original value.
-  if (subject.getIfSRValue()) {
-    subject = getEmitter().emitMRValue({subject, subjectExpr}, EC_MatchSubject);
-    if (!subject)
-      return failure();
-  }
+  subject = preparePatternSubject(subject, subjectExpr);
+  if (!subject)
+    return failure();
 
   // Shared path uniquing across all cases. Command lists are built while
   // parsing each case so a later step can optimize/emit them as a group.
@@ -3160,44 +3213,6 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     }
   };
 
-  // Materialize bindings for a case into VarDecls. If `borrowVarBindings` is
-  // true, borrow the value of "var" bindings before copying them.
-  auto materializeBindings = [&](PatternEmitState &emissionState,
-                                 ArrayRef<PatternBoundName> bindings,
-                                 bool borrowVarBindings) -> LogicalResult {
-    IREmitter emitter = getEmitter();
-    SmallVector<CValue, 4> bindingValues;
-    if (!borrowVarBindings && failed(emissionState.getConsumedBindingValues(
-                                  emitter, bindings, bindingValues)))
-      return failure();
-    for (auto [bindingIndex, binding] : llvm::enumerate(bindings)) {
-      DeclRefNode nameNode(binding.name);
-      CValue bindingValue =
-          bindingValues.empty() ? binding.value : bindingValues[bindingIndex];
-      if (!borrowVarBindings && binding.bindingKind == PatternDeclKind::kVar &&
-          emissionState.rootSubject.getIfRValue() && binding.path &&
-          bindingValues.empty()) {
-        bindingValue = emissionState.getPathValue(
-            emitter, binding.path, binding.expr, /*consume=*/true);
-        if (!bindingValue)
-          return failure();
-      }
-      // If this is a 'var' binding, but we aren't allowed to consume the
-      // subject value, make sure to promote to a BValue.
-      if (borrowVarBindings && binding.bindingKind == PatternDeclKind::kVar &&
-          bindingValue.getIfRValue()) {
-        BValue bindingBVal = emitter.emitBValue({bindingValue, &nameNode},
-                                                EC_VarInitMatchBinding);
-        if (!bindingBVal)
-          return failure();
-        bindingValue = bindingBVal;
-      }
-      if (failed(emitPatternBinding(emitter, binding, bindingValue)))
-        return failure();
-    }
-    return success();
-  };
-
   // Or-patterns materialize aggregate bindings while emitting commands, before
   // the guarded binding can borrow its value.
   auto borrowSubjectForGuard =
@@ -3243,8 +3258,8 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     llvm::SaveAndRestore<ASTDecl *> keepDecl(curDeclScope);
     pushChildScope(scopeGuard, keepDecl);
     // No need to borrow var bindings, because this will be the only case.
-    if (failed(materializeBindings(emissionState, bindings,
-                                   /*borrowVarBindings=*/false)))
+    if (failed(materializePatternBindings(emissionState, bindings,
+                                          PatternBindingMode::Consume)))
       return;
 
     emitCaseBody(caseEntry, inMatchCase, /*needsScope=*/false);
@@ -3318,8 +3333,11 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     // failed guard leaves the match subject available to later cases.
     // On failure, treat like a pattern emission error so later cases/statements
     // still parse (recovery), rather than aborting the whole match.
-    if (failed(materializeBindings(caseEmissionState, bindings,
-                                   /*borrowVarBindings=*/caseEntry.guardExpr)))
+    PatternBindingMode bindingMode = caseEntry.guardExpr
+                                         ? PatternBindingMode::Borrow
+                                         : PatternBindingMode::Consume;
+    if (failed(materializePatternBindings(caseEmissionState, bindings,
+                                          bindingMode)))
       continue;
 
     // Emit the pattern guard and body of the case. Scope already opened above
@@ -4742,31 +4760,6 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
                               failureIndex});
       }
     }
-    auto materializeBindings =
-        [&](PatternEmitState &emissionState,
-            ArrayRef<PatternBoundName> bindings) -> LogicalResult {
-      IREmitter emitter = getEmitter();
-      SmallVector<CValue, 4> bindingValues;
-      if (failed(emissionState.getConsumedBindingValues(emitter, bindings,
-                                                        bindingValues)))
-        return failure();
-      for (auto [bindingIndex, binding] : llvm::enumerate(bindings)) {
-        CValue bindingValue =
-            bindingValues.empty() ? binding.value : bindingValues[bindingIndex];
-        if (binding.bindingKind == PatternDeclKind::kVar &&
-            emissionState.rootSubject.getIfRValue() && binding.path &&
-            bindingValues.empty()) {
-          bindingValue = emissionState.getPathValue(
-              emitter, binding.path, binding.expr, /*consume=*/true);
-          if (!bindingValue)
-            return failure();
-        }
-        if (failed(emitPatternBinding(emitter, binding, bindingValue)))
-          return failure();
-      }
-      return success();
-    };
-
     auto emitBody = [&](const ArmEntry &entry) -> ParseResult {
       entry.bodyCursor.restore(getLexer());
       if (failed(parseLocalScopeSuite(curIndent)))
@@ -4822,20 +4815,9 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
           getEmitter().emitExprCValue(clause.conditionExpr, EC_MatchSubject);
       if (!subject)
         return failure();
-      if (subject.getIfDLValue()) {
-        BValue subjectBValue = getEmitter().emitBValue(
-            {subject, clause.conditionExpr}, EC_MatchSubject);
-        if (!subjectBValue)
-          return failure();
-        subject = subjectBValue;
-      }
-      if (subject.getIfSRValue()) {
-        MRValue subjectMRValue = getEmitter().emitMRValue(
-            {subject, clause.conditionExpr}, EC_MatchSubject);
-        if (!subjectMRValue)
-          return failure();
-        subject = subjectMRValue;
-      }
+      subject = preparePatternSubject(subject, clause.conditionExpr);
+      if (!subject)
+        return failure();
 
       PatternMatchBuilder matchBuilder(*curDeclScope, EC_Type);
       const PatternPath *rootPath =
@@ -4866,7 +4848,8 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
         DebugInfo::DIBuilder::ScopeGuard scopeGuard;
         llvm::SaveAndRestore<ASTDecl *> keepDecl(curDeclScope);
         pushChildScope(scopeGuard, keepDecl);
-        if (failed(materializeBindings(emissionState, bindings)) ||
+        if (failed(materializePatternBindings(emissionState, bindings,
+                                              PatternBindingMode::Consume)) ||
             (arm.isFinalClause ? failed(emitBody(arm))
                                : failed(self(self, armIndex + 1))))
           return failure();
