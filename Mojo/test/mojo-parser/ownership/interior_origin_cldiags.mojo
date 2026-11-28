@@ -85,11 +85,19 @@ struct TwoIntLists(Movable where False):
       self.first = MyList[Int]()
       self.second = MyList[Int]()
 
+def ignore_list(list: MyList[Int]) __accesses(none list):
+    pass
+
 def inspect_mutably(mut list: MyList[Int]) __accesses(imm list):
     pass
 
 def mutate_first(mut lists: TwoIntLists) __accesses(mut lists.first):
     pass
+
+def test_no_access_does_not_use_argument():
+    # expected-warning @+1 {{variable 'list' was never used, remove it?}}
+    var list: MyList[Int]
+    ignore_list(list)
 
 def test_refined_call_invalidation():
     var list = MyList[Int]()

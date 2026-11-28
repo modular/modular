@@ -184,6 +184,7 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
   FnTypeGeneratorType signature = getCalleeType(&call);
   ValueRange arguments = getCalleeArguments(&call);
   ArrayRef<TypedAttr> implicitOrigins = getCallImplicitOrigins(&call);
+  refinedArgumentStorage.resize(signature.getNumArguments());
 
   OriginSubstitutor substitutor;
   substitutor.values = implicitOrigins;
@@ -251,17 +252,30 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
       for (TypedAttr element : unionAttr.getOperands())
         if (!isOverridden(formalOrigin, element, argumentIndex,
                           isArgumentOrigin))
-          accesses.push_back({formalOrigin, element, argumentIndex, value});
+          accesses.push_back(
+              {formalOrigin, element, isArgumentOrigin, argumentIndex, value});
       return;
     }
     if (!isOverridden(formalOrigin, origin, argumentIndex, isArgumentOrigin))
-      accesses.push_back({formalOrigin, origin, argumentIndex, value});
+      accesses.push_back(
+          {formalOrigin, origin, isArgumentOrigin, argumentIndex, value});
   };
 
   bool nestedOriginsReadOnly = signature.getIsNestedOriginsReadOnly();
   auto addValueAccesses = [&](Value value, size_t argumentIndex,
                               ArgConvention convention) {
     auto refType = dyn_cast<RefType>(value.getType());
+    auto getFormalOrigin = [&](TypedAttr origin) {
+      auto mapping = llvm::find_if(
+          argumentOriginMappings[argumentIndex], [&](const auto &entry) {
+            return isSpecializedOriginWithin(origin, entry.second) &&
+                   isSpecializedOriginWithin(entry.second, origin);
+          });
+      return mapping == argumentOriginMappings[argumentIndex].end()
+                 ? origin
+                 : mapping->first;
+    };
+
     if (convention == ArgConvention::ByRefResult ||
         convention == ArgConvention::ByRefError) {
       assert(refType && "result argument must have reference type");
@@ -270,35 +284,31 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
       return;
     }
 
-    for (TypedAttr origin : originFinder.findOriginsIn(value.getType())) {
-      TypedAttr formalOrigin = origin;
-      auto mapping = llvm::find_if(
-          argumentOriginMappings[argumentIndex], [&](const auto &entry) {
-            return isSpecializedOriginWithin(origin, entry.second) &&
-                   isSpecializedOriginWithin(entry.second, origin);
-          });
-      if (mapping != argumentOriginMappings[argumentIndex].end())
-        formalOrigin = mapping->first;
-
-      bool isArgumentOrigin = refType && hasAddress(convention) &&
-                              isEqualCanon(refType.getOrigin(), origin);
-      bool forceImmutable = false;
-      // A read-only convention applies to the argument's storage, not to
-      // origins nested in its type. For example, `ref p: Pointer[T, O]` reads
-      // `origin_of(p)` but may still access mutable `O`.
-      if (isArgumentOrigin && (convention == ArgConvention::Ref ||
-                               convention == ArgConvention::ImmMem ||
-                               convention == ArgConvention::PackImmMem ||
-                               convention == ArgConvention::PackMut))
-        forceImmutable = true;
-      if (isa<RefPackType>(value.getType()) && convention != ArgConvention::Mut)
-        forceImmutable = true;
-      if (nestedOriginsReadOnly &&
-          (!isArgumentOrigin || convention == ArgConvention::Ref))
-        forceImmutable = true;
-      if (forceImmutable)
+    // The argument's storage and origins embedded in its value are orthogonal.
+    // Model the storage directly before stripping its ABI reference wrapper.
+    if (refType && hasAddress(convention)) {
+      TypedAttr origin = refType.getOrigin();
+      TypedAttr formalOrigin = getFormalOrigin(origin);
+      if (convention == ArgConvention::Ref ||
+          convention == ArgConvention::ImmMem ||
+          convention == ArgConvention::PackImmMem ||
+          convention == ArgConvention::PackMut)
         origin = OriginMutCastAttr::get(origin, false);
-      addAccess(formalOrigin, origin, argumentIndex, value, isArgumentOrigin);
+      addAccess(formalOrigin, origin, argumentIndex, value,
+                /*isArgumentOrigin=*/true);
+    }
+
+    Type nestedType = refType && hasAddress(convention)
+                          ? refType.getElementType()
+                          : value.getType();
+    for (TypedAttr origin : originFinder.findOriginsIn(nestedType)) {
+      TypedAttr formalOrigin = getFormalOrigin(origin);
+      if ((isa<RefPackType>(value.getType()) &&
+           convention != ArgConvention::Mut) ||
+          nestedOriginsReadOnly)
+        origin = OriginMutCastAttr::get(origin, false);
+      addAccess(formalOrigin, origin, argumentIndex, value,
+                /*isArgumentOrigin=*/false);
     }
   };
 
@@ -328,11 +338,14 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
   for (OriginAccessSetAttr set : accessSets) {
     auto root = cast<TypedAttr>(substitutor.replace(Attribute(set.getRoot())));
     size_t argumentIndex = findArgumentIndex(set, root);
+    bool isArgumentOrigin = bool(getImplicitAccessRoot(set.getRoot()));
+    if (isArgumentOrigin)
+      refinedArgumentStorage[argumentIndex] = true;
     for (TypedAttr access : set.getAccesses()) {
       auto specializedAccess =
           cast<TypedAttr>(substitutor.replace(Attribute(access)));
-      accesses.push_back(
-          {access, specializedAccess, argumentIndex, arguments[argumentIndex]});
+      accesses.push_back({access, specializedAccess, isArgumentOrigin,
+                          argumentIndex, arguments[argumentIndex]});
     }
   }
 }
@@ -583,15 +596,15 @@ void OperationEffects::analyzeCallOp(Operation &op) {
     callArguments = callArguments.drop_front();
   }
 
-  // Callees marked `@__unsafe_nested_origins_read_only` promise to
-  // only read origins reachable through their arguments.  Model any
-  // type-embedded origins as readonly-only so CheckLifetimes extends
-  // lifetimes without treating them as exclusive mutable accesses.
+  // EffectiveCallAccesses applies this decorator to argument accesses below.
+  // Apply it separately to captures when adding them at the end.
   bool originsAccessesAreReadOnly = signature.getIsNestedOriginsReadOnly();
+  auto accessSets =
+      cast<FnOriginMetadataAttr>(signature.getMetadata()).getAccessSets();
+  bool hasAccessRefinements = !accessSets.empty();
 
-  /// Argument conventions cause a direct use of the register of pointee, and
-  /// handling them specifically allows us to be field sensitive in cases where
-  /// the access is directly attributable to a Value.
+  // Translate conventions into their direct value effects. Access contracts
+  // may later narrow borrowed memory effects.
   auto getOperandEffectForConvention =
       [&](ArgConvention conv) -> OperandEffect {
     switch (conv) {
@@ -624,34 +637,29 @@ void OperationEffects::analyzeCallOp(Operation &op) {
   };
 
   auto addArgument = [&](Value arg, ArgConvention conv,
-                         bool noIndirect = false) {
-    // Get normal argument effect.
-    Type argType = arg.getType();
+                         bool forceOperandEffect = false,
+                         bool skipOriginEffects = false) {
     auto effect = getOperandEffectForConvention(conv);
 
-    // If this is a normal register use, and if the value is a reference
-    // (whether the argument convention is fancy or if it is an explicitly
-    // passed reference) treat this as a field sensitive access so we can
+    // Refined access sets model borrowed memory precisely below. Ownership,
+    // result storage, register passing, and variadic elements remain properties
+    // of the argument convention.
+    if (hasAccessRefinements && !forceOperandEffect &&
+        (effect == OperandEffect::memLoad || effect == OperandEffect::memMut))
+      return;
     operands.push_back({arg, effect});
 
-    // If the caller doesn't want us to add type-based origin effects, don't.
-    if (noIndirect)
+    if (hasAccessRefinements || skipOriginEffects)
       return;
 
-    // Do not add type-based origin effects for result arguments.  They are
-    // returned, not accessed and therefore don't conflict with the inputs.
+    // Result arguments are returned, not accessed, so they do not conflict
+    // with the inputs.
     if (conv == ArgConvention::ByRefResult || conv == ArgConvention::ByRefError)
       return;
 
-    // If this is a memConsume or memStoreOwned, then the origin of the
-    // reference is handled directly, strip it off.  Otherwise handle read,
-    // mut, etc operands as just any-old reference use.
-    argType = RefType::stripRefConvention(argType, conv);
-
-    // In addition to the direct (field-sensitive) effect of loading/storing
-    // the bits, the callee may access origins embedded in the type. A `ref`
-    // only makes the directly borrowed value read-only; mutable origins stored
-    // in that value remain mutable.
+    // In addition to the direct storage effect, a callee may access origins
+    // embedded in the argument type.
+    Type argType = RefType::stripRefConvention(arg.getType(), conv);
     for (TypedAttr origin : originFinder.findOriginsIn({argType})) {
       if (originsAccessesAreReadOnly)
         origin = OriginMutCastAttr::get(origin, false);
@@ -702,17 +710,20 @@ void OperationEffects::analyzeCallOp(Operation &op) {
         // the origin union of every element, which is O(N^2) for N elements.
         auto refPackType = sugarDynCast<RefPackType>(elt.getType());
         if (!refPackType) {
-          addArgument(elt, argConvention);
+          addArgument(elt, argConvention, /*forceOperandEffect=*/true);
           continue;
         }
         // An unpacked pack is a register value. Its accesses are the origins
         // in its type. The element convention of the callee decides if they
         // are mutated. A `mut` pack of the caller can go into a `read` pack.
         operands.push_back({elt, OperandEffect::regUse});
-        for (TypedAttr origin : originFinder.findOriginsIn({refPackType})) {
-          if (originsAccessesAreReadOnly || argConvention != ArgConvention::Mut)
-            origin = OriginMutCastAttr::get(origin, false);
-          origins.push_back({origin, elt});
+        if (!hasAccessRefinements) {
+          for (TypedAttr origin : originFinder.findOriginsIn({refPackType})) {
+            if (originsAccessesAreReadOnly ||
+                argConvention != ArgConvention::Mut)
+              origin = OriginMutCastAttr::get(origin, false);
+            origins.push_back({origin, elt});
+          }
         }
       }
 
@@ -725,11 +736,73 @@ void OperationEffects::analyzeCallOp(Operation &op) {
       // doesn't get destroyed too early.  We already handled all the
       // individual elements, so don't redundantly process them.  Doing so is
       // a problem for owned operands.
-      addArgument(arg, convention, /*noIndirect=*/true);
+      addArgument(arg, convention, /*forceOperandEffect=*/true,
+                  /*skipOriginEffects=*/true);
       continue;
     }
 
     addArgument(arg, convention);
+  }
+
+  // Access contracts refine borrowed argument storage and origins embedded in
+  // argument types. A `none` access produces no entry, so it neither requires
+  // initialized memory nor extends its lifetime.
+  if (!isa<CreateFuncPtrOp>(op) && hasAccessRefinements) {
+    EffectiveCallAccesses effectiveAccesses(op, originFinder);
+    for (const EffectiveCallAccess &access : effectiveAccesses.getAccesses()) {
+      auto effect = getOperandEffectForConvention(
+          signature.getArgConvention(access.argumentIndex));
+
+      // Variadic access specifications are not allowed. Preserve the decoded
+      // element values above because they retain more direct provenance than
+      // the canonical values used by EffectiveCallAccesses.
+      if (access.isArgumentOrigin &&
+          (signature.isPack(access.argumentIndex) ||
+           signature.isPosVarArg(access.argumentIndex)))
+        continue;
+
+      // Consuming and result arguments model their storage through the
+      // operand effect. Their nested origins are still ordinary call
+      // accesses.
+      if (access.isArgumentOrigin && (effect == OperandEffect::memConsume ||
+                                      effect == OperandEffect::memStoreOwned))
+        continue;
+
+      // Preserve direct value provenance for a whole-argument access. This is
+      // important for partially initialized values and variadic elements.
+      // Field projections use origin effects to retain their precision.
+      bool isProjectedArgumentAccess = false;
+      Attribute(access.formalOrigin).walk([&](OriginFieldAttr) {
+        isProjectedArgumentAccess = true;
+      });
+      if (access.isArgumentOrigin && !isProjectedArgumentAccess &&
+          isa<RefType>(access.value.getType())) {
+        auto directEffect = OriginType::isMutableKnown(access.origin, false)
+                                ? OperandEffect::memLoad
+                                : OperandEffect::memMut;
+        if (llvm::none_of(operands, [&](const auto &entry) {
+              return entry.first == access.value &&
+                     entry.second == directEffect;
+            }))
+          operands.push_back({access.value, directEffect});
+        continue;
+      }
+      origins.push_back({access.origin, access.value});
+    }
+
+    // Generic types do not always expose the enclosing reference origin to
+    // origin discovery. Preserve their convention-derived storage access
+    // unless an explicit access set replaced it, possibly with `none`.
+    for (auto [argumentIndex, argument, convention] :
+         llvm::enumerate(callArguments, conventions)) {
+      if (effectiveAccesses.isArgumentStorageRefined(argumentIndex) ||
+          signature.isPack(argumentIndex) ||
+          signature.isPosVarArg(argumentIndex))
+        continue;
+      auto effect = getOperandEffectForConvention(convention);
+      if (effect == OperandEffect::memLoad || effect == OperandEffect::memMut)
+        addArgument(argument, convention, /*forceOperandEffect=*/true);
+    }
   }
 
   // The callee may also access origins from its capture set.

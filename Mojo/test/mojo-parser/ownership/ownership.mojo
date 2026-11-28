@@ -36,6 +36,8 @@ struct MemExample(ImplicitlyCopyable, Copyable):
 
 def consume(var a: MemExample): pass
 
+def no_access(a: MemExample) __accesses(none a): pass
+
 struct MemPair(Movable where False):
   var a: MemExample
   var b: MemExample
@@ -69,6 +71,18 @@ struct RegExample(ImplicitlyCopyable, RegisterPassable):
     pass
 
 def consume(var a: RegExample): pass
+
+# CHECK-LABEL: lit.fn @"no_access_is_not_a_lifetime_use
+def no_access_is_not_a_lifetime_use():
+  # expected-warning @+1 {{assignment to 'value' was never used}}
+  var value = MemExample()
+  # CHECK: %value = lit.var.decl
+  # CHECK: lit.call {{.*}}MemExample::@"__init__{{.*}}(%value)
+  # CHECK-NEXT: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%value)
+  # CHECK-NEXT: lit.var.lifetime.end %value
+  # CHECK-NEXT: [[IMM:%.*]] = lit.ref.immut %value
+  # CHECK-NEXT: lit.call {{.*}}no_access{{.*}}([[IMM]])
+  no_access(value)
 
 # CHECK-LABEL: lit.fn @"destructors
 # CHECK-SAME: (%arg0: !lit.ref<!MemExample, mut {{.*}}> owned_in_mem)

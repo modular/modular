@@ -57,6 +57,9 @@ struct EffectiveCallAccess {
   TypedAttr formalOrigin;
   /// The origin after substituting the caller's implicit origins.
   TypedAttr origin;
+  /// Whether this accesses the argument's storage rather than an origin
+  /// embedded in its type.
+  bool isArgumentOrigin;
   /// The position of the argument through which the access occurs.
   size_t argumentIndex;
   /// The caller value through which the access occurs.
@@ -75,9 +78,10 @@ struct EffectiveCallAccess {
 /// This computes the following accesses:
 ///
 ///   {formalOrigin = mut origin_of(a), origin = mut origin_of(string),
-///    argumentIndex = 0, value = string}
+///    isArgumentOrigin = true, argumentIndex = 0, value = string}
 ///   {formalOrigin = imm origin_of(b).first,
-///    origin = imm origin_of(pair).first, argumentIndex = 1, value = pair}
+///    origin = imm origin_of(pair).first, isArgumentOrigin = true,
+///    argumentIndex = 1, value = pair}
 ///
 /// The first entry is the convention-derived default for `mut a`. The explicit
 /// access set replaces the default access to `b` with the second entry.
@@ -87,8 +91,15 @@ public:
 
   ArrayRef<EffectiveCallAccess> getAccesses() const { return accesses; }
 
+  /// Return whether an explicit access set replaces this argument's default
+  /// storage access, including when it replaces it with no access.
+  bool isArgumentStorageRefined(size_t argumentIndex) const {
+    return refinedArgumentStorage[argumentIndex];
+  }
+
 private:
   SmallVector<EffectiveCallAccess> accesses;
+  SmallVector<bool> refinedArgumentStorage;
 };
 
 /// This class provide an abstraction for analyzing origin-trackable values,
