@@ -5966,6 +5966,17 @@ bool DestructorInsertion::scheduleNeededDtors(ValueRef use,
   auto [accessPath, adjustedUse] = computeAccessPathForMaxUnconsumedField(
       use, consumedValues, valueInfo, valueSet.getTypeDeclInfo());
 
+  // A field access through a refined conditional type is tracked as an access
+  // to the whole value. The field reference therefore does not represent
+  // `use`: for example, `p.x` has type `Int`, while `use` represents all of
+  // `p`. Re-derive the value from its tracked root so destructor selection uses
+  // the conditional type instead of the field type.
+  if (value)
+    if (auto gep =
+            RefImmutOp::stripRebinds(value).getDefiningOp<RefStructGEROp>();
+        gep && isFieldOfNonStructTrackedValue(gep))
+      value = {};
+
   // If we were passed in a field that matches what we need, use it to avoid
   // inserting additional GER operations.  Otherwise we re-derive from the root.
   bool didAdjustUse = use != adjustedUse;
