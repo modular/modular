@@ -32,6 +32,7 @@
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/LITDialect/LITAttrs.h"
 #include "Mojo/LITDialect/LITOps.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 #include "Mojo/LITDialect/SpecialFunctions.h"
 #include "Mojo/POPDialect/POPOps.h"
 #include "Mojo/POPDialect/POPTypes.h"
@@ -2032,7 +2033,9 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
     // Hoist its storage with the binding declarations so lifetime cleanup and
     // the continuation both remain in a region it dominates.
     if (auto subjectBValue = subject.getIfMBValue())
-      if (auto varDecl = subjectBValue.getDefiningOp<VarDeclOp>();
+      if (auto varDecl =
+              OriginTrackable::findUnderlyingValueFromField(subjectBValue)
+                  .getDefiningOp<VarDeclOp>();
           varDecl && varDecl.isSynthetic() &&
           varDecl->getBlock() != bindingInsertionAnchor->getBlock())
         varDecl->moveBefore(bindingInsertionAnchor);

@@ -52,6 +52,42 @@ def guard_multiple_clauses(condition: Bool, x: Optional[Int]):
     _ = value
 
 
+# A binding into a field of an expression temporary keeps the whole temporary
+# alive in the guard continuation.
+# CHECK-LABEL: lit.fn @"guard_temporary_field
+# CHECK: %[[TEMP:.*]] = lit.var.decl "__call_result_tmp__" synth : !lit.ref<!TemporaryFieldOuter
+# CHECK: hlcf.match
+@fieldwise_init
+struct TemporaryFieldInner(ImplicitlyCopyable):
+    var value: Int
+
+
+@fieldwise_init
+struct TemporaryFieldOuter(ImplicitlyCopyable):
+    var inner: TemporaryFieldInner
+
+
+def guard_temporary_field(condition: Bool) -> Int:
+    guard condition;
+      case TemporaryFieldInner(value=value) = TemporaryFieldOuter(
+          TemporaryFieldInner(42)
+      ).inner else:
+        return -1
+    return value
+
+
+# CHECK-LABEL: lit.fn @"guard_temporary_field_after_pattern
+# CHECK: %[[TEMP:.*]] = lit.var.decl "__call_result_tmp__" synth : !lit.ref<!TemporaryFieldOuter
+# CHECK: hlcf.match
+def guard_temporary_field_after_pattern(optional: Optional[Int]) -> Int:
+    guard case .Some(_) = optional;
+      case TemporaryFieldInner(value=value) = TemporaryFieldOuter(
+          TemporaryFieldInner(42)
+      ).inner else:
+        return -1
+    return value
+
+
 # An irrefutable later pattern does not make the shared failure suite
 # unreachable because an earlier Boolean clause can still fail.
 # CHECK-LABEL: lit.fn @"guard_condition_then_irrefutable_pattern
