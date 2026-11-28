@@ -1993,17 +1993,17 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
         return failure();
       subject = subjectMRValue;
     }
-    // Preserve mutable lvalues so an explicit `ref` pattern can bind them
-    // mutably. Other value categories need stable storage when a binding can
-    // escape from the clause into the guard continuation.
-    if (bindingInsertionAnchor && !subject.getIfMLValue() &&
-        !subject.getIfMBValue() && !subject.getIfMBPValue()) {
+    // Keep existing memory value categories intact: `ref` bindings need the
+    // mutability of an MLValue, while `var` bindings may consume an MRValue.
+    // Register subjects need stable storage when a binding can escape from the
+    // clause into the guard continuation.
+    if (bindingInsertionAnchor && !subject.isMValue()) {
       IREmitter subjectEmitter = getEmitter();
-      MBValue subjectBValue = subjectEmitter.emitMBValue(
+      MRValue subjectMRValue = subjectEmitter.emitMRValue(
           {subject, currentClause.conditionExpr}, EC_MatchSubject);
-      if (!subjectBValue)
+      if (!subjectMRValue)
         return failure();
-      subject = subjectBValue;
+      subject = subjectMRValue;
       if (subjectEmitter.builder)
         builder = *subjectEmitter.builder;
     }
@@ -2032,13 +2032,13 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
     // its temporary subject can back a binding that survives the whole guard.
     // Hoist its storage with the binding declarations so lifetime cleanup and
     // the continuation both remain in a region it dominates.
-    if (auto subjectBValue = subject.getIfMBValue())
-      if (auto varDecl =
-              OriginTrackable::findUnderlyingValueFromField(subjectBValue)
-                  .getDefiningOp<VarDeclOp>();
-          varDecl && varDecl.isSynthetic() &&
-          varDecl->getBlock() != bindingInsertionAnchor->getBlock())
-        varDecl->moveBefore(bindingInsertionAnchor);
+    if (Value subjectReference = subject.getMValueReference())
+      if (Value underlying =
+              OriginTrackable::findUnderlyingValueFromField(subjectReference))
+        if (auto varDecl = underlying.getDefiningOp<VarDeclOp>();
+            varDecl && varDecl.isSynthetic() &&
+            varDecl->getBlock() != bindingInsertionAnchor->getBlock())
+          varDecl->moveBefore(bindingInsertionAnchor);
 
     Block &caseBlock = matchOp.getCaseRegions().front().emplaceBlock();
     Block &elseBlock = matchOp.getElseRegion().emplaceBlock();
@@ -2061,6 +2061,8 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
     SmallVector<PatternBoundName, 4> declaredBindings;
     for (const PatternBoundName &binding : bindings) {
       ASTType declarationType = binding.value.getRValueType();
+      declarationType = ASTType(
+          maybeRefineTypeWithAssumptions(declarationType, *curDeclScope));
       bool isRefOrBind = binding.bindingKind == PatternDeclKind::kRef ||
                          binding.bindingKind == PatternDeclKind::kBind;
       VarDeclKind declarationKind;
@@ -2078,10 +2080,11 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
         llvm_unreachable("pattern binding must have a declaration kind");
       }
       if (isRefOrBind) {
-        declarationType = binding.value.isMValue()
-                              ? binding.value.getMValueType()
-                              : RefType::getAnyOrigin(declarationType,
-                                                      /*isMut=*/true);
+        declarationType =
+            binding.value.isMValue()
+                ? binding.value.getMValueType().getWithElement(declarationType)
+                : RefType::getAnyOrigin(declarationType,
+                                        /*isMut=*/true);
       }
       VarDeclOp declaration = declarationEmitter.emitVarDecl(
           binding.name, declarationType, guardLocation, declarationKind);
