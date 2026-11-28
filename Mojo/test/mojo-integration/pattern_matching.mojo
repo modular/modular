@@ -103,6 +103,14 @@ def describe_guard_optional(opt: Optional[Int]) -> String:
     return String("some:", value)
 
 
+def mutate_guard_ref() -> Int:
+    var maybe: Optional[List[Int]] = List[Int]()
+    guard case .Some(ref value) = maybe else:
+        return -1
+    value.append(42)
+    return len(value)
+
+
 def classify_if_clauses(enabled: Bool, opt: Optional[Int]) -> String:
     if enabled; case .Some(value) = opt; value > 0:
         return String("positive:", value)
@@ -116,6 +124,19 @@ def describe_guard_clauses(enabled: Bool, opt: Optional[Int]) -> String:
     guard enabled; case .Some(value) = opt; value > 0 else:
         return "unavailable"
     return String("positive:", value)
+
+
+def guard_irrefutable_later_clause(enabled: Bool, value: Int) -> Int:
+    guard enabled; case var result = value else:
+        return -1
+    return result + 1
+
+
+def if_irrefutable_later_clause(enabled: Bool, value: Int) -> Int:
+    if enabled; case var result = value:
+        return result + 1
+    else:
+        return -1
 
 
 def handle_multiple_errors(first: Bool) -> String:
@@ -460,6 +481,8 @@ def test_guard():
     print(describe_guard_optional(Optional(42)))
     # CHECK: none
     print(describe_guard_optional(Optional[Int](None)))
+    # CHECK: 1
+    print(mutate_guard_ref())
 
 
 def test_conditional_clauses():
@@ -479,6 +502,15 @@ def test_conditional_clauses():
     print(describe_guard_clauses(True, Optional(0)))
     # CHECK: unavailable
     print(describe_guard_clauses(False, Optional(4)))
+
+    # CHECK: 4
+    print(guard_irrefutable_later_clause(True, 3))
+    # CHECK: -1
+    print(guard_irrefutable_later_clause(False, 3))
+    # CHECK: 4
+    print(if_irrefutable_later_clause(True, 3))
+    # CHECK: -1
+    print(if_irrefutable_later_clause(False, 3))
 
     # CHECK: integer
     print(classify_comptime_if_clauses[Int, True]())

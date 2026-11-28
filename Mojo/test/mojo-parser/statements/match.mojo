@@ -1056,7 +1056,8 @@ def match_rvalue_var_binding(var arg: SomeLinearType, a: SomeLinearType):
 
 
 # CHECK-LABEL: lit.fn @"if_case_rvalue_optional_var_binding
-# CHECK-NEXT:    [[SUBJECT:%.*]] = lit.var.decl "__call_result_tmp__" synth
+# CHECK-NEXT:    hlcf.match {
+# CHECK-NEXT:      [[SUBJECT:%.*]] = lit.var.decl "__call_result_tmp__" synth
 # CHECK-NEXT:    {{.*}}@"make_linear_optional{{.*}}([[SUBJECT]])
 # CHECK-NEXT:    hlcf.match {
 # CHECK-NEXT:      [[TAG_REF:%.*]] = lit.ref.immut [[SUBJECT]]
@@ -1086,6 +1087,10 @@ def match_rvalue_var_binding(var arg: SomeLinearType, a: SomeLinearType):
 # CHECK-NEXT:      lit.ownership.use [[OWNED_PAYLOAD]]
 # CHECK-NEXT:      {{.*}}@"consume{{.*}}([[OWNED_PAYLOAD]])
 # CHECK-NEXT:      hlcf.match.complete
+# CHECK-NEXT:    } else {
+# CHECK-NEXT:      hlcf.match.next
+# CHECK-NEXT:    }
+# CHECK-NEXT:    hlcf.match.complete
 # CHECK-NEXT:    } else {
 # CHECK-NEXT:      hlcf.yield
 # CHECK-NEXT:    }

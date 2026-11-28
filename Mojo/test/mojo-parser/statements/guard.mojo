@@ -20,7 +20,9 @@
 # CHECK-LABEL: lit.fn @"guard_binding
 # CHECK: [[VALUE:%.*]] = lit.var.decl "value" var
 # CHECK: hlcf.match
-# CHECK: lit.ref.store %x, [[VALUE]]
+# CHECK: lit.ref.store %x,
+# CHECK: hlcf.match
+# CHECK: lit.ref.store %{{.*}}, [[VALUE]]
 # CHECK: hlcf.match.complete
 # CHECK: ([[VALUE]],
 def guard_binding(x: Int):
@@ -48,6 +50,26 @@ def guard_multiple_clauses(condition: Bool, x: Optional[Int]):
       case .Some(value) = x else:
         return
     _ = value
+
+
+# An irrefutable later pattern does not make the shared failure suite
+# unreachable because an earlier Boolean clause can still fail.
+# CHECK-LABEL: lit.fn @"guard_condition_then_irrefutable_pattern
+# CHECK: hlcf.match
+# CHECK: hlcf.if
+# CHECK: hlcf.match
+# CHECK: hlcf.match.next
+def guard_condition_then_irrefutable_pattern(condition: Bool, x: Int) -> Int:
+    guard condition; case var value = x else:
+        return -1
+    return value
+
+
+def if_condition_then_irrefutable_pattern(condition: Bool, x: Int) -> Int:
+    if condition; case var value = x:
+        return value
+    else:
+        return -1
 
 
 # The failed guard path cannot fall through into the continuation.

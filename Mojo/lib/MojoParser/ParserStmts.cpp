@@ -1915,19 +1915,15 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
 
   SmallVector<PatternBoundName, 4> continuationBindings;
   Location guardLocation = translateLocation(guardLoc);
-  Operation *bindingInsertionAnchor = nullptr;
-
-  auto emitFailure = [&]() -> ParseResult {
-    elseCursor.restore(getLexer());
-    if (failed(parseLocalScopeSuite(curIndent)))
-      return failure();
-    if (!builder.getInsertionBlock()->mightHaveTerminator()) {
-      auto unreachable = HLCF::UnreachableOp::create(builder, guardLocation);
-      unreachable.setFallthroughErrorAttr(
-          builder.getStringAttr("guard 'else' block must not fall through"));
-    }
-    return success();
-  };
+  // Route every failed clause to one shared else region. Duplicating the suite
+  // into each failure path would make one copy appear dead when, for example,
+  // a Boolean clause precedes an irrefutable pattern.
+  auto guardMatch = HLCF::MatchOp::create(builder, guardLocation, TypeRange(),
+                                          /*caseRegionsCount=*/1);
+  Operation *bindingInsertionAnchor = guardMatch;
+  Block &guardCaseBlock = guardMatch.getCaseRegions().front().emplaceBlock();
+  Block &guardElseBlock = guardMatch.getElseRegion().emplaceBlock();
+  builder.setInsertionPointToStart(&guardCaseBlock);
 
   auto installBindings = [&](ArrayRef<PatternBoundName> bindings) {
     for (const PatternBoundName &binding : bindings) {
@@ -1973,10 +1969,7 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
         return failure();
       HLCF::YieldOp::create(builder, guardLocation);
       builder.setInsertionPointToStart(&elseBlock);
-      if (failed(emitFailure()))
-        return failure();
-      if (!builder.getInsertionBlock()->mightHaveTerminator())
-        HLCF::YieldOp::create(builder, guardLocation);
+      HLCF::MatchNextOp::create(builder, guardLocation);
       builder.setInsertionPointAfter(ifOp);
       return success();
     }
@@ -1999,7 +1992,11 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
         return failure();
       subject = subjectMRValue;
     }
-    if (bindingInsertionAnchor) {
+    // Preserve mutable lvalues so an explicit `ref` pattern can bind them
+    // mutably. Other value categories need stable storage when a binding can
+    // escape from the clause into the guard continuation.
+    if (bindingInsertionAnchor && !subject.getIfMLValue() &&
+        !subject.getIfMBValue() && !subject.getIfMBPValue()) {
       IREmitter subjectEmitter = getEmitter();
       MBValue subjectBValue = subjectEmitter.emitMBValue(
           {subject, currentClause.conditionExpr}, EC_MatchSubject);
@@ -2139,16 +2136,26 @@ ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
     HLCF::MatchCompleteOp::create(builder, guardLocation);
 
     builder.setInsertionPointToStart(&elseBlock);
-    if (failed(emitFailure()))
-      return failure();
-    if (!builder.getInsertionBlock()->mightHaveTerminator())
-      HLCF::YieldOp::create(builder, guardLocation);
+    HLCF::MatchNextOp::create(builder, guardLocation);
     builder.setInsertionPointAfter(matchOp);
     return success();
   };
 
   if (failed(emitClauseChain(emitClauseChain, 0)))
     return failure();
+  HLCF::MatchCompleteOp::create(builder, guardLocation);
+
+  builder.setInsertionPointToStart(&guardElseBlock);
+  elseCursor.restore(getLexer());
+  if (failed(parseLocalScopeSuite(curIndent)))
+    return failure();
+  if (!builder.getInsertionBlock()->mightHaveTerminator()) {
+    auto unreachable = HLCF::UnreachableOp::create(builder, guardLocation);
+    unreachable.setFallthroughErrorAttr(
+        builder.getStringAttr("guard 'else' block must not fall through"));
+  }
+
+  builder.setInsertionPointAfter(guardMatch);
   installBindings(continuationBindings);
   afterCursor.restore(getLexer());
   return success();
@@ -4706,6 +4713,17 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
   bool hasMultipleClauses = llvm::any_of(
       arms, [](const ArmEntry &arm) { return arm.clauses.size() > 1; });
   if (hasPatternCondition || hasMultipleClauses) {
+    // Use one shared failure region for the whole clause chain. This avoids
+    // cloning an else suite into a locally unreachable pattern failure when
+    // an earlier Boolean clause can still select it.
+    auto conditionalMatch = HLCF::MatchOp::create(builder, ifLoc, TypeRange(),
+                                                  /*caseRegionsCount=*/1);
+    Block &conditionalCaseBlock =
+        conditionalMatch.getCaseRegions().front().emplaceBlock();
+    Block &conditionalElseBlock =
+        conditionalMatch.getElseRegion().emplaceBlock();
+    builder.setInsertionPointToStart(&conditionalCaseBlock);
+
     SmallVector<ArmEntry, 8> clauseArms;
     for (const ArmEntry &arm : arms) {
       size_t failureIndex = clauseArms.size() + arm.clauses.size();
@@ -4752,11 +4770,7 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
 
     auto emitArmChain = [&](auto &self, size_t armIndex) -> ParseResult {
       if (armIndex == clauseArms.size()) {
-        if (elseBodyCursor) {
-          elseBodyCursor->restore(getLexer());
-          if (failed(parseLocalScopeSuite(curIndent)))
-            return failure();
-        }
+        HLCF::MatchNextOp::create(builder, ifLoc);
         return success();
       }
 
@@ -4792,7 +4806,8 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
         builder.setInsertionPointToStart(&elseBlock);
         if (failed(self(self, arm.failureIndex)))
           return failure();
-        HLCF::YieldOp::create(builder, arm.keywordLoc);
+        if (!builder.getInsertionBlock()->mightHaveTerminator())
+          HLCF::YieldOp::create(builder, arm.keywordLoc);
         builder.setInsertionPointAfter(ifOp);
         return success();
       }
@@ -4855,13 +4870,26 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
       builder.setInsertionPointToStart(&matchElseBlock);
       if (failed(self(self, arm.failureIndex)))
         return failure();
-      HLCF::YieldOp::create(builder, arm.keywordLoc);
+      if (!builder.getInsertionBlock()->mightHaveTerminator())
+        HLCF::YieldOp::create(builder, arm.keywordLoc);
       builder.setInsertionPointAfter(matchOp);
       return success();
     };
 
     if (failed(emitArmChain(emitArmChain, 0)))
       return failure();
+    HLCF::MatchCompleteOp::create(builder, ifLoc);
+
+    builder.setInsertionPointToStart(&conditionalElseBlock);
+    if (elseBodyCursor) {
+      elseBodyCursor->restore(getLexer());
+      if (failed(parseLocalScopeSuite(curIndent)))
+        return failure();
+    }
+    if (!builder.getInsertionBlock()->mightHaveTerminator())
+      HLCF::YieldOp::create(builder, ifLoc);
+
+    builder.setInsertionPointAfter(conditionalMatch);
     afterCursor.restore(getLexer());
     return success();
   }
