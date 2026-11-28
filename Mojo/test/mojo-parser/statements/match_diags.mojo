@@ -50,6 +50,18 @@ def match_tuple_var_binding_requires_copy(
         x^.consume()
 
 
+def make_linear_pair() -> Tuple[SomeLinearType, SomeLinearType]:
+    return SomeLinearType(), SomeLinearType()
+
+
+def match_mixed_ref_var_binding_requires_copy():
+    match make_linear_pair():
+    # A reference binding keeps the temporary tuple storage alive.
+    # expected-error @+1 {{value of type 'SomeLinearType' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'}}
+    case (var value, ref reference):
+        _ = reference
+
+
 def match_guarded_tuple_var_binding_requires_copy(
     var pair: Tuple[SomeLinearType, SomeLinearType], somecond: Bool
 ):

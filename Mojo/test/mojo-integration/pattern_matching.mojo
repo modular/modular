@@ -174,6 +174,22 @@ def take_transferred_linear_payload_pair() -> Int:
     return left^.take() + right^.take()
 
 
+def make_string_pair() -> Tuple[String, String]:
+    return "a", "b"
+
+
+def exercise_mixed_tuple_bindings():
+    match make_string_pair():
+        case (var owned, ref reference):
+            print("mixed match:", owned, reference)
+
+    (ref reference, var owned) = make_string_pair()
+    print("mixed destructure:", reference, owned)
+
+    for (ref index), (var item) in enumerate([7, 8]):
+        print("mixed loop:", index, item)
+
+
 def classify_int(x: Int) -> String:
     match x:
         case 0:
@@ -582,6 +598,12 @@ def test_tuples_and_structs():
     print(classify_point(Point(0, 8)))
     # CHECK: point:9,1
     print(classify_point(Point(9, 1)))
+
+    # CHECK: mixed match: a b
+    # CHECK-NEXT: mixed destructure: a b
+    # CHECK-NEXT: mixed loop: 0 7
+    # CHECK-NEXT: mixed loop: 1 8
+    exercise_mixed_tuple_bindings()
 
 
 def test_lists():

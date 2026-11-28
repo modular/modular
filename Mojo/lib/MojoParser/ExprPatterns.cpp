@@ -1387,6 +1387,16 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
       rootType.getParamBindings().size() == 2
           ? sugarDynCastIfPresent<ParamListAttr>(rootType.getParamBindings()[0])
           : ParamListAttr();
+  // Splitting an owned tuple disarms its aggregate storage. A binding such as
+  // `(var value, ref reference)` must instead keep that storage alive for the
+  // reference, so let normal binding conversion copy `value` when possible.
+  if (tupleElements &&
+      llvm::any_of(bindings, [](const PatternBoundName &binding) {
+        return binding.bindingKind == PatternDeclKind::kRef ||
+               binding.bindingKind == PatternDeclKind::kBind;
+      }))
+    return success();
+
   // The children's paths hang off `ownerParent`: the subject for a tuple, its
   // payload for an enum.
   const PatternPath *ownerParent = rootPath;
