@@ -30,6 +30,7 @@ from std.utils.numerics import get_accum_type
 from internal_utils.fp8_utils import compute_dynamic_fp8_scale, fp8_quantize
 
 from algorithm import rowwise
+from algorithm.gpu.rowwise import WarpReducer
 from algorithm.rowwise import strided_load
 from algorithm.rowwise_types import ReduceTier, at_axis
 from nn._ragged_utils import get_batch_from_row_offsets
@@ -332,6 +333,52 @@ def layer_norm[
         num_phases=2,
         computationally_expensive=True,
     ](body, shape, context)
+
+
+@inline(.always)
+def layer_norm_warp_lane[
+    dtype: DType, //, width: Int, warps_per_block: Int
+](
+    x: SIMD[dtype, width],
+    gamma: SIMD[dtype, width],
+    beta: SIMD[dtype, width],
+    epsilon: Scalar[dtype],
+) -> SIMD[dtype, width]:
+    """Normalizes one lane's `width` channels of a row that one warp holds,
+    `width` channels a lane, as `layer_norm`'s warp tier does.
+
+    This is that tier's arithmetic step for step (the `Welford` fold, the lane
+    collapse, the `WarpReducer` butterfly, then the normalize), so a kernel
+    that holds a row this way gets the bits `layer_norm` stores. A row of
+    `WARP_SIZE * width` channels takes this tier at every row count. Every
+    lane of the warp must call it.
+
+    Parameters:
+        dtype: The row's dtype (inferred).
+        width: Channels per lane.
+        warps_per_block: Warps in the launching block.
+
+    Args:
+        x: This lane's channels of the row.
+        gamma: The norm's scale at those channels.
+        beta: The norm's shift at those channels.
+        epsilon: The norm's epsilon, in the row's dtype as `layer_norm` takes
+            it.
+
+    Returns:
+        This lane's channels of the normed row.
+    """
+    comptime accum = get_accum_type[dtype]()
+    var state = Welford[accum, width]()
+    state.accumulate[accum, width](x.cast[accum]())
+    var single = state.reduce()
+    single.join_parallel(WarpReducer[warps_per_block]())
+    var stats = Welford[accum, width](single)
+    var inv = rsqrt(stats.M2 / stats.count + epsilon.cast[accum]())
+    var out = (x.cast[accum]() - stats.mean.slice[width]()) * inv.slice[
+        width
+    ]() * gamma.cast[accum]() + beta.cast[accum]()
+    return out.cast[dtype]()
 
 
 # ===----------------------------------------------------------------------=== #

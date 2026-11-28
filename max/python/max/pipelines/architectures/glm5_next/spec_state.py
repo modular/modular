@@ -250,6 +250,9 @@ def seed_tails(
                 capture.cache_lengths,
                 capture.slot_idx,
                 capture.kpool,
+                k_norm_weight=capture.k_norm_weight,
+                k_norm_bias=capture.k_norm_bias,
+                k_norm_epsilon=capture.k_norm_epsilon,
             )
 
     F.call_on_mesh(seed, mesh)(PerShard(captures), rows, offsets)

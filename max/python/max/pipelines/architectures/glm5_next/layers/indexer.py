@@ -32,6 +32,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import math
+from typing import TypedDict
 
 from max import functional as F
 from max import tree
@@ -59,7 +60,7 @@ from max.nn.quant_config import (
     WeightScaleSpec,
 )
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated, Sharded
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Sharded
 from max.tensor.sharding.action import PerShard
 
 from ..model_config import Glm5NextConfig
@@ -74,6 +75,36 @@ __all__ = [
     "indexer_act_quant_config",
     "select_pooled",
 ]
+
+
+_KPOOL_KNORM_HEAD_DIM = 128
+"""The key width the k-pool kernels can norm keys at: one warp pass of four
+channels a lane, the layout of the norm's own kernel there."""
+
+
+def _on_sm100(mesh: DeviceMesh) -> bool:
+    """Returns whether ``mesh`` runs on SM100 GPUs."""
+    return (
+        not any(device.is_host for device in mesh.devices) and _is_sm10x_gpu()
+    )
+
+
+class _KNormArgs(TypedDict):
+    """Key-norm arguments for the k-pool calls, ``None`` for normed keys."""
+
+    k_norm_weight: Tensor | None
+    k_norm_bias: Tensor | None
+    k_norm_epsilon: float | None
+
+
+def _kpool_norms_keys(mesh: DeviceMesh, head_dim: int) -> bool:
+    """Returns whether the k-pool kernels norm the keys themselves.
+
+    They do on SM100 at the key width whose norm they reproduce bit for bit,
+    so neither the norm nor a copy of the gate scores runs as a launch of its
+    own.
+    """
+    return _on_sm100(mesh) and head_dim == _KPOOL_KNORM_HEAD_DIM
 
 
 @tree.dataclass(frozen=True)
@@ -114,6 +145,9 @@ class _Pooling:
     pools_selected: int
     always_select_tail: bool
     quant_config: QuantConfig
+    k_norm_epsilon: float | None = None
+    """The key norm's epsilon when the k-pool kernels norm the keys, so
+    ``select_pooled`` takes raw ones; ``None`` when the keys arrive normed."""
 
 
 def select_pooled(
@@ -131,13 +165,17 @@ def select_pooled(
     pooling: _Pooling,
     seed_row_offsets: Tensor | None = None,
     capture: CaptureSink[KpoolTailReplayInputs] | None = None,
+    k_norm_weight: Tensor | None = None,
+    k_norm_bias: Tensor | None = None,
 ) -> Tensor:
     """Returns ``[total_tokens, index_topk + index_kpool - 1]`` positions.
 
     Every tensor is one device's: the ring, the cache and the row offsets
     are that device's own. ``seed_row_offsets`` replaces the tail seed's
     row offsets, and ``capture`` collects the seed's inputs; see
-    :class:`TailDeferral`.
+    :class:`TailDeferral`. With ``pooling.k_norm_epsilon`` set, ``k`` holds
+    raw keys, which the k-pool kernels layer-norm with ``k_norm_weight`` and
+    ``k_norm_bias``.
     """
     p = pooling
     kpool = p.kpool
@@ -145,6 +183,11 @@ def select_pooled(
     cache_lengths = cache.cache_lengths
     slot_idx = layer_rows(tail_rows, tail_layer)
     ape = ape.cast(DType.float32)
+    k_norm = _KNormArgs(
+        k_norm_weight=k_norm_weight,
+        k_norm_bias=k_norm_bias,
+        k_norm_epsilon=p.k_norm_epsilon,
+    )
 
     # Every pool this call completes, closed from the ring or built from new
     # tokens, is pooled, quantized and cached in one launch. It reads the ring
@@ -160,6 +203,7 @@ def select_pooled(
         layer_idx,
         kpool,
         p.quant_config.scales_granularity_mnk[2],
+        **k_norm,
     )
     mla_kpool_seed_tail(
         tail,
@@ -169,6 +213,7 @@ def select_pooled(
         cache_lengths,
         slot_idx,
         kpool,
+        **k_norm,
     )
     if capture is not None:
         capture.items.append(
@@ -179,6 +224,7 @@ def select_pooled(
                 slot_idx=slot_idx,
                 cache_lengths=cache_lengths,
                 kpool=kpool,
+                **k_norm,
             )
         )
 
@@ -276,7 +322,10 @@ class PooledIndexer(Module[..., Tensor]):
     ) -> Tensor:
         """Indexes ``x`` and returns the top-k pool picks per token."""
         q = self.wq_b(qr).reshape((-1, self.n_heads, self.head_dim))
-        k = self.k_norm(self.wk(x))
+        k = self.wk(x)
+        norm_in_kpool = _kpool_norms_keys(x.mesh, self.head_dim)
+        if not norm_in_kpool:
+            k = self.k_norm(k)
         q_fp8, q_scale = act_quant(q, self.quant_config)
         # The scoring weights are projected in float32.
         proj = self.weights_proj.weight
@@ -291,6 +340,7 @@ class PooledIndexer(Module[..., Tensor]):
             pools_selected=self.pools_selected,
             always_select_tail=self.always_select_tail,
             quant_config=self.quant_config,
+            k_norm_epsilon=self.k_norm.eps if norm_in_kpool else None,
         )
         # Under tensor parallelism every device selects the same positions
         # from its own copy of the cache and ring; a data-parallel replica
@@ -326,6 +376,8 @@ class PooledIndexer(Module[..., Tensor]):
                 if deferral is None
                 else PerShard(CaptureSink(c) for c in deferral.captures)
             ),
+            k_norm_weight=self.k_norm.weight if norm_in_kpool else None,
+            k_norm_bias=self.k_norm.bias if norm_in_kpool else None,
         )
 
 
@@ -361,9 +413,7 @@ def act_quant(
     x = x.reshape((-1, head_dim))
     assert int(head_dim) % block_size == 0
 
-    pow2_scales = (
-        not any(device.is_host for device in x.mesh.devices) and _is_sm10x_gpu()
-    )
+    pow2_scales = _on_sm100(x.mesh)
     x_q, x_scales = quantize_dynamic_scaled_float8(
         x,
         quant_config.input_scale,

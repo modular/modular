@@ -157,13 +157,18 @@ comptime logger = Logger()
 from std.utils import IndexList
 
 # ===-----------------------------------------------------------------------===#
+from builtin_kernels.rowwise_normalization import layer_norm_warp_lane
+from max.gpu import WARP_SIZE, lane_id
 from nn.attention.gpu.mla_index_kpool import (
     kpool_append_ragged_paged,
+    kpool_append_ragged_paged_knorm,
     kpool_compress_kernel,
     KPOOL_EXPAND_BLOCK_SIZE,
+    KPOOL_KNORM_LANE,
     kpool_expand_topk_kernel,
     kpool_ring_close_kernel,
     kpool_seed_tail_kernel,
+    kpool_seed_tail_knorm,
     kpool_tail_update_kernel,
 )
 
@@ -495,6 +500,156 @@ struct MLAKPoolSeedTail:
         )
 
 
+@inline(.always)
+def _kpool_normed_key_lane[
+    dtype: DType, //, head_dim: Int
+](
+    k: Some[Loadable],
+    gamma: TileTensor[dtype, ...],
+    beta: TileTensor[dtype, ...],
+    epsilon: Scalar[dtype],
+    row: Int,
+) -> SIMD[dtype, KPOOL_KNORM_LANE]:
+    """Returns the calling lane's channels of key `row`, layer-normed.
+
+    Lane `l` of the calling warp gets channels `[KPOOL_KNORM_LANE * l,
+    KPOOL_KNORM_LANE * (l + 1))`, with the bits `mo.reduce.layer_norm` stores
+    for them (`layer_norm_warp_lane`). Every lane of the warp must call it.
+
+    Parameters:
+        dtype: The keys' dtype (inferred).
+        head_dim: Channels per key, `WARP_SIZE * KPOOL_KNORM_LANE`.
+
+    Args:
+        k: The raw keys' access-enabled fused view, `[total_tokens,
+            head_dim]`, in `dtype`.
+        gamma: The norm's scale, `[head_dim]`.
+        beta: The norm's shift, `[head_dim]`.
+        epsilon: The norm's epsilon, in the keys' dtype.
+        row: The key to norm.
+
+    Returns:
+        This lane's channels of the normed key.
+    """
+    comptime assert (
+        head_dim == WARP_SIZE * KPOOL_KNORM_LANE
+    ), "a key is one warp pass of KPOOL_KNORM_LANE channels a lane"
+    var col = Int(lane_id()) * KPOOL_KNORM_LANE
+    return layer_norm_warp_lane[
+        width=KPOOL_KNORM_LANE, warps_per_block=head_dim // WARP_SIZE
+    ](
+        rebind[SIMD[dtype, KPOOL_KNORM_LANE]](
+            k.load[width=KPOOL_KNORM_LANE, element_alignment=KPOOL_KNORM_LANE](
+                Coord(row, col)
+            )
+        ),
+        gamma.load[width=KPOOL_KNORM_LANE](Coord(col)),
+        beta.load[width=KPOOL_KNORM_LANE](Coord(col)),
+        epsilon,
+    )
+
+
+@extensibility.register("attention.mla.kpool.seed_tail.knorm")
+struct MLAKPoolSeedTailKNorm:
+    """Registers the `attention.mla.kpool.seed_tail.knorm` graph op with the
+    graph compiler.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        head_dim: Int,
+        kpool: Int,
+    ](
+        # Mutated in place; see `MLAKPoolSeedTail`.
+        tail: Some[MutableInput & Tensor],
+        k: Some[Input & Fused & LoadAccess & Tensor],
+        gate: Some[Input & Fused & LoadAccess & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        cache_lengths: Some[Input & Tensor],
+        slot_idx: Some[Input & Tensor],
+        k_gamma: Some[Input & Tensor],
+        k_beta: Some[Input & Tensor],
+        k_epsilon: Float32,
+        ctx: DeviceContext,
+    ) raises:
+        """Stashes a call's trailing keys, layer-normed in the kernel, and
+        their gate scores in the tail ring.
+
+        Stores what `attention.mla.kpool.seed_tail` stores given
+        `layer_norm(k)`; see `kpool_seed_tail_knorm`. `k` and `gate` are fused
+        inputs, so slices of one projection reach it as views.
+
+        Parameters:
+            head_dim: Channels per key; also the kernel's block width.
+            kpool: Tokens per pool.
+
+        Args:
+            tail: Persistent slot-indexed ring `[max_slots, 2, kpool,
+                head_dim]`, mutated in place.
+            k: Raw indexer keys `[total_tokens, head_dim]`.
+            gate: Per-token gate scores `[total_tokens, head_dim]`.
+            input_row_offsets: Token row offsets per request `[batch + 1]`.
+            cache_lengths: Cached tokens per request `[batch]`.
+            slot_idx: Ring slot per request `[batch]`.
+            k_gamma: The key norm's scale `[head_dim]`.
+            k_beta: The key norm's shift `[head_dim]`.
+            k_epsilon: The key norm's epsilon.
+            ctx: Device context for GPU execution.
+        """
+        comptime dtype = type_of(k).dtype
+        comptime assert conforms_to(type_of(tail), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(cache_lengths), TileTensorable)
+        comptime assert conforms_to(type_of(slot_idx), TileTensorable)
+        comptime assert conforms_to(type_of(k_gamma), TileTensorable)
+        comptime assert conforms_to(type_of(k_beta), TileTensorable)
+        comptime assert type_of(tail).rank == 4
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(gate).rank == 2
+        comptime assert type_of(gate).dtype == dtype
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(cache_lengths).rank == 1
+        comptime assert type_of(slot_idx).rank == 1
+        comptime assert type_of(k_gamma).rank == 1
+        comptime assert type_of(k_beta).rank == 1
+        comptime assert conforms_to(type_of(k), UnsafeFusedView)
+        comptime assert conforms_to(type_of(gate), UnsafeFusedView)
+        var k_view = unsafe_fused_view(k)
+        comptime assert conforms_to(type_of(k_view), Loadable)
+        var gate_view = unsafe_fused_view(gate)
+        comptime assert conforms_to(type_of(gate_view), Loadable)
+        var gamma_tt = k_gamma.to_tile_tensor[dtype]()
+        var beta_tt = k_beta.to_tile_tensor[dtype]()
+        var epsilon = k_epsilon.cast[dtype]()
+
+        @inline(.always)
+        def k_norm_fn(
+            row: Int,
+        ) {var k_view, var gamma_tt, var beta_tt, var epsilon} -> SIMD[
+            dtype, KPOOL_KNORM_LANE
+        ]:
+            return _kpool_normed_key_lane[head_dim=head_dim](
+                k_view, gamma_tt, beta_tt, epsilon, row
+            )
+
+        @inline(.always)
+        def gate_fn(row: Int, c: Int) {var gate_view} -> Scalar[dtype]:
+            return rebind[Scalar[dtype]](
+                gate_view.load[width=1, element_alignment=1](Coord(row, c))
+            )
+
+        kpool_seed_tail_knorm[head_dim=head_dim, kpool=kpool](
+            tail.to_tile_tensor[dtype](),
+            k_norm_fn,
+            gate_fn,
+            input_row_offsets.to_tile_tensor[.uint32]().as_imm(),
+            cache_lengths.to_tile_tensor[.uint32]().as_imm(),
+            slot_idx.to_tile_tensor[.uint32]().as_imm(),
+            ctx,
+        )
+
+
 @extensibility.register("attention.mla.kpool.ring_close")
 struct MLAKPoolRingClose:
     """Registers the `attention.mla.kpool.ring_close` graph op with the graph
@@ -761,6 +916,178 @@ struct MLAKPoolAppendPaged:
             slot_idx.to_tile_tensor[.uint32]().as_imm(),
             k_collection.get_key_cache(Int(layer_idx)),
             scale_ub,
+            ctx,
+        )
+
+
+@extensibility.register("attention.mla.kpool.append.paged.knorm")
+struct MLAKPoolAppendPagedKNorm:
+    """Registers the `attention.mla.kpool.append.paged.knorm` graph op with the
+    graph compiler.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        head_dim: Int,
+        kpool: Int,
+        quantization_granularity: Int,
+    ](
+        # Read only; see `MLAKPoolAppendPaged`.
+        tail: Some[MutableInput & Tensor],
+        k: Some[Input & Fused & LoadAccess & Tensor],
+        gate: Some[Input & Fused & LoadAccess & Tensor],
+        ape: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        slot_idx: Some[Input & Tensor],
+        scale_ub: Float32,
+        kv_blocks: Some[MutableInput & Tensor],
+        page_stride: Some[Input & Tensor],
+        cache_lengths: Some[Input & Tensor],
+        kv_lookup_table: Some[Input & Tensor],
+        max_prompt_length: Some[Input & Tensor],
+        max_cache_length: Some[Input & Tensor],
+        k_scales_blocks: Some[MutableInput & Tensor],
+        scales_page_stride: Some[Input & Tensor],
+        k_scales_lookup_table: Some[Input & Tensor],
+        layer_idx: UInt32,
+        k_gamma: Some[Input & Tensor],
+        k_beta: Some[Input & Tensor],
+        k_epsilon: Float32,
+        ctx: DeviceContext,
+    ) raises:
+        """Pools, FP8-quantizes and caches every k-pool this call completes,
+        layer-norming the raw keys in the kernel.
+
+        Writes the bytes `attention.mla.kpool.append.paged` writes given
+        `layer_norm(k)`; see `kpool_append_ragged_paged_knorm`. `k` and `gate`
+        are fused inputs, so slices of one projection reach it as views.
+
+        Parameters:
+            head_dim: Channels per key; also the kernel's block width.
+            kpool: Tokens per pool.
+            quantization_granularity: Cache values per scale.
+
+        Args:
+            tail: Persistent slot-indexed ring `[max_slots, 2, kpool,
+                head_dim]`. Read only.
+            k: This call's raw keys `[total_tokens, head_dim]`.
+            gate: This call's gate scores `[total_tokens, head_dim]`.
+            ape: Within-pool position embedding `[kpool, head_dim]`, float32.
+            input_row_offsets: Token row offsets per request `[batch + 1]`.
+            slot_idx: Ring slot per request `[batch]`.
+            scale_ub: Upper bound on a pool's max-abs before its scale.
+            kv_blocks: The pooled key cache's pages.
+            page_stride: Page stride of `kv_blocks`.
+            cache_lengths: Cached-prefix length per request `[batch]`.
+            kv_lookup_table: Page table.
+            max_prompt_length: Longest new-token count in the batch.
+            max_cache_length: Longest cached prefix in the batch.
+            k_scales_blocks: The pooled key cache's scale pages.
+            scales_page_stride: Page stride of `k_scales_blocks`.
+            k_scales_lookup_table: Scale page table.
+            layer_idx: The layer's index in the cache.
+            k_gamma: The key norm's scale `[head_dim]`.
+            k_beta: The key norm's shift `[head_dim]`.
+            k_epsilon: The key norm's epsilon.
+            ctx: Device context for GPU execution.
+        """
+        comptime dtype = type_of(k).dtype
+        comptime assert conforms_to(type_of(tail), TileTensorable)
+        comptime assert conforms_to(type_of(ape), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(slot_idx), TileTensorable)
+        comptime assert conforms_to(type_of(k_gamma), TileTensorable)
+        comptime assert conforms_to(type_of(k_beta), TileTensorable)
+        comptime assert type_of(tail).rank == 4
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(gate).rank == 2
+        comptime assert type_of(gate).dtype == dtype
+        comptime assert type_of(ape).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(k_gamma).rank == 1
+        comptime assert type_of(k_beta).rank == 1
+        comptime assert conforms_to(type_of(kv_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(page_stride), TileTensorable)
+        comptime assert conforms_to(type_of(cache_lengths), TileTensorable)
+        comptime assert conforms_to(type_of(kv_lookup_table), TileTensorable)
+        comptime assert conforms_to(type_of(max_prompt_length), TileTensorable)
+        comptime assert conforms_to(type_of(max_cache_length), TileTensorable)
+        comptime assert conforms_to(type_of(k_scales_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(scales_page_stride), TileTensorable)
+        comptime assert conforms_to(
+            type_of(k_scales_lookup_table), TileTensorable
+        )
+        comptime assert type_of(slot_idx).rank == 1
+        comptime assert type_of(kv_blocks).rank == 6
+        comptime assert type_of(k_scales_blocks).rank == 6
+        comptime cache_dtype = type_of(kv_blocks).dtype
+        comptime scale_dtype = type_of(k_scales_blocks).dtype
+        comptime page_size = type_of(kv_blocks)._shape_types[3].static_value
+        comptime cache_head_dim = type_of(kv_blocks)._shape_types[
+            5
+        ].static_value
+        comptime num_heads = type_of(kv_blocks)._shape_types[4].static_value
+        comptime is_mla = type_of(kv_blocks)._shape_types[1].static_value == 1
+        comptime kv_params = KVCacheStaticParams(
+            num_heads, cache_head_dim, is_mla
+        )
+
+        var k_collection = generic_get_paged_cache_with_scales[
+            cache_dtype,
+            scale_dtype,
+            kv_params,
+            page_size,
+            quantization_granularity,
+        ](
+            _mut_pointer_tile(kv_blocks.to_tile_tensor[cache_dtype]()),
+            _imm_pointer_tile(page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(cache_lengths.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(kv_lookup_table.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(max_prompt_length.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(max_cache_length.to_tile_tensor[.uint32]()),
+            _mut_pointer_tile(k_scales_blocks.to_tile_tensor[scale_dtype]()),
+            _imm_pointer_tile(scales_page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(k_scales_lookup_table.to_tile_tensor[.uint32]()),
+        )
+
+        comptime assert conforms_to(type_of(k), UnsafeFusedView)
+        comptime assert conforms_to(type_of(gate), UnsafeFusedView)
+        var k_view = unsafe_fused_view(k)
+        comptime assert conforms_to(type_of(k_view), Loadable)
+        var gate_view = unsafe_fused_view(gate)
+        comptime assert conforms_to(type_of(gate_view), Loadable)
+        var gamma_tt = k_gamma.to_tile_tensor[dtype]()
+        var beta_tt = k_beta.to_tile_tensor[dtype]()
+        var epsilon = k_epsilon.cast[dtype]()
+
+        @inline(.always)
+        def k_norm_fn(
+            row: Int,
+        ) {var k_view, var gamma_tt, var beta_tt, var epsilon} -> SIMD[
+            dtype, KPOOL_KNORM_LANE
+        ]:
+            return _kpool_normed_key_lane[head_dim=head_dim](
+                k_view, gamma_tt, beta_tt, epsilon, row
+            )
+
+        @inline(.always)
+        def gate_fn(row: Int, c: Int) {var gate_view} -> Scalar[dtype]:
+            return rebind[Scalar[dtype]](
+                gate_view.load[width=1, element_alignment=1](Coord(row, c))
+            )
+
+        kpool_append_ragged_paged_knorm[head_dim=head_dim, kpool=kpool](
+            tail.to_tile_tensor[dtype]().as_imm(),
+            k_norm_fn,
+            gate_fn,
+            ape.to_tile_tensor[.float32]().as_imm(),
+            input_row_offsets.to_tile_tensor[.uint32]().as_imm(),
+            cache_lengths.to_tile_tensor[.uint32]().as_imm(),
+            slot_idx.to_tile_tensor[.uint32]().as_imm(),
+            k_collection.get_key_cache(Int(layer_idx)),
+            scale_ub,
+            Int(k.shape()[0].value()),
             ctx,
         )
 

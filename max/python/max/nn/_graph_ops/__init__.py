@@ -5015,6 +5015,9 @@ def mla_kpool_seed_tail(
     cache_lengths: TensorValue,
     slot_idx: TensorValue,
     kpool: int,
+    k_norm_weight: TensorValue | None = None,
+    k_norm_bias: TensorValue | None = None,
+    k_norm_epsilon: float | None = None,
 ) -> None:
     """Stashes a prefill chunk's trailing tokens into the tail ring.
 
@@ -5029,17 +5032,26 @@ def mla_kpool_seed_tail(
         tail: Persistent slot-indexed ring, mutated in place, dtype of
             ``k``, ``[max_slots, 2, kpool, head_dim]``. Index 0 holds keys,
             index 1 holds gate scores.
-        k: Layer-normed indexer keys, ``[total_tokens, head_dim]``.
+        k: Indexer keys, ``[total_tokens, head_dim]``: layer-normed, or
+            raw with the key norm given.
         gate: Per-token gate scores, ``[total_tokens, head_dim]``, same dtype
             as ``k``.
         input_row_offsets: Token row offsets per request, ``[batch + 1]``.
         cache_lengths: Cached-prefix length per request, ``[batch]``.
         slot_idx: Ring slot per request, ``[batch]`` uint32.
         kpool: Tokens per pool.
+        k_norm_weight: The key norm's scale, ``[head_dim]`` in ``k``'s dtype,
+            given with ``k_norm_bias`` and ``k_norm_epsilon`` for raw keys.
+            The kernel then layer-norms each key itself and stores the bits
+            :func:`~max.graph.ops.layer_norm` gives in ``k``'s dtype; it
+            does so for 128-channel keys. ``None`` takes ``k`` as normed.
+        k_norm_bias: The key norm's shift, ``[head_dim]``.
+        k_norm_epsilon: The key norm's epsilon.
 
     Raises:
-        ValueError: If ``kpool`` is not positive or the operand ranks or
-            head dims disagree.
+        ValueError: If ``kpool`` is not positive, if the operand ranks or
+            head dims disagree, or if the key norm is given in part, in the
+            wrong shape or dtype, or for keys other than 128 channels wide.
     """
     if kpool < 1:
         raise ValueError(f"kpool must be at least 1, got {kpool}")
@@ -5057,19 +5069,61 @@ def mla_kpool_seed_tail(
             f"k and gate must share dtype, got {k.dtype} and {gate.dtype}"
         )
 
+    values: list[Value[Any]] = [
+        tail,
+        k,
+        gate,
+        input_row_offsets,
+        cache_lengths,
+        slot_idx,
+    ]
+    op_name = "attention.mla.kpool.seed_tail"
+    if any(x is not None for x in (k_norm_weight, k_norm_bias, k_norm_epsilon)):
+        values += _kpool_key_norm_operands(
+            k, k_norm_weight, k_norm_bias, k_norm_epsilon
+        )
+        op_name += ".knorm"
     ops.inplace_custom(
-        "attention.mla.kpool.seed_tail",
+        op_name,
         device=k.device,
-        values=[
-            tail,
-            k,
-            gate,
-            input_row_offsets,
-            cache_lengths,
-            slot_idx,
-        ],
+        values=values,
         parameters={"head_dim": int(k.shape[1]), "kpool": kpool},
     )
+
+
+def _kpool_key_norm_operands(
+    k: TensorValue,
+    weight: TensorValue | None,
+    bias: TensorValue | None,
+    epsilon: float | None,
+) -> list[Value[Any]]:
+    """Returns the ``.knorm`` k-pool ops' trailing key-norm operands.
+
+    Raises:
+        ValueError: If any of ``weight``, ``bias`` and ``epsilon`` is
+            missing, if the weights are not ``[head_dim]`` in ``k``'s dtype,
+            or if the keys are not 128 channels wide.
+    """
+    if weight is None or bias is None or epsilon is None:
+        raise ValueError(
+            "A key norm needs k_norm_weight, k_norm_bias and k_norm_epsilon."
+        )
+    _check_rank(1, k_norm_weight=weight, k_norm_bias=bias)
+    _check_dtype(k.dtype, k_norm_weight=weight, k_norm_bias=bias)
+    if weight.shape[0] != k.shape[1] or bias.shape[0] != k.shape[1]:
+        raise ValueError(
+            f"The key norm's weights must be [{k.shape[1]}], got"
+            f" {weight.shape} and {bias.shape}."
+        )
+    if k.shape[1] != 128:
+        raise ValueError(
+            f"The k-pool kernels norm 128-channel keys, got {k.shape[1]}."
+        )
+    return [
+        weight,
+        bias,
+        ops.constant(epsilon, DType.float32, device=DeviceRef.CPU()),
+    ]
 
 
 def mla_kpool_ring_close(
@@ -5215,6 +5269,9 @@ def mla_kpool_append(
     kpool: int,
     quantization_granularity: int,
     scale_ub: float = 1200.0,
+    k_norm_weight: TensorValue | None = None,
+    k_norm_bias: TensorValue | None = None,
+    k_norm_epsilon: float | None = None,
 ) -> None:
     """Pools, FP8-quantizes and caches every k-pool this call completes.
 
@@ -5232,7 +5289,8 @@ def mla_kpool_append(
     Args:
         tail: Persistent slot-indexed ring, dtype of ``k``, ``[max_slots, 2,
             kpool, head_dim]``.
-        k: This call's layer-normed keys, ``[total_tokens, head_dim]``.
+        k: This call's keys, ``[total_tokens, head_dim]``: layer-normed, or
+            raw with the key norm given.
         gate: This call's gate scores, ``[total_tokens, head_dim]``, same
             dtype as ``k``.
         ape: Within-pool position embedding, ``[kpool, head_dim]``, float32.
@@ -5243,10 +5301,18 @@ def mla_kpool_append(
         kpool: Tokens per pool.
         quantization_granularity: Cache values per scale.
         scale_ub: Upper bound on a pool's max-abs before its scale derives.
+        k_norm_weight: The key norm's scale, given with ``k_norm_bias`` and
+            ``k_norm_epsilon`` for raw keys, which the kernel layer-norms
+            itself; see :func:`mla_kpool_seed_tail`. The ring holds normed
+            keys either way.
+        k_norm_bias: The key norm's shift, ``[head_dim]``.
+        k_norm_epsilon: The key norm's epsilon.
 
     Raises:
         ValueError: If ``kpool`` is not positive, if the operand shapes or
-            dtypes disagree, or if the cache carries no scales.
+            dtypes disagree, if the cache carries no scales, or if the key
+            norm is given in part or does not fit the keys; see
+            :func:`mla_kpool_seed_tail`.
     """
     if kpool < 1:
         raise ValueError(f"kpool must be at least 1, got {kpool}")
@@ -5271,28 +5337,35 @@ def mla_kpool_append(
     ):
         raise ValueError("mla_kpool_append needs a cache with scales")
 
+    values: list[Value[Any]] = [
+        tail,
+        k,
+        gate,
+        ape,
+        input_row_offsets,
+        slot_idx,
+        ops.constant(scale_ub, DType.float32, device=DeviceRef.CPU()),
+        kv_collection.kv_blocks,
+        kv_collection.page_stride,
+        kv_collection.cache_lengths,
+        kv_collection.lookup_table,
+        kv_collection.max_prompt_length,
+        kv_collection.max_cache_length,
+        kv_collection.kv_scales,
+        kv_collection.scales_page_stride,
+        kv_collection.scales_lookup_table,
+        layer_idx,
+    ]
+    op_name = "attention.mla.kpool.append.paged"
+    if any(x is not None for x in (k_norm_weight, k_norm_bias, k_norm_epsilon)):
+        values += _kpool_key_norm_operands(
+            k, k_norm_weight, k_norm_bias, k_norm_epsilon
+        )
+        op_name += ".knorm"
     ops.inplace_custom(
-        "attention.mla.kpool.append.paged",
+        op_name,
         device=k.device,
-        values=[
-            tail,
-            k,
-            gate,
-            ape,
-            input_row_offsets,
-            slot_idx,
-            ops.constant(scale_ub, DType.float32, device=DeviceRef.CPU()),
-            kv_collection.kv_blocks,
-            kv_collection.page_stride,
-            kv_collection.cache_lengths,
-            kv_collection.lookup_table,
-            kv_collection.max_prompt_length,
-            kv_collection.max_cache_length,
-            kv_collection.kv_scales,
-            kv_collection.scales_page_stride,
-            kv_collection.scales_lookup_table,
-            layer_idx,
-        ],
+        values=values,
         parameters={
             "head_dim": int(k.shape[1]),
             "kpool": kpool,
