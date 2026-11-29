@@ -171,13 +171,6 @@ def test_negative_std_raises() -> None:
         NormalDistribution(mean=100.0, std=-1.0)
 
 
-def test_normal_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("N(100, 1)")
-    assert isinstance(dist, NormalDistribution)
-    assert dist.mean == 100.0
-    assert dist.std == 1.0
-
-
 def test_samples_near_mean_std() -> None:
     np.random.seed(0)
     dist = NormalDistribution(mean=100.0, std=1.0)
@@ -201,13 +194,6 @@ def test_equal_bounds_returns_that_value() -> None:
     assert dist.sample_value() == 3.0
 
 
-def test_uniform_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("U(1, 10)")
-    assert isinstance(dist, UniformDistribution)
-    assert dist.lower == 1.0
-    assert dist.upper == 10.0
-
-
 def test_get_value_within_bounds() -> None:
     dist = UniformDistribution(lower=1.0, upper=10.0)
     for _ in range(100):
@@ -228,13 +214,6 @@ def test_discrete_uniform_lower_greater_than_upper_raises() -> None:
 def test_discrete_uniform_equal_bounds() -> None:
     dist = DiscreteUniformDistribution(lower=5, upper=5)
     assert dist.sample_value() == 5
-
-
-def test_discrete_uniform_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("DU(1, 10)")
-    assert isinstance(dist, DiscreteUniformDistribution)
-    assert dist.lower == 1
-    assert dist.upper == 10
 
 
 def test_discrete_uniform_returns_ints_within_bounds() -> None:
@@ -260,13 +239,6 @@ def test_nb_non_positive_n_raises() -> None:
         NegativeBinomialDistribution(n=0, p=0.5)
     with pytest.raises(ValueError, match="must be positive"):
         NegativeBinomialDistribution(n=-1, p=0.5)
-
-
-def test_nb_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("NB(3, 0.4)")
-    assert isinstance(dist, NegativeBinomialDistribution)
-    assert dist.n == 3
-    assert dist.p == 0.4
 
 
 def test_nb_samples_always_at_least_one() -> None:
@@ -330,13 +302,6 @@ def test_lognormal_negative_std_raises() -> None:
         LogNormalDistribution(mean=0.0, std=-1.0)
 
 
-def test_lognormal_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("LN(1, 0.5)")
-    assert isinstance(dist, LogNormalDistribution)
-    assert dist.mean == 1.0
-    assert dist.std == 0.5
-
-
 def test_lognormal_samples_positive() -> None:
     dist = LogNormalDistribution(mean=0.0, std=1.0)
     for _ in range(100):
@@ -355,6 +320,53 @@ def test_lognormal_samples_near_expected_mean() -> None:
 # ---------------------------------------------------------------------------
 # BaseDistribution.from_distribution_parameter
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("schema", "distribution_cls", "expected_fields"),
+    [
+        pytest.param(
+            "N(100, 1)",
+            NormalDistribution,
+            {"mean": 100.0, "std": 1.0},
+            id="normal",
+        ),
+        pytest.param(
+            "U(1, 10)",
+            UniformDistribution,
+            {"lower": 1.0, "upper": 10.0},
+            id="uniform",
+        ),
+        pytest.param(
+            "DU(1, 10)",
+            DiscreteUniformDistribution,
+            {"lower": 1, "upper": 10},
+            id="discrete_uniform",
+        ),
+        pytest.param(
+            "NB(3, 0.4)",
+            NegativeBinomialDistribution,
+            {"n": 3, "p": 0.4},
+            id="negative_binomial",
+        ),
+        pytest.param(
+            "LN(1, 0.5)",
+            LogNormalDistribution,
+            {"mean": 1.0, "std": 0.5},
+            id="lognormal",
+        ),
+    ],
+)
+def test_string_schema_parses_to_its_distribution(
+    schema: str,
+    distribution_cls: type[BaseDistribution],
+    expected_fields: dict[str, float],
+) -> None:
+    dist = BaseDistribution.from_distribution_parameter(schema)
+    assert isinstance(dist, distribution_cls)
+    assert {
+        name: getattr(dist, name) for name in expected_fields
+    } == expected_fields
 
 
 def test_unrecognized_string_raises() -> None:
