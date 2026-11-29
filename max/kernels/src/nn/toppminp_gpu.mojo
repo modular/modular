@@ -98,7 +98,7 @@ def topk_wrapper[
     var _in_buffer = in_buffer.unsafe_offset(batch_id * _num_elements)
 
     # # Allocate shared memory for the values and indices
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var topk_sram_storage = Array[TopK_2[input_type, largest], block_size](
         uninitialized=True
     )
@@ -332,28 +332,28 @@ def radix_sort_pairs_kernel[
             return
 
         # Shared mem declarations
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var s_counts_storage = Array[Int32, BLOCK_SIZE * NUM_BUCKETS](
             uninitialized=True
         )
         var s_counts = s_counts_storage.unsafe_ptr()
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var total_counts_storage = Array[Int32, NUM_BUCKETS](uninitialized=True)
         var total_counts = total_counts_storage.unsafe_ptr()
         # +1 extended size for descending
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var total_offsets_storage = Array[Int32, NUM_BUCKETS + 1](
             uninitialized=True
         )
         var total_offsets = total_offsets_storage.unsafe_ptr()
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var total_offsets_descending_storage = Array[Int32, NUM_BUCKETS](
             uninitialized=True
         )
         var total_offsets_descending = (
             total_offsets_descending_storage.unsafe_ptr()
         )
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var s_thread_offsets_storage = Array[Int32, BLOCK_SIZE * NUM_BUCKETS](
             uninitialized=True
         )
@@ -823,9 +823,9 @@ def _topp_minp_sampling_gpu[
 ](
     ctx: DeviceContext,
     p_thresholds: TileTensor[dtype, ...],
-    input_logits: TileTensor[dtype, address_space=.GENERIC, ...],
+    input_logits: TileTensor[dtype, address_space=.generic, ...],
     out_token_ids: TileTensor[
-        mut=True, out_idx_type, address_space=.GENERIC, ...
+        mut=True, out_idx_type, address_space=.generic, ...
     ],
     temperature: Scalar[dtype] = 1,
 ) raises:
@@ -1047,9 +1047,9 @@ def top_p_sampling_gpu[
 ](
     ctx: DeviceContext,
     top_ps: TileTensor[dtype, ...],
-    input_logits: TileTensor[dtype, address_space=.GENERIC, ...],
+    input_logits: TileTensor[dtype, address_space=.generic, ...],
     out_token_ids: TileTensor[
-        mut=True, out_idx_type, address_space=.GENERIC, ...
+        mut=True, out_idx_type, address_space=.generic, ...
     ],
     temperature: Scalar[dtype] = 1,
 ) raises:
@@ -1078,10 +1078,10 @@ def min_p_sampling_gpu[
     use_max_threshold: Bool = False,
 ](
     ctx: DeviceContext,
-    min_ps: TileTensor[dtype, address_space=.GENERIC, ...],
-    input_logits: TileTensor[dtype, address_space=.GENERIC, ...],
+    min_ps: TileTensor[dtype, address_space=.generic, ...],
+    input_logits: TileTensor[dtype, address_space=.generic, ...],
     out_token_ids: TileTensor[
-        mut=True, out_idx_type, address_space=.GENERIC, ...
+        mut=True, out_idx_type, address_space=.generic, ...
     ],
     temperature: Scalar[dtype] = 1,
 ) raises:

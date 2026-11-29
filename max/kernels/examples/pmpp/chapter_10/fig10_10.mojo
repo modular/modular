@@ -34,7 +34,7 @@ def shared_memory_sum_reduction_kernel(
         output: Output scalar for the sum result.
     """
     # Allocate shared memory
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var input_s_storage = Array[Float32, BLOCK_DIM](uninitialized=True)
     var input_s = input_s_storage.unsafe_ptr()
 

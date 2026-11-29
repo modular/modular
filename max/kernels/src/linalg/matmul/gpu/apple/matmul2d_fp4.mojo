@@ -832,7 +832,7 @@ struct Matmul2dFp4[
         # TileTensor view so the cooperative decode store and the per-SG B read
         # are TileTensor indexed (`b_view[n, col]`), in-bounds by construction --
         # no raw SMEM pointer arithmetic.
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var b_sm_storage = Array[Scalar[Self.in_type], BN * BK](
             uninitialized=True
         )

@@ -26,12 +26,12 @@ def test_external_shared_mem(ctx: DeviceContext) raises:
     def dynamic_smem_kernel[
         data_origin: MutOrigin
     ](data: MutPointer[Float32, data_origin]):
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var sram_storage = Array[Float32, 16](uninitialized=True)
         var sram = sram_storage.unsafe_ptr()
         var dynamic_sram = external_memory[
             Float32,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=align_of[Float32](),
         ]()
         dynamic_sram[thread_idx.x] = Float32(thread_idx.x)
@@ -73,7 +73,7 @@ def large_dynamic_smem_kernel(data: MutPointer[Float32, MutUntrackedOrigin]):
     comptime last = LARGE_SMEM_BYTES // size_of[Float32]() - 16
     var dynamic_sram = external_memory[
         Float32,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[Float32](),
     ]()
     dynamic_sram[thread_idx.x] = Float32(thread_idx.x)

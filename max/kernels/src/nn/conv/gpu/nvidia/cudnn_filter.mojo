@@ -95,7 +95,7 @@ def _fcrs_to_krsc_row[
     contiguous elements) is read coalesced into shared memory and written
     back coalesced in KRSC order."""
     var smem = external_memory[
-        Scalar[dtype], address_space=.SHARED, alignment=16
+        Scalar[dtype], address_space=.shared, alignment=16
     ]()
     var n = channels * taps
     var base = Int(UInt32(block_idx.x) * n)

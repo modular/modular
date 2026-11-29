@@ -999,30 +999,30 @@ struct AMD4WaveMatmul[
 
         # === SMEM: 2 stages x 2 M-subtiles for A, 2 stages x 2 N-subtiles for B
         comptime a_half_layout = row_major[half_BM, BK]()
-        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
 
         comptime b_half_layout = row_major[half_BN, BK]()
-        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
 
@@ -1540,30 +1540,30 @@ struct AMD4WaveMatmul[
 
         # === SMEM: 2 stages x 2 M-subtiles for A, 2 stages x 2 N-subtiles for B
         comptime a_half_layout = row_major[half_BM, BK]()
-        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
 
         comptime b_half_layout = row_major[half_BN, BK]()
-        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
 

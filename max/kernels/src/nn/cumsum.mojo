@@ -317,7 +317,7 @@ def _row_scan_body[
         and Int(output.ptr) % wide_align == 0
     )
     var tile_total = stack_allocation[
-        1, Scalar[accum_type], address_space=AddressSpace.SHARED
+        1, Scalar[accum_type], address_space=AddressSpace.shared
     ]()
 
     var carry_in: Scalar[accum_type] = 0
@@ -524,7 +524,7 @@ def _row_chain_body[
         and Int(output.ptr) % wide_align == 0
     )
     var carry_box = stack_allocation[
-        1, Scalar[accum_type], address_space=AddressSpace.SHARED
+        1, Scalar[accum_type], address_space=AddressSpace.shared
     ]()
 
     var first = begin + tid * items

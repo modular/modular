@@ -53,16 +53,16 @@ def _kernel[
     comptime extent = (N - 1) * STRIDE + 1
     comptime storage_size = extent + 2 * GUARD
     var previous_storage = stack_allocation[
-        dtype=.float32, address_space=.LOCAL, alignment=16
+        dtype=.float32, address_space=.local, alignment=16
     ](row_major[storage_size]()).fill(SENTINEL)
     var next_storage = stack_allocation[
-        dtype=.float32, address_space=.LOCAL, alignment=16
+        dtype=.float32, address_space=.local, alignment=16
     ](row_major[storage_size]()).fill(SENTINEL)
-    var previous = TileTensor[address_space=.LOCAL, linear_idx_type=.int32](
+    var previous = TileTensor[address_space=.local, linear_idx_type=.int32](
         previous_storage.ptr.unsafe_offset(GUARD),
         MixedLayout(Coord(Idx[N]), Coord(Idx[STRIDE])),
     )
-    var next_max = TileTensor[address_space=.LOCAL, linear_idx_type=.int32](
+    var next_max = TileTensor[address_space=.local, linear_idx_type=.int32](
         next_storage.ptr.unsafe_offset(GUARD),
         MixedLayout(Coord(Idx[N]), Coord(Idx[STRIDE])),
     )

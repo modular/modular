@@ -168,10 +168,10 @@ def _draft_warp_reduce(val: _DraftBest) -> _DraftBest:
 def _draft_block_reduce[block_size: Int](val: _DraftBest) -> _DraftBest:
     """Picks the block's best; valid in thread 0."""
     comptime n_warps = block_size // WARP_SIZE
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var w_value_storage = Array[Float32, n_warps](uninitialized=True)
     var w_value = w_value_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var w_index_storage = Array[Int32, n_warps](uninitialized=True)
     var w_index = w_index_storage.unsafe_ptr()
 
@@ -259,12 +259,12 @@ def DSparkDraftSampleClusterKernel[
     var vec_begin = min(rank * slice_vec, n_vec)
     var vec_end = min(vec_begin + slice_vec, n_vec)
 
-    var smem = external_memory[Float32, address_space=.SHARED, alignment=16]()
+    var smem = external_memory[Float32, address_space=.shared, alignment=16]()
     var cluster_slot = unsafe_stack_allocation[
         2 * _DRAFT_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     wait_on_dependent_grids()

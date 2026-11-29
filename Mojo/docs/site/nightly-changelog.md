@@ -282,6 +282,11 @@ This version is still a work in progress.
   - `PrefetchLocality`, `PrefetchRW`, and `PrefetchCache` in `std.sys`:
     `none`, `low`, `medium`, `high`, `read`, `write`, `instruction`, and
     `data`.
+  - `AddressSpace`: `generic`, `global`, `shared`, `constant`, `local`,
+    `shared_cluster`, and `buffer_resource`. Although `global` is a
+    keyword, you can write `AddressSpace.global` and `.global` without
+    backticks. Match patterns still use the uppercase names, as in
+    `case .SHARED:`.
 
 - An optional mutable pointer now implicitly converts to an optional
   immutable pointer, as `Pointer` does.

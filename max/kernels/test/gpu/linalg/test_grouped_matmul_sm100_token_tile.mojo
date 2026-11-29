@@ -70,13 +70,13 @@ def run[
     N: Int, K: Int, E: Int, mode: Int, tile_32: Bool
 ](
     ctx: DeviceContext,
-    c: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, dtype, address_space=.generic, ...],
     out_ptr: MutPointer[Scalar[dtype], _],
-    a: TileTensor[dtype, address_space=.GENERIC, ...],
-    b: TileTensor[dtype, address_space=.GENERIC, ...],
-    offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    ids: TileTensor[DType.int32, address_space=.GENERIC, ...],
-    stats: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    a: TileTensor[dtype, address_space=.generic, ...],
+    b: TileTensor[dtype, address_space=.generic, ...],
+    offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    ids: TileTensor[DType.int32, address_space=.generic, ...],
+    stats: TileTensor[DType.uint32, address_space=.generic, ...],
 ) raises:
     """Runs `grouped_matmul`, or the 32-token tile it used before."""
 

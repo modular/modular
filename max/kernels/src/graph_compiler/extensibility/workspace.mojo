@@ -61,7 +61,7 @@ trait Workspace(DevicePassable):
     def storage(
         self,
     ) -> Self.Engine.StorageType[
-        DType.uint8, MutUntrackedOrigin, AddressSpace.GENERIC
+        DType.uint8, MutUntrackedOrigin, AddressSpace.generic
     ]:
         """Returns the handle to the buffer's bytes.
 
@@ -111,7 +111,7 @@ def workspace_to_tile_tensor[
     )
     return {
         type_of(ws).Engine.unsafe_cast[
-            dtype, MutUntrackedOrigin, AddressSpace.GENERIC
+            dtype, MutUntrackedOrigin, AddressSpace.generic
         ](ws.storage()),
         layout,
     }

@@ -981,7 +981,7 @@ struct RowCache[
                 Int(warp_id()) * Self.cols
             ) if Self.params._tier == ReduceTier.Warp else 0
             var sh = MutPointer[
-                Scalar[Self.T], MutUntrackedOrigin, address_space=.SHARED
+                Scalar[Self.T], MutUntrackedOrigin, address_space=.shared
             ](unsafe_from_address=self._shmem_addr)
             return sh.unsafe_load[width=w, alignment=al](
                 warp_off + Int(coord[Self.axis])
@@ -1610,7 +1610,7 @@ struct Row[
                     Scalar[T],
                     name=_STAGED_SHMEM_NAME,
                     alignment=align_of[SIMD[T, Self._W]](),
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ]()
                 var warp_off = (
                     Int(warp_id()) * Self._cols

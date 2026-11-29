@@ -54,17 +54,17 @@ def _scatter[
     comptime assert get_fragment_size[mma]()[2] == FRAGMENT
     comptime assert simd_width_of[dtype]() == (4 if dtype == .float32 else 8)
     var lane = thread_idx.x
-    var storage = stack_allocation[dtype, address_space=.SHARED, alignment=16](
+    var storage = stack_allocation[dtype, address_space=.shared, alignment=16](
         row_major[RING_SIZE + 2 * GUARD]()
     )
     for i in range(lane, RING_SIZE + 2 * GUARD, LANES):
         storage[i] = -7
-    var registers_storage = stack_allocation[.float32, address_space=.LOCAL](
+    var registers_storage = stack_allocation[.float32, address_space=.local](
         row_major[REG_ROWS * FRAGMENT + 2]()
     )
     registers_storage[0] = -29
     registers_storage[REG_ROWS * FRAGMENT + 1] = -30
-    var registers = TileTensor[address_space=.LOCAL, linear_idx_type=.int32](
+    var registers = TileTensor[address_space=.local, linear_idx_type=.int32](
         registers_storage.unsafe_ptr().unsafe_offset(1),
         row_major[REG_ROWS, FRAGMENT](),
     )
@@ -79,7 +79,7 @@ def _scatter[
         dtype,
         type_of(tile_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](
         storage.unsafe_ptr().unsafe_offset(GUARD),

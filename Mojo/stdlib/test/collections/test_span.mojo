@@ -209,7 +209,7 @@ def test_span_conforms_to_equatable() raises:
     assert_false(conforms_to(Span[NotEquatable, ImmStaticOrigin], Equatable))
     assert_false(
         conforms_to(
-            Span[Int, ImmStaticOrigin, address_space=.SHARED], Equatable
+            Span[Int, ImmStaticOrigin, address_space=.shared], Equatable
         )
     )
 

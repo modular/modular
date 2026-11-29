@@ -123,7 +123,7 @@ def reverse_in_shared_memory(
     # The launch's `shared_mem_bytes` argument sets the size of this memory.
     var smem = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[Scalar[dtype]](),
     ]()
     var n = Int(count)
@@ -150,7 +150,7 @@ explicitly is `SHARED`, as in this allocation from
 [`shared_tile_transpose.mojo`](https://github.com/modular/modular/blob/main/max/docs/site/code/gpu/memory/shared_tile_transpose.mojo):
 
 ```mojo title="shared_tile_transpose.mojo"
-    var tile = stack_allocation[dtype, address_space=.SHARED](
+    var tile = stack_allocation[dtype, address_space=.shared](
         row_major[TILE, TILE + 1]()
     )
 ```
@@ -179,7 +179,7 @@ accumulators, allocate it in `LOCAL`. The `column_sums()` kernel in
 has each thread sum four columns of a matrix, with one accumulator per column:
 
 ```mojo title="local_accumulators.mojo"
-    var acc = stack_allocation[dtype, address_space=.LOCAL](
+    var acc = stack_allocation[dtype, address_space=.local](
         row_major[COLS_PER_THREAD]()
     )
     comptime assert acc.flat_rank == 1
@@ -254,7 +254,7 @@ def staged_transpose(
     comptime assert input.flat_rank == 2 and output.flat_rank == 2
     # One extra element per row shifts each row of the tile by one bank, which
     # spreads the column reads in the second loop across banks.
-    var tile = stack_allocation[dtype, address_space=.SHARED](
+    var tile = stack_allocation[dtype, address_space=.shared](
         row_major[TILE, TILE + 1]()
     )
     comptime assert tile.flat_rank == 2

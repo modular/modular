@@ -54,14 +54,14 @@ def tma_swizzle_load_kernel[
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     comptime __tile_layout = row_major[tileM, tileN]()
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         __tile_layout
     )
 
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 

@@ -110,11 +110,11 @@ def kernel_3[
     ]
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.SHARED, MutUntrackedOrigin]
+        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
     ](
         external_memory[
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="tmem_test_dynamic_shared_memory",
         ]()

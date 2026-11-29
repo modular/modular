@@ -57,7 +57,7 @@ def _make_view[
     linear_idx_type=.int64,
 ]:
     var immut_ptr = (
-        ptr.unsafe_address_space_cast[.GENERIC]()
+        ptr.unsafe_address_space_cast[.generic]()
         .as_imm()
         .as_unsafe_any_origin()
     )
@@ -116,7 +116,7 @@ def scout_bounded(
     var valid_rows = Int(valid_rows_dev)
     # SMEM dst: [BM, depth] row-major.
     var smem = external_memory[
-        Scalar[dtype], address_space=.SHARED, alignment=16
+        Scalar[dtype], address_space=.shared, alignment=16
     ]()
     var q_smem = TileTensor(smem, tt_row_major[BM, depth]())
 

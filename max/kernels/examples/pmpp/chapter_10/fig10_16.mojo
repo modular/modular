@@ -63,7 +63,7 @@ def two_stage_warp_level_sum_reduction_kernel(
     partial_sum = warp_reduce(partial_sum)
 
     # Allocate shared memory for partial sums from each warp
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var partial_sums_s_storage = Array[Float32, BLOCK_DIM // WARP_SIZE](
         uninitialized=True
     )

@@ -230,8 +230,8 @@ struct _DgradTile[
     def load_window_row[
         row: Int
     ](
-        dst: MutPointer[Float32, _, address_space=.SHARED],
-        src: ImmPointer[Float32, _, address_space=.GLOBAL],
+        dst: MutPointer[Float32, _, address_space=.shared],
+        src: ImmPointer[Float32, _, address_space=.global],
         t: Int,
         first_col: Int,
         row_base: Int,
@@ -274,8 +274,8 @@ struct _DgradTile[
     @staticmethod
     @always_inline
     def load_filter(
-        dst: MutPointer[Float32, _, address_space=.SHARED],
-        src: ImmPointer[Float32, _, address_space=.GLOBAL],
+        dst: MutPointer[Float32, _, address_space=.shared],
+        src: ImmPointer[Float32, _, address_space=.global],
         t: Int,
         k0: Int,
         c_in: Int,
@@ -318,10 +318,10 @@ struct _DgradTile[
     @staticmethod
     @always_inline
     def stage_small(
-        win: MutPointer[Float32, _, address_space=.SHARED],
-        wgt: MutPointer[Float32, _, address_space=.SHARED],
-        dy: ImmPointer[Float32, _, address_space=.GLOBAL],
-        filter: ImmPointer[Float32, _, address_space=.GLOBAL],
+        win: MutPointer[Float32, _, address_space=.shared],
+        wgt: MutPointer[Float32, _, address_space=.shared],
+        dy: ImmPointer[Float32, _, address_space=.global],
+        filter: ImmPointer[Float32, _, address_space=.global],
         t: Int,
         first_col: Int,
         ho: Int,
@@ -412,8 +412,8 @@ struct _DgradTile[
     def accumulate_row[
         row: Int, phase: Int
     ](
-        win: MutPointer[Float32, _, address_space=.SHARED],
-        wgt: MutPointer[Float32, _, address_space=.SHARED],
+        win: MutPointer[Float32, _, address_space=.shared],
+        wgt: MutPointer[Float32, _, address_space=.shared],
         tw: Int,
         tc: Int,
         mut acc: StaticTuple[Float32, Self.ACC],
@@ -487,8 +487,8 @@ struct _DgradTile[
     def accumulate[
         phase: Int
     ](
-        win: MutPointer[Float32, _, address_space=.SHARED],
-        wgt: MutPointer[Float32, _, address_space=.SHARED],
+        win: MutPointer[Float32, _, address_space=.shared],
+        wgt: MutPointer[Float32, _, address_space=.shared],
         tw: Int,
         tc: Int,
         ho: Int,
@@ -584,7 +584,7 @@ def conv_dgrad_fp32_kernel[
         _COLS % sw == 0
     ), "a thread's columns must tile by the column stride"
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=1024]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=1024]()
     var win_ring = smem.unsafe_bitcast[Float32]()
     var wgt_ring = win_ring.unsafe_offset(_STAGES * T.WIN_ELEMS)
     var bars = smem.unsafe_offset(_STAGES * T.SLOT_ELEMS * 4).unsafe_bitcast[
@@ -632,11 +632,11 @@ def conv_dgrad_fp32_kernel[
         var plane = h_in * w_in
         var dy_image = (
             dy.unsafe_ptr()
-            .unsafe_address_space_cast[.GLOBAL]()
+            .unsafe_address_space_cast[.global]()
             .unsafe_offset(n * c_in * plane)
         )
         var filter_ptr = filter.unsafe_ptr().unsafe_address_space_cast[
-            .GLOBAL
+            .global
         ]()
         var stage = 0
         var parity = UInt32(1)
@@ -825,8 +825,8 @@ def _launch_dgrad[
     bk: Int,
     row_axis: Bool,
 ](
-    dy: TileTensor[address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
+    dy: TileTensor[address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     ctx: DeviceContext,
 ) raises:
@@ -931,8 +931,8 @@ def _launch_geometry[
     //,
     which: Int,
 ](
-    input: TileTensor[address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
+    input: TileTensor[address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     ctx: DeviceContext,
 ) raises:
@@ -1001,8 +1001,8 @@ def conv_dgrad_fp32[
     //,
     output_type: DType = .float32,
 ](
-    input: TileTensor[address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
+    input: TileTensor[address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
     output_shape: Coord[Int, Int, Int, Int],
     stride: Coord[Int, Int],
     dilation: Coord[Int, Int],
@@ -1087,9 +1087,9 @@ def conv_dgrad_fp32[
 
 
 def conv_dgrad_fp32(
-    input: TileTensor[address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    input: TileTensor[address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     stride: Coord[Int, Int],
     dilation: Coord[Int, Int],
     padding: Coord[Int, Int],

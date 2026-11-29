@@ -94,7 +94,7 @@ struct AddFusionTile(ElementwiseFusionTile):
         # already one, so only `rhs` needs a generic view. Add writes into `dst`
         # in place and returns it.
         var rhs_g = TileTensor(
-            rhs._storage.unsafe_address_space_cast[.GENERIC](),
+            rhs._storage.unsafe_address_space_cast[.generic](),
             dst.layout,
         )
         return Add.elementwise[dtype, LayoutType](dst, rhs_g)

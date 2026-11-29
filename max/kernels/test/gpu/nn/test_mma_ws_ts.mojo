@@ -224,7 +224,7 @@ def dense_mma_ws_ts_kernel[
 
     # ---- Dynamic shared memory base pointer ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
 
     # ---- Q SMEM region ----
@@ -495,7 +495,7 @@ def sparse_mma_ws_ts_kernel[
 
     # ---- Dynamic shared memory base pointer ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
 
     # ---- Q SMEM region ----

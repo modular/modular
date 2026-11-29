@@ -1194,7 +1194,7 @@ def _mha_sm90[
     comptime q_smem_size = 2 * q_size if persistent else q_size
     var q_smem = external_memory[
         Scalar[kv_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="mha_dynamic_shared_memory",
     ]()
@@ -1393,12 +1393,12 @@ def _mha_sm90[
             kv_type,
             type_of(k_smem_layout),
             MutUnsafeAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=.int32,
         ],
     ) {imm}:
         comptime sz = BN * config.padded_depth
-        k_smem = TileTensor[address_space=.SHARED, linear_idx_type=.int32](
+        k_smem = TileTensor[address_space=.shared, linear_idx_type=.int32](
             kv_smem.unsafe_offset(UInt32(sz) * idx).as_unsafe_any_origin(),
             k_smem_layout,
         )
@@ -1410,12 +1410,12 @@ def _mha_sm90[
             kv_type,
             type_of(v_smem_layout),
             MutUnsafeAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=.int32,
         ],
     ) {imm}:
         comptime sz = BN * config.padded_depth
-        v_smem = TileTensor[address_space=.SHARED, linear_idx_type=.int32](
+        v_smem = TileTensor[address_space=.shared, linear_idx_type=.int32](
             kv_smem.unsafe_offset(UInt32(sz) * idx).as_unsafe_any_origin(),
             v_smem_layout,
         )
@@ -1499,11 +1499,11 @@ def _mha_sm90[
             kv_type,
             type_of(q_smem_layout_consumer),
             MutUnsafeAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=.int32,
         ]:
             # Preserve the full parent Q layout and its pitch across warp groups.
-            return TileTensor[address_space=.SHARED, linear_idx_type=.int32](
+            return TileTensor[address_space=.shared, linear_idx_type=.int32](
                 q_smem.unsafe_offset(
                     UInt32(q_size) * q_idx
                 ).as_unsafe_any_origin(),
@@ -1520,11 +1520,11 @@ def _mha_sm90[
             num_m_mmas * num_n_mmas, o_frag_size
         ]()
         var p_reg_tile = stack_allocation[
-            dtype=accum_type, address_space=.LOCAL, alignment=4
+            dtype=accum_type, address_space=.local, alignment=4
         ](s_reg_tile_layout)
         var output_reg_buffer = stack_allocation[
             dtype=accum_type,
-            address_space=.LOCAL,
+            address_space=.local,
             alignment=align_of[accum_type](),
         ](o_reg_tile_layout)
         var output_reg_tile = output_reg_buffer.as_unsafe_any_origin().fill(0)
@@ -1533,7 +1533,7 @@ def _mha_sm90[
         ]()
         var p_frag_buffer = stack_allocation[
             dtype=kv_type,
-            address_space=.LOCAL,
+            address_space=.local,
             alignment=align_of[kv_type](),
         ](p_reg_tile_layout)
         var p_frag = p_frag_buffer.as_unsafe_any_origin()
@@ -1580,14 +1580,14 @@ def _mha_sm90[
             accum_type,
             _PVecTTLayout,
             MutAnyOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
             Engine=DefaultEngine[element_width=frag_simdwidth],
         ]
         comptime VecOType = TileTensor[
             accum_type,
             _OVecTTLayout,
             MutAnyOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
             Engine=DefaultEngine[element_width=frag_simdwidth],
         ]
 
@@ -1600,7 +1600,7 @@ def _mha_sm90[
                     Pointer[
                         SIMD[accum_type, frag_simdwidth],
                         MutAnyOrigin,
-                        address_space=.LOCAL,
+                        address_space=.local,
                     ]
                 ](p_reg_tile.ptr.unsafe_origin_cast[MutAnyOrigin]()),
                 _PVecTTLayout(),
@@ -1615,7 +1615,7 @@ def _mha_sm90[
                     Pointer[
                         SIMD[accum_type, frag_simdwidth],
                         MutAnyOrigin,
-                        address_space=.LOCAL,
+                        address_space=.local,
                     ]
                 ](output_reg_buffer.ptr.unsafe_origin_cast[MutAnyOrigin]()),
                 _OVecTTLayout(),
@@ -1623,13 +1623,13 @@ def _mha_sm90[
 
         var rowmax_buffer = stack_allocation[
             dtype=accum_type,
-            address_space=.LOCAL,
+            address_space=.local,
             alignment=align_of[accum_type](),
         ](row_major[num_rows_per_warp]())
         var rowmax = rowmax_buffer.as_unsafe_any_origin()
         var rowsum_buffer = stack_allocation[
             dtype=accum_type,
-            address_space=.LOCAL,
+            address_space=.local,
             alignment=align_of[accum_type](),
         ](row_major[num_rows_per_warp]())
         var rowsum = rowsum_buffer.as_unsafe_any_origin()

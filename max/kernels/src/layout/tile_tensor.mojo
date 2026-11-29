@@ -80,8 +80,8 @@ def _default_invariant[mut: Bool, address_space: AddressSpace]() -> Bool:
     return (
         is_gpu()
         and not mut
-        and address_space != AddressSpace.SHARED
-        and address_space != AddressSpace.LOCAL
+        and address_space != AddressSpace.shared
+        and address_space != AddressSpace.local
     )
 
 
@@ -623,7 +623,7 @@ comptime ImmTileTensor[
     origin: ImmOrigin,
     *,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ] = TileTensor[
     dtype,
@@ -660,7 +660,7 @@ comptime MutTileTensor[
     origin: MutOrigin,
     *,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ] = TileTensor[
     dtype,
@@ -720,7 +720,7 @@ struct TileTensor[
     origin: Origin[mut=mut],
     *,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ](
     DevicePassable,
@@ -930,7 +930,7 @@ struct TileTensor[
         Self.LayoutType,
         Self.origin,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     """Type alias for this tensor with GENERIC address space.
@@ -944,7 +944,7 @@ struct TileTensor[
         Self.LayoutType,
         _,
         Engine=DevicePointerEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     """Type alias for this tensor backed by `DevicePointerEngine`.
@@ -1163,7 +1163,7 @@ struct TileTensor[
         from layout.owned_tensor import OwnedGPUTensor
 
         def kernel():
-            var owned = OwnedGPUTensor[.float32, .SHARED](row_major[4, 8]())
+            var owned = OwnedGPUTensor[.float32, .shared](row_major[4, 8]())
             var tile = TileTensor(owned)
             tile[1, 2] = 7.0
         ```
@@ -2325,7 +2325,7 @@ struct TileTensor[
 
             var src = TileTensor(src_ptr, row_major[4, 4]())
             var smem = stack_allocation[
-                dtype = DType.float32, address_space = .SHARED
+                dtype = DType.float32, address_space = .shared
             ](row_major[4, 4]())
 
             # Each of the 4 threads copies its own 2x2 fragment.
@@ -2355,12 +2355,12 @@ struct TileTensor[
         - A synchronization barrier is required before using the copied data.
         """
         comptime assert (
-            Self.address_space == .SHARED
+            Self.address_space == .shared
         ), "Async is only supported for destinations in shared memory"
 
         comptime assert (
-            src.address_space == AddressSpace.GENERIC
-            or src.address_space == AddressSpace.GLOBAL
+            src.address_space == AddressSpace.generic
+            or src.address_space == AddressSpace.global
         ), (
             "Async source must be in the generic or global address space;"
             " cp.async reads from global memory"
@@ -2416,12 +2416,12 @@ struct TileTensor[
         # cleanly; without it the inferred dtype is a comptime expression that
         # fails to unify across the two pointer arguments.
         var dst_ptr = (
-            self.ptr.unsafe_address_space_cast[.SHARED]()
+            self.ptr.unsafe_address_space_cast[.shared]()
             .unsafe_mut_cast[True]()
             .unsafe_bitcast[Scalar[Self.dtype]]()
         )
         var src_ptr = src.ptr.unsafe_address_space_cast[
-            .GLOBAL
+            .global
         ]().unsafe_bitcast[Scalar[Self.dtype]]()
 
         comptime for i in range(num_vecs):
@@ -3959,7 +3959,7 @@ struct TileTensor[
             " DevicePointerEngine"
         )
         comptime assert (
-            Self.address_space == Self.address_space.GENERIC
+            Self.address_space == Self.address_space.generic
         ), "DeviceBuffer is only used on GENERIC address space"
         return DeviceBuffer[Self.dtype](
             ctx,
@@ -4171,7 +4171,7 @@ struct NullableTileTensor[
     origin: Origin[mut=mut],
     *,
     Engine: TensorEngine,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ](ImplicitlyCopyable, RegisterPassable):
     """A TileTensor variant whose pointer may be absent (null).
@@ -4275,7 +4275,7 @@ struct NullableTileTensor[
         Self.LayoutType,
         Self.origin,
         Engine=Self.Engine,
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     """Type alias for this tensor with GENERIC address space.
@@ -4486,7 +4486,7 @@ comptime _ComptimeConditionalTileTensor[
     *,
     engaged: Bool = False,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ] = _ComptimeConditional[
     TileTensor[
@@ -4506,7 +4506,7 @@ def stack_allocation[
     LayoutType: TensorLayout,
     //,
     dtype: DType,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     alignment: Int = align_of[dtype](),
 ](var layout: LayoutType) -> TileTensor[
     dtype, LayoutType, MutUntrackedOrigin, address_space=address_space
@@ -5267,8 +5267,8 @@ def _get_index_type[
         return .int32
 
     if address_space in (
-        AddressSpace.SHARED,
-        AddressSpace.CONSTANT,
+        AddressSpace.shared,
+        AddressSpace.constant,
     ):
         return .int32
     return .int64

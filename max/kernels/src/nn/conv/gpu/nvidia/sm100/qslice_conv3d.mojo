@@ -286,7 +286,7 @@ def dispatch_qslice_conv3d_sm100[
     has_epilogue_fn: Bool = False,
     has_compute_fn: Bool = False,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
     filter: TileTensor[filter_type, ...],
     output: TileTensor[mut=True, output_type, ...],
     stride: Coord[Int, Int, Int],

@@ -162,7 +162,7 @@ def block_reduce[
 
         return result
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var shared_storage = Array[
         Scalar[dtype], (BLOCK_SIZE // WARP_SIZE) * num_reductions * simd_width
     ](uninitialized=True)

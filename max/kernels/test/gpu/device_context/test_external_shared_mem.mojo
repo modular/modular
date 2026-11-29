@@ -25,7 +25,7 @@ def test_external_shared_mem(ctx: DeviceContext) raises:
         data_origin: MutOrigin
     ](data: MutPointer[Float32, data_origin]):
         var dynamic_sram = external_memory[
-            Float32, address_space=.SHARED, alignment=4
+            Float32, address_space=.shared, alignment=4
         ]()
         dynamic_sram[thread_idx.x] = Float32(thread_idx.x)
         barrier()

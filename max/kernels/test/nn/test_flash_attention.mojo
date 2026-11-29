@@ -38,11 +38,11 @@ from std.utils.index import Index
 def reference_attention_bshd[
     dtype: DType
 ](
-    q_nd: TileTensor[dtype, address_space=.GENERIC, ...],
-    k_nd: TileTensor[dtype, address_space=.GENERIC, ...],
-    v_nd: TileTensor[dtype, address_space=.GENERIC, ...],
-    mask_nd: TileTensor[dtype, address_space=.GENERIC, ...],
-    output_nd: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    q_nd: TileTensor[dtype, address_space=.generic, ...],
+    k_nd: TileTensor[dtype, address_space=.generic, ...],
+    v_nd: TileTensor[dtype, address_space=.generic, ...],
+    mask_nd: TileTensor[dtype, address_space=.generic, ...],
+    output_nd: TileTensor[mut=True, dtype, address_space=.generic, ...],
     scale: Float32,
 ) raises:
     comptime assert dtype.is_floating_point(), "dtype must be floating point"

@@ -196,7 +196,7 @@ def _cluster_cutoff_search[
     low_init: Float32,
     high_init: Float32,
     mass_above_low_init: Float32,
-    staged: MutPointer[Float32, _, address_space=.SHARED],
+    staged: MutPointer[Float32, _, address_space=.shared],
     vec_begin: Int,
     vec_end: Int,
 ) -> Tuple[Float32, Float32]:
@@ -241,7 +241,7 @@ def _cluster_cutoff_search[
         2 * _CLUSTER_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var phase = 0
 
@@ -419,7 +419,7 @@ def TopKTopPMaskedProbsClusterKernel[
     # re-reads them from the SM rather than from L2 on every iteration. The
     # host guarantees the slice fits before choosing this kernel; a row too
     # wide for the budget goes to the single-block kernel instead.
-    var smem = external_memory[Float32, address_space=.SHARED, alignment=16]()
+    var smem = external_memory[Float32, address_space=.shared, alignment=16]()
 
     # Publish slots for this kernel's own cross-CTA combines, used in turn so
     # neither needs a sync to retire it. The cutoff search brings its own
@@ -428,7 +428,7 @@ def TopKTopPMaskedProbsClusterKernel[
         2 * _CLUSTER_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     wait_on_dependent_grids()
@@ -848,7 +848,7 @@ def _sampling_rejection_loop_cluster[
     p_eff: Float32,
     z: Float32,
     mut generator: Random,
-    smem: MutPointer[Float32, _, address_space=.SHARED],
+    smem: MutPointer[Float32, _, address_space=.shared],
     rank: Int,
     vec_begin: Int,
     vec_end: Int,
@@ -897,7 +897,7 @@ def _sampling_rejection_loop_cluster[
         vec_end: One past the last vector of the slice.
     """
     var tx = thread_idx.x
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var sampled_id_sram_storage = Array[Int, 1](uninitialized=True)
     var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
 
@@ -909,7 +909,7 @@ def _sampling_rejection_loop_cluster[
         2 * slot_floats,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var phase = 0
 
@@ -1189,7 +1189,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # memory, so the sampling trials and the search re-read them from the SM
     # rather than from L2. The host guarantees the slice fits before choosing
     # this kernel.
-    var smem = external_memory[Float32, address_space=.SHARED, alignment=16]()
+    var smem = external_memory[Float32, address_space=.shared, alignment=16]()
 
     # Publish slots for this kernel's own cross-CTA combines; the loop and
     # the search bring their own pairs.
@@ -1197,7 +1197,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
         2 * _CLUSTER_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     wait_on_dependent_grids()

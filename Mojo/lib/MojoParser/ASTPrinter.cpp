@@ -1317,7 +1317,7 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
           if (intAttr.getValue().isZero()) {
             if (!hasContextualType)
               os << "AddressSpace";
-            os << ".GENERIC";
+            os << ".generic";
             return;
           }
         }

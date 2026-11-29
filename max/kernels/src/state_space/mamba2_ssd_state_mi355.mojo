@@ -223,7 +223,7 @@ def ssd_state_mi355_kernel(params: SsdMi355Params):
     """Persistent: workgroup c takes items c, c + grid, ... Waves 0-1 load,
     2-9 compute."""
     var lds = external_memory[
-        UInt8, address_space=AddressSpace.SHARED, alignment=128
+        UInt8, address_space=AddressSpace.shared, alignment=128
     ]()
     zero_words(lds_at[UInt32](lds, OFF_END), NWORDS)
     var tab = Table(params, 1)

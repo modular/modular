@@ -88,8 +88,8 @@ def _quantized_scale_stage(stage: Int, ahead: Int, count: Int) -> Int:
 @inline(.always)
 @doc_hidden
 def _copy_quantized_scale_tile(
-    dst: TileTensor[mut=True, address_space=.SHARED, ...],
-    src: TileTensor[address_space=.GENERIC, ...],
+    dst: TileTensor[mut=True, address_space=.shared, ...],
+    src: TileTensor[address_space=.generic, ...],
 ):
     comptime assert dst.dtype == DType.bfloat16 and src.dtype == DType.bfloat16
     comptime assert dst.static_shape[0] == 1 and src.static_shape[0] == 1
@@ -111,8 +111,8 @@ def _copy_quantized_scale_tile(
 def _load_quantized_scale_registers[
     dtype: DType
 ](
-    dst: TileTensor[mut=True, dtype, address_space=.LOCAL, ...],
-    src: TileTensor[dtype, address_space=.SHARED, ...],
+    dst: TileTensor[mut=True, dtype, address_space=.local, ...],
+    src: TileTensor[dtype, address_space=.shared, ...],
     lane: Int,
 ):
     comptime assert dst.dtype == DType.bfloat16 and src.dtype == DType.bfloat16
@@ -185,40 +185,40 @@ def multistage_mma_q[
     prefetch_init: Bool = True,
     native_scale_stream: Bool = False,
 ](
-    c: TileTensor[mut=True, c_type, c_layout, address_space=.LOCAL, ...],
+    c: TileTensor[mut=True, c_type, c_layout, address_space=.local, ...],
     a_iter_arg: TileTensorIter[
-        a_type, a_layout, _, address_space=.GENERIC, ...
+        a_type, a_layout, _, address_space=.generic, ...
     ],
     b_iter_arg: TileTensorIter[
-        b_type, b_layout, _, address_space=.GENERIC, ...
+        b_type, b_layout, _, address_space=.generic, ...
     ],
     a_smem_iter_arg: TileTensorIter[
         mut=True,
         a_type,
         a_smem_layout,
-        address_space=.SHARED,
+        address_space=.shared,
         ...,
     ],
     mut b_smem_iter: TileTensorIter[
         mut=True,
         b_type,
         b_smem_layout,
-        address_space=.SHARED,
+        address_space=.shared,
         ...,
     ],
     scales_smem_iter_arg: TileTensorIter[
         mut=True,
         scales_type,
         scales_smem_layout,
-        address_space=.SHARED,
+        address_space=.shared,
         ...,
     ],
     scales_iter_arg: TileTensorIter[
-        scales_type, scales_layout, _, address_space=.GENERIC, ...
+        scales_type, scales_layout, _, address_space=.generic, ...
     ],
-    scales_native_src: TileTensor[scales_type, address_space=.GENERIC, ...],
+    scales_native_src: TileTensor[scales_type, address_space=.generic, ...],
     scales_native_ring: TileTensor[
-        mut=True, scales_type, address_space=.SHARED, ...
+        mut=True, scales_type, address_space=.shared, ...
     ],
     num_iters: Int,
 ):
@@ -313,8 +313,8 @@ def multistage_mma_q[
     # degrade performance on B200.
     @inline(.always)
     def _async_copy_a_tile(
-        dst: TileTensor[mut=True, a_type, address_space=.SHARED, ...],
-        src: TileTensor[a_type, address_space=.GENERIC, ...],
+        dst: TileTensor[mut=True, a_type, address_space=.shared, ...],
+        src: TileTensor[a_type, address_space=.generic, ...],
     ):
         comptime assert dst.linear_idx_type == src.linear_idx_type
         comptime assert dst.rank == dst.flat_rank == 2
@@ -330,8 +330,8 @@ def multistage_mma_q[
 
     @inline(.always)
     def _async_copy_b_tile(
-        dst: TileTensor[mut=True, b_type, address_space=.SHARED, ...],
-        src: TileTensor[b_type, address_space=.GENERIC, ...],
+        dst: TileTensor[mut=True, b_type, address_space=.shared, ...],
+        src: TileTensor[b_type, address_space=.generic, ...],
     ):
         comptime assert dst.linear_idx_type == src.linear_idx_type
         comptime assert dst.rank == dst.flat_rank == 2
@@ -400,13 +400,13 @@ def multistage_mma_q[
     comptime assert c.static_shape[0] == num_m_mmas * num_n_mmas
     comptime assert c.static_shape[1] == c_frag_size
 
-    var a_reg_buffer = stack_allocation[a_type, address_space=.LOCAL](
+    var a_reg_buffer = stack_allocation[a_type, address_space=.local](
         row_major[2 * num_m_mmas, a_frag_size]()
     )
-    var b_reg_buffer = stack_allocation[a_type, address_space=.LOCAL](
+    var b_reg_buffer = stack_allocation[a_type, address_space=.local](
         row_major[2 * num_n_mmas, b_frag_size]()
     )
-    var scales_reg_tiles = stack_allocation[scales_type, address_space=.LOCAL](
+    var scales_reg_tiles = stack_allocation[scales_type, address_space=.local](
         row_major[num_n_mmas, 1]()
     )
 
@@ -711,7 +711,7 @@ def multistage_qgemm_kernel[
     comptime alignment = align_of[SIMD[a_type, simd_size]]()
     var a_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime a_smem_size = num_pipeline_stages * BM * BK
@@ -724,7 +724,7 @@ def multistage_qgemm_kernel[
         a_type,
         type_of(a_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
         linear_idx_type=a_tt.linear_idx_type,
     ](
@@ -746,7 +746,7 @@ def multistage_qgemm_kernel[
         b_type,
         type_of(b_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
         linear_idx_type=b.linear_idx_type,
     ](
@@ -769,7 +769,7 @@ def multistage_qgemm_kernel[
         scales_type,
         type_of(scales_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
         linear_idx_type=scales.linear_idx_type,
     ](
@@ -779,7 +779,7 @@ def multistage_qgemm_kernel[
     )
 
     var scales_native_ring = TileTensor[
-        linear_idx_type=scales.linear_idx_type, address_space=.SHARED
+        linear_idx_type=scales.linear_idx_type, address_space=.shared
     ](
         scales_smem.unsafe_offset(warp_k_part_id * scales_smem_size),
         row_major[num_scales_stages * ceildiv(BK, group_size), BN](),
@@ -832,7 +832,7 @@ def multistage_qgemm_kernel[
         stride=groups_per_iter * N,
     )
 
-    var scales_native_src = scales_gmem_tile.address_space_cast[.GENERIC]()
+    var scales_native_src = scales_gmem_tile.address_space_cast[.generic]()
     # The native stream handles complete aligned scale groups. Keep the
     # original iterator path for tails and other group geometries.
     comptime native_scale_stream = (
@@ -861,7 +861,7 @@ def multistage_qgemm_kernel[
     comptime frag_size = get_fragment_size[mma_shape]()
     comptime c_frag_size = frag_size[2]
 
-    var c_reg_tile = stack_allocation[accum_type, address_space=.LOCAL](
+    var c_reg_tile = stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, c_frag_size]()
     ).fill(0)
 
@@ -1208,7 +1208,7 @@ def repack_Q4_0_for_sm8x[
     # We keep 128x2 Q4_0 GGUF blocks in smem
     var smem = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[UInt8](),
     ]()
     var qb_smem = TileTensor(smem, row_major[BN, 2 * group_bytes]())
@@ -1373,7 +1373,7 @@ def repack_GPTQ_for_sm8x[
     # We keep 128x2 GPTQ blocks in smem
     var smem = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[UInt8](),
     ]()
     var weights_smem = TileTensor(
@@ -1525,9 +1525,9 @@ def multistage_gemm_q[
     has_epilogue_fn: Bool = False,
     pdl_level: PDLLevel = config.pdl_level(),
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
     runtime_config: MatmulConfig[a_type, b_type, c_type, True],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
@@ -1660,9 +1660,9 @@ def matmul_gpu_qint4[
     //,
     group_size: Int,
 ](
-    c_tt: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a_tt: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    c_tt: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a_tt: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises where (a_type == .bfloat16 and c_type == .bfloat16):
     """Launches a GPU int4 quantized matrix multiplication for the given tile tensors.
@@ -1701,9 +1701,9 @@ def matmul_gpu_qint4[
     //,
     group_size: Int,
 ](
-    c_tt: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a_tt: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    c_tt: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a_tt: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     ctx: DeviceContext,
 ) raises where (a_type == .bfloat16 and c_type == .bfloat16):
@@ -1749,9 +1749,9 @@ def matmul_gpu_qint4_impl[
     *,
     has_epilogue_fn: Bool = False,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ) raises:
@@ -2281,8 +2281,8 @@ def matmul_gpu_qint4_impl[
 
 @inline(.always)
 def gpu_qint4_repack_Q4_0(
-    b_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    b_packed_tt: TileTensor[mut=True, .uint8, address_space=.GENERIC, ...],
+    b_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    b_packed_tt: TileTensor[mut=True, .uint8, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Launches the GPU kernel that repacks Q4_0 weights into the packed GEMM layout.
@@ -2336,8 +2336,8 @@ def gpu_qint4_repack_Q4_0(
 def gpu_qint4_repack_GPTQ[
     group_size: Int,
 ](
-    b_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    b_packed_tt: TileTensor[mut=True, .uint8, address_space=.GENERIC, ...],
+    b_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    b_packed_tt: TileTensor[mut=True, .uint8, address_space=.generic, ...],
     perm_idx: OptionalReg[_PermutationTensor] = None,
     *,
     ctx: DeviceContext,

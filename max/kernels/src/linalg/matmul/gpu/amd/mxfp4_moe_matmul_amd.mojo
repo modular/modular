@@ -283,7 +283,7 @@ struct MXFP4MoERoutedMatmul[
         var a_bc = make_amd_buffer_resource(a_tt)
 
         # ---- SMEM for A ----
-        var a_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var a_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[Self.BM, Self.BK_BYTES]()
         )
 

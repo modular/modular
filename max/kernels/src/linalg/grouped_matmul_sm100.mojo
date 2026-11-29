@@ -207,8 +207,8 @@ def load_AB[
     b_smem_tiles: SMemTileArray2D[
         b_type, b_dim0, b_dim1, b_num_tiles, b_swizzle_bytes
     ],
-    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
     producer_phase: PipelineState[num_pipeline_stages],
     peer_cta_coord: Tuple[Int, Int, Int],
     work_tile_coord: Tuple[Int, Int],
@@ -397,8 +397,8 @@ def load_AB_cuda_core[
     b_smem_tiles: SMemTileArray2D[
         b_type, b_dim0, b_dim1, b_num_tiles, b_swizzle_bytes
     ],
-    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
     producer_phase: PipelineState[num_pipeline_stages],
     peer_cta_coord: Tuple[Int, Int, Int],
     work_tile_coord: Tuple[Int, Int],
@@ -617,8 +617,8 @@ def consumer_main_loop[
     b_smem_tiles: SMemTileArray2D[
         b_type, b_dim0, b_dim1, b_num_tiles, b_swizzle_bytes
     ],
-    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
     consumer_phase: PipelineState[pipeline_stages],
     mma_op: MmaOpSM100_SS[
         c_type,
@@ -723,7 +723,7 @@ def stsm_helper[
     transpose_c: Bool = False,
 ](
     vec: Array[Scalar[vec_dtype], vec_size],
-    dst: TileTensor[address_space=.SHARED, ...],
+    dst: TileTensor[address_space=.shared, ...],
 ):
     """Stores a register fragment to shared memory using the stmatrix instruction.
 
@@ -844,12 +844,12 @@ def multi_stage_store_C[
     has_compute_fn: Bool = False,
     transpose_c: Bool = False,
 ](
-    c_smem_base: MutPointer[Scalar[c_type], _, address_space=.SHARED],
+    c_smem_base: MutPointer[Scalar[c_type], _, address_space=.shared],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
     c_ptr: MutPointer[Scalar[c_type], _],
     accum_pipeline_consumer_state: PipelineState[num_accum_pipeline_stages],
-    accum_full_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    accum_empty_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    accum_full_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    accum_empty_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
     tmem_addr: UInt32,
     work_tile_coord: Tuple[Int, Int],
     group_end_idx: UInt32,
@@ -1639,7 +1639,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
 
     var base_ptr_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
 
@@ -2128,13 +2128,13 @@ def grouped_matmul_sm100_persistent[
     a_plane_splits: Tuple[Int, Int] = (0, 0),
     pdl_level: PDLLevel = PDLLevel(),
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     expert_usage_stats: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,

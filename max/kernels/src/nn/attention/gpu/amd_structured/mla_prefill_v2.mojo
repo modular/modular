@@ -497,7 +497,7 @@ struct MlaPrefillV2[config: MlaConfigV2]:
                     MutPointer[
                         Scalar[Self.config.dtype],
                         MutAnyOrigin,
-                        address_space=.SHARED,
+                        address_space=.shared,
                     ]
                 ](q_slot.tile[1, Self.D_QK](r, 0).ptr)
             )

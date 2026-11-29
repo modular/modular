@@ -508,7 +508,7 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
         var smem = unsafe_stack_allocation[
             2 * BC_SIZE + 2 * T * CH + 4 * T,
             DType.float32,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=16,
         ]()
         var B_s = smem

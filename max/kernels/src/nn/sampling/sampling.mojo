@@ -376,12 +376,12 @@ def update_frequency_data[
     //,
 ](
     compressed_frequency_data: TileTensor[
-        mut=True, .int32, address_space=.GENERIC, ...
+        mut=True, .int32, address_space=.generic, ...
     ],
     frequency_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    new_tokens: TileTensor[mut=False, token_type, address_space=.GENERIC, ...],
+    new_tokens: TileTensor[mut=False, token_type, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """

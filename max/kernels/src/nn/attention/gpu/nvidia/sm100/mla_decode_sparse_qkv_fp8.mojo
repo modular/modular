@@ -271,7 +271,7 @@ def _wait_parity_word(word: UInt32):
 
 @inline(.always)
 def _tmem_base(
-    ptr_tmem_addr: Pointer[mut=True, UInt32, _, address_space=.SHARED],
+    ptr_tmem_addr: Pointer[mut=True, UInt32, _, address_space=.shared],
 ) -> UInt32:
     """Returns the TMEM base the roles address."""
     return ptr_tmem_addr[0]
@@ -1011,7 +1011,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 Pointer[
                     Scalar[Self.ValidLengthType.dtype],
                     ImmutAnyOrigin,
-                    address_space=.GENERIC,
+                    address_space=.generic,
                 ]
             ](valid_length.value()),
             q_max_seq_len,
@@ -1087,7 +1087,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         stamp_cta_event(CTA_OFFSETS)
         var q_smem = external_memory[
             Scalar[Self.mma_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]()
@@ -1774,7 +1774,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 Pointer[
                     Scalar[Self.ValidLengthType.dtype],
                     ImmutAnyOrigin,
-                    address_space=.GENERIC,
+                    address_space=.generic,
                 ]
             ](valid_length.value()),
             q_max_seq_len,
@@ -1857,7 +1857,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                         Pointer[
                             Scalar[Self.ValidLengthType.dtype],
                             ImmutAnyOrigin,
-                            address_space=.GENERIC,
+                            address_space=.generic,
                         ]
                     ](valid_length.value()),
                     q_max_seq_len,
@@ -1920,7 +1920,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         stamp_cta_event(CTA_OFFSETS)
         var q_smem = external_memory[
             Scalar[Self.mma_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]()
@@ -2997,7 +2997,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 Self.mma_type,
                 type_of(q_tt_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](q_smem.unsafe_bitcast[Scalar[Self.mma_type]](), q_tt_layout)
             q_tma.async_copy(q_smem_tensor, mbar_q[], (0, row))
 
@@ -3121,7 +3121,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 Self.mma_type,
                 type_of(q_tt_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](q_smem.unsafe_bitcast[Scalar[Self.mma_type]](), q_tt_layout)
             q_tma.async_copy[cta_group=2](q_smem_tensor, mbar_q[], (0, row))
 
@@ -3485,7 +3485,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                         (Int(bitcast[DType.uint32, 1](sf_row)) if live else 0)
                         * 32
                         + (tid % 2) * 16
-                    ).unsafe_address_space_cast[.GLOBAL](),
+                    ).unsafe_address_space_cast[.global](),
                     src.unsafe_offset(Z_PACKED + row * 32 + (tid % 2) * 16),
                     src_size=Int32(16) if live else Int32(0),
                 )
@@ -3583,7 +3583,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                             * 32
                             + atom * 16
                             + v_rank * 8
-                        ).unsafe_address_space_cast[.GLOBAL](),
+                        ).unsafe_address_space_cast[.global](),
                         src.unsafe_offset(V_PACKED + atom * 128 * 8 + tid * 8),
                         src_size=Int32(8) if live else Int32(0),
                     )
@@ -4277,7 +4277,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 r * Self.nvfp4_sf_row_bytes + half * 16
             )
             async_copy[16, fill=UInt8(0)](
-                src.unsafe_address_space_cast[.GLOBAL](),
+                src.unsafe_address_space_cast[.global](),
                 dst,
                 src_size=Int32(16) if live else Int32(0),
             )
@@ -5320,7 +5320,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 Self.mma_type,
                 type_of(q_tt_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](q_smem.unsafe_bitcast[Scalar[Self.mma_type]](), q_tt_layout)
             q_tma.async_copy(q_smem_tensor, mbar_q[], (0, row))
 

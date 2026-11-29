@@ -62,9 +62,9 @@ def co_rank(
 
 def co_rank_circular(
     k: Int,
-    A: Pointer[Int32, _, address_space=.SHARED],
+    A: Pointer[Int32, _, address_space=.shared],
     m: Int,
-    B: Pointer[Int32, _, address_space=.SHARED],
+    B: Pointer[Int32, _, address_space=.shared],
     n: Int,
     A_S_start: Int,
     B_S_start: Int,
@@ -115,9 +115,9 @@ def co_rank_circular(
 
 
 def merge_sequential_circular(
-    A: Pointer[Int32, _, address_space=.SHARED],
+    A: Pointer[Int32, _, address_space=.shared],
     m: Int,
-    B: Pointer[Int32, _, address_space=.SHARED],
+    B: Pointer[Int32, _, address_space=.shared],
     n: Int,
     C: MutPointer[Int32, _],
     A_S_start: Int,
@@ -189,10 +189,10 @@ def merge_circular_buffer_kernel(
     var n = Int(n_dev)
     var tile_size = Int(tile_size_dev)
     # Allocate shared memory
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var A_S_storage = Array[Int32, 1024](uninitialized=True)
     var A_S = A_S_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var B_S_storage = Array[Int32, 1024](uninitialized=True)
     var B_S = B_S_storage.unsafe_ptr()
 

@@ -375,7 +375,7 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
             _warp_shuffle_combine(state)
 
             comptime n_warps = Self.BLOCK_SIZE // WARP_SIZE
-            var shmem = stack_allocation[n_warps, S, address_space=.SHARED]()
+            var shmem = stack_allocation[n_warps, S, address_space=.shared]()
             var w_idx = Int(warp_id())
             var l_idx = Int(lane_id())
 
@@ -411,7 +411,7 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
         else:
             # Block-wide shmem tree: log2(BLOCK_SIZE) halving steps.
             var shmem = stack_allocation[
-                Self.BLOCK_SIZE, S, address_space=.SHARED
+                Self.BLOCK_SIZE, S, address_space=.shared
             ]()
             var tid = thread_idx.x
             shmem[tid] = state
@@ -532,7 +532,7 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
             var shmem = stack_allocation[
                 Self.WARPS_PER_BLOCK * WARP_SIZE,
                 S,
-                address_space=.SHARED,
+                address_space=.shared,
             ]()
             var warp_base = Int(warp_id()) * WARP_SIZE
             var lid = Int(lane_id())
@@ -856,7 +856,7 @@ def pjoin[
             var counter_ptr = ctx._counters_base.unsafe_offset(
                 Int(ctx._row_idx)
             )
-            var last_shmem = stack_allocation[1, Bool, address_space=.SHARED]()
+            var last_shmem = stack_allocation[1, Bool, address_space=.shared]()
             var tid_ = thread_idx.x
             if tid_ == 0:
                 ctx.row_partial[State.Single](Int(ctx._block_in_row))[0] = s

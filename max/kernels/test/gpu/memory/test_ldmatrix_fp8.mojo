@@ -52,10 +52,10 @@ def test_ldmatrix_fp8[
     var d = SIMD[accum_type, c_frag_size](0)
 
     var a_shared = unsafe_stack_allocation[
-        M * K, input_type, alignment=32, address_space=.SHARED
+        M * K, input_type, alignment=32, address_space=.shared
     ]()
     var b_shared = unsafe_stack_allocation[
-        N * K, input_type, alignment=32, address_space=.SHARED
+        N * K, input_type, alignment=32, address_space=.shared
     ]()
 
     for i in range(lane_id(), M * K, WARP_SIZE):

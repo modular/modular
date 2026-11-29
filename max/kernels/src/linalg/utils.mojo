@@ -347,7 +347,7 @@ struct NullTileConsumer(TileConsumer):
     None.
     """
 
-    comptime src_address_space = AddressSpace.LOCAL
+    comptime src_address_space = AddressSpace.local
 
     def __init__(out self):
         comptime assert (
@@ -374,7 +374,7 @@ struct NullTileOperation(TileOperation):
     op compile without callers having to spell out a placeholder.
     """
 
-    comptime src_address_space = AddressSpace.LOCAL
+    comptime src_address_space = AddressSpace.local
 
     def __init__(out self):
         comptime assert (

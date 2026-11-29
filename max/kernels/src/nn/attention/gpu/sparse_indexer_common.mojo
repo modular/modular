@@ -85,7 +85,7 @@ def block_select_topk[
 
     # 1-element shared scratch to broadcast the winner index so every thread
     # reaches the same control-flow decision (and thus the same barriers).
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var winner_sram_storage = Array[Int, 1](uninitialized=True)
     var winner_sram = winner_sram_storage.unsafe_ptr()
 

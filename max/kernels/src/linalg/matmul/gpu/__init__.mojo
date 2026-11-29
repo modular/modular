@@ -159,12 +159,12 @@ def matmul_kernel[
     )
 
     # Allocate A, B tile in shared memory.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a_shared_storage = Array[Scalar[a_type], tile_size * tile_size](
         uninitialized=True
     )
     var a_shared = a_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var b_shared_storage = Array[Scalar[b_type], tile_size * tile_size](
         uninitialized=True
     )

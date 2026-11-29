@@ -59,7 +59,7 @@ def _expected(lane: Int, col: Int) -> Float32:
 def tmem_atom_kernel[
     output_origin: MutOrigin
 ](output: MutPointer[Float32, output_origin]):
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_addr_storage = Array[UInt32, 1](uninitialized=True)
     var smem_addr = smem_addr_storage.unsafe_ptr()
     if warp_id() == 0:
@@ -72,7 +72,7 @@ def tmem_atom_kernel[
     var row = tile[Int(warp_id()) * WARP_SIZE :, :][:1, :]
     var lane = Int(warp_id()) * WARP_SIZE + Int(lane_id())
 
-    var regs_owned = OwnedGPUTensor[.float32, .LOCAL](row_major[1, NUM_COLS]())
+    var regs_owned = OwnedGPUTensor[.float32, .local](row_major[1, NUM_COLS]())
     var regs = TileTensor(regs_owned)
     comptime for c in range(NUM_COLS):
         regs[coord[0, c]] = _expected(lane, c)
@@ -83,7 +83,7 @@ def tmem_atom_kernel[
         )
     wait_issues[TMemStore[.float32, ATOM_COLS].AsyncEngine]()
 
-    var back_owned = OwnedGPUTensor[.float32, .LOCAL](row_major[1, NUM_COLS]())
+    var back_owned = OwnedGPUTensor[.float32, .local](row_major[1, NUM_COLS]())
     var back = TileTensor(back_owned)
     comptime for h in range(NUM_COLS // ATOM_COLS):
         TMemLoad[.float32, ATOM_COLS]()(

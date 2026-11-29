@@ -39,7 +39,7 @@ def _copy_through_lds[
         WARP_SIZE * width,
         Scalar[dtype],
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var lane = Int(lane_id())
     var offset = lane * width

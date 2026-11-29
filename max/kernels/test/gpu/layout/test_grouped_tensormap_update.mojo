@@ -124,24 +124,24 @@ def test_grouped_tensormap_update_kernel[
 
     # Allocate SMEM for tiles
     var tile_a = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[M, N]())
 
     var tile_b = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[M, N]())
 
     # Allocate SMEM for tensormap descriptors
     var smem_desc_a = unsafe_stack_allocation[
-        1, TMADescriptor, alignment=128, address_space=.SHARED
+        1, TMADescriptor, alignment=128, address_space=.shared
     ]()
     var smem_desc_b = unsafe_stack_allocation[
-        1, TMADescriptor, alignment=128, address_space=.SHARED
+        1, TMADescriptor, alignment=128, address_space=.shared
     ]()
 
     # Allocate barriers
     var mbar = unsafe_stack_allocation[
-        2, SharedMemBarrier, address_space=.SHARED, alignment=8
+        2, SharedMemBarrier, address_space=.shared, alignment=8
     ]()
 
     barrier()  # Initial sync before entering loop

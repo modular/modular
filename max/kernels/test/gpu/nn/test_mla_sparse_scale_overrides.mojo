@@ -52,9 +52,9 @@ def run_case[
 ](
     ctx: DeviceContext,
     cache: cache_t,
-    q: TileTensor[address_space=.GENERIC, ...],
+    q: TileTensor[address_space=.generic, ...],
     indices: MutPointer[Int32, MutAnyOrigin],
-    lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     external_scales: MutPointer[Float32, MutAnyOrigin],
 ) raises:
     var output = ctx.enqueue_create_buffer[.bfloat16](TOKENS * HEADS * V_DEPTH)

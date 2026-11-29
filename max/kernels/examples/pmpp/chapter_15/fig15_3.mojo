@@ -34,7 +34,7 @@ def loadTile(
     lda: Int,
     maxRow: Int,
     maxCol: Int,
-    T_s: MutPointer[Float32, _, address_space=.SHARED],
+    T_s: MutPointer[Float32, _, address_space=.shared],
     ldas: Int,
     height: Int,
     width: Int,
@@ -100,10 +100,10 @@ def mm_tiled_kernel(
     var Cr = SIMD[.float32, tM * tN](0.0)
 
     # Allocate shared memory
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var A_s_storage = Array[Float32, bM * bK](uninitialized=True)
     var A_s = A_s_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var B_s_storage = Array[Float32, bK * bN](uninitialized=True)
     var B_s = B_s_storage.unsafe_ptr()
 

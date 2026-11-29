@@ -111,7 +111,7 @@ comptime _LocalTT[
     ],
     MutAnyOrigin,
     Engine=Engine,
-    address_space=.LOCAL,
+    address_space=.local,
 ]
 comptime _SharedMemTT[
     dtype: DType,
@@ -126,7 +126,7 @@ comptime _SharedMemTT[
     ],
     MutAnyOrigin,
     Engine=Engine,
-    address_space=.SHARED,
+    address_space=.shared,
 ]
 
 # TileTensor type alias for 1D row-major tensors with dynamic size, used for
@@ -165,7 +165,7 @@ def immut_tile_tensor_1d[
 
 def immut_tile_tensor_1d[
     dtype: DType, //
-](tensor: TileTensor[dtype, address_space=.GENERIC, ...]) -> ImmutTileTensor1D[
+](tensor: TileTensor[dtype, address_space=.generic, ...]) -> ImmutTileTensor1D[
     dtype
 ]:
     """Views the contiguous elements of `tensor` as an `ImmutTileTensor1D`.
@@ -590,7 +590,7 @@ def get_seq_info[
     # SAFETY: Stored in MHATileState.sidx_ptr but never dereferenced.
     var state: MHATileState = scheduler.initial_state(
         MutPointer[
-            UInt32, MutAnyOrigin, address_space=.SHARED
+            UInt32, MutAnyOrigin, address_space=.shared
         ].unsafe_dangling(),
         tile_summary,
     )

@@ -738,7 +738,7 @@ struct Struct_ep_dispatch_async_mxfp4:
 
 @inline(.always)
 def _mut_pointer_tile(
-    tile: TileTensor[mut=True, address_space=.GENERIC, ...],
+    tile: TileTensor[mut=True, address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, MutUntrackedOrigin]:
     """Rebuilds `tile` as a mutable view over its pointer.
 

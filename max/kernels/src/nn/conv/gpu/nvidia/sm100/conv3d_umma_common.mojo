@@ -90,7 +90,7 @@ def stage_columns_swizzled[
     dtype: DType, pieces: Int
 ](
     taddr: UInt32,
-    slots: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    slots: MutPointer[Scalar[dtype], _, address_space=.shared],
     slot_elems: Int,
     row: Int,
     live: Bool,
@@ -193,7 +193,7 @@ def pack_filter_fcqrs_kernel[
     var threads = block_dim.x
     var f = block_idx.x
     var tile = external_memory[
-        Scalar[dtype], address_space=.SHARED, alignment=16
+        Scalar[dtype], address_space=.shared, alignment=16
     ]()
     # Trigger first: the dependent kernel's prologue overlaps this one's work.
     wait_on_dependent_grids()
@@ -239,7 +239,7 @@ def pack_filter_qrscf_kernel[
     var packed = TileTensor(dst, row_major((f_n, k_n)))
     # One extra column spreads the transposing reads over the banks.
     var tile = tt_stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=16
+        dtype=dtype, address_space=.shared, alignment=16
     ](row_major[_TILE, _TILE + 1]())
     var tx = thread_idx.x
     var ty = thread_idx.y
@@ -262,7 +262,7 @@ def pack_filter_qrscf_kernel[
 def pack_conv3d_filter[
     filter_is_fcrs: Bool, taps: Int, channels: Int
 ](
-    filter: TileTensor[address_space=.GENERIC, ...],
+    filter: TileTensor[address_space=.generic, ...],
     outputs: Int,
     ctx: DeviceContext,
 ) raises -> DeviceBuffer[filter.dtype]:

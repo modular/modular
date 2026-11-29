@@ -116,7 +116,7 @@ def test_short_nvptx_ptr() raises:
     def do_some_shared_mem_op[
         src_origin: ImmOrigin
     ](src: ImmPointer[Int32, src_origin]):
-        var a = unsafe_stack_allocation[20, Int32, address_space=.SHARED]()
+        var a = unsafe_stack_allocation[20, Int32, address_space=.shared]()
         a[thread_idx.x] = src[0]
         barrier()
 

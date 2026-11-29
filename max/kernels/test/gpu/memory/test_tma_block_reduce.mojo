@@ -49,12 +49,12 @@ from layout import TileTensor, Coord, row_major, Idx
 def block_reduce[
     dtype: DType, max_warps_per_block: Int = 32
 ](val: Scalar[dtype]) -> Scalar[dtype]:
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var m2_shared_storage = Array[Scalar[dtype], max_warps_per_block](
         uninitialized=True
     )
     var m2_shared = m2_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var m2_broadcast_storage = Array[Scalar[dtype], 1](uninitialized=True)
     var m2_broadcast = m2_broadcast_storage.unsafe_ptr()
 
@@ -137,13 +137,13 @@ def tma_reduction_kernel[
     # `Int` is not device-passable; widen the fixed-width args.
     var cols = Int(cols_dev)
     var shmem = external_memory[
-        Scalar[dtype], address_space=.SHARED, alignment=128
+        Scalar[dtype], address_space=.shared, alignment=128
     ]()
     # Calculate elements offset for this block (row).
     var block_offset = block_idx.x
 
     # Create barrier for TMA transfer from GMEM to SMEM.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var mbar_storage = Array[Int64, 1](uninitialized=True)
     var mbar = mbar_storage.unsafe_ptr()
 

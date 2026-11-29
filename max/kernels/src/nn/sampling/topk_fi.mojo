@@ -80,7 +80,7 @@ def device_sampling_from_prob[
     u: Float32,
     prob_vec: SIMD[.float32, vec_size],
     aggregate: Float32,
-    sampled_id_sram: MutPointer[Int, _, address_space=.SHARED],
+    sampled_id_sram: MutPointer[Int, _, address_space=.shared],
 ) -> Tuple[Float32, Int]:
     """Device-level sampling from probability distribution with atomic operations.
 
@@ -267,12 +267,12 @@ def _block_reduce_value_count[
     comptime value_width = simd_width_of[Scalar[T]]()
     comptime count_width = simd_width_of[DType.int32]()
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var value_sram_storage = Array[
         Scalar[T], (MAX_BLOCK_SIZE // WARP_SIZE) * value_width
     ](uninitialized=True)
     var value_sram = value_sram_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var count_sram_storage = Array[
         Int32, (MAX_BLOCK_SIZE // WARP_SIZE) * count_width
     ](uninitialized=True)
@@ -464,8 +464,8 @@ def _inverse_cdf_draw[
     low: Float32,
     u: Float32,
     load_vec: LoadVecFn,
-    sampled_id_sram: MutPointer[Int, _, address_space=.SHARED],
-    last_valid_id_sram: MutPointer[Int, _, address_space=.SHARED],
+    sampled_id_sram: MutPointer[Int, _, address_space=.shared],
+    last_valid_id_sram: MutPointer[Int, _, address_space=.shared],
 ) -> Int:
     """Draws the first index whose CDF over the weights above `low` passes `u`.
 
@@ -524,12 +524,12 @@ def _inverse_cdf_draw_coop[
     u: Float32,
     mut coop: CoopRow[coop_size],
     coop_ws: MutPointer[Int32, MutAnyOrigin],
-    coop_table: MutPointer[Float32, _, address_space=.SHARED],
+    coop_table: MutPointer[Float32, _, address_space=.shared],
     vec_begin: Int,
     vec_end: Int,
     load_vec: LoadVecFn,
     load_one: LoadOneFn,
-    sampled_id_sram: MutPointer[Int, _, address_space=.SHARED],
+    sampled_id_sram: MutPointer[Int, _, address_space=.shared],
 ) -> Tuple[Int, Float32]:
     """Draws as `_inverse_cdf_draw` does from a row split across blocks.
 
@@ -635,7 +635,7 @@ def _sampling_rejection_loop_coop[
     mut generator: Random,
     mut coop: CoopRow[coop_size],
     coop_ws: MutPointer[Int32, MutAnyOrigin],
-    coop_table: MutPointer[Float32, _, address_space=.SHARED],
+    coop_table: MutPointer[Float32, _, address_space=.shared],
     vec_begin: Int,
     vec_end: Int,
     load_vec: LoadVecFn,
@@ -647,7 +647,7 @@ def _sampling_rejection_loop_coop[
     on the same branch and barrier sequence.
     """
     var tx = thread_idx.x
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var sampled_id_sram_storage = Array[Int, 1](uninitialized=True)
     var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
 
@@ -758,7 +758,7 @@ comptime _CUTOFF_SCRATCH_WORDS = 2 * (
 
 @inline(.always)
 def _cutoff_scratch() -> (
-    MutPointer[UInt64, MutUntrackedOrigin, address_space=.SHARED]
+    MutPointer[UInt64, MutUntrackedOrigin, address_space=.shared]
 ):
     """Allocates the shared-memory histograms of `_topk_topp_cutoff_search`.
 
@@ -767,7 +767,7 @@ def _cutoff_scratch() -> (
     past NVIDIA's 48 KiB static shared-memory limit.
     """
     return unsafe_stack_allocation[
-        _CUTOFF_SCRATCH_WORDS, UInt64, alignment=16, address_space=.SHARED
+        _CUTOFF_SCRATCH_WORDS, UInt64, alignment=16, address_space=.shared
     ]()
 
 
@@ -795,8 +795,8 @@ def _cutoff_exchange[
     hist_ws: MutPointer[UInt64, MutAnyOrigin],
     row: Int,
     mut parity: Int,
-    mass: MutPointer[UInt64, _, address_space=.SHARED],
-    count: MutPointer[UInt64, _, address_space=.SHARED],
+    mass: MutPointer[UInt64, _, address_space=.shared],
+    count: MutPointer[UInt64, _, address_space=.shared],
 ):
     """Replaces this block's `n` masses and counts with the group totals.
 
@@ -832,9 +832,9 @@ def _cutoff_exchange[
 def _cutoff_pick[
     n: Int, block_size: Int, track_count: Bool
 ](
-    mass: MutPointer[UInt64, _, address_space=.SHARED],
-    count: MutPointer[UInt64, _, address_space=.SHARED],
-    pick: MutPointer[UInt64, _, address_space=.SHARED],
+    mass: MutPointer[UInt64, _, address_space=.shared],
+    count: MutPointer[UInt64, _, address_space=.shared],
+    pick: MutPointer[UInt64, _, address_space=.shared],
     above_m: UInt64,
     above_c: UInt64,
     p_fixed: UInt64,
@@ -896,7 +896,7 @@ def _topk_topp_cutoff_search[
     vec_begin: Int,
     vec_end: Int,
     load_dist: LoadFn,
-    scratch: MutPointer[UInt64, MutUntrackedOrigin, address_space=.SHARED],
+    scratch: MutPointer[UInt64, MutUntrackedOrigin, address_space=.shared],
 ) -> Tuple[Float32, Float32]:
     """Finds the exact constraint-set cutoff and kept mass for joint top-k/top-p.
 
@@ -1236,7 +1236,7 @@ def TopKTopPSamplingFromProbKernel[
         coop_size * COOP_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     var row_idx = bx
@@ -1485,10 +1485,10 @@ def TopKTopPSamplingFromProbKernel[
             # threads merely hit the per-iteration barrier.
             comptime MAX_ITERS = 64
 
-            @__address_space(.SHARED)
+            @__address_space(.shared)
             var done_sram_storage = Array[Int32, 1](uninitialized=True)
             var done_sram = done_sram_storage.unsafe_ptr()
-            @__address_space(.SHARED)
+            @__address_space(.shared)
             var out_id_sram_storage = Array[Int, 1](uninitialized=True)
             var out_id_sram = out_id_sram_storage.unsafe_ptr()
 
@@ -1639,10 +1639,10 @@ def TopKTopPSamplingFromProbKernel[
                     out_dist.unsafe_value().unsafe_offset(bx * _d),
                     row_major(Idx[1], _d),
                 )
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var sampled_id_sram_storage = Array[Int, 1](uninitialized=True)
                 var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var last_valid_id_sram_storage = Array[Int, 1](
                     uninitialized=True
                 )
@@ -1732,12 +1732,12 @@ def TopKTopPSamplingFromProbKernel[
                     )
                     sampled_id = drawn[0]
                 else:
-                    @__address_space(.SHARED)
+                    @__address_space(.shared)
                     var sampled_id_sram_storage = Array[Int, 1](
                         uninitialized=True
                     )
                     var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
-                    @__address_space(.SHARED)
+                    @__address_space(.shared)
                     var last_valid_id_sram_storage = Array[Int, 1](
                         uninitialized=True
                     )
@@ -2343,7 +2343,7 @@ def TopKTopPMaskedProbsKernel[
         coop_size * COOP_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     wait_on_dependent_grids()

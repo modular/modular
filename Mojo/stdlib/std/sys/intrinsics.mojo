@@ -715,8 +715,8 @@ def strided_load[
         ]()
 
     comptime if not CurrentPlugin.has_generic_address_space or (
-        type_of(addr).address_space != .GENERIC
-        and type_of(addr).address_space != .GLOBAL
+        type_of(addr).address_space != .generic
+        and type_of(addr).address_space != .global
     ):
         # The `gather` path below rebuilds lane pointers from `Int(addr)`,
         # which loses the address space, so load through `addr` instead.
@@ -770,8 +770,8 @@ def strided_store[
         return
 
     comptime if not CurrentPlugin.has_generic_address_space or (
-        type_of(addr).address_space != .GENERIC
-        and type_of(addr).address_space != .GLOBAL
+        type_of(addr).address_space != .generic
+        and type_of(addr).address_space != .global
     ):
         # The `scatter` path below rebuilds lane pointers from `Int(addr)`,
         # which loses the address space, so store through `addr` instead.

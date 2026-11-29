@@ -287,7 +287,7 @@ struct Conv2dPatchFprop[
         compute_fn: ComputeFnType,
     ):
         var smem = external_memory[
-            UInt8, address_space=.SHARED, alignment=1024
+            UInt8, address_space=.shared, alignment=1024
         ]()
         var sa = smem.unsafe_offset(Self.A_OFF).unsafe_bitcast[
             Scalar[Self.act_type]
@@ -361,8 +361,8 @@ struct Conv2dPatchFprop[
     @inline(.always)
     def _filter_load(
         filt_desc: TMADescriptor,
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         filt_row: Int,
     ):
         """Loads one `[BN, BK]` filter box per K step."""
@@ -391,8 +391,8 @@ struct Conv2dPatchFprop[
     @inline(.always)
     def _act_load(
         act_desc: TMADescriptor,
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         par: Int,
         rows_group: Int,
     ):
@@ -429,7 +429,7 @@ struct Conv2dPatchFprop[
     def _clear_neighbour_columns[
         jt: Int
     ](
-        slot: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
+        slot: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
         row: Int,
         par: Int,
     ):
@@ -472,10 +472,10 @@ struct Conv2dPatchFprop[
     @staticmethod
     @inline(.always)
     def _mma(
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
     ):
         """Allocates TMEM, issues every UMMA of the tile, and frees TMEM."""
         tcgen05_alloc[1](tmem_slot, UInt32(Self.TMEM_COLS))
@@ -523,10 +523,10 @@ struct Conv2dPatchFprop[
         ComputeFnType: ElementwiseComputeFn,
     ](
         out_desc: TMADescriptor,
-        sc_a: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sc: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sc_a: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sc: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
         tid: Int,
         par: Int,
         rows_group: Int,
@@ -786,9 +786,9 @@ def conv2d_patch_fprop[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    activation: TileTensor[mut=True, address_space=.GENERIC, ...],
-    packed_filter: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    activation: TileTensor[mut=True, address_space=.generic, ...],
+    packed_filter: TileTensor[address_space=.generic, ...],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
@@ -883,9 +883,9 @@ def conv2d_patch_dispatch[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     stride: Coord[Int, Int],
     dilation: Coord[Int, Int],
     padding: Coord[Int, Int],

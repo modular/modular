@@ -37,7 +37,7 @@ def scan_kernel(
     """
     # Allocate shared memory for two buffers. One allocation holds both, so
     # the two pointers have the same origin and can swap.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var buffers_storage = Array[Float32, 2 * SEG_SIZE](uninitialized=True)
     var bufferA = buffers_storage.unsafe_ptr()
     var bufferB = bufferA.unsafe_offset(SEG_SIZE)

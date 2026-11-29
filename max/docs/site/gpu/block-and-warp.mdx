@@ -305,11 +305,11 @@ def tiled_matmul_kernel(
 
     # Allocate shared memory tiles for fast on-chip access
     var tile_a_shared = stack_allocation[
-        float_dtype, address_space=.SHARED
+        float_dtype, address_space=.shared
     ](tile_a_layout)
 
     var tile_b_shared = stack_allocation[
-        float_dtype, address_space=.SHARED
+        float_dtype, address_space=.shared
     ](tile_b_layout)
 
     # Initialize accumulator and start tiling loop
@@ -834,7 +834,7 @@ update a shared counter, an `Int32` in shared memory:
 from std.memory import unsafe_stack_allocation
 
 var shared_counter = unsafe_stack_allocation[
-    1, DType.int32, address_space=.SHARED
+    1, DType.int32, address_space=.shared
 ]()
 
 # INCORRECT: Race condition

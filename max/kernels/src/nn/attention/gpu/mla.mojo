@@ -319,17 +319,17 @@ trait MLAKernels:
         *,
         skip_masked_tiles: Bool = False,
     ](
-        output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         max_cache_valid_length: Int,
         scale: Float32,
         ctx: DeviceContext,
         scalar_args_buf: NullableTileTensor[
-            DType.int64, address_space=.GENERIC, ...
+            DType.int64, address_space=.generic, ...
         ],
         kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
@@ -516,13 +516,13 @@ trait MLAKernels:
         cache_depth: Int = 576,
         _ndbuffer_mha_operand: Bool = False,
     ](
-        output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         v: v_t,
         k_rope: k_rope_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
@@ -621,17 +621,17 @@ struct AMDMLA(MLAKernels):
         *,
         skip_masked_tiles: Bool = False,
     ](
-        output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         max_cache_valid_length: Int,
         scale: Float32,
         ctx: DeviceContext,
         scalar_args_buf: NullableTileTensor[
-            DType.int64, address_space=.GENERIC, ...
+            DType.int64, address_space=.generic, ...
         ],
         kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
@@ -1339,13 +1339,13 @@ struct AMDMLA(MLAKernels):
         cache_depth: Int = 576,
         _ndbuffer_mha_operand: Bool = False,
     ](
-        output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         v: v_t,
         k_rope: k_rope_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
@@ -1558,17 +1558,17 @@ struct SM100MLA(MLAKernels):
         *,
         skip_masked_tiles: Bool = False,
     ](
-        output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         max_cache_valid_length: Int,
         scale: Float32,
         ctx: DeviceContext,
         scalar_args_buf: NullableTileTensor[
-            DType.int64, address_space=.GENERIC, ...
+            DType.int64, address_space=.generic, ...
         ],
         kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
@@ -1804,13 +1804,13 @@ struct SM100MLA(MLAKernels):
         cache_depth: Int = 576,
         _ndbuffer_mha_operand: Bool = False,
     ](
-        output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         v: v_t,
         k_rope: k_rope_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
@@ -1905,17 +1905,17 @@ struct LegacyNVMLA(MLAKernels):
         *,
         skip_masked_tiles: Bool = False,
     ](
-        output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         max_cache_valid_length: Int,
         scale: Float32,
         ctx: DeviceContext,
         scalar_args_buf: NullableTileTensor[
-            DType.int64, address_space=.GENERIC, ...
+            DType.int64, address_space=.generic, ...
         ],
         kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
@@ -2246,13 +2246,13 @@ struct LegacyNVMLA(MLAKernels):
         cache_depth: Int = 576,
         _ndbuffer_mha_operand: Bool = False,
     ](
-        output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         v: v_t,
         k_rope: k_rope_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
@@ -2373,15 +2373,15 @@ def flare_mla_decoding[
     skip_masked_tiles: Bool = False,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
     k: cache_t,
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     scale: Float32,
     ctx: DeviceContext,
     scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
     q_max_seq_len: OptionalReg[Int] = None,
     kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
@@ -2727,14 +2727,14 @@ def flare_mla_decoding[
     *,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
     scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
     # if not set, we select num_partitions based on heuristics
     num_partitions: Optional[Int] = None,
@@ -2786,15 +2786,15 @@ def flare_mla_decoding_rows[
     //,
     config: MHAConfig[dtype],
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
     k: k_t,
     num_keys: Int,
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
     scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
     num_partitions: Optional[Int] = None,
 ) raises:
@@ -2969,10 +2969,10 @@ def mla_splitk_reduce[
     )
 
     var scales_tt = tt_stack_allocation[
-        dtype=accum_type, address_space=.SHARED
+        dtype=accum_type, address_space=.shared
     ](row_major[MAX_PARTITIONS]())
     var warp_partial_tt = tt_stack_allocation[
-        dtype=accum_type, address_space=.SHARED
+        dtype=accum_type, address_space=.shared
     ](row_major[W_PARTS, depth_per_cta]())
 
     var d_tile_idx = block_idx.x
@@ -3677,12 +3677,12 @@ def mla_decoding_single_batch[
     comptime q_smem_size = BM * depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
 
     comptime kv_smem_size = BN * depth
@@ -3704,7 +3704,7 @@ def mla_decoding_single_batch[
         k_type,
         type_of(kv_nope_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, kv_nope_smem_layout, bound=nope_dim, stride=BK)
 
@@ -3714,7 +3714,7 @@ def mla_decoding_single_batch[
         k_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, v_smem_layout, bound=BN * nope_dim)
 
@@ -3725,7 +3725,7 @@ def mla_decoding_single_batch[
         k_type,
         type_of(k_rope_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](
         k_smem.unsafe_offset(BN * nope_dim),
@@ -3745,13 +3745,13 @@ def mla_decoding_single_batch[
     comptime p_frag_size = frag_size[2]
     comptime p_frag_simdwidth = p_frag_size // 2
 
-    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, p_frag_size]()
     )
 
     comptime num_output_rows = num_m_mmas * (WN_O // MMA_N)  # num_n_mmas
     comptime num_output_rows_full = num_output_rows
-    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_output_rows_full, p_frag_size]()
     ).fill(0)
 
@@ -3777,7 +3777,7 @@ def mla_decoding_single_batch[
     comptime p_smem_size = BM * BN
     comptime p_smem_layout = row_major[BM, BK]()
     var p_smem_iter = TileTensorIter[
-        k_type, type_of(p_smem_layout), _, address_space=.SHARED
+        k_type, type_of(p_smem_layout), _, address_space=.shared
     ](p_smem, p_smem_layout, bound=BM * BN)
 
     # Each warp group needs separate maximum and sum slots.
@@ -4152,7 +4152,7 @@ def mla_decoding_single_batch[
 
 @inline(.always)
 def _ragged_kv_view(
-    src: TileTensor[address_space=.GENERIC, ...],
+    src: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[
     src.dtype,
     RowMajorLayout[*Coord[Int, Int, Int].element_types],
@@ -4181,7 +4181,7 @@ def _ragged_kv_view(
 
 @inline(.always)
 def _ragged_offsets_view(
-    src: TileTensor[.uint32, address_space=.GENERIC, ...],
+    src: TileTensor[.uint32, address_space=.generic, ...],
 ) -> TileTensor[
     .uint32, RowMajorLayout[*Coord[Int].element_types], ImmutAnyOrigin
 ]:
@@ -4198,7 +4198,7 @@ def _ragged_offsets_view(
 
 @inline(.always)
 def _ragged_scales_view(
-    src: TileTensor[address_space=.GENERIC, ...],
+    src: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[
     src.dtype, RowMajorLayout[*Coord[Int, Int].element_types], ImmutAnyOrigin
 ]:
@@ -4228,14 +4228,14 @@ def flare_mla_prefill[
     *,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[mut=False, address_space=.generic, ...],
+    v: TileTensor[mut=False, address_space=.generic, ...],
     k_rope: cache_t,
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
-    cache_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
+    cache_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
     scale: Float32,
     ctx: DeviceContext,
     q_max_seq_len: OptionalReg[Int] = None,
@@ -4416,15 +4416,15 @@ def flare_mla_prefill[
     *,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
-    k_rope: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
+    k_rope: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -4539,16 +4539,16 @@ def flare_mla_prefill[
     *,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
-    k_rope: TileTensor[address_space=.GENERIC, ...],
-    k_rope_scales: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
+    k_rope: TileTensor[address_space=.generic, ...],
+    k_rope_scales: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -4655,18 +4655,18 @@ def flare_mla_prefill[
     scale_dtype: DType,
     //,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q_nope: TileTensor[dtype, address_space=.GENERIC, ...],
-    q_rope: TileTensor[address_space=.GENERIC, ...],
-    q_scale: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    k_scales: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
-    k_rope: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q_nope: TileTensor[dtype, address_space=.generic, ...],
+    q_rope: TileTensor[address_space=.generic, ...],
+    q_scale: TileTensor[scale_dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    k_scales: TileTensor[scale_dtype, address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
+    k_rope: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -4791,18 +4791,18 @@ def flare_mla_prefill[
     scale_dtype: DType,
     //,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q_nope: TileTensor[dtype, address_space=.GENERIC, ...],
-    q_rope: TileTensor[address_space=.GENERIC, ...],
-    q_scale: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    k_scales: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q_nope: TileTensor[dtype, address_space=.generic, ...],
+    q_rope: TileTensor[address_space=.generic, ...],
+    q_scale: TileTensor[scale_dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    k_scales: TileTensor[scale_dtype, address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
     k_rope: cache_t,
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -5390,12 +5390,12 @@ def mla_prefill_single_batch[
     comptime q_smem_size = BM * q_depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
     # There is one pre-allocated dynamic shared buffer.
     # Need to explicitly offset key after at query's end.
@@ -5408,7 +5408,7 @@ def mla_prefill_single_batch[
         k_type,
         type_of(k_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, k_smem_layout, bound=k_smem_size)
 
@@ -5421,7 +5421,7 @@ def mla_prefill_single_batch[
         v_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](v_smem, v_smem_layout, bound=v_smem_size)
 
@@ -5467,11 +5467,11 @@ def mla_prefill_single_batch[
     comptime p_frag_size = frag_size[2]
     comptime p_frag_simdwidth = p_frag_size // 2
 
-    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, p_frag_size]()
     )
 
-    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas_output, p_frag_size]()
     ).fill(0)
 
@@ -5502,7 +5502,7 @@ def mla_prefill_single_batch[
         v_type,
         type_of(p_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](p_smem, p_smem_layout, bound=BM * BN)
 
@@ -5905,7 +5905,7 @@ def mla_prefill_single_batch[
                 accum_type,
                 type_of(p_reg_tile_layout),
                 _,
-                address_space=.LOCAL,
+                address_space=.local,
             ](
                 p_reg_tile,
                 p_reg_tile_layout,

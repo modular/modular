@@ -28,7 +28,7 @@ def _lhs_descriptor[
     //,
     swizzle_mode: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
 ](
-    tensor: TileTensor[dtype, LayoutType, address_space=.SHARED, ...]
+    tensor: TileTensor[dtype, LayoutType, address_space=.shared, ...]
 ) -> WGMMADescriptor[tensor.dtype]:
     comptime assert LayoutType.all_dims_known
     comptime BM = LayoutType.static_shape[0]
@@ -57,7 +57,7 @@ def _rhs_descriptor[
     transposed: Bool = False,
     swizzle_mode: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
 ](
-    tensor: TileTensor[dtype, LayoutType, address_space=.SHARED, ...]
+    tensor: TileTensor[dtype, LayoutType, address_space=.shared, ...]
 ) -> WGMMADescriptor[tensor.dtype]:
     comptime assert LayoutType.all_dims_known
     comptime BN = LayoutType.static_shape[0]

@@ -187,11 +187,11 @@ def flash_attention[
     naive_kernel: Bool = False,
     sink: Bool = False,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, q_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, address_space=.GENERIC, ...],
-    mask: TileTensor[mut=False, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, q_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, address_space=.generic, ...],
+    v: TileTensor[mut=False, address_space=.generic, ...],
+    mask: TileTensor[mut=False, address_space=.generic, ...],
     scale: Float32,
     context: DeviceContext,
     num_partitions: Optional[Int] = None,
@@ -583,8 +583,8 @@ def _flash_attention_kv_cache[
     naive_kernel: Bool = False,
     cross_p: Bool = True,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, q_layout, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, q_layout, address_space=.generic, ...],
     k: cache_t,
     v: cache_t,
     mask_functor: mask_t,
@@ -835,9 +835,9 @@ def flash_attention[
     cross_p: Bool = True,
 ](
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
-    q: TileTensor[mut=False, dtype, q_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, q_tt_layout, address_space=.generic, ...],
     k: cache_t,
     v: cache_t,
     mask_functor: mask_t,
@@ -845,7 +845,7 @@ def flash_attention[
         mut=False,
         .uint32,
         valid_length_tt_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     scale: Float32,
@@ -994,8 +994,8 @@ def flash_attention_dispatch[
     # it.
     cross_p: Bool = True,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, q_layout, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, q_layout, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
@@ -2319,10 +2319,10 @@ def _flash_attention_dense[
     sink: Bool = False,
     cross_p: Bool = True,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, q_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, q_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, address_space=.generic, ...],
+    v: TileTensor[mut=False, address_space=.generic, ...],
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
@@ -2474,11 +2474,11 @@ def flash_attention[
     cross_p: Bool = True,
 ](
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
-    q: TileTensor[mut=False, dtype, q_tt_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, q_tt_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.generic, ...],
+    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.generic, ...],
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
@@ -2568,14 +2568,14 @@ def flash_attention_ragged[
     decoding_warp_split_k: Bool = False,
     naive_kernel: Bool = False,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, type, q_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, type, q_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, address_space=.generic, ...],
+    v: TileTensor[mut=False, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    max_prompt_len: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    max_prompt_len: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
@@ -3034,12 +3034,12 @@ def mha_single_batch[
     comptime q_smem_size = config.q_smem_size()
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
     # There is one pre-allocated dynamic shared buffer.
     # Need to explicitly offset key after at query's end.
@@ -3052,7 +3052,7 @@ def mha_single_batch[
         k_type,
         type_of(k_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, k_smem_layout, bound=k_smem_size)
 
@@ -3065,7 +3065,7 @@ def mha_single_batch[
         v_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](v_smem, v_smem_layout, bound=v_smem_size)
 
@@ -3109,10 +3109,10 @@ def mha_single_batch[
     comptime p_frag_align = align_of[SIMD[accum_type, p_frag_size]]()
 
     var p_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]())
     var output_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]()).fill(0)
 
     # Rowwise max and sum for online softmax
@@ -3156,7 +3156,7 @@ def mha_single_batch[
         v_type,
         type_of(p_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](p_smem, p_smem_layout, bound=BM * BN)
 
@@ -3515,7 +3515,7 @@ def mha_single_batch[
                 accum_type,
                 type_of(p_reg_tile_layout),
                 _,
-                address_space=.LOCAL,
+                address_space=.local,
             ](
                 p_reg_tile,
                 p_reg_tile_layout,
@@ -3721,12 +3721,12 @@ def mha_single_batch_pipelined[
     comptime q_smem_size = config.q_smem_size()
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
     # There is one pre-allocated dynamic shared buffer.
     # Need to explicitly offset key after at query's end.
@@ -3739,7 +3739,7 @@ def mha_single_batch_pipelined[
         k_type,
         type_of(k_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, k_smem_layout, bound=k_smem_size)
 
@@ -3783,10 +3783,10 @@ def mha_single_batch_pipelined[
     comptime p_frag_align = align_of[SIMD[accum_type, p_frag_size]]()
 
     var p_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]())
     var output_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]()).fill(0)
 
     # Rowwise max and sum for online softmax
@@ -3834,7 +3834,7 @@ def mha_single_batch_pipelined[
         v_type,
         type_of(p_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](p_smem, p_smem_layout, bound=BM * BN)
 
@@ -4166,7 +4166,7 @@ def mha_single_batch_pipelined[
                 accum_type,
                 type_of(p_reg_tile_layout),
                 _,
-                address_space=.LOCAL,
+                address_space=.local,
             ](
                 p_reg_tile,
                 p_reg_tile_layout,
@@ -4642,7 +4642,7 @@ def scale_and_mask_helper[
     simd_width: Int,
 ](
     p_reg_tile: TileTensor[
-        mut=True, p_type, p_layout, address_space=.LOCAL, ...
+        mut=True, p_type, p_layout, address_space=.local, ...
     ],
     scale_log2e: Float32,
     num_keys: Int,
@@ -4835,12 +4835,12 @@ def mha_decoding_single_batch[
     comptime q_smem_size = BM * depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
 
     comptime k_smem_size = BN * depth
@@ -4852,7 +4852,7 @@ def mha_decoding_single_batch[
         k_type,
         type_of(k_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, k_smem_layout, bound=k_smem_size)
 
@@ -4865,7 +4865,7 @@ def mha_decoding_single_batch[
         v_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](v_smem, v_smem_layout, bound=v_smem_size)
 
@@ -4886,7 +4886,7 @@ def mha_decoding_single_batch[
     comptime p_frag_align = align_of[SIMD[accum_type, p_frag_size]]()
 
     var p_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]())
 
     # Note that
@@ -4895,7 +4895,7 @@ def mha_decoding_single_batch[
     comptime num_output_rows = num_m_mmas * num_n_mmas
     comptime num_output_rows_full = num_warps_n * num_output_rows if decoding_warp_split_k else num_output_rows
     var output_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_output_rows_full, p_frag_size]()).fill(0.0)
 
     # Rowwise max and sum for online softmax
@@ -4944,7 +4944,7 @@ def mha_decoding_single_batch[
     ]()
     comptime p_smem_layout = row_major[BM, BK]()
     var p_smem_iter = TileTensorIter[
-        v_type, type_of(p_smem_layout), _, address_space=.SHARED
+        v_type, type_of(p_smem_layout), _, address_space=.shared
     ](p_smem, p_smem_layout, bound=BM * BN)
 
     # Scratch shared memory for reduction across warps.
@@ -5217,7 +5217,7 @@ def mha_decoding_single_batch[
                 accum_type,
                 type_of(p_reg_tile_layout),
                 _,
-                address_space=.LOCAL,
+                address_space=.local,
             ](
                 p_reg_tile,
                 p_reg_tile_layout,
@@ -5228,7 +5228,7 @@ def mha_decoding_single_batch[
                 v_type,
                 type_of(v_sub_layout),
                 _,
-                address_space=.SHARED,
+                address_space=.shared,
                 circular=True,
             ](
                 v_smem.unsafe_offset(BN * WN * warp_x),
@@ -5290,7 +5290,7 @@ def mha_decoding_single_batch[
             accum_type,
             type_of(row_major[2 * num_warps_n, BM]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ](
             ptr=(
                 o_smem_ptr.unsafe_offset(
@@ -5524,12 +5524,12 @@ def mha_decoding_single_batch_pipelined[
     comptime q_smem_size = BM * depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
 
     # There is one pre-allocated dynamic shared buffer.
@@ -5543,7 +5543,7 @@ def mha_decoding_single_batch_pipelined[
         k_type,
         type_of(k_smem_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem.as_unsafe_any_origin(), k_smem_layout, bound=k_smem_size)
 
@@ -5562,10 +5562,10 @@ def mha_decoding_single_batch_pipelined[
     comptime p_frag_align = align_of[SIMD[accum_type, p_frag_size]]()
 
     var p_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]())
     var output_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]()).fill(0.0)
 
     # Account for group query.
@@ -5621,7 +5621,7 @@ def mha_decoding_single_batch_pipelined[
         v_type,
         type_of(v_smem_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](v_smem.as_unsafe_any_origin(), v_smem_layout, bound=v_smem_size)
 
@@ -5636,7 +5636,7 @@ def mha_decoding_single_batch_pipelined[
         v_type,
         type_of(p_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](p_smem, p_smem_layout, bound=p_smem_size)
 
@@ -5993,7 +5993,7 @@ def mha_splitk_reduce[
     var qk_max = warp.lane_group_max[WARP_SIZE](l)
 
     # since _num_partitions <= WARP_SIZE, allocate buffer using WARP_SIZE
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var exp_sums_storage = Array[Scalar[accum_type], WARP_SIZE](
         uninitialized=True
     )
@@ -6107,11 +6107,11 @@ def mha_gpu_naive[
     _use_valid_length: Bool = False,
     _is_cache_length_accurate: Bool = False,
 ](
-    q: TileTensor[mut=False, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     valid_length: OptionalReg[ImmutTileTensor1D[.uint32]],
     scale: Float32,
     batch_size: Int,
@@ -6517,14 +6517,14 @@ def mha_gpu_naive[
     //,
     sink: Bool = False,
 ](
-    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.generic, ...],
+    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.generic, ...],
     mask: TileTensor[
-        mut=False, mask_type, mask_tt_layout, address_space=.GENERIC, ...
+        mut=False, mask_type, mask_tt_layout, address_space=.generic, ...
     ],
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
     scale: Float32,
     batch_size: Int,
@@ -6600,12 +6600,12 @@ def mha_gpu_naive[
     //,
     sink: Bool = False,
 ](
-    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.generic, ...],
+    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.generic, ...],
     mask: MaskType,
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
     scale: Float32,
     batch_size: Int,
@@ -6687,18 +6687,18 @@ def mha_gpu_naive[
     _use_valid_length: Bool = False,
     _is_cache_length_accurate: Bool = False,
 ](
-    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
     valid_length: TileTensor[
         mut=False,
         .uint32,
         valid_length_tt_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     scale: Float32,
@@ -6784,18 +6784,18 @@ def mha_gpu_naive[
     ragged: Bool = False,
     sink: Bool = False,
 ](
-    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.generic, ...],
     k: cache_t,
     v: cache_t,
     mask_functor: mask_t,
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
     valid_length: TileTensor[
         mut=False,
         .uint32,
         valid_length_tt_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     scale: Float32,

@@ -575,11 +575,11 @@ def naive_fa_decode_apple[
     _use_valid_length: Bool = False,
     _is_cache_length_accurate: Bool = False,
 ](
-    q: TileTensor[mut=False, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     valid_length: ImmutTileTensor1D[.uint32],
     scale: Float32,
     batch_size: Int,

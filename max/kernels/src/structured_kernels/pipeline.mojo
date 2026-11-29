@@ -128,7 +128,7 @@ struct ProducerConsumerPipeline[
         ptr: MutPointer[
             Self.Backend.BarrierStorage,
             MutUntrackedOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ],
     ):
         """Initialize the producer-consumer pipeline with default phases.

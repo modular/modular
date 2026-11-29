@@ -62,9 +62,9 @@ def co_rank(
 
 def co_rank_shared(
     k: Int,
-    A: Pointer[Int32, _, address_space=.SHARED],
+    A: Pointer[Int32, _, address_space=.shared],
     m: Int,
-    B: Pointer[Int32, _, address_space=.SHARED],
+    B: Pointer[Int32, _, address_space=.shared],
     n: Int,
 ) -> Int:
     """Find the co-rank for shared memory arrays.
@@ -142,9 +142,9 @@ def merge_sequential(
 
 
 def merge_sequential_shared(
-    A: Pointer[Int32, _, address_space=.SHARED],
+    A: Pointer[Int32, _, address_space=.shared],
     m: Int,
-    B: Pointer[Int32, _, address_space=.SHARED],
+    B: Pointer[Int32, _, address_space=.shared],
     n: Int,
     C: MutPointer[Int32, _],
 ):
@@ -205,10 +205,10 @@ def merge_tiled_kernel(
     var n = Int(n_dev)
     var tile_size = Int(tile_size_dev)
     # Allocate shared memory
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var A_S_storage = Array[Int32, 1024](uninitialized=True)
     var A_S = A_S_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var B_S_storage = Array[Int32, 1024](uninitialized=True)
     var B_S = B_S_storage.unsafe_ptr()
 

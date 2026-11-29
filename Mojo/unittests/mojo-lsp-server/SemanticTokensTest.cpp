@@ -106,7 +106,7 @@ from std.collections import Array
 from std.memory import AddressSpace
 
 comptime SharedPtr = Pointer[
-    Float32, MutAnyOrigin, address_space=AddressSpace.SHARED
+    Float32, MutAnyOrigin, address_space=AddressSpace.shared
 ]
 
 struct Tile:
@@ -120,7 +120,7 @@ struct Tile:
 def kernel[param_ptr: SharedPtr](
     smem: SharedPtr,
     gmem: Pointer[Float32, MutAnyOrigin],
-    ref [_, AddressSpace.LOCAL] local_val: Float32,
+    ref [_, AddressSpace.local] local_val: Float32,
     plain: Int,
     nested: Array[SharedPtr, 2],
 ):

@@ -119,7 +119,7 @@ from layout import Idx, TensorEngine, TensorLayout, TileTensor, row_major
 
 
 comptime _SharedF32 = Pointer[
-    Float32, MutUntrackedOrigin, address_space=.SHARED
+    Float32, MutUntrackedOrigin, address_space=.shared
 ]
 
 
@@ -371,23 +371,23 @@ def gated_delta_recurrence_fwd_gpu[
     # (`GatedDeltaNetStateCache.claim`) guarantees `slot < max_slots`.
     var slot = Int(slot_idx[batch_item_idx])
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var q_raw_s_storage = Array[Float32, KEY_HEAD_DIM](uninitialized=True)
     var q_raw_s = q_raw_s_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var k_raw_s_storage = Array[Float32, KEY_HEAD_DIM](uninitialized=True)
     var k_raw_s = k_raw_s_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
     comptime NUM_WARPS = ceildiv(KEY_HEAD_DIM, WARP_SIZE)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var q_warp_sumsq_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var q_warp_sumsq_s = q_warp_sumsq_s_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var k_warp_sumsq_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var k_warp_sumsq_s = k_warp_sumsq_s_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
@@ -675,23 +675,23 @@ def gated_delta_recurrence_verify_ring_gpu[
     var slot = Int(slot_idx[batch_item_idx])
     var ring_row = Int(ring_slot_idx[batch_item_idx])
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var q_raw_s_storage = Array[Float32, KEY_HEAD_DIM](uninitialized=True)
     var q_raw_s = q_raw_s_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var k_raw_s_storage = Array[Float32, KEY_HEAD_DIM](uninitialized=True)
     var k_raw_s = k_raw_s_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
     comptime NUM_WARPS = ceildiv(KEY_HEAD_DIM, WARP_SIZE)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var q_warp_sumsq_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var q_warp_sumsq_s = q_warp_sumsq_s_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var k_warp_sumsq_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var k_warp_sumsq_s = k_warp_sumsq_s_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
@@ -916,7 +916,7 @@ def gated_delta_state_fold_gpu[
     )
 
     # Every thread of the block reads every key, so stage them once.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var k_raw_s_storage = Array[Float32, RING_LEN * KEY_HEAD_DIM](
         uninitialized=True
     )

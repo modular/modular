@@ -560,9 +560,9 @@ def paged_sparse_kv_index_remap[
     indices_stride: Int,
 ](
     physical_out: MutPointer[Int32, _],
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
     kv_blocks: TileTensor,
     ctx: DeviceContext,
 ) raises:

@@ -804,7 +804,7 @@ def block_prefix_sum[
         n_warps <= WARP_SIZE
     ), "Number of warps must be less than or equal to warp size"
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var warp_prefix_sum_storage = Array[Scalar[dtype], n_warps](
         uninitialized=True
     )
@@ -1257,7 +1257,7 @@ trait TokenFormat(Deinitable, DevicePassable):
     def copy_token_to_send_buf[
         src_type: DType,
         block_size: Int,
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
         thread_base: Int = 0,
     ](
         buf_p: MutPointer[UInt8, _, address_space=buf_addr_space],
@@ -1277,7 +1277,7 @@ trait TokenFormat(Deinitable, DevicePassable):
     @staticmethod
     def copy_token_to_send_buf_warp[
         src_type: DType,
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
     ](
         buf_p: MutPointer[UInt8, _, address_space=buf_addr_space],
         src_p: ImmPointer[Scalar[src_type], ...],
@@ -1382,7 +1382,7 @@ trait TokenFormat(Deinitable, DevicePassable):
 
     @inline(.always)
     def copy_msg_to_output_tensor[
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
     ](
         self,
         buf_p: ImmPointer[UInt8, _, address_space=buf_addr_space],
@@ -1546,7 +1546,7 @@ struct BF16TokenFormat[
     def copy_token_to_send_buf[
         src_type: DType,
         block_size: Int,
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
         thread_base: Int = 0,
     ](
         buf_p: MutPointer[UInt8, _, address_space=buf_addr_space],
@@ -1588,7 +1588,7 @@ struct BF16TokenFormat[
 
     @inline(.always)
     def copy_msg_to_output_tensor[
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
     ](
         self,
         buf_p: ImmPointer[UInt8, _, address_space=buf_addr_space],
@@ -1806,7 +1806,7 @@ struct BlockwiseFP8TokenFormat[
     def copy_token_to_send_buf[
         src_type: DType,
         block_size: Int,
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
         thread_base: Int = 0,
     ](
         buf_p: MutPointer[UInt8, _, address_space=buf_addr_space],
@@ -1897,7 +1897,7 @@ struct BlockwiseFP8TokenFormat[
 
     @inline(.always)
     def copy_msg_to_output_tensor[
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
     ](
         self,
         buf_p: ImmPointer[UInt8, _, address_space=buf_addr_space],
@@ -2353,7 +2353,7 @@ struct NVBlockScaledTokenFormat[
     def copy_token_to_send_buf[
         src_type: DType,
         block_size: Int,
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
         thread_base: Int = 0,
     ](
         buf_p: MutPointer[UInt8, _, address_space=buf_addr_space],
@@ -2463,7 +2463,7 @@ struct NVBlockScaledTokenFormat[
     @staticmethod
     def copy_token_to_send_buf_warp[
         src_type: DType,
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
     ](
         buf_p: MutPointer[UInt8, _, address_space=buf_addr_space],
         src_p: ImmPointer[Scalar[src_type], ...],
@@ -2552,7 +2552,7 @@ struct NVBlockScaledTokenFormat[
     @staticmethod
     def _copy_one_item[
         src_type: DType,
-        buf_addr_space: AddressSpace = AddressSpace.GENERIC,
+        buf_addr_space: AddressSpace = AddressSpace.generic,
     ](
         buf_p: MutPointer[UInt8, _, address_space=buf_addr_space],
         src_p: ImmPointer[Scalar[src_type], ...],
@@ -2858,7 +2858,7 @@ struct NVBlockScaledTokenFormat[
 
     @inline(.always)
     def copy_msg_to_output_tensor[
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
     ](
         self,
         buf_p: ImmPointer[UInt8, _, address_space=buf_addr_space],
@@ -2877,7 +2877,7 @@ struct NVBlockScaledTokenFormat[
             self.scales_tma_op.prefetch_descriptor()
 
         var smem_base = external_memory[
-            UInt8, address_space=.SHARED, alignment=128
+            UInt8, address_space=.shared, alignment=128
         ]()
         # Rebase past the host kernel's SMEM when fused (0 standalone); must
         # match `copy_msg_tile_to_output_tensor` so the mbars line up.
@@ -2930,7 +2930,7 @@ struct NVBlockScaledTokenFormat[
         )
         var smem_ptr = external_memory[
             Scalar[Self.scales_dtype],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]()
         # Rebase past the host kernel's SMEM when fused (0 standalone).
@@ -3241,7 +3241,7 @@ struct MXTokenFormat[
     def _copy_token_to_send_buf_fp6[
         src_type: DType,
         block_size: Int,
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
     ](
         buf_p: MutPointer[UInt8, _, address_space=buf_addr_space],
         src_p: ImmPointer[Scalar[src_type], ...],
@@ -3305,7 +3305,7 @@ struct MXTokenFormat[
     def copy_token_to_send_buf[
         src_type: DType,
         block_size: Int,
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
         thread_base: Int = 0,
     ](
         buf_p: MutPointer[UInt8, _, address_space=buf_addr_space],
@@ -3387,7 +3387,7 @@ struct MXTokenFormat[
 
     @inline(.always)
     def copy_msg_to_output_tensor[
-        buf_addr_space: AddressSpace = .GENERIC,
+        buf_addr_space: AddressSpace = .generic,
     ](
         self,
         buf_p: ImmPointer[UInt8, _, address_space=buf_addr_space],
@@ -3492,7 +3492,7 @@ struct EPLocalSyncCounters[n_experts: Int](
     def __init__(out self, ptr: MutPointer[Int32, ...]):
         self.ptr = ptr.unsafe_origin_cast[
             MutUntrackedOrigin
-        ]().unsafe_address_space_cast[.GENERIC]()
+        ]().unsafe_address_space_cast[.generic]()
 
     @inline(.always)
     def __init__(out self, mut buffer: DeviceBuffer[.int32]):
@@ -4089,7 +4089,7 @@ struct EPDispatchKernel[
     @inline(.always)
     def recv_buf_layout[
         out_dtype: DType = _get_index_type[type_of(Self._recv_layout)](
-            AddressSpace.GENERIC
+            AddressSpace.generic
         ),
     ](coord: Coord, out offset: Scalar[out_dtype]):
         comptime if Self.skip_a2a:
@@ -4102,7 +4102,7 @@ struct EPDispatchKernel[
     @inline(.always)
     def token_buf_layout[
         out_dtype: DType = _get_index_type[type_of(Self._token_layout)](
-            AddressSpace.GENERIC
+            AddressSpace.generic
         ),
     ](coord: Coord, out offset: Scalar[out_dtype]):
         """Returns the offset of a message byte under `token_recv`.
@@ -4210,7 +4210,7 @@ struct EPDispatchKernel[
         Returns:
             The calling warp's expert's row count.
         """
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var hist_storage = Array[Int32, Self.n_warps](uninitialized=True)
         var hist = hist_storage.unsafe_ptr()
         if thread_idx.x < Self.n_warps:
@@ -5137,7 +5137,7 @@ struct EPDispatchKernel[
         comm_barrier_id: Int = -1,
     ](
         smem_expert_tiles: MutPointer[
-            Int32, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+            Int32, MutUntrackedOrigin, address_space=AddressSpace.shared
         ],
         atomic_counter: MutPointer[Int32, MutUntrackedOrigin],
         n_comm_sms: Int,
@@ -5172,7 +5172,7 @@ struct EPDispatchKernel[
             n_scoped_threads=n_comm_threads,
             barrier_id=comm_barrier_id,
         ](Int32(1) if my_tiles > 0 else Int32(0))
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var smem_sched_totals_storage = Array[Int32, 2](uninitialized=True)
         var smem_sched_totals = smem_sched_totals_storage.unsafe_ptr()
         if tid == Self.n_local_experts - 1:
@@ -5261,12 +5261,12 @@ struct EPDispatchKernel[
         comptime sms_per_tile = Self.token_fmt_type.dispatch_wait_tile_shape[1]
         var tid = thread_idx.x - comm_thread_base
 
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var prefix_sum_arr_storage = Array[UInt32, Self.n_experts](
             uninitialized=True
         )
         var prefix_sum_arr = prefix_sum_arr_storage.unsafe_ptr()
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var smem_expert_tiles_storage = Array[Int32, Self.n_local_experts](
             uninitialized=True
         )
@@ -5556,19 +5556,19 @@ struct EPDispatchKernel[
 
         # Shared memory: rank prefix sums, per-tile token-to-rank map, and
         # the expert start / tile id / chosen-expert broadcast slots.
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var rank_prefix_storage = Array[Int32, Self.n_ranks](uninitialized=True)
         var rank_prefix = rank_prefix_storage.unsafe_ptr()
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var tok_rank_map_storage = Array[Int32, tile_size](uninitialized=True)
         var tok_rank_map = tok_rank_map_storage.unsafe_ptr()
         # Under `token_recv`, each tile row's source token.
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var tok_row_map_storage = Array[
             Int32, tile_size if Self.token_recv else 1
         ](uninitialized=True)
         var tok_row_map = tok_row_map_storage.unsafe_ptr()
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var smem_vals_storage = Array[Int32, 3](uninitialized=True)
         var smem_vals = smem_vals_storage.unsafe_ptr()
 
@@ -6281,7 +6281,7 @@ struct EPCombineKernel[
     @inline(.always)
     def send_buf_layout[
         out_dtype: DType = _get_index_type[type_of(Self._send_layout)](
-            AddressSpace.GENERIC
+            AddressSpace.generic
         ),
     ](coord: Coord) -> Scalar[out_dtype]:
         return Self._send_layout[linear_idx_type=out_dtype](coord)
@@ -6470,24 +6470,24 @@ struct EPCombineKernel[
                 # `input_tokens`; `vbase` is the pair's first work unit within
                 # its destination rank, so a claimed unit maps back to a pair
                 # by a scan. Every block builds the same table.
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var smem_start_storage = Array[Int32, Self.n_experts](
                     uninitialized=True
                 )
                 var smem_start = smem_start_storage.unsafe_ptr()
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var smem_count_storage = Array[Int32, Self.n_experts](
                     uninitialized=True
                 )
                 var smem_count = smem_count_storage.unsafe_ptr()
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var smem_vbase_storage = Array[Int32, Self.n_experts](
                     uninitialized=True
                 )
                 var smem_vbase = smem_vbase_storage.unsafe_ptr()
                 # Unit-space bounds, one per rank plus the grand total, so
                 # rank `r` owns `[smem_rank_base[r], smem_rank_base[r + 1])`.
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var smem_rank_base_storage = Array[Int32, Self.n_ranks + 1](
                     uninitialized=True
                 )
@@ -6689,13 +6689,13 @@ struct EPCombineKernel[
                 comptime assert (
                     Self.mx_msg or Self.msg_bytes % vec == 0
                 ), "flat send copies whole 16-byte units"
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var f_start_storage = Array[Int32, FP](uninitialized=True)
                 var f_start = f_start_storage.unsafe_ptr()
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var f_cnt_storage = Array[Int32, FP](uninitialized=True)
                 var f_cnt = f_cnt_storage.unsafe_ptr()
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var f_dst_storage = Array[Int32, FP](uninitialized=True)
                 var f_dst = f_dst_storage.unsafe_ptr()
                 for pass_base in range(sm_id, Self.n_experts, n_send_sms * FP):
@@ -7029,7 +7029,7 @@ struct EPCombineKernel[
         # `n_send_sms` while other blocks are still reading region A, which
         # wipes the counts they need. Reaching `n_send_sms` here proves every
         # block is past its reads, so this cannot race and needs no spin.
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var smem_done_storage = Array[Int32, 1](uninitialized=True)
         var smem_done = smem_done_storage.unsafe_ptr()
         _scoped_barrier[Self.num_threads, comm_barrier_id]()
@@ -8185,7 +8185,7 @@ def _p2p_load_16(address: Int) -> SIMD[DType.uint32, 4]:
 def _p2p_copy_from_peer[
     num_bytes: Int, block_size: Int
 ](
-    dst_p: MutPointer[UInt8, _, address_space=AddressSpace.SHARED],
+    dst_p: MutPointer[UInt8, _, address_space=AddressSpace.shared],
     src_address: Int,
     thread_idx: Int,
 ):
@@ -8434,27 +8434,27 @@ def p2p_small_dispatch_kernel[
         msg_bytes,
         DType.uint8,
         alignment=token_fmt_type.alignment,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var dest_has_storage = Array[Int32, W](uninitialized=True)
     var dest_has = dest_has_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var n_src_storage = Array[Int32, W](uninitialized=True)
     var n_src = n_src_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var has_msg_storage = Array[Int32, n_slots](uninitialized=True)
     var has_msg = has_msg_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var local_expert_storage = Array[Int32, max_entries](uninitialized=True)
     var local_expert = local_expert_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var group_rows_storage = Array[Int32, n_groups](uninitialized=True)
     var group_rows = group_rows_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var offsets_storage = Array[UInt32, n_groups + 1](uninitialized=True)
     var offsets = offsets_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var dst_rows_storage = Array[Int32, top_k](uninitialized=True)
     var dst_rows = dst_rows_storage.unsafe_ptr()
 
@@ -8467,7 +8467,7 @@ def p2p_small_dispatch_kernel[
         comptime if has_input_scales:
             input_scale = input_scales_fn[.float32](0)
         token_fmt_type.copy_token_to_send_buf[
-            input_type, num_threads, buf_addr_space=.SHARED
+            input_type, num_threads, buf_addr_space=.shared
         ](
             msg,
             input_tokens.ptr_at_offset((token_idx, Idx[0])),
@@ -8488,7 +8488,7 @@ def p2p_small_dispatch_kernel[
             # The shared expert's rows are this device's tokens, in order.
             if warp_id() == 0:
                 format_handler.copy_msg_to_output_tensor[
-                    buf_addr_space=.SHARED
+                    buf_addr_space=.shared
                 ](msg.as_imm(), token_idx, 0, 0)
         for d in range(W):
             if dest_has[d] != 0:
@@ -8656,7 +8656,7 @@ def p2p_small_dispatch_kernel[
             if row < 0:
                 continue
             var group = Int(local_expert[slot * top_k + k]) + shared_offset
-            format_handler.copy_msg_to_output_tensor[buf_addr_space=.SHARED](
+            format_handler.copy_msg_to_output_tensor[buf_addr_space=.shared](
                 msg.as_imm(), Int(row), group, Int(offsets[group])
             )
         barrier()
@@ -8840,7 +8840,7 @@ def _p2p_unit_dest[
 ](
     unit: Int,
     n_src: MutPointer[
-        Int32, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+        Int32, MutUntrackedOrigin, address_space=AddressSpace.shared
     ],
 ) -> Tuple[Int, Int]:
     """Maps a send unit to its `(source, token)`: units run source by source."""
@@ -9098,7 +9098,7 @@ def p2p_prefill_combine_kernel[
     )
 
     comptime if phase == 0:
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var n_src_storage = Array[Int32, n_ranks](uninitialized=True)
         var n_src = n_src_storage.unsafe_ptr().unsafe_origin_cast[
             MutUntrackedOrigin
@@ -9395,7 +9395,7 @@ def p2p_prefill_dispatch_send_kernel[
         msg_bytes,
         DType.uint8,
         alignment=token_fmt_type.alignment,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var total = n_ranks * n_mine
     var per_cta = ceildiv(total, grid_dim.x)
@@ -9424,7 +9424,7 @@ def p2p_prefill_dispatch_send_kernel[
                 comptime if has_input_scales:
                     input_scale = input_scales_fn[.float32](0)
                 token_fmt_type.copy_token_to_send_buf[
-                    input_type, WARP_SIZE, buf_addr_space=.SHARED
+                    input_type, WARP_SIZE, buf_addr_space=.shared
                 ](msg, input_tokens.ptr_at_offset((t, Idx[0])), input_scale)
                 if lane < top_k:
                     msg.unsafe_offset(topk_off).unsafe_bitcast[UInt16]()[
@@ -9434,7 +9434,7 @@ def p2p_prefill_dispatch_send_kernel[
                 comptime if fused_shared_expert:
                     if shared_row:
                         format_handler.copy_msg_to_output_tensor[
-                            buf_addr_space=.SHARED
+                            buf_addr_space=.shared
                         ](msg.as_imm(), t, 0, 0)
                 if to_d:
                     has_mask |= UInt64(1) << UInt64(n_batch)
@@ -9517,7 +9517,7 @@ def p2p_prefill_dispatch_count_kernel[
     var first_expert = me * n_local
 
     # The small dispatch already exchanged every device's count.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var n_src_storage = Array[Int32, n_ranks](uninitialized=True)
     var n_src = n_src_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
@@ -9674,10 +9674,10 @@ def p2p_prefill_dispatch_place_kernel[
     )
     var first_expert = me * n_local
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var offsets_storage = Array[UInt32, n_groups + 1](uninitialized=True)
     var offsets = offsets_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var n_src_storage = Array[Int32, n_ranks](uninitialized=True)
     var n_src = n_src_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
@@ -9686,7 +9686,7 @@ def p2p_prefill_dispatch_place_kernel[
         n_warps * msg_bytes,
         DType.uint8,
         alignment=token_fmt_type.alignment,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     var group_size = UInt32(0)
@@ -9781,7 +9781,7 @@ def p2p_prefill_dispatch_place_kernel[
             if row_k >= 0:
                 var group = Int(warp.shuffle_idx(e, UInt32(k))) + shared_offset
                 format_handler.copy_msg_to_output_tensor[
-                    buf_addr_space=.SHARED
+                    buf_addr_space=.shared
                 ](msg.as_imm(), Int(row_k), group, Int(offsets[group]))
 
 

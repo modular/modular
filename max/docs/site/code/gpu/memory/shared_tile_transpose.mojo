@@ -58,7 +58,7 @@ def staged_transpose(
     comptime assert input.flat_rank == 2 and output.flat_rank == 2
     # One extra element per row shifts each row of the tile by one bank, which
     # spreads the column reads in the second loop across banks.
-    var tile = stack_allocation[dtype, address_space=.SHARED](
+    var tile = stack_allocation[dtype, address_space=.shared](
         row_major[TILE, TILE + 1]()
     )
     comptime assert tile.flat_rank == 2

@@ -25,7 +25,7 @@ def strided_load_kernel[
     ptr_origin: ImmOrigin,
 ](
     output: MutPointer[SIMD[dtype, width], output_origin],
-    ptr: ImmPointer[Scalar[dtype], ptr_origin, address_space=.GENERIC],
+    ptr: ImmPointer[Scalar[dtype], ptr_origin, address_space=.generic],
     stride: Int,
 ):
     output[] = strided_load[width](ptr, stride)

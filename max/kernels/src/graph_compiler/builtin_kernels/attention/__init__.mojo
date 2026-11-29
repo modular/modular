@@ -1154,7 +1154,7 @@ struct _RebasedRemap[R: SparseIndexRemap](SparseIndexRemap):
 
 @inline(.always)
 def _split_record_pointer(
-    record: TileTensor[mut=False, DType.uint32, address_space=.GENERIC, ...],
+    record: TileTensor[mut=False, DType.uint32, address_space=.generic, ...],
 ) -> ImmPointer[UInt32, ImmutAnyOrigin]:
     """Returns the host pointer the split ops read the record through."""
     return record.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin]()
@@ -1175,34 +1175,34 @@ def _mla_indexer_ragged_float8_paged_execute[
     write_logical: Bool,
 ](
     output_indices: TileTensor[
-        mut=True, DType.int32, address_space=.GENERIC, ...
+        mut=True, DType.int32, address_space=.generic, ...
     ],
-    q: TileTensor[mut=False, DType.float8_e4m3fn, address_space=.GENERIC, ...],
-    qs: TileTensor[mut=False, DType.float32, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, DType.float8_e4m3fn, address_space=.generic, ...],
+    qs: TileTensor[mut=False, DType.float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     k_blocks: TileTensor[
-        mut=True, DType.float8_e4m3fn, address_space=.GENERIC, ...
+        mut=True, DType.float8_e4m3fn, address_space=.generic, ...
     ],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     k_cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     k_lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     k_max_prompt_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     k_max_cache_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
-    k_scales: TileTensor[mut=True, DType.float32, address_space=.GENERIC, ...],
+    k_scales: TileTensor[mut=True, DType.float32, address_space=.generic, ...],
     scales_page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     # The scales collection stores both lookup tables under one origin.
     k_scales_lookup_table: TileTensor[
@@ -1210,7 +1210,7 @@ def _mla_indexer_ragged_float8_paged_execute[
         DType.uint32,
         _,
         k_lookup_table.origin,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     layer_idx: UInt32,
@@ -1884,13 +1884,13 @@ def _mla_indexer_ragged_cp_body[
     write_logical: Bool,
 ](
     output_indices: TileTensor[
-        mut=True, DType.int32, address_space=.GENERIC, ...
+        mut=True, DType.int32, address_space=.generic, ...
     ],
-    scores: TileTensor[mut=True, DType.bfloat16, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, DType.float8_e4m3fn, address_space=.GENERIC, ...],
-    qs: TileTensor[mut=False, DType.float32, address_space=.GENERIC, ...],
+    scores: TileTensor[mut=True, DType.bfloat16, address_space=.generic, ...],
+    q: TileTensor[mut=False, DType.float8_e4m3fn, address_space=.generic, ...],
+    qs: TileTensor[mut=False, DType.float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     k_collection: KCollectionT,
     layer_idx: UInt32,
@@ -3617,7 +3617,7 @@ struct Struct_fused_qkv_matmul_padded_ragged_scale:
 
 @inline(.always)
 def _mut_pointer_tile(
-    tile: TileTensor[mut=True, address_space=.GENERIC, ...],
+    tile: TileTensor[mut=True, address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, tile.origin]:
     """Rebuilds `tile` as a mutable view over its pointer.
 
@@ -3629,7 +3629,7 @@ def _mut_pointer_tile(
 
 @inline(.always)
 def _imm_pointer_tile(
-    tile: TileTensor[address_space=.GENERIC, ...],
+    tile: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, ImmOrigin(tile.origin)]:
     """Rebuilds `tile` as an immutable view over its pointer.
 
@@ -5033,32 +5033,32 @@ def _execute_mha_ragged_paged[
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
-    q: TileTensor[q_dtype, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
+    q: TileTensor[q_dtype, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_blocks: TileTensor[mut=True, address_space=.generic, ...],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     kv_lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_prompt_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_cache_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     layer_idx: UInt32,
     scale: Float32,
     mha_decode_dispatch_metadata: TileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
     mixed_step_split: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,
@@ -5140,23 +5140,23 @@ def _mha_ragged_mixed_step_split[
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    output: TileTensor[mut=True, out_dtype, address_space=.GENERIC, ...],
-    q: TileTensor[q_dtype, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, out_dtype, address_space=.generic, ...],
+    q: TileTensor[q_dtype, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_blocks: TileTensor[mut=True, address_space=.generic, ...],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     kv_lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_q_len: Int,
     max_cache_len: Int,
     mixed_step_split: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     layer_idx: UInt32,
     scale: Float32,
@@ -6254,7 +6254,7 @@ struct Struct_mla_decode_graph_paged_fp8_sm103(_MLADecodeGraphPagedFP8Op):
 def _sparse_indices_ptr[
     indices_stride: Int
 ](
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
     num_tokens: Int,
 ) raises -> MutPointer[Int32, MutAnyOrigin]:
     """Returns the sparse indices after checking their shape.
@@ -6279,9 +6279,9 @@ def _sparse_gather_indices[
     indices_stride: Int,
 ](
     mut scratch: Optional[DeviceBuffer[DType.int32]],
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
     kv_blocks: TileTensor,
     ctx: DeviceContext,
 ) raises -> MutPointer[Int32, MutAnyOrigin]:
@@ -6310,9 +6310,9 @@ def _sparse_decode_indices[
     physical_indices: Bool,
 ](
     mut scratch: Optional[DeviceBuffer[DType.int32]],
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
     kv_blocks: TileTensor,
     num_tokens: Int,
     ctx: DeviceContext,
@@ -6354,9 +6354,9 @@ def _sparse_prefill_indices[
     q_dtype: DType = DType.bfloat16,
 ](
     mut scratch: Optional[DeviceBuffer[DType.int32]],
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
     kv_blocks: TileTensor[cache_dtype, ...],
     max_seq_len: Int,
     ctx: DeviceContext,
@@ -7507,7 +7507,7 @@ trait _MLADecodeGraphBF16PagedSparseNVFP4Op:
 
 @inline(.always)
 def _cp_sparse_lengths_ptr(
-    sparse_lengths: TileTensor[DType.int32, address_space=.GENERIC, ...],
+    sparse_lengths: TileTensor[DType.int32, address_space=.generic, ...],
     num_tokens: Int,
 ) raises -> NonNullPointer[DType.int32]:
     """Returns the per-token valid lengths of a `.cp` op after checking them.
@@ -7530,7 +7530,7 @@ def _cp_check_rank[dcp_size: Int](dcp_rank: Int32) raises:
 
 @inline(.always)
 def _cp_lse_ptr(
-    lse: TileTensor[DType.float32, address_space=.GENERIC, ...],
+    lse: TileTensor[DType.float32, address_space=.generic, ...],
     num_tokens: Int,
     num_heads: Int,
 ) raises -> NonNullPointer[DType.float32]:
@@ -9286,16 +9286,16 @@ struct Struct_mla_store_ragged_paged_nvfp4:
 @inline(.always)
 def _mla_mixed_split(
     mixed_step_split: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     num_partitions_scalar: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     input_row_offsets: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     scalar_args: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     q_rows: Int,
     max_seq_length: Int,

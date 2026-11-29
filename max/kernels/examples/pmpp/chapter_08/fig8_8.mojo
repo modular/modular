@@ -44,7 +44,7 @@ def stencil_kernel(
     # `Int` is not device-passable; widen the fixed-width arg.
     var N = Int(n_dev)
     # Allocate shared memory tile (includes halo cells)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var in_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM * IN_TILE_DIM](
         uninitialized=True
     )

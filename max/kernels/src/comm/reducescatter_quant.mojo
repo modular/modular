@@ -45,7 +45,7 @@ from std.utils import StaticTuple
 from .reducescatter import ReduceScatterConfig
 from .sync import MAX_NUM_BLOCKS_UPPER_BOUND, Signal, _multi_gpu_barrier
 
-comptime _target_address_space = AddressSpace.GLOBAL if is_amd_gpu() else AddressSpace.GENERIC
+comptime _target_address_space = AddressSpace.global if is_amd_gpu() else AddressSpace.generic
 
 comptime RS_QUANT_GROUP = 32
 comptime _RS_QUANT_VEC = 8

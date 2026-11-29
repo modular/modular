@@ -70,7 +70,7 @@ def _default_invariant[mut: Bool]() -> Bool:
 # ===----------------------------------------------------------------------=== #
 
 
-struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .GENERIC](
+struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .generic](
     Defaultable, Intable, TrivialRegisterPassable
 ):
     comptime _mlir_type = __mlir_type[
@@ -134,7 +134,7 @@ comptime MutPointer[
     T: AnyType,
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[T, origin, address_space=address_space]
 """A mutable pointer.
 
@@ -150,7 +150,7 @@ comptime ImmPointer[
     T: AnyType,
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[T, origin, address_space=address_space]
 """An immutable pointer.
 
@@ -168,7 +168,7 @@ comptime OptionalPointer[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[Pointer[T, origin, address_space=address_space]]
 """Deprecated: An optional (nullable) `Pointer`.
 
@@ -187,7 +187,7 @@ comptime OptionalMutPointer[
     T: AnyType,
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[MutPointer[T, origin, address_space=address_space]]
 """Deprecated: An optional (nullable) mutable `Pointer`.
 
@@ -205,7 +205,7 @@ comptime OptionalImmPointer[
     T: AnyType,
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[ImmPointer[T, origin, address_space=address_space]]
 """Deprecated: An optional (nullable) immutable `Pointer`.
 
@@ -222,7 +222,7 @@ comptime OpaquePointer[
     //,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[NoneType, origin, address_space=address_space]
 """An opaque pointer, equivalent to the C `(const) void*` type.
 
@@ -235,7 +235,7 @@ Parameters:
 comptime MutOpaquePointer[
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = OpaquePointer[origin, address_space=address_space]
 """A mutable opaque pointer, equivalent to the C `void*` type.
 
@@ -247,7 +247,7 @@ Parameters:
 comptime ImmOpaquePointer[
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = OpaquePointer[origin, address_space=address_space]
 """An immutable opaque pointer, equivalent to the C `const void*` type.
 
@@ -324,7 +324,7 @@ struct Pointer[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ](
     Comparable,
     DevicePassable,
@@ -1916,7 +1916,7 @@ struct Pointer[
         ), "alignment must be a power of two integer value"
 
         comptime if not CurrentPlugin.has_generic_address_space or (
-            Self.address_space != .GENERIC and Self.address_space != .GLOBAL
+            Self.address_space != .generic and Self.address_space != .global
         ):
             # The vector path below rebuilds lane pointers from `Int(self)`,
             # which loses the address space, so load through `self` instead.
@@ -1997,7 +1997,7 @@ struct Pointer[
         ), "alignment must be a power of two integer value"
 
         comptime if not CurrentPlugin.has_generic_address_space or (
-            Self.address_space != .GENERIC and Self.address_space != .GLOBAL
+            Self.address_space != .generic and Self.address_space != .global
         ):
             # `Int(self)` on a shared or local pointer is an offset into its
             # window, not a generic address; see `unsafe_gather`.
@@ -2187,7 +2187,7 @@ struct Pointer[
         self,
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Deinitable)
     ):
         """Destroys the pointed-to value.
@@ -2206,13 +2206,13 @@ struct Pointer[
           Calling this on a pointer to uninitialized memory is undefined
           behavior.
         """
-        var this = self.unsafe_address_space_cast[.GENERIC]()
+        var this = self.unsafe_address_space_cast[.generic]()
         _ = __get_address_as_owned_value(this._mlir_value)
 
     @inline(.always)
     def unsafe_deinit_pointee_with(
         self, deinit_func: Some[def(var Self.T)], /
-    ) where Self.mut and Self.address_space == .GENERIC:
+    ) where Self.mut and Self.address_space == .generic:
         """Destroys the pointed-to value using a user-provided deinitializer
         function.
 
@@ -2233,7 +2233,7 @@ struct Pointer[
           `Self.T`. Calling this on a pointer to uninitialized memory
           is undefined behavior.
         """
-        var this = self.unsafe_address_space_cast[.GENERIC]()
+        var this = self.unsafe_address_space_cast[.generic]()
         deinit_func(__get_address_as_owned_value(this._mlir_value))
 
     @inline(.always)
@@ -2241,7 +2241,7 @@ struct Pointer[
         self,
     ) -> Self.T where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
         """Move the value at the pointer out, leaving it uninitialized.
@@ -2265,7 +2265,7 @@ struct Pointer[
           `unsafe_write()` method.
         """
         return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         )
 
     @inline(.always)
@@ -2273,7 +2273,7 @@ struct Pointer[
         self,
         *,
         init_with: Some[def() -> Self.T],
-    ) where Self.mut and Self.address_space == .GENERIC:
+    ) where Self.mut and Self.address_space == .generic:
         """Initializes the pointee in place using the value returned by `f`.
 
         The value returned by `init_with` is constructed directly into the pointer's
@@ -2308,7 +2308,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         ) = init_with()
 
     @__allow_legacy_custom_self_type
@@ -2352,7 +2352,7 @@ struct Pointer[
         self, var value: Self.T, /
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
         """Write `value` into the pointer location, moving from `value`.
@@ -2389,7 +2389,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         ) = (value^)
 
     @inline(.always)
@@ -2397,7 +2397,7 @@ struct Pointer[
         self, *, copy: Self.T
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Copyable)
     ):
         """Write a copy of `copy` into the pointer location.
@@ -2421,7 +2421,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         ) = copy.copy()
 
     @inline(.always)
@@ -2429,7 +2429,7 @@ struct Pointer[
         self, src: Pointer[Self.T, _]
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and type_of(src).mut
         and conforms_to(Self.T, Movable)
     ):
@@ -2487,5 +2487,5 @@ struct Pointer[
             src: Source pointer that the value will be moved from.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         ) = __get_address_as_owned_value(src._mlir_value)

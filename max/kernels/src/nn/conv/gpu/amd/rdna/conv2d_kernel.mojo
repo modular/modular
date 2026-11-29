@@ -68,7 +68,7 @@ def _load_im2col_a_tile[
     SMEM_STRIDE: Int,
     NUM_THREADS: Int,
 ](
-    smem: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    smem: MutPointer[Scalar[dtype], _, address_space=.shared],
     input_ptr: ImmPointer[Scalar[dtype], _],
     block_m_offset: Int,
     k_offset: Int,
@@ -146,7 +146,7 @@ def _load_b_tile_to_smem[
     NUM_THREADS: Int,
     tile_engine: TensorEngine,
 ](
-    smem: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    smem: MutPointer[Scalar[dtype], _, address_space=.shared],
     tile: TileTensor[mut=True, dtype, tile_layout, _, Engine=tile_engine],
     block_n_offset: Int,
     k_offset: Int,
@@ -339,22 +339,22 @@ def conv2d_kernel_rdna[
     var SC = _S * _C_in
 
     # Double-buffered shared memory
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a_smem_0_storage = Array[Scalar[in_type], BLOCK_M * SMEM_STRIDE](
         uninitialized=True
     )
     var a_smem_0 = a_smem_0_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a_smem_1_storage = Array[Scalar[in_type], BLOCK_M * SMEM_STRIDE](
         uninitialized=True
     )
     var a_smem_1 = a_smem_1_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var b_smem_0_storage = Array[Scalar[filter_type], BLOCK_N * SMEM_STRIDE](
         uninitialized=True
     )
     var b_smem_0 = b_smem_0_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var b_smem_1_storage = Array[Scalar[filter_type], BLOCK_N * SMEM_STRIDE](
         uninitialized=True
     )

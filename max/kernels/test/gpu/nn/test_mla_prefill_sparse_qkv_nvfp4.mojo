@@ -143,10 +143,10 @@ def _prefill[
     cache_t: KVCacheT,
 ](
     cache: cache_t,
-    out_tt: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q_tt: TileTensor[.float8_e4m3fn, address_space=.GENERIC, ...],
-    indices_tt: TileTensor[.uint32, address_space=.GENERIC, ...],
-    topk_lengths_tt: TileTensor[.uint32, address_space=.GENERIC, ...],
+    out_tt: TileTensor[mut=True, address_space=.generic, ...],
+    q_tt: TileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    indices_tt: TileTensor[.uint32, address_space=.generic, ...],
+    topk_lengths_tt: TileTensor[.uint32, address_space=.generic, ...],
     attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
     ctx: DeviceContext[],
 ) raises:

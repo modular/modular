@@ -591,11 +591,11 @@ def softmax_kernel[
     var row_size = Int(shape[axis])
     var num_rows = ufloordiv(Int(shape.product()), row_size)
 
-    var max_buf = tt_stack_allocation[dtype=accum_type, address_space=.SHARED](
+    var max_buf = tt_stack_allocation[dtype=accum_type, address_space=.shared](
         row_major[1]()
     )
     var exp_sum_buf = tt_stack_allocation[
-        dtype=accum_type, address_space=.SHARED
+        dtype=accum_type, address_space=.shared
     ](row_major[1]())
 
     @inline(.always)
@@ -1541,12 +1541,12 @@ def _online_softmax_iter_for_mma_output[
     comptime num_rows_per_thread = num_colwise_tiles * frag_num_rows
 
     var score_frag_rowmax = tt_stack_allocation[
-        dtype=dtype, address_space=.LOCAL
+        dtype=dtype, address_space=.local
     ](row_major[num_colwise_tiles, frag_num_rows]())
     var score_frag_rowsum = tt_stack_allocation[
-        dtype=dtype, address_space=.LOCAL
+        dtype=dtype, address_space=.local
     ](row_major[num_colwise_tiles, frag_num_rows]())
-    var correction = tt_stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var correction = tt_stack_allocation[dtype=dtype, address_space=.local](
         row_major[num_colwise_tiles, frag_num_rows]()
     )
 
@@ -1834,9 +1834,9 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
     /,
     use_exp2: Bool = False,
 ](
-    output_reg_tile: TileTensor[mut=True, dtype, address_space=.LOCAL, ...],
-    warp_scratch: TileTensor[mut=True, dtype, address_space=.SHARED, ...],
-    o_smem_ptr_base: MutPointer[Scalar[dtype], address_space=.SHARED, _],
+    output_reg_tile: TileTensor[mut=True, dtype, address_space=.local, ...],
+    warp_scratch: TileTensor[mut=True, dtype, address_space=.shared, ...],
+    o_smem_ptr_base: MutPointer[Scalar[dtype], address_space=.shared, _],
 ):
     comptime assert output_reg_tile.rank == output_reg_tile.flat_rank == 2
     comptime assert output_reg_tile.static_shape[0] > 0
@@ -1915,12 +1915,12 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
     comptime exp_function = _exp2_concrete if use_exp2 else _exp_concrete
 
     var interwarp_frag_rowmax = tt_stack_allocation[
-        dtype=dtype, address_space=.LOCAL
+        dtype=dtype, address_space=.local
     ](row_major[num_m_mmas, frag_num_rows]())
     var interwarp_frag_rowsum = tt_stack_allocation[
-        dtype=dtype, address_space=.LOCAL
+        dtype=dtype, address_space=.local
     ](row_major[num_m_mmas, frag_num_rows]())
-    var correction = tt_stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var correction = tt_stack_allocation[dtype=dtype, address_space=.local](
         row_major[num_m_mmas, frag_num_rows]()
     )
     # corrections across warps
@@ -2079,7 +2079,7 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
                     dtype,
                     type_of(o_smem_layout),
                     MutAnyOrigin,
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ](
                     ptr=o_smem_ptr_write.unsafe_origin_cast[MutAnyOrigin](),
                     layout=o_smem_layout,
@@ -2113,7 +2113,7 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
                 dtype,
                 type_of(o_smem_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](
                 ptr=o_smem_ptr_reduce.unsafe_origin_cast[MutAnyOrigin](),
                 layout=o_smem_layout,
@@ -2152,7 +2152,7 @@ def _rowmax_online_softmax[
         dtype,
         RowAccumLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
     ],
     score_reg_tile: TileTensor[
@@ -2160,7 +2160,7 @@ def _rowmax_online_softmax[
         dtype,
         ScoreLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=score_element_size],
     ],
     rowmax_tensor: TileTensor[
@@ -2168,7 +2168,7 @@ def _rowmax_online_softmax[
         dtype,
         RowAccumLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
     ],
     init_rowmax: Bool = False,
@@ -2201,7 +2201,7 @@ def _rowmax_online_softmax[
     # `_online_softmax_correction` always yield exp2(0) == 1, corrupting
     # every multi-tile online-softmax accumulation.
     score_frag_rowmax = rebind[type_of(score_frag_rowmax)](
-        tt_stack_allocation[dtype=dtype, address_space=.LOCAL](
+        tt_stack_allocation[dtype=dtype, address_space=.local](
             row_major[num_colwise_tiles]()
         )
     )
@@ -2289,7 +2289,7 @@ def _rowsum[
         dtype,
         ScoreLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=score_element_size],
     ],
     out score_frag_rowsum: TileTensor[
@@ -2297,7 +2297,7 @@ def _rowsum[
         dtype,
         RowAccumLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
     ],
 ):
@@ -2321,7 +2321,7 @@ def _rowsum[
     comptime num_rows_per_thread = num_colwise_tiles * frag_num_rows
 
     # The out param is uninitialized; rebuild it over scratch storage.
-    var rowsum_scratch = tt_stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var rowsum_scratch = tt_stack_allocation[dtype=dtype, address_space=.local](
         row_major[num_colwise_tiles]()
     )
     score_frag_rowsum = rebind[type_of(score_frag_rowsum)](rowsum_scratch)
@@ -2379,10 +2379,10 @@ def _online_softmax_correction[
     use_exp2: Bool,
 ](
     rowmax_tensor: TileTensor[
-        mut=True, dtype, row_accum_layout, address_space=.LOCAL, ...
+        mut=True, dtype, row_accum_layout, address_space=.local, ...
     ],
     score_frag_rowmax: TileTensor[
-        mut=True, dtype, row_accum_layout, address_space=.LOCAL, ...
+        mut=True, dtype, row_accum_layout, address_space=.local, ...
     ],
 ) where (rowmax_tensor.rank == 1) & (score_frag_rowmax.rank == 1):
     # The NVIDIA caller carries one scalar maximum per register row.

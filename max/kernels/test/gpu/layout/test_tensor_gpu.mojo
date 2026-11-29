@@ -41,7 +41,7 @@ def test_copy_dram_to_sram_async(ctx: DeviceContext) raises:
         flag: MutPointer[Scalar[.bool], flag_origin],
     ):
         var dram_tile = dram_tensor.tile[4, 4](0, block_idx.x)
-        var sram_tensor = stack_allocation[.float32, address_space=.SHARED](
+        var sram_tensor = stack_allocation[.float32, address_space=.shared](
             row_major[4, 4]()
         )
         sram_tensor.copy_from_async(dram_tile)

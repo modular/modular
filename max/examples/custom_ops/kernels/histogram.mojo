@@ -71,7 +71,7 @@ def _histogram_gpu(
 
         # Allocate shared memory for the histogram
         var shared_mem = unsafe_stack_allocation[
-            bin_width, Int64, address_space=.SHARED
+            bin_width, Int64, address_space=.shared
         ]()
 
         # Initialize the shared memory to 0

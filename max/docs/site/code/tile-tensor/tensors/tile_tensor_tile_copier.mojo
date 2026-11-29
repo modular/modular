@@ -44,7 +44,7 @@ def tile_copier_example() raises:
             block_idx.y, block_idx.x
         )
         comptime tile_layout = row_major[block_size, block_size]()
-        var shared_tile = stack_allocation[dtype, address_space=.SHARED](
+        var shared_tile = stack_allocation[dtype, address_space=.shared](
             tile_layout
         )
 

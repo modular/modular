@@ -262,7 +262,7 @@ def top_k_shape_impl[
 @inline(.always)
 def _adjust_top_p[
     T: DType,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ](
     top_p: Scalar[T],
     values: Pointer[Scalar[T], _, address_space=address_space],
@@ -1176,12 +1176,12 @@ def _block_reduce_topk[
     comptime u_width = simd_width_of[Scalar[T]]()
 
     # Allocate shared memory for indices and values
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var p_sram_storage = Array[Int, (MAX_BLOCK_SIZE // WARP_SIZE) * p_width](
         uninitialized=True
     )
     var p_sram = p_sram_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var u_sram_storage = Array[
         Scalar[T], (MAX_BLOCK_SIZE // WARP_SIZE) * u_width
     ](uninitialized=True)
@@ -1412,7 +1412,7 @@ def _topk_stage1_inplace[
 
     # Shared memory to broadcast the winner index so the owning thread can
     # retire it (better L1 locality than thread 0).
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var winner_sram_storage = Array[Int, 1](uninitialized=True)
     var winner_sram = winner_sram_storage.unsafe_ptr()
 
@@ -1601,7 +1601,7 @@ def _topk_stage1[
 
     # Shared memory to broadcast the winner index so the owning thread
     # can write the dead value (better L1 locality than thread 0).
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var winner_sram_storage = Array[Int, 1](uninitialized=True)
     var winner_sram = winner_sram_storage.unsafe_ptr()
 
@@ -1708,8 +1708,8 @@ def _topk_stage2_sort_candidates[
     v_origin: MutOrigin,
     s_origin: MutOrigin,
 ](
-    vals: MutPointer[Scalar[T], v_origin, address_space=.SHARED],
-    slots: MutPointer[Int, s_origin, address_space=.SHARED],
+    vals: MutPointer[Scalar[T], v_origin, address_space=.shared],
+    slots: MutPointer[Int, s_origin, address_space=.shared],
     n: Int,
     tid: Int,
     num_threads: Int,
@@ -1857,10 +1857,10 @@ def _topk_stage2[
     var vals_sram = unsafe_stack_allocation[
         _APPLE_STATIC_SHMEM_USABLE_COUNT[TopK_2[T]],
         Scalar[T],
-        address_space=.SHARED,
+        address_space=.shared,
     ]() if comptime (is_apple_gpu()) else external_memory[
         Scalar[T],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[Scalar[T]](),
     ]()
 
@@ -1906,7 +1906,7 @@ def _topk_stage2[
             # The 2* below is for warp align safety
             s_val2 = s_id.unsafe_offset(2 * k_batch).unsafe_bitcast[Scalar[T]]()
 
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var s_sum_storage = Array[Scalar[T], 1](uninitialized=True)
         var s_sum = s_sum_storage.unsafe_ptr()
         s_sum[0] = Scalar[T](0)
@@ -2141,7 +2141,7 @@ def _topk_warp[
     # `debug_assert` was tried and reverted: its failure path costs the kernel
     # a private (scratch) segment in assertion builds, which is worse than the
     # check is worth for a private kernel with one call site.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var scratch_storage = Array[Scalar[T], _TOPK_WARP_MAX_N](uninitialized=True)
     var scratch = scratch_storage.unsafe_ptr()
 
@@ -3389,7 +3389,7 @@ def _gumbel_argmax_fused_kernel[
         var out_idxs_flat = out_idxs.reshape(row_major(out_idxs.num_elements()))
 
         comptime if multi_block:
-            @__address_space(.SHARED)
+            @__address_space(.shared)
             var is_last_storage = Array[Bool, 1](uninitialized=True)
             var is_last = is_last_storage.unsafe_ptr()
             if tid == 0:

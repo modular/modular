@@ -251,10 +251,10 @@ def gemv_partial_norm_kernel[
 
     var tile_w = tt_stack_allocation[
         dtype=b_type,
-        address_space=.LOCAL,
+        address_space=.local,
         alignment=simd_width * size_of[b_type](),
     ](row_major[tile_n, simd_width]())
-    var acc = tt_stack_allocation[dtype=accum_type, address_space=.LOCAL](
+    var acc = tt_stack_allocation[dtype=accum_type, address_space=.local](
         row_major[1, tile_n]()
     ).fill(0)
 
@@ -301,7 +301,7 @@ def gemv_partial_norm_kernel[
     comptime k_warp_num = num_threads // WARP_SIZE
     var wid = warp_id()
     var lid = lane_id()
-    var shmem = tt_stack_allocation[dtype=accum_type, address_space=.SHARED](
+    var shmem = tt_stack_allocation[dtype=accum_type, address_space=.shared](
         row_major[1, tile_n * k_warp_num]()
     )
 

@@ -424,10 +424,10 @@ def gemm_kernel_3[
 
     # Allocate shared memory for tiles of input matrices A and B
     var a_smem = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=align_of[dtype]()
+        dtype=dtype, address_space=.shared, alignment=align_of[dtype]()
     ](row_major[BM, BK]())
     var b_smem = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=align_of[dtype]()
+        dtype=dtype, address_space=.shared, alignment=align_of[dtype]()
     ](row_major[BK, BN]())
 
     # Initialize the register to accumulate the result
@@ -580,15 +580,15 @@ def gemm_kernel_4[
 
     # Allocate shared memory for tiles of A and B.
     var a_smem = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=align_of[dtype]()
+        dtype=dtype, address_space=.shared, alignment=align_of[dtype]()
     ](row_major[BM, BK]())
     var b_smem = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=align_of[dtype]()
+        dtype=dtype, address_space=.shared, alignment=align_of[dtype]()
     ](row_major[BK, BN]())
 
     # Allocate a register tile to store the partial results.
     var dst_reg = stack_allocation[
-        dtype=dtype, address_space=.LOCAL, alignment=align_of[dtype]()
+        dtype=dtype, address_space=.local, alignment=align_of[dtype]()
     ](row_major[TM]())
     dst_reg.copy_from(dst)
 
@@ -751,29 +751,29 @@ def gemm_kernel_5[
 
     var a_smem = stack_allocation[
         dtype=dtype,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[SIMD[dtype, simd_width_of[dtype]()]](),
     ](row_major[BM, BK]())
     var b_smem = stack_allocation[
         dtype=dtype,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[SIMD[dtype, simd_width_of[dtype]()]](),
     ](row_major[BK, BN]())
 
     var dst_reg = stack_allocation[
         dtype=dtype,
-        address_space=.LOCAL,
+        address_space=.local,
         alignment=align_of[SIMD[dtype, simd_width_of[dtype]()]](),
     ](row_major[TM, TN]())
     dst_reg.copy_from(dst)
     var a_reg = stack_allocation[
         dtype=dtype,
-        address_space=.LOCAL,
+        address_space=.local,
         alignment=align_of[SIMD[dtype, simd_width_of[dtype]()]](),
     ](row_major[TM]())
     var b_reg = stack_allocation[
         dtype=dtype,
-        address_space=.LOCAL,
+        address_space=.local,
         alignment=align_of[SIMD[dtype, simd_width_of[dtype]()]](),
     ](row_major[TN]())
 
@@ -932,24 +932,24 @@ def gemm_kernel_6[
     # Allocate shared memory for tiles of A and B.
     # Use column-major layout for A to get the transpose.
     var a_smem = stack_allocation[
-        dtype, address_space=.SHARED, alignment=vector_alignment
+        dtype, address_space=.shared, alignment=vector_alignment
     ](col_major[BM, BK]())
     var b_smem = stack_allocation[
-        dtype, address_space=.SHARED, alignment=vector_alignment
+        dtype, address_space=.shared, alignment=vector_alignment
     ](row_major[BK, BN]())
 
     # Allocate register tiles to store the partial results and operands.
     var dst_reg = stack_allocation[
-        dtype, address_space=.LOCAL, alignment=vector_alignment
+        dtype, address_space=.local, alignment=vector_alignment
     ](row_major[TM, TN]())
     var dst_reg_vec = dst_reg.vectorize[1, simd_width]()
     dst_reg_vec.copy_from(dst_vec)
 
     var a_reg = stack_allocation[
-        dtype, address_space=.LOCAL, alignment=vector_alignment
+        dtype, address_space=.local, alignment=vector_alignment
     ](row_major[TM]())
     var b_reg = stack_allocation[
-        dtype, address_space=.LOCAL, alignment=vector_alignment
+        dtype, address_space=.local, alignment=vector_alignment
     ](row_major[TN]())
 
     var ntiles = Int(b.dim[0]()) // BK
@@ -1126,19 +1126,19 @@ def matmul_kernel_tc[
     # Allocate shared memory for tiles of A and B
     var A_sram_tile = stack_allocation[
         A.dtype,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[SIMD[A.dtype, 4]](),
     ](row_major[BM, BK]())
     var B_sram_tile = stack_allocation[
         B.dtype,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[SIMD[B.dtype, 4]](),
     ](row_major[BK, BN]())
 
     # Allocate register tile for accumulating partial results
     var c_reg = stack_allocation[
         C.dtype,
-        address_space=.LOCAL,
+        address_space=.local,
         alignment=align_of[SIMD[C.dtype, 4]](),
     ](row_major[WM // MMA_M, (WN * 4) // MMA_N]()).fill(0)
 

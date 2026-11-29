@@ -52,7 +52,7 @@ struct GroupedLoad(LoadAtom):
 
 
 def main():
-    var mem = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var regs = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
+    var mem = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var regs = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
     # CHECK: per-thread TileOps take an atom whose async engine is Synchronous or has a count route
     tiled_load(GroupedLoad(), TileTensor(regs), TileTensor(mem))

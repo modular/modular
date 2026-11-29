@@ -825,15 +825,15 @@ def mla_combine_kernel_split_parallel[
     # Shared memory for tree reduction.
     # Layout: smem_result[warp][elem], smem_m[warp], smem_l[warp]
     # =========================================================================
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_result_storage = Array[Float32, NUM_WARPS * head_dim](
         uninitialized=True
     )
     var smem_result = smem_result_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_m_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var smem_m = smem_m_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_l_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var smem_l = smem_l_storage.unsafe_ptr()
 
@@ -1069,9 +1069,9 @@ def launch_mla_combine_kernel_split_parallel[
     has_attn_sink: Bool = False,
     pdl: Bool = False,
 ](
-    out_accum_split: TileTensor[output_type, address_space=.GENERIC, ...],
-    lse_accum_split: TileTensor[accum_type, address_space=.GENERIC, ...],
-    output: TileTensor[output_type, address_space=.GENERIC, ...],
+    out_accum_split: TileTensor[output_type, address_space=.generic, ...],
+    lse_accum_split: TileTensor[accum_type, address_space=.generic, ...],
+    output: TileTensor[output_type, address_space=.generic, ...],
     input_row_offsets_ptr: MutPointer[UInt32, origin=MutAnyOrigin],
     attn_sink_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]],
     batch_size: Int,
@@ -1195,9 +1195,9 @@ def launch_mla_combine_kernel[
     early_loads: Bool = False,
     LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
 ](
-    out_accum_split: TileTensor[output_type, address_space=.GENERIC, ...],
-    lse_accum_split: TileTensor[accum_type, address_space=.GENERIC, ...],
-    output: TileTensor[output_type, address_space=.GENERIC, ...],
+    out_accum_split: TileTensor[output_type, address_space=.generic, ...],
+    lse_accum_split: TileTensor[accum_type, address_space=.generic, ...],
+    output: TileTensor[output_type, address_space=.generic, ...],
     input_row_offsets_ptr: MutPointer[UInt32, origin=MutAnyOrigin],
     attn_sink_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]],
     batch_size: Int,
@@ -1344,9 +1344,9 @@ def mla_decode_combine_partial_outputs[
     pdl: Bool = False,
     early_loads: Bool = False,
 ](
-    out_accum_split: TileTensor[output_type, address_space=.GENERIC, ...],
-    lse_accum_split: TileTensor[accum_type, address_space=.GENERIC, ...],
-    output: TileTensor[output_type, address_space=.GENERIC, ...],
+    out_accum_split: TileTensor[output_type, address_space=.generic, ...],
+    lse_accum_split: TileTensor[accum_type, address_space=.generic, ...],
+    output: TileTensor[output_type, address_space=.generic, ...],
     input_row_offsets_ptr: MutPointer[UInt32, origin=MutAnyOrigin],
     attn_sink_ptr: AttnSinkPtrType,
     batch_size: Int,

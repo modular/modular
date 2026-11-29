@@ -272,9 +272,9 @@ def apple_gemv[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     ctx: Optional[DeviceContext.CPU] = None,

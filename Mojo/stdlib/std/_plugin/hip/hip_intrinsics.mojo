@@ -19,7 +19,7 @@ from std.sys.intrinsics import llvm_intrinsic
 
 @inline(.always)
 def implicitarg_ptr(
-    out result: Pointer[UInt8, MutUntrackedOrigin, address_space=.CONSTANT]
+    out result: Pointer[UInt8, MutUntrackedOrigin, address_space=.constant]
 ):
     """Gets a pointer to AMD's implicit kernel arguments table.
 

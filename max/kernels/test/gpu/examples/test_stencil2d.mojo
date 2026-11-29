@@ -94,7 +94,7 @@ def stencil2d_smem[
     var a = TileTensor(a_ptr, row_major(arr_size))
     var b = TileTensor(b_ptr, row_major(arr_size))
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a_shared_storage = Array[Float32, (BLOCK_DIM + 2) * (BLOCK_DIM + 2)](
         uninitialized=True
     )

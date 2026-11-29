@@ -43,7 +43,7 @@ comptime _NUM_ELEMENTS = _ROWS * _COLS
 def reverse_through_shared_kernel[
     output_origin: MutOrigin
 ](output: MutPointer[Float32, output_origin]):
-    var owned = OwnedGPUTensor[.float32, .SHARED](row_major[_ROWS, _COLS]())
+    var owned = OwnedGPUTensor[.float32, .shared](row_major[_ROWS, _COLS]())
     var flat = TileTensor(owned).reshape(row_major[_NUM_ELEMENTS]())
 
     var tid = Int(thread_idx.x)
@@ -59,8 +59,8 @@ def two_tensors_kernel[
 ](output: MutPointer[Float32, output_origin]):
     # Same type and layout, so both `stack_allocation` calls instantiate
     # identically; each must still get its own shared buffer.
-    var first = OwnedGPUTensor[.float32, .SHARED](row_major[_ROWS, _COLS]())
-    var second = OwnedGPUTensor[.float32, .SHARED](row_major[_ROWS, _COLS]())
+    var first = OwnedGPUTensor[.float32, .shared](row_major[_ROWS, _COLS]())
+    var second = OwnedGPUTensor[.float32, .shared](row_major[_ROWS, _COLS]())
     var first_flat = TileTensor(first).reshape(row_major[_NUM_ELEMENTS]())
     var second_flat = TileTensor(second).reshape(row_major[_NUM_ELEMENTS]())
 
@@ -78,7 +78,7 @@ def two_tensors_kernel[
 def storage_view_kernel[
     output_origin: MutOrigin
 ](output: MutPointer[Float32, output_origin]):
-    var owned = OwnedGPUTensor[.float32, .SHARED](row_major[_ROWS, _COLS]())
+    var owned = OwnedGPUTensor[.float32, .shared](row_major[_ROWS, _COLS]())
     var view = OwnedGPUEngine.get_storage_view[result_origin=origin_of(owned)](
         owned._storage
     )
@@ -99,7 +99,7 @@ def storage_view_kernel[
 def tile_type_and_layout_kernel[
     output_origin: MutOrigin
 ](output: MutPointer[Float32, output_origin]):
-    var owned = OwnedGPUTensor[.float32, .SHARED](col_major[_ROWS, _COLS]())
+    var owned = OwnedGPUTensor[.float32, .shared](col_major[_ROWS, _COLS]())
     var tile = TileTensor(owned)
     comptime assert (
         type_of(tile)
@@ -107,7 +107,7 @@ def tile_type_and_layout_kernel[
             .float32,
             type_of(owned).LayoutType,
             origin_of(owned),
-            address_space=.SHARED,
+            address_space=.shared,
         ]
     )
 
@@ -120,7 +120,7 @@ def tile_type_and_layout_kernel[
 def col_major_indexing_kernel[
     output_origin: MutOrigin
 ](output: MutPointer[Float32, output_origin]):
-    var owned = OwnedGPUTensor[.float32, .SHARED](col_major[_ROWS, _COLS]())
+    var owned = OwnedGPUTensor[.float32, .shared](col_major[_ROWS, _COLS]())
     var tile = TileTensor(owned)
 
     var tid = Int(thread_idx.x)
@@ -134,12 +134,12 @@ def col_major_indexing_kernel[
 def implicit_conversion_kernel[
     output_origin: MutOrigin
 ](output: MutPointer[Float32, output_origin]):
-    var owned = OwnedGPUTensor[.float32, .SHARED](row_major[_ROWS, _COLS]())
+    var owned = OwnedGPUTensor[.float32, .shared](row_major[_ROWS, _COLS]())
     var implicit_tile: TileTensor[
         .float32,
         type_of(owned).LayoutType,
         origin_of(owned),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = owned
     implicit_tile[1, 2] = Float32(7)
     output.unsafe_store(0, TileTensor(owned)[1, 2][0])
@@ -148,7 +148,7 @@ def implicit_conversion_kernel[
 def subscript_kernel[
     output_origin: MutOrigin
 ](output: MutPointer[Float32, output_origin]):
-    var owned = OwnedGPUTensor[.float32, .SHARED](row_major[_ROWS, _COLS]())
+    var owned = OwnedGPUTensor[.float32, .shared](row_major[_ROWS, _COLS]())
     var tid = Int(thread_idx.x)
     TileTensor(owned)[tid // _COLS, tid % _COLS] = Float32(tid)
     barrier()
@@ -218,7 +218,7 @@ def view_engine_kernel[
         Coord(Idx[_COLS * _WIDTH], Idx[_WIDTH]),
     )
     var owned = OwnedTensor[
-        .float32, .SHARED, type_of(layout), Engine=_PairedGPUEngine
+        .float32, .shared, type_of(layout), Engine=_PairedGPUEngine
     ](layout)
     var tile = TileTensor(owned)
     comptime assert type_of(tile).Engine == DefaultEngine[element_width=_WIDTH]

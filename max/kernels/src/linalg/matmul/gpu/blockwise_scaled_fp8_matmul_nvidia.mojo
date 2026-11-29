@@ -321,11 +321,11 @@ def blockwise_scaled_fp8_matmul_nvidia_kernel[
     var steps = max(0, kb_end - kb_begin)
 
     # Shared staging. `b` is padded per row; `a` is staged as fp32 (broadcast).
-    var b_sh = stack_allocation[a_type, address_space=.SHARED, alignment=16](
+    var b_sh = stack_allocation[a_type, address_space=.shared, alignment=16](
         row_major[_RING * BN * _B_ROW]()
     )
     var a_sh = stack_allocation[
-        accum_type, address_space=.SHARED, alignment=32
+        accum_type, address_space=.shared, alignment=32
     ](row_major[_RING * BM * BK]())
 
     var acc = StaticTuple[Scalar[accum_type], BM](fill=0.0)
@@ -573,7 +573,7 @@ def blockwise_scaled_fp8_gemv_nvidia_kernel[
                             ).reduce_add() * s
 
     var sums = stack_allocation[
-        accum_type, address_space=.SHARED, alignment=16
+        accum_type, address_space=.shared, alignment=16
     ](row_major[W * ROWS * COLS]())
     comptime for i in range(ROWS * COLS):
         var part = warp.sum(acc[i])
@@ -720,20 +720,20 @@ def blockwise_scaled_fp8_matmul_nvidia_tc_kernel[
     # One slab deep. The staging is synchronous, so a second buffer would only
     # spill registers: this kernel's job is the arithmetic, and the pipeline
     # can come once the numbers are right.
-    var a_sh = stack_allocation[a_type, address_space=.SHARED, alignment=16](
+    var a_sh = stack_allocation[a_type, address_space=.shared, alignment=16](
         row_major[BM, BK]()
     )
-    var b_sh = stack_allocation[b_type, address_space=.SHARED, alignment=16](
+    var b_sh = stack_allocation[b_type, address_space=.shared, alignment=16](
         row_major[BN, BK]()
     )
 
-    var a_reg = stack_allocation[a_type, address_space=.LOCAL](
+    var a_reg = stack_allocation[a_type, address_space=.local](
         row_major[num_m_mmas, a_frag_size]()
     )
-    var b_reg = stack_allocation[b_type, address_space=.LOCAL](
+    var b_reg = stack_allocation[b_type, address_space=.local](
         row_major[num_n_mmas, b_frag_size]()
     )
-    var c_reg = stack_allocation[accum_type, address_space=.LOCAL](
+    var c_reg = stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, c_frag_size]()
     )
     var c_zero = SIMD[accum_type, c_frag_size](Scalar[accum_type](0))
@@ -1034,11 +1034,11 @@ def blockwise_scaled_fp8_matmul_nvidia[
     bn_override: Int = 0,
     split_override: Int = 0,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[mut=False, a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[mut=False, b_scales_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    a_scales: TileTensor[mut=False, a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[mut=False, b_scales_type, address_space=.generic, ...],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ) raises:

@@ -907,15 +907,15 @@ def kpool_append_ragged_paged[
     head_dim: Int,
     kpool: Int,
 ](
-    tail: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    gate: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    ape: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    tail: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    k: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    gate: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    ape: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    cache_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    slot_idx: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    cache_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    slot_idx: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     k_cache: cache_t,
     scale_ub: Float32,
     ctx: DeviceContext,
@@ -1091,15 +1091,15 @@ def kpool_append_ragged_paged_knorm[
     head_dim: Int,
     kpool: Int,
 ](
-    tail: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    tail: TileTensor[mut=False, dtype, address_space=.generic, ...],
     k_norm_fn: KNormFnType,
     gate_fn: GateFnType,
-    ape: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    ape: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    cache_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    slot_idx: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    cache_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    slot_idx: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     k_cache: cache_t,
     scale_ub: Float32,
     num_tokens: Int,
@@ -1206,7 +1206,7 @@ def kpool_append_ragged_paged_knorm[
             # batch costs one dependent round per request.
             var pool_row = blk - batch_size
             var owner = unsafe_stack_allocation[
-                2, Int32, address_space=.SHARED
+                2, Int32, address_space=.shared
             ]()
             if c == 0:
                 owner.unsafe_store(0, Int32(-1))
@@ -1264,7 +1264,7 @@ def kpool_append_ragged_paged_knorm[
         # Every return above is uniform across the block, so the whole block
         # reaches the barrier.
         var normed = unsafe_stack_allocation[
-            kpool * head_dim, Scalar[dtype], address_space=.SHARED
+            kpool * head_dim, Scalar[dtype], address_space=.shared
         ]()
         var lane = Int(lane_id())
         for m in range(c // WARP_SIZE, kpool, num_warps):
@@ -1314,14 +1314,14 @@ def kpool_seed_tail_knorm[
     head_dim: Int,
     kpool: Int,
 ](
-    tail: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    tail: TileTensor[mut=True, dtype, address_space=.generic, ...],
     k_norm_fn: KNormFnType,
     gate_fn: GateFnType,
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    cache_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    slot_idx: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    cache_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    slot_idx: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Stashes a call's trailing keys, which it layer-norms itself, and their

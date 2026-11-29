@@ -40,7 +40,7 @@ def two_warpgroup_barrier[
     var tid = Int(thread_idx.x)
     var wg = tid // WARPGROUP_SIZE
     var slot = tid % WARPGROUP_SIZE
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var published_storage = Array[Int32, WARPGROUP_SIZE](uninitialized=True)
     var published = published_storage.unsafe_ptr()
 

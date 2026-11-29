@@ -231,18 +231,18 @@ def test_pointer_to() raises:
 
 def test_pointer_to_infers_address_space() raises:
     var local = 1
-    var shared = Pointer(to=local).unsafe_address_space_cast[.SHARED]()
+    var shared = Pointer(to=local).unsafe_address_space_cast[.shared]()
     var ptr = Pointer(to=shared[])
-    comptime assert type_of(ptr).address_space == .SHARED
+    comptime assert type_of(ptr).address_space == .shared
     assert_equal(Int(ptr), Int(shared))
     _ = local
 
 
 def test_pointer_to_address_space_var() raises:
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var x = Array[Int, 1](uninitialized=True)
     var ptr = Pointer(to=x)
-    comptime assert type_of(ptr).address_space == .SHARED
+    comptime assert type_of(ptr).address_space == .shared
     assert_equal(Int(ptr), Int(x.unsafe_ptr()))
 
 
@@ -316,7 +316,7 @@ def test_unsafepointer_address_space() raises:
     assert_equal(Int(p1), Int(a1.unsafe_ptr()))
 
     var a2 = alloc[Int]({length = 1}).into_managed()
-    var p2 = a2.unsafe_ptr().unsafe_address_space_cast[.GENERIC]()
+    var p2 = a2.unsafe_ptr().unsafe_address_space_cast[.generic]()
     assert_equal(Int(p2), Int(a2.unsafe_ptr()))
 
 
@@ -557,7 +557,7 @@ def test_unsafe_methods_on_safe_pointer() raises:
     ptr.unsafe_store(4, SIMD[.int32, 4](10, 11, 12, 13))
     assert_equal(ptr.unsafe_load[width=4](4), SIMD[.int32, 4](10, 11, 12, 13))
 
-    assert_equal(Int(ptr.unsafe_address_space_cast[.GENERIC]()), Int(ptr))
+    assert_equal(Int(ptr.unsafe_address_space_cast[.generic]()), Int(ptr))
     assert_equal(Int(ptr.unsafe_as_noalias()), Int(ptr))
 
 
@@ -723,7 +723,7 @@ def test_unsafe_from_address_pointer_width() raises:
     comptime AMD_TARGET = get_gpu_target["mi355x"]()
 
     comptime GenericPtr = Pointer[Int, MutUntrackedOrigin]
-    comptime SharedPtr = Pointer[Int, MutUntrackedOrigin, address_space=.SHARED]
+    comptime SharedPtr = Pointer[Int, MutUntrackedOrigin, address_space=.shared]
 
     assert_equal(
         bit_width_of[GenericPtr, target=AMD_TARGET](),
@@ -759,7 +759,7 @@ def test_write_repr_to() raises:
         is_repr=True,
     )
     check_write_to(
-        Pointer(to=x).unsafe_address_space_cast[.SHARED](),
+        Pointer(to=x).unsafe_address_space_cast[.shared](),
         contains=(
             "Pointer[mut=True, SIMD[DType.int, 1],"
             " address_space=AddressSpace.SHARED](0x"

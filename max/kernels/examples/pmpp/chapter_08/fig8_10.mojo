@@ -48,17 +48,17 @@ def stencil_kernel(
     # `Int` is not device-passable; widen the fixed-width arg.
     var N = Int(n_dev)
     # Allocate shared memory for three 2D planes
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var prev_in_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM](
         uninitialized=True
     )
     var prev_in_s = prev_in_s_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var curr_in_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM](
         uninitialized=True
     )
     var curr_in_s = curr_in_s_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var next_in_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM](
         uninitialized=True
     )

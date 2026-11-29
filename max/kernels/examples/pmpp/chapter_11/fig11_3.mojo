@@ -36,7 +36,7 @@ def scan_kernel(
         N: Number of elements.
     """
     # Allocate shared memory
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var buffer_s_storage = Array[Float32, SEG_SIZE](uninitialized=True)
     var buffer_s = buffer_s_storage.unsafe_ptr()
 

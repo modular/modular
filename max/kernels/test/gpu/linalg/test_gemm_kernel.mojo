@@ -68,12 +68,12 @@ def gemm_kernel[
 
     var a_tile_sram = stack_allocation[
         dtype=mat_a.dtype,
-        address_space=.SHARED,
+        address_space=.shared,
     ](row_major[BM, BK]())
 
     var b_tile_sram = stack_allocation[
         dtype=mat_b.dtype,
-        address_space=.SHARED,
+        address_space=.shared,
     ](row_major[BK, BN]())
 
     var n_warp_n = BN // WN
@@ -82,15 +82,15 @@ def gemm_kernel[
     # Register tiles: TM rows of A, TN columns of B, and the TMxTN accumulator.
     var a_reg = stack_allocation[
         dtype=mat_a.dtype,
-        address_space=.LOCAL,
+        address_space=.local,
     ](row_major[TM]())
     var b_reg = stack_allocation[
         dtype=mat_b.dtype,
-        address_space=.LOCAL,
+        address_space=.local,
     ](row_major[TN]())
     var c_reg = stack_allocation[
         dtype=mat_c.dtype,
-        address_space=.LOCAL,
+        address_space=.local,
     ](
         row_major[TM, TN]()
     ).fill(0)

@@ -66,7 +66,7 @@ def im2col_load_kernel[
 
     var smem_ptr = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="im2col_smem",
     ]()
@@ -74,7 +74,7 @@ def im2col_load_kernel[
     var barrier_ptr = (
         external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="im2col_smem",
         ]().unsafe_offset(barrier_offset)

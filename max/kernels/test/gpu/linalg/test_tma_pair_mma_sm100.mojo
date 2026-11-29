@@ -132,7 +132,7 @@ def tma_umma_kernel_pair_cta[
         stride_types=BSmemLayout._stride_types,
     ]()
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=8]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=8]()
 
     comptime a_smem_bytes = BM * BK * size_of[a_type]()
     comptime b_smem_bytes = BN * BK * size_of[b_type]()

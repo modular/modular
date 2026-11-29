@@ -61,7 +61,7 @@ def tma_store_uint32_kernel[
 ](tma_tile: TMATensorTile[.uint32, tile_shape, desc_shape]):
     var smem = TileTensor(
         unsafe_stack_allocation[
-            M * N, UInt32, address_space=.SHARED, alignment=128
+            M * N, UInt32, address_space=.shared, alignment=128
         ](),
         row_major[M, N](),
     )

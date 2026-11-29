@@ -415,7 +415,7 @@ def _load_tile_to_smem[
     SMEM_STRIDE: Int,
     NUM_THREADS: Int,
 ](
-    smem: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    smem: MutPointer[Scalar[dtype], _, address_space=.shared],
     tile: TileTensor[dtype, tile_layout, ImmutAnyOrigin, Engine=tile_engine],
     block_row_offset: Int,
     k_offset: Int,
@@ -540,7 +540,7 @@ def _store_tile_regs[
     VECS_PER_THREAD: Int,
     VECTOR_WIDTH: Int,
 ](
-    smem: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    smem: MutPointer[Scalar[dtype], _, address_space=.shared],
     regs: Array[SIMD[dtype, VECTOR_WIDTH], VECS_PER_THREAD],
     tid: Int,
 ):
@@ -564,8 +564,8 @@ def _compute_ktile[
     WARP_TILE_M: Int,
     WARP_TILE_N: Int,
 ](
-    a_smem: MutPointer[Scalar[a_type], _, address_space=.SHARED],
-    b_smem: MutPointer[Scalar[b_type], _, address_space=.SHARED],
+    a_smem: MutPointer[Scalar[a_type], _, address_space=.shared],
+    b_smem: MutPointer[Scalar[b_type], _, address_space=.shared],
     mut c_accum: Array[SIMD[s_type, CD_FRAG_SIZE], WARP_TILE_M * WARP_TILE_N],
     warp_m: Int,
     warp_n: Int,
@@ -714,12 +714,12 @@ def _wmma_matmul_kernel[
         # Single LDS tile fed by a register-staged prefetch: the next K-tile's
         # global loads stay in registers during the current tile's WMMA. One
         # buffer lets a larger BLOCK_K fit than double-buffering would.
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var a_smem_storage = Array[Scalar[a_type], BLOCK_M * SMEM_STRIDE](
             uninitialized=True
         )
         var a_smem = a_smem_storage.unsafe_ptr()
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var b_smem_storage = Array[Scalar[b_type], BLOCK_N * SMEM_STRIDE](
             uninitialized=True
         )
@@ -822,22 +822,22 @@ def _wmma_matmul_kernel[
             "double-buffer tiles exceed LDS; this config needs transpose_b=True"
             " to use the register-staged pipeline"
         )
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var a_smem_0_storage = Array[Scalar[a_type], BLOCK_M * SMEM_STRIDE](
             uninitialized=True
         )
         var a_smem_0 = a_smem_0_storage.unsafe_ptr()
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var a_smem_1_storage = Array[Scalar[a_type], BLOCK_M * SMEM_STRIDE](
             uninitialized=True
         )
         var a_smem_1 = a_smem_1_storage.unsafe_ptr()
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var b_smem_0_storage = Array[Scalar[b_type], BLOCK_N * SMEM_STRIDE](
             uninitialized=True
         )
         var b_smem_0 = b_smem_0_storage.unsafe_ptr()
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var b_smem_1_storage = Array[Scalar[b_type], BLOCK_N * SMEM_STRIDE](
             uninitialized=True
         )

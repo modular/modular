@@ -674,7 +674,7 @@ FailureOr<AIRMemoryOrder> mapAtomicOrdering(mlir::Operation *op,
 }
 
 // AIR atomics only support threadgroup and device memory; address space 4
-// (`AddressSpace.CONSTANT`) is deliberately rejected here (see MSTDL-1974 for
+// (`AddressSpace.constant`) is deliberately rejected here (see MSTDL-1974 for
 // the open question of what it should mean on Apple GPU). Unannotated kernel
 // argument pointers (address space 0) default to device memory.
 FailureOr<int64_t> resolveAtomicAddressSpace(mlir::Operation *op,

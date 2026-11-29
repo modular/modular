@@ -29,13 +29,13 @@ def do_prefetch[
 
 def do_prefetch_global[
     origin: ImmOrigin
-](addr: Pointer[Float32, origin, address_space=.GLOBAL]):
+](addr: Pointer[Float32, origin, address_space=.global]):
     prefetch(addr)
 
 
 def do_prefetch_constant[
     origin: ImmOrigin
-](addr: Pointer[Float32, origin, address_space=.CONSTANT]):
+](addr: Pointer[Float32, origin, address_space=.constant]):
     prefetch(addr)
 
 
@@ -85,7 +85,7 @@ def test_prefetch_nvidia_address_spaces() raises:
     assert_true(
         "prefetch.local.L2 ["
         in _compile_code[
-            do_prefetch_stack[.LOCAL, MutUntrackedOrigin], target=_SM100A
+            do_prefetch_stack[.local, MutUntrackedOrigin], target=_SM100A
         ]()
     )
     # PTX has no `prefetch` for shared or constant memory, so the hint is
@@ -94,7 +94,7 @@ def test_prefetch_nvidia_address_spaces() raises:
     assert_false(
         ".L2 ["
         in _compile_code[
-            do_prefetch_stack[.SHARED, MutUntrackedOrigin], target=_SM100A
+            do_prefetch_stack[.shared, MutUntrackedOrigin], target=_SM100A
         ]()
     )
     assert_false(

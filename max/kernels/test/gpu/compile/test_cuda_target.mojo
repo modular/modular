@@ -201,9 +201,9 @@ def test_erf_kernel_sm90() raises:
 
 
 def test_shared_stack_allocation() -> (
-    MutPointer[Int8, MutUntrackedOrigin, address_space=.SHARED]
+    MutPointer[Int8, MutUntrackedOrigin, address_space=.shared]
 ):
-    return unsafe_stack_allocation[999, DType.int8, 8, address_space=.SHARED]()
+    return unsafe_stack_allocation[999, DType.int8, 8, address_space=.shared]()
 
 
 @inline(.always)
@@ -300,7 +300,7 @@ def gemm[
     var b_shared = unsafe_stack_allocation[
         TILE_SZ_RATIO * TILE_SZ_B,
         DType.float32,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     # Thread indexing offsets.
@@ -474,7 +474,7 @@ def test_warp_sum_reduce_sm90() raises:
 
 
 def block_reduce(val: Float32) -> Float32:
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var shared_storage = Array[Float32, WARP_SIZE](uninitialized=True)
     var shared = shared_storage.unsafe_ptr()
 

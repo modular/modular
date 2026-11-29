@@ -3388,16 +3388,16 @@ def conv_shape[
     dilations_type: DType,
     paddings_type: DType,
 ](
-    input_buf: TileTensor[mut=False, input_type, address_space=.GENERIC, ...],
-    filter_buf: TileTensor[mut=False, filter_type, address_space=.GENERIC, ...],
+    input_buf: TileTensor[mut=False, input_type, address_space=.generic, ...],
+    filter_buf: TileTensor[mut=False, filter_type, address_space=.generic, ...],
     strides_buf: TileTensor[
-        mut=False, strides_type, address_space=.GENERIC, ...
+        mut=False, strides_type, address_space=.generic, ...
     ],
     dilations_buf: TileTensor[
-        mut=False, dilations_type, address_space=.GENERIC, ...
+        mut=False, dilations_type, address_space=.generic, ...
     ],
     paddings_buf: TileTensor[
-        mut=False, paddings_type, address_space=.GENERIC, ...
+        mut=False, paddings_type, address_space=.generic, ...
     ],
     num_groups_scalar: Scalar,
 ) raises -> DynamicCoord[DType.int, input_buf.flat_rank]:
@@ -3509,9 +3509,9 @@ def conv_nhwc_direct[
     conv_info_static: ConvInfoStatic[conv_info_rank],
     has_epilogue_fusion: Bool,
 ](
-    input: TileTensor[mut=False, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[mut=False, filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=False, input_type, address_space=.generic, ...],
+    filter: TileTensor[mut=False, filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     stride: Coord,
     dilation: Coord,
     pad_d: Coord,
@@ -3651,8 +3651,8 @@ def conv_nhwc_direct[
     filter_packed: Bool,
     conv_info_static: ConvInfoStatic[conv_info_rank],
 ](
-    input: TileTensor[mut=False, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[mut=False, filter_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=False, input_type, address_space=.generic, ...],
+    filter: TileTensor[mut=False, filter_type, address_space=.generic, ...],
     output_layout: OutputLayoutType,
     stride: Coord,
     dilation: Coord,
@@ -5114,7 +5114,7 @@ def conv_miopen[
 def _conv_compute_in_place[
     ComputeFnType: ConvSimdComputeFn, //
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
 ) raises:
@@ -5157,9 +5157,9 @@ def _conv_gpu_with_residual_epilogue[
     filter_is_fcrs: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
+    filter: TileTensor[filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     stride: Coord[Int, Int],
     dilation: Coord[Int, Int],
     symmetric_padding: Coord[Int, Int],
@@ -5286,9 +5286,9 @@ def _conv_gpu_sm100_fp16_dedicated[
     has_residual: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
+    filter: TileTensor[filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     stride: Coord[Int, Int],
     dilation: Coord[Int, Int],
     symmetric_padding: Coord[Int, Int],
@@ -5457,9 +5457,9 @@ def conv_gpu[
     has_residual: Bool = False,
     has_compute_fn: Bool = False,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
+    filter: TileTensor[filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     stride: Coord,
     dilation: Coord,
     padding: Coord,

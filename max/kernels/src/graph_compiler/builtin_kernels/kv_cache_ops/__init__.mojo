@@ -100,7 +100,7 @@ comptime logger = Logger()
 
 @inline(.always)
 def _mut_pointer_tile(
-    tile: TileTensor[mut=True, address_space=.GENERIC, ...],
+    tile: TileTensor[mut=True, address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, tile.origin]:
     """Rebuilds `tile` as a mutable view over its pointer.
 
@@ -112,7 +112,7 @@ def _mut_pointer_tile(
 
 @inline(.always)
 def _imm_pointer_tile(
-    tile: TileTensor[address_space=.GENERIC, ...],
+    tile: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, ImmOrigin(tile.origin)]:
     """Rebuilds `tile` as an immutable view over its pointer.
 

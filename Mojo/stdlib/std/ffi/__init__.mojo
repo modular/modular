@@ -138,7 +138,7 @@ comptime _null[
     T: AnyType,
     origin: Origin[mut=mut] = MutUntrackedOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[Pointer[T, origin, address_space=address_space]]()
 """An empty `Optional[Pointer[T, origin]]`, equivalent to the C `NULL`.
 

@@ -165,7 +165,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmutAnyOrigin, AddressSpace.generic
     ]:
         ...
 
@@ -645,10 +645,10 @@ struct SparseRowsMHAOperand[
     """Base of the cache storage that `base.get_tma_row` rows index."""
     var zero_row: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin]
     """A `row_width`-element row of zeros; unused when `predicated`."""
-    var indices: ImmPointer[Int32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    var indices: ImmPointer[Int32, ImmUntrackedOrigin, address_space=.global]
     """Encoded physical indices, `[batch, indices_stride]`, `-1` unused."""
     var valid_lengths: ImmPointer[
-        UInt32, ImmUntrackedOrigin, address_space=.GLOBAL
+        UInt32, ImmUntrackedOrigin, address_space=.global
     ]
     """Per-entry count of leading valid slots; unused when `predicated`."""
     var topk_lengths: ImmPointer[Int32, ImmUntrackedOrigin]
@@ -703,12 +703,12 @@ struct SparseRowsMHAOperand[
         self.indices = (
             indices.as_imm()
             .unsafe_origin_cast[ImmUntrackedOrigin]()
-            .unsafe_address_space_cast[.GLOBAL]()
+            .unsafe_address_space_cast[.global]()
         )
         self.valid_lengths = (
             valid_lengths.as_imm()
             .unsafe_origin_cast[ImmUntrackedOrigin]()
-            .unsafe_address_space_cast[.GLOBAL]()
+            .unsafe_address_space_cast[.global]()
         )
         self.topk_lengths = ImmPointer[
             Int32, ImmUntrackedOrigin
@@ -758,10 +758,10 @@ struct SparseRowsMHAOperand[
         self.indices = (
             indices.as_imm()
             .unsafe_origin_cast[ImmUntrackedOrigin]()
-            .unsafe_address_space_cast[.GLOBAL]()
+            .unsafe_address_space_cast[.global]()
         )
         self.valid_lengths = ImmPointer[
-            UInt32, ImmUntrackedOrigin, address_space=.GLOBAL
+            UInt32, ImmUntrackedOrigin, address_space=.global
         ].unsafe_dangling()
         self.topk_lengths = topk_lengths.as_imm().unsafe_origin_cast[
             ImmUntrackedOrigin
@@ -888,7 +888,7 @@ struct SparseRowsMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmutAnyOrigin, AddressSpace.generic
     ]:
         return self.base.block_paged_storage[tile_size](
             batch_idx, start_tok_idx, head_idx, head_dim_idx
@@ -1113,11 +1113,11 @@ struct KVCacheMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmutAnyOrigin, AddressSpace.generic
     ]:
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, ImmutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.cache.block_paged_storage[tile_size](
@@ -1562,11 +1562,11 @@ struct KVCacheScalesMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmutAnyOrigin, AddressSpace.generic
     ]:
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, ImmutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.cache.scales_block_paged_ptr(
@@ -1964,11 +1964,11 @@ struct TileTensorMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmutAnyOrigin, AddressSpace.generic
     ]:
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, ImmutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.buffer._offset_storage(
@@ -2464,14 +2464,14 @@ struct RaggedMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmutAnyOrigin, AddressSpace.generic
     ]:
         var global_token_idx = Int(
             self.cache_row_offsets[Int(batch_idx)] + start_tok_idx
         )
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, ImmutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.buffer._offset_storage(

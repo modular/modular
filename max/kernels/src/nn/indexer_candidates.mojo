@@ -46,7 +46,7 @@ def _raw[
     return (
         t.ptr.unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC]()
+        .unsafe_address_space_cast[.generic]()
     )
 
 
@@ -90,7 +90,7 @@ def _expand[
                     last = max(last, candidate)
         count = block.sum[block_size=128](count)
         last = block.max[block_size=128](last)
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var shared_storage = Array[Int32, capacity](uninitialized=True)
         var shared = shared_storage.unsafe_ptr()
         # Register pairs and warp shuffles avoid a block barrier at every sort step.

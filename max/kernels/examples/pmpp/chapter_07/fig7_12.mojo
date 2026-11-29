@@ -54,7 +54,7 @@ def convolution_tiled_2D_const_mem_kernel(
     var row = block_idx.y * OUT_TILE_DIM + thread_idx.y - FILTER_RADIUS
 
     # Allocate shared memory for input tile
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var N_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM](
         uninitialized=True
     )

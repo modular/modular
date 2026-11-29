@@ -399,7 +399,7 @@ struct Conv2dFpropF96[
         compute_fn: ComputeFnType,
     ):
         var smem = external_memory[
-            UInt8, address_space=.SHARED, alignment=1024
+            UInt8, address_space=.shared, alignment=1024
         ]()
         var sa = smem.unsafe_offset(Self.A_OFF).unsafe_bitcast[
             Scalar[Self.act_type]
@@ -467,8 +467,8 @@ struct Conv2dFpropF96[
     @inline(.always)
     def _filter_load(
         filt_tma: Self.FiltTma,
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
     ):
         """Loads the 27 filter boxes of every work unit in the order the MMA
         warp consumes them: channel block outer, filter tap inner."""
@@ -503,8 +503,8 @@ struct Conv2dFpropF96[
     @inline(.always)
     def _act_load(
         act_tma: Self.ActTma,
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         cta: Int,
         stride: Int,
         out_w: Int,
@@ -583,8 +583,8 @@ struct Conv2dFpropF96[
         mt: Int
     ](
         desc: OpaquePointer[mut=False, _],
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         stage: Int,
         phase: UInt32,
         box_n: Array[Int32, Self.NBOX],
@@ -615,10 +615,10 @@ struct Conv2dFpropF96[
     @staticmethod
     @inline(.always)
     def _mma(
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
     ):
         """Allocates TMEM, issues every UMMA of every work unit, and frees
         TMEM."""
@@ -727,9 +727,9 @@ struct Conv2dFpropF96[
     ](
         out_wide_tma: Self.OutWideTma,
         out_narrow_tma: Self.OutNarrowTma,
-        sc: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sc: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
         tid: Int,
         cta: Int,
         stride: Int,
@@ -867,7 +867,7 @@ def _launch_f96[
     round_first: Bool,
 ](
     output: TileTensor[mut=True, ...],
-    activation: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    activation: TileTensor[mut=True, act_type, address_space=.generic, ...],
     filter: TileTensor[...],
     problem: Conv2dProblemShape,
     ctx: DeviceContext,
@@ -954,7 +954,7 @@ def conv2d_f96_fprop[
     round_first: Bool = False,
 ](
     output: TileTensor[mut=True, ...],  # NHWC
-    activation: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    activation: TileTensor[mut=True, act_type, address_space=.generic, ...],
     filter: TileTensor[...],  # KRSC (out_ch, R, S, in_ch)
     problem: Conv2dProblemShape,
     ctx: DeviceContext,

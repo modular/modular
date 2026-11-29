@@ -438,7 +438,7 @@ LIT::StructType::canElideSugarFor(TypedAttr attr) const {
 
     // Aggressively desugar address spaces with known values.
     if (typeName == "AddressSpace") {
-      // We never need to sugar AddressSpace.GENERIC since AstPrinter knows
+      // We never need to sugar AddressSpace.generic since AstPrinter knows
       // about this.  We special case this because it is so common and would
       // otherwise massively bloat the IR of all pointers and references.
       if (auto addrElt =

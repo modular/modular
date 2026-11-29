@@ -572,8 +572,8 @@ def _process_tile[
 def _transpose_2d_serial_tiled[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
@@ -636,8 +636,8 @@ def _should_run_parallel(
 def _transpose_2d_parallel_tiled[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
@@ -700,8 +700,8 @@ def _transpose_2d_parallel_tiled[
 def transpose_2d[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
@@ -825,8 +825,8 @@ def _transpose_4d_swap_middle_helper[
 def transpose_4d_swap_middle[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
@@ -867,8 +867,8 @@ def transpose_4d_swap_middle[
 def transpose_3d_swap_outer[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
@@ -908,8 +908,8 @@ def transpose_3d_swap_outer[
 def transpose_3d_swap_inner[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
@@ -956,8 +956,8 @@ def transpose_3d_swap_inner[
 def transpose_trivial_memcpy[
     dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     """Copies the input buffer to the output buffer as a trivial transpose.
@@ -1149,8 +1149,8 @@ def transpose_strided[
     rank: Int,
     dtype: DType,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     ctx: Optional[DeviceContext.CPU] = None,
 ) raises:
@@ -1228,8 +1228,8 @@ def transpose_strided[
 def transpose[
     dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     ctx: Optional[DeviceContext.CPU] = None,
 ) raises:

@@ -519,9 +519,9 @@ def _copy_frag_to_smem_nvidia[
     layout1: TensorLayout,
 ](
     p_smem_iter: TileTensorIter[
-        mut=True, type0, layout0, address_space=.SHARED, ...
+        mut=True, type0, layout0, address_space=.shared, ...
     ],
-    p_reg_tile: TileTensor[type1, layout1, address_space=.LOCAL, ...],
+    p_reg_tile: TileTensor[type1, layout1, address_space=.local, ...],
     warp_x: UInt32,
     warp_y: UInt32,
 ):
@@ -539,7 +539,7 @@ def _copy_frag_to_smem_nvidia[
 
     # This tile is used for offset computation because 1st mma output is organized
     # for BM x BN output tile. The layout for 2nd mma is in p_smem_iter.
-    var p_smem_tile = TileTensor[address_space=.SHARED, linear_idx_type=.int32](
+    var p_smem_tile = TileTensor[address_space=.shared, linear_idx_type=.int32](
         p_smem_iter.ptr, row_major[BM, BN]()
     ).as_imm()
     var p_smem_warp_tile = p_smem_tile.tile[WM, WN](
@@ -626,9 +626,9 @@ def _copy_frag_to_smem_amd[
     layout1: TensorLayout,
 ](
     p_smem_iter: TileTensorIter[
-        mut=True, type0, layout0, address_space=.SHARED, ...
+        mut=True, type0, layout0, address_space=.shared, ...
     ],
-    p_reg_tile: TileTensor[type1, layout1, address_space=.LOCAL, ...],
+    p_reg_tile: TileTensor[type1, layout1, address_space=.local, ...],
     warp_x: UInt32,
     warp_y: UInt32,
 ):
@@ -643,7 +643,7 @@ def _copy_frag_to_smem_amd[
 
     # This tile is used for offset computation because 1st mma output is organized
     # for BM x BN output tile. The layout for 2nd mma is in p_smem_iter.
-    var p_smem_tile = TileTensor[address_space=.SHARED, linear_idx_type=.int32](
+    var p_smem_tile = TileTensor[address_space=.shared, linear_idx_type=.int32](
         p_smem_iter.ptr, row_major[BM, BN]()
     ).as_imm()
 
@@ -707,9 +707,9 @@ def _copy_frag_to_smem[
     layout1: TensorLayout,
 ](
     p_smem_iter: TileTensorIter[
-        mut=True, type0, layout0, address_space=.SHARED, ...
+        mut=True, type0, layout0, address_space=.shared, ...
     ],
-    p_reg_tile: TileTensor[type1, layout1, address_space=.LOCAL, ...],
+    p_reg_tile: TileTensor[type1, layout1, address_space=.local, ...],
     warp_x: UInt32,
     warp_y: UInt32,
 ):
@@ -999,7 +999,7 @@ trait OptionalPointer(Copyable, DevicePassable, TrivialRegisterPassable):
         ...
 
 
-struct NonNullPointer[dtype_: DType, address_space_: AddressSpace = .GENERIC](
+struct NonNullPointer[dtype_: DType, address_space_: AddressSpace = .generic](
     OptionalPointer
 ):
     """A pointer with a compile-time guarantee of being non-null.
@@ -1007,7 +1007,7 @@ struct NonNullPointer[dtype_: DType, address_space_: AddressSpace = .GENERIC](
     Parameters:
         dtype_: Element type of the pointed-to values.
         address_space_: GPU address space of the pointer (defaults to
-            `AddressSpace.GENERIC`).
+            `AddressSpace.generic`).
     """
 
     comptime dtype: DType = Self.dtype_
@@ -1033,7 +1033,7 @@ struct NonNullPointer[dtype_: DType, address_space_: AddressSpace = .GENERIC](
 
     @inline(.always)
     def __init__(out self, ptr: DeviceBuffer[Self.dtype]):
-        comptime assert Self.address_space == .GENERIC
+        comptime assert Self.address_space == .generic
         self.ptr = rebind[Self.PtrType](ptr.unsafe_ptr())
 
     @inline(.always)
@@ -1052,7 +1052,7 @@ struct NonNullPointer[dtype_: DType, address_space_: AddressSpace = .GENERIC](
         return self.ptr
 
 
-struct NullPointer[dtype_: DType, address_space_: AddressSpace = .GENERIC](
+struct NullPointer[dtype_: DType, address_space_: AddressSpace = .generic](
     OptionalPointer
 ):
     """A pointer known at compile time to be null, used when an optional pointer argument is absent.
@@ -1060,7 +1060,7 @@ struct NullPointer[dtype_: DType, address_space_: AddressSpace = .GENERIC](
     Parameters:
         dtype_: Element type of the pointed-to values.
         address_space_: GPU address space of the pointer (defaults to
-            `AddressSpace.GENERIC`).
+            `AddressSpace.generic`).
     """
 
     comptime dtype: DType = Self.dtype_

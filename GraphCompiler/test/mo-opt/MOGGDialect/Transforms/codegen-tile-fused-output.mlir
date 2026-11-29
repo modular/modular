@@ -26,7 +26,7 @@
 // CHECK:     var [[STAGE:.*]] = layout.TileTensor({{.*}}, val.layout)
 // CHECK:     var [[SRC:.*]] = self.tile_1.tile[{{.*}}](layout.Coord(Int(tile_coords[0]), Int(tile_coords[1])))
 // CHECK:     copier.copy([[STAGE]], [[SRC]].unsafe_address_space_cast[Copier.src_address_space]())
-// CHECK:     var [[RHS:.*]] = layout.TileTensor({{.*}}AddressSpace.GENERIC{{.*}}, val.layout)
+// CHECK:     var [[RHS:.*]] = layout.TileTensor({{.*}}AddressSpace.generic{{.*}}, val.layout)
 // CHECK:     var [[SUM:.*]] = builtin_kernels.elementwise.Add.elementwise(val, [[RHS]])
 // CHECK:     return rebind[layout.TileTensor[dtype, LayoutType, MutAnyOrigin]]([[SUM]])
 // CALL: var [[W:var__[0-9]+]] = _MoggLegacyTileTransformFusionTensor[DType.float32, {{.*}}](var__{{[0-9]+}}, var__{{[0-9]+}}, var__{{[0-9]+}})

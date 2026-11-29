@@ -188,7 +188,7 @@ struct CoopRow[group_size: Int](TrivialRegisterPassable):
     ](
         mut self,
         workspace: MutPointer[Int32, MutAnyOrigin],
-        table: MutPointer[Float32, _, address_space=.SHARED],
+        table: MutPointer[Float32, _, address_space=.shared],
         vals: SIMD[.float32, width],
     ):
         """Publishes `vals` and copies each rank's slot into shared memory.
@@ -225,7 +225,7 @@ struct CoopRow[group_size: Int](TrivialRegisterPassable):
     ](
         mut self,
         workspace: MutPointer[Int32, MutAnyOrigin],
-        table: MutPointer[Float32, _, address_space=.SHARED],
+        table: MutPointer[Float32, _, address_space=.shared],
         vals: SIMD[.float32, width],
     ) -> SIMD[.float32, width]:
         """Combines block-reduced vectors in rank order.

@@ -146,7 +146,7 @@ def run[
     var cutoff_tt = TileTensor(cutoff_d, row_major(Int64(m))).as_imm()
     comptime if max_col_blocks == 0:
         indexer_score_ragged_paged[num_heads=H](
-            out_tt.address_space_cast[.GENERIC](),
+            out_tt.address_space_cast[.generic](),
             q_tt,
             w_tt,
             offsets_tt,
@@ -166,7 +166,7 @@ def run[
                 lanes=8,
                 max_col_blocks=max_col_blocks,
             ](
-                out_tt.address_space_cast[.GENERIC](),
+                out_tt.address_space_cast[.generic](),
                 q_tt,
                 w_tt,
                 offsets_tt,
@@ -187,7 +187,7 @@ def run[
                 lanes=1,
                 max_col_blocks=max_col_blocks,
             ](
-                out_tt.address_space_cast[.GENERIC](),
+                out_tt.address_space_cast[.generic](),
                 q_tt,
                 w_tt,
                 offsets_tt,

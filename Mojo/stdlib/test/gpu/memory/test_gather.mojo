@@ -23,7 +23,7 @@ comptime _EVEN_LANES = SIMD[.bool, 4](True, False, True, False)
 def _gather_shared_kernel[
     masked: Bool
 ](output: MutPointer[Float32, MutAnyOrigin]):
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var shared_storage = Array[Float32, 4](uninitialized=True)
     var shared = shared_storage.unsafe_ptr()
     for i in range(4):

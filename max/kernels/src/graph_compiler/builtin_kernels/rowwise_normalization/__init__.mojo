@@ -1009,7 +1009,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             num_cols,
             Scalar[dtype],
             alignment=stage_align,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         var x_addr = Int(x_row)
 
@@ -1027,7 +1027,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             comptime if staged:
                 comptime al = align_of[SIMD[dtype, width]]()
                 MutPointer[
-                    Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+                    Scalar[dtype], MutUntrackedOrigin, address_space=.shared
                 ](unsafe_from_address=x_addr).unsafe_store[alignment=al](
                     Int(idx[reduce_dim]), tile
                 )
@@ -1084,7 +1084,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             comptime if staged:
                 x = (
                     MutPointer[
-                        Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+                        Scalar[dtype], MutUntrackedOrigin, address_space=.shared
                     ](unsafe_from_address=x_addr)
                     .unsafe_load[width=gw, alignment=gw_align](col)
                     .cast[accum]()
@@ -1331,7 +1331,7 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             num_cols,
             Scalar[dtype],
             alignment=stage_align,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         var x_addr = Int(x_row)
 
@@ -1349,7 +1349,7 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             comptime if staged:
                 comptime al = align_of[SIMD[dtype, width]]()
                 MutPointer[
-                    Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+                    Scalar[dtype], MutUntrackedOrigin, address_space=.shared
                 ](unsafe_from_address=x_addr).unsafe_store[alignment=al](
                     Int(idx[reduce_dim]), tile
                 )
@@ -1399,7 +1399,7 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             comptime if staged:
                 x = (
                     MutPointer[
-                        Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+                        Scalar[dtype], MutUntrackedOrigin, address_space=.shared
                     ](unsafe_from_address=x_addr)
                     .unsafe_load[width=gw, alignment=gw_align](col)
                     .cast[accum]()

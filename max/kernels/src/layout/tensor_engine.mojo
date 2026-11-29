@@ -3535,7 +3535,7 @@ def _device_leaf_ptr[
     dtype: DType,
     origin: Origin,
 ](storage: DevicePointer[dtype, origin]) -> Pointer[
-    Scalar[dtype], origin, address_space=.GLOBAL
+    Scalar[dtype], origin, address_space=.global
 ]:
     """Returns the encoded device-leaf pointer held in `storage`'s first bytes.
 
@@ -3572,7 +3572,7 @@ def _device_leaf_ptr[
         # The leaf must be `GLOBAL` (device), not `GENERIC` — see the docstring:
         # a `GENERIC` leaf silently misses device memory on Metal.
         return Pointer(to=storage).unsafe_bitcast[
-            Pointer[Scalar[dtype], origin, address_space=.GLOBAL]
+            Pointer[Scalar[dtype], origin, address_space=.global]
         ]()[]
     else:
         abort("DevicePointerEngine operations are not supported on host")
@@ -4246,7 +4246,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         //,
         dtype: DType,
     ](
-        storage: Self.StorageType[dtype, self_origin, AddressSpace.GENERIC],
+        storage: Self.StorageType[dtype, self_origin, AddressSpace.generic],
         layout: Some[TensorLayout],
         func: Some[
             def(

@@ -428,7 +428,7 @@ def _malloc[
     *,
     alignment: Int = align_of[type](),
     out result: Optional[
-        Pointer[type, MutUntrackedOrigin, address_space=.GENERIC]
+        Pointer[type, MutUntrackedOrigin, address_space=.generic]
     ],
 ):
     comptime MlirPointerType = type_of(result).T._mlir_type

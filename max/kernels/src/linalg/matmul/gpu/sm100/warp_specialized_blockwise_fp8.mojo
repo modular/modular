@@ -322,14 +322,14 @@ def multi_stage_reg_epilogue[
         mut=True,
         accum_type,
         LayoutType=accum_layout,
-        address_space=.LOCAL,
+        address_space=.local,
         ...,
     ],
     c_lower_main_tile: TileTensor[
         mut=True,
         accum_type,
         LayoutType=accum_layout,
-        address_space=.LOCAL,
+        address_space=.local,
         ...,
     ],
     c_tiles: SMemTileArray2DRowMajor[c_type, ...],
@@ -526,14 +526,14 @@ def promote_accumulators[
         mut=True,
         accum_type,
         LayoutType=accum_layout,
-        address_space=.LOCAL,
+        address_space=.local,
         ...,
     ],
     c_lower_main_tile: TileTensor[
         mut=True,
         accum_type,
         LayoutType=accum_layout,
-        address_space=.LOCAL,
+        address_space=.local,
         ...,
     ],
     mma_output_pipeline: ProducerConsumerPipeline[num_accum_pipeline_stages],
@@ -1012,7 +1012,7 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
     var base_ptr_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
 
@@ -1415,11 +1415,11 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
             )
             # final results accumulator regs for C
             var c_upper_main_tile = stack_allocation[
-                dtype=accum_type, address_space=.LOCAL
+                dtype=accum_type, address_space=.local
             ](row_major[reg_info[0], reg_info[1]]())
 
             var c_lower_main_tile = stack_allocation[
-                dtype=accum_type, address_space=.LOCAL
+                dtype=accum_type, address_space=.local
             ](row_major[reg_info[0], reg_info[1]]())
 
             _ = c_upper_main_tile.fill(0.0)

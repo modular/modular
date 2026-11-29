@@ -40,7 +40,7 @@ def histogram_kernel(
         height: Image height.
     """
     # Allocate shared memory for private bins
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var bins_s_storage = Array[UInt32, NUM_BINS](uninitialized=True)
     var bins_s = bins_s_storage.unsafe_ptr()
 

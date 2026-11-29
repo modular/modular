@@ -290,7 +290,7 @@ def matmul[
         comptime N = rhs.static_shape[0]
         comptime K = lhs.static_shape[1]
 
-        var out_sram = stack_allocation[res.dtype, address_space=.SHARED](
+        var out_sram = stack_allocation[res.dtype, address_space=.shared](
             row_major[M, N]()
         )
 
@@ -300,7 +300,7 @@ def matmul[
 
         var mma_b_t = TensorCore[dtype, dtype, coord[M, N, BK], transpose_b]()
 
-        var c_reg = stack_allocation[dtype, address_space=.LOCAL](
+        var c_reg = stack_allocation[dtype, address_space=.local](
             mma_b_t.c_fragment_layout
         ).fill(0)
 

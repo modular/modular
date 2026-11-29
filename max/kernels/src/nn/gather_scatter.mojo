@@ -1224,10 +1224,10 @@ def scatter_nd_generator[
     *,
     _trace_description: StaticString = "scatter_nd",
 ](
-    data: TileTensor[mut=False, output_type, address_space=.GENERIC, ...],
-    indices: TileTensor[mut=False, indices_type, address_space=.GENERIC, ...],
-    updates: TileTensor[mut=False, output_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    data: TileTensor[mut=False, output_type, address_space=.generic, ...],
+    indices: TileTensor[mut=False, indices_type, address_space=.generic, ...],
+    updates: TileTensor[mut=False, output_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """
@@ -1592,10 +1592,10 @@ def scatter_nd[
     indices_type: DType,
     //,
 ](
-    data: TileTensor[mut=False, output_type, address_space=.GENERIC, ...],
-    indices: TileTensor[mut=False, indices_type, address_space=.GENERIC, ...],
-    updates: TileTensor[mut=False, output_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    data: TileTensor[mut=False, output_type, address_space=.generic, ...],
+    indices: TileTensor[mut=False, indices_type, address_space=.generic, ...],
+    updates: TileTensor[mut=False, output_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Scatter_nd operation without any reduction.
@@ -1768,11 +1768,11 @@ def scatter_elements[
     *,
     atomic_update_fn: OptionalReg[_AtomicUpdateFn] = None,
 ](
-    input: TileTensor[input_type, address_space=.GENERIC, ...],
+    input: TileTensor[input_type, address_space=.generic, ...],
     indices: TileTensor[indices_type, ...],
     updates: TileTensor[input_type, ...],
     _axis: Int,
-    output: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, input_type, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """

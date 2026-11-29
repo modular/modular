@@ -314,7 +314,7 @@ def _block_kept_score[
         keep.unsafe_offset(
             Int(row) * Int(num_blocks) + Int(blk) if in_range else 0
         )
-        .unsafe_address_space_cast[.GLOBAL]()
+        .unsafe_address_space_cast[.global]()
         .unsafe_load[invariant=True]()
     )
     return value if in_range and kept != 0 else neg_inf[dtype]()
@@ -1590,14 +1590,14 @@ def _mxfp4_index_k_cache[
     # The cache stores its 1D and 2D tensors on the default engine.
     var lengths = TileTensor(
         cache_lengths.ptr.unsafe_address_space_cast[
-            .GENERIC
+            .generic
         ]().as_unsafe_any_origin(),
         InternalLayout(Coord(Int64(cache_lengths.dim[0]())), Coord(Idx[1])),
     )
     var lut_cols = Int64(lookup_table.dim[1]())
     var lut = TileTensor(
         lookup_table.ptr.unsafe_address_space_cast[
-            .GENERIC
+            .generic
         ]().as_unsafe_any_origin(),
         InternalLayout(
             Coord(Int64(lookup_table.dim[0]()), lut_cols),
@@ -1654,7 +1654,7 @@ def mxfp4_index_k_cache[
     return _mxfp4_index_k_cache[page_size](
         cache.ptr.unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC](),
+        .unsafe_address_space_cast[.generic](),
         Int64(cache.dim[0]()),
         page_stride,
         lookup_table,

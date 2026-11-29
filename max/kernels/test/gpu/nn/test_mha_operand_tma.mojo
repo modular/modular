@@ -75,14 +75,14 @@ def mha_operand_tma_copy_kernel[
     # TMA load/store share the same opaque swizzled byte region; no scalar
     # indexing of the shared storage is needed between the transfers.
     var smem_tile = stack_allocation[
-        dtype=kv_t.dtype, address_space=.SHARED, alignment=128
+        dtype=kv_t.dtype, address_space=.shared, alignment=128
     ](row_major[smem_layout.size()]())
 
     # Initialize barrier
     ref mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()[0]
 

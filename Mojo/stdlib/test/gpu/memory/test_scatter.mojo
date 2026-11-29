@@ -33,7 +33,7 @@ def _scatter_global_kernel(output: MutPointer[Float32, MutAnyOrigin]):
 def _scatter_shared_kernel[
     masked: Bool
 ](output: MutPointer[Float32, MutAnyOrigin]):
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var shared_storage = Array[Float32, 4](uninitialized=True)
     var shared = shared_storage.unsafe_ptr()
     for i in range(4):

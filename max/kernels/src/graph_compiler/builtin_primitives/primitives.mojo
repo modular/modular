@@ -1729,7 +1729,7 @@ def mogg_tensor_init[
         dtype,
         rank,
         static_layout=LayoutType,
-    ](alignment, .GENERIC),
+    ](alignment, .generic),
 ]:
     """
     Helper for constructing a ManagedTensorSlice from a layout.
@@ -3461,11 +3461,11 @@ struct _ElementwiseFusionTileAdapter[
         # TODO(GEX-3912): generalizes the trait's tile address space and makes
         # `dst` an inout to remove this.
         var dst_local = stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](row_major[1, 1]())
         var dst = TileTensor(
             dst_local._storage.unsafe_address_space_cast[
-                .GENERIC
+                .generic
             ]().unsafe_origin_cast[MutAnyOrigin](),
             row_major[1, 1](),
         )
@@ -3483,7 +3483,7 @@ struct _ElementwiseFusionTileAdapter[
         var out_tile = self.tensor.to_tile_tensor().tile[
             Self.tile_shape[0], Self.tile_shape[1]
         ](tc)
-        var res_local = res.address_space_cast[.LOCAL]()
+        var res_local = res.address_space_cast[.local]()
         LocalToGenericTileCopier[Self.thread_layout]().copy(out_tile, res_local)
 
 

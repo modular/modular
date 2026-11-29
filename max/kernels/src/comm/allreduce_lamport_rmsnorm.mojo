@@ -187,7 +187,7 @@ def _allreduce_lamport_rmsnorm_kernel[
     var col = pack * atomic_width
     var is_valid = col < cols
     var packs_per_row = cols // atomic_width
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var cluster_slot_storage = Array[Scalar[accum_type], 2](uninitialized=True)
     var cluster_slot = cluster_slot_storage.unsafe_ptr()
 

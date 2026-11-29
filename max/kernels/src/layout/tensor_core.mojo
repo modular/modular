@@ -227,7 +227,7 @@ struct TensorCore[
         Self.out_type,
         type_of(Self.c_fragment_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     """Native local-memory type for the C register fragment."""
 
@@ -332,7 +332,7 @@ struct TensorCore[
                 ]()
             ),
             MutUntrackedOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
         ],
     ):
         """Loads a native matrix tile into hardware A registers.
@@ -368,7 +368,7 @@ struct TensorCore[
             Int(a.dim[0]()) == Int(Self.shape[0]), "source must have MMA M rows"
         )
         comptime registers = num_matrix_reg[Int(Self.shape[0]), K]()
-        var fragment = stack_allocation[Self.in_type, address_space=.LOCAL](
+        var fragment = stack_allocation[Self.in_type, address_space=.local](
             type_of(res).LayoutType()
         )
         comptime assert fragment.flat_rank == 2
@@ -412,7 +412,7 @@ struct TensorCore[
                 ]()
             ),
             MutUntrackedOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
         ],
     ):
         """Loads a native matrix tile into hardware B registers.
@@ -453,7 +453,7 @@ struct TensorCore[
             "source must have MMA N columns",
         )
         comptime registers = num_matrix_reg[K, Int(Self.shape[1])]()
-        var fragment = stack_allocation[Self.in_type, address_space=.LOCAL](
+        var fragment = stack_allocation[Self.in_type, address_space=.local](
             type_of(res).LayoutType()
         )
         comptime assert fragment.flat_rank == 2
@@ -539,7 +539,7 @@ struct TensorCore[
             and Int(c.dim[1]()) == Int(Self.shape[1]),
             "source must have the MMA accumulator shape",
         )
-        var fragment = stack_allocation[Self.out_type, address_space=.LOCAL](
+        var fragment = stack_allocation[Self.out_type, address_space=.local](
             Self.c_fragment_layout
         )
         comptime assert fragment.flat_rank == 2
@@ -653,7 +653,7 @@ struct TensorCore[
         var c_reg = c_packed.load[alignment=align_of[Self.out_type]()]((0, 0))
         var a_reg = a_packed.load[alignment=align_of[Self.in_type]()]((0, 0))
         var b_reg = b_packed.load[alignment=align_of[Self.in_type]()]((0, 0))
-        var d = stack_allocation[Self.out_type, address_space=.LOCAL](
+        var d = stack_allocation[Self.out_type, address_space=.local](
             Self.c_fragment_layout
         )
         self._mma_into(a_reg, b_reg, c_reg, d)
@@ -673,7 +673,7 @@ struct TensorCore[
     @inline(.always)
     def _load_a_amd_vector[
         swizzle: Optional[Swizzle], width: Int
-    ](a: TileTensor[Self.in_type, address_space=.SHARED, ...]) -> SIMD[
+    ](a: TileTensor[Self.in_type, address_space=.shared, ...]) -> SIMD[
         Self.in_type, width
     ]:
         """Loads one lane's contiguous A vector from an M-by-K shared tile.
@@ -695,7 +695,7 @@ struct TensorCore[
     @inline(.always)
     def _load_b_amd_vector[
         swizzle: Optional[Swizzle], width: Int
-    ](b: TileTensor[Self.in_type, address_space=.SHARED, ...]) -> SIMD[
+    ](b: TileTensor[Self.in_type, address_space=.shared, ...]) -> SIMD[
         Self.in_type, width
     ]:
         """Loads one lane's B vector from a shared tile.
@@ -736,9 +736,9 @@ struct TensorCore[
         *,
     ](
         self,
-        warp_tile: TileTensor[Self.in_type, _, _, address_space=.SHARED, ...],
+        warp_tile: TileTensor[Self.in_type, _, _, address_space=.shared, ...],
         fragments: TileTensor[
-            mut=True, Self.in_type, _, _, address_space=.LOCAL, ...
+            mut=True, Self.in_type, _, _, address_space=.local, ...
         ],
         mma_tile_coord_k: Int = 0,  # the k coordinate of mma tile
     ):
@@ -813,9 +813,9 @@ struct TensorCore[
         *,
     ](
         self,
-        warp_tile: TileTensor[Self.in_type, _, _, address_space=.SHARED, ...],
+        warp_tile: TileTensor[Self.in_type, _, _, address_space=.shared, ...],
         fragments: TileTensor[
-            mut=True, Self.in_type, _, _, address_space=.LOCAL, ...
+            mut=True, Self.in_type, _, _, address_space=.local, ...
         ],
         mma_tile_coord_k: Int = 0,  # the k coordinate of mma tile
         warp_tile_coord_n: Int = 0,  # n coordinate of warp tile
@@ -1056,13 +1056,13 @@ struct TensorCore[
         comptime assert is_nvidia_gpu() and Self.in_type == .bfloat16
         comptime assert Self.supported_half
         comptime assert warp_tile.dtype in (DType.int32, DType.uint32)
-        comptime assert warp_tile.address_space == .SHARED
+        comptime assert warp_tile.address_space == .shared
         comptime assert warp_tile.rank == warp_tile.flat_rank == 2
         comptime assert warp_tile.element_size == 1
         comptime assert type_of(warp_tile).LayoutType.all_dims_known
         comptime assert warp_tile.static_stride[1] == 1
         comptime assert warp_tile.static_shape[0] > 0
-        comptime assert fragments.address_space == .LOCAL
+        comptime assert fragments.address_space == .local
         comptime assert fragments.rank == fragments.flat_rank == 2
         comptime assert fragments.element_size == 1
         comptime assert type_of(fragments).LayoutType.all_dims_known
@@ -1070,7 +1070,7 @@ struct TensorCore[
         comptime assert fragments.static_stride[1] == 1
         comptime num_frags = fragments.static_shape[0]
         comptime assert num_frags in (2, 4, 6, 8)
-        comptime assert scales.address_space == .LOCAL
+        comptime assert scales.address_space == .local
         comptime assert scales.rank == scales.flat_rank == 2
         comptime assert scales.element_size == 1
         comptime assert type_of(scales).LayoutType.all_dims_known
@@ -1127,9 +1127,9 @@ struct TensorCore[
         comptime assert a_frag.rank == a_frag.flat_rank == 2
         comptime assert b_frag.rank == b_frag.flat_rank == 2
         comptime assert c_frag.rank == c_frag.flat_rank == 2
-        comptime assert a_frag.address_space == .LOCAL
-        comptime assert b_frag.address_space == .LOCAL
-        comptime assert c_frag.address_space == .LOCAL
+        comptime assert a_frag.address_space == .local
+        comptime assert b_frag.address_space == .local
+        comptime assert c_frag.address_space == .local
         comptime assert a_frag.element_size == Self.a_reg_type.length
         comptime assert b_frag.element_size == Self.b_reg_type.length
         comptime assert c_frag.element_size == Self.c_reg_type.length
@@ -1221,7 +1221,7 @@ def _load_matrix_frag[
     # Nvidia GPU register is 4B.
     __register_width: Int = 4,
 ](
-    mma_tile: TileTensor[address_space=.SHARED, ...],
+    mma_tile: TileTensor[address_space=.shared, ...],
     offset: Int,
     base_shift: Int = 0,
     out res: SIMD[

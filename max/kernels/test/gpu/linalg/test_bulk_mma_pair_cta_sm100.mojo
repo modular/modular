@@ -144,7 +144,7 @@ def bulk_mma_pair_cta_kernel[
         stride_types=BSmemLayout._stride_types,
     ]()
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=8]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=8]()
 
     comptime a_smem_bytes = BM * BK * size_of[ab_type]()
     comptime b_smem_bytes = BN * BK * size_of[ab_type]()
@@ -465,7 +465,7 @@ def bulk_mma_pair_cta_ts_kernel[
         ab_type, BN, BK, b_swizzle
     ]
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=8]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=8]()
 
     comptime a_smem_bytes = BM * BK * size_of[ab_type]()
     comptime b_smem_bytes = BN * BK * size_of[ab_type]()

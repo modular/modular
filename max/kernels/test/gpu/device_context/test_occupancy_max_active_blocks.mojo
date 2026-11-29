@@ -42,7 +42,7 @@ def shared_memory_kernel[
     # Get a pointer to shared memory for the indices and values
     var shared_data = external_memory[
         Float32,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[Float32](),
     ]()
 

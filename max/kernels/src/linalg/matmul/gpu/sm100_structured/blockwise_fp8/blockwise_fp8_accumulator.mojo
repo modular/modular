@@ -166,7 +166,7 @@ struct BlockwiseFP8Accumulator[
         # Register-backed stack tile, never DeviceBuffer-backed, so pin
         # DefaultEngine.
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
     ]
 
     # Fragment load parameters (match TmemFragments defaults)

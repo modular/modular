@@ -376,19 +376,19 @@ struct BlockScaledMmaOp[
         .uint8,
         type_of(Self._a_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _b_reg: TileTensor[
         .uint8,
         type_of(Self._b_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _c_reg: TileTensor[
         .float32,
         type_of(Self._c_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     # Packed scale VGPRs: one Int32 per k_tile for A and B. Byte i of
@@ -401,13 +401,13 @@ struct BlockScaledMmaOp[
         .int32,
         type_of(Self._scale_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _b_scale_packed: TileTensor[
         .int32,
         type_of(Self._scale_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @inline(.always)
@@ -422,21 +422,21 @@ struct BlockScaledMmaOp[
         comptime assert (
             Self.num_n_mmas <= 4
         ), "num_n_mmas must be <= 4 for packed scales"
-        self._a_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        self._a_reg = stack_allocation[DType.uint8, address_space=.local](
             Self._a_reg_layout
         )
-        self._b_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        self._b_reg = stack_allocation[DType.uint8, address_space=.local](
             Self._b_reg_layout
         )
-        self._c_reg = stack_allocation[DType.float32, address_space=.LOCAL](
+        self._c_reg = stack_allocation[DType.float32, address_space=.local](
             Self._c_reg_layout
         )
         _ = self._c_reg.fill(Float32(0))
         self._a_scale_packed = stack_allocation[
-            DType.int32, address_space=.LOCAL
+            DType.int32, address_space=.local
         ](Self._scale_layout)
         self._b_scale_packed = stack_allocation[
-            DType.int32, address_space=.LOCAL
+            DType.int32, address_space=.local
         ](Self._scale_layout)
         _ = self._a_scale_packed.fill(Int32(0))
         _ = self._b_scale_packed.fill(Int32(0))
@@ -450,8 +450,8 @@ struct BlockScaledMmaOp[
         k_tile_idx: Int, slot: Int = 0
     ](
         mut self,
-        a_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],
-        b_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],
+        a_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],
+        b_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],
     ):
         """Loads A/B fragments from row-major SMEM for k-tile `k_tile_idx`.
 
@@ -527,7 +527,7 @@ struct BlockScaledMmaOp[
         k_tile_idx: Int, slot: Int = 0
     ](
         mut self,
-        b_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],
+        b_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],
     ):
         """Loads B fragments for a power-of-two encoding (FP4 or FP8).
 
@@ -583,7 +583,7 @@ struct BlockScaledMmaOp[
         k_tile_idx: Int
     ](
         mut self,
-        a_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],
+        a_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],
     ):
         """A-side counterpart of `_load_b_frag_vectorized`.
 
@@ -622,7 +622,7 @@ struct BlockScaledMmaOp[
     @inline(.always)
     def load_a_frag_from_smem[
         k_tile_idx: Int
-    ](self, a_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],):
+    ](self, a_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],):
         """A-only variant of `load_frag_from_smem` for callers that source B
         elsewhere (e.g. preshuffled DRAM via PreshuffledBLoader).
 
@@ -721,8 +721,8 @@ struct BlockScaledMmaOp[
         k_tile_idx: Int
     ](
         mut self,
-        a_scale_smem_warp: TileTensor[.uint8, address_space=.SHARED, ...],
-        b_scale_smem_warp: TileTensor[.uint8, address_space=.SHARED, ...],
+        a_scale_smem_warp: TileTensor[.uint8, address_space=.shared, ...],
+        b_scale_smem_warp: TileTensor[.uint8, address_space=.shared, ...],
     ):
         """Load packed scale VGPRs for k-tile k_tile_idx from SMEM.
 
@@ -1252,28 +1252,28 @@ struct BlockScaledMatmulAMD[
             "num_stages must be 1 (single-buffer schedule) or 2 (LDS"
             " ping-pong); deeper rings are not implemented"
         )
-        var a_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var a_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[num_stages * Self.BM, A_SMEM_ROW_BYTES]()
         )
-        var b_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var b_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[num_stages * Self.BN, B_SMEM_ROW_BYTES]()
         )
 
         comptime scales_per_mma = Self.scales_per_mma
-        var sfa_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var sfa_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[num_stages * Self.BM, scales_per_mma * num_k_tiles]()
         )
-        var sfb_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var sfb_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[num_stages * Self.BN, scales_per_mma * num_k_tiles]()
         )
 
         # Scale staging: GMEM read at LOAD_DRAM, LDS write at STORE_SMEM.
         # A direct SMEM write aliases the MFMA scale operand.
         comptime SCALE_WORDS_PER_ROW = (scales_per_mma * num_k_tiles) // 4
-        var sfa_load_reg = stack_allocation[DType.int32, address_space=.LOCAL](
+        var sfa_load_reg = stack_allocation[DType.int32, address_space=.local](
             row_major[1, SCALE_WORDS_PER_ROW]()
         )
-        var sfb_load_reg = stack_allocation[DType.int32, address_space=.LOCAL](
+        var sfb_load_reg = stack_allocation[DType.int32, address_space=.local](
             row_major[1, SCALE_WORDS_PER_ROW]()
         )
 
@@ -1310,10 +1310,10 @@ struct BlockScaledMatmulAMD[
 
         # Register buffers for DRAM loads (one per matrix). Sized per
         # matrix so BM != BN works.
-        var a_load_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        var a_load_reg = stack_allocation[DType.uint8, address_space=.local](
             row_major[1, a_reg_elems]()
         )
-        var b_load_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        var b_load_reg = stack_allocation[DType.uint8, address_space=.local](
             row_major[1, b_reg_elems]()
         )
 
