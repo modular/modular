@@ -49,6 +49,20 @@ modular_py_test(
     ],
 )
 
+# The dense MXFP8 projections' AMD arm: the AMD block-scaled matmul on
+# row-major scales (graph construction only).
+modular_py_test(
+    name = "test_mxfp8_amd_arm",
+    srcs = ["test_mxfp8_amd_arm.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/dtype",
+        "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/deepseekV41_modulev3",
+        requirement("numpy"),
+    ],
+)
+
 # The Python files, which test_no_legacy_ep_imports scans.
 filegroup(
     name = "py_srcs",
