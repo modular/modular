@@ -81,7 +81,6 @@ from max.graph.dim import StaticDim
 from max.nn import Linear, Module
 from max.nn._graph_ops import (
     amd_mega_ffn_workspace_words,
-    grouped_dynamic_block_scaled_matmul_amd,
     grouped_ffn_block_scaled_amd,
     moe_sort_gather_quantize_dynamic_block_scaled,
     quantize_dynamic_block_scaled,
@@ -93,6 +92,7 @@ from max.nn.common_layers.mesh_axis import EP, TP
 from max.nn.ep import EPBuffers, combine, dispatch
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import (
+    grouped_dynamic_block_scaled_matmul_amd,
     grouped_matmul_ragged,
     moe_create_indices,
     moe_finalize,
@@ -326,37 +326,6 @@ def _moe_exit_act_concat(
 
 moe_exit_act_concat = F.functional(_moe_exit_act_concat)
 
-
-def _amd_w4a8_grouped_matmul(
-    activations: Tensor,
-    weight: Tensor,
-    a_scales: Tensor,
-    b_scales: Tensor,
-    expert_start_indices: Tensor,
-    expert_ids: Tensor,
-    usage_stats: Tensor,
-    *,
-    out_dtype: DType,
-) -> TensorValue:
-    """E4M3 activations against packed-MXFP4 weights, row-major (no preshuffle).
-
-    It does not use the ``preshuffled_b`` option, an optimization not yet
-    measured here.
-    """
-    return grouped_dynamic_block_scaled_matmul_amd(
-        TensorValue(activations),
-        TensorValue(weight),
-        TensorValue(a_scales),
-        TensorValue(b_scales),
-        TensorValue(expert_start_indices),
-        TensorValue(expert_ids),
-        TensorValue(usage_stats),
-        out_type=out_dtype,
-        preshuffled_b=False,
-    )
-
-
-amd_w4a8_grouped_matmul = F.functional(_amd_w4a8_grouped_matmul)
 
 stack_mega_ffn_b = F.functional(stack_a8w4_mega_ffn_b)
 
@@ -818,7 +787,7 @@ class KimiK3LatentMoE(Module[..., Tensor]):
                 )
             else:
                 gate_up = ffn_sharded(
-                    amd_w4a8_grouped_matmul(
+                    grouped_dynamic_block_scaled_matmul_amd(
                         quantized,
                         self.experts_gate_up_proj,
                         act_scales,
@@ -826,7 +795,7 @@ class KimiK3LatentMoE(Module[..., Tensor]):
                         expert_start_indices,
                         expert_ids,
                         usage_stats,
-                        out_dtype=self.dtype,
+                        out_type=self.dtype,
                     )
                 )
                 # SiTU hands back BF16, so the down projection re-quantizes
@@ -842,7 +811,7 @@ class KimiK3LatentMoE(Module[..., Tensor]):
                     ffn_sharded(quantized),
                     ffn_sharded(act_scales),
                 )
-                expert_out = amd_w4a8_grouped_matmul(
+                expert_out = grouped_dynamic_block_scaled_matmul_amd(
                     quantized,
                     self.experts_down_proj,
                     act_scales,
@@ -850,7 +819,7 @@ class KimiK3LatentMoE(Module[..., Tensor]):
                     expert_start_indices,
                     expert_ids,
                     usage_stats,
-                    out_dtype=self.dtype,
+                    out_type=self.dtype,
                 )
             # `experts_down_proj` is split on its K (FFN) axis, so this is a
             # PARTIAL sum over the latent axis, same as the dense row-parallel

@@ -49,6 +49,9 @@ from max.nn._graph_ops import (
 )
 from max.nn._graph_ops import dynamic_scaled_matmul as _dynamic_scaled_matmul
 from max.nn._graph_ops import (
+    grouped_dynamic_block_scaled_matmul_amd as _grouped_dynamic_block_scaled_matmul_amd,
+)
+from max.nn._graph_ops import (
     grouped_dynamic_scaled_fp8_matmul as _grouped_dynamic_scaled_fp8_matmul,
 )
 from max.nn._graph_ops import (
@@ -522,6 +525,10 @@ silu_quantize_fp8 = F.functional(_silu_quantize_fp8)
 
 # Per device only: the expert-parallel chain runs it on each rank's rows.
 grouped_matmul_blocked_swiglu = F.functional(_grouped_matmul_blocked_swiglu)
+# Per device only: tensor-parallel experts run it on each rank's own stack.
+grouped_dynamic_block_scaled_matmul_amd = F.functional(
+    _grouped_dynamic_block_scaled_matmul_amd
+)
 moe_fp8_host_usage_stats = F.functional(_moe_fp8_host_usage_stats)
 
 
@@ -639,6 +646,7 @@ __all__ = [
     "dynamic_block_scaled_matmul",
     "dynamic_block_scaled_matmul_amd",
     "dynamic_scaled_matmul",
+    "grouped_dynamic_block_scaled_matmul_amd",
     "grouped_dynamic_scaled_fp8_matmul",
     "grouped_ffn_blockwise_fp8_amd",
     "grouped_matmul_block_scaled",

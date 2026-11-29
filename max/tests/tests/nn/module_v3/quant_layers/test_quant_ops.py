@@ -817,6 +817,96 @@ def test_mx_grouped_matmul_reports_the_routed_row_count(
     assert stats.to_numpy().tolist() == [_TOKENS, _NUM_EXPERTS]
 
 
+def test_mxfp4_grouped_matmul_builds_the_amd_w4a8_graph(
+    amd_arch: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On AMD, MXFP4 experts run W4A8 on the AMD grouped kernel.
+
+    The kernel reads MXFP8 rows with row-major E8M0 scales, the weight's
+    row-major scales, and the routed row count as its host usage bound.
+    """
+    del amd_arch
+    spy = MagicMock(wraps=quant_ops.grouped_dynamic_block_scaled_matmul_amd)
+    monkeypatch.setattr(
+        quant_ops, "grouped_dynamic_block_scaled_matmul_amd", spy
+    )
+    shape_spy = MagicMock(wraps=F.shape_to_tensor)
+    monkeypatch.setattr(F, "shape_to_tensor", shape_spy)
+    with F.lazy():
+        device = CPU()
+        estimate = Tensor.zeros([], dtype=DType.uint32, device=device)
+        out = quant_ops.grouped_matmul(
+            Tensor.zeros(
+                (_TOKENS, _HIDDEN_DIM), dtype=DType.bfloat16, device=device
+            ),
+            _stacked_mx(MXFP4Tensor, _MOE_DIM, _HIDDEN_DIM, device),
+            Tensor.zeros(
+                (_NUM_EXPERTS + 1,), dtype=DType.uint32, device=device
+            ),
+            Tensor.zeros((_NUM_EXPERTS,), dtype=DType.int32, device=device),
+            None,
+            scales_offset=Tensor.zeros(
+                (_NUM_EXPERTS,), dtype=DType.uint32, device=device
+            ),
+            out_type=DType.float32,
+            estimated_total_m=estimate,
+        )
+
+        assert out.dtype == DType.float32
+        assert list(out.shape) == [_TOKENS, _MOE_DIM]
+
+    spy.assert_called_once()
+    tokens, weight, a_scales, b_scales = spy.call_args.args[:4]
+    assert spy.call_args.kwargs["out_type"] == DType.float32
+    assert spy.call_args.kwargs["estimated_total_m"] is estimate
+    shape_spy.assert_called_once()
+    assert [int(dim) for dim in shape_spy.call_args.args[0]] == [
+        _TOKENS,
+        _NUM_EXPERTS,
+    ]
+    stats = spy.call_args.args[6]
+    assert stats.dtype == DType.uint32
+    assert list(stats.shape) == [2]
+    assert tokens.dtype == DType.float8_e4m3fn
+    assert list(tokens.shape) == [_TOKENS, _HIDDEN_DIM]
+    assert weight.dtype == DType.uint8
+    assert a_scales.dtype == DType.float8_e8m0fnu
+    assert list(a_scales.shape) == [_TOKENS, _HIDDEN_DIM // 32]
+    assert list(b_scales.shape) == [_NUM_EXPERTS, _MOE_DIM, _HIDDEN_DIM // 32]
+
+
+def test_mxfp4_grouped_matmul_on_amd_refuses_dispatched_rows(
+    amd_arch: None,
+) -> None:
+    """AMD W4A8 quantizes bf16 rows itself; MXFP8 dispatch rows are refused."""
+    del amd_arch
+    with F.lazy():
+        device = CPU()
+        tokens = MXFP8Activation(
+            data=Tensor.zeros(
+                (_TOKENS, _HIDDEN_DIM), dtype=DType.float8_e4m3fn, device=device
+            ),
+            scales=Tensor.zeros(
+                (_TOKENS, _HIDDEN_DIM // 32),
+                dtype=DType.float8_e8m0fnu,
+                device=device,
+            ),
+            scales_offset=Tensor.zeros(
+                (_NUM_EXPERTS,), dtype=DType.uint32, device=device
+            ),
+        )
+        with pytest.raises(TypeError, match="Expert-parallel MXFP8"):
+            quant_ops.grouped_matmul(
+                tokens,
+                _stacked_mx(MXFP4Tensor, _MOE_DIM, _HIDDEN_DIM, device),
+                Tensor.zeros(
+                    (_NUM_EXPERTS + 1,), dtype=DType.uint32, device=device
+                ),
+                Tensor.zeros((_NUM_EXPERTS,), dtype=DType.int32, device=device),
+                None,
+            )
+
+
 # --------------------------------------------------------------------------- #
 # SwiGLU route
 # --------------------------------------------------------------------------- #
