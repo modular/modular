@@ -69,6 +69,18 @@ kgen.generator @return_sig() -> !lit.generator<<index, index = *(0,0)>() -> ()> 
   hlcf.unreachable
 }
 
+// CHECK-LABEL: @return_specialized_access_sig
+// CHECK-SAME: accesses[(imm #lit.origin.field<
+kgen.generator @return_specialized_access_sig() -> !lit.generator<
+  () -> index
+  accesses[
+    (imm #lit.origin.field<#lit.static.origin : !lit.origin<false>, "__constants__">):
+      [imm #lit.origin.field<#lit.static.origin : !lit.origin<false>, "__constants__">]
+  ]
+> {
+  hlcf.unreachable
+}
+
 // CHECK-LABEL: @bind_nested
 kgen.generator @bind_nested() {
   // CHECK: bound0: (!lit.type_signature<index, index = *(0,0)>) -> () = <@nested_index<1>>

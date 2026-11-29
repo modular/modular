@@ -547,7 +547,9 @@ OptionalParseResult LIT::parseOptionalOriginAccessSets(
 
   auto parseAccessSet = [&]() -> ParseResult {
     TypedAttr root;
-    if (parseOriginParamValue(p, root) || p.parseColon())
+    bool parenthesized = succeeded(p.parseOptionalLParen());
+    if (parseOriginParamValue(p, root) || (parenthesized && p.parseRParen()) ||
+        p.parseColon())
       return failure();
 
     SmallVector<TypedAttr> accesses;
@@ -570,7 +572,13 @@ void LIT::printOriginAccessSets(AsmPrinter &p,
                                 ArrayRef<OriginAccessSetAttr> accessSets) {
   p << "accesses[";
   llvm::interleaveComma(accessSets, p, [&](OriginAccessSetAttr set) {
+    bool parenthesize =
+        isa<OriginFieldAttr>(OriginType::stripMutCastAndRebind(set.getRoot()));
+    if (parenthesize)
+      p << '(';
     printOriginParamValue(p, set.getRoot());
+    if (parenthesize)
+      p << ')';
     p << ": [";
     llvm::interleaveComma(set.getAccesses(), p, [&](TypedAttr access) {
       printOriginParamValue(p, access);
