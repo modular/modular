@@ -319,6 +319,11 @@ comptime RefinedOriginAccesses = def(
 struct RefinedAccessCarrier[origin: Origin]:
     var ptr: Pointer[Int, Self.origin]
 
+    def __init__(
+        out self, ptr: Pointer[Int, Self.origin]
+    ) __accesses(none Self.origin):
+        self.ptr = ptr
+
     def through_value(self) __accesses(none self.origin):
         pass
 

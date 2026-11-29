@@ -572,8 +572,11 @@ void LIT::printOriginAccessSets(AsmPrinter &p,
                                 ArrayRef<OriginAccessSetAttr> accessSets) {
   p << "accesses[";
   llvm::interleaveComma(accessSets, p, [&](OriginAccessSetAttr set) {
+    TypedAttr root = OriginType::stripMutCastAndRebind(set.getRoot());
+    // Opaque attributes may consume the following colon as an explicit type
+    // annotation. Parentheses distinguish the access-set delimiter.
     bool parenthesize =
-        isa<OriginFieldAttr>(OriginType::stripMutCastAndRebind(set.getRoot()));
+        !isa<ImplicitOriginRefAttr, ParamIndexRefAttr, ParamDeclRefAttr>(root);
     if (parenthesize)
       p << '(';
     printOriginParamValue(p, set.getRoot());

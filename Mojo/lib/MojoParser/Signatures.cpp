@@ -2821,6 +2821,21 @@ static StringRef getAccessPathRootName(const ExprNode *expr) {
   return {};
 }
 
+// Return whether this is a field path rooted in the `Self` expression.
+static bool isProjectedSelfPath(const ExprNode *expr) {
+  while (auto *paren = dyn_cast<ParenNode>(expr))
+    expr = paren->subExpr;
+
+  bool hasProjection = false;
+  while (auto *attr = dyn_cast<AttributeRefNode>(expr)) {
+    hasProjection = true;
+    expr = attr->base;
+    while (auto *paren = dyn_cast<ParenNode>(expr))
+      expr = paren->subExpr;
+  }
+  return hasProjection && expr->kind == ExprNode::kSelfLiteral;
+}
+
 /// Type check the source access specifications in `argList.refinedAccesses`
 /// and produce the resolved, validated `accessSets` IR. This resolves each
 /// path to an origin, rejects inaccessible origins, overlapping rules, and
@@ -2848,9 +2863,12 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
                        "access origin must be a name or field path");
       continue;
     }
+    bool isProjectedSelf = isProjectedSelfPath(parsed.originExpr);
     // Result slots are not in the expression scope, so reject an `out`
-    // argument here before resolving its name.
-    if (argList.resultArg.convention == ParsedArgument::kConventionOut &&
+    // argument here before resolving its name. A projected `Self` path may
+    // instead name an origin parameter, which is resolved below.
+    if (!isProjectedSelf &&
+        argList.resultArg.convention == ParsedArgument::kConventionOut &&
         argList.resultArg.name && argList.resultArg.name.strref() == rootName) {
       shared.emitError(parsed.loc, "'out' arguments cannot have refined access "
                                    "specifications");
@@ -2901,7 +2919,12 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
       continue;
     }
 
-    if (namedArgumentIndex) {
+    // `Self.origin` names a generic origin parameter, not storage belonging to
+    // the implicit `self` argument. Other paths rooted in an argument remain
+    // subject to that argument's convention restrictions.
+    bool isSelfOriginParameter =
+        isProjectedSelf && !getImplicitAccessRoot(origin);
+    if (namedArgumentIndex && !isSelfOriginParameter) {
       auto &argument = argList.parsedArgs[*namedArgumentIndex];
       if (argument.convention == ParsedArgument::kConventionVar) {
         shared.emitError(parsed.loc,

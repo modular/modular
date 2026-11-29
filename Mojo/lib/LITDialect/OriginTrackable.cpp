@@ -107,6 +107,13 @@ bool LIT::isSpecializedOriginWithin(TypedAttr origin, TypedAttr root) {
   return isOriginWithinImpl(origin, root, /*isSpecialized=*/true);
 }
 
+ImplicitOriginRefAttr LIT::getImplicitAccessRoot(TypedAttr origin) {
+  origin = OriginType::stripMutCastAndRebind(origin);
+  while (auto field = dyn_cast<OriginFieldAttr>(origin))
+    origin = OriginType::stripMutCastAndRebind(field.getBase());
+  return dyn_cast<ImplicitOriginRefAttr>(origin);
+}
+
 // Return whether field projections from a common base first diverge at
 // different fields, which proves that they are disjoint.
 static bool areDisjointFieldProjections(TypedAttr lhs, TypedAttr rhs) {
@@ -161,13 +168,6 @@ struct OriginSubstitutor : IndexParameterReplacer<OriginSubstitutor> {
   }
   ArrayRef<TypedAttr> values;
 };
-
-static ImplicitOriginRefAttr getImplicitAccessRoot(TypedAttr origin) {
-  origin = OriginType::stripMutCastAndRebind(origin);
-  while (auto field = dyn_cast<OriginFieldAttr>(origin))
-    origin = OriginType::stripMutCastAndRebind(field.getBase());
-  return dyn_cast<ImplicitOriginRefAttr>(origin);
-}
 
 static bool typeContainsAccessRoot(Type type, TypedAttr root,
                                    CachedOriginFinder &originFinder) {
