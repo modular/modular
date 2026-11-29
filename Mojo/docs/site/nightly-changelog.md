@@ -279,6 +279,9 @@ This version is still a work in progress.
     `error`, and `critical`.
   - `TestResult` in `std.testing.suite`: `pass`, `fail`, and `skip`.
   - `Mode` in `std.benchmark`: `benchmark` and `test`.
+  - `PrefetchLocality`, `PrefetchRW`, and `PrefetchCache` in `std.sys`:
+    `none`, `low`, `medium`, `high`, `read`, `write`, `instruction`, and
+    `data`.
 
 - An optional mutable pointer now implicitly converts to an optional
   immutable pointer, as `Pointer` does.

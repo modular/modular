@@ -290,14 +290,21 @@ struct PrefetchLocality(TrivialRegisterPassable):
     comptime high = PrefetchLocality(3)
     """Extremely local locality (keep in cache)."""
 
+    @deprecated(use=none)
     comptime NONE = Self.none
-    """Alias for `none`."""
+    """Deprecated: The former name of `none`."""
+
+    @deprecated(use=low)
     comptime LOW = Self.low
-    """Alias for `low`."""
+    """Deprecated: The former name of `low`."""
+
+    @deprecated(use=medium)
     comptime MEDIUM = Self.medium
-    """Alias for `medium`."""
+    """Deprecated: The former name of `medium`."""
+
+    @deprecated(use=high)
     comptime HIGH = Self.high
-    """Alias for `high`."""
+    """Deprecated: The former name of `high`."""
 
     @inline(.nodebug)
     def __init__(out self, value: Int):
@@ -320,10 +327,13 @@ struct PrefetchRW(TrivialRegisterPassable):
     comptime write = PrefetchRW(1)
     """Write prefetch."""
 
+    @deprecated(use=read)
     comptime READ = Self.read
-    """Alias for `read`."""
+    """Deprecated: The former name of `read`."""
+
+    @deprecated(use=write)
     comptime WRITE = Self.write
-    """Alias for `write`."""
+    """Deprecated: The former name of `write`."""
 
     @inline(.nodebug)
     def __init__(out self, value: Int):
@@ -359,10 +369,13 @@ struct PrefetchCache(TrivialRegisterPassable):
     comptime data = PrefetchCache(1)
     """The data prefetching option."""
 
+    @deprecated(use=instruction)
     comptime INSTRUCTION = Self.instruction
-    """Alias for `instruction`."""
+    """Deprecated: The former name of `instruction`."""
+
+    @deprecated(use=data)
     comptime DATA = Self.data
-    """Alias for `data`."""
+    """Deprecated: The former name of `data`."""
 
     @inline(.nodebug)
     def __init__(out self, value: Int):
@@ -401,9 +414,9 @@ struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
     @inline(.nodebug)
     def __init__(out self):
         """Constructs an instance of PrefetchOptions with default params."""
-        self.rw = PrefetchRW.READ
-        self.locality = PrefetchLocality.HIGH
-        self.cache = PrefetchCache.DATA
+        self.rw = .read
+        self.locality = .high
+        self.cache = .data
 
     @inline(.nodebug)
     def for_read(self) -> Self:
@@ -414,7 +427,7 @@ struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
             The updated prefetch parameter.
         """
         var updated = self
-        updated.rw = PrefetchRW.READ
+        updated.rw = .read
         return updated
 
     @inline(.nodebug)
@@ -426,7 +439,7 @@ struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
             The updated prefetch parameter.
         """
         var updated = self
-        updated.rw = PrefetchRW.WRITE
+        updated.rw = .write
         return updated
 
     @inline(.nodebug)
@@ -438,7 +451,7 @@ struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
             The updated prefetch parameter.
         """
         var updated = self
-        updated.locality = PrefetchLocality.NONE
+        updated.locality = .none
         return updated
 
     @inline(.nodebug)
@@ -450,7 +463,7 @@ struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
             The updated prefetch parameter.
         """
         var updated = self
-        updated.locality = PrefetchLocality.LOW
+        updated.locality = .low
         return updated
 
     @inline(.nodebug)
@@ -462,7 +475,7 @@ struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
             The updated prefetch parameter.
         """
         var updated = self
-        updated.locality = PrefetchLocality.MEDIUM
+        updated.locality = .medium
         return updated
 
     @inline(.nodebug)
@@ -474,7 +487,7 @@ struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
             The updated prefetch parameter.
         """
         var updated = self
-        updated.locality = PrefetchLocality.HIGH
+        updated.locality = .high
         return updated
 
     @inline(.nodebug)
@@ -486,7 +499,7 @@ struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
             The updated prefetch parameter.
         """
         var updated = self
-        updated.cache = PrefetchCache.DATA
+        updated.cache = .data
         return updated
 
     @inline(.nodebug)
@@ -498,7 +511,7 @@ struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
             The updated prefetch parameter.
         """
         var updated = self
-        updated.cache = PrefetchCache.INSTRUCTION
+        updated.cache = .instruction
         return updated
 
 
@@ -520,7 +533,7 @@ def prefetch[
     """
 
     comptime assert (
-        params.rw == PrefetchRW.READ or type_of(addr).mut == True
+        params.rw == .read or type_of(addr).mut == True
     ), "prefetch pointer mutability must match the prefetch read-write option"
 
     comptime if case .Some(_prefetch) = CurrentPlugin.prefetch_fn[
