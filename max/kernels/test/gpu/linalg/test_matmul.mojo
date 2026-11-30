@@ -604,3 +604,17 @@ def main() raises:
             N=Int(128),
             K=Int(6144),
         ](ctx, 72, 128, 6144)
+        # GLM-5.3-Flash's KDA gate up-projections at TP4 (N 2048, K 128): every
+        # row's edges, ragged M included, and the first M past the rows.
+        for m in [2, 8, 31, 32, 33, 64, 65, 96, 97, 128, 129, 192, 193]:
+            test[.bfloat16, transpose_b=True, N=Int(2048), K=Int(128)](
+                ctx, m, 2048, 128
+            )
+        for m in [24, 72, 168]:
+            test[
+                .bfloat16,
+                transpose_b=True,
+                lambda_fn=epilogue_test_fn,
+                N=Int(2048),
+                K=Int(128),
+            ](ctx, m, 2048, 128)
