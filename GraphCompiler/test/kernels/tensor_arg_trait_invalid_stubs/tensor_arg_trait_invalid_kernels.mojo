@@ -47,6 +47,7 @@ from extensibility import (
     _LegacyComputable,
     _LegacyComputeOutput,
 )
+from extensibility.tensor_arg_traits import _Typed
 
 
 # No role trait (none of Input / Output / MutableInput).
@@ -236,6 +237,19 @@ struct TraitComputeOutputTileOnSignature:
         pass
 
 
+# `Input & _Typed`: the private parent that declares `dtype` names no
+# capability on its own.
+@extensibility.register("trait_private_parent_only")
+struct TraitPrivateParentOnly:
+    @staticmethod
+    def execute(
+        z: Some[Output & TileTensorable],
+        x: Some[Input & _Typed],
+        ctx: DeviceContext,
+    ) raises:
+        pass
+
+
 # A shape-function tensor argument carrying an io-role marker. Shape-fn args
 # are read-only and must carry no role (conform to Tensor or TileTensorable
 # instead), so an `Input` (or any io-role) is rejected in the
@@ -262,6 +276,12 @@ def trait_shape_fn_loadable[
     T: Loadable & TileTensorable
 ](x: T) -> IndexList[T.rank]:
     return rebind[IndexList[T.rank]](coord_to_index_list(x.shape()))
+
+
+# A shape-function tensor argument bound only by the private parent `_Typed`.
+@extensibility.register_shape_function("trait_shape_fn_private_parent_only")
+def trait_shape_fn_private_parent_only(x: Some[_Typed]) -> IndexList[1]:
+    return IndexList[1]()
 
 
 # ========================================================================== #

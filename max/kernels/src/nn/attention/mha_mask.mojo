@@ -634,7 +634,7 @@ trait MHAMask(Copyable, DevicePassable, TrivialRegisterPassable):
 
 comptime LoadView[T: LoadAccess] = downcast[
     downcast[T, UnsafeFusedView].FusedViewType,
-    Loadable & TrivialRegisterPassable,
+    Loadable & Tensor & TrivialRegisterPassable,
 ]
 """The device view a mask stores for a graph operand of type `T`."""
 
@@ -660,7 +660,7 @@ def load_view[T: LoadAccess](operand: T) -> LoadView[T]:
 
 
 @fieldwise_init
-struct NoView(Loadable, TrivialRegisterPassable):
+struct NoView(Loadable, Tensor, TrivialRegisterPassable):
     """Stands in for a mask's operand views before the operands are known.
 
     A mask with operands defaults its view parameters to `NoView`, so a caller

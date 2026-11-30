@@ -35,14 +35,14 @@ from kv_cache_test_utils import CacheLengthsTable, PagedLookupTable
 from nn.attention.gpu.mha import flash_attention, mha_gpu_naive
 from nn.attention.mha_mask import NoView
 from nn.attention.operand_masks import RelativeLogitsMask
-from extensibility import Loadable
+from extensibility import Loadable, Tensor
 from layout import Coord, TensorLayout, TileTensor
 from std.testing import assert_almost_equal, assert_true
 
 
 @fieldwise_init
 struct TileView[dtype_: DType, LT: TensorLayout, origin: ImmOrigin](
-    Loadable, TrivialRegisterPassable
+    Loadable, Tensor, TrivialRegisterPassable
 ):
     """Reads a device tile through `load`, as a mask reads a graph operand."""
 

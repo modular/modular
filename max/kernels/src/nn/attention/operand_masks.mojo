@@ -23,7 +23,14 @@ from std.sys import is_gpu, is_nvidia_gpu, llvm_intrinsic
 from std.utils import StaticTuple
 
 from algorithm.bisect import bisect_right
-from extensibility import Fused, Input, LoadAccess, Loadable, TensorTuple
+from extensibility import (
+    Fused,
+    Input,
+    LoadAccess,
+    Loadable,
+    Tensor,
+    TensorTuple,
+)
 from layout import Coord
 from nn.attention.mha_mask import (
     MASK_VALUE,
@@ -82,7 +89,7 @@ def aligned_load[
 
 @fieldwise_init
 struct AdditiveMask[
-    Bias: Loadable & TrivialRegisterPassable = NoView,
+    Bias: Loadable & Tensor & TrivialRegisterPassable = NoView,
 ](MHAMask, TrivialRegisterPassable):
     """Adds `bias[b, q - p, k]` (rank 3) or `bias[b, h, q - p, k]` (rank 4) to
     the score, where `p` is the bias's key length minus its query length.
@@ -498,10 +505,10 @@ struct SegmentMask[
 @fieldwise_init
 struct RelativeLogitsMask[
     window_size: Int = 0,
-    Bias: Loadable & TrivialRegisterPassable = NoView,
+    Bias: Loadable & Tensor & TrivialRegisterPassable = NoView,
     CacheLengths: Loadable & TrivialRegisterPassable = NoView,
     RowOffsets: Loadable & TrivialRegisterPassable = NoView,
-    Sink: Loadable & TrivialRegisterPassable = NoView,
+    Sink: Loadable & Tensor & TrivialRegisterPassable = NoView,
 ](MHAMask, TrivialRegisterPassable):
     """Causal (or sliding-window causal when `window_size > 0`) visibility,
     plus an additive bias by relative distance.
