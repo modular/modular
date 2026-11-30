@@ -24,6 +24,7 @@ Cache configuration
    KVCacheAssignments
    KVCacheBuffer
    KVCacheBufferInterface
+   KVCacheContextParallel
    KVCacheParamInterface
    KVCacheParams
    KVCacheGroupId
