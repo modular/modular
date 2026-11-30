@@ -541,7 +541,7 @@ def _check_topk_row(
     any valid tie-break at the K-th boundary.
     """
     var seen = Set[Int]()
-    var min_sel = Float32.MAX
+    var min_sel = Float32.max
     for k in range(K):
         var idx = idxs[k]
         assert_true(
@@ -972,7 +972,7 @@ def _check_score_valid_row(
 
     # The K-th largest score, taken from the oracle's own set.
     var want = _expected_topk_set(scores_row, K)
-    var thresh = Float32.MAX
+    var thresh = Float32.max
     for c in want:
         if scores_row[c] < thresh:
             thresh = scores_row[c]

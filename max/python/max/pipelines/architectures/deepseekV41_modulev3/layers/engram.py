@@ -61,8 +61,10 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorValue, ops
 from max.nn import Module
 from max.nn._graph_ops import (
+    _is_amd_gpu,
     block_scales_interleave,
     dynamic_block_scaled_matmul,
+    dynamic_block_scaled_matmul_amd,
 )
 from max.pipelines.architectures.deepseekV41.layers.engram_hash import (
     EngramLayout,
@@ -175,6 +177,44 @@ def _select_ordinal(
 _select_ordinal_op = F.functional(_select_ordinal)
 _interleave_op = F.functional(block_scales_interleave)
 _gemm_op = F.functional(dynamic_block_scaled_matmul)
+
+
+# The gather writes the scale of row ``m``, block ``k`` at
+# ``[m // 128, k // 4, m % 32, (m % 128) // 32, k % 4]``; this permutation
+# brings the row's three factors together, most significant first.
+_ATOM_TO_ROWS = (0, 3, 2, 1, 4)
+
+
+def _atom_scales_to_rows(scales: TensorValue) -> TensorValue:
+    """De-interleaves ``[tiles, k / 4, 32, 4, 4]`` atom scales to rows.
+
+    The result is ``[tiles * 128, k]``; rows past the token count are
+    padding.
+    """
+    k_blocks = int(scales.shape[1]) * int(scales.shape[4])
+    return ops.reshape(ops.permute(scales, list(_ATOM_TO_ROWS)), [-1, k_blocks])
+
+
+def _gemm_amd(
+    codes: TensorValue,
+    weight: TensorValue,
+    scales: TensorValue,
+    b_scales: TensorValue,
+) -> TensorValue:
+    """``codes @ weight.T`` on AMD from the gather's atom-layout scales.
+
+    The AMD matmul reads row-major scales on both sides.
+    """
+    return dynamic_block_scaled_matmul_amd(
+        codes,
+        weight,
+        _atom_scales_to_rows(scales),
+        b_scales,
+        out_type=DType.bfloat16,
+    )
+
+
+_gemm_amd_op = F.functional(_gemm_amd)
 
 
 def _gate(
@@ -411,6 +451,10 @@ class Engram(Module[..., list[Tensor]]):
     def _project(self, codes: Tensor, scales: Tensor) -> Tensor:
         """``wkv``: the MXFP8 GEMM from the gathered row to ``[T,25600]``.
 
+        On AMD both operands' scales reach the matmul row-major: the
+        gathered scales are de-interleaved and the weight's stay
+        ``[25600,192]``.
+
         Args:
             codes: E4m3 ``[T,6144]``.
             scales: E8m0 ``[ceil(T/128),48,32,4,4]``, the kernel's atom
@@ -420,13 +464,17 @@ class Engram(Module[..., list[Tensor]]):
             Bf16 ``[T, (hc_mult+1)*hidden_size]``, ``Replicated``.
         """
         # [800,192] -> broadcast each block scale across its 32 output rows
-        # -> [25600,192], then interleave into the [200,48,32,4,4] atoms.
+        # -> [25600,192], which SM100 then interleaves into the
+        # [200,48,32,4,4] atoms.
         rows, cols = (int(d) for d in self.wkv.scale.shape)
         b_scales_2d = (
             self.wkv.scale.reshape([rows, 1, cols])
             .broadcast_to([rows, _SF_VECTOR_SIZE, cols])
             .reshape([rows * _SF_VECTOR_SIZE, cols])
         )
+        if _is_amd_gpu():
+            kv = _gemm_amd_op(codes, self.wkv.weight, scales, b_scales_2d)
+            return claim_replicated(kv, codes)
         b_scales = _interleave_op(b_scales_2d, sf_vector_size=_SF_VECTOR_SIZE)
         kv = _gemm_op(
             codes,

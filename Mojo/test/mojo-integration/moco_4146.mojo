@@ -34,7 +34,7 @@ struct Tile[
     *,
     Storage: TensorStorage = PointerStorage,
 ](ImplicitlyCopyable, TrivialRegisterPassable):
-    var _storage: Self.Storage.StorageType[Self.dtype, Self.origin, .GENERIC]
+    var _storage: Self.Storage.StorageType[Self.dtype, Self.origin, .generic]
 
 
 struct PointerStorage(TensorStorage):

@@ -1619,7 +1619,7 @@ def _dispatch_fused_kernel[
         # 1-stage moves over the fabric, plus a second barrier and a scratch
         # round trip (~9 us on 2xB200). At two ranks that ratio is exactly 1,
         # so this is never a win and we always use the 1-stage kernel.
-        threshold = Int.MAX
+        threshold = Int.max
     elif ngpus <= 4:
         threshold = _rank_4_per_rank_thresh()
     elif has_residual and not ctx.target.is_amd_gpu():
@@ -1988,7 +1988,7 @@ def allreduce_rmsnorm[
         scale_output_1d,
         rank_sigs,
         rank,
-        scratch_bytes.or_else(Int.MAX),
+        scratch_bytes.or_else(Int.max),
         ctx,
     )
 
@@ -2251,7 +2251,7 @@ def allreduce_residual_rmsnorm[
         scale_output_1d,
         rank_sigs,
         rank,
-        scratch_bytes.or_else(Int.MAX),
+        scratch_bytes.or_else(Int.max),
         ctx,
         residual_2d,
         residual_output_2d,

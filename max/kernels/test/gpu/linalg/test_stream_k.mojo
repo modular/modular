@@ -338,10 +338,10 @@ def matmul_stream_k[
     BEngine: TensorEngine,
 ](
     c: TileTensor[
-        mut=True, c_type, address_space=.GENERIC, ..., Engine=CEngine
+        mut=True, c_type, address_space=.generic, ..., Engine=CEngine
     ],
-    a: TileTensor[a_type, address_space=.GENERIC, ..., Engine=AEngine],
-    b: TileTensor[b_type, address_space=.GENERIC, ..., Engine=BEngine],
+    a: TileTensor[a_type, address_space=.generic, ..., Engine=AEngine],
+    b: TileTensor[b_type, address_space=.generic, ..., Engine=BEngine],
     M: Int,
     N: Int,
     K: Int,

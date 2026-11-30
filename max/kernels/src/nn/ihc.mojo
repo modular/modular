@@ -137,7 +137,7 @@ def ihc_mix_gemv_block[
         w_lo[c] = (w - w_hi[c].cast[.float32]()).cast[.bfloat16]()
 
     # Every warp's sums for every tile, reduced across warps once at the end.
-    var sums = tt_stack_allocation[dtype=.float32, address_space=.SHARED](
+    var sums = tt_stack_allocation[dtype=.float32, address_space=.shared](
         row_major[_GEMV_TILES, num_warps, 16, num_out]()
     )
     var row_base = row_block * _GEMV_TILES * 16
@@ -333,7 +333,7 @@ def ihc_collapse_rms_norm_block[
     comptime assert num_mix + 1 <= block_size
     comptime pre_band = 1 if poison == 3 and num_mix > hc_mult else 0
 
-    var sums = tt_stack_allocation[dtype=.float32, address_space=.SHARED](
+    var sums = tt_stack_allocation[dtype=.float32, address_space=.shared](
         row_major[num_mix + 1]()
     )
     if tid <= num_mix:

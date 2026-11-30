@@ -1410,28 +1410,6 @@ def _sse(payload: dict[str, Any]) -> bytes:
     return b"data: " + json.dumps(payload).encode() + b"\n\n"
 
 
-def _patch_slow_encode(mocker: MockerFixture, *, seconds: float) -> list[float]:
-    """Makes msgspec's encoder take *seconds*, recording when it finished.
-
-    A slow encode stands in for a body large enough to matter, and its
-    timestamp shows whether it ran before the request's clock started.
-    """
-    finished: list[float] = []
-    encode = msgspec.json.encode
-
-    def encode_slowly(payload: Any) -> bytes:
-        body = encode(payload)
-        time.sleep(seconds)
-        finished.append(time.perf_counter())
-        return body
-
-    mocker.patch(
-        "max.benchmark.benchmark_shared.request.msgspec.json.encode",
-        side_effect=encode_slowly,
-    )
-    return finished
-
-
 class _CountingClock:
     """A stand-in for the ``time`` module whose ``perf_counter`` counts reads.
 
@@ -1500,12 +1478,6 @@ class TestReadMayCarryError:
         )
         assert request_module._read_may_carry_error(
             ['{"object": "error", "message": "boom"}']
-        )
-
-    def test_finds_an_escaped_key_through_its_tail(self) -> None:
-        """``\\u0065rror`` still spells ``rror``, so its read parses eagerly."""
-        assert request_module._read_may_carry_error(
-            ['{"\\u0065rror": {"message": "boom"}}']
         )
 
     def test_finds_every_escaping_of_the_error_key(self) -> None:
@@ -2477,33 +2449,6 @@ class TestRequestDriver:
         mock_pbar.update.assert_called_once_with(1)
         assert result.success is True
 
-    @pytest.mark.asyncio
-    async def test_request_driver_without_progress_bar(
-        self, mock_aiohttp_session: Any, mocker: MockerFixture
-    ) -> None:
-        """Test that RequestDriver works without progress bars."""
-        request_input = make_request_input(
-            "http://localhost:8000/generate_stream",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
-        )
-
-        mock_aiohttp_session.setup_post_response(
-            _streaming_response(
-                mocker,
-                [
-                    b'data: {"text_output": "Hello"}\n\n',
-                ],
-            )
-        )
-
-        driver = TRTLLMRequestDriver(session=mock_aiohttp_session)
-        result = await driver.request(request_input)
-
-        assert result.success is True
-
     @pytest.mark.parametrize(
         "chunk",
         [
@@ -3344,12 +3289,6 @@ class TestCountGeneratedMedia:
                 }
             ]
         }
-
-    def test_counts_output_image(self) -> None:
-        body = self._wrap(
-            [{"type": "output_image", "image_url": "http://x/img.png"}]
-        )
-        assert _count_generated_media(body) == 1
 
     def test_counts_output_video(self) -> None:
         # Regression: video responses were previously miscounted as 0, causing

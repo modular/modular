@@ -463,7 +463,7 @@ def _make_cache_tt[
 def _as_cache_tt[
     ResultLayout: TensorLayout,
     Engine: TensorEngine,
-](tt: TileTensor[address_space=.GENERIC, ...]) -> TileTensor[
+](tt: TileTensor[address_space=.generic, ...]) -> TileTensor[
     tt.dtype,
     InternalLayout[
         shape_types=ResultLayout._shape_types,
@@ -877,8 +877,8 @@ struct PagedRowIndices[
     ](
         self,
         tma_op: TMATensorTile[dtype, tile_shape, desc_shape, True],
-        stage_base: MutPointer[Scalar[dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        stage_base: MutPointer[Scalar[dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         *,
         kv_head_idx: UInt32,
         elect: Int32,
@@ -1227,8 +1227,8 @@ struct PagedRowIndices[
     ](
         self,
         tma_op: TMATensorTile[dtype, tile_shape, desc_shape, True],
-        stage_base: MutPointer[Scalar[dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        stage_base: MutPointer[Scalar[dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         *,
         kv_head_idx: UInt32,
         elect: Int32,
@@ -1385,8 +1385,8 @@ struct PagedRowIndices[
     ](
         self,
         tma_op: TMATensorTile[dtype, tile_shape, desc_shape, True],
-        stage_base: MutPointer[Scalar[dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        stage_base: MutPointer[Scalar[dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         *,
         kv_head_idx: UInt32,
         elect: Int32,
@@ -1550,7 +1550,7 @@ trait KVCacheT(DevicePassable, TrivialRegisterPassable):
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, MutAnyOrigin, AddressSpace.generic
     ]:
         ...
 
@@ -2717,7 +2717,7 @@ struct ContinuousBatchingKVCache[
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, MutAnyOrigin, AddressSpace.generic
     ]:
         """Offsets the blocks handle to a block through the engine.
 
@@ -2739,7 +2739,7 @@ struct ContinuousBatchingKVCache[
         )
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, MutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.blocks._offset_storage(
@@ -4126,7 +4126,7 @@ struct PagedKVCache[
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> Self.blocks_engine.StorageType[
-        Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, MutAnyOrigin, AddressSpace.generic
     ]:
         """Offsets the blocks handle to a paged block through the engine.
 
@@ -4157,7 +4157,7 @@ struct PagedKVCache[
         )
         return rebind[
             Self.blocks_engine.StorageType[
-                Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, MutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.blocks._offset_storage(

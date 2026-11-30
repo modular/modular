@@ -284,12 +284,12 @@ def test_file_read_to_address() raises:
         assert_equal(f.read(buffer_1000), 0)
 
 
-comptime OVER_INT_MAX = Int(c_int.MAX) + 1
+comptime OVER_INT_MAX = Int(c_int.max) + 1
 """More bytes than macOS will read or write in a single call."""
 
 
 def test_file_read_over_int_max() raises:
-    """Test reading into a buffer of more than `c_int.MAX` bytes."""
+    """Test reading into a buffer of more than `c_int.max` bytes."""
     var temp_file = Path(gettempdir().value()) / "test_file_read_over_int_max"
     with open(temp_file, "w") as f:
         f.write("hello")
@@ -302,13 +302,13 @@ def test_file_read_over_int_max() raises:
 
 
 def test_file_write_over_int_max() raises:
-    """Test writing more than `c_int.MAX` bytes."""
+    """Test writing more than `c_int.max` bytes."""
     var mapping = ZeroedMmap(OVER_INT_MAX)
     var bytes = mapping.as_bytes()
     with open(Path.devnull(), "w") as f:
         var written = f.write_once(bytes)
         assert_true(written > 0)
-        assert_true(written <= Int(c_int.MAX))
+        assert_true(written <= Int(c_int.max))
         f.write_all(bytes)
         f.write_bytes(bytes)
         f._write(bytes.unsafe_ptr(), len(bytes))

@@ -222,6 +222,37 @@ mojo_test(
     )
 ]
 
+# The two-shot Lamport kernel is the 4xB200 default for large messages, but
+# the glob's target runs on 2 GPUs, so the test's 4-GPU cases run here.
+mojo_test(
+    name = "test_lamport_allreduce_4gpu.mojo.test",
+    size = "medium",
+    srcs = ["test_lamport_allreduce.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    exec_properties = {
+        "test.resources:gpu-memory": "3",
+    },
+    main = "test_lamport_allreduce.mojo",
+    tags = [
+        "gpu",
+        "postsubmit",
+    ],
+    target_compatible_with = [
+        "//:b200_gpu",
+        "//:has_4_gpus",
+    ],
+    deps = [
+        "//max:internal_utils",
+        "//max:kv_cache",
+        "//max:linalg",
+        "//max:max_mojo",
+        "//max:nn",
+        "//max:quantization",
+        "//max:shmem",
+        "@mojo//:std",
+    ],
+)
+
 # One driver call per round, landed in a collective's launch window on the
 # worker a peer's launch is pinned to. The driver does its own blocking, so a
 # round reproduces a deadlock only if the call really waits for a busy device.

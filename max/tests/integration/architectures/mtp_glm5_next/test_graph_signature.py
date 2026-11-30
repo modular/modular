@@ -32,6 +32,7 @@ from max import functional as F
 from max.driver import Accelerator, Buffer, accelerator_api
 from max.dtype import DType
 from max.graph import DeviceRef
+from max.nn._graph_ops import _is_sm10x_gpu
 from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.outputs import ReturnHiddenStates
 from max.nn.quant_config import QuantConfig
@@ -311,9 +312,12 @@ def test_the_rollback_folds_the_conv_windows_in_the_folds_launch(
 
 def test_every_indexer_seeds_its_tail_twice(fused: str) -> None:
     """Checks each indexer over the window, the draft's included, gets a
-    deferred seed and a replay."""
+    deferred seed and a replay. On SM100 both norm the raw keys themselves."""
     indexers = NUM_SPARSE + 1
-    assert _symbol_count(fused, "attention.mla.kpool.seed_tail") == 2 * indexers
+    plain = _symbol_count(fused, "attention.mla.kpool.seed_tail")
+    normed = _symbol_count(fused, "attention.mla.kpool.seed_tail.knorm")
+    assert plain + normed == 2 * indexers
+    assert normed == (2 * indexers if _is_sm10x_gpu() else 0)
 
 
 def test_the_fused_graph_compiles() -> None:

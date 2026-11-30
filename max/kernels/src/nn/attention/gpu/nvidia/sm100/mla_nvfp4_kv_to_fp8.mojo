@@ -134,9 +134,9 @@ def nvfp4_prefill_workspace[
     //,
     config: MLASparseConfig,
 ](
-    q: TileTensor[address_space=.GENERIC, ...],
+    q: TileTensor[address_space=.generic, ...],
     kv_cache: cache_t,
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises -> NVFP4PrefillWorkspace:
     """Allocates conversion storage before capturing a helper invocation."""
@@ -318,13 +318,13 @@ def mla_prefill_sparse_nvfp4_via_fp8[
     q_depth: Int,
     causal: Bool = False,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[address_space=.generic, ...],
     kv_cache: cache_t,
     indices: _I32Ptr,
     indices_stride: Int,
-    topk_lengths: TileTensor[.uint32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+    topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
     attn_sink_ptr: SinkType,
     scale: Float32,
     ctx: DeviceContext,

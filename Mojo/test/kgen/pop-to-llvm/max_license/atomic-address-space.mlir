@@ -2,7 +2,7 @@
 
 // AIR atomics only support device (global, address space 1 or unannotated)
 // and threadgroup (local, address space 3) memory. Address space 4
-// (`AddressSpace.CONSTANT`) is not accepted; see MSTDL-1974.
+// (`AddressSpace.constant`) is not accepted; see MSTDL-1974.
 module attributes {M.target_info = #M.target<triple = "air64-unknown-unknown", arch = "", features = "", data_layout = "">} {
   kgen.func @atomic_rmw_rejects_constant_address_space(
       %ptr: !kgen.pointer<scalar<si32>, 4>, %val: !kgen.scalar<si32>) {

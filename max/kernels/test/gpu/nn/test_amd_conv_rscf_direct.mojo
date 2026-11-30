@@ -83,8 +83,8 @@ def _run[
     var pads = (pad, pad)
 
     def launch(
-        x: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-        y: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+        x: TileTensor[mut=True, dtype, address_space=.generic, ...],
+        y: TileTensor[mut=True, dtype, address_space=.generic, ...],
     ) raises {imm}:
         var hit = dispatch_amd_4wave_conv2d[
             input_type=dtype,

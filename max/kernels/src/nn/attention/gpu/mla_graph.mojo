@@ -171,7 +171,7 @@ def _mla_nvfp4_prefill_converts_once[
 ](
     kv_collection: collection_t,
     layer_idx: UInt32,
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
     seq_len: Int,
 ) -> Bool:
     """Whether a sparse prefill over this cache converts its context to FP8
@@ -285,11 +285,11 @@ trait MLAGraphKernels:
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
     ](
-        raw_output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[address_space=.GENERIC, ...],
+        raw_output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[address_space=.generic, ...],
         kv_collection: collection_t,
         layer_idx: UInt32,
-        input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+        input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
@@ -336,15 +336,15 @@ trait MLAGraphKernels:
         split_k: Bool = True,
         portable_p_bf16: Bool = False,
     ](
-        output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-        q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+        q: TileTensor[mut=False, q_type, address_space=.generic, ...],
         input_row_offsets: TileTensor[
-            mut=False, .uint32, address_space=.GENERIC, ...
+            mut=False, .uint32, address_space=.generic, ...
         ],
         comp_indices: TileTensor[
-            mut=False, .int32, address_space=.GENERIC, ...
+            mut=False, .int32, address_space=.generic, ...
         ],
-        attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+        attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
         swa_cache: PagedKVCache[...],
         comp_cache: PagedKVCache[...],
         scale: Float32,
@@ -392,11 +392,11 @@ struct AMDMLAGraph(MLAGraphKernels):
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
     ](
-        raw_output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[address_space=.GENERIC, ...],
+        raw_output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[address_space=.generic, ...],
         kv_collection: collection_t,
         layer_idx: UInt32,
-        input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+        input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
@@ -420,15 +420,15 @@ struct AMDMLAGraph(MLAGraphKernels):
         split_k: Bool = True,
         portable_p_bf16: Bool = False,
     ](
-        output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-        q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+        q: TileTensor[mut=False, q_type, address_space=.generic, ...],
         input_row_offsets: TileTensor[
-            mut=False, .uint32, address_space=.GENERIC, ...
+            mut=False, .uint32, address_space=.generic, ...
         ],
         comp_indices: TileTensor[
-            mut=False, .int32, address_space=.GENERIC, ...
+            mut=False, .int32, address_space=.generic, ...
         ],
-        attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+        attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
         swa_cache: PagedKVCache[...],
         comp_cache: PagedKVCache[...],
         scale: Float32,
@@ -469,11 +469,11 @@ struct SM100MLAGraph(MLAGraphKernels):
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
     ](
-        raw_output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[address_space=.GENERIC, ...],
+        raw_output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[address_space=.generic, ...],
         kv_collection: collection_t,
         layer_idx: UInt32,
-        input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+        input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
@@ -605,15 +605,15 @@ struct SM100MLAGraph(MLAGraphKernels):
         split_k: Bool = True,
         portable_p_bf16: Bool = False,
     ](
-        output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-        q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+        q: TileTensor[mut=False, q_type, address_space=.generic, ...],
         input_row_offsets: TileTensor[
-            mut=False, .uint32, address_space=.GENERIC, ...
+            mut=False, .uint32, address_space=.generic, ...
         ],
         comp_indices: TileTensor[
-            mut=False, .int32, address_space=.GENERIC, ...
+            mut=False, .int32, address_space=.generic, ...
         ],
-        attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+        attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
         swa_cache: PagedKVCache[...],
         comp_cache: PagedKVCache[...],
         scale: Float32,
@@ -654,11 +654,11 @@ struct LegacyNVMLAGraph(MLAGraphKernels):
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
     ](
-        raw_output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[address_space=.GENERIC, ...],
+        raw_output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[address_space=.generic, ...],
         kv_collection: collection_t,
         layer_idx: UInt32,
-        input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+        input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
@@ -681,15 +681,15 @@ struct LegacyNVMLAGraph(MLAGraphKernels):
         split_k: Bool = True,
         portable_p_bf16: Bool = False,
     ](
-        output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-        q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+        q: TileTensor[mut=False, q_type, address_space=.generic, ...],
         input_row_offsets: TileTensor[
-            mut=False, .uint32, address_space=.GENERIC, ...
+            mut=False, .uint32, address_space=.generic, ...
         ],
         comp_indices: TileTensor[
-            mut=False, .int32, address_space=.GENERIC, ...
+            mut=False, .int32, address_space=.generic, ...
         ],
-        attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+        attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
         swa_cache: PagedKVCache[...],
         comp_cache: PagedKVCache[...],
         scale: Float32,
@@ -1645,22 +1645,22 @@ def mla_prefill_branch_fp8[
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    freqs_cis: TileTensor[_, address_space=.GENERIC, ...],
-    kv_norm_gamma: TileTensor[_, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    freqs_cis: TileTensor[_, address_space=.generic, ...],
+    kv_norm_gamma: TileTensor[_, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
     epsilon: Float32,
-    buffer_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    cache_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    buffer_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    cache_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     buffer_length: Int,
-    w_k: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    w_k_scale: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
-    w_uv: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    w_uv_scale: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
+    w_k: TileTensor[fp8_dtype, address_space=.generic, ...],
+    w_k_scale: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
+    w_uv: TileTensor[fp8_dtype, address_space=.generic, ...],
+    w_uv_scale: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
     kv_input_fn: KVInputFnType,
     ctx: DeviceContext,
 ) raises:
@@ -2029,10 +2029,10 @@ def quantize_and_bmm_fp8_helper[
     n_scale_granularity: Int,
     k_scale_granularity: Int,
 ](
-    c: TileTensor[mut=True, c_dtype, address_space=.GENERIC, ...],
-    a: TileTensor[dtype, address_space=.GENERIC, ...],
-    b: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    b_scales: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_dtype, address_space=.generic, ...],
+    a: TileTensor[dtype, address_space=.generic, ...],
+    b: TileTensor[fp8_dtype, address_space=.generic, ...],
+    b_scales: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """
@@ -2403,8 +2403,8 @@ def _amd_sparse_mla_bf16_rows[
     kv_latent_dim: Int,
     max_launch_tokens: Int = _AMD_SPARSE_MLA_MAX_LAUNCH_TOKENS,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
     k_cache: cache_t,
     indices: MutPointer[Int32, MutAnyOrigin],
     topk_lengths: MutPointer[Int32, MutAnyOrigin],
@@ -2414,7 +2414,7 @@ def _amd_sparse_mla_bf16_rows[
     zero_row: MutPointer[Scalar[cache_t.dtype], MutAnyOrigin],
     scale: Float32,
     ctx: DeviceContext,
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
 ) raises:
     """Attends each token's selected rows in place: the AMD BF16 sparse arm.
 
@@ -2521,7 +2521,7 @@ def mla_decode_branch_fp8[
     dtype: DType,
     fp8_dtype: DType,
     fp8_scale_dtype: DType,
-    collection_t: KVCollectionT,
+    collection_t: KVCollectionT & Deinitable,
     KVInputFnType: ImplicitlyCopyable
     & RegisterPassable
     & def[width: Int](Coord[Int, Int]) -> SIMD[DType.bfloat16, width],
@@ -2559,21 +2559,24 @@ def mla_decode_branch_fp8[
     *,
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
+    # Gates the two-view split loop; the self-call passes False so the
+    # loop does not re-instantiate itself.
+    allow_split: Bool = True,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    freqs_cis: TileTensor[_, address_space=.GENERIC, ...],
-    kv_norm_gamma: TileTensor[_, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    freqs_cis: TileTensor[_, address_space=.generic, ...],
+    kv_norm_gamma: TileTensor[_, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
     epsilon: Float32,
-    w_uk: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    w_uk_scale: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
-    w_uv: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    w_uv_scale: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    w_uk: TileTensor[fp8_dtype, address_space=.generic, ...],
+    w_uk_scale: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
+    w_uv: TileTensor[fp8_dtype, address_space=.generic, ...],
+    w_uv_scale: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     kv_input_fn: KVInputFnType,
     ctx: DeviceContext,
     d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
@@ -2600,6 +2603,9 @@ def mla_decode_branch_fp8[
     # flare_mla_decoding.
     lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
     split_len_bound: Int = 0,
+    # The validated split of the batch into a decode and a prefill view;
+    # a split runs one self-call per view, None keeps the whole-batch route.
+    mixed_split: Optional[MixedSplit] = None,
 ) raises:
     """
     This is a manually fused kernel that performs the following operations:
@@ -2659,6 +2665,8 @@ def mla_decode_branch_fp8[
         LseOutPtrType: `OptionalPointer` type of `lse_out` (inferred,
             defaults to `NullPointer`).
         kernels: The vendor's MLA graph kernels; see `MLAGraphKernels`.
+        allow_split: Whether a passed `mixed_split` may run as two
+            self-calls (defaults to True); the per-view calls pass False.
 
     Args:
         output: Output tensor of shape [tot_seq_len, num_heads, v_head_dim].
@@ -2711,6 +2719,9 @@ def mla_decode_branch_fp8[
             only); see `flare_mla_decoding`.
         split_len_bound: With `lse_out`, an upper bound on the per-token
             lengths that sizes split-K (0 keeps `indices_stride`).
+        mixed_split: The validated split of the batch into a decode and a
+            prefill view (defaults to None, one whole-batch route); the
+            caller checks the record against the batch before passing one.
     """
 
     comptime kv_params = collection_t.kv_params
@@ -2742,6 +2753,116 @@ def mla_decode_branch_fp8[
 
     if seq_len == 0:
         return
+
+    # One self-call per view, so each view's kernel geometry and split-K
+    # count follow its own max query length; refused splits stay whole.
+    comptime if (
+        allow_split
+        and ctx.target.is_nvidia_gpu()
+        and not has_extra_k
+        and not fold_shared_index
+    ):
+        if case .Some(split) = mixed_split:
+            if (
+                is_packed(q)
+                and is_packed(output)
+                and is_packed(input_row_offsets)
+            ):
+                var batch = Int(input_row_offsets.dim[0]()) - 1
+                for i in range(2):
+                    var view = split.tail if i == 1 else split.head
+                    var row_offsets, rebased = _mla_split_row_offsets(
+                        input_row_offsets, view, batch, ctx
+                    )
+                    var args, args_owned = _mla_split_dispatch_args(
+                        scalar_args_buf, view, ctx
+                    )
+                    var view_collection = kv_collection.rows_view(
+                        view.first_row,
+                        view.rows,
+                        UInt32(view.max_q_len),
+                        UInt32(view.max_cache_len),
+                    )
+                    var first_token = view.first_token
+
+                    @inline(.always)
+                    def view_kv_input_fn[
+                        width: Int
+                    ](coords: Coord[Int, Int]) {
+                        var kv_input_fn, var first_token
+                    } -> SIMD[DType.bfloat16, width]:
+                        return kv_input_fn[width=width](
+                            Coord(coords[0] + first_token, coords[1])
+                        )
+
+                    mla_decode_branch_fp8[
+                        dtype=dtype,
+                        fp8_dtype=fp8_dtype,
+                        fp8_scale_dtype=fp8_scale_dtype,
+                        m_scale_granularity=m_scale_granularity,
+                        n_scale_granularity=n_scale_granularity,
+                        k_scale_granularity=k_scale_granularity,
+                        mask_str=mask_str,
+                        sparse_mla=sparse_mla,
+                        fold_shared_index=fold_shared_index,
+                        sparse_row=sparse_row,
+                        skip_masked_tiles=skip_masked_tiles,
+                        fp8_q=fp8_q,
+                        has_extra_k=has_extra_k,
+                        physical_indices=physical_indices,
+                        AttnSinkPtrType=AttnSinkPtrType,
+                        TopkLengthsPtrType=TopkLengthsPtrType,
+                        attn_sink_inert=attn_sink_inert,
+                        dcp_size=dcp_size,
+                        dcp_interleave=dcp_interleave,
+                        LseOutPtrType=LseOutPtrType,
+                        kernels=kernels,
+                        allow_split=False,
+                    ](
+                        _mla_split_token_rows(
+                            output, view.first_token, view.tokens
+                        ),
+                        _mla_split_token_rows(q, view.first_token, view.tokens),
+                        TileTensor(row_offsets, row_major(view.rows + 1)),
+                        freqs_cis,
+                        kv_norm_gamma,
+                        view_collection,
+                        layer_idx,
+                        scale,
+                        epsilon,
+                        w_uk,
+                        w_uk_scale,
+                        w_uv,
+                        w_uv_scale,
+                        TileTensor(args, row_major((Idx[3],))),
+                        view_kv_input_fn,
+                        ctx,
+                        _mla_split_indices(
+                            d_indices, view.first_token * indices_stride
+                        ),
+                        indices_stride,
+                        _mla_split_offset_pointer(
+                            topk_lengths, view.first_token
+                        ),
+                        attn_sink_ptr,
+                        extra_k,
+                        extra_d_indices,
+                        extra_indices_stride,
+                        extra_topk_lengths,
+                        extra_scales_ptr,
+                        num_partitions_in,
+                        logical_indices,
+                        selection_lag,
+                        dcp_rank,
+                        _mla_split_offset_pointer(
+                            lse_out, view.first_token * num_heads
+                        ),
+                        split_len_bound,
+                        mixed_split=None,
+                    )
+                    _ = args_owned^
+                    _ = rebased^
+                return
 
     comptime if ctx.target.is_amd_gpu() and sparse_mla:
         comptime assert (
@@ -3144,20 +3265,20 @@ def mla_prefill_branch_sparse_fp8[
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    freqs_cis: TileTensor[_, address_space=.GENERIC, ...],
-    kv_norm_gamma: TileTensor[_, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    freqs_cis: TileTensor[_, address_space=.generic, ...],
+    kv_norm_gamma: TileTensor[_, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
     epsilon: Float32,
-    w_uk: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    w_uk_scale: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
-    w_uv: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    w_uv_scale: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    w_uk: TileTensor[fp8_dtype, address_space=.generic, ...],
+    w_uk_scale: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
+    w_uv: TileTensor[fp8_dtype, address_space=.generic, ...],
+    w_uv_scale: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     kv_input_fn: KVInputFnType,
     ctx: DeviceContext,
     d_indices: MutPointer[Int32, MutAnyOrigin],
@@ -3628,26 +3749,26 @@ def mla_prefill_decode_graph_fp8[
     kernels: MLAGraphKernels,
     allow_split: Bool = True,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    freqs_cis: TileTensor[_, address_space=.GENERIC, ...],
-    kv_norm_gamma: TileTensor[_, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    freqs_cis: TileTensor[_, address_space=.generic, ...],
+    kv_norm_gamma: TileTensor[_, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
     epsilon: Float32,
-    buffer_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    cache_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    buffer_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    cache_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     buffer_length: Int,
     max_seq_len: Int,
-    w_k: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    w_k_scale: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
-    w_uk: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    w_uk_scale: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
-    w_uv: TileTensor[fp8_dtype, address_space=.GENERIC, ...],
-    w_uv_scale: TileTensor[fp8_scale_dtype, address_space=.GENERIC, ...],
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    w_k: TileTensor[fp8_dtype, address_space=.generic, ...],
+    w_k_scale: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
+    w_uk: TileTensor[fp8_dtype, address_space=.generic, ...],
+    w_uk_scale: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
+    w_uv: TileTensor[fp8_dtype, address_space=.generic, ...],
+    w_uv_scale: TileTensor[fp8_scale_dtype, address_space=.generic, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     kv_input_fn: KVInputFnType,
     ctx: DeviceContext,
     d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
@@ -4128,10 +4249,10 @@ def convert_bf16_to_fp8_e4m3fn(
 
 
 def _mla_gated_w_uv(
-    output_t: TileTensor[mut=True, .bfloat16, address_space=.GENERIC, ...],
-    raw_output_t: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    w_uv: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    gate: TileTensor[.bfloat16, address_space=.GENERIC, ...],
+    output_t: TileTensor[mut=True, .bfloat16, address_space=.generic, ...],
+    raw_output_t: TileTensor[.bfloat16, address_space=.generic, ...],
+    w_uv: TileTensor[.bfloat16, address_space=.generic, ...],
+    gate: TileTensor[.bfloat16, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Computes `output_t = (raw_output_t @ w_uv) * sigmoid(gate)`.
@@ -4173,7 +4294,7 @@ def _mla_gated_w_uv(
 def _mla_apply_output_gate[
     v_head_dim: Int
 ](
-    output: TileTensor[mut=True, .bfloat16, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .bfloat16, address_space=.generic, ...],
     gate: Pointer[Scalar[.bfloat16], _],
     gate_row_stride: Int,
     ctx: DeviceContext,
@@ -4237,20 +4358,20 @@ def mla_prefill_branch_bf16[
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
 ](
-    output: TileTensor[mut=True, .bfloat16, address_space=.GENERIC, ...],
-    q: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    freqs_cis: TileTensor[_, address_space=.GENERIC, ...],
-    kv_norm_gamma: TileTensor[_, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .bfloat16, address_space=.generic, ...],
+    q: TileTensor[.bfloat16, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    freqs_cis: TileTensor[_, address_space=.generic, ...],
+    kv_norm_gamma: TileTensor[_, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
     epsilon: Float32,
-    buffer_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    cache_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    buffer_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    cache_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     buffer_length: Int,
-    w_k: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    w_uv: TileTensor[.bfloat16, address_space=.GENERIC, ...],
+    w_k: TileTensor[.bfloat16, address_space=.generic, ...],
+    w_uv: TileTensor[.bfloat16, address_space=.generic, ...],
     kv_input_fn: KVInputFnType,
     ctx: DeviceContext,
     # Optional per-token output gate; see `mla_prefill_decode_graph_bf16`.
@@ -4551,8 +4672,8 @@ def mla_prefill_branch_bf16[
 
 @inline(.always)
 def _copy_latent_q(
-    dst: TileTensor[mut=True, address_space=.GENERIC, ...],
-    src: TileTensor[.bfloat16, address_space=.GENERIC, ...],
+    dst: TileTensor[mut=True, address_space=.generic, ...],
+    src: TileTensor[.bfloat16, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Copies an absorbed query's latent columns into the decode input.
@@ -4581,7 +4702,7 @@ def _copy_latent_q(
 
 
 def mla_decode_branch_bf16[
-    collection_t: KVCollectionT,
+    collection_t: KVCollectionT & Deinitable,
     KVInputFnType: ImplicitlyCopyable
     & RegisterPassable
     & def[width: Int](Coord[Int, Int]) -> SIMD[DType.bfloat16, width],
@@ -4616,19 +4737,22 @@ def mla_decode_branch_bf16[
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
     kv_norm_multiply_before_cast: Bool = False,
+    # Gates the two-view split loop; the self-call passes False so the
+    # loop does not re-instantiate itself.
+    allow_split: Bool = True,
 ](
-    output: TileTensor[mut=True, .bfloat16, address_space=.GENERIC, ...],
-    q: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    freqs_cis: TileTensor[_, address_space=.GENERIC, ...],
-    kv_norm_gamma: TileTensor[_, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .bfloat16, address_space=.generic, ...],
+    q: TileTensor[.bfloat16, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    freqs_cis: TileTensor[_, address_space=.generic, ...],
+    kv_norm_gamma: TileTensor[_, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
     epsilon: Float32,
-    w_uk: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    w_uv: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    w_uk: TileTensor[.bfloat16, address_space=.generic, ...],
+    w_uv: TileTensor[.bfloat16, address_space=.generic, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     kv_input_fn: KVInputFnType,
     ctx: DeviceContext,
     d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
@@ -4653,6 +4777,9 @@ def mla_decode_branch_bf16[
     # the docstring.
     output_gate: OutputGatePtrType = null_pointer[OutputGatePtrType](),
     output_gate_row_stride: Int = 0,
+    # The validated split of the batch into a decode and a prefill view;
+    # a split runs one self-call per view, None keeps the whole-batch route.
+    mixed_split: Optional[MixedSplit] = None,
 ) raises:
     """BF16 MLA decode path.
 
@@ -4700,6 +4827,8 @@ def mla_decode_branch_bf16[
         kv_norm_multiply_before_cast: Whether the latent RMSNorm applies
             `gamma` in float32 and rounds once, rather than rounding before
             `gamma` (defaults to False).
+        allow_split: Whether a passed `mixed_split` may run as two
+            self-calls (defaults to True); the per-view calls pass False.
 
     Args:
         output: Output tensor of shape [tot_seq_len, num_heads, v_head_dim],
@@ -4754,6 +4883,9 @@ def mla_decode_branch_bf16[
             by `sigmoid(gate)`, so the caller needs no separate elementwise
             pass. Null applies no gate.
         output_gate_row_stride: Row stride of `output_gate`, in elements.
+        mixed_split: The validated split of the batch into a decode and a
+            prefill view (defaults to None, one whole-batch route); the
+            caller checks the record against the batch before passing one.
     """
     comptime kv_params = collection_t.kv_params
     comptime assert kv_params.is_mla, "kv_params.is_mla should be true"
@@ -4806,6 +4938,104 @@ def mla_decode_branch_bf16[
     var seq_len = Int(q.dim(0))
     if seq_len == 0:
         return
+
+    # One self-call per view, so each view's kernel geometry and split-K
+    # count follow its own max query length; refused splits stay whole.
+    comptime if allow_split and ctx.target.is_nvidia_gpu():
+        if case .Some(split) = mixed_split:
+            if (
+                is_packed(q)
+                and is_packed(output)
+                and is_packed(input_row_offsets)
+            ):
+                var batch = Int(input_row_offsets.dim[0]()) - 1
+                for i in range(2):
+                    var view = split.tail if i == 1 else split.head
+                    var row_offsets, rebased = _mla_split_row_offsets(
+                        input_row_offsets, view, batch, ctx
+                    )
+                    var args, args_owned = _mla_split_dispatch_args(
+                        scalar_args_buf, view, ctx
+                    )
+                    var view_collection = kv_collection.rows_view(
+                        view.first_row,
+                        view.rows,
+                        UInt32(view.max_q_len),
+                        UInt32(view.max_cache_len),
+                    )
+                    var first_token = view.first_token
+
+                    @inline(.always)
+                    def view_kv_input_fn[
+                        width: Int
+                    ](coords: Coord[Int, Int]) {
+                        var kv_input_fn, var first_token
+                    } -> SIMD[DType.bfloat16, width]:
+                        return kv_input_fn[width=width](
+                            Coord(coords[0] + first_token, coords[1])
+                        )
+
+                    mla_decode_branch_bf16[
+                        mask_str=mask_str,
+                        sparse_mla=sparse_mla,
+                        physical_indices=physical_indices,
+                        sparse_row=sparse_row,
+                        skip_masked_tiles=skip_masked_tiles,
+                        AttnSinkPtrType=AttnSinkPtrType,
+                        TopkLengthsPtrType=TopkLengthsPtrType,
+                        dcp_size=dcp_size,
+                        dcp_interleave=dcp_interleave,
+                        LseOutPtrType=LseOutPtrType,
+                        OutputGatePtrType=OutputGatePtrType,
+                        q_absorbed=q_absorbed,
+                        latent_output=latent_output,
+                        nope_inputs=nope_inputs,
+                        kernels=kernels,
+                        kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+                        allow_split=False,
+                    ](
+                        _mla_split_token_rows(
+                            output, view.first_token, view.tokens
+                        ),
+                        _mla_split_token_rows(q, view.first_token, view.tokens),
+                        TileTensor(row_offsets, row_major(view.rows + 1)),
+                        freqs_cis,
+                        kv_norm_gamma,
+                        view_collection,
+                        layer_idx,
+                        scale,
+                        epsilon,
+                        w_uk,
+                        w_uv,
+                        TileTensor(args, row_major((Idx[3],))),
+                        view_kv_input_fn,
+                        ctx,
+                        _mla_split_indices(
+                            d_indices, view.first_token * indices_stride
+                        ),
+                        indices_stride,
+                        _mla_split_offset_pointer(
+                            topk_lengths, view.first_token
+                        ),
+                        attn_sink_ptr,
+                        num_partitions_in,
+                        selection_lag,
+                        dcp_rank,
+                        _mla_split_offset_pointer(
+                            lse_out, view.first_token * num_heads
+                        ),
+                        split_len_bound,
+                        mixed_split=None,
+                        row_invariant_verify=row_invariant_verify,
+                        output_gate=_mla_split_offset_pointer(
+                            output_gate,
+                            first_token * output_gate_row_stride,
+                        ),
+                        output_gate_row_stride=output_gate_row_stride,
+                    )
+                    _ = args_owned^
+                    _ = rebased^
+                return
 
     # Sparse decode over a unit-scale FP8 latent cache on SM100 stages Q in
     # FP8 so the dispatch routes to the native-FP8 sparse kernel
@@ -5066,17 +5296,17 @@ def mla_prefill_branch_sparse_bf16[
     kernels: MLAGraphKernels,
     kv_norm_multiply_before_cast: Bool = False,
 ](
-    output: TileTensor[mut=True, .bfloat16, address_space=.GENERIC, ...],
-    q: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    freqs_cis: TileTensor[_, address_space=.GENERIC, ...],
-    kv_norm_gamma: TileTensor[_, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .bfloat16, address_space=.generic, ...],
+    q: TileTensor[.bfloat16, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    freqs_cis: TileTensor[_, address_space=.generic, ...],
+    kv_norm_gamma: TileTensor[_, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
     epsilon: Float32,
-    w_uk: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    w_uv: TileTensor[.bfloat16, address_space=.GENERIC, ...],
+    w_uk: TileTensor[.bfloat16, address_space=.generic, ...],
+    w_uv: TileTensor[.bfloat16, address_space=.generic, ...],
     kv_input_fn: KVInputFnType,
     ctx: DeviceContext,
     d_indices: MutPointer[Int32, MutAnyOrigin],
@@ -5251,7 +5481,7 @@ def mla_prefill_branch_sparse_bf16[
 
 @inline(.always)
 def _mla_split_token_rows(
-    t: TileTensor[address_space=.GENERIC, ...],
+    t: TileTensor[address_space=.generic, ...],
     first_token: Int,
     tokens: Int,
 ) -> TileTensor[
@@ -5276,7 +5506,7 @@ def _mla_split_token_rows(
 
 @inline(.always)
 def _mla_split_scalar_args(
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     element_offset: Int,
 ) -> TileTensor[.int64, RowMajorLayout[ComptimeInt[3]], scalar_args_buf.origin]:
     """Returns a width-3 view of the dispatch values starting at
@@ -5301,7 +5531,7 @@ def _mla_split_dispatch_triple_kernel(
 
 
 def _mla_split_dispatch_args(
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     view: SplitView,
     ctx: DeviceContext,
 ) raises -> Tuple[
@@ -5381,7 +5611,7 @@ def _mla_split_indices(
 
 @inline(.always)
 def _mla_split_row_offsets(
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
     view: SplitView,
     batch: Int,
     ctx: DeviceContext,
@@ -5432,7 +5662,7 @@ def _mla_split_prefill_plan[
     cache_t: KVCacheT,
 ](
     view_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     k_cache: cache_t,
     buffer_length: Int,
@@ -5499,7 +5729,7 @@ def _mla_split_topk_lengths[
     TopkLengthsPtrType: OptionalPointer
 ](
     topk_lengths: TopkLengthsPtrType,
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
     first_row: Int,
     rows: Int,
     first_token: Int,
@@ -5591,10 +5821,10 @@ def _mla_split_view[
     view: SplitView,
     kv_collection: collection_t,
     layer_idx: UInt32,
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
-    buffer_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    cache_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
+    buffer_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    cache_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     buffer_length: Int,
     num_partitions_in: Optional[Int],
     decode_num_partitions: Optional[Int],
@@ -5720,25 +5950,25 @@ def mla_prefill_decode_graph_bf16[
     allow_split: Bool = True,
     kv_norm_multiply_before_cast: Bool = False,
 ](
-    output: TileTensor[mut=True, .bfloat16, address_space=.GENERIC, ...],
-    q: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    freqs_cis: TileTensor[_, address_space=.GENERIC, ...],
-    kv_norm_gamma: TileTensor[_, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .bfloat16, address_space=.generic, ...],
+    q: TileTensor[.bfloat16, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    freqs_cis: TileTensor[_, address_space=.generic, ...],
+    kv_norm_gamma: TileTensor[_, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
     epsilon: Float32,
     buffer_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    cache_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    cache_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     buffer_length: Int,
     max_seq_len: Int,
-    w_k: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    w_uk: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    w_uv: TileTensor[.bfloat16, address_space=.GENERIC, ...],
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    w_k: TileTensor[.bfloat16, address_space=.generic, ...],
+    w_uk: TileTensor[.bfloat16, address_space=.generic, ...],
+    w_uv: TileTensor[.bfloat16, address_space=.generic, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     kv_input_fn: KVInputFnType,
     ctx: DeviceContext,
     d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,

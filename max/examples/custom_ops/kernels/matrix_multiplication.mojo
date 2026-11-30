@@ -299,10 +299,10 @@ def tiled_matrix_multiplication[
     var dst = c.tile[BM, BN](block_idx.y, block_idx.x)
 
     # Allocate shared memory for tiles of input matrices A and B
-    var a_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var b_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
@@ -405,15 +405,15 @@ def tiled_register_matrix_multiplication[
     var dst = c.tile[BM, BN](block_idx.y, block_idx.x).tile[TM, 1](row, col)
 
     # Allocate shared memory for tiles of A and B.
-    var a_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var b_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
     # Allocate a register tile to store the partial results.
-    var dst_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var dst_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM]()
     )
     dst_reg.copy_from(dst)
@@ -522,22 +522,22 @@ def block_tiled_matrix_multiplication[
         partition_row, partition_col
     )
 
-    var a_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var b_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
-    var dst_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var dst_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM, TN]()
     )
     dst_reg.copy_from(dst)
 
-    var a_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var a_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM]()
     )
-    var b_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var b_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TN]()
     )
 
@@ -640,23 +640,23 @@ def block_tiled_vectorized_matrix_multiplication[
 
     # Allocate shared memory for tiles of A and B.
     # Use column-major layout for A to get the transpose.
-    var a_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
         col_major[BM, BK]()
     )
-    var b_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
     # Allocate register tiles to store the partial results and operands.
-    var dst_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var dst_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM, TN]()
     )
     dst_reg.copy_from(dst)
 
-    var a_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var a_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM]()
     )
-    var b_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var b_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TN]()
     )
 
@@ -787,15 +787,15 @@ def tensor_core_matrix_multiplication[
     var mma_op = TensorCore[A.dtype, C.dtype, coord[MMA_M, MMA_N, MMA_K]]()
 
     # Allocate shared memory for tiles of A and B
-    var A_sram_tile = stack_allocation[A.dtype, address_space=.SHARED](
+    var A_sram_tile = stack_allocation[A.dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var B_sram_tile = stack_allocation[B.dtype, address_space=.SHARED](
+    var B_sram_tile = stack_allocation[B.dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
     # Allocate register storage in the tensor-core accumulator order.
-    var c_reg = stack_allocation[C.dtype, address_space=.LOCAL](
+    var c_reg = stack_allocation[C.dtype, address_space=.local](
         row_major[WM // MMA_M, (WN * 4) // MMA_N]()
     ).fill(0)
 

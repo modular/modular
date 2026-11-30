@@ -334,7 +334,7 @@ struct Conv2dColumnFprop[
         compute_fn: ComputeFnType,
     ):
         var smem = external_memory[
-            UInt8, address_space=.SHARED, alignment=1024
+            UInt8, address_space=.shared, alignment=1024
         ]()
         var sa = smem.unsafe_offset(Self.A_OFF).unsafe_bitcast[
             Scalar[Self.act_type]
@@ -420,8 +420,8 @@ struct Conv2dColumnFprop[
     @inline(.always)
     def _filter_load(
         filt_desc: TMADescriptor,
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         n0: Int,
     ):
         """Loads the filter boxes of every pass in the order the MMA warp
@@ -457,8 +457,8 @@ struct Conv2dColumnFprop[
     @inline(.always)
     def _act_load(
         act_desc: TMADescriptor,
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         cta: Int,
         ctas: Int,
     ):
@@ -513,10 +513,10 @@ struct Conv2dColumnFprop[
     @staticmethod
     @inline(.always)
     def _mma(
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
     ):
         """Allocates TMEM, issues every UMMA of every pass, and frees TMEM."""
         tcgen05_alloc[1](tmem_slot, UInt32(Self.TMEM_COLS))
@@ -661,9 +661,9 @@ struct Conv2dColumnFprop[
         ComputeFnType: ElementwiseComputeFn,
     ](
         out_desc: TMADescriptor,
-        sc: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sc: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
         tid: Int,
         cta: Int,
         ctas: Int,
@@ -887,7 +887,7 @@ def _launch_column[
     round_first: Bool,
 ](
     output: TileTensor[mut=True, ...],
-    activation: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    activation: TileTensor[mut=True, act_type, address_space=.generic, ...],
     filter: TileTensor[...],
     ctx: DeviceContext,
     source_ptr: OptionalReg[MutPointer[Scalar[act_type], _]],
@@ -976,7 +976,7 @@ def conv2d_column_fprop[
     round_first: Bool = False,
 ](
     output: TileTensor[mut=True, ...],
-    activation: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    activation: TileTensor[mut=True, act_type, address_space=.generic, ...],
     filter: TileTensor[...],
     problem: Conv2dProblemShape,
     ctx: DeviceContext,
@@ -1091,7 +1091,7 @@ def conv2d_column_dispatch[
     nhwc_coords: Bool = True,
     round_first: Bool = False,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
     filter: TileTensor[filter_type, ...],
     output: TileTensor[mut=True, output_type, ...],
     pad_h: Int,

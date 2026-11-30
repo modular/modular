@@ -125,7 +125,7 @@ def test_argmax_ties_keep_lowest_index() raises:
 def test_argmax_skips_trailing_nan() raises:
     # The NaN arrives after the winner, so it must not displace it. Before the
     # fix the `le` compare took the NaN, and the `eq` in `reduce` then matched
-    # no lane, emitting the `Int64.MAX` identity.
+    # no lane, emitting the `Int64.max` identity.
     var nan_f32 = nan[.float32]()
     assert_equal(_argmax_index([1.0, 2.0, nan_f32]), 1)
 

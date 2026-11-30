@@ -580,7 +580,7 @@ struct _MoggTensorArg[
         Engine = Self.Engine,
     ]
     var _storage: Self.Engine.StorageType[
-        Self.dtype, Self.Origin, AddressSpace.GENERIC
+        Self.dtype, Self.Origin, AddressSpace.generic
     ]
     var _layout: Self.LayoutType
 
@@ -609,7 +609,7 @@ struct _MoggTensorArg[
         layout: Self.LayoutType,
     ) where Self.Engine == StableAddrEngine[element_width=1]:
         self._storage = rebind[type_of(self._storage)](
-            StableStorage[Self.dtype, Self.Origin, AddressSpace.GENERIC](ptr)
+            StableStorage[Self.dtype, Self.Origin, AddressSpace.generic](ptr)
         )
         self._layout = layout
 

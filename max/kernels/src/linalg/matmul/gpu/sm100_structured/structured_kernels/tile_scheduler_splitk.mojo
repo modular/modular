@@ -1117,7 +1117,7 @@ comptime SPLITK_SLOT_WORDS = SPLITK_TILE_COUNTERS * SPLITK_COUNTER_STRIDE
 """Words in one counter slot."""
 
 comptime SplitKTileCounters = MutPointer[
-    UInt32, MutUntrackedOrigin, address_space=AddressSpace.GLOBAL
+    UInt32, MutUntrackedOrigin, address_space=AddressSpace.global
 ]
 """Pointer to a kernel's tile counters (see `splitk_tile_counters`)."""
 

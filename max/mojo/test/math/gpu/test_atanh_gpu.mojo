@@ -32,7 +32,7 @@ def _ulp_distance[
 
     Bit-identical values (a matching zero or infinity included) and two NaNs
     of any payload are 0 apart. A NaN, an infinity or a sign mismatch on one
-    side only is `Int.MAX`, so no ulp tolerance can accept a finite value
+    side only is `Int.max`, so no ulp tolerance can accept a finite value
     where an infinity or NaN is required, or vice versa. Only +-0 count as
     the same sign.
     """
@@ -44,11 +44,11 @@ def _ulp_distance[
     if ua == ub or (isnan(a) and isnan(b)):
         return 0
     if isnan(a) or isnan(b) or isinf(a) or isinf(b):
-        return Int.MAX
+        return Int.max
     var ma = Int(ua & ~sign)
     var mb = Int(ub & ~sign)
     if (ua & sign) != (ub & sign) and ma != 0 and mb != 0:
-        return Int.MAX
+        return Int.max
     return abs(ma - mb)
 
 
@@ -57,7 +57,7 @@ def _test_ulp_distance_impl[
 ]() raises where dtype.is_floating_point():
     comptime T = Scalar[dtype]
     var one = T(1.0)
-    var big = T.MAX_FINITE
+    var big = T.max_finite
     var pos_inf = inf[dtype]()
     assert_equal(_ulp_distance(one, one), 0)
     assert_equal(_ulp_distance(one, nextafter(one, pos_inf)), 1)
@@ -73,13 +73,13 @@ def _test_ulp_distance_impl[
     assert_equal(_ulp_distance(T(0) / T(0), nan[dtype]()), 0)
     # The largest finite value is one bit pattern from infinity, which a
     # 2 ulp tolerance must still reject.
-    assert_equal(_ulp_distance(big, pos_inf), Int.MAX)
-    assert_equal(_ulp_distance(-big, -pos_inf), Int.MAX)
-    assert_equal(_ulp_distance(pos_inf, -pos_inf), Int.MAX)
-    assert_equal(_ulp_distance(nan[dtype](), one), Int.MAX)
-    assert_equal(_ulp_distance(one, nan[dtype]()), Int.MAX)
-    assert_equal(_ulp_distance(-one, one), Int.MAX)
-    assert_equal(_ulp_distance(T(-1e-30), T(1e-30)), Int.MAX)
+    assert_equal(_ulp_distance(big, pos_inf), Int.max)
+    assert_equal(_ulp_distance(-big, -pos_inf), Int.max)
+    assert_equal(_ulp_distance(pos_inf, -pos_inf), Int.max)
+    assert_equal(_ulp_distance(nan[dtype](), one), Int.max)
+    assert_equal(_ulp_distance(one, nan[dtype]()), Int.max)
+    assert_equal(_ulp_distance(-one, one), Int.max)
+    assert_equal(_ulp_distance(T(-1e-30), T(1e-30)), Int.max)
 
 
 def test_ulp_distance() raises:

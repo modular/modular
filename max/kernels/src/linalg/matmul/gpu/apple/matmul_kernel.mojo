@@ -2345,7 +2345,7 @@ def enqueue_apple_matmul[
     # on BYTE extent (element count * dtype size), the conservative bound.
     comptime a_bytes = size_of[Scalar[in_type]]()
     comptime c_bytes = size_of[Scalar[c_type]]()
-    comptime kI32Max = Int(Int32.MAX)
+    comptime kI32Max = Int(Int32.max)
     var fits_i32 = (
         (m * n) * c_bytes <= kI32Max
         and (m * k) * a_bytes <= kI32Max
@@ -2775,7 +2775,7 @@ def enqueue_apple_matmul_split_k[
     # applied to the raw 64-bit pointer before the int32-indexed view is
     # built.
     comptime a_bytes = size_of[Scalar[in_type]]()
-    comptime kI32Max = Int(Int32.MAX)
+    comptime kI32Max = Int(Int32.max)
     var fits_i32 = (
         (m * n) * size_of[Float32]() <= kI32Max
         and (m * k) * a_bytes <= kI32Max
@@ -2941,7 +2941,7 @@ def enqueue_apple_matmul_clamp_chain[
 
     comptime a_bytes = size_of[Scalar[in_type]]()
     comptime c_bytes = size_of[Scalar[c_type]]()
-    comptime kI32Max = Int(Int32.MAX)
+    comptime kI32Max = Int(Int32.max)
     var fits_i32 = (
         (m * n) * c_bytes <= kI32Max
         and (m * k) * a_bytes <= kI32Max

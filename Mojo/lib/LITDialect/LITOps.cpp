@@ -81,15 +81,23 @@ Operation *LIT::findOpProcessingRaise(Block *currentBlock) {
 }
 
 FnTypeGeneratorType LIT::getCalleeType(Operation *op) {
-  if (auto call = dyn_cast<LIT::CallOp>(op))
-    return call.getCalleeType();
+  if (auto call = dyn_cast<KGENCallOpInterface>(op))
+    return cast<FnTypeGeneratorType>(call.getCalleeType());
   return cast<LIT::CallIndirectOp>(op).getCalleeType();
 }
 
 ValueRange LIT::getCalleeArguments(Operation *op) {
-  if (auto call = dyn_cast<LIT::CallOp>(op))
-    return call.getOperands();
+  if (auto call = dyn_cast<KGENCallOpInterface>(op))
+    return call.getArguments();
   return cast<LIT::CallIndirectOp>(op).getArguments();
+}
+
+ArrayRef<TypedAttr> LIT::getCallImplicitOrigins(Operation *op) {
+  if (auto call = dyn_cast<LIT::CallOp>(op))
+    return call.getImplicitOrigins();
+  if (auto call = dyn_cast<LIT::AsyncCallOp>(op))
+    return call.getImplicitOrigins();
+  return cast<LIT::CallIndirectOp>(op).getImplicitOrigins();
 }
 
 SymbolRefAttr LIT::getFullyResolvedSymbolRef(mlir::SymbolOpInterface op) {
@@ -775,6 +783,11 @@ static ParseResult parseLITFunctionSignature(
                                   /*optionalResultList=*/true)))
     return failure();
 
+  SmallVector<OriginAccessSetAttr> accessSets;
+  if (OptionalParseResult result = parseOptionalOriginAccessSets(p, accessSets);
+      result.has_value() && failed(*result))
+    return failure();
+
   SmallVector<PassingKind> argPassingKinds;
   passingKindParser.populatePassingKinds(argPassingKinds);
 
@@ -782,10 +795,10 @@ static ParseResult parseLITFunctionSignature(
       PogListAttr::get(p.getContext(), argNames, argPassingKinds, argVariadics,
                        defaults, origVariadicConvention,
                        /*bodyConstraints=*/{});
-  auto metadata = FnMetaOriginDataAttr::get(
+  auto metadata = FnOriginMetadataAttr::get(
       p.getContext(), originDecls.size(), captureOrigins,
       definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-      isEnforcedNestedOriginsReadOnly);
+      isEnforcedNestedOriginsReadOnly, accessSets);
   signature = FuncTypeGeneratorType::remapToFuncTypeGenerator(
       params, functionType, argConventions, effects, metadata, paramListAttr,
       [&] { return p.emitError(startLoc); }, pogList);
@@ -817,7 +830,7 @@ static void printLITFunctionSignature(OpAsmPrinter &p, Region *region,
     printParamValue(p, signature.getCaptureOrigins());
     p << ':';
   }
-  auto originData = signature.getFnMetaOriginData();
+  auto originData = signature.getFnOriginMetadata();
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
   if (originData.getIsUnsafeNestedOriginsReadOnly()) {
@@ -902,6 +915,10 @@ static void printLITFunctionSignature(OpAsmPrinter &p, Region *region,
   printSignatureValues(p, printElt, functionType, signature.getArgConventions(),
                        signature.getFnEffects(),
                        /*optionalResultList=*/true);
+  if (!originData.getAccessSets().empty()) {
+    p << ' ';
+    printOriginAccessSets(p, originData.getAccessSets());
+  }
 }
 
 /// Parses a LIT Generator.

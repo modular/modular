@@ -284,7 +284,7 @@ constexpr MojoStaticValue kFnTypeOf = "type_of";
 // Mojo enum values
 //===----------------------------------------------------------------------===//
 
-constexpr MojoStaticValue kEnumAddressSpaceGeneric = "GENERIC";
+constexpr MojoStaticValue kEnumAddressSpaceGeneric = "generic";
 constexpr MojoStaticValue kEnumIoInput = "extensibility.IO.Input";
 constexpr MojoStaticValue kEnumTraceLevelOp =
     "max.runtime.tracing.TraceLevel.OP";
@@ -769,7 +769,7 @@ public:
   /// `*.elementwise` overload expects. The pointer is cast before wrapping so
   /// `linear_idx_type` is recomputed for GENERIC; casting the whole tile would
   /// keep the dst-space type and fail to match:
-  ///   `TileTensor(storage.unsafe_address_space_cast[AddressSpace.GENERIC]()
+  ///   `TileTensor(storage.unsafe_address_space_cast[AddressSpace.generic]()
   ///               .unsafe_origin_cast[MutAnyOrigin](), layout)`
   static MojoValue fromGenericStorage(const MojoValue &storage,
                                       const MojoValue &layout) {

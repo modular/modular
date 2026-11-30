@@ -310,7 +310,7 @@ struct _CanonicallyReshapedBuffer[mut: Bool, //, origin: Origin[mut=mut]](
 def _canonical_reshape[
     dtype: DType
 ](
-    buf: TileTensor[dtype, address_space=.GENERIC, ...],
+    buf: TileTensor[dtype, address_space=.generic, ...],
     axis: Int,
 ) -> _CanonicallyReshapedBuffer[buf.origin]:
     var shape = buf.layout.shape_coord()
@@ -326,7 +326,7 @@ def _canonical_reshape_output[
     //,
     dtype: DType,
 ](
-    out_buf: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    out_buf: TileTensor[mut=True, dtype, address_space=.generic, ...],
     axis: Int,
     inputs: List[TileTensor[dtype, InputLayoutType, input_origin]],
 ) -> _CanonicallyReshapedBuffer[out_buf.origin]:
@@ -350,7 +350,7 @@ def _concat_parallel[
     dtype: DType,
     has_epilogue: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     axis: Int,
     inputs: List[TileTensor[dtype, InputLayoutType, input_origin]],
     epilogue_fn: EpilogueFnType,
@@ -506,7 +506,7 @@ def _concat[
     dtype: DType,
     has_epilogue: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     axis: Int,
     inputs: List[TileTensor[dtype, InputLayoutType, input_origin]],
     epilogue_fn: EpilogueFnType,
@@ -565,7 +565,7 @@ def _concat_inner[
     dtype: DType,
     has_epilogue: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     inputs: List[TileTensor[dtype, InputLayoutType, input_origin]],
     epilogue_fn: EpilogueFnType,
 ) raises:
@@ -610,7 +610,7 @@ def _concat_serial[
     dtype: DType,
     has_epilogue: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     axis: Int,
     inputs: List[TileTensor[dtype, InputLayoutType, input_origin]],
     epilogue_fn: EpilogueFnType,
@@ -641,7 +641,7 @@ def _concat_cpu[
     dtype: DType,
     has_epilogue: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     axis: Int,
     inputs: List[TileTensor[dtype, InputLayoutType, input_origin]],
     epilogue_fn: EpilogueFnType,
@@ -733,7 +733,7 @@ def concat[
     //,
     dtype: DType,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     axis: Int,
     inputs: StaticTuple[
         TileTensor[dtype, InputLayoutType, input_origin],
@@ -771,7 +771,7 @@ def concat[
     //,
     dtype: DType,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     axis: Int,
     inputs: StaticTuple[
         TileTensor[dtype, InputLayoutType, input_origin],
@@ -814,7 +814,7 @@ def _concat_impl[
     dtype: DType,
     has_epilogue: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     axis: Int,
     inputs: StaticTuple[
         TileTensor[dtype, InputLayoutType, input_origin],
@@ -1001,7 +1001,7 @@ def _concat_gpu_elementwise[
     num_inputs: Int,
     has_epilogue: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, Engine=_, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, Engine=_, ...],
     axis: Int,
     inputs: StaticTuple[
         TileTensor[dtype, InputLayoutType, input_origin, Engine=InputEngine],
@@ -1030,7 +1030,7 @@ def _concat_gpu_elementwise[
     num_inputs: Int,
     has_epilogue: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, Engine=_, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, Engine=_, ...],
     inputs: StaticTuple[
         TileTensor[dtype, InputLayoutType, input_origin, Engine=InputEngine],
         num_inputs,
@@ -1163,7 +1163,7 @@ def _concat_gpu[
     dtype: DType,
     has_epilogue: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, Engine=_, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, Engine=_, ...],
     axis: Int,
     inputs: StaticTuple[
         TileTensor[dtype, InputLayoutType, input_origin, Engine=InputEngine],

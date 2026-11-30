@@ -1058,7 +1058,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     ref smem_storage = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]().unsafe_bitcast[SmemType]()[]
 
@@ -1176,19 +1176,19 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     )
 
     var ptr_tmem_addr: MutPointer[
-        UInt32, origin_of(tmem_addr_storage), address_space=.SHARED
+        UInt32, origin_of(tmem_addr_storage), address_space=.shared
     ] = tmem_addr_storage.unsafe_ptr()
 
     var clc_response = clc_response_storage.unsafe_ptr()
     var clc_full_mbar: MutPointer[
         SharedMemBarrier,
         origin_of(clc_mbars_full_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = clc_mbars_full_storage.unsafe_ptr()
     var clc_empty_mbar: MutPointer[
         SharedMemBarrier,
         origin_of(clc_mbars_empty_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = clc_mbars_empty_storage.unsafe_ptr()
 
     var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.unsafe_ptr()

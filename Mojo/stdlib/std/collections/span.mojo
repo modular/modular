@@ -53,7 +53,7 @@ comptime MutSpan[
     T: AnyType,
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Span[T, origin, address_space=address_space]
 """A span providing mutable access to its elements.
 
@@ -69,7 +69,7 @@ comptime ImmSpan[
     T: AnyType,
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Span[T, origin, address_space=address_space]
 """A span providing read-only access to its elements.
 
@@ -175,20 +175,20 @@ struct Span[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ](
     Boolable,
     Defaultable,
-    DevicePassable where address_space == .GENERIC,
-    Equatable where conforms_to(T, Equatable) and address_space == .GENERIC,
-    Hashable where conforms_to(T, Hashable) and address_space == .GENERIC,
+    DevicePassable where address_space == .generic,
+    Equatable where conforms_to(T, Equatable) and address_space == .generic,
+    Hashable where conforms_to(T, Hashable) and address_space == .generic,
     ImplicitlyCopyable,
-    Iterable where address_space == .GENERIC,
-    IterableOwned where conforms_to(T, Copyable) and address_space == .GENERIC,
+    Iterable where address_space == .generic,
+    IterableOwned where conforms_to(T, Copyable) and address_space == .generic,
     Sized,
     TrivialRegisterPassable,
     UnsafeNicheable,
-    Writable where conforms_to(T, Writable) and address_space == .GENERIC,
+    Writable where conforms_to(T, Writable) and address_space == .generic,
 ):
     """A non-owning view of contiguous data.
 
@@ -222,7 +222,7 @@ struct Span[
     ]
     """The owned iterator type for this `Span`."""
 
-    comptime _is_generic_as = Self.address_space == .GENERIC
+    comptime _is_generic_as = Self.address_space == .generic
     """Whether this `Span` views the default (generic) address space.
 
     Most element-copying operations are only available on

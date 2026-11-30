@@ -266,7 +266,7 @@ struct QKMMAOp[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def smem_descriptor_q(
-        q_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        q_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.padded_num_q_heads // Self.config.cta_group,
@@ -278,7 +278,7 @@ struct QKMMAOp[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def tmem_descriptor_q(
-        q_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        q_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.padded_num_q_heads // Self.config.cta_group,
@@ -290,7 +290,7 @@ struct QKMMAOp[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def descriptor_k_p0(
-        k_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        k_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.B_TOPK // Self.config.cta_group,
@@ -302,7 +302,7 @@ struct QKMMAOp[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def descriptor_k_p1(
-        k_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        k_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.B_TOPK // Self.config.cta_group,
@@ -362,7 +362,7 @@ struct SVMMAType[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def descriptor_s(
-        s_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        s_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.padded_num_q_heads // Self.config.cta_group,
@@ -380,7 +380,7 @@ struct SVMMAType[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def descriptor_v(
-        v_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        v_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=(Self.config.v_depth // 2) // Self.config.cta_group,
@@ -530,7 +530,7 @@ struct MLAPrefillSparseCommon[
     @staticmethod
     def _load_q_prologue(
         full_q_ptr: MutPointer[
-            Scalar[Self.config.qkv_dtype], address_space=.SHARED, ...
+            Scalar[Self.config.qkv_dtype], address_space=.shared, ...
         ],
         q_tma_op: TMATensorTile[
             Self.qkv_dtype,
@@ -538,7 +538,7 @@ struct MLAPrefillSparseCommon[
             Self.q_desc_shape,
         ],
         prologue_q_ptr: MutPointer[
-            SharedMemBarrier, address_space=.SHARED, ...
+            SharedMemBarrier, address_space=.shared, ...
         ],
         cta_id: UInt32,
         seq_idx: UInt32,
@@ -645,20 +645,20 @@ struct MLAPrefillSparseCommon[
     @inline(.always)
     @staticmethod
     def mma(
-        q_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.SHARED, ...],
-        k_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.SHARED, ...],
-        s_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.SHARED, ...],
-        v_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.SHARED, ...],
-        k_p0_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        k_p1_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        v_p0_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        v_p1_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        sv_p0_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        sv_p1_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        so_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        p_free: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        qk_ss_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        qk_ts_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
+        q_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.shared, ...],
+        k_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.shared, ...],
+        s_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.shared, ...],
+        v_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.shared, ...],
+        k_p0_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        k_p1_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        v_p0_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        v_p1_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        sv_p0_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        sv_p1_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        so_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        p_free: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        qk_ss_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        qk_ts_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
         k: UInt32,
         num_k_blocks: UInt32,
     ):
@@ -926,13 +926,13 @@ struct MLAPrefillSparseCommon[
     @inline(.always)
     @staticmethod
     def kv_valid_producer(
-        indices: TileTensor[.uint32, address_space=.GENERIC, ...],
-        is_k_valid_ptr: MutPointer[UInt8, address_space=.SHARED, ...],
+        indices: TileTensor[.uint32, address_space=.generic, ...],
+        is_k_valid_ptr: MutPointer[UInt8, address_space=.shared, ...],
         k_valid_ready_ptr: MutPointer[
-            SharedMemBarrier, address_space=.SHARED, ...
+            SharedMemBarrier, address_space=.shared, ...
         ],
         k_valid_free_ptr: MutPointer[
-            SharedMemBarrier, address_space=.SHARED, ...
+            SharedMemBarrier, address_space=.shared, ...
         ],
         lane_idx: UInt32,
         indices_base: UInt32,

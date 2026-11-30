@@ -4537,7 +4537,7 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
             ) + (conv_dim - 1) * Int(qkv_window.dynamic_stride(1))
         if max(
             max(max_input_offset, max_output_offset), max_window_offset
-        ) > Int(UInt32.MAX):
+        ) > Int(UInt32.max):
             raise Error(
                 t"gated_delta_conv1d_fwd: ragged input, output and copy linear"
                 t" offsets must be below 2**32 elements, got"

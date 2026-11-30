@@ -589,8 +589,8 @@ def _mhc_pre_stage_mix[
 ](
     acc: Array[SIMD[.float32, 4], 2 * terms],
     sq: Array[SIMD[.float32, 4], 2],
-    mix_s: TileTensor[mut=True, .float32, address_space=.SHARED, ...],
-    sq_s: TileTensor[mut=True, .float32, address_space=.SHARED, ...],
+    mix_s: TileTensor[mut=True, .float32, address_space=.shared, ...],
+    sq_s: TileTensor[mut=True, .float32, address_space=.shared, ...],
     wave: Int,
     lane: Int,
 ):
@@ -799,7 +799,7 @@ def _mhc_pre_collapse[
         # fp32, round, then multiply by gamma in `dtype`.
         var row_ss = warp.sum(row_sq.reduce_add())
         comptime if waves_per_row > 1:
-            var ss_s = stack_allocation[.float32, address_space=.SHARED](
+            var ss_s = stack_allocation[.float32, address_space=.shared](
                 row_major[waves_per_row]()
             )
             if lane == 0:
@@ -949,13 +949,13 @@ def mhc_pre_kernel[
         streams, hc_fn, x_row, wave, 0, fn_rows, g, num_steps, acc, sq
     )
 
-    var mix_s = stack_allocation[.float32, address_space=.SHARED](
+    var mix_s = stack_allocation[.float32, address_space=.shared](
         row_major[H, BM, mix_width]()
     )
-    var sq_s = stack_allocation[.float32, address_space=.SHARED](
+    var sq_s = stack_allocation[.float32, address_space=.shared](
         row_major[H, groups, BM]()
     )
-    var pre_s = stack_allocation[.float32, address_space=.SHARED](
+    var pre_s = stack_allocation[.float32, address_space=.shared](
         row_major[BM, H]()
     )
     _mhc_pre_stage_mix[terms, mix_width](acc, sq, mix_s, sq_s, wave, lane)
@@ -1136,10 +1136,10 @@ def mhc_pre_partials_kernel[
             sq,
         )
 
-    var mix_s = stack_allocation[.float32, address_space=.SHARED](
+    var mix_s = stack_allocation[.float32, address_space=.shared](
         row_major[H, BM, mix_width]()
     )
-    var sq_s = stack_allocation[.float32, address_space=.SHARED](
+    var sq_s = stack_allocation[.float32, address_space=.shared](
         row_major[H, groups, BM]()
     )
     _mhc_pre_stage_mix[terms, mix_width](acc, sq, mix_s, sq_s, wave, lane)
@@ -1293,13 +1293,13 @@ def mhc_pre_finish_kernel[
         comptime for i in range(wave_chunks):
             g_v[i] = _pin(g_v[i])
 
-    var part_s = stack_allocation[.float32, address_space=.SHARED](
+    var part_s = stack_allocation[.float32, address_space=.shared](
         row_major[max_vecs * threads * 4]()
     )
-    var mix_row = stack_allocation[.float32, address_space=.SHARED](
+    var mix_row = stack_allocation[.float32, address_space=.shared](
         row_major[row_vals]()
     )
-    var pre_row = stack_allocation[.float32, address_space=.SHARED](
+    var pre_row = stack_allocation[.float32, address_space=.shared](
         row_major[H]()
     )
     comptime for i in range(max_vecs):

@@ -72,7 +72,7 @@ def poison_smem_kernel(sink: MutPointer[Float32, MutAnyOrigin]):
     """Fills this block's whole dynamic SMEM allocation with bf16 NaN."""
     var smem = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=16,
         name="poison_smem",
     ]()

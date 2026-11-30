@@ -41,7 +41,7 @@ def column_sums(
     output: MutTileTensor[dtype, type_of(sums_layout), MutUntrackedOrigin],
 ):
     comptime assert input.flat_rank == 2 and output.flat_rank == 1
-    var acc = stack_allocation[dtype, address_space=.LOCAL](
+    var acc = stack_allocation[dtype, address_space=.local](
         row_major[COLS_PER_THREAD]()
     )
     comptime assert acc.flat_rank == 1

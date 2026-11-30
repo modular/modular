@@ -35,6 +35,7 @@
 
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENParameters.h"
@@ -1890,31 +1891,74 @@ void ParsedArgumentList::parseResultIfPresent(
                                      : ParsedArgument::kConventionOut;
 }
 
-/// Parses the experimental `__accesses(...)` clause and records its access
-/// promise for later function type construction.
+/// Parses the experimental `__accesses(...)` clause for later resolution.
 ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
-  while (p.consumeIfSoftIdentifier("__accesses")) {
-    auto loc = p.getToken().getLoc();
+  while (p.getToken().isIdentifier() && p.getTokenSpelling() == "__accesses") {
+    SMLoc loc = p.getToken().getLoc();
+    p.consumeIdentifier();
     if (p.parseToken(Token::l_paren, "expected '(' after '__accesses'"))
       return failure();
-    StringRef spelling = p.getTokenSpelling();
-    if (p.parseToken(Token::string, "expected access-set string") ||
-        p.parseToken(Token::r_paren, "expected ')' after access-set string"))
-      return failure();
 
-    std::string access = Lexer::getStringLiteralValue(spelling);
-    if (access != "__unsafe_nested_origins_read_only" &&
-        access != "__nested_origins_read_only") {
-      p.emitError(loc, "unsupported experimental access set ") << spelling;
+    bool alreadySpecified = isUnsafeNestedOriginsReadOnly ||
+                            isNestedOriginsReadOnly || !refinedAccesses.empty();
+
+    // Preserve the temporary string form used by the nested-origin promises.
+    if (p.getToken().is(Token::string)) {
+      StringRef spelling = p.getTokenSpelling();
+      p.consumeToken();
+      if (p.parseToken(Token::r_paren, "expected ')' after access-set string"))
+        return failure();
+
+      std::string access = Lexer::getStringLiteralValue(spelling);
+      if (access != "__unsafe_nested_origins_read_only" &&
+          access != "__nested_origins_read_only") {
+        p.emitError(loc, "unsupported experimental access set ") << spelling;
+        continue;
+      }
+
+      if (alreadySpecified)
+        p.emitError(loc, "'__accesses' clause was already specified");
+      if (access == "__unsafe_nested_origins_read_only")
+        isUnsafeNestedOriginsReadOnly = true;
+      else
+        isNestedOriginsReadOnly = true;
       continue;
     }
 
-    if (isUnsafeNestedOriginsReadOnly || isNestedOriginsReadOnly)
+    if (alreadySpecified)
       p.emitError(loc, "'__accesses' clause was already specified");
-    if (access == "__unsafe_nested_origins_read_only")
-      isUnsafeNestedOriginsReadOnly = true;
-    else
-      isNestedOriginsReadOnly = true;
+
+    if (p.consumeIf(Token::r_paren))
+      return p.emitError(loc,
+                         "'__accesses' requires at least one access specifier");
+
+    while (true) {
+      SMLoc specifierLoc = p.getToken().getLoc();
+      ParsedOriginAccess::Kind accessKind;
+      if (p.consumeIfSoftIdentifier("none"))
+        accessKind = ParsedOriginAccess::None;
+      else if (p.consumeIfSoftIdentifier("imm"))
+        accessKind = ParsedOriginAccess::Immutable;
+      else if (p.consumeIfSoftIdentifier("mut"))
+        accessKind = ParsedOriginAccess::Mutable;
+      else
+        return p.emitError(specifierLoc,
+                           "expected 'none', 'imm', or 'mut' access specifier");
+
+      ExprNode *originExpr = nullptr;
+      if (p.parseExpression(originExpr, /*stmtIndent=*/std::nullopt,
+                            ParserBase::Precedence::kPrimary))
+        return failure();
+      refinedAccesses.push_back({accessKind, originExpr, specifierLoc});
+
+      if (p.consumeIf(Token::r_paren))
+        break;
+      if (p.parseToken(Token::comma,
+                       "expected ',' or ')' after access specifier"))
+        return failure();
+      if (p.consumeIf(Token::r_paren))
+        break;
+    }
   }
   return success();
 }
@@ -2765,6 +2809,204 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
   tcSignature.fullResultType = fullResultType;
 }
 
+// Return the declaration or `Self` expression at the root of a parenthesized
+// field path.
+static const ExprNode *getAccessPathRoot(const ExprNode *expr) {
+  while (true) {
+    if (auto *attr = dyn_cast<AttributeRefNode>(expr))
+      expr = attr->base;
+    else if (auto *paren = dyn_cast<ParenNode>(expr))
+      expr = paren->subExpr;
+    else
+      break;
+  }
+  return isa<DeclRefNode>(expr) || expr->kind == ExprNode::kSelfLiteral
+             ? expr
+             : nullptr;
+}
+
+/// Type check the source access specifications in `argList.refinedAccesses`
+/// and produce the resolved, validated `accessSets` IR. This resolves each
+/// path to an origin, rejects inaccessible origins, overlapping rules, and
+/// expansions of the default access, and diagnoses redundant rules.
+void TypeCheckedFnSignature::checkAccessesSpec() {
+  if (partial || argList.refinedAccesses.empty())
+    return;
+
+  SharedState &shared = paramList.shared;
+  IREmitter emitter(paramList.declScope, EC_Origin);
+  struct AccessSet {
+    TypedAttr root;
+    SmallVector<TypedAttr> accesses;
+    SmallVector<TypedAttr> specifiedOrigins;
+    SmallVector<SMLoc> locations;
+  };
+  SmallVector<AccessSet> sets;
+
+  for (const ParsedOriginAccess &parsed : argList.refinedAccesses) {
+    // Verify that it is syntactically valid so we can reject invalid cases with
+    // a good error message.
+    const ExprNode *pathRoot = getAccessPathRoot(parsed.originExpr);
+    if (!pathRoot) {
+      shared.emitError(parsed.originExpr->getLoc(),
+                       "access origin must be a name or field path");
+      continue;
+    }
+    // Result slots are not in the expression scope, so reject an `out`
+    // argument here before resolving its name. `Self` is a type expression,
+    // so `Self.origin` does not refer to an out `self` result slot.
+    if (auto *declRef = dyn_cast<DeclRefNode>(pathRoot))
+      if (argList.resultArg.convention == ParsedArgument::kConventionOut &&
+          argList.resultArg.name &&
+          argList.resultArg.name.strref() == declRef->spelling) {
+        shared.emitError(
+            parsed.loc,
+            "'out' arguments cannot have refined access specifications");
+        continue;
+      }
+
+    TypedAttr origin;
+    // An access path may name a value field, an explicit origin parameter, or
+    // another expression that resolves to an origin.
+    emitter.emitExpressionWithoutEvaluatingIt(
+        parsed.originExpr, EC_Origin,
+        [&](CValue result, IREmitter &emitter, Block &) {
+          origin = emitter.extractOriginOf(parsed.originExpr, result);
+        });
+    if (!origin) {
+      shared.emitError(parsed.originExpr->getLoc(),
+                       "access path does not resolve to an origin");
+      continue;
+    }
+    if (sugarIsa<AnyOriginAttr, OriginUnionAttr, OriginSubtreeAttr,
+                 InteriorOriginAttr>(origin)) {
+      shared.emitError(parsed.originExpr->getLoc(),
+                       "access specifications may not use AnyOrigin, origin "
+                       "unions, subtree origins, or interior origins");
+      continue;
+    }
+
+    TypedAttr root = OriginMutCastAttr::strip(origin);
+    while (auto field = dyn_cast<OriginFieldAttr>(root))
+      root = OriginMutCastAttr::strip(field.getBase());
+
+    // Only an argument's outer reference denotes its storage. Origins inside
+    // the argument's value are independent function parameters, even when the
+    // source path starts with an argument expression such as `self.origin`.
+    SmallVector<size_t> storageArguments;
+    for (auto [index, argType] : llvm::enumerate(fullArgTypes))
+      if (auto refType = dyn_cast<RefType>(argType);
+          refType && isEqualCanon(refType.getOrigin(), root))
+        storageArguments.push_back(index);
+
+    auto argumentContainsOrigin = [&](Type argType) {
+      SmallVector<TypedAttr> argumentOrigins =
+          shared.cachedOriginFinder.findOriginsIn({argType});
+      return llvm::any_of(argumentOrigins, [&](TypedAttr argumentOrigin) {
+        return isUnspecializedOriginWithin(origin, argumentOrigin);
+      });
+    };
+    if (llvm::none_of(fullArgTypes, argumentContainsOrigin)) {
+      shared.emitError(parsed.originExpr->getLoc(),
+                       "access origin is not reachable through any argument");
+      continue;
+    }
+
+    bool invalidStorageArgument = false;
+    for (size_t argumentIndex : storageArguments) {
+      auto &argument = argList.parsedArgs[argumentIndex];
+      if (argument.convention == ParsedArgument::kConventionVar) {
+        shared.emitError(parsed.loc,
+                         "'var' arguments are always mutable and cannot have "
+                         "refined access specifications");
+        invalidStorageArgument = true;
+      } else if (argument.convention ==
+                 ParsedArgument::kConventionByRefResult) {
+        shared.emitError(
+            parsed.loc,
+            "'out' arguments cannot have refined access specifications");
+        invalidStorageArgument = true;
+      } else if (argument.variadicKind != VariadicKind::None) {
+        shared.emitError(parsed.loc,
+                         "variadic arguments and packs cannot have refined "
+                         "access specifications");
+        invalidStorageArgument = true;
+      }
+      if (invalidStorageArgument)
+        break;
+    }
+    if (invalidStorageArgument)
+      continue;
+
+    // A storage refinement may only narrow every argument that uses that
+    // origin directly. Embedded origins are independent of their containers'
+    // argument conventions.
+    bool expandsDefault =
+        parsed.kind == ParsedOriginAccess::Mutable &&
+        llvm::any_of(storageArguments, [&](size_t argumentIndex) {
+          auto defaultAccess = getDefaultArgumentAccess(
+              argList.parsedArgs[argumentIndex].kgenConvention);
+          return defaultAccess && !*defaultAccess;
+        });
+    if (expandsDefault) {
+      shared.emitError(
+          parsed.loc,
+          "access specification may not expand the argument's default access");
+      continue;
+    }
+
+    // Field projections share one replacement root. Explicit origin
+    // parameters naturally remain their own roots, even when several
+    // arguments carry them.
+    auto setIt = llvm::find_if(sets, [&](const AccessSet &set) {
+      return isEqualCanon(set.root, root);
+    });
+    if (setIt == sets.end()) {
+      sets.push_back({root, {}, {}, {}});
+      setIt = std::prev(sets.end());
+    }
+
+    // A rule for an enclosing or enclosed origin would give one access two
+    // potentially conflicting specifications.
+    auto overlap = llvm::find_if(setIt->specifiedOrigins, [&](TypedAttr other) {
+      return originsOverlap(origin, other);
+    });
+    if (overlap != setIt->specifiedOrigins.end()) {
+      size_t previousIndex = overlap - setIt->specifiedOrigins.begin();
+      auto diag = shared.emitError(parsed.originExpr->getLoc(),
+                                   "overlapping origin access specifications");
+      diag.attachNote(setIt->locations[previousIndex])
+          << "previous access specification is here";
+      continue;
+    }
+
+    if (!storageArguments.empty() && isEqualCanon(root, origin)) {
+      bool specifiesMutable = parsed.kind == ParsedOriginAccess::Mutable;
+      if (parsed.kind != ParsedOriginAccess::None &&
+          llvm::all_of(storageArguments, [&](size_t argumentIndex) {
+            auto defaultAccess = getDefaultArgumentAccess(
+                argList.parsedArgs[argumentIndex].kgenConvention);
+            return defaultAccess && *defaultAccess == specifiesMutable;
+          }))
+        shared.emitWarning(
+            parsed.loc,
+            "access specification is redundant with the argument's default "
+            "access");
+    }
+
+    setIt->specifiedOrigins.push_back(origin);
+    setIt->locations.push_back(parsed.loc);
+    if (parsed.kind == ParsedOriginAccess::Mutable)
+      setIt->accesses.push_back(origin);
+    else if (parsed.kind == ParsedOriginAccess::Immutable)
+      setIt->accesses.push_back(OriginMutCastAttr::get(origin, false));
+  }
+
+  for (const AccessSet &set : sets)
+    accessSets.push_back(
+        OriginAccessSetAttr::get(shared.getContext(), set.root, set.accesses));
+}
+
 /// Emit the argument types, default values, and result type and determine
 /// the argument conventions.
 ///
@@ -2902,6 +3144,9 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
 
   // Compute the result type.
   typeCheckResult(argList.resultArg, fnDecl, *this);
+
+  // Type check any "accesses(imm arg)" specifications.
+  checkAccessesSpec();
 
   // If a capture origin set was specified, emit it. It will be added to the
   // signature type later.
@@ -3303,12 +3548,12 @@ FnTypeGeneratorType TypeCheckedFnSignature::getFnTypeGeneratorType() const {
   PogListAttr paramListAttr = paramList.getParamListAttr();
   auto argListAttrs = PogListAttr::get(ctx, argPogs, /*bodyConstraints=*/{},
                                        argVariadicOrigConvention);
-  auto metadata = FnMetaOriginDataAttr::get(
+  auto metadata = FnOriginMetadataAttr::get(
       ctx, implicitOriginDecls.size(),
       getOriginsAccessibleByParams(paramListAttr, paramList.paramDeclAttrs,
                                    paramList.shared, captureOrigins),
       definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-      isNestedOriginsReadOnly);
+      isNestedOriginsReadOnly, accessSets);
 
   /// We shouldn't have internal verifier errors here, but if we do, try to
   /// emit them at some location of merit because something snuck through

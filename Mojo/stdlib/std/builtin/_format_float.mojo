@@ -658,7 +658,7 @@ def _umul192_lower128(x: UInt64, y: UInt128) -> UInt128:
     var high = x * _uint128_high(y)
     var high_low = _umul128(x, _uint128_low(y))
     return _UInt128(
-        (high + _uint128_high(high_low)) & UInt64.MAX,
+        (high + _uint128_high(high_low)) & UInt64.max,
         _uint128_low(high_low),
     )
 

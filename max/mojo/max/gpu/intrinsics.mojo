@@ -586,7 +586,7 @@ struct AMDBufferResource(TrivialRegisterPassable):
         # TODO: This should propagate mutability correctly.
         # E.g. only allow AMDBufferResource.store when mutable.
         gds_ptr: Pointer[Scalar[dtype], ...],
-        num_records: Int = Int(UInt32.MAX),
+        num_records: Int = Int(UInt32.max),
     ):
         """Constructs an AMD buffer resource descriptor.
 
@@ -710,7 +710,7 @@ struct AMDBufferResource(TrivialRegisterPassable):
     ](
         self,
         vector_offset: Int32,
-        shared_ptr: Pointer[Scalar[dtype], address_space=.SHARED, ...],
+        shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...],
         *,
         scalar_offset: Int32 = 0,
     ):
@@ -767,12 +767,12 @@ struct AMDBufferResource(TrivialRegisterPassable):
         # Convert the SIMD[uint32, 4] descriptor to a `ptr addrspace(8)`
         # so the `.ptr.` form of the intrinsic accepts it.
         var desc_ptr = Pointer[
-            BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE
+            BFloat16, MutAnyOrigin, address_space=.buffer_resource
         ].unsafe_dangling()
         var ptr_to_ptr = Pointer(to=desc_ptr)
         var ptr_to_simd = Pointer(to=self.desc)
         ptr_to_ptr[] = ptr_to_simd.unsafe_bitcast[
-            Pointer[BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE]
+            Pointer[BFloat16, MutAnyOrigin, address_space=.buffer_resource]
         ]()[]
 
         var desc_ptr_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
@@ -953,7 +953,7 @@ def _get_buffer_intrinsic_simd_width[bytes: Int]() -> Int:
 def ds_read_tr16_b64[
     dtype: DType,
     //,
-](shared_ptr: Pointer[Scalar[dtype], address_space=.SHARED, ...]) -> SIMD[
+](shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...]) -> SIMD[
     dtype, 4
 ]:
     """Reads a 64-bit LDS transpose block using TR16 layout and returns SIMD[dtype, 4] of 16-bit types.
@@ -994,7 +994,7 @@ def ds_read_tr16_b64[
 def ds_read_tr8_b64[
     dtype: DType,
     //,
-](shared_ptr: Pointer[Scalar[dtype], address_space=.SHARED, ...]) -> SIMD[
+](shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...]) -> SIMD[
     dtype, 8
 ]:
     """Reads a 64-bit LDS transpose block using TR8 layout and returns SIMD[dtype, 8] of 8-bit types.

@@ -54,9 +54,9 @@ def matmul[
     # keyword.
     use_tf32: Bool = True,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[address_space=.GENERIC, ...],
-    b: TileTensor[address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[address_space=.generic, ...],
+    b: TileTensor[address_space=.generic, ...],
     ctx: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
     """Primary TileTensor matmul implementation. Routes GPU directly, delegates
@@ -110,9 +110,9 @@ def matmul[
     _trace_description: StaticString = "",
     use_tf32: Bool = True,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[address_space=.GENERIC, ...],
-    b: TileTensor[address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[address_space=.generic, ...],
+    b: TileTensor[address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     ctx: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
@@ -165,9 +165,9 @@ def matmul[
     _trace_description: StaticString = "",
     use_tf32: Bool = True,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[address_space=.GENERIC, ...],
-    b: TileTensor[address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[address_space=.generic, ...],
+    b: TileTensor[address_space=.generic, ...],
     compute_fn: ComputeFnType,
     ctx: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
@@ -222,9 +222,9 @@ def _matmul_impl[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[address_space=.GENERIC, ...],
-    b: TileTensor[address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[address_space=.generic, ...],
+    b: TileTensor[address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     ctx: DeviceContext.Optional,

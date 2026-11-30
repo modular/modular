@@ -254,8 +254,8 @@ def mha_cross_gpu_naive[
     //,
     rank: Int,
 ](
-    output: TileTensor[address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     q_input_row_offsets: TileTensor[mut=False, .uint32, ...],
     q_max_seq_len: Int,
     k: cache_t,

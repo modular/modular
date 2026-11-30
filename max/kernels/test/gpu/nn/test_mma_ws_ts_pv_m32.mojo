@@ -247,7 +247,7 @@ def pv_ts_batched_kernel[
 
     # ---- Dynamic SMEM: `num_d_tiles` mn-major V regions + metadata ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var v_smem_ptr = smem_base.unsafe_bitcast[Scalar[OP_TYPE]]()
 

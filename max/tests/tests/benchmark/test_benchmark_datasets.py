@@ -1329,6 +1329,17 @@ def _mock_nemotron_jsonl_lines() -> list[bytes]:
     return [json.dumps(row).encode("utf-8") for row in _mock_nemotron_rows()]
 
 
+def _one_token_per_char_tokenizer() -> Mock:
+    """Builds a mock tokenizer that maps each character to one token id."""
+    tok = Mock(spec=PreTrainedTokenizerBase)
+    tok.encode = Mock(
+        side_effect=lambda text, add_special_tokens=False: (
+            [0] * max(len(text), 1)
+        )
+    )
+    return tok
+
+
 @patch(
     "max.benchmark.benchmark_shared.datasets.nemotron_opencode"
     ".NemotronOpenCodeBenchmarkDataset._stream_jsonl_lines"
@@ -1336,13 +1347,7 @@ def _mock_nemotron_jsonl_lines() -> list[bytes]:
 def test_nemotron_opencode_sample_requests(mock_stream: Mock) -> None:
     """``sample_requests`` collapses each row to (history, last_assistant)."""
     mock_stream.return_value = iter(_mock_nemotron_jsonl_lines())
-
-    tok = Mock(spec=PreTrainedTokenizerBase)
-    tok.encode = Mock(
-        side_effect=lambda text, add_special_tokens=False: (
-            [0] * max(len(text), 1)
-        )
-    )
+    tok = _one_token_per_char_tokenizer()
 
     dataset = NemotronOpenCodeBenchmarkDataset()
     samples = dataset.sample_requests(
@@ -1385,13 +1390,7 @@ def test_nemotron_opencode_sample_requests(mock_stream: Mock) -> None:
 def test_nemotron_opencode_disable_tool_calls(mock_stream: Mock) -> None:
     """``enable_tool_calls=False`` drops rows containing tool messages."""
     mock_stream.return_value = iter(_mock_nemotron_jsonl_lines())
-
-    tok = Mock(spec=PreTrainedTokenizerBase)
-    tok.encode = Mock(
-        side_effect=lambda text, add_special_tokens=False: (
-            [0] * max(len(text), 1)
-        )
-    )
+    tok = _one_token_per_char_tokenizer()
 
     dataset = NemotronOpenCodeBenchmarkDataset()
     samples = dataset.sample_requests(
@@ -1417,13 +1416,7 @@ def test_nemotron_opencode_disable_tool_calls(mock_stream: Mock) -> None:
 def test_nemotron_opencode_gen_multiturn(mock_stream: Mock) -> None:
     """Multi-turn conversion alternates user/assistant and drops tools."""
     mock_stream.return_value = iter(_mock_nemotron_jsonl_lines())
-
-    tok = Mock(spec=PreTrainedTokenizerBase)
-    tok.encode = Mock(
-        side_effect=lambda text, add_special_tokens=False: (
-            [0] * max(len(text), 1)
-        )
-    )
+    tok = _one_token_per_char_tokenizer()
 
     dataset = NemotronOpenCodeBenchmarkDataset()
     samples = dataset.gen_multiturn_sessions(

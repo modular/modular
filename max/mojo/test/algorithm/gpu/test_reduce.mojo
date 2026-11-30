@@ -391,7 +391,7 @@ def test_reduce() raises:
         reduce_inner_test(
             reduce_max,
             IndexList[2](5, 3),
-            Float32.MIN,
+            Float32.min,
             [Float32(1.0), 2.0, 3.0, 4.0, 5.0],
             ctx,
         )
@@ -399,7 +399,7 @@ def test_reduce() raises:
         fused_reduce_inner_test[2, DType.float32](
             fused_reduce_add_max,
             IndexList[2](5, 3),
-            StaticTuple[Float32, 2](Float32.MIN, 0.0),
+            StaticTuple[Float32, 2](Float32.min, 0.0),
             [Float32(1.0), 2.0, 3.0, 4.0, 5.0],
             [Float32(3.0), 6.0, 9.0, 12.0, 15.0],
             ctx,
@@ -409,7 +409,7 @@ def test_reduce() raises:
         reduce_inner_test(
             reduce_max,
             IndexList[2](5, 5),
-            BFloat16.MIN,
+            BFloat16.min,
             [Float32(1.0), 2.0, 3.0, 4.0, 5.0],
             ctx,
         )
@@ -417,7 +417,7 @@ def test_reduce() raises:
         fused_reduce_inner_test[2, DType.bfloat16](
             fused_reduce_add_max,
             IndexList[2](5, 3),
-            StaticTuple[BFloat16, 2](BFloat16.MIN, 0.0),
+            StaticTuple[BFloat16, 2](BFloat16.min, 0.0),
             [Float32(1.0), 2.0, 3.0, 4.0, 5.0],
             [Float32(3.0), 6.0, 9.0, 12.0, 15.0],
             ctx,
@@ -427,7 +427,7 @@ def test_reduce() raises:
         reduce_inner_test(
             reduce_max,
             IndexList[2](5, 5),
-            Float16.MIN,
+            Float16.min,
             [Float32(1.0), 2.0, 3.0, 4.0, 5.0],
             ctx,
         )
@@ -435,7 +435,7 @@ def test_reduce() raises:
         fused_reduce_inner_test[2, DType.float16](
             fused_reduce_add_max,
             IndexList[2](5, 3),
-            StaticTuple[Float16, 2](Float16.MIN, 0.0),
+            StaticTuple[Float16, 2](Float16.min, 0.0),
             [Float32(1.0), 2.0, 3.0, 4.0, 5.0],
             [Float32(3.0), 6.0, 9.0, 12.0, 15.0],
             ctx,
@@ -445,14 +445,14 @@ def test_reduce() raises:
         reduce_inner_test(
             reduce_max,
             IndexList[2](5, 5),
-            Int64.MIN,
+            Int64.min,
             [Int64(1), 2, 3, 4, 5],
             ctx,
         )
         fused_reduce_inner_test[2, DType.int64](
             fused_reduce_add_max,
             IndexList[2](5, 3),
-            StaticTuple[Int64, 2](Int64.MIN, 0),
+            StaticTuple[Int64, 2](Int64.min, 0),
             [Float32(1.0), 2.0, 3.0, 4.0, 5.0],
             [Float32(3.0), 6.0, 9.0, 12.0, 15.0],
             ctx,
@@ -462,7 +462,7 @@ def test_reduce() raises:
         reduce_inner_test(
             reduce_max,
             IndexList[2](5, 5),
-            Int64.MIN,
+            Int64.min,
             [
                 Int64(offset),
                 Int64(offset + 1),
@@ -476,7 +476,7 @@ def test_reduce() raises:
         fused_reduce_inner_test[2, DType.int64](
             fused_reduce_add_max,
             IndexList[2](5, 3),
-            StaticTuple[Int64, 2](Int64.MIN, 0),
+            StaticTuple[Int64, 2](Int64.min, 0),
             [
                 Float32(offset),
                 Float32(Float64(offset) + 1.0),
@@ -550,7 +550,7 @@ def test_multiblock_reduce() raises:
         reduce_inner_test[axis=0](
             reduce_max,
             IndexList[1](8192),
-            Float32.MIN,
+            Float32.min,
             [Float32(1.0)],
             ctx,
             offset=1,

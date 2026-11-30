@@ -293,6 +293,139 @@ def explicit_checked_nested_origins_read_only(x: Int)
     pass
 
 
+# CHECK-LABEL: lit.fn @"refined_origin_accesses
+# CHECK-SAME: accesses[mut *[0,0]: [muttoimm *[0,0]], mut *[0,1]: []]
+def refined_origin_accesses(mut x: Int, mut y: Int) __accesses(imm x, none y):
+    pass
+
+
+# CHECK-LABEL: lit.fn @"multiline_refined_origin_accesses
+# CHECK-SAME: accesses[mut=#lit.struct.extract<:!Bool *(0,0), "_mlir_value">, *(0,1): [],
+# CHECK-SAME: mut *[0,0]: [muttoimm *[0,0]]]
+def multiline_refined_origin_accesses[origin: Origin](
+    ref[origin] value: Int, mut other: Int
+) __accesses(
+    none value,
+    imm other,
+):
+    pass
+
+
+comptime RefinedOriginAccesses = def(
+    mut x: Int, mut y: Int
+) thin __accesses(imm x, none y)
+
+
+struct RefinedAccessCarrier[origin: Origin]:
+    var ptr: Pointer[Int, Self.origin]
+
+    def __init__(
+        out self, ptr: Pointer[Int, Self.origin]
+    ) __accesses(none Self.origin):
+        self.ptr = ptr
+
+    def through_value(self) __accesses(none self.origin):
+        pass
+
+    def through_type(self) __accesses(none Self.origin):
+        pass
+
+
+# The argument's immutable convention does not constrain its embedded origin.
+def mutable_embedded_origin_is_not_argument_storage[
+    origin: Origin[mut=True]
+](
+    value: RefinedAccessCarrier[origin],
+) __accesses(mut origin):
+    pass
+
+# Preserve the receiver's origin contract after specializing `Self.origin`.
+def call_refined_receiver_access[origin: Origin](
+    value: RefinedAccessCarrier[origin],
+):
+    value.through_type()
+
+# CHECK-LABEL: lit.fn @"refined_explicit_origin
+# CHECK-SAME: accesses[mut=#lit.struct.extract<:!Bool *(0,0), "_mlir_value">, *(0,1):
+# CHECK-SAME: [imm (mutcast mut=#lit.struct.extract<:!Bool *(0,0), "_mlir_value">, *(0,1))]]
+def refined_explicit_origin[origin: Origin](
+    ptr: Pointer[Int, origin]
+) __accesses(imm origin):
+    pass
+
+
+# CHECK-LABEL: lit.fn @"shared_explicit_origin_access
+# CHECK-SAME: accesses[mut=#lit.struct.extract<:!Bool *(0,0), "_mlir_value">, *(0,1): []]
+def shared_explicit_origin_access[origin: Origin](
+    ref[origin] lhs: Int, ref[origin] rhs: Int
+) __accesses(none origin):
+    pass
+
+
+struct RefinedAccessPoint:
+    var x: Int
+    var y: Int
+
+
+struct NestedRefinedAccessPoint:
+    var point: RefinedAccessPoint
+
+
+def refined_field_accesses(
+    mut point: RefinedAccessPoint
+) __accesses(mut point.x, imm point.y):
+    pass
+
+
+def parenthesized_refined_field_access(
+    mut nested: NestedRefinedAccessPoint
+) __accesses(imm (nested.point).x):
+    pass
+
+
+def refined_read(mut point: RefinedAccessPoint) __accesses(imm point):
+    pass
+
+
+def refined_no_access(mut point: RefinedAccessPoint) __accesses(none point):
+    pass
+
+
+def refined_read_x(
+    mut point: RefinedAccessPoint
+) __accesses(imm point.x):
+    pass
+
+
+def refined_mut_x_read_y(
+    mut point: RefinedAccessPoint
+) __accesses(mut point.x, imm point.y):
+    pass
+
+
+def test_refined_access_function_conversions():
+    # A narrower access contract can substitute for a wider one.
+    comptime read_as_unrestricted: def(
+        mut point: RefinedAccessPoint
+    ) thin = refined_read
+    comptime none_as_read: def(
+        mut point: RefinedAccessPoint
+    ) thin __accesses(imm point) = refined_no_access
+    comptime field_as_whole: def(
+        mut point: RefinedAccessPoint
+    ) thin __accesses(imm point) = refined_read_x
+    # Field refinements can substitute for the unrestricted mutable contract.
+    comptime fields_as_unrestricted: def(
+        mut point: RefinedAccessPoint
+    ) thin = refined_mut_x_read_y
+    # Each field is checked independently, so readonly y satisfies readwrite y.
+    comptime fields_narrow_capability: def(
+        mut point: RefinedAccessPoint
+    ) thin __accesses(
+        mut point.x, mut point.y
+    ) = refined_mut_x_read_y
+
+
 def constrained_nested_origins_read_only[N: Int](x: Int) where N > 0 __accesses(
     "__unsafe_nested_origins_read_only"
 ):

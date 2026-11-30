@@ -23,7 +23,7 @@ comptime _THREADS = 32
 # Every thread runs the initializer, so a shared variable starts uninitialized
 # and only thread 0 writes it.
 def _broadcast_kernel(output: MutPointer[Int32, MutUntrackedOrigin]):
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var value = Array[Int32, 1](uninitialized=True)
     if thread_idx.x == 0:
         value[0] = 42
@@ -67,7 +67,7 @@ def test_shared_var_is_visible_to_all_threads() raises:
 def test_parametric_shared_var() raises:
     with DeviceContext() as ctx:
         var out_device = ctx.enqueue_create_buffer[.int32](_THREADS)
-        ctx.enqueue_function[_broadcast_parametric_kernel[.SHARED]](
+        ctx.enqueue_function[_broadcast_parametric_kernel[.shared]](
             out_device, grid_dim=1, block_dim=_THREADS
         )
         ctx.synchronize()
@@ -79,7 +79,7 @@ def test_parametric_shared_var() raises:
 def test_parametric_generic_var() raises:
     with DeviceContext() as ctx:
         var out_device = ctx.enqueue_create_buffer[.int32](_THREADS)
-        ctx.enqueue_function[_private_parametric_kernel[.GENERIC]](
+        ctx.enqueue_function[_private_parametric_kernel[.generic]](
             out_device, grid_dim=1, block_dim=_THREADS
         )
         ctx.synchronize()

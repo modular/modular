@@ -177,7 +177,7 @@ def fp8_index_kernel[
 
         ref smem_ptr = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[IndexSmemStorage[dtype, num_heads, depth, BN]]()[]
 
@@ -194,7 +194,7 @@ def fp8_index_kernel[
         )
 
         var k_smem_ptr: Pointer[
-            Scalar[dtype], origin_of(k_smem), address_space=.SHARED
+            Scalar[dtype], origin_of(k_smem), address_space=.shared
         ] = k_smem.unsafe_ptr()
 
         var q_ptr = q.ptr_at_offset(
@@ -209,13 +209,13 @@ def fp8_index_kernel[
 
         var q_tile = TileTensor(q_ptr, row_major[num_heads, depth]())
         var q_s_tile = TileTensor(q_s_ptr, row_major[1, num_heads]())
-        var logits = stack_allocation[.float32, .LOCAL](
+        var logits = stack_allocation[.float32, .local](
             row_major[BN // thread_dim_x, num_heads // thread_dim_y]()
         )
-        var q_s_reg_tile = stack_allocation[.float32, .LOCAL](
+        var q_s_reg_tile = stack_allocation[.float32, .local](
             row_major[1, num_heads // thread_dim_y]()
         )
-        var logits_sum = stack_allocation[.float32, .LOCAL](
+        var logits_sum = stack_allocation[.float32, .local](
             row_major[BN // thread_dim_x, 1]()
         )
         var scratch = TileTensor(
@@ -241,7 +241,7 @@ def fp8_index_kernel[
         # num_heads < 16 or depth // simd_width < 8 (e.g. depth == 64).
         comptime q_vecs = num_heads * depth // simd_width
         var q_smem_dst: Pointer[
-            Scalar[dtype], origin_of(q_smem), address_space=.SHARED
+            Scalar[dtype], origin_of(q_smem), address_space=.shared
         ] = q_smem.unsafe_ptr()
         for v in range(Int(tid), q_vecs, num_threads):
             q_smem_dst.unsafe_store(
@@ -540,7 +540,7 @@ def _fp8_index_score_amd_kernel[
         uninitialized=True
     )
     var q_tail_smem = unsafe_stack_allocation[
-        64 * 32, dtype, alignment=128, address_space=.SHARED
+        64 * 32, dtype, alignment=128, address_space=.shared
     ]()
     var qs_frags = Array[SIMD[.float32, 16], BLOCK_M * M_TILES](
         uninitialized=True
@@ -599,7 +599,7 @@ def _fp8_index_score_amd_kernel[
         2 * _AMD_BN_KEY * depth,
         dtype,
         alignment=128,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var key_in_pass, chunk = udivmod(thread_idx.x % 64, CHUNKS_PER_KEY)
 
@@ -667,7 +667,7 @@ def _fp8_index_score_amd_kernel[
                 var ks_ptr = ks_operand.block_paged_ptr[1](
                     UInt32(b), row, UInt32(0), UInt32(0)
                 )
-                key_scale = ks_ptr.unsafe_address_space_cast[.GLOBAL]()[
+                key_scale = ks_ptr.unsafe_address_space_cast[.global]()[
                     col * pool_row_tokens * scale_row_stride
                 ].cast[.float32]()
             else:
@@ -869,7 +869,7 @@ def fp8_index_score_amd[
 
     # A key tile addresses up to 63 columns past the last valid key, and the
     # kernel compares keys in 32 bits.
-    if max_num_keys > Int(Int32.MAX) - (_AMD_BN_KEY - 1):
+    if max_num_keys > Int(Int32.max) - (_AMD_BN_KEY - 1):
         raise Error("the AMD FP8 scorer requires max_num_keys to fit in Int32")
 
     comptime kernel = _fp8_index_score_amd_kernel[

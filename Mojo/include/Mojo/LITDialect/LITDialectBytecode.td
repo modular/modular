@@ -129,12 +129,18 @@ def SymbolAttr : DialectAttribute<(attr
   let cBuilder = "get<$_resultType>(context, $_args)";
 }
 
-def FnMetaOriginDataAttr : DialectAttribute<(attr
+def OriginAccessSetAttr : DialectAttribute<(attr
+  TypedAttr:$root,
+  TypedAttrArray:$accesses
+)>;
+
+def FnOriginMetadataAttr : DialectAttribute<(attr
   VarInt:$numImplicitOriginDecls,
   TypedAttr:$captureOrigins,
   Bool:$definesInteriorOrigins,
   Bool:$isUnsafeNestedOriginsReadOnly,
-  Bool:$isEnforcedNestedOriginsReadOnly
+  Bool:$isEnforcedNestedOriginsReadOnly,
+  ConcreteAttrArray<"OriginAccessSetAttr">:$accessSets
 )> {
   let cBuilder = "get<$_resultType>(context, $_args)";
 }
@@ -298,8 +304,9 @@ def LITDialectAttributes : DialectAttributes<"lit"> {
   let elems = [
     DenseResourceElementsArrayAttr,
     SymbolAttr,
+    OriginAccessSetAttr,
     EllipsisAttr,
-    FnMetaOriginDataAttr,
+    FnOriginMetadataAttr,
     DocStringAttr,
     UnboundMLIROperationAttr,
     UnpackedAttr,

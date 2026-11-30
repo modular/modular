@@ -30,6 +30,7 @@ from max.nn.kv_cache.cache_params import (
     recurrent_leaf,
 )
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
+from max.pipelines.lib.pipeline_stage import PipelineStage
 from transformers import AutoConfig
 
 from .layers.indexer_inputs import indexer_selection_width
@@ -55,6 +56,8 @@ __all__ = [
     "linear_attn_field",
     "recurrent_state_bytes",
     "resolve_layer_types",
+    "stage_layer_types",
+    "stage_slots",
 ]
 
 
@@ -90,6 +93,51 @@ class _KdaDims(NamedTuple):
 def layer_indices(layer_types: Sequence[str], kind: str) -> tuple[int, ...]:
     """Returns the indices of the layers of type ``kind``."""
     return tuple(i for i, t in enumerate(layer_types) if t == kind)
+
+
+def stage_layer_types(
+    layer_types: Sequence[str], stage: PipelineStage | None
+) -> list[str]:
+    """Returns the schedule of the layers one pipeline stage builds.
+
+    The whole schedule without a stage.
+    """
+    if stage is None:
+        return list(layer_types)
+    return [layer_types[i] for i in stage.layers]
+
+
+def stage_slots(
+    layer_types: Sequence[str],
+    kind: str,
+    stage: PipelineStage | None,
+    *,
+    extra_last: int = 0,
+) -> int:
+    """Returns how many ``kind`` layers a stage's caches hold slots for.
+
+    The stages of a pipeline share one KV pool, which needs the same bytes
+    per request in every leaf on every stage. So every stage holds the
+    widest stage's count of ``kind`` layers, and a stage with fewer leaves
+    its spare slots unused. Without a stage, the whole schedule's count.
+
+    Args:
+        layer_types: The whole decoder's schedule.
+        kind: :data:`LINEAR_ATTENTION` or :data:`SPARSE_ATTENTION`.
+        stage: The stage the config builds, or ``None`` for the whole model.
+        extra_last: Slots the last stage holds past its layers: the MTP
+            layer's, which is itself a sparse-MLA layer.
+
+    Raises:
+        ValueError: If the stage does not carry the whole partition.
+    """
+    if stage is None or stage.num_stages == 1:
+        return len(layer_indices(layer_types, kind)) + extra_last
+    counts = [
+        sum(1 for i in layers if layer_types[i] == kind)
+        for layers in stage.stage_ranges
+    ]
+    return max(max(counts), counts[-1] + extra_last)
 
 
 def recurrent_state_bytes(
@@ -205,12 +253,12 @@ def construct_kv_params(
     """
     text_config = get_text_config(huggingface_config)
     layer_types = resolve_layer_types(text_config)
-    num_cached_layers = sum(1 for t in layer_types if t == SPARSE_ATTENTION)
-    if num_cached_layers == 0:
+    if SPARSE_ATTENTION not in layer_types:
         raise ValueError(
             "GLM-5.3-Flash needs at least one sparse-attention layer; "
             f"layer_types resolved to {len(layer_types)} entries with none."
         )
+    num_draft_layers = 0
     if pipeline_config.speculative:
         num_draft_layers = getattr(text_config, "num_nextn_predict_layers", 1)
         if num_draft_layers == 0:
@@ -219,8 +267,19 @@ def construct_kv_params(
                 "checkpoint ships, but this checkpoint declares none "
                 "(num_nextn_predict_layers is 0)."
             )
-        # The MTP draft layer is itself sparse MLA and owns a latent.
-        num_cached_layers += num_draft_layers
+    # A pipeline stage's caches hold only its own layers, padded to the
+    # widest stage's. The MTP draft layer is itself sparse MLA and owns a
+    # latent, on the last stage; a stage built without the speculative
+    # config learns the slot from the partition.
+    stage = getattr(pipeline_config.model, "pipeline_stage", None)
+    if not isinstance(stage, PipelineStage):
+        stage = None
+    num_cached_layers = stage_slots(
+        layer_types,
+        SPARSE_ATTENTION,
+        stage,
+        extra_last=max(num_draft_layers, stage.draft_slots if stage else 0),
+    )
 
     speculative_method = None
     num_draft_tokens = 0
@@ -307,7 +366,7 @@ def construct_kv_params(
         MLA_CACHE_KEY: mla_kv_params,
         INDEXER_CACHE_KEY: indexer_kv_params,
     }
-    num_kda_layers = sum(1 for t in layer_types if t == LINEAR_ATTENTION)
+    num_kda_layers = stage_slots(layer_types, LINEAR_ATTENTION, stage)
     if num_kda_layers:
         kda_dims = declared_kda_dims(text_config)
         # A leaf of zero bytes would be a page the pool cannot tile, so a

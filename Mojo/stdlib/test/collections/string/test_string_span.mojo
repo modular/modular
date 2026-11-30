@@ -527,13 +527,13 @@ def test_find_compile_time() raises:
 def test_find_mstdl_2258() raises:
     # Bug - when searching for a needle with the following conditions:
     # - needle length is longer than the SIMD width
-    # - the haystack prefix is larger than UInt16.MAX
+    # - the haystack prefix is larger than UInt16.max
     # - the haystack postfix is at least as long as the SIMD width
     # then the search would fail due to integer overflow in offset calculation.
     comptime simd_width = simd_width_of[DType.bool]()
 
     var needle = "z" * (simd_width + 1)
-    var prefix = "a" * (Int(UInt16.MAX) + 1)
+    var prefix = "a" * (Int(UInt16.max) + 1)
     var postfix = "a" * simd_width
     var haystack = prefix + needle + postfix
 
@@ -985,10 +985,10 @@ def test_startswith_endswith_no_match_long() raises:
     assert_false(long.endswith("hij", start=-2))
 
     # Must fail the bounds check rather than overflow it.
-    assert_false(long.startswith("abc", start=Int.MAX))
-    assert_false(long.startswith("", start=Int.MAX))
-    assert_false(long.endswith("hij", start=Int.MAX))
-    assert_false(long.endswith("", start=Int.MAX))
+    assert_false(long.startswith("abc", start=Int.max))
+    assert_false(long.startswith("", start=Int.max))
+    assert_false(long.endswith("hij", start=Int.max))
+    assert_false(long.endswith("", start=Int.max))
 
 
 def test_startswith_endswith_explicit_end() raises:
@@ -1007,8 +1007,8 @@ def test_startswith_endswith_explicit_end() raises:
     assert_true(s.endswith("o", start=0, end=-1))
     assert_true(s.startswith("hello", start=0, end=-1))
 
-    assert_true(s.startswith("hello", start=0, end=Int.MAX))
-    assert_true(s.endswith("hello", start=0, end=Int.MAX))
+    assert_true(s.startswith("hello", start=0, end=Int.max))
+    assert_true(s.endswith("hello", start=0, end=Int.max))
     assert_false(s.startswith("h", start=4, end=2))
     assert_false(s.startswith("", start=99, end=100))
     assert_false(s.endswith("", start=99, end=100))
@@ -1398,7 +1398,7 @@ def test_grapheme_indexing() raises:
 
 
 def test_string_span_niche() raises:
-    assert_equal(StaticString.niche_count(), Int.MAX)
+    assert_equal(StaticString.niche_count(), Int.max)
     assert_equal(size_of[Optional[StaticString]](), size_of[StaticString]())
     check_niches[StaticString]()
 

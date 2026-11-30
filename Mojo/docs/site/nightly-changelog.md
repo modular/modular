@@ -266,8 +266,8 @@ This version is still a work in progress.
 
 ## Library changes
 
-- The following enum-like types now use `snake_case` member names. The
-  uppercase names remain as deprecated aliases:
+- The following types now use `snake_case` member names. The uppercase names
+  remain as deprecated aliases:
 
   - `Ordering`: `not_atomic`, `unordered`, `relaxed`, `acquire`, `release`,
     `acquire_release`, and `sequential`.
@@ -278,6 +278,20 @@ This version is still a work in progress.
   - `Level` in `std.logger`: `notset`, `trace`, `debug`, `info`, `warning`,
     `error`, and `critical`.
   - `TestResult` in `std.testing.suite`: `pass`, `fail`, and `skip`.
+  - `Mode` in `std.benchmark`: `benchmark` and `test`.
+  - `PrefetchLocality`, `PrefetchRW`, and `PrefetchCache` in `std.sys`:
+    `none`, `low`, `medium`, `high`, `read`, `write`, `instruction`, and
+    `data`.
+  - `AddressSpace`: `generic`, `global`, `shared`, `constant`, `local`,
+    `shared_cluster`, and `buffer_resource`. Although `global` is a
+    keyword, you can write `AddressSpace.global` and `.global` without
+    backticks. Match patterns still use the uppercase names, as in
+    `case .SHARED:`.
+  - `SIMD`: `max`, `min`, `max_finite`, and `min_finite`. Every scalar alias
+    has them too, as in `Int.max` and `Float32.max_finite`.
+  - `Bool`: `max` and `min`.
+  - `String`: `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`,
+    `digits`, `hex_digits`, `oct_digits`, `punctuation`, and `printable`.
 
 - An optional mutable pointer now implicitly converts to an optional
   immutable pointer, as `Pointer` does.

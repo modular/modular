@@ -298,7 +298,7 @@ struct DispatchCase[n_ranks: Int, max_tokens: Int, mxfp8: Bool]:
         for r in range(Self.n_ranks):
             var ctx = self.ctxs[r]
             ctx.enqueue_memset(self.counters[r], Int32(0))
-            ctx.enqueue_memset(self.recv_count[r], UInt64.MAX_FINITE)
+            ctx.enqueue_memset(self.recv_count[r], UInt64.max_finite)
             ctx.enqueue_memset(
                 self.codes[r].create_sub_buffer[.uint8](
                     0, Self.max_recv * Self.code_bytes

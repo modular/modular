@@ -97,7 +97,7 @@ def _code_digest[origin: ImmOrigin](code: StringSpan[origin=origin]) -> UInt64:
     return hash_bytes(code.as_bytes())
 
 
-comptime MEMORY_UNKNOWN = UInt64.MAX
+comptime MEMORY_UNKNOWN = UInt64.max
 """The free byte count `Context.get_memory_info` reports when the device can't
 measure its free memory; mirrors `M_DRIVER_MEMORY_UNKNOWN`."""
 

@@ -404,7 +404,7 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
             value: The numeric error code.
         """
         assert (
-            0 <= value <= Int(c_int.MAX)
+            0 <= value <= Int(c_int.max)
         ), "constructed ErrNo from an `Int` out of range of `c_int`"
         self.value = c_int(value)
 

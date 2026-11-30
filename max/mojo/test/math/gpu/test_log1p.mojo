@@ -34,14 +34,14 @@ def _ulp_diff[
     """Returns same-sign finite ULP distance, or rejects class/sign mismatches.
     """
     if isnan(want) or isnan(got):
-        return 0 if isnan(want) and isnan(got) else Int.MAX
+        return 0 if isnan(want) and isnan(got) else Int.max
     var got_bits = got.to_bits().cast[.uint64]()
     var want_bits = want.to_bits().cast[.uint64]()
     if isinf(want) or isinf(got):
-        return 0 if got_bits == want_bits else Int.MAX
+        return 0 if got_bits == want_bits else Int.max
     comptime sign_mask = UInt64(1) << UInt64(bit_width_of[dtype]() - 1)
     if (got_bits & sign_mask) != (want_bits & sign_mask):
-        return Int.MAX
+        return Int.max
     # Same-sign finite magnitudes fit in Int, even for float64.
     var got_magnitude = got_bits & (sign_mask - 1)
     var want_magnitude = want_bits & (sign_mask - 1)
@@ -57,17 +57,17 @@ def _test_ulp_diff[dtype: DType]() raises where dtype.is_floating_point():
     var quiet_nan = nan[dtype]()
     assert_equal(_ulp_diff(positive_inf, positive_inf), 0)
     assert_equal(_ulp_diff(-positive_inf, -positive_inf), 0)
-    assert_equal(_ulp_diff(T.MAX_FINITE, positive_inf), Int.MAX)
-    assert_equal(_ulp_diff(positive_inf, T.MAX_FINITE), Int.MAX)
-    assert_equal(_ulp_diff(T.MIN_FINITE, -positive_inf), Int.MAX)
-    assert_equal(_ulp_diff(-positive_inf, positive_inf), Int.MAX)
+    assert_equal(_ulp_diff(T.max_finite, positive_inf), Int.max)
+    assert_equal(_ulp_diff(positive_inf, T.max_finite), Int.max)
+    assert_equal(_ulp_diff(T.min_finite, -positive_inf), Int.max)
+    assert_equal(_ulp_diff(-positive_inf, positive_inf), Int.max)
     assert_equal(_ulp_diff(quiet_nan, quiet_nan), 0)
-    assert_equal(_ulp_diff(quiet_nan, T(1)), Int.MAX)
-    assert_equal(_ulp_diff(T(1), quiet_nan), Int.MAX)
+    assert_equal(_ulp_diff(quiet_nan, T(1)), Int.max)
+    assert_equal(_ulp_diff(T(1), quiet_nan), Int.max)
     assert_equal(_ulp_diff(T(0), T(0)), 0)
     assert_equal(_ulp_diff(T(-0.0), T(-0.0)), 0)
-    assert_equal(_ulp_diff(T(-0.0), T(0)), Int.MAX)
-    assert_equal(_ulp_diff(T(-1), T(1)), Int.MAX)
+    assert_equal(_ulp_diff(T(-0.0), T(0)), Int.max)
+    assert_equal(_ulp_diff(T(-1), T(1)), Int.max)
     var next_one = T(from_bits=T(1).to_bits() + 1)
     assert_equal(_ulp_diff(next_one, T(1)), 1)
     assert_equal(_ulp_diff(T(1), next_one), 1)
@@ -83,10 +83,10 @@ def test_ulp_diff() raises:
     _test_ulp_diff[.float32]()
     _test_ulp_diff[.float16]()
     _test_ulp_diff[.bfloat16]()
-    # The old signed subtraction wrapped to Int.MIN for this pair.
+    # The old signed subtraction wrapped to Int.min for this pair.
     var want = Float64(from_bits=0xC000A2B23F3BAB73)
     var got = Float64(from_bits=0x3FFF5D4DC0C4548D)
-    assert_equal(_ulp_diff(got, want), Int.MAX)
+    assert_equal(_ulp_diff(got, want), Int.max)
 
 
 def _inputs[
@@ -126,8 +126,8 @@ def _inputs[
     xs.append(T(-1))
     xs.append(T(-2))
     xs.append(T(1))
-    xs.append(T.MAX_FINITE)
-    xs.append(T.MIN_FINITE)
+    xs.append(T.max_finite)
+    xs.append(T.min_finite)
     return xs^
 
 

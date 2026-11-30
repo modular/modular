@@ -783,12 +783,12 @@ struct Observable[
         """Returns the number of niche values available.
 
         Uses `_always_zero` (which is always `0` in a live instance) to store
-        niche indices as non-zero bytes, giving `Byte.MAX - 1` possible niches.
+        niche indices as non-zero bytes, giving `Byte.max - 1` possible niches.
 
         Returns:
-            `Byte.MAX - 1`.
+            `Byte.max - 1`.
         """
-        return Int(Byte.MAX - 1)
+        return Int(Byte.max - 1)
 
     @staticmethod
     def write_niche[

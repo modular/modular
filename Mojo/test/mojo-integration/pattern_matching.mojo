@@ -103,6 +103,14 @@ def describe_guard_optional(opt: Optional[Int]) -> String:
     return String("some:", value)
 
 
+def mutate_guard_ref() -> Int:
+    var maybe: Optional[List[Int]] = List[Int]()
+    guard case .Some(ref value) = maybe else:
+        return -1
+    value.append(42)
+    return len(value)
+
+
 def classify_if_clauses(enabled: Bool, opt: Optional[Int]) -> String:
     if enabled; case .Some(value) = opt; value > 0:
         return String("positive:", value)
@@ -116,6 +124,19 @@ def describe_guard_clauses(enabled: Bool, opt: Optional[Int]) -> String:
     guard enabled; case .Some(value) = opt; value > 0 else:
         return "unavailable"
     return String("positive:", value)
+
+
+def guard_irrefutable_later_clause(enabled: Bool, value: Int) -> Int:
+    guard enabled; case var result = value else:
+        return -1
+    return result + 1
+
+
+def if_irrefutable_later_clause(enabled: Bool, value: Int) -> Int:
+    if enabled; case var result = value:
+        return result + 1
+    else:
+        return -1
 
 
 def handle_multiple_errors(first: Bool) -> String:
@@ -151,6 +172,22 @@ def take_transferred_linear_payload_pair() -> Int:
     var second = LinearPayload(41)
     var (left, right) = (first^, second^)
     return left^.take() + right^.take()
+
+
+def make_string_pair() -> Tuple[String, String]:
+    return "a", "b"
+
+
+def exercise_mixed_tuple_bindings():
+    match make_string_pair():
+        case (var owned, ref reference):
+            print("mixed match:", owned, reference)
+
+    (ref reference, var owned) = make_string_pair()
+    print("mixed destructure:", reference, owned)
+
+    for (ref index), (var item) in enumerate([7, 8]):
+        print("mixed loop:", index, item)
 
 
 def classify_int(x: Int) -> String:
@@ -337,6 +374,19 @@ def take_if_case_tuple_linear_payload() -> Int:
         return payload^.take()
 
 
+def pop_optional_linear_payload(mut count: Int) -> Optional[LinearPayload]:
+    if count == 0:
+        return None
+    count -= 1
+    return LinearPayload(count)
+
+
+def consume_while_case_optional_linear_payload():
+    var count = 2
+    while case .Some(var payload) = pop_optional_linear_payload(count):
+        print("while-case-moved-linear:", payload^.take())
+
+
 def classify_while_case(var pair: Tuple[Int, Int]) -> String:
     var result = String("miss")
     while case ((0, value) | (value, 1)) as matched = pair:
@@ -460,6 +510,8 @@ def test_guard():
     print(describe_guard_optional(Optional(42)))
     # CHECK: none
     print(describe_guard_optional(Optional[Int](None)))
+    # CHECK: 1
+    print(mutate_guard_ref())
 
 
 def test_conditional_clauses():
@@ -479,6 +531,15 @@ def test_conditional_clauses():
     print(describe_guard_clauses(True, Optional(0)))
     # CHECK: unavailable
     print(describe_guard_clauses(False, Optional(4)))
+
+    # CHECK: 4
+    print(guard_irrefutable_later_clause(True, 3))
+    # CHECK: -1
+    print(guard_irrefutable_later_clause(False, 3))
+    # CHECK: 4
+    print(if_irrefutable_later_clause(True, 3))
+    # CHECK: -1
+    print(if_irrefutable_later_clause(False, 3))
 
     # CHECK: integer
     print(classify_comptime_if_clauses[Int, True]())
@@ -537,6 +598,12 @@ def test_tuples_and_structs():
     print(classify_point(Point(0, 8)))
     # CHECK: point:9,1
     print(classify_point(Point(9, 1)))
+
+    # CHECK: mixed match: a b
+    # CHECK-NEXT: mixed destructure: a b
+    # CHECK-NEXT: mixed loop: 0 7
+    # CHECK-NEXT: mixed loop: 1 8
+    exercise_mixed_tuple_bindings()
 
 
 def test_lists():
@@ -688,6 +755,10 @@ def test_while_case():
     print(classify_while_case_break((0, 5)))
     # CHECK: miss:done
     print(classify_while_case_break((4, 4)))
+
+    # CHECK: while-case-moved-linear: 1
+    # CHECK-NEXT: while-case-moved-linear: 0
+    consume_while_case_optional_linear_payload()
 
 
 def test_comptime_match():

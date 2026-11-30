@@ -1327,9 +1327,9 @@ struct StringSpan[origin: ImmOrigin](
 
         var s = StringSpan("abc")
         var iter = s.codepoints()
-        assert_equal(iter.__next__(), Codepoint.ord("a"))
-        assert_equal(iter.__next__(), Codepoint.ord("b"))
-        assert_equal(iter.__next__(), Codepoint.ord("c"))
+        assert_equal(iter.__next__(), Codepoint("a"))
+        assert_equal(iter.__next__(), Codepoint("b"))
+        assert_equal(iter.__next__(), Codepoint("c"))
         with assert_raises():
             _ = iter.__next__() # raises StopIteration
         ```
@@ -1345,7 +1345,7 @@ struct StringSpan[origin: ImmOrigin](
         assert_equal(s.byte_length(), 3)
 
         var iter = s.codepoints()
-        assert_equal(iter.__next__(), Codepoint.ord("a"))
+        assert_equal(iter.__next__(), Codepoint("a"))
          # U+0301 Combining Acute Accent
         assert_equal(iter.__next__().to_u32(), 0x0301)
         with assert_raises():
@@ -2639,7 +2639,7 @@ def _affix_matches[
     var start_byte = _normalize_affix_bound(start, length)
     if end == -1:
         var affix_length = affix.byte_length()
-        # Subtract, don't add: the sum overflows near `Int.MAX`.
+        # Subtract, don't add: the sum overflows near `Int.max`.
         if start_byte > length - affix_length:
             return False
         if affix_length == 0:
@@ -2673,7 +2673,7 @@ def _affix_matches[
 
 
 @inline(.always)
-def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.MAX) -> Int:
+def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.max) -> Int:
     """Get the length of a null-terminated string from a pointer.
 
     Args:

@@ -11,6 +11,6 @@
   },
   "verdict": "PASS",
   "oracle": "ref",
-  "detail": "empty non-inner axis, argmax: 256 output rows with no candidate each, which the tier picker sends to the tiled tier. Its rowwise.pjoin no-ops, so the entry point's emit must fold the Int64.MAX identity to index 0 itself -- it escaped as a tensor value before.",
+  "detail": "empty non-inner axis, argmax: 256 output rows with no candidate each, which the tier picker sends to the tiled tier. Its rowwise.pjoin no-ops, so the entry point's emit must fold the Int64.max identity to index 0 itself -- it escaped as a tensor value before.",
   "findings": []
 }

@@ -94,11 +94,11 @@ from extensibility import (
 def generic_fused_qkv_matmul_kv_cache_bshd_paged[
     dtype: DType,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     output: TileTensor[mut=True, dtype, ...],
     ctx: DeviceContext,
 ) raises:
@@ -167,11 +167,11 @@ def _fused_qkv_matmul_kv_cache[
     cache_t: KVCacheT,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     output: TileTensor[mut=True, dtype, ...],
     context: DeviceContext,
 ) raises:
@@ -211,11 +211,11 @@ def _fused_qkv_matmul_kv_cache_impl[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     output: TileTensor[mut=True, dtype, ...],
     context: DeviceContext,
 ) raises:
@@ -318,8 +318,8 @@ def _matmul_common[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     context: DeviceContext,
 ) raises:
@@ -378,12 +378,12 @@ def generic_flash_attention_kv_cache_padded[
     local_window_size: Int = -1,
     num_heads: Int = -1,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     scale: Float32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ) raises:
@@ -438,12 +438,12 @@ def _flash_attention_dispatch[
     mask_str: StaticString,
     local_window_size: Int = -1,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_cache: collection_t,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     scale: Float32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ) raises:
@@ -880,7 +880,7 @@ def _fused_qk_rms_norm_rope_process_row[
     comptime smem_align = align_of[SIMD[accum_type, simd_width]]()
     var s_norm = stack_allocation[
         accum_type,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=smem_align,
     ](row_major[head_dim]())
     if idx < num_cols:
@@ -1931,7 +1931,7 @@ def nvfp4_kv_write_row[
         )
         var s_norm = stack_allocation[
             accum_type,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=align_of[SIMD[accum_type, simd_width]](),
         ](row_major[head_dim]())
         if active:
@@ -1942,7 +1942,7 @@ def nvfp4_kv_write_row[
         # so the roped row is staged again to hand every thread back the
         # contiguous slice it quantizes.
         var s_row = stack_allocation[
-            dtype, address_space=.SHARED, alignment=vec_align
+            dtype, address_space=.shared, alignment=vec_align
         ](row_major[head_dim]())
         if active:
             comptime if interleaved:
@@ -3480,21 +3480,21 @@ def generic_get_paged_cache[
 def generic_get_paged_cache[
     v_head_size: Int = -1,
 ](
-    blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
+    blocks: TileTensor[mut=True, address_space=.generic, ...],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_prompt_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_cache_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     out result: PagedKVCacheCollection[
         blocks.dtype,
@@ -3718,31 +3718,31 @@ def generic_get_paged_cache_with_scales[
 
 
 def generic_get_paged_cache_with_scales(
-    blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
+    blocks: TileTensor[mut=True, address_space=.generic, ...],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_prompt_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_cache_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
-    scales: TileTensor[mut=True, address_space=.GENERIC, ...],
+    scales: TileTensor[mut=True, address_space=.generic, ...],
     scales_page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     scales_lookup_table: TileTensor[
         mut=False,
         DType.uint32,
         origin=lookup_table.origin,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     out result: PagedKVCacheCollection[
@@ -3890,11 +3890,11 @@ def generic_get_paged_cache_with_scales(
 def paged_cache_rows[
     v_head_size: Int = -1,
 ](
-    blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
-    page_stride: TileTensor[DType.int64, address_space=.GENERIC, ...],
-    cache_lengths: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    split_args: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    blocks: TileTensor[mut=True, address_space=.generic, ...],
+    page_stride: TileTensor[DType.int64, address_space=.generic, ...],
+    cache_lengths: TileTensor[DType.uint32, address_space=.generic, ...],
+    lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
+    split_args: TileTensor[DType.uint32, address_space=.generic, ...],
     first_row: Int,
     num_rows: Int,
     max_lengths_slot: Int,

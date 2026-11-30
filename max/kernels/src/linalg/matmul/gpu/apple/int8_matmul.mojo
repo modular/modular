@@ -1094,7 +1094,7 @@ def _threadgroup_max[nthreads: Int](val: Float32) -> Float32:
     broadcasts the max back through SMEM. `nthreads` is small (64) so the linear
     reduction is cheap and needs no tree.
     """
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s_storage = Array[Float32, nthreads](uninitialized=True)
     var s = s_storage.unsafe_ptr()
     var tid = thread_idx.x

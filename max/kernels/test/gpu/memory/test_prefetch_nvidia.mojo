@@ -29,14 +29,14 @@ def _kernel[
     data: MutPointer[Float32, data_origin],
     output: MutPointer[Float32, output_origin],
 ):
-    var shared = stack_allocation[_N, Float32, address_space=.SHARED]()
-    var local = stack_allocation[_N, Float32, address_space=.LOCAL]()
+    var shared = stack_allocation[_N, Float32, address_space=.shared]()
+    var local = stack_allocation[_N, Float32, address_space=.local]()
     for i in range(_N):
         shared[i] = data[i]
         local[i] = data[i] * 2
 
     prefetch(data)
-    prefetch(data.unsafe_address_space_cast[.GLOBAL]())
+    prefetch(data.unsafe_address_space_cast[.global]())
     prefetch(shared)
     prefetch(local)
 

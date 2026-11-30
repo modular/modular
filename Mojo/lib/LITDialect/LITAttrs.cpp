@@ -20,6 +20,7 @@
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITTypes.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 #include "Support/STLExtras.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -44,7 +45,52 @@ void LITDialect::registerAttributes() {
 }
 
 //===----------------------------------------------------------------------===//
-// FnMetaOriginDataAttr
+// OriginAccessSetAttr
+//===----------------------------------------------------------------------===//
+
+LogicalResult
+OriginAccessSetAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                            TypedAttr root, ArrayRef<TypedAttr> accesses) {
+  auto containsUnsupportedOrigin = [](TypedAttr origin) {
+    bool result = false;
+    origin.walk([&](Attribute attr) {
+      result |= sugarIsa<AnyOriginAttr, OriginUnionAttr, OriginSubtreeAttr,
+                         InteriorOriginAttr>(attr);
+    });
+    return result;
+  };
+
+  // Source-level checking rejects unsupported origins before constructing an
+  // access set. Parameter evaluation can later replace a valid origin
+  // parameter with `#lit.any.origin` while evaluating an otherwise generic
+  // function type. That incomplete specialization cannot be checked here;
+  // keep the set until it is either fully specialized or discarded.
+  if (containsUnsupportedOrigin(root) ||
+      llvm::any_of(accesses, containsUnsupportedOrigin))
+    return success();
+
+  auto isSupportedOrigin = [](TypedAttr origin) {
+    return isa<OriginType>(origin.getType()) &&
+           !sugarIsa<AnyOriginAttr, OriginUnionAttr, OriginSubtreeAttr,
+                     InteriorOriginAttr>(origin);
+  };
+  if (!isSupportedOrigin(root))
+    return emitError() << "access root must be a supported `!lit.origin` value";
+  for (auto [index, access] : llvm::enumerate(accesses)) {
+    if (!isSupportedOrigin(access))
+      return emitError() << "access must be a supported `!lit.origin` value";
+    if (!isUnspecializedOriginWithin(access, root))
+      return emitError() << "access must be contained within its origin root";
+    for (TypedAttr previous : accesses.take_front(index)) {
+      if (originsOverlap(access, previous))
+        return emitError() << "origin access set contains overlapping accesses";
+    }
+  }
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// FnOriginMetadataAttr
 //===----------------------------------------------------------------------===//
 
 static ParseResult parseCaptureOrigins(AsmParser &p, TypedAttr &origins) {
@@ -63,25 +109,27 @@ static void printCaptureOrigins(AsmPrinter &p, TypedAttr origins) {
   printParamValue(p, origins);
 }
 
-FnMetaOriginDataAttr FnMetaOriginDataAttr::get(MLIRContext *context) {
-  return FnMetaOriginDataAttr::get(
+FnOriginMetadataAttr FnOriginMetadataAttr::get(MLIRContext *context) {
+  return FnOriginMetadataAttr::get(
       context, /*numImplicitOriginDecls=*/0,
       /*captureOrigins=*/OriginSetAttr::get(context, {}),
       /*definesInteriorOrigins=*/false,
       /*isUnsafeNestedOriginsReadOnly=*/false,
-      /*isEnforcedNestedOriginsReadOnly=*/false);
+      /*isEnforcedNestedOriginsReadOnly=*/false,
+      /*accessSets=*/{});
 }
 
-FnMetaOriginDataAttr
-FnMetaOriginDataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
+FnOriginMetadataAttr
+FnOriginMetadataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
                           TypedAttr captureOrigins, bool definesInteriorOrigins,
                           bool isUnsafeNestedOriginsReadOnly,
-                          bool isEnforcedNestedOriginsReadOnly) {
+                          bool isEnforcedNestedOriginsReadOnly,
+                          ArrayRef<OriginAccessSetAttr> accessSets) {
   if (!captureOrigins)
     captureOrigins = OriginSetAttr::get(ctx, {});
   return Base::get(ctx, numImplicitOriginDecls, captureOrigins,
                    definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-                   isEnforcedNestedOriginsReadOnly);
+                   isEnforcedNestedOriginsReadOnly, accessSets);
 }
 
 SmallVector<VariadicKind>
@@ -109,7 +157,7 @@ LIT::getContextualVariadicParams(ArrayRef<Operation *> ops) {
   return variadics;
 }
 
-LogicalResult FnMetaOriginDataAttr::verifyFuncType(
+LogicalResult FnOriginMetadataAttr::verifyFuncType(
     function_ref<InFlightDiagnostic()> emitError, FunctionType values,
     ArrayRef<ArgConvention> argConventions, FnEffects effects) const {
   // Verify input conventions.
@@ -145,11 +193,16 @@ LogicalResult FnMetaOriginDataAttr::verifyFuncType(
     }
   }
 
+  for (auto [index, accessSet] : llvm::enumerate(getAccessSets()))
+    for (OriginAccessSetAttr previous : getAccessSets().take_front(index))
+      if (isEqualCanon(accessSet.getRoot(), previous.getRoot()))
+        return emitError() << "origin has multiple refined access sets";
+
   return success();
 }
 
-FnMetaOriginDataAttr
-FnMetaOriginDataAttr::addCaptureOrigins(TypedAttr origins) {
+FnOriginMetadataAttr
+FnOriginMetadataAttr::addCaptureOrigins(TypedAttr origins) {
   auto type = OriginType::get(getContext(), /*isMutable=*/true);
   SmallVector<TypedAttr> originUnion{
       OriginSetUnionAttr::get(getCaptureOrigins(), type),
@@ -157,10 +210,10 @@ FnMetaOriginDataAttr::addCaptureOrigins(TypedAttr origins) {
   return get(getContext(), getNumImplicitOriginDecls(),
              OriginSetAttr::get(getContext(), originUnion),
              getDefinesInteriorOrigins(), getIsUnsafeNestedOriginsReadOnly(),
-             getIsEnforcedNestedOriginsReadOnly());
+             getIsEnforcedNestedOriginsReadOnly(), getAccessSets());
 }
 
-void FnMetaOriginDataAttr::printFuncTypeBody(AsmPrinter &p,
+void FnOriginMetadataAttr::printFuncTypeBody(AsmPrinter &p,
                                              FuncType sig) const {
 
   p << '<';
@@ -168,18 +221,18 @@ void FnMetaOriginDataAttr::printFuncTypeBody(AsmPrinter &p,
   p << '>';
 }
 
-void FnMetaOriginDataAttr::printFuncType(AsmPrinter &p, FuncType sig) const {
+void FnOriginMetadataAttr::printFuncType(AsmPrinter &p, FuncType sig) const {
   p << "!lit.fn";
   printFuncTypeBody(p, sig);
 }
 
-void FnMetaOriginDataAttr::printFuncTypeInline(AsmPrinter &p,
+void FnOriginMetadataAttr::printFuncTypeInline(AsmPrinter &p,
                                                FuncType sig) const {
   printFnType(p, sig);
 }
 
-bool FnMetaOriginDataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
-  auto other = ::dyn_cast<FnMetaOriginDataAttr>(otherMetadata);
+bool FnOriginMetadataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
+  auto other = ::dyn_cast<FnOriginMetadataAttr>(otherMetadata);
   if (!other)
     return false;
 
@@ -189,7 +242,8 @@ bool FnMetaOriginDataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
              other.getIsUnsafeNestedOriginsReadOnly() &&
          getDefinesInteriorOrigins() == other.getDefinesInteriorOrigins() &&
          getIsEnforcedNestedOriginsReadOnly() ==
-             other.getIsEnforcedNestedOriginsReadOnly();
+             other.getIsEnforcedNestedOriginsReadOnly() &&
+         getAccessSets() == other.getAccessSets();
 }
 
 //===----------------------------------------------------------------------===//

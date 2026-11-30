@@ -68,7 +68,7 @@ from .module import (
 )
 from .norm import GemmaRMSNorm, GroupNorm, LayerNorm, RMSNorm
 from .rope import RotaryEmbedding, TransposedRotaryEmbedding
-from .sequential import ModuleList, Sequential
+from .sequential import ModuleDict, ModuleList, Sequential
 from .transparent_module import TransparentModule
 
 __all__ = [
@@ -81,6 +81,7 @@ __all__ = [
     "Linear",
     "LoRA",
     "Module",
+    "ModuleDict",
     "ModuleList",
     "PinnedDeviceTensor",
     "RMSNorm",

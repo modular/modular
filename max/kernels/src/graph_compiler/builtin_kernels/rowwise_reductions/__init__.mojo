@@ -39,7 +39,7 @@ from builtin_kernels.monoids import (
 def _in_range_indices[
     width: Int
 ](indices: SIMD[.int64, width]) -> SIMD[.int64, width]:
-    """Folds the `Int64.MAX` identity index to 0 in every lane.
+    """Folds the `Int64.max` identity index to 0 in every lane.
 
     `ArgMax`/`ArgMin` finalize through `_in_range_index` in the tiers whose
     `rowwise.pjoin` runs the monoid's `join_parallel` (warp, block, split-K).
@@ -60,7 +60,7 @@ def _in_range_indices[
     Returns:
         `indices` with every identity lane replaced by 0.
     """
-    return indices.eq(SIMD[.int64, width](Int64.MAX)).select(
+    return indices.eq(SIMD[.int64, width](Int64.max)).select(
         SIMD[.int64, width](0), indices
     )
 

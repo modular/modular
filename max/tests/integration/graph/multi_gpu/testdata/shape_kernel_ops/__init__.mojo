@@ -44,7 +44,7 @@ def _shape_kernel[
     n_dev: Int32,
 ):
     var smem = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]().unsafe_bitcast[Float32]()
     var n = Int(n_dev)
     var tid = global_idx.x

@@ -67,7 +67,7 @@ trait HalLauncher:
 struct DefaultHalLauncher(HalLauncher):
     """Launches grid/block configs with the packed argument slots.
 
-    A launch whose grid or block has a component outside `[1, Int32.MAX]`
+    A launch whose grid or block has a component outside `[1, Int32.max]`
     raises. Any other kind of config fails to compile.
     """
 
@@ -125,11 +125,11 @@ def _check_dims_in_range(dim: Dim, name: StaticString) raises HALError:
 def _check_dim_in_range(
     value: Int, name: StaticString, axis: StaticString
 ) raises HALError:
-    if value <= 0 or value > Int(Int32.MAX):
+    if value <= 0 or value > Int(Int32.max):
         raise HALError(
             STATUS_INVALID_ARG,
             message=String(
-                name, ".", axis, " must be in [1, Int32.MAX], but it is ", value
+                name, ".", axis, " must be in [1, Int32.max], but it is ", value
             ),
         )
 

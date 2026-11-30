@@ -26,6 +26,7 @@
 #include "Mojo/KGENDialect/PropositionFold.h"
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITTypes.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 #include "Support/Compiler/OperationUtils.h"
 #include "Support/MDialect/ParserUtils.h"
 #include "mlir/AsmParser/AsmParser.h"
@@ -334,6 +335,103 @@ InteriorOriginAttr LIT::getInteriorForSubtreeOrigin(OriginSubtreeAttr subtree) {
   return cast<InteriorOriginAttr>(result);
 }
 
+std::optional<bool> LIT::getDefaultArgumentAccess(ArgConvention convention) {
+  switch (convention) {
+  // Immutable and shared references permit reads.
+  case ArgConvention::ImmReg:
+  case ArgConvention::ImmMem:
+  case ArgConvention::Ref:
+  case ArgConvention::PackImmMem:
+    return false;
+  // Exclusive references permit reads and writes.
+  case ArgConvention::Mut:
+  case ArgConvention::MutRef:
+  case ArgConvention::PackMut:
+    return true;
+  // Owned and compiler-generated slots cannot have access refinements.
+  case ArgConvention::OwnedReg:
+  case ArgConvention::OwnedMem:
+  case ArgConvention::DeinitMem:
+  case ArgConvention::ByRefResult:
+  case ArgConvention::ByRefError:
+  case ArgConvention::PackOwnedMem:
+  case ArgConvention::Unresolved:
+    return std::nullopt;
+  }
+  llvm_unreachable("unknown argument convention");
+}
+
+// Return the set whose root matches `root`, or null when that root retains its
+// default access.
+static OriginAccessSetAttr findAccessSet(FuncType type, TypedAttr root) {
+  auto metadata = cast<FnOriginMetadataAttr>(type.getMetadata());
+  for (OriginAccessSetAttr set : metadata.getAccessSets())
+    if (isEqualCanon(set.getRoot(), root))
+      return set;
+  return {};
+}
+
+// Return whether one effective access is permitted by an expected access.
+static bool isAccessSubset(TypedAttr actual, TypedAttr expected) {
+  bool actualIsMutable =
+      cast<OriginType>(actual.getType()).isMutableKnown(true);
+  bool expectedIsMutable =
+      cast<OriginType>(expected.getType()).isMutableKnown(true);
+  return (!actualIsMutable || expectedIsMutable) &&
+         isUnspecializedOriginWithin(OriginMutCastAttr::strip(actual),
+                                     OriginMutCastAttr::strip(expected));
+}
+
+bool LIT::areArgumentAccessesSubtype(FuncType actual, size_t actualIndex,
+                                     FuncType expected, size_t expectedIndex) {
+  auto actualRef = dyn_cast<RefType>(actual.getArgument(actualIndex));
+  auto expectedRef = dyn_cast<RefType>(expected.getArgument(expectedIndex));
+
+  for (OriginAccessSetAttr expectedSet :
+       cast<FnOriginMetadataAttr>(expected.getMetadata()).getAccessSets()) {
+    if (auto ref = dyn_cast<ImplicitOriginRefAttr>(expectedSet.getRoot());
+        ref && ref.getIndex() != expectedIndex)
+      continue;
+
+    TypedAttr actualRoot = expectedSet.getRoot();
+    if (expectedRef &&
+        isEqualCanon(expectedSet.getRoot(), expectedRef.getOrigin())) {
+      if (!actualRef)
+        return false;
+      actualRoot = actualRef.getOrigin();
+    }
+
+    OriginAccessSetAttr actualSet = findAccessSet(actual, actualRoot);
+    if (!actualSet) {
+      // An absent set contributes the root's default access.
+      bool isMutable =
+          cast<OriginType>(actualRoot.getType()).isMutableKnown(true);
+      if (actualRef && isEqualCanon(actualRoot, actualRef.getOrigin())) {
+        auto defaultAccess =
+            getDefaultArgumentAccess(actual.getArgConvention(actualIndex));
+        if (!defaultAccess)
+          return false;
+        isMutable = *defaultAccess;
+      }
+      TypedAttr defaultAccess =
+          isMutable ? actualRoot : OriginMutCastAttr::get(actualRoot, false);
+      if (llvm::none_of(expectedSet.getAccesses(), [&](TypedAttr access) {
+            return isAccessSubset(defaultAccess, access);
+          }))
+        return false;
+      continue;
+    }
+
+    // Empty sets represent no access and are subsets of every contract.
+    for (TypedAttr actualAccess : actualSet.getAccesses())
+      if (llvm::none_of(expectedSet.getAccesses(), [&](TypedAttr access) {
+            return isAccessSubset(actualAccess, access);
+          }))
+        return false;
+  }
+  return true;
+}
+
 ParseResult LIT::parseOriginParamValue(AsmParser &p, TypedAttr &result) {
   OriginType type;
   // Parse the pretty type specifier if present.
@@ -441,6 +539,58 @@ void LIT::printOriginSet(AsmPrinter &p, ArrayRef<TypedAttr> lifetimes) {
   p << '}';
 }
 
+// Parse an optional replacement-access list.
+OptionalParseResult LIT::parseOptionalOriginAccessSets(
+    AsmParser &p, SmallVectorImpl<OriginAccessSetAttr> &accessSets) {
+  if (failed(p.parseOptionalKeyword("accesses")))
+    return std::nullopt;
+
+  auto parseAccessSet = [&]() -> ParseResult {
+    TypedAttr root;
+    bool parenthesized = succeeded(p.parseOptionalLParen());
+    if (parseOriginParamValue(p, root) || (parenthesized && p.parseRParen()) ||
+        p.parseColon())
+      return failure();
+
+    SmallVector<TypedAttr> accesses;
+    if (p.parseCommaSeparatedList(AsmParser::Delimiter::Square, [&] {
+          return parseOriginParamValue(p, accesses.emplace_back());
+        }))
+      return failure();
+    accessSets.push_back(
+        OriginAccessSetAttr::get(p.getContext(), root, accesses));
+    return success();
+  };
+
+  if (p.parseCommaSeparatedList(AsmParser::Delimiter::Square, parseAccessSet))
+    return failure();
+  return mlir::success();
+}
+
+// Print the replacement-access list attached to a function type or operation.
+void LIT::printOriginAccessSets(AsmPrinter &p,
+                                ArrayRef<OriginAccessSetAttr> accessSets) {
+  p << "accesses[";
+  llvm::interleaveComma(accessSets, p, [&](OriginAccessSetAttr set) {
+    TypedAttr root = OriginType::stripMutCastAndRebind(set.getRoot());
+    // Opaque attributes may consume the following colon as an explicit type
+    // annotation. Parentheses distinguish the access-set delimiter.
+    bool parenthesize =
+        !isa<ImplicitOriginRefAttr, ParamIndexRefAttr, ParamDeclRefAttr>(root);
+    if (parenthesize)
+      p << '(';
+    printOriginParamValue(p, set.getRoot());
+    if (parenthesize)
+      p << ')';
+    p << ": [";
+    llvm::interleaveComma(set.getAccesses(), p, [&](TypedAttr access) {
+      printOriginParamValue(p, access);
+    });
+    p << ']';
+  });
+  p << ']';
+}
+
 bool LIT::isEmptyOriginSet(TypedAttr attr) {
   if (!attr)
     return true;
@@ -450,8 +600,8 @@ bool LIT::isEmptyOriginSet(TypedAttr attr) {
 }
 
 void LIT::printFnType(AsmPrinter &p, FuncType signature) {
-  FnMetaOriginDataAttr metadata =
-      ::cast<FnMetaOriginDataAttr>(signature.getMetadata());
+  FnOriginMetadataAttr metadata =
+      ::cast<FnOriginMetadataAttr>(signature.getMetadata());
   if (unsigned numOriginDecls = metadata.getNumImplicitOriginDecls())
     p << '[' << numOriginDecls << ']';
   if (!isEmptyOriginSet(metadata.getCaptureOrigins())) {
@@ -506,6 +656,10 @@ void LIT::printFnType(AsmPrinter &p, FuncType signature) {
   printSignatureValues(p, printElt, signature.getValues(),
                        signature.getArgConventions(), signature.getFnEffects(),
                        /*optionalResultList=*/false);
+  if (!metadata.getAccessSets().empty()) {
+    p << ' ';
+    printOriginAccessSets(p, metadata.getAccessSets());
+  }
   assert(argListAttr.getBodyConstraints().empty());
 }
 

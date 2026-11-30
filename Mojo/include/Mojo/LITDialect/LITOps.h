@@ -52,10 +52,12 @@ class SpecialFunctionInfo;
 /// the TryOp or FuncOp if found, or null if raise is not valid.
 Operation *findOpProcessingRaise(Block *currentBlock);
 
-/// Given a call or indirect call, return the callee signature type.
+/// Given a direct or indirect call, return the callee signature type.
 FnTypeGeneratorType getCalleeType(Operation *op);
-/// Given a call or indirect call, return the callee argument values.
+/// Given a direct or indirect call, return the callee argument values.
 ValueRange getCalleeArguments(Operation *op);
+/// Given a direct or indirect call, return its implicit origin bindings.
+ArrayRef<TypedAttr> getCallImplicitOrigins(Operation *op);
 
 /// Return the fully resolved symbol reference for the given declaration,
 /// including all scoping that may be needed, making it unique for every

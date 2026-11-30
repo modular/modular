@@ -67,7 +67,7 @@ from .sync import (
 
 # On AMD Systems, the loads from GLOBAL addressspace gives an improvement
 # to the performance.
-comptime _target_address_space = AddressSpace.GLOBAL if is_amd_gpu() else AddressSpace.GENERIC
+comptime _target_address_space = AddressSpace.global if is_amd_gpu() else AddressSpace.generic
 
 comptime _collective_epilogue_sig = def[
     dtype: DType, width: SIMDLength, *, alignment: Int
@@ -114,7 +114,7 @@ def _load_reduce[
         ](
             (
                 in_tiles[0].ptr_at_offset(Coord(elem_idx))
-            ).unsafe_address_space_cast[.GLOBAL]()
+            ).unsafe_address_space_cast[.global]()
         )
     else:
         # Regular mode: manual accumulation

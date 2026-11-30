@@ -148,7 +148,7 @@ struct _NaiveMatmulTileAdapter[
         # an `inout` `dst` so the passed-in tile is the output buffer instead of
         # a layout carrier) would remove this dance entirely.
         var dst_local = stack_allocation[
-            dtype=Self.c_dtype, address_space=.LOCAL
+            dtype=Self.c_dtype, address_space=.local
         ](row_major[1, 1]())
         # TODO(jtodd): comptime assert/where the epilogue address space
         var dst = TileTensor(
@@ -175,7 +175,7 @@ struct _NaiveMatmulTileAdapter[
         var consumer = self.tile_consumer
         consumer(
             Coord(tile_row * TM, tile_col * TN),
-            res.address_space_cast[.LOCAL]().address_space_cast[
+            res.address_space_cast[.local]().address_space_cast[
                 Self.TileConsumerType.src_address_space
             ](),
             Self.thread_layout,

@@ -44,7 +44,7 @@ def shared_memory_alloc_example() raises:
         )
         # start-shared-memory-alloc-example
         comptime tile_layout = row_major[block_size, block_size]()
-        var shared_tile = stack_allocation[dtype, address_space=.SHARED](
+        var shared_tile = stack_allocation[dtype, address_space=.shared](
             tile_layout
         )
         # end-shared-memory-alloc-example
@@ -161,7 +161,7 @@ def simple_copy_example():
             block_idx.y, block_idx.x
         )
         comptime tile_layout = row_major[block_size, block_size]()
-        var shared_tile = stack_allocation[dtype, address_space=.SHARED](
+        var shared_tile = stack_allocation[dtype, address_space=.shared](
             tile_layout
         )
 

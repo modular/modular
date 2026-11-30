@@ -482,8 +482,8 @@ def test_quantized[
     randint(
         b_host_ptr.unsafe_ptr().unsafe_bitcast[UInt32](),
         N * (K // pack_factor),
-        Int(UInt32.MIN),
-        Int(UInt32.MAX),
+        Int(UInt32.min),
+        Int(UInt32.max),
     )
 
     var a_device = ctx.enqueue_create_buffer[a_type](a_size)

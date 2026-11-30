@@ -802,6 +802,16 @@ def extract_temporary_optional_payload() -> MyStringReturningCtx:
             abort()
 
 
+# A transferred guard subject remains owned so a `var` pattern can move a
+# generic payload that is not implicitly copyable.
+def extract_guard_optional_payload[T: Movable](
+    var optional: Optional[T],
+) where conforms_to(T, Deinitable):
+    guard case .Some(var payload) = optional^ else:
+        return
+    _ = payload^
+
+
 # The enum payload reference is tied to the temporary returned by
 # `make_optional_string()`.
 def match_temporary_optional_payload():

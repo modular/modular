@@ -55,12 +55,12 @@ struct Length[dtype: DType](TrivialRegisterPassable, UnsafeNicheable) where (
 
 
 def test_niche_count() raises:
-    assert_equal(Length[.int8].niche_count(), Int(Int8.MAX))
-    assert_equal(Length[.int16].niche_count(), Int(Int16.MAX))
-    assert_equal(Length[.int32].niche_count(), Int(Int32.MAX))
-    assert_equal(Length[.int64].niche_count(), Int.MAX)
-    assert_equal(Length[.int].niche_count(), Int.MAX)
-    assert_equal(Length[.int128].niche_count(), Int.MAX)
+    assert_equal(Length[.int8].niche_count(), Int(Int8.max))
+    assert_equal(Length[.int16].niche_count(), Int(Int16.max))
+    assert_equal(Length[.int32].niche_count(), Int(Int32.max))
+    assert_equal(Length[.int64].niche_count(), Int.max)
+    assert_equal(Length[.int].niche_count(), Int.max)
+    assert_equal(Length[.int128].niche_count(), Int.max)
 
 
 def test_niche_round_trip() raises:
@@ -81,7 +81,7 @@ def test_niche_round_trip() raises:
         assert_true(
             L.classify_niche(Pointer(to=storage)) == NicheIndex.NotANiche
         )
-        storage.write(L(Scalar[dtype].MAX))
+        storage.write(L(Scalar[dtype].max))
         assert_true(
             L.classify_niche(Pointer(to=storage)) == NicheIndex.NotANiche
         )

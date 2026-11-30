@@ -365,7 +365,7 @@ def _fp8_index_body[
     comptime q_elems = MMA_N * depth
     var smem = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="fp8_index_sm100_smem",
     ]()
@@ -441,7 +441,7 @@ def _fp8_index_body[
                 UInt32(b), UInt32(key_row * pool_row_tokens)
             )
             var k_dst = TileTensor[
-                dtype, type_of(k_box_layout), address_space=.SHARED
+                dtype, type_of(k_box_layout), address_space=.shared
             ](k_smem.unsafe_offset(c * K_BOX * depth), k_box_layout)
             k_tma.async_copy_4d(
                 k_dst,
@@ -453,7 +453,7 @@ def _fp8_index_body[
         # prologue arm is the sole producer of q_mbar[0]'s first completion;
         # the loop only ever issues tile nt+1 into the other buffer.
         var q_dst = TileTensor[
-            dtype, type_of(q_flat_layout), address_space=.SHARED
+            dtype, type_of(q_flat_layout), address_space=.shared
         ](q_smem, q_flat_layout)
         q_mbar[0].expect_bytes(Int32(q_bytes))
         q_tma.async_copy_3d(
@@ -537,7 +537,7 @@ def _fp8_index_body[
         if has_next and tid == 0:
             var q_row0 = (start_of_seq + tok0 + N_TOKENS) * num_heads
             var q_dst = TileTensor[
-                dtype, type_of(q_flat_layout), address_space=.SHARED
+                dtype, type_of(q_flat_layout), address_space=.shared
             ](q1_smem if q_next == 1 else q_smem, q_flat_layout)
             q_mbar[q_next].expect_bytes(Int32(q_bytes))
             q_tma.async_copy_3d(q_dst, q_mbar[q_next], (0, 0, q_row0))

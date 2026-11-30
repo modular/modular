@@ -263,7 +263,7 @@ def _apply_mask[
         accum_type,
         PLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=p_element_size],
     ],
 ):
@@ -427,15 +427,15 @@ def produce[
         BN=kv_sub_tile_rows(BN, KVLUTType.page_size),
         BK=padded_depth,
     ],
-    q_smem: MutPointer[Scalar[qkv_type], _, address_space=.SHARED],
-    kv_smem: MutPointer[Scalar[qkv_type], _, address_space=.SHARED],
-    produced_mbar_kv: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    consumed_mbar_kv: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    q_smem: MutPointer[Scalar[qkv_type], _, address_space=.shared],
+    kv_smem: MutPointer[Scalar[qkv_type], _, address_space=.shared],
+    produced_mbar_kv: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    consumed_mbar_kv: MutPointer[SharedMemBarrier, _, address_space=.shared],
     produced_mbar_q: Optional[
-        MutPointer[SharedMemBarrier, MutAnyOrigin, address_space=.SHARED]
+        MutPointer[SharedMemBarrier, MutAnyOrigin, address_space=.shared]
     ],
     consumed_mbar_q: Optional[
-        MutPointer[SharedMemBarrier, MutAnyOrigin, address_space=.SHARED]
+        MutPointer[SharedMemBarrier, MutAnyOrigin, address_space=.shared]
     ],
     kv_lut: KVLUTType,
     initial_position: MHAPosition[
@@ -566,7 +566,7 @@ def produce[
         qkv_type,
         type_of(row_major(q_tile_shape)),
         type_of(q_smem).origin,
-        address_space=.SHARED,
+        address_space=.shared,
         linear_idx_type=.int32,
     ]:
         # The allocation and unchanged stage/swizzle offsets preserve TMA's
@@ -575,7 +575,7 @@ def produce[
             qkv_type,
             type_of(row_major(q_tile_shape)),
             type_of(q_smem).origin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=.int32,
         ](
             q_smem.unsafe_offset(UInt32(q_size) * q_idx).unsafe_offset(offset),
@@ -1023,10 +1023,10 @@ def output_reg_to_smem[
     local_warp_group_idx: UInt32,
     warp_y: UInt32,
     q_smem: MutPointer[
-        Scalar[output_type], MutAnyOrigin, address_space=.SHARED
+        Scalar[output_type], MutAnyOrigin, address_space=.shared
     ],
     output_reg_tile: TileTensor[
-        mut=True, dtype=accum_type, address_space=.LOCAL, ...
+        mut=True, dtype=accum_type, address_space=.local, ...
     ],
 ) -> _SharedMemTT[
     output_type,

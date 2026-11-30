@@ -348,7 +348,7 @@ def _ctopk_smem_bytes[in_dtype: DType, CS: Int]() -> Int:
 @inline(.always)
 def _ctopk_hist_reduce[
     CS: Int, nbins: Int, h_origin: MutOrigin
-](hist: Pointer[UInt32, h_origin, address_space=.SHARED]):
+](hist: Pointer[UInt32, h_origin, address_space=.shared]):
     """Sums the CS per-rank histograms into every rank's copy, over DSMEM.
 
     vLLM's `dsmem_hist_reduce`, generalized to any bin count and any `CS`:
@@ -438,8 +438,8 @@ def _ctopk_opaque(x: UInt32) -> UInt32:
 
 @inline(.always)
 def _ctopk_st_async(
-    local_dst: Pointer[mut=True, UInt32, _, address_space=.SHARED],
-    local_bar: Pointer[mut=True, SharedMemBarrier, _, address_space=.SHARED],
+    local_dst: Pointer[mut=True, UInt32, _, address_space=.shared],
+    local_bar: Pointer[mut=True, SharedMemBarrier, _, address_space=.shared],
     peer: UInt32,
     val: SIMD[.uint32, 2],
 ):
@@ -472,7 +472,7 @@ def _ctopk_st_async(
 @inline(.always)
 def _ctopk_hist_gather[
     CS: Int, peer_prefix: Bool, h_origin: MutOrigin
-](hist: Pointer[UInt32, h_origin, address_space=.SHARED], rank: Int) -> Tuple[
+](hist: Pointer[UInt32, h_origin, address_space=.shared], rank: Int) -> Tuple[
     UInt32, UInt32
 ]:
     """Bin `thread_idx.x` of round 0's cluster-wide histogram, over DSMEM,
@@ -505,8 +505,8 @@ def _ctopk_hist_gather[
 def _ctopk_publish_sums[
     h_origin: MutOrigin, s_origin: MutOrigin
 ](
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
-    sums: Pointer[UInt32, s_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
+    sums: Pointer[UInt32, s_origin, address_space=.shared],
 ):
     """Writes `sums[w]`, the total of round 0's bins `[32w, 32w + 32)`, the
     bins warp `w`'s lanes own, for `_ctopk_gather_threshold`'s first level.
@@ -528,10 +528,10 @@ def _ctopk_gather_threshold[
     x_origin: MutOrigin,
     m_origin: MutOrigin,
 ](
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
-    sums: Pointer[UInt32, s_origin, address_space=.SHARED],
-    scratch: Pointer[UInt32, x_origin, address_space=.SHARED],
-    mtch: Pointer[UInt32, m_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
+    sums: Pointer[UInt32, s_origin, address_space=.shared],
+    scratch: Pointer[UInt32, x_origin, address_space=.shared],
+    mtch: Pointer[UInt32, m_origin, address_space=.shared],
     need: UInt32,
     rank: UInt32,
 ):
@@ -627,8 +627,8 @@ def _ctopk_find_threshold[
     m_origin: MutOrigin,
 ](
     value: UInt32,
-    wsum: Pointer[UInt32, m_origin, address_space=.SHARED],
-    mtch: Pointer[UInt32, m_origin, address_space=.SHARED],
+    wsum: Pointer[UInt32, m_origin, address_space=.shared],
+    mtch: Pointer[UInt32, m_origin, address_space=.shared],
     need: Int,
     pre: UInt32,
 ):
@@ -728,7 +728,7 @@ def _ctopk_staged_phi[
 def _ctopk_load[
     in_dtype: DType, //, scan_items: Int
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
     base: UInt32,
     my_len: UInt32,
     aligned: Bool,
@@ -745,7 +745,7 @@ def _ctopk_load[
         return bitcast[bits_dtype, scan_items](
             src.unsafe_load[width=scan_items, alignment=_V4_ALIGN](Int(base))
         )
-    var v = SIMD[bits_dtype, scan_items](Scalar[bits_dtype].MAX)
+    var v = SIMD[bits_dtype, scan_items](Scalar[bits_dtype].max)
     comptime for j in range(scan_items):
         if base + UInt32(j) < my_len:
             v[j] = bitcast[bits_dtype, 1](
@@ -774,7 +774,7 @@ def _ctopk_stage_halves(base: UInt32) -> Tuple[Int, Int]:
 def _ctopk_stage_load[
     bits_dtype: DType, //, scan_items: Int, st_origin: MutOrigin
 ](
-    stage: Pointer[Scalar[bits_dtype], st_origin, address_space=.SHARED],
+    stage: Pointer[Scalar[bits_dtype], st_origin, address_space=.shared],
     base: UInt32,
 ) -> SIMD[bits_dtype, scan_items]:
     """The staged group at slice position `base` (`_ctopk_stage_halves`)."""
@@ -796,7 +796,7 @@ def _ctopk_stage_load[
 def _ctopk_stage_store[
     bits_dtype: DType, scan_items: Int, st_origin: MutOrigin
 ](
-    stage: Pointer[Scalar[bits_dtype], st_origin, address_space=.SHARED],
+    stage: Pointer[Scalar[bits_dtype], st_origin, address_space=.shared],
     base: UInt32,
     v: SIMD[bits_dtype, scan_items],
 ):
@@ -819,7 +819,7 @@ def _ctopk_hist_group[
     masked: Bool,
     h_origin: MutOrigin,
 ](
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
     ph: SIMD[.uint32, scan_items],
     base: UInt32,
     my_len: UInt32,
@@ -877,14 +877,14 @@ def _ctopk_tma_stream[
     row_base: Int,
     my_len: UInt32,
     col0: Int32,
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
     stage: Pointer[
-        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.SHARED
+        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.shared
     ],
-    tbar: Pointer[SharedMemBarrier, tb_origin, address_space=.SHARED],
+    tbar: Pointer[SharedMemBarrier, tb_origin, address_space=.shared],
     t_phi: UInt32,
-    ctl: Pointer[UInt32, ctl_origin, address_space=.SHARED],
-    selbuf: Pointer[Int32, sel_origin, address_space=.SHARED],
+    ctl: Pointer[UInt32, ctl_origin, address_space=.shared],
+    selbuf: Pointer[Int32, sel_origin, address_space=.shared],
     K: Int,
     slo: UInt32,
     shi: UInt32,
@@ -923,7 +923,7 @@ def _ctopk_tma_stream[
     # the row.
     var la = align_up(Int(my_len), align_u)
     var ni = ceildiv(Int(my_len), stage_elems)
-    var gsrc = in_scores.unsafe_address_space_cast[.GLOBAL]()
+    var gsrc = in_scores.unsafe_address_space_cast[.global]()
     if tid == 0:
         var i = 0
         while i < min(_CTOPK_TMA_STAGES, ni):
@@ -1002,12 +1002,12 @@ def _ctopk_scan[
     h_origin: MutOrigin,
     st_origin: MutOrigin,
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
     my_len: UInt32,
     aligned: Bool,
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
     stage: Pointer[
-        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.SHARED
+        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.shared
     ],
     slo: UInt32,
     shi: UInt32,
@@ -1077,8 +1077,8 @@ def _ctopk_scan[
 @inline(.always)
 def _ctopk_cand_list[
     o: MutOrigin
-](selbuf: Pointer[Int32, o, address_space=.SHARED], root: Bool) -> Pointer[
-    UInt32, o, address_space=.SHARED
+](selbuf: Pointer[Int32, o, address_space=.shared], root: Bool) -> Pointer[
+    UInt32, o, address_space=.shared
 ]:
     """A rank's `(column, phi)` candidate pairs: rank 0's are the whole of
     `selbuf`, which also takes every peer's; a peer's sit past its
@@ -1108,8 +1108,8 @@ def _ctopk_scatter_group[
     col0: Int32,
     t_phi: UInt32,
     t_lo: UInt32,
-    ctl: Pointer[UInt32, ctl_origin, address_space=.SHARED],
-    selbuf: Pointer[Int32, sel_origin, address_space=.SHARED],
+    ctl: Pointer[UInt32, ctl_origin, address_space=.shared],
+    selbuf: Pointer[Int32, sel_origin, address_space=.shared],
     K: Int,
     sink: S,
     out_base: Int,
@@ -1157,8 +1157,8 @@ def _ctopk_scatter_cols[
     gcol: Int32,
     t_phi: UInt32,
     t_lo: UInt32,
-    ctl: Pointer[UInt32, ctl_origin, address_space=.SHARED],
-    selbuf: Pointer[Int32, sel_origin, address_space=.SHARED],
+    ctl: Pointer[UInt32, ctl_origin, address_space=.shared],
+    selbuf: Pointer[Int32, sel_origin, address_space=.shared],
     K: Int,
     sink: S,
     out_base: Int,
@@ -1213,17 +1213,17 @@ def _ctopk_scatter[
     sel_origin: MutOrigin,
     S: TopkSink,
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
     col0: Int32,
     my_len: UInt32,
     aligned: Bool,
     stage: Pointer[
-        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.SHARED
+        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.shared
     ],
     t_phi: UInt32,
     t_lo: UInt32,
-    ctl: Pointer[UInt32, ctl_origin, address_space=.SHARED],
-    selbuf: Pointer[Int32, sel_origin, address_space=.SHARED],
+    ctl: Pointer[UInt32, ctl_origin, address_space=.shared],
+    selbuf: Pointer[Int32, sel_origin, address_space=.shared],
     K: Int,
     sink: S,
     out_base: Int,
@@ -1419,7 +1419,7 @@ def _ctopk_solo_col[in_dtype: DType](tid: UInt32, b: UInt32) -> UInt32:
 def _ctopk_solo_phi[
     in_dtype: DType
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
     row_base: Int,
     c: UInt32,
 ) -> UInt32:
@@ -1433,7 +1433,7 @@ def _ctopk_solo_phi[
 def _ctopk_solo_load[
     in_dtype: DType
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
     c0: UInt32,
     count: UInt32,
     aligned: Bool,
@@ -1465,13 +1465,13 @@ def _ctopk_solo_load[
 def _ctopk_solo_select[
     in_dtype: DType, //, W: Int, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
     sink: S,
     row_base: Int,
     out_base: Int,
     count: UInt32,
     K: UInt32,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.SHARED],
+    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
 ):
     """One CTA selects a row of at most `W` groups of live columns, in
     registers.
@@ -1751,7 +1751,7 @@ def _ctopk_solo_entry[
     out_base: Int,
     count: Int,
     K: Int,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.SHARED],
+    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
 ):
     """The single-CTA path's dispatch on payload width, kept out of line.
 
@@ -1764,7 +1764,7 @@ def _ctopk_solo_entry[
     width share one copy: a copy per size spilled the bounded f32 10-rank
     kernel under the driver JIT.
     """
-    var gscores = in_scores.unsafe_address_space_cast[.GLOBAL]()
+    var gscores = in_scores.unsafe_address_space_cast[.global]()
     comptime grp = _ctopk_solo_group[in_dtype]()
     # The payload width follows the row, since every pass tests all of a
     # thread's words.
@@ -1839,7 +1839,7 @@ def _topk_cluster_impl[
     # the kernel needs is here; static shared memory tops out at 48 KiB, and
     # the slice staging alone takes most of the opt-in.
     var smem = external_memory[
-        UInt8, address_space=.SHARED, alignment=_V4_ALIGN
+        UInt8, address_space=.shared, alignment=_V4_ALIGN
     ]()
     var hist = smem.unsafe_bitcast[UInt32]()
     var hist0 = (smem.unsafe_offset(_CTOPK_OFF_HIST0)).unsafe_bitcast[UInt32]()
@@ -1915,7 +1915,7 @@ def _topk_cluster_impl[
     var single_pass = my_len <= _ctopk_res_elems[in_dtype]()
     # Slice positions are 32-bit: a slice is at most one row, whose stride the
     # launch passes as `Int32`. The row column is `col0 + position`.
-    var src = in_scores.unsafe_address_space_cast[.GLOBAL]().unsafe_offset(
+    var src = in_scores.unsafe_address_space_cast[.global]().unsafe_offset(
         row_base
     )
     var len32 = UInt32(my_len)
@@ -1972,7 +1972,7 @@ def _topk_cluster_impl[
             hist0,
             stage,
             UInt32(0),
-            UInt32.MAX,
+            UInt32.max,
             UInt32(0),
             UInt32(0),
         )
@@ -1996,7 +1996,7 @@ def _topk_cluster_impl[
                 selbuf,
                 K,
                 UInt32(0),
-                UInt32.MAX,
+                UInt32.max,
                 UInt32(0),
                 UInt32(0),
                 sink,
@@ -2017,7 +2017,7 @@ def _topk_cluster_impl[
                 hist0,
                 stage,
                 UInt32(0),
-                UInt32.MAX,
+                UInt32.max,
                 UInt32(0),
                 UInt32(0),
             )

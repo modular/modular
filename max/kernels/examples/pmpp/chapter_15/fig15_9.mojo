@@ -20,9 +20,9 @@ comptime tN = 4
 @inline(.always)
 def mm_optimized(
     k: Int,
-    a: Pointer[Float32, _, address_space=.SHARED],
+    a: Pointer[Float32, _, address_space=.shared],
     lda: Int,
-    b: Pointer[Float32, _, address_space=.SHARED],
+    b: Pointer[Float32, _, address_space=.shared],
     ldb: Int,
     c: SIMD[.float32, tM * tN],
 ) -> SIMD[.float32, tM * tN]:

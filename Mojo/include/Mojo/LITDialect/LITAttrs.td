@@ -71,26 +71,46 @@ def LIT_SymbolAttr : LITAttr<"Symbol", "symbol"> {
 }
 
 //===----------------------------------------------------------------------===//
-// FnMetaOriginDataAttr
+// OriginAccessSetAttr
 //===----------------------------------------------------------------------===//
 
-def LIT_FnMetaOriginDataAttr : LITAttr<"FnMetaOriginData",
-    "fn_meta_origin_data",
+def LIT_OriginAccessSetAttr : LITAttr<"OriginAccessSet", "origin_access_set"> {
+  let summary = "replacement accesses for one origin root";
+  let description = [{
+    This attribute replaces the default accesses through `root` with
+    `accesses`. Origin mutability distinguishes read-write from read-only
+    access. An empty list permits no access through the root.
+  }];
+
+  let parameters = (ins
+    "TypedAttr":$root,
+    OptionalArrayRefParameter<"TypedAttr">:$accesses
+  );
+  let assemblyFormat = "`<` $root `:` custom<OriginSet>($accesses) `>`";
+  let genVerifyDecl = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// FnOriginMetadataAttr
+//===----------------------------------------------------------------------===//
+
+def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
+    "fn_origin_metadata",
     [DeclareAttrInterfaceMethods<FnMetadataAttrInterface>]> {
   let summary = "Function origin/lifetime metadata.";
   let description = [{
-    The `#lit.fn_meta_origin_data` attribute carries LIT-specific origin and
+    The `#lit.fn_origin_metadata` attribute carries LIT-specific origin and
     lifetime information for a function: the number of implicit origin
-    declarations, the captured origin set, and the function's nested-origin
-    access promises. The parameter (POG) list lives on [[kgen.func]]'s
-    `argListAttrs` field, not here.
+    declarations, the captured origin set, replacement origin access sets, and
+    the function's nested-origin access promises. The parameter (POG) list
+    lives on [[kgen.func]]'s `argListAttrs` field, not here.
 
     Example:
 
     ```mlir
     // Metadata for a function with two implicit origin declarations and
     // no captured origins.
-    #lit.fn_meta_origin_data<2>
+    #lit.fn_origin_metadata<2>
     ```
   }];
 
@@ -101,14 +121,17 @@ def LIT_FnMetaOriginDataAttr : LITAttr<"FnMetaOriginData",
     // TODO: Generalize this to a set of origin parameters that are guaranteed
     // to not be dereferenced.
     OptionalParameter<"bool">:$isUnsafeNestedOriginsReadOnly,
-    OptionalParameter<"bool">:$isEnforcedNestedOriginsReadOnly
+    OptionalParameter<"bool">:$isEnforcedNestedOriginsReadOnly,
+    OptionalArrayRefParameter<"OriginAccessSetAttr">:$accessSets
   );
   let assemblyFormat = [{
     `<` $numImplicitOriginDecls
     `` custom<CaptureOrigins>($captureOrigins)
     (`,` $definesInteriorOrigins^
       (`,` $isUnsafeNestedOriginsReadOnly^
-        (`,` $isEnforcedNestedOriginsReadOnly^)? )? )? `>`
+        (`,` $isEnforcedNestedOriginsReadOnly^)? )? )?
+    (`:` `accesses` `=` `[` $accessSets^ `]`)?
+    `>`
   }];
 
   let skipDefaultBuilders = 1;
@@ -118,7 +141,8 @@ def LIT_FnMetaOriginDataAttr : LITAttr<"FnMetaOriginData",
                      "TypedAttr":$captureOrigins,
                      "bool":$definesInteriorOrigins,
                      "bool":$isUnsafeNestedOriginsReadOnly,
-                     CArg<"bool", "false">:$isEnforcedNestedOriginsReadOnly)>,
+                     CArg<"bool", "false">:$isEnforcedNestedOriginsReadOnly,
+                     CArg<"ArrayRef<OriginAccessSetAttr>", "{}">:$accessSets)>,
   ];
 
   let extraClassDeclaration = [{
@@ -131,7 +155,7 @@ def LIT_FnMetaOriginDataAttr : LITAttr<"FnMetaOriginData",
 
     /// Reconstruct the metadata with the union of the current capture origins
     /// with the new capture origins.
-    FnMetaOriginDataAttr addCaptureOrigins(TypedAttr origins);
+    FnOriginMetadataAttr addCaptureOrigins(TypedAttr origins);
   }];
 }
 

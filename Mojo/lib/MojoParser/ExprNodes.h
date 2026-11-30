@@ -38,6 +38,7 @@ class FuncTypeGeneratorType;
 namespace M::KGEN::LIT {
 struct ParsedArgument;
 struct ParsedConstraint;
+struct ParsedOriginAccess;
 enum class CaptureConvention : uint8_t;
 class SRValue;
 
@@ -806,8 +807,9 @@ struct FunctionTypeNode final : public ExprNode {
                    const ParsedArgument &resultArg, FnEffects effects,
                    bool isThin, const ExprNode *thrownTypeExpr,
                    bool isUnsafeNestedOriginsReadOnly,
-                   bool isNestedOriginsReadOnly, const ExprNode *originExpr,
-
+                   bool isNestedOriginsReadOnly,
+                   ArrayRef<ParsedOriginAccess> refinedAccesses,
+                   const ExprNode *originExpr,
                    ArrayRef<ParsedConstraint> parsedConstraints, SMLoc endLoc,
                    SMLoc argsRParenLoc)
       : ExprNode(kFunctionType), baseLoc(baseLoc), parsedParams(parsedParams),
@@ -815,8 +817,9 @@ struct FunctionTypeNode final : public ExprNode {
         isThin(isThin), thrownTypeExpr(thrownTypeExpr),
         isUnsafeNestedOriginsReadOnly(isUnsafeNestedOriginsReadOnly),
         isNestedOriginsReadOnly(isNestedOriginsReadOnly),
-        originExpr(originExpr), parsedConstraints(parsedConstraints),
-        endLoc(endLoc), argsRParenLoc(argsRParenLoc) {}
+        refinedAccesses(refinedAccesses), originExpr(originExpr),
+        parsedConstraints(parsedConstraints), endLoc(endLoc),
+        argsRParenLoc(argsRParenLoc) {}
 
   SMLoc baseLoc;
   ArrayRef<ParsedArgument> parsedParams; // Parameter list
@@ -827,6 +830,7 @@ struct FunctionTypeNode final : public ExprNode {
   const ExprNode *thrownTypeExpr;
   bool isUnsafeNestedOriginsReadOnly;
   bool isNestedOriginsReadOnly;
+  ArrayRef<ParsedOriginAccess> refinedAccesses;
   const ExprNode *originExpr;
   ArrayRef<ParsedConstraint> parsedConstraints; // Trailing body constraints
   SMLoc endLoc;

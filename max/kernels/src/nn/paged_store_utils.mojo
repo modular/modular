@@ -43,7 +43,7 @@ def raw_pointer[
     return (
         t.ptr.unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC]()
+        .unsafe_address_space_cast[.generic]()
     )
 
 

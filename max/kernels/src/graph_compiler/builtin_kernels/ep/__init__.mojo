@@ -353,17 +353,17 @@ struct Struct_ep_init:
                 UInt8(0),
             )
 
-        # Initialize receive count buffers to MAX_FINITE
+        # Initialize receive count buffers to max_finite
         # This sentinel value indicates that no data has been received yet
         var dispatch_recv_count_buf = DeviceBuffer(
             gpu_ctx, dispatch_recv_count_p, n_experts, owning=False
         )
-        gpu_ctx.enqueue_memset(dispatch_recv_count_buf, UInt64.MAX_FINITE)
+        gpu_ctx.enqueue_memset(dispatch_recv_count_buf, UInt64.max_finite)
 
         var combine_recv_count_buf = DeviceBuffer(
             gpu_ctx, combine_recv_count_p, n_experts, owning=False
         )
-        gpu_ctx.enqueue_memset(combine_recv_count_buf, UInt64.MAX_FINITE)
+        gpu_ctx.enqueue_memset(combine_recv_count_buf, UInt64.max_finite)
 
         var dev_ptrs_tensor = dev_ptrs.to_tile_tensor[.uint64]()
 
@@ -738,7 +738,7 @@ struct Struct_ep_dispatch_async_mxfp4:
 
 @inline(.always)
 def _mut_pointer_tile(
-    tile: TileTensor[mut=True, address_space=.GENERIC, ...],
+    tile: TileTensor[mut=True, address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, MutUntrackedOrigin]:
     """Rebuilds `tile` as a mutable view over its pointer.
 

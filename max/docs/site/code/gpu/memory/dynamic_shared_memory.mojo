@@ -41,7 +41,7 @@ def reverse_in_shared_memory(
     # The launch's `shared_mem_bytes` argument sets the size of this memory.
     var smem = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[Scalar[dtype]](),
     ]()
     var n = Int(count)

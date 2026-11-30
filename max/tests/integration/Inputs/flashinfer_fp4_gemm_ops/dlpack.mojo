@@ -141,7 +141,7 @@ struct DLTensor[rank: Int, dtype: DType](ImplicitlyCopyable):
 
     def __init__(
         out self,
-        tensor: TileTensor[Self.dtype, address_space=.GENERIC, ...],
+        tensor: TileTensor[Self.dtype, address_space=.generic, ...],
     ):
         comptime assert tensor.rank == Self.rank
         self.data = tensor.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[

@@ -98,9 +98,9 @@ def _score_key(score: BFloat16) -> UInt16:
 def _select_digit[
     origin: MutOrigin, //
 ](
-    hist: MutPointer[UInt32, origin, address_space=.SHARED],
+    hist: MutPointer[UInt32, origin, address_space=.shared],
     need: UInt32,
-    ctl: MutPointer[UInt32, origin, address_space=.SHARED],
+    ctl: MutPointer[UInt32, origin, address_space=.shared],
 ):
     """Finds the digit holding the `need`-th largest key; warp 0 only.
 
@@ -151,16 +151,16 @@ def _cp_merge_topk_kernel[
     var tid = thread_idx.x
     var row = block_idx.x
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var keys_storage = Array[UInt16, N](uninitialized=True)
     var keys = keys_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var hist_storage = Array[UInt32, _BINS](uninitialized=True)
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
     # [0] digit, [1] keys still needed at that digit.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var ctl_storage = Array[UInt32, 2](uninitialized=True)
     var ctl = ctl_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
 

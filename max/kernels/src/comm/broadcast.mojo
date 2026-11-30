@@ -43,7 +43,7 @@ from .allreduce import allreduce_tuning_table
 from std.utils import StaticTuple
 
 # On AMD Systems, loads from GLOBAL addressspace give better performance.
-comptime _target_address_space = AddressSpace.GLOBAL if is_amd_gpu() else AddressSpace.GENERIC
+comptime _target_address_space = AddressSpace.global if is_amd_gpu() else AddressSpace.generic
 
 
 @__llvm_metadata(
@@ -107,7 +107,7 @@ def broadcast_multimem_kernel[
             comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
             # Get multicast output pointer and input pointer
-            var out_ptr = output.ptr.unsafe_address_space_cast[.GLOBAL]()
+            var out_ptr = output.ptr.unsafe_address_space_cast[.global]()
             var in_tensor = input.address_space_cast[
                 _target_address_space
             ]().reshape(row_major(num_elements))

@@ -106,11 +106,13 @@ def gather4_raw_smoke_kernel[
     """Minimal kernel: single gather4 via raw intrinsic, 4 rows."""
     var shmem = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
 
-    var mbar = unsafe_stack_allocation[1, Int64, address_space=.SHARED]()
+    @__address_space(.shared)
+    var mbar_storage = Array[Int64, 1](uninitialized=True)
+    var mbar = mbar_storage.unsafe_ptr()
     var descriptor_ptr = Pointer(to=descriptor).unsafe_bitcast[NoneType]()
     mbarrier_init(mbar, 1)
 
@@ -869,14 +871,14 @@ def gather4_kernel[
     comptime box_width = Int(tile_shape_param[1])
     comptime num_col_groups = ceildiv(tile_width, box_width)
     var smem_tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[4, box_width]())
     var smem_flat = smem_tile.reshape[4 * box_width]()
 
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -1580,7 +1582,7 @@ def gather4_tile_api_kernel[
     global output for verification."""
     comptime smem_bytes = bn * cols * size_of[dtype]()
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var smem_ptr = smem_base.unsafe_bitcast[Scalar[dtype]]()
     var mbar = smem_base.unsafe_offset(smem_bytes).unsafe_bitcast[

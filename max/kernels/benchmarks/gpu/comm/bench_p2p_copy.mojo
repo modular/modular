@@ -65,7 +65,7 @@ comptime store_width = get_defined_int["store_width", 0]()
 # direction: 0 = unidir push, 1 = unidir pull, 2 = bidir push, 3 = bidir pull
 comptime direction = get_defined_int["direction", 0]()
 comptime _target_address_space = (
-    AddressSpace.GLOBAL if is_amd_gpu() else AddressSpace.GENERIC
+    AddressSpace.global if is_amd_gpu() else AddressSpace.generic
 )
 
 

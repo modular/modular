@@ -122,22 +122,22 @@ struct BlockwiseFP8TileCore[
 
     # ========== Tile Accessors ==========
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.ATileArray:
         """Get A tile array accessor."""
         return self.tiles.a_tiles()
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.BTileArray:
         """Get B tile array accessor."""
         return self.tiles.b_tiles()
 
     @inline(.always)
-    def c_tiles(ref[AddressSpace.SHARED] self) -> Self.CTileArray:
+    def c_tiles(ref[AddressSpace.shared] self) -> Self.CTileArray:
         """Get C tile array accessor."""
         return self.tiles.c_tiles()
 
     @inline(.always)
-    def a_scales_tiles(ref[AddressSpace.SHARED] self) -> Self.AScalesTileArray:
+    def a_scales_tiles(ref[AddressSpace.shared] self) -> Self.AScalesTileArray:
         """Get A-scales tile array accessor."""
         return self.tiles.a_scales_tiles()
 
@@ -223,23 +223,23 @@ struct BlockwiseFP8Smem[
 
     # ========== Tile Accessors (forwarding) ==========
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.Core.ATileArray:
         """Get A tile array accessor."""
         return self.core.a_tiles()
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.Core.BTileArray:
         """Get B tile array accessor."""
         return self.core.b_tiles()
 
     @inline(.always)
-    def c_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.CTileArray:
+    def c_tiles(ref[AddressSpace.shared] self) -> Self.Core.CTileArray:
         """Get C tile array accessor."""
         return self.core.c_tiles()
 
     @inline(.always)
     def a_scales_tiles(
-        ref[AddressSpace.SHARED] self,
+        ref[AddressSpace.shared] self,
     ) -> Self.Core.AScalesTileArray:
         """Get A-scales tile array accessor."""
         return self.core.a_scales_tiles()

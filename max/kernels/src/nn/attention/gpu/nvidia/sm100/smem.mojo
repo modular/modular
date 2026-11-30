@@ -329,7 +329,7 @@ struct SM100AttentionSMem[
 
         self.base = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]().as_unsafe_any_origin()

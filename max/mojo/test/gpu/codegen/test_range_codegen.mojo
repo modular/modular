@@ -201,7 +201,7 @@ def test_signed_ranges_never_divide[target: CompilationTarget]() raises:
 
     Only the signed forms are held to that, though the unsigned one also has
     none today. MSTDL-3128 terminates on a count instead, and an unsigned count
-    is the one it cannot derive without dividing — a span wider than `Int.MAX`
+    is the one it cannot derive without dividing — a span wider than `Int.max`
     can still hold few enough elements to count — so holding the unsigned form
     here would only have to be undone. `reversed()` is excluded for the reason
     that will apply: it counts, and divides once in its prologue to do it.

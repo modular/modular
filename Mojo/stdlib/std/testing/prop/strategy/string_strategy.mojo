@@ -21,7 +21,7 @@ __extension String:
     def strategy(
         *,
         min_len: Int = 0,
-        max_len: Int = Int.MAX,
+        max_len: Int = Int.max,
         unicode: Bool = False,
         only_printable: Bool = False,
     ) raises -> _StringStrategy:
@@ -50,7 +50,7 @@ __extension String:
     def ascii_strategy(
         *,
         min_len: Int = 0,
-        max_len: Int = Int.MAX,
+        max_len: Int = Int.max,
         only_printable: Bool = False,
     ) raises -> _StringStrategy:
         """Returns a strategy for generating random ascii strings.
@@ -75,7 +75,7 @@ __extension String:
 
     @staticmethod
     def utf8_strategy(
-        *, min_len: Int = 0, max_len: Int = Int.MAX
+        *, min_len: Int = 0, max_len: Int = Int.max
     ) raises -> _StringStrategy:
         """Returns a strategy for generating random UTF-8 encoded strings.
 
@@ -110,7 +110,7 @@ struct _StringStrategy(Strategy):
         out self,
         *,
         min_len: Int = 0,
-        max_len: Int = Int.MAX,
+        max_len: Int = Int.max,
         unicode: Bool = False,
         only_printable: Bool = False,
     ) raises:

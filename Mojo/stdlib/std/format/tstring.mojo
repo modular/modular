@@ -168,7 +168,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
 
 
 # Each literal segment's length is stored in a single byte.
-comptime _MAX_LITERAL_SEGMENT_LENGTH = Int(Byte.MAX)
+comptime _MAX_LITERAL_SEGMENT_LENGTH = Int(Byte.max)
 
 
 @inline(.always)

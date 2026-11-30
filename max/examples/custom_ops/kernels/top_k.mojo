@@ -137,7 +137,7 @@ struct TopK:
             # Get a pointer to shared memory for the indices and values
             var top_k_sram = external_memory[
                 TopKElement[dtype],
-                address_space=.SHARED,
+                address_space=.shared,
                 alignment=align_of[TopKElement[dtype]](),
             ]()
 

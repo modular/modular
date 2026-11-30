@@ -237,29 +237,69 @@ struct String(
     """The capacity and bit flags for this String."""
 
     # Useful string aliases.
-    comptime ASCII_LOWERCASE = "abcdefghijklmnopqrstuvwxyz"
+    comptime ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
     """All lowercase ASCII letters."""
 
-    comptime ASCII_UPPERCASE = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    comptime ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     """All uppercase ASCII letters."""
 
-    comptime ASCII_LETTERS = Self.ASCII_LOWERCASE + Self.ASCII_UPPERCASE
+    comptime ascii_letters = Self.ascii_lowercase + Self.ascii_uppercase
     """All ASCII letters (lowercase and uppercase)."""
 
-    comptime DIGITS = "0123456789"
+    comptime digits = "0123456789"
     """All decimal digit characters."""
 
-    comptime HEX_DIGITS = Self.DIGITS + "abcdef" + "ABCDEF"
+    comptime hex_digits = Self.digits + "abcdef" + "ABCDEF"
     """All hexadecimal digit characters."""
 
-    comptime OCT_DIGITS = "01234567"
+    comptime oct_digits = "01234567"
     """All octal digit characters."""
 
-    comptime PUNCTUATION = """!"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"""
+    comptime punctuation = """!"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"""
     """All ASCII punctuation characters."""
 
-    comptime PRINTABLE = Self.DIGITS + Self.ASCII_LETTERS + Self.PUNCTUATION + " \t\n\r\v\f"
+    comptime printable = Self.digits + Self.ascii_letters + Self.punctuation + " \t\n\r\v\f"
     """All printable ASCII characters."""
+
+    @doc_hidden
+    @deprecated(use=ascii_lowercase)
+    comptime ASCII_LOWERCASE = Self.ascii_lowercase
+    """Alias for `ascii_lowercase`."""
+
+    @doc_hidden
+    @deprecated(use=ascii_uppercase)
+    comptime ASCII_UPPERCASE = Self.ascii_uppercase
+    """Alias for `ascii_uppercase`."""
+
+    @doc_hidden
+    @deprecated(use=ascii_letters)
+    comptime ASCII_LETTERS = Self.ascii_letters
+    """Alias for `ascii_letters`."""
+
+    @doc_hidden
+    @deprecated(use=digits)
+    comptime DIGITS = Self.digits
+    """Alias for `digits`."""
+
+    @doc_hidden
+    @deprecated(use=hex_digits)
+    comptime HEX_DIGITS = Self.hex_digits
+    """Alias for `hex_digits`."""
+
+    @doc_hidden
+    @deprecated(use=oct_digits)
+    comptime OCT_DIGITS = Self.oct_digits
+    """Alias for `oct_digits`."""
+
+    @doc_hidden
+    @deprecated(use=punctuation)
+    comptime PUNCTUATION = Self.punctuation
+    """Alias for `punctuation`."""
+
+    @doc_hidden
+    @deprecated(use=printable)
+    comptime PRINTABLE = Self.printable
+    """Alias for `printable`."""
 
     # ===------------------------------------------------------------------=== #
     # String Implementation Details
@@ -267,35 +307,91 @@ struct String(
     # This is the number of bytes that can be stored inline in the string value.
     # 'String' is 3 words in size and we use the top byte of the capacity field
     # to store flags.
-    comptime INLINE_CAPACITY = bit_width_of[DType.int]() // 8 * 3 - 1
+    comptime _inline_capacity = bit_width_of[DType.int]() // 8 * 3 - 1
     """Maximum bytes for inline (SSO) string storage."""
 
-    # When FLAG_HAS_NUL_TERMINATOR is set, the byte past the end of the string
+    # When _flag_has_nul_terminator is set, the byte past the end of the string
     # is known to be an accessible 'nul' terminator.
-    comptime FLAG_HAS_NUL_TERMINATOR = 1 << (bit_width_of[DType.int]() - 3)
+    comptime _flag_has_nul_terminator = 1 << (bit_width_of[DType.int]() - 3)
     """Flag indicating string has accessible nul terminator."""
 
-    # When FLAG_IS_REF_COUNTED is set, the string is pointing to a mutable buffer
-    # that may have other references to it.
-    comptime FLAG_IS_REF_COUNTED = 1 << (bit_width_of[DType.int]() - 2)
+    # When _flag_is_ref_counted is set, the string is pointing to a mutable
+    # buffer that may have other references to it.
+    comptime _flag_is_ref_counted = 1 << (bit_width_of[DType.int]() - 2)
     """Flag indicating string uses reference-counted storage."""
 
-    # When FLAG_IS_INLINE is set, the string is inline or "Short String
+    # When _flag_is_inline is set, the string is inline or "Short String
     # Optimized" (SSO). The first 23 bytes of the fields are treated as UTF-8
     # data
-    comptime FLAG_IS_INLINE = 1 << (bit_width_of[DType.int]() - 1)
+    comptime _flag_is_inline = 1 << (bit_width_of[DType.int]() - 1)
     """Flag indicating string uses inline (SSO) storage."""
 
     # gives us 5 bits for the length.
-    comptime INLINE_LENGTH_START = bit_width_of[DType.int]() - 8
+    comptime _inline_length_start = bit_width_of[DType.int]() - 8
     """Bit position where inline length field starts."""
 
-    comptime INLINE_LENGTH_MASK = 0b1_1111 << Self.INLINE_LENGTH_START
+    comptime _inline_length_mask = 0b1_1111 << Self._inline_length_start
     """Bit mask for extracting inline string length."""
 
     # This is the size to offset the pointer by, to get access to the
     # atomic reference count prepended to the UTF-8 data.
-    comptime REF_COUNT_SIZE = size_of[Atomic[Int]]()
+    comptime _ref_count_size = size_of[Atomic[Int]]()
+    """Size of the reference count prefix for heap strings."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.INLINE_CAPACITY` is an implementation detail and will be"
+        " removed."
+    )
+    comptime INLINE_CAPACITY = Self._inline_capacity
+    """Maximum bytes for inline (SSO) string storage."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.FLAG_HAS_NUL_TERMINATOR` is an implementation detail and"
+        " will be removed."
+    )
+    comptime FLAG_HAS_NUL_TERMINATOR = Self._flag_has_nul_terminator
+    """Flag indicating string has accessible nul terminator."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.FLAG_IS_REF_COUNTED` is an implementation detail and will be"
+        " removed."
+    )
+    comptime FLAG_IS_REF_COUNTED = Self._flag_is_ref_counted
+    """Flag indicating string uses reference-counted storage."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.FLAG_IS_INLINE` is an implementation detail and will be"
+        " removed."
+    )
+    comptime FLAG_IS_INLINE = Self._flag_is_inline
+    """Flag indicating string uses inline (SSO) storage."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.INLINE_LENGTH_START` is an implementation detail and will be"
+        " removed."
+    )
+    comptime INLINE_LENGTH_START = Self._inline_length_start
+    """Bit position where inline length field starts."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.INLINE_LENGTH_MASK` is an implementation detail and will be"
+        " removed."
+    )
+    comptime INLINE_LENGTH_MASK = Self._inline_length_mask
+    """Bit mask for extracting inline string length."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.REF_COUNT_SIZE` is an implementation detail and will be"
+        " removed."
+    )
+    comptime REF_COUNT_SIZE = Self._ref_count_size
     """Size of the reference count prefix for heap strings."""
 
     # ===------------------------------------------------------------------=== #
@@ -316,7 +412,7 @@ struct String(
         # an uninitialized pointer
         self._ptr_or_data = {unsafe_from_address = Int(0)}
         self._len_or_data = 0
-        self._capacity_or_data = Self.FLAG_IS_INLINE
+        self._capacity_or_data = Self._flag_is_inline
 
     @stable(since="1.1")
     @inline(.nodebug)
@@ -326,7 +422,7 @@ struct String(
         Args:
             capacity_bytes: The minimum capacity (in bytes) to allocate.
         """
-        if capacity_bytes <= Self.INLINE_CAPACITY:
+        if capacity_bytes <= Self._inline_capacity:
             self = Self()
         else:
             self._capacity_or_data = (capacity_bytes + 7) >> 3
@@ -372,7 +468,7 @@ struct String(
         ).unsafe_bitcast[Byte]()
         # Always use static constant representation initially, defer inlining
         # decision until mutation to avoid unnecessary unsafe_memcpy.
-        self._capacity_or_data = Self.FLAG_HAS_NUL_TERMINATOR
+        self._capacity_or_data = Self._flag_has_nul_terminator
 
     def __init__(out self, tstring: TString):
         """Construct a string from a TString (template string).
@@ -504,7 +600,7 @@ struct String(
         var total_bytes = _TotalWritableBytes()
         args._write_to(total_bytes, end=end, sep=sep)
 
-        if total_bytes.size <= Self.INLINE_CAPACITY:
+        if total_bytes.size <= Self._inline_capacity:
             self = String()
             args._write_to(self, end=end, sep=sep)
         else:
@@ -528,7 +624,7 @@ struct String(
         total_bytes.size += self.byte_length()
         args._write_to(total_bytes, sep="")
 
-        if total_bytes.size <= Self.INLINE_CAPACITY:
+        if total_bytes.size <= Self._inline_capacity:
             args._write_to(self, sep="")
         else:
             self.reserve_bytes(total_bytes.size)
@@ -637,49 +733,49 @@ struct String(
         """
         # Max inline capacity before reallocation.
         if self._is_inline():
-            return Self.INLINE_CAPACITY
+            return Self._inline_capacity
         if not self._is_ref_counted():
             return self._len_or_data
         return self._capacity_or_data << 3
 
     @inline(.nodebug)
     def _set_nul_terminated(mut self):
-        self._capacity_or_data |= Self.FLAG_HAS_NUL_TERMINATOR
+        self._capacity_or_data |= Self._flag_has_nul_terminator
 
     @inline(.nodebug)
     def _has_nul_terminator(self) -> Bool:
         return Bool(
             UInt64(self._capacity_or_data)
-            & UInt64(Self.FLAG_HAS_NUL_TERMINATOR)
+            & UInt64(Self._flag_has_nul_terminator)
         )
 
     @inline(.nodebug)
     def _clear_nul_terminator(mut self):
-        self._capacity_or_data &= ~Self.FLAG_HAS_NUL_TERMINATOR
+        self._capacity_or_data &= ~Self._flag_has_nul_terminator
 
     @inline(.nodebug)
     def _is_inline(self) -> Bool:
         return Bool(
-            UInt64(self._capacity_or_data) & UInt64(Self.FLAG_IS_INLINE)
+            UInt64(self._capacity_or_data) & UInt64(Self._flag_is_inline)
         )
 
     # Only out-of-line strings are ref counted: `String`'s niches rely on an
     # inline string never having this flag.
     @inline(.nodebug)
     def _set_ref_counted(mut self):
-        self._capacity_or_data |= Self.FLAG_IS_REF_COUNTED
+        self._capacity_or_data |= Self._flag_is_ref_counted
 
     @inline(.nodebug)
     def _is_ref_counted(self) -> Bool:
         return Bool(
-            UInt64(self._capacity_or_data) & UInt64(Self.FLAG_IS_REF_COUNTED)
+            UInt64(self._capacity_or_data) & UInt64(Self._flag_is_ref_counted)
         )
 
     # No live `String` is both inline and ref counted, so a niche sets both
     # flags and stores its index in the bits below them. Only the flag bits
     # are meaningful in every representation; the inline form clobbers the
     # pointer, the length, and the rest of this field with string data.
-    comptime _NICHE_FLAGS = Self.FLAG_IS_INLINE | Self.FLAG_IS_REF_COUNTED
+    comptime _NICHE_FLAGS = Self._flag_is_inline | Self._flag_is_ref_counted
 
     @staticmethod
     @inline(.always)
@@ -697,7 +793,7 @@ struct String(
     @inline(.always)
     @doc_hidden
     def niche_count() -> Int:
-        return Self.FLAG_IS_REF_COUNTED
+        return Self._flag_is_ref_counted
 
     @staticmethod
     @inline(.always)
@@ -725,13 +821,13 @@ struct String(
     def _refcount(self) -> ref[self._ptr_or_data.origin] Atomic[Int]:
         # The header is stored before the string data.
         return self._ptr_or_data.unsafe_offset(
-            -Self.REF_COUNT_SIZE
+            -Self._ref_count_size
         ).unsafe_bitcast[Atomic[Int]]()[]
 
     @inline(.nodebug)
     def _is_unique(mut self) -> Bool:
         """Return true if the refcount is 1."""
-        if UInt64(self._capacity_or_data) & UInt64(Self.FLAG_IS_REF_COUNTED):
+        if UInt64(self._capacity_or_data) & UInt64(Self._flag_is_ref_counted):
             return self._refcount().load[ordering=.relaxed]() == 1
         else:
             return False
@@ -743,7 +839,7 @@ struct String(
             # No-op where the refcount's atomics don't lower (64-bit on
             # Metal). See MSTDL-2907.
             return
-        if self._capacity_or_data & Self.FLAG_IS_REF_COUNTED:
+        if self._capacity_or_data & Self._flag_is_ref_counted:
             # See `ArcPointer`'s refcount implementation for more details on the
             # use of memory orderings.
             _ = self._refcount().fetch_add[ordering=.relaxed](1)
@@ -757,8 +853,8 @@ struct String(
             # Metal). See MSTDL-2907.
             return
         # If indirect or inline we don't need to do anything.
-        if self._capacity_or_data & Self.FLAG_IS_REF_COUNTED:
-            var ptr = self._ptr_or_data.unsafe_offset(-Self.REF_COUNT_SIZE)
+        if self._capacity_or_data & Self._flag_is_ref_counted:
+            var ptr = self._ptr_or_data.unsafe_offset(-Self._ref_count_size)
             var refcount = ptr.unsafe_bitcast[Atomic[Int]]()
             if refcount[].fetch_sub[ordering=.release](1) == 1:
                 fence[ordering=.acquire]()
@@ -766,7 +862,7 @@ struct String(
                     ThinAllocation(unsafe_owned_ptr=ptr).unsafe_with_layout(
                         Layout[Byte](
                             _unsafe_unchecked_length=self.capacity_bytes()
-                            + Self.REF_COUNT_SIZE
+                            + Self._ref_count_size
                         )
                     )
                 )
@@ -775,7 +871,7 @@ struct String(
     def _alloc(capacity: Int) -> Pointer[Byte, MutUntrackedOrigin]:
         """Allocate space for a new out-of-line string buffer."""
         var ptr = alloc(
-            Layout[Byte](length=capacity + Self.REF_COUNT_SIZE)
+            Layout[Byte](length=capacity + Self._ref_count_size)
         ).unsafe_leak()
 
         # Initialize the Atomic refcount into the header.
@@ -785,7 +881,7 @@ struct String(
 
         # Return a pointer to right after the header, which is where the string
         # data will be stored.
-        return ptr.unsafe_offset(Self.REF_COUNT_SIZE)
+        return ptr.unsafe_offset(Self._ref_count_size)
 
     # ===------------------------------------------------------------------=== #
     # Factory dunders
@@ -1324,9 +1420,9 @@ struct String(
 
         var s = "abc"
         var iter = s.codepoints()
-        assert_equal(iter.__next__(), Codepoint.ord("a"))
-        assert_equal(iter.__next__(), Codepoint.ord("b"))
-        assert_equal(iter.__next__(), Codepoint.ord("c"))
+        assert_equal(iter.__next__(), Codepoint("a"))
+        assert_equal(iter.__next__(), Codepoint("b"))
+        assert_equal(iter.__next__(), Codepoint("c"))
         with assert_raises():
             _ = iter.__next__() # raises StopIteration
         ```
@@ -1342,7 +1438,7 @@ struct String(
         assert_equal(s.byte_length(), 3)
 
         var iter = s.codepoints()
-        assert_equal(iter.__next__(), Codepoint.ord("a"))
+        assert_equal(iter.__next__(), Codepoint("a"))
          # U+0301 Combining Acute Accent
         assert_equal(iter.__next__().to_u32(), 0x0301)
         with assert_raises():
@@ -1505,7 +1601,7 @@ struct String(
         """
         var new_cap = max(self.capacity_bytes(), capacity)
         # Decide on strategy for making the string mutable
-        if new_cap <= Self.INLINE_CAPACITY:
+        if new_cap <= Self._inline_capacity:
             if not self._is_inline():
                 self._inline_string()
         elif not self._is_unique() or new_cap > self.capacity_bytes():
@@ -1531,7 +1627,7 @@ struct String(
             var ptr = self.unsafe_ptr_mut(capacity=self.byte_length() + 1)
             var len = self.byte_length()
             ptr[unsafe_offset=len] = 0
-            self._capacity_or_data |= Self.FLAG_HAS_NUL_TERMINATOR
+            self._capacity_or_data |= Self._flag_has_nul_terminator
 
         # Safety: we ensure the string is null-terminated above.
         return CStringSpan(
@@ -1598,8 +1694,8 @@ struct String(
         """
         if self._is_inline():
             return Int(
-                UInt64(self._capacity_or_data & Self.INLINE_LENGTH_MASK)
-                >> UInt64(Self.INLINE_LENGTH_START)
+                UInt64(self._capacity_or_data & Self._inline_length_mask)
+                >> UInt64(Self._inline_length_start)
             )
         else:
             return self._len_or_data
@@ -1666,8 +1762,8 @@ struct String(
         """
         if self._is_inline():
             self._capacity_or_data = (
-                self._capacity_or_data & ~Self.INLINE_LENGTH_MASK
-            ) | (new_len << Self.INLINE_LENGTH_START)
+                self._capacity_or_data & ~Self._inline_length_mask
+            ) | (new_len << Self._inline_length_start)
         else:
             self._len_or_data = new_len
 
@@ -2443,7 +2539,7 @@ def ord(s: StringSpan) raises -> Int:
         print(e)  # ord() expected a single codepoint, but got a string of 2 codepoints: 'ab'
     ```
     """
-    return Int(Codepoint.ord(s))
+    return Int(Codepoint(s))
 
 
 def ord(s: StringLiteral[_]) -> Int:
@@ -2471,7 +2567,7 @@ def ord(s: StringLiteral[_]) -> Int:
     comptime fire = ord("🔥")  # 128293, usable at compile time
     ```
     """
-    return Int(Codepoint.ord(s))
+    return comptime (Int(Codepoint(type_of(s)())))
 
 
 # ===----------------------------------------------------------------------=== #
@@ -2688,8 +2784,8 @@ def atol(str_slice: StringSpan, base: Int = 10) raises -> Int:
     var has_space_after_number = False
 
     # The largest magnitude that fits in `Int`: one more for negative results,
-    # since |Int.MIN| == Int.MAX + 1.
-    var limit = UInt(Int.MAX) + UInt(1 if is_negative else 0)
+    # since |Int.min| == Int.max + 1.
+    var limit = UInt(Int.max) + UInt(1 if is_negative else 0)
     var mul_cutoff = limit // UInt(real_base)
     comptime too_large = (
         " String expresses an integer too large to store in Int."
@@ -2745,8 +2841,8 @@ def atol(str_slice: StringSpan, base: Int = 10) raises -> Int:
             if not Codepoint(buff[unsafe_offset=pos]).is_posix_space():
                 raise Error(_str_to_base_error(base, str_slice))
     if is_negative:
-        if result == UInt(Int.MAX) + 1:
-            return Int.MIN
+        if result == UInt(Int.max) + 1:
+            return Int.min
         return -Int(result)
     return Int(result)
 

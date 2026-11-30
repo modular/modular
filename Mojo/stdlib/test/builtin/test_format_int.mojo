@@ -26,12 +26,12 @@ def test_format_int() raises:
     assert_equal(_format_int[.int, radix=10](-999_999_999), "-999999999")
 
     # i64
-    assert_equal(_format_int[radix=10](Int64.MAX_FINITE), "9223372036854775807")
+    assert_equal(_format_int[radix=10](Int64.max_finite), "9223372036854775807")
     assert_equal(
-        _format_int[radix=10](Int64.MIN_FINITE), "-9223372036854775808"
+        _format_int[radix=10](Int64.min_finite), "-9223372036854775808"
     )
-    assert_equal(_format_int[radix=2](Int64.MAX_FINITE), "1" * 63)
-    assert_equal(_format_int[radix=2](Int64.MIN_FINITE), "-1" + "0" * 63)
+    assert_equal(_format_int[radix=2](Int64.max_finite), "1" * 63)
+    assert_equal(_format_int[radix=2](Int64.min_finite), "-1" + "0" * 63)
 
     # i128
     comptime int128_max = Int128(UInt128(1) << 127) - 1
@@ -73,7 +73,7 @@ def test_hex() raises:
     assert_equal(hex(1 << 16), "0x10000")
 
     # Max and min i64 values in base 16
-    assert_equal(hex(Int64.MAX_FINITE), "0x7fffffffffffffff")
+    assert_equal(hex(Int64.max_finite), "0x7fffffffffffffff")
 
     # Negative values
     assert_equal(hex(-0), "0x0")
@@ -81,7 +81,7 @@ def test_hex() raises:
     assert_equal(hex(-10), "-0xa")
     assert_equal(hex(-255), "-0xff")
 
-    assert_equal(hex(Int64.MIN_FINITE), "-0x8000000000000000")
+    assert_equal(hex(Int64.min_finite), "-0x8000000000000000")
 
     # SIMD values
     assert_equal(hex(Int32(45)), "0x2d")

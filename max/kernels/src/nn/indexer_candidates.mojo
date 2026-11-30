@@ -46,7 +46,7 @@ def _raw[
     return (
         t.ptr.unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC]()
+        .unsafe_address_space_cast[.generic]()
     )
 
 
@@ -75,7 +75,7 @@ def _expand[
         var start = starts[unsafe_offset=row * Int(start_stride)]
         var stop = stops[unsafe_offset=row * Int(stop_stride)]
         var limit = ceildiv(max(stop - start, Int32(0)), Int32(block_kv))
-        var values = Array[Int32, items](fill=Int32.MAX)
+        var values = Array[Int32, items](fill=Int32.max)
         var count = Int32(0)
         var last = Int32(-1)
         comptime for item in range(items):
@@ -90,7 +90,7 @@ def _expand[
                     last = max(last, candidate)
         count = block.sum[block_size=128](count)
         last = block.max[block_size=128](last)
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var shared_storage = Array[Int32, capacity](uninitialized=True)
         var shared = shared_storage.unsafe_ptr()
         # Register pairs and warp shuffles avoid a block barrier at every sort step.

@@ -247,9 +247,9 @@ def _batched_matmul_cpu_impl[
     has_compute_fn: Bool,
     saturated_vnni: Bool,
 ](
-    c_tile: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a_tile: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b_tile: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
+    c_tile: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a_tile: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b_tile: TileTensor[mut=False, b_type, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     ctx: Optional[DeviceContext.CPU],
@@ -1328,9 +1328,9 @@ def batched_matmul[
     saturated_vnni: Bool = False,
     pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
 ](
-    c_buf: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a_buf: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b_buf: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c_buf: TileTensor[mut=True, address_space=.generic, ...],
+    a_buf: TileTensor[mut=False, address_space=.generic, ...],
+    b_buf: TileTensor[mut=False, address_space=.generic, ...],
     *,
     context: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
@@ -1382,9 +1382,9 @@ def batched_matmul[
     saturated_vnni: Bool = False,
     pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
 ](
-    c_buf: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a_buf: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b_buf: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c_buf: TileTensor[mut=True, address_space=.generic, ...],
+    a_buf: TileTensor[mut=False, address_space=.generic, ...],
+    b_buf: TileTensor[mut=False, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     *,
     context: DeviceContext.Optional = DeviceContext.NoneValue,
@@ -1442,9 +1442,9 @@ def batched_matmul[
     saturated_vnni: Bool = False,
     pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
 ](
-    c_buf: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a_buf: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b_buf: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c_buf: TileTensor[mut=True, address_space=.generic, ...],
+    a_buf: TileTensor[mut=False, address_space=.generic, ...],
+    b_buf: TileTensor[mut=False, address_space=.generic, ...],
     compute_fn: ComputeFnType,
     *,
     context: DeviceContext.Optional = DeviceContext.NoneValue,
@@ -1505,9 +1505,9 @@ def _batched_matmul[
     saturated_vnni: Bool,
     pdl_level: PDLLevel = PDLLevel(),
 ](
-    c_buf: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a_buf: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b_buf: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c_buf: TileTensor[mut=True, address_space=.generic, ...],
+    a_buf: TileTensor[mut=False, address_space=.generic, ...],
+    b_buf: TileTensor[mut=False, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     context: DeviceContext.Optional,
@@ -2295,11 +2295,11 @@ def blockwise_scaled_fp8_matmul_amd_batched[
     ), "AMD tiled batched dispatch requires static trailing N (c) and K (a)"
 
     # GENERIC address space, matching the kernel's parameter types.
-    var c = c_.address_space_cast[.GENERIC]()
-    var a = a_.address_space_cast[.GENERIC]()
-    var b = b_.address_space_cast[.GENERIC]()
-    var a_scales = a_scales_.address_space_cast[.GENERIC]()
-    var b_scales = b_scales_.address_space_cast[.GENERIC]()
+    var c = c_.address_space_cast[.generic]()
+    var a = a_.address_space_cast[.generic]()
+    var b = b_.address_space_cast[.generic]()
+    var a_scales = a_scales_.address_space_cast[.generic]()
+    var b_scales = b_scales_.address_space_cast[.generic]()
 
     var batch_size = Int(c.dim(0))
     var M = Int(c.dim(1))
@@ -2457,11 +2457,11 @@ def _batched_matmul_dynamic_scaled_fp8_amd_tiled[
     # ---- per-batch fallback for shapes the AMD tiled kernel cannot tile -----
 
     # Require GENERIC address space, matching the tiled/naive kernels.
-    var c = c_.address_space_cast[.GENERIC]()
-    var a = a_.address_space_cast[.GENERIC]()
-    var b = b_.address_space_cast[.GENERIC]()
-    var a_scales = a_scales_.address_space_cast[.GENERIC]()
-    var b_scales = b_scales_.address_space_cast[.GENERIC]()
+    var c = c_.address_space_cast[.generic]()
+    var a = a_.address_space_cast[.generic]()
+    var b = b_.address_space_cast[.generic]()
+    var a_scales = a_scales_.address_space_cast[.generic]()
+    var b_scales = b_scales_.address_space_cast[.generic]()
 
     comptime assert c.flat_rank == 3
     comptime assert a.flat_rank == 3
@@ -2608,11 +2608,11 @@ def batched_matmul_dynamic_scaled_fp8_naive[
                 1, BLOCK_SCALE_N, BLOCK_SCALE_K
             ),
         ](
-            c[batch, :, :].address_space_cast[.GENERIC](),
-            a[batch, :, :].address_space_cast[.GENERIC](),
-            b[batch, :, :].address_space_cast[.GENERIC](),
-            a_scales[batch, :, :].address_space_cast[.GENERIC](),
-            b_scales[batch, :, :].address_space_cast[.GENERIC](),
+            c[batch, :, :].address_space_cast[.generic](),
+            a[batch, :, :].address_space_cast[.generic](),
+            b[batch, :, :].address_space_cast[.generic](),
+            a_scales[batch, :, :].address_space_cast[.generic](),
+            b_scales[batch, :, :].address_space_cast[.generic](),
             ctx,
         )
         dispatches += 1

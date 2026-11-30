@@ -22,31 +22,31 @@ from std.traits import IsTriviallyDeinitable
 
 
 def concrete_types():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var trivial: Int32
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var uninit_trivial: MaybeUninit[Int32]
 
     # CHECK: [[@LINE+2]]:9: error: variable 'string' in address space '3' must have a trivially deinitable type, not 'String'
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var string: String
 
     # CHECK: [[@LINE+2]]:9: error: variable 'linear' in address space '3' must have a trivially deinitable type, not 'MaybeUninit[String]'
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var linear: MaybeUninit[String]
 
 
 def generic_type[T: Deinitable]():
     # CHECK: [[@LINE+2]]:9: error: variable 'value' in address space '3' must have a trivially deinitable type; add 'where IsTriviallyDeinitable[T]'
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var value: T
 
 
 def generic_type_with_where_clause[
     T: Deinitable
 ]() where IsTriviallyDeinitable[T]:
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var value: T
 
 

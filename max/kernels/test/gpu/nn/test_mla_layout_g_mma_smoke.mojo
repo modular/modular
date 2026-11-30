@@ -201,7 +201,7 @@ def qk_smoke_kernel[
 
     # ---- Dynamic SMEM ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var a_smem_ptr = smem_base.unsafe_offset(QK_A_OFFSET).unsafe_bitcast[
         Scalar[FP8_TYPE]
@@ -371,7 +371,7 @@ def pv_smoke_kernel[
     """SS .ws MMA: C [32,512] = A [32,64] x B [512,64] (mn-major B, FP8)."""
 
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var a_smem_ptr = smem_base.unsafe_offset(PV_A_OFFSET).unsafe_bitcast[
         Scalar[FP8_TYPE]

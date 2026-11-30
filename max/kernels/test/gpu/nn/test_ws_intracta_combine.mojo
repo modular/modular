@@ -185,7 +185,7 @@ def combine_kernel[
     # ---- Dynamic SMEM carve ----
     # [stage0 | stage1 | maxsum0 | maxsum1 | l2_stage | l2_maxsum | pad | o_smem | meta]
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=1024
+        UInt8, address_space=.shared, alignment=1024
     ]()
     var f32_base = smem_base.unsafe_bitcast[Scalar[ACC_TYPE]]()
     var stage0 = f32_base

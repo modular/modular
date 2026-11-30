@@ -527,11 +527,13 @@ struct Mode(ImplicitlyCopyable):
     comptime test = Mode(1)
     """Mode for running tests."""
 
+    @deprecated(use=benchmark)
     comptime Benchmark = Self.benchmark
-    """Alias for `benchmark`."""
+    """Deprecated: The former name of `benchmark`."""
 
+    @deprecated(use=test)
     comptime Test = Self.test
-    """Alias for `test`."""
+    """Deprecated: The former name of `test`."""
 
     def __eq__(self, other: Self) -> Bool:
         """Check if its Benchmark mode or test mode.
@@ -630,7 +632,7 @@ struct Bench(Writable):
     def __init__(
         out self,
         config: Optional[BenchConfig] = None,
-        mode: Mode = Mode.Benchmark,
+        mode: Mode = .benchmark,
     ) raises:
         """Constructs a Benchmark object based on specific configuration and mode.
 
@@ -655,7 +657,7 @@ struct Bench(Writable):
             var args = argv()
             for i in range(len(args)):
                 if args[i] == "-t":
-                    self.mode = Mode.Test
+                    self.mode = .test
 
         argparse()
 
@@ -849,10 +851,10 @@ struct Bench(Writable):
             If the operation fails.
         """
 
-        if self.mode == Mode.Benchmark:
+        if self.mode == .benchmark:
             for _ in range(self.config.num_repetitions):
                 self._bench(func, bench_id, measures.copy(), fixed_iterations)
-        elif self.mode == Mode.Test:
+        elif self.mode == .test:
             self._test(func)
 
     def _test[

@@ -138,7 +138,7 @@ def test_listen_keeps_socket_options() raises:
 def test_listen_backlog_out_of_range_raises() raises:
     var error: Optional[IOError] = None
     try:
-        _ = TCPSocket.v4().listen(backlog=Int(c_int.MAX) + 1)
+        _ = TCPSocket.v4().listen(backlog=Int(c_int.max) + 1)
     except e:
         error = e^
     var e = or_raise(error^, "the listen succeeded")
@@ -241,7 +241,7 @@ def test_read_over_int_max() raises:
     var server, _ = listener.accept()
     client.write_all("ping".as_bytes())
     # More bytes than macOS will read in a single call.
-    var mapping = ZeroedMmap[mut=True](Int(c_int.MAX) + 1)
+    var mapping = ZeroedMmap[mut=True](Int(c_int.max) + 1)
     var buffer = mapping.as_bytes()
     var n = 0
     while n < 4:

@@ -451,7 +451,7 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
   argPogs.emplace_back(
       PogMetadataAttr::get(StringAttr::get(ctx), PassingKind::PosOnly));
   // Add the rest of the arguments.
-  FnMetaOriginDataAttr oldFnMetadata = sig.getFnMetaOriginData();
+  FnOriginMetadataAttr oldFnMetadata = sig.getFnOriginMetadata();
   PogListAttr argListAttr = sig.getArgListAttrs();
   llvm::append_range(signatureInputs, sig.getArguments());
   llvm::append_range(argConventions, sig.getArgConventions());
@@ -468,12 +468,13 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
 
   // Closure storage is carried by the inserted self argument, not by FnEffects.
   auto newArgListAttr = argListAttr.cloneWith(argPogs);
-  auto metadata = FnMetaOriginDataAttr::get(
+  auto metadata = FnOriginMetadataAttr::get(
       ctx, oldFnMetadata.getNumImplicitOriginDecls(),
       oldFnMetadata.getCaptureOrigins(),
       oldFnMetadata.getDefinesInteriorOrigins(),
       oldFnMetadata.getIsUnsafeNestedOriginsReadOnly(),
-      oldFnMetadata.getIsEnforcedNestedOriginsReadOnly());
+      oldFnMetadata.getIsEnforcedNestedOriginsReadOnly(),
+      oldFnMetadata.getAccessSets());
   return FuncTypeGeneratorType::get(
       sig.getInputParamTypes(),
       FunctionType::get(ctx, signatureInputs, sig.getResults()), argConventions,
@@ -527,8 +528,7 @@ static size_t explicitParamCount(FnOp fn) {
 static LogicalResult
 emitCallForwarderBody(SharedState &shared, FnOp wrapperFn, ASTDecl &wrapperDecl,
                       TypedAttr callee, FnTypeGeneratorType calleeSig,
-                      Type resultType, ArrayRef<Type> expectedOperandTypes,
-                      bool skipFirst = false) {
+                      Type resultType, bool skipFirst = false) {
   DebugInfo::DIBuilder::ScopeGuard diScopeGuard;
   if (shared.diBuilder)
     diScopeGuard = shared.diBuilder->pushScopeGuard(wrapperFn.getLocScope());
@@ -540,15 +540,11 @@ emitCallForwarderBody(SharedState &shared, FnOp wrapperFn, ASTDecl &wrapperDecl,
   if (skipFirst)
     toForward = toForward.drop_front();
 
-  assert(toForward.size() == expectedOperandTypes.size() &&
-         "forwarder arity must match expected operand types");
-  SmallVector<Value> operands;
-  operands.reserve(toForward.size());
-  for (auto [arg, ty] : llvm::zip_equal(toForward, expectedOperandTypes))
-    operands.push_back(arg.getType() != ty
-                           ? Value(RebindOp::create(bodyBuilder, ty, arg))
-                           : Value(arg));
-
+  assert(toForward.size() == calleeSig.getArguments().size() &&
+         "forwarder arity must match the callee");
+  // Simply forward the args, the call emitters knows how to line up equal canon
+  // type.
+  SmallVector<Value> operands(toForward.begin(), toForward.end());
   return emitForwardingCall(bodyBuilder, wrapperFn, wrapperDecl, callee,
                             calleeSig, resultType, operands);
 }
@@ -616,8 +612,7 @@ static FnOp emitStorageCallWitness(
   callWitness->setAttr(kTransparentThunkCalleeExprAttr, calleeSymbol);
   auto calleeSig = cast<FnTypeGeneratorType>(calleeSymbol.getType());
   if (failed(emitCallForwarderBody(shared, callWitness, *callWitnessDecl,
-                                   calleeSymbol, calleeSig, callResult,
-                                   calleeSig.getArguments()))) {
+                                   calleeSymbol, calleeSig, callResult))) {
     shared.emitError(smLoc, "failed to emit trait-shaped __call__ forwarder");
     return {};
   }
@@ -880,11 +875,10 @@ ClosureEmitter::getInflatedClosureForFnSymbol(IREmitter &emitter, SMLoc loc,
         auto calleeSig = cast<FnTypeGeneratorType>(callee.getType());
         ArrayRef<ASTDecl *> decls = structDecl.lookupInCurrentScope(fnName);
         assert(decls.size() == 1);
-        if (failed(emitCallForwarderBody(
-                shared, callMethod, *decls.front(), callee, calleeSig, result,
-                calleeSig.getArguments(), /*skipFirst=*/true))) {
+        if (failed(emitCallForwarderBody(shared, callMethod, *decls.front(),
+                                         callee, calleeSig, result,
+                                         /*skipFirst=*/true)))
           llvm_unreachable("Internal Error: fail to forward closure call.");
-        };
         addConformanceTable(
             structDecl, callParent,
             {{"__call__", buildSymbol(shared.getEvaluationContext(), callMethod,
@@ -927,12 +921,12 @@ static FnTypeGeneratorType prependImplicitOriginDecl(FnTypeGeneratorType sig) {
     }
   } shifter;
   sig = cast<FnTypeGeneratorType>(shifter.replace(sig));
-  FnMetaOriginDataAttr oldMeta = sig.getFnMetaOriginData();
-  FnMetaOriginDataAttr newMeta = FnMetaOriginDataAttr::get(
+  FnOriginMetadataAttr oldMeta = sig.getFnOriginMetadata();
+  FnOriginMetadataAttr newMeta = FnOriginMetadataAttr::get(
       sig.getContext(), oldMeta.getNumImplicitOriginDecls() + 1,
       oldMeta.getCaptureOrigins(), oldMeta.getDefinesInteriorOrigins(),
       oldMeta.getIsUnsafeNestedOriginsReadOnly(),
-      oldMeta.getIsEnforcedNestedOriginsReadOnly());
+      oldMeta.getIsEnforcedNestedOriginsReadOnly(), oldMeta.getAccessSets());
   return FnTypeGeneratorType::get(sig.getInputParamTypes(), sig.getValues(),
                                   sig.getArgConventions(), sig.getFnEffects(),
                                   newMeta, sig.getParamListAttrs(),
@@ -953,7 +947,7 @@ static PromotedSignature buildPromotedSignature(
     std::optional<ClosureEmitter::PromotedClosureSelfArg> selfArg) {
   MLIRContext *ctx = shared.getContext();
   size_t oldNumImplicitOrigins =
-      sig.getFnMetaOriginData().getNumImplicitOriginDecls();
+      sig.getFnOriginMetadata().getNumImplicitOriginDecls();
   assert(oldNumImplicitOrigins <= params.size());
 
   // Step 1: prepend a new origin slot for self and collect origin decls.
@@ -1002,7 +996,7 @@ static PromotedSignature buildPromotedSignature(
 
   FnTypeGeneratorType promotedSignature = FnTypeGeneratorType::get(
       sig.getInputParamTypes(), sig.getValues(), sig.getArgConventions(),
-      sig.getFnEffects(), sig.getFnMetaOriginData(), sig.getParamListAttrs(),
+      sig.getFnEffects(), sig.getFnOriginMetadata(), sig.getParamListAttrs(),
       sig.getArgListAttrs());
 
   Type selfRuntimeArgType;

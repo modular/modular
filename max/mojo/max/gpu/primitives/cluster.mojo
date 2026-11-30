@@ -220,7 +220,7 @@ def cluster_sync_release():
 
 @inline(.nodebug)
 def clusterlaunchcontrol_query_cancel_is_canceled(
-    result: Pointer[mut=True, UInt128, _, address_space=.SHARED]
+    result: Pointer[mut=True, UInt128, _, address_space=.shared]
 ) -> UInt32:
     """Decodes the cancellation request.
 
@@ -256,7 +256,7 @@ def clusterlaunchcontrol_query_cancel_is_canceled(
 @inline(.nodebug)
 def clusterlaunchcontrol_query_cancel_get_first_ctaid[
     id: String
-](result: Pointer[mut=True, UInt128, _, address_space=.SHARED]) -> UInt32:
+](result: Pointer[mut=True, UInt128, _, address_space=.shared]) -> UInt32:
     """Decodes the cancellation request.
 
     Parameters:
@@ -300,7 +300,7 @@ def clusterlaunchcontrol_query_cancel_get_first_ctaid[
 
 @inline(.nodebug)
 def clusterlaunchcontrol_query_cancel_get_first_ctaid_v4(
-    result: Pointer[mut=True, UInt128, _, address_space=.SHARED],
+    result: Pointer[mut=True, UInt128, _, address_space=.shared],
 ) -> Tuple[UInt32, UInt32, UInt32]:
     """Decodes the cancellation request.
 
@@ -340,8 +340,8 @@ def clusterlaunchcontrol_query_cancel_get_first_ctaid_v4(
 def clusterlaunchcontrol_try_cancel[
     multicast: Bool = False
 ](
-    result: Pointer[mut=True, UInt128, _, address_space=.SHARED],
-    mbar: Pointer[mut=True, Int64, _, address_space=.SHARED],
+    result: Pointer[mut=True, UInt128, _, address_space=.shared],
+    mbar: Pointer[mut=True, Int64, _, address_space=.shared],
 ):
     """Requests to atomically cancel the cluster launch if it has not started running yet.
 
@@ -462,7 +462,7 @@ def cluster_remote_smem_addr(local_addr: UInt32, peer_rank: UInt32) -> UInt32:
 def load_cluster_smem[
     dtype: DType, width: Int
 ](
-    local_ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.SHARED],
+    local_ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     peer_rank: UInt32,
 ) -> SIMD[dtype, width]:
     """Load `width` elements from peer `peer_rank`'s shared memory at `local_ptr`.
@@ -559,7 +559,7 @@ def load_cluster_smem[
 def store_cluster_smem[
     dtype: DType, width: Int
 ](
-    local_ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.SHARED],
+    local_ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     peer_rank: UInt32,
     val: SIMD[dtype, width],
 ):
@@ -649,7 +649,7 @@ def cluster_allreduce[
     cluster_size: Int,
     need_tail_sync: Bool = True,
 ](
-    slot: Pointer[mut=True, Scalar[dtype], _, address_space=.SHARED],
+    slot: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     vals: SIMD[dtype, width],
 ) -> SIMD[dtype, width]:
     """Combines one block-reduced vector across every CTA of a cluster.
@@ -737,7 +737,7 @@ def cluster_allgather[
     cluster_size: Int,
     need_tail_sync: Bool = True,
 ](
-    slot: Pointer[mut=True, Scalar[dtype], _, address_space=.SHARED],
+    slot: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     vals: SIMD[dtype, width],
 ) -> SIMD[dtype, width * next_power_of_two(cluster_size)]:
     """Gathers one block-reduced vector from every CTA of a cluster.

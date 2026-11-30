@@ -35,10 +35,12 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorType, TensorValue, ops
 from max.nn import Module
 from max.nn._graph_ops import (
+    _is_amd_gpu,
     _is_apple_gpu,
     _is_sm10x_gpu,
     block_scales_interleave,
     dynamic_block_scaled_matmul,
+    dynamic_block_scaled_matmul_amd,
     quantize_dynamic_block_scaled,
     rope_quantize_dynamic_block_scaled,
     swiglu_quantize_dynamic_block_scaled,
@@ -60,11 +62,12 @@ from ...deepseekV41.model_config import mxfp8_splitk_enabled
 
 
 def _quantize(x: TensorValue) -> tuple[TensorValue, TensorValue]:
-    """E4M3 codes and UE8M0 block scales of ``x``, scales in the atom layout.
+    """E4M3 codes and UE8M0 block scales of ``x``, in the matmul's layout.
 
     Main's fused quantize emits the interleaved layout on SM100; a trace
     for any other device gets rank-2 scales, which are interleaved here so
-    the reference arms keep tracing there.
+    the reference arms keep tracing there. AMD keeps them rank-2, the
+    layout its matmul reads.
     """
     if int(x.shape[-1]) % 32:
         raise ValueError("MXFP8 activation K must be divisible by 32")
@@ -74,7 +77,7 @@ def _quantize(x: TensorValue) -> tuple[TensorValue, TensorValue]:
         scales_type=DType.float8_e8m0fnu,
         out_type=DType.float8_e4m3fn,
     )
-    if scales.rank == 2:
+    if scales.rank == 2 and not _is_amd_gpu():
         scales = block_scales_interleave(scales, sf_vector_size=32)
     return codes, scales
 
@@ -123,6 +126,8 @@ def _matmul(
     if padded_rows != rows:
         weight = ops.pad(weight, [0, padded_rows - rows, 0, 0])
     expanded = ops.repeat_interleave(scale, 32, axis=0)
+    if _is_amd_gpu():
+        return _matmul_amd(codes, a_scales, weight, expanded)[:, :rows]
     b_scales = block_scales_interleave(expanded, sf_vector_size=32)
     if mxfp8_splitk_enabled() and _is_sm10x_gpu():
         out = ops.custom(
@@ -147,6 +152,37 @@ def _matmul(
             out_type=DType.bfloat16,
         )
     return out[:, :rows]
+
+
+# The AMD block-scaled matmul tiles N and K in 128-element steps.
+_AMD_TILE = 128
+
+
+def _matmul_amd(
+    codes: TensorValue,
+    a_scales: TensorValue,
+    weight: TensorValue,
+    b_scales: TensorValue,
+) -> TensorValue:
+    """``codes @ weight.T`` on AMD, both operands with row-major scales.
+
+    N and K are zero-padded to whole tiles: the kernel rejects a partial K
+    tile (a TP shard of the shared expert's ``w2``) and, past 16 rows,
+    returns wrong values for a partial N tile. Zero codes add nothing to
+    the sum, and the caller slices the padded columns off.
+    """
+    k_pad = -int(codes.shape[1]) % _AMD_TILE
+    n_pad = -int(weight.shape[0]) % _AMD_TILE
+    # E8M0 has no zero; any scale times a zero code is zero.
+    if k_pad:
+        codes = ops.pad(codes, [0, 0, 0, k_pad])
+        a_scales = ops.pad(a_scales, [0, 0, 0, k_pad // 32], value=1.0)
+    if k_pad or n_pad:
+        weight = ops.pad(weight, [0, n_pad, 0, k_pad])
+        b_scales = ops.pad(b_scales, [0, n_pad, 0, k_pad // 32], value=1.0)
+    return dynamic_block_scaled_matmul_amd(
+        codes, weight, a_scales, b_scales, out_type=DType.bfloat16
+    )
 
 
 def _dense(
@@ -494,13 +530,17 @@ def _grouped_dense_reference(
         # Group j's compact scale rows are its own weight rows' blocks:
         # the leaf's rows are group-ordered.
         blocks = scale[j * group_rows // 32 : (j + 1) * group_rows // 32]
+        group_weight = weight[j * group_rows : (j + 1) * group_rows]
+        if _is_amd_gpu():
+            outputs.append(_matmul(codes, a_scales, group_weight, blocks))
+            continue
         b_scales = block_scales_interleave(
             ops.repeat_interleave(blocks, 32, axis=0), sf_vector_size=32
         )
         outputs.append(
             dynamic_block_scaled_matmul(
                 codes,
-                weight[j * group_rows : (j + 1) * group_rows],
+                group_weight,
                 a_scales,
                 b_scales,
                 sf_vector_size=32,

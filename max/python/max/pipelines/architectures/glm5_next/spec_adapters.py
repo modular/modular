@@ -54,7 +54,10 @@ from max.pipelines.speculative.driver import (
     TensorAdapter,
     gather_variable_rows,
 )
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    STAGE_BOUNDARY,
+    TargetAdapter,
+)
 from max.pipelines.speculative.spec_target import DistributedVerify, Verified
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, Replicated, Sharded
@@ -190,6 +193,9 @@ def _verify(
         ),
     )
     state_inputs = _state(batch)
+    # A later pipeline stage starts from the previous stage's streams over
+    # the merged window instead of embedding its tokens.
+    boundary = batch.extra.get(STAGE_BOUNDARY)
     with state.capturing(state_inputs, batch.num_draft_tokens, offsets):
         h = language_model.run_layers(
             h,
@@ -203,6 +209,11 @@ def _verify(
             # The rollback reads what each layer captures, which cannot
             # leave a subgraph.
             subgraphs=False,
+            boundary=(
+                None
+                if boundary is None
+                else [Tensor.from_graph_value(v) for v in boundary]
+            ),
         )
     # The verify reads only the logits over its window, so it skips the
     # last-token projection, a vocab-wide matmul per step. Under data
@@ -514,4 +525,7 @@ ADAPTER = TargetAdapter(
     batch_distributed_buffers=batch_distributed_buffers,
     check=check,
     sequential_proposer=sequential_proposer,
+    # The MTP layer reads the collapsed residual, the embedding and the head
+    # the last stage builds, and the last slot of its caches.
+    speculates_on_last_stage=True,
 )

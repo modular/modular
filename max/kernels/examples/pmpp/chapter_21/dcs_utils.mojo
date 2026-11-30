@@ -102,8 +102,8 @@ def verify_grid(
         # Check for NaN or Inf
         if (
             test_val != test_val
-            or test_val == Float32.MAX
-            or test_val == -Float32.MAX
+            or test_val == Float32.max
+            or test_val == -Float32.max
         ):
             print("NaN/Inf at", i)
             return False

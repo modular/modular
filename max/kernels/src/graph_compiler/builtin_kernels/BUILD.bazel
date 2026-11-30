@@ -12,7 +12,10 @@ package(default_visibility = ["//max:consumers"])
 # which is what lets them start at once.
 _DEPS = {
     "_naive_tile_matmul": [":_tile_fusion"],
-    "attention": [":_coords"],
+    "attention": [
+        ":_coords",
+        ":rowwise_normalization",
+    ],
     "bundled": [":_checks"],
     "conv": [":conv_filter_layout"],
     "distributed": [":_checks"],

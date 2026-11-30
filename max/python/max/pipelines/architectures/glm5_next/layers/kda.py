@@ -303,14 +303,19 @@ def _kgroup_conv_verify(
     gate_mode: KdaGateMode,
     capture: CaptureSink[KdaReplayInputs] | None,
     position: int | None,
+    output_gate: Tensor,
+    norm_weight: Tensor,
+    norm_eps: float,
 ) -> Tensor:
-    """Runs a verify's conv and recurrence on the K-group conv op.
+    """Runs a verify's conv, recurrence and gated norm on the K-group conv op.
 
     The op runs the conv in the ring kernel, so a verify with drafts takes
-    one launch for both. A draft-free prefill takes the chunk kernel, whose
-    bf16 q, k and v come out of one ``kda_chunk_conv`` launch. Both ops take
-    ``qkv`` in the model dtype and widen it themselves, which is exact, so
-    the layer casts none of it.
+    one launch for both, and where a CTA holds a whole head the norm in it
+    too. A draft-free prefill takes the chunk kernel, whose bf16 q, k and v
+    come out of one ``kda_chunk_conv`` launch, then :func:`_gated_norm`'s
+    norm. Both ops take ``qkv`` in the model dtype and widen it themselves,
+    which is exact, so the layer casts none of it. Returns the normalized
+    readout, ``[total_tokens, heads * head_dim]`` in ``qkv``'s dtype.
     """
     operands = _kda_operands(
         raw_gate,
@@ -328,6 +333,21 @@ def _kgroup_conv_verify(
     # Sliced outside the cond, as `kda_core` slices it.
     ring_indices = layer_rows(ring_rows, layer, position)
     out_shape: list[DimLike] = [qkv.shape[0], *head_shape[1:]]
+    normed_shape: list[DimLike] = [qkv.shape[0], head_shape[1] * head_shape[2]]
+    # Both branches normalize by these, so they are made outside the cond: a
+    # weight first read inside one branch is defined in that branch's region,
+    # and the other branch cannot use it. The gate projection's epilogue
+    # keeps computing the gate.
+    (norm_weight_value,) = norm_weight.graph_values
+    norm_weight = Tensor.from_graph_value(norm_weight_value)
+    gate = F.sigmoid(output_gate.cast(DType.float32).reshape(head_shape))
+
+    def normed(out: Tensor) -> Tensor:
+        return F.rebind(
+            out.reshape([-1, head_shape[1] * head_shape[2]]),
+            normed_shape,
+            "kda verify output rebind",
+        )
 
     def ring() -> list[Tensor]:
         out, window = kda_verify_ring_kgroup_conv(
@@ -345,8 +365,11 @@ def _kgroup_conv_verify(
             ring_pool,
             ring_indices,
             verify_width,
+            norm_weight=norm_weight,
+            norm_gate=gate,
+            norm_eps=norm_eps,
         )
-        return [F.rebind(out, out_shape, "kda verify output rebind"), window]
+        return [normed(out), window]
 
     def chunk() -> list[Tensor]:
         q, k, v, window = kda_chunk_conv(
@@ -363,7 +386,20 @@ def _kgroup_conv_verify(
         core = _chunk_core(
             q, k, v, operands, recurrent_pool, gate_mode, out_shape
         )
-        return [core, window]
+        return [
+            normed(
+                (
+                    F.rms_norm(
+                        core,
+                        norm_weight.cast(DType.float32),
+                        norm_eps,
+                        multiply_before_cast=False,
+                    )
+                    * gate
+                ).cast(qkv.dtype)
+            ),
+            window,
+        ]
 
     if kda_chunk_servable(head_shape[2], gate_mode, recurrent_pool.dtype):
         # As in `kda_core`: a draft-free prefill takes the chunk kernel.
@@ -374,22 +410,22 @@ def _kgroup_conv_verify(
         window_rows = Dim(conv_slots.shape[0]) * (
             Dim(verify_width.shape[0]) + 1
         )
-        core, window = F.cond(
+        out, window = F.cond(
             F.logical_and(
                 no_drafts,
                 _chunk_predicate(total_tokens, batch_size),
             ),
             [
-                TensorType(DType.float32, out_shape, device),
+                TensorType(qkv.dtype, normed_shape, device),
                 TensorType(DType.float32, [window_rows, qkv.shape[1]], device),
             ],
             chunk,
             ring,
         )
     else:
-        core, window = ring()
+        out, window = ring()
     _capture_replay(capture, qkv, conv_weight, operands, window)
-    return core
+    return out
 
 
 def kda_core(
@@ -447,7 +483,7 @@ def kda_core(
         head_dim, gate_mode, recurrent_pool.dtype
     ):
         assert ring_pool is not None and ring_rows is not None
-        core = _kgroup_conv_verify(
+        return _kgroup_conv_verify(
             qkv,
             conv_weight,
             conv_pool,
@@ -467,9 +503,9 @@ def kda_core(
             gate_mode,
             capture,
             position,
-        )
-        return _gated_norm(
-            core, norm_weight, norm_eps, output_gate, head_shape, dtype
+            output_gate,
+            norm_weight,
+            norm_eps,
         )
     qkv = qkv.cast(DType.float32)
     qkv_window: Tensor | None = None

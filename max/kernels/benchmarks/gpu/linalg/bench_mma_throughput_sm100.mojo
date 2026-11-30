@@ -272,12 +272,12 @@ def mma_throughput_kernel[
 
     var a_smem = rebind[
         MutPointer[
-            Scalar[a_type], address_space=.SHARED, UntrackedOrigin[mut=True]
+            Scalar[a_type], address_space=.shared, UntrackedOrigin[mut=True]
         ]
     ](
         external_memory[
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mma_throughput_dynamic_shared_memory",
         ]()

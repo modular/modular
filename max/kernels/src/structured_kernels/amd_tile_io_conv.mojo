@@ -887,7 +887,7 @@ struct TileLoaderLDSIm2col[
                 multiple of `tile_cols`.
         """
         comptime SmemPtr = Pointer[
-            Scalar[Self.dtype], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.dtype], MutAnyOrigin, address_space=.shared
         ]
 
         # Absolute GEMM coords for this call. Anchors default to 0, so
@@ -1529,7 +1529,7 @@ struct TileLoaderLDSRscf[
     @inline(.always)
     def load_tile(
         self,
-        dst: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        dst: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
         n_offset: Int,
         k_offset: Int,
     ):
@@ -1541,7 +1541,7 @@ struct TileLoaderLDSRscf[
             k_offset: First K row of the sub-tile.
         """
         comptime SmemPtr = Pointer[
-            Scalar[Self.dtype], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.dtype], MutAnyOrigin, address_space=.shared
         ]
         var n_eff = self.n_anchor + n_offset + self.chunk_col
         var in_range = n_eff < Self.F
@@ -1577,7 +1577,7 @@ def load_rscf_b_fragments[
     num_k_mmas: Int,
     quad_n: Int,
 ](
-    smem: Pointer[Scalar[dtype], address_space=.SHARED, ...],
+    smem: Pointer[Scalar[dtype], address_space=.shared, ...],
     reg_quad: RegTile[mut=True, dtype, reg_layout, _],
     pair0: Int,
 ):

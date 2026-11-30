@@ -38,7 +38,7 @@ from kv_cache.paged_sparse_kv_index_remap import (
     paged_sparse_kv_index_remap,
     sparse_selection_rows,
 )
-from kv_cache.types import KVCacheStaticParams
+from kv_cache.types import KVCacheStaticParams, KVCollectionT
 from linalg.mx_format import MXFormat
 from layout import (
     coord_to_index_list,
@@ -157,13 +157,18 @@ comptime logger = Logger()
 from std.utils import IndexList
 
 # ===-----------------------------------------------------------------------===#
+from builtin_kernels.rowwise_normalization import layer_norm_warp_lane
+from max.gpu import WARP_SIZE, lane_id
 from nn.attention.gpu.mla_index_kpool import (
     kpool_append_ragged_paged,
+    kpool_append_ragged_paged_knorm,
     kpool_compress_kernel,
     KPOOL_EXPAND_BLOCK_SIZE,
+    KPOOL_KNORM_LANE,
     kpool_expand_topk_kernel,
     kpool_ring_close_kernel,
     kpool_seed_tail_kernel,
+    kpool_seed_tail_knorm,
     kpool_tail_update_kernel,
 )
 
@@ -495,6 +500,156 @@ struct MLAKPoolSeedTail:
         )
 
 
+@inline(.always)
+def _kpool_normed_key_lane[
+    dtype: DType, //, head_dim: Int
+](
+    k: Some[Loadable],
+    gamma: TileTensor[dtype, ...],
+    beta: TileTensor[dtype, ...],
+    epsilon: Scalar[dtype],
+    row: Int,
+) -> SIMD[dtype, KPOOL_KNORM_LANE]:
+    """Returns the calling lane's channels of key `row`, layer-normed.
+
+    Lane `l` of the calling warp gets channels `[KPOOL_KNORM_LANE * l,
+    KPOOL_KNORM_LANE * (l + 1))`, with the bits `mo.reduce.layer_norm` stores
+    for them (`layer_norm_warp_lane`). Every lane of the warp must call it.
+
+    Parameters:
+        dtype: The keys' dtype (inferred).
+        head_dim: Channels per key, `WARP_SIZE * KPOOL_KNORM_LANE`.
+
+    Args:
+        k: The raw keys' access-enabled fused view, `[total_tokens,
+            head_dim]`, in `dtype`.
+        gamma: The norm's scale, `[head_dim]`.
+        beta: The norm's shift, `[head_dim]`.
+        epsilon: The norm's epsilon, in the keys' dtype.
+        row: The key to norm.
+
+    Returns:
+        This lane's channels of the normed key.
+    """
+    comptime assert (
+        head_dim == WARP_SIZE * KPOOL_KNORM_LANE
+    ), "a key is one warp pass of KPOOL_KNORM_LANE channels a lane"
+    var col = Int(lane_id()) * KPOOL_KNORM_LANE
+    return layer_norm_warp_lane[
+        width=KPOOL_KNORM_LANE, warps_per_block=head_dim // WARP_SIZE
+    ](
+        rebind[SIMD[dtype, KPOOL_KNORM_LANE]](
+            k.load[width=KPOOL_KNORM_LANE, element_alignment=KPOOL_KNORM_LANE](
+                Coord(row, col)
+            )
+        ),
+        gamma.load[width=KPOOL_KNORM_LANE](Coord(col)),
+        beta.load[width=KPOOL_KNORM_LANE](Coord(col)),
+        epsilon,
+    )
+
+
+@extensibility.register("attention.mla.kpool.seed_tail.knorm")
+struct MLAKPoolSeedTailKNorm:
+    """Registers the `attention.mla.kpool.seed_tail.knorm` graph op with the
+    graph compiler.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        head_dim: Int,
+        kpool: Int,
+    ](
+        # Mutated in place; see `MLAKPoolSeedTail`.
+        tail: Some[MutableInput & Tensor],
+        k: Some[Input & Fused & LoadAccess & Tensor],
+        gate: Some[Input & Fused & LoadAccess & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        cache_lengths: Some[Input & Tensor],
+        slot_idx: Some[Input & Tensor],
+        k_gamma: Some[Input & Tensor],
+        k_beta: Some[Input & Tensor],
+        k_epsilon: Float32,
+        ctx: DeviceContext,
+    ) raises:
+        """Stashes a call's trailing keys, layer-normed in the kernel, and
+        their gate scores in the tail ring.
+
+        Stores what `attention.mla.kpool.seed_tail` stores given
+        `layer_norm(k)`; see `kpool_seed_tail_knorm`. `k` and `gate` are fused
+        inputs, so slices of one projection reach it as views.
+
+        Parameters:
+            head_dim: Channels per key; also the kernel's block width.
+            kpool: Tokens per pool.
+
+        Args:
+            tail: Persistent slot-indexed ring `[max_slots, 2, kpool,
+                head_dim]`, mutated in place.
+            k: Raw indexer keys `[total_tokens, head_dim]`.
+            gate: Per-token gate scores `[total_tokens, head_dim]`.
+            input_row_offsets: Token row offsets per request `[batch + 1]`.
+            cache_lengths: Cached tokens per request `[batch]`.
+            slot_idx: Ring slot per request `[batch]`.
+            k_gamma: The key norm's scale `[head_dim]`.
+            k_beta: The key norm's shift `[head_dim]`.
+            k_epsilon: The key norm's epsilon.
+            ctx: Device context for GPU execution.
+        """
+        comptime dtype = type_of(k).dtype
+        comptime assert conforms_to(type_of(tail), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(cache_lengths), TileTensorable)
+        comptime assert conforms_to(type_of(slot_idx), TileTensorable)
+        comptime assert conforms_to(type_of(k_gamma), TileTensorable)
+        comptime assert conforms_to(type_of(k_beta), TileTensorable)
+        comptime assert type_of(tail).rank == 4
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(gate).rank == 2
+        comptime assert type_of(gate).dtype == dtype
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(cache_lengths).rank == 1
+        comptime assert type_of(slot_idx).rank == 1
+        comptime assert type_of(k_gamma).rank == 1
+        comptime assert type_of(k_beta).rank == 1
+        comptime assert conforms_to(type_of(k), UnsafeFusedView)
+        comptime assert conforms_to(type_of(gate), UnsafeFusedView)
+        var k_view = unsafe_fused_view(k)
+        comptime assert conforms_to(type_of(k_view), Loadable)
+        var gate_view = unsafe_fused_view(gate)
+        comptime assert conforms_to(type_of(gate_view), Loadable)
+        var gamma_tt = k_gamma.to_tile_tensor[dtype]()
+        var beta_tt = k_beta.to_tile_tensor[dtype]()
+        var epsilon = k_epsilon.cast[dtype]()
+
+        @inline(.always)
+        def k_norm_fn(
+            row: Int,
+        ) {var k_view, var gamma_tt, var beta_tt, var epsilon} -> SIMD[
+            dtype, KPOOL_KNORM_LANE
+        ]:
+            return _kpool_normed_key_lane[head_dim=head_dim](
+                k_view, gamma_tt, beta_tt, epsilon, row
+            )
+
+        @inline(.always)
+        def gate_fn(row: Int, c: Int) {var gate_view} -> Scalar[dtype]:
+            return rebind[Scalar[dtype]](
+                gate_view.load[width=1, element_alignment=1](Coord(row, c))
+            )
+
+        kpool_seed_tail_knorm[head_dim=head_dim, kpool=kpool](
+            tail.to_tile_tensor[dtype](),
+            k_norm_fn,
+            gate_fn,
+            input_row_offsets.to_tile_tensor[.uint32]().as_imm(),
+            cache_lengths.to_tile_tensor[.uint32]().as_imm(),
+            slot_idx.to_tile_tensor[.uint32]().as_imm(),
+            ctx,
+        )
+
+
 @extensibility.register("attention.mla.kpool.ring_close")
 struct MLAKPoolRingClose:
     """Registers the `attention.mla.kpool.ring_close` graph op with the graph
@@ -765,6 +920,178 @@ struct MLAKPoolAppendPaged:
         )
 
 
+@extensibility.register("attention.mla.kpool.append.paged.knorm")
+struct MLAKPoolAppendPagedKNorm:
+    """Registers the `attention.mla.kpool.append.paged.knorm` graph op with the
+    graph compiler.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        head_dim: Int,
+        kpool: Int,
+        quantization_granularity: Int,
+    ](
+        # Read only; see `MLAKPoolAppendPaged`.
+        tail: Some[MutableInput & Tensor],
+        k: Some[Input & Fused & LoadAccess & Tensor],
+        gate: Some[Input & Fused & LoadAccess & Tensor],
+        ape: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        slot_idx: Some[Input & Tensor],
+        scale_ub: Float32,
+        kv_blocks: Some[MutableInput & Tensor],
+        page_stride: Some[Input & Tensor],
+        cache_lengths: Some[Input & Tensor],
+        kv_lookup_table: Some[Input & Tensor],
+        max_prompt_length: Some[Input & Tensor],
+        max_cache_length: Some[Input & Tensor],
+        k_scales_blocks: Some[MutableInput & Tensor],
+        scales_page_stride: Some[Input & Tensor],
+        k_scales_lookup_table: Some[Input & Tensor],
+        layer_idx: UInt32,
+        k_gamma: Some[Input & Tensor],
+        k_beta: Some[Input & Tensor],
+        k_epsilon: Float32,
+        ctx: DeviceContext,
+    ) raises:
+        """Pools, FP8-quantizes and caches every k-pool this call completes,
+        layer-norming the raw keys in the kernel.
+
+        Writes the bytes `attention.mla.kpool.append.paged` writes given
+        `layer_norm(k)`; see `kpool_append_ragged_paged_knorm`. `k` and `gate`
+        are fused inputs, so slices of one projection reach it as views.
+
+        Parameters:
+            head_dim: Channels per key; also the kernel's block width.
+            kpool: Tokens per pool.
+            quantization_granularity: Cache values per scale.
+
+        Args:
+            tail: Persistent slot-indexed ring `[max_slots, 2, kpool,
+                head_dim]`. Read only.
+            k: This call's raw keys `[total_tokens, head_dim]`.
+            gate: This call's gate scores `[total_tokens, head_dim]`.
+            ape: Within-pool position embedding `[kpool, head_dim]`, float32.
+            input_row_offsets: Token row offsets per request `[batch + 1]`.
+            slot_idx: Ring slot per request `[batch]`.
+            scale_ub: Upper bound on a pool's max-abs before its scale.
+            kv_blocks: The pooled key cache's pages.
+            page_stride: Page stride of `kv_blocks`.
+            cache_lengths: Cached-prefix length per request `[batch]`.
+            kv_lookup_table: Page table.
+            max_prompt_length: Longest new-token count in the batch.
+            max_cache_length: Longest cached prefix in the batch.
+            k_scales_blocks: The pooled key cache's scale pages.
+            scales_page_stride: Page stride of `k_scales_blocks`.
+            k_scales_lookup_table: Scale page table.
+            layer_idx: The layer's index in the cache.
+            k_gamma: The key norm's scale `[head_dim]`.
+            k_beta: The key norm's shift `[head_dim]`.
+            k_epsilon: The key norm's epsilon.
+            ctx: Device context for GPU execution.
+        """
+        comptime dtype = type_of(k).dtype
+        comptime assert conforms_to(type_of(tail), TileTensorable)
+        comptime assert conforms_to(type_of(ape), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(slot_idx), TileTensorable)
+        comptime assert conforms_to(type_of(k_gamma), TileTensorable)
+        comptime assert conforms_to(type_of(k_beta), TileTensorable)
+        comptime assert type_of(tail).rank == 4
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(gate).rank == 2
+        comptime assert type_of(gate).dtype == dtype
+        comptime assert type_of(ape).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(k_gamma).rank == 1
+        comptime assert type_of(k_beta).rank == 1
+        comptime assert conforms_to(type_of(kv_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(page_stride), TileTensorable)
+        comptime assert conforms_to(type_of(cache_lengths), TileTensorable)
+        comptime assert conforms_to(type_of(kv_lookup_table), TileTensorable)
+        comptime assert conforms_to(type_of(max_prompt_length), TileTensorable)
+        comptime assert conforms_to(type_of(max_cache_length), TileTensorable)
+        comptime assert conforms_to(type_of(k_scales_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(scales_page_stride), TileTensorable)
+        comptime assert conforms_to(
+            type_of(k_scales_lookup_table), TileTensorable
+        )
+        comptime assert type_of(slot_idx).rank == 1
+        comptime assert type_of(kv_blocks).rank == 6
+        comptime assert type_of(k_scales_blocks).rank == 6
+        comptime cache_dtype = type_of(kv_blocks).dtype
+        comptime scale_dtype = type_of(k_scales_blocks).dtype
+        comptime page_size = type_of(kv_blocks)._shape_types[3].static_value
+        comptime cache_head_dim = type_of(kv_blocks)._shape_types[
+            5
+        ].static_value
+        comptime num_heads = type_of(kv_blocks)._shape_types[4].static_value
+        comptime is_mla = type_of(kv_blocks)._shape_types[1].static_value == 1
+        comptime kv_params = KVCacheStaticParams(
+            num_heads, cache_head_dim, is_mla
+        )
+
+        var k_collection = generic_get_paged_cache_with_scales[
+            cache_dtype,
+            scale_dtype,
+            kv_params,
+            page_size,
+            quantization_granularity,
+        ](
+            _mut_pointer_tile(kv_blocks.to_tile_tensor[cache_dtype]()),
+            _imm_pointer_tile(page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(cache_lengths.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(kv_lookup_table.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(max_prompt_length.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(max_cache_length.to_tile_tensor[.uint32]()),
+            _mut_pointer_tile(k_scales_blocks.to_tile_tensor[scale_dtype]()),
+            _imm_pointer_tile(scales_page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(k_scales_lookup_table.to_tile_tensor[.uint32]()),
+        )
+
+        comptime assert conforms_to(type_of(k), UnsafeFusedView)
+        comptime assert conforms_to(type_of(gate), UnsafeFusedView)
+        var k_view = unsafe_fused_view(k)
+        comptime assert conforms_to(type_of(k_view), Loadable)
+        var gate_view = unsafe_fused_view(gate)
+        comptime assert conforms_to(type_of(gate_view), Loadable)
+        var gamma_tt = k_gamma.to_tile_tensor[dtype]()
+        var beta_tt = k_beta.to_tile_tensor[dtype]()
+        var epsilon = k_epsilon.cast[dtype]()
+
+        @inline(.always)
+        def k_norm_fn(
+            row: Int,
+        ) {var k_view, var gamma_tt, var beta_tt, var epsilon} -> SIMD[
+            dtype, KPOOL_KNORM_LANE
+        ]:
+            return _kpool_normed_key_lane[head_dim=head_dim](
+                k_view, gamma_tt, beta_tt, epsilon, row
+            )
+
+        @inline(.always)
+        def gate_fn(row: Int, c: Int) {var gate_view} -> Scalar[dtype]:
+            return rebind[Scalar[dtype]](
+                gate_view.load[width=1, element_alignment=1](Coord(row, c))
+            )
+
+        kpool_append_ragged_paged_knorm[head_dim=head_dim, kpool=kpool](
+            tail.to_tile_tensor[dtype]().as_imm(),
+            k_norm_fn,
+            gate_fn,
+            ape.to_tile_tensor[.float32]().as_imm(),
+            input_row_offsets.to_tile_tensor[.uint32]().as_imm(),
+            cache_lengths.to_tile_tensor[.uint32]().as_imm(),
+            slot_idx.to_tile_tensor[.uint32]().as_imm(),
+            k_collection.get_key_cache(Int(layer_idx)),
+            scale_ub,
+            Int(k.shape()[0].value()),
+            ctx,
+        )
+
+
 struct _RebasedRemap[R: SparseIndexRemap](SparseIndexRemap):
     """Rebases a remap's batch entries to a split view's rows.
 
@@ -827,7 +1154,7 @@ struct _RebasedRemap[R: SparseIndexRemap](SparseIndexRemap):
 
 @inline(.always)
 def _split_record_pointer(
-    record: TileTensor[mut=False, DType.uint32, address_space=.GENERIC, ...],
+    record: TileTensor[mut=False, DType.uint32, address_space=.generic, ...],
 ) -> ImmPointer[UInt32, ImmutAnyOrigin]:
     """Returns the host pointer the split ops read the record through."""
     return record.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin]()
@@ -848,34 +1175,34 @@ def _mla_indexer_ragged_float8_paged_execute[
     write_logical: Bool,
 ](
     output_indices: TileTensor[
-        mut=True, DType.int32, address_space=.GENERIC, ...
+        mut=True, DType.int32, address_space=.generic, ...
     ],
-    q: TileTensor[mut=False, DType.float8_e4m3fn, address_space=.GENERIC, ...],
-    qs: TileTensor[mut=False, DType.float32, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, DType.float8_e4m3fn, address_space=.generic, ...],
+    qs: TileTensor[mut=False, DType.float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     k_blocks: TileTensor[
-        mut=True, DType.float8_e4m3fn, address_space=.GENERIC, ...
+        mut=True, DType.float8_e4m3fn, address_space=.generic, ...
     ],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     k_cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     k_lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     k_max_prompt_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     k_max_cache_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
-    k_scales: TileTensor[mut=True, DType.float32, address_space=.GENERIC, ...],
+    k_scales: TileTensor[mut=True, DType.float32, address_space=.generic, ...],
     scales_page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     # The scales collection stores both lookup tables under one origin.
     k_scales_lookup_table: TileTensor[
@@ -883,7 +1210,7 @@ def _mla_indexer_ragged_float8_paged_execute[
         DType.uint32,
         _,
         k_lookup_table.origin,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     layer_idx: UInt32,
@@ -1541,6 +1868,193 @@ struct MLAIndexerRaggedFloat8PagedRemapFiltered:
         )
 
 
+@inline(.always)
+def _mla_indexer_ragged_cp_body[
+    R: SparseIndexRemap,
+    KCollectionT: KVCollectionT & Deinitable,
+    Topk: IndexerTopk = BlockSplitTopk[],
+    //,
+    *,
+    num_heads: Int,
+    depth: Int,
+    k: Int,
+    mask_str: StaticString,
+    dcp_size: Int,
+    dcp_interleave: Int,
+    write_logical: Bool,
+](
+    output_indices: TileTensor[
+        mut=True, DType.int32, address_space=.generic, ...
+    ],
+    scores: TileTensor[mut=True, DType.bfloat16, address_space=.generic, ...],
+    q: TileTensor[mut=False, DType.float8_e4m3fn, address_space=.generic, ...],
+    qs: TileTensor[mut=False, DType.float32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[
+        mut=False, DType.uint32, address_space=.generic, ...
+    ],
+    k_collection: KCollectionT,
+    layer_idx: UInt32,
+    remap: R,
+    cp_rank: ImmPointer[Int32, _],
+    mixed_step_split: ImmPointer[UInt32, ImmutAnyOrigin],
+    ctx: DeviceContext,
+) raises:
+    """Shared body of the two CP indexer ops.
+
+    `remap` is the registration's remap; `mixed_step_split` is the KV
+    cache's split record, a host `uint32[MIXED_STEP_SPLIT_SIZE]`: a valid
+    split runs the two views, and any other record keeps the whole-batch
+    run.
+    """
+    comptime assert output_indices.rank == 2
+    comptime assert scores.rank == 2
+    comptime assert q.rank == 3
+    comptime assert qs.rank == 2
+    comptime assert input_row_offsets.rank == 1
+    comptime if ctx.target.is_nvidia_gpu():
+        # The trait hides the collection's max-length fields; the key
+        # cache's accessors return the values the kernel sizes its grid from.
+        var batch = Int(input_row_offsets.dim[0]()) - 1
+        var k_cache = k_collection.get_key_cache(Int(layer_idx))
+        var max_q_len = Int(k_cache.max_prompt_length())
+        var max_cache_len = Int(k_cache.max_context_length())
+        # The SM100 FP8 scorer is the only backend, so the split is an
+        # NVIDIA route; other targets keep the whole-batch launch.
+        if max_q_len > MIXED_STEP_DECODE_WIDTH:
+            # The record's layout is the host array's, so a view of it
+            # needs no caller layout check.
+            var split_args = TileTensor(
+                mixed_step_split, tt_row_major(MIXED_STEP_SPLIT_SIZE)
+            )
+            if case .Some(split) = read_mixed_split(
+                split_args,
+                batch,
+                Int(q.dim[0]()),
+                max_q_len,
+                max_cache_len,
+            ):
+                if (
+                    is_packed(q)
+                    and is_packed(qs)
+                    and is_packed(output_indices)
+                    and is_packed(scores)
+                    and is_packed(input_row_offsets)
+                ):
+                    var row_offsets = (
+                        input_row_offsets.unsafe_ptr()
+                        .unsafe_mut_cast[True]()
+                        .unsafe_origin_cast[MutAnyOrigin]()
+                    )
+                    for view_idx in range(2):
+                        var view = split.tail if view_idx == 1 else split.head
+                        var view_row_offsets = row_offsets
+                        var rebased: Optional[DeviceBuffer[.uint32]] = None
+                        if view.first_row != 0:
+                            var rebased_buf = rebase_row_offsets[
+                                with_cache_offsets=False
+                            ](row_offsets, row_offsets, batch, view, ctx)
+                            view_row_offsets = (
+                                rebased_buf.unsafe_ptr().unsafe_origin_cast[
+                                    MutAnyOrigin
+                                ]()
+                            )
+                            rebased = rebased_buf^
+                        mla_indexer_ragged_float8_paged_cp[
+                            DType.float8_e4m3fn,
+                            type_of(k_collection),
+                            num_heads,
+                            depth,
+                            k,
+                            mask_str,
+                            dcp_size,
+                            dcp_interleave,
+                            write_logical=write_logical,
+                            Topk=Topk,
+                        ](
+                            _mut_pointer_tile(
+                                TileTensor(
+                                    output_indices.unsafe_ptr().unsafe_offset(
+                                        view.first_token * k
+                                    ),
+                                    tt_row_major(view.tokens, Idx[k]),
+                                )
+                            ),
+                            _mut_pointer_tile(
+                                TileTensor(
+                                    scores.unsafe_ptr().unsafe_offset(
+                                        view.first_token * k
+                                    ),
+                                    tt_row_major(view.tokens, Idx[k]),
+                                )
+                            ),
+                            _imm_pointer_tile(
+                                TileTensor(
+                                    q.unsafe_ptr().unsafe_offset(
+                                        view.first_token * num_heads * depth
+                                    ),
+                                    tt_row_major(
+                                        view.tokens,
+                                        Idx[num_heads],
+                                        Idx[depth],
+                                    ),
+                                )
+                            ),
+                            _imm_pointer_tile(
+                                TileTensor(
+                                    qs.unsafe_ptr().unsafe_offset(
+                                        view.first_token * num_heads
+                                    ),
+                                    tt_row_major(view.tokens, Idx[num_heads]),
+                                )
+                            ),
+                            _imm_pointer_tile(
+                                TileTensor(
+                                    view_row_offsets,
+                                    tt_row_major(view.rows + 1),
+                                )
+                            ),
+                            k_collection.rows_view(
+                                view.first_row,
+                                view.rows,
+                                UInt32(view.max_q_len),
+                                UInt32(view.max_cache_len),
+                            ),
+                            layer_idx,
+                            ctx,
+                            _RebasedRemap(
+                                remap.offset(view.first_token * k),
+                                view.first_row,
+                            ),
+                            cp_rank,
+                        )
+                        _ = rebased^
+                    return
+
+    mla_indexer_ragged_float8_paged_cp[
+        DType.float8_e4m3fn,
+        type_of(k_collection),
+        num_heads,
+        depth,
+        k,
+        mask_str,
+        dcp_size,
+        dcp_interleave,
+        write_logical=write_logical,
+        Topk=Topk,
+    ](
+        _mut_pointer_tile(output_indices),
+        _mut_pointer_tile(scores),
+        _imm_pointer_tile(q),
+        _imm_pointer_tile(qs),
+        _imm_pointer_tile(input_row_offsets),
+        k_collection,
+        layer_idx,
+        ctx,
+        remap,
+        cp_rank,
+    )
+
+
 @extensibility.register("attention.mla.indexer.ragged.float8.paged.remap.cp")
 struct MLAIndexerRaggedFloat8PagedRemapCP:
     """Registers the `attention.mla.indexer.ragged.float8.paged.remap.cp` graph op.
@@ -1584,6 +2098,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCP:
         mla_kv_blocks: Some[MutableInput & Tensor],
         mla_lookup_table: Some[Input & Tensor],
         dcp_rank: Some[Input & Tensor],
+        mixed_step_split: Some[Input & Tensor],
         ctx: DeviceContext,
     ) raises:
         """Selects this rank's local top-k physical rows and their scores.
@@ -1622,6 +2137,8 @@ struct MLAIndexerRaggedFloat8PagedRemapCP:
             mla_lookup_table: The MLA cache's page lookup table
                 `[batch_size, pages_per_seq]`.
             dcp_rank: This rank in `[0, dcp_size)`, int32 `[1]` on the device.
+            mixed_step_split: The KV cache's split record; zeros keep the
+                whole-batch route.
             ctx: Device context for GPU execution.
         """
         comptime assert conforms_to(type_of(output_indices), TileTensorable)
@@ -1644,6 +2161,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCP:
             type_of(k_scales_lookup_table), TileTensorable
         )
         comptime assert conforms_to(type_of(mla_kv_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(mixed_step_split), TileTensorable)
         comptime assert conforms_to(type_of(mla_lookup_table), TileTensorable)
         comptime assert conforms_to(type_of(dcp_rank), TileTensorable)
         comptime assert type_of(output_indices).rank == 2
@@ -1655,6 +2173,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCP:
         comptime assert type_of(k_blocks).rank == 6
         comptime assert type_of(mla_kv_blocks).rank == 6
         comptime assert type_of(mla_lookup_table).rank == 2
+        comptime assert type_of(mixed_step_split).rank == 1
         comptime assert type_of(dcp_rank).rank == 1
         comptime page_size = type_of(k_blocks)._shape_types[3].static_value
         comptime head_dim = type_of(k_blocks)._shape_types[5].static_value
@@ -1690,27 +2209,26 @@ struct MLAIndexerRaggedFloat8PagedRemapCP:
             Int(mla_lookup_table.shape()[0].value()),
             UInt32(Int(mla_kv_blocks.shape()[0].value())),
         )
-        mla_indexer_ragged_float8_paged_cp[
-            DType.float8_e4m3fn,
-            type_of(k_collection),
-            num_heads,
-            depth,
-            k,
-            mask_str,
-            dcp_size,
-            dcp_interleave,
+        _mla_indexer_ragged_cp_body[
+            num_heads=num_heads,
+            depth=depth,
+            k=k,
+            mask_str=mask_str,
+            dcp_size=dcp_size,
+            dcp_interleave=dcp_interleave,
             write_logical=write_logical,
         ](
-            _mut_pointer_tile(output_indices.to_tile_tensor[.int32]()),
-            _mut_pointer_tile(scores.to_tile_tensor[.bfloat16]()),
-            _imm_pointer_tile(q.to_tile_tensor[.float8_e4m3fn]()),
-            _imm_pointer_tile(qs.to_tile_tensor[.float32]()),
-            _imm_pointer_tile(input_row_offsets.to_tile_tensor[.uint32]()),
+            output_indices.to_tile_tensor[.int32](),
+            scores.to_tile_tensor[.bfloat16](),
+            q.to_tile_tensor[.float8_e4m3fn](),
+            qs.to_tile_tensor[.float32](),
+            input_row_offsets.to_tile_tensor[.uint32](),
             k_collection,
             layer_idx,
-            ctx,
             remap,
             dcp_rank.to_tile_tensor[.int32]().unsafe_ptr().as_imm(),
+            _split_record_pointer(mixed_step_split.to_tile_tensor[.uint32]()),
+            ctx,
         )
 
 
@@ -1765,6 +2283,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
         mla_scales_page_stride: Some[Input & Tensor],
         mla_scales_lookup_table: Some[Input & Tensor],
         dcp_rank: Some[Input & Tensor],
+        mixed_step_split: Some[Input & Tensor],
         ctx: DeviceContext,
     ) raises:
         """Selects this rank's local top-k value and scale rows, with scores.
@@ -1814,6 +2333,8 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
             mla_scales_lookup_table: The MLA cache's scales page lookup table
                 `[batch_size, pages_per_seq]`.
             dcp_rank: This rank in `[0, dcp_size)`, int32 `[1]` on the device.
+            mixed_step_split: The KV cache's split record; zeros keep the
+                whole-batch route.
             ctx: Device context for GPU execution.
         """
         comptime assert conforms_to(type_of(output_indices), TileTensorable)
@@ -1845,6 +2366,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
             type_of(mla_scales_lookup_table), TileTensorable
         )
         comptime assert conforms_to(type_of(dcp_rank), TileTensorable)
+        comptime assert conforms_to(type_of(mixed_step_split), TileTensorable)
         comptime assert type_of(output_indices).rank == 2
         comptime assert type_of(physical_indices).rank == 2
         comptime assert type_of(scores).rank == 2
@@ -1859,6 +2381,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
         comptime assert type_of(mla_scales_page_stride).rank == 1
         comptime assert type_of(mla_scales_lookup_table).rank == 2
         comptime assert type_of(dcp_rank).rank == 1
+        comptime assert type_of(mixed_step_split).rank == 1
         comptime page_size = type_of(k_blocks)._shape_types[3].static_value
         comptime head_dim = type_of(k_blocks)._shape_types[5].static_value
         comptime k_num_heads = type_of(k_blocks)._shape_types[4].static_value
@@ -1914,28 +2437,27 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
             UInt32(Int(mla_kv_scales.shape()[0].value())),
             scales_page_elems // scales_row_elems,
         )
-        mla_indexer_ragged_float8_paged_cp[
-            DType.float8_e4m3fn,
-            type_of(k_collection),
-            num_heads,
-            depth,
-            k,
-            mask_str,
-            dcp_size,
-            dcp_interleave,
+        _mla_indexer_ragged_cp_body[
+            num_heads=num_heads,
+            depth=depth,
+            k=k,
+            mask_str=mask_str,
+            dcp_size=dcp_size,
+            dcp_interleave=dcp_interleave,
             write_logical=write_logical,
             Topk=BlockSplitTopk[deterministic],
         ](
-            _mut_pointer_tile(output_indices.to_tile_tensor[.int32]()),
-            _mut_pointer_tile(scores.to_tile_tensor[.bfloat16]()),
-            _imm_pointer_tile(q.to_tile_tensor[.float8_e4m3fn]()),
-            _imm_pointer_tile(qs.to_tile_tensor[.float32]()),
-            _imm_pointer_tile(input_row_offsets.to_tile_tensor[.uint32]()),
+            output_indices.to_tile_tensor[.int32](),
+            scores.to_tile_tensor[.bfloat16](),
+            q.to_tile_tensor[.float8_e4m3fn](),
+            qs.to_tile_tensor[.float32](),
+            input_row_offsets.to_tile_tensor[.uint32](),
             k_collection,
             layer_idx,
-            ctx,
             remap,
             dcp_rank.to_tile_tensor[.int32]().unsafe_ptr().as_imm(),
+            _split_record_pointer(mixed_step_split.to_tile_tensor[.uint32]()),
+            ctx,
         )
 
 
@@ -3095,7 +3617,7 @@ struct Struct_fused_qkv_matmul_padded_ragged_scale:
 
 @inline(.always)
 def _mut_pointer_tile(
-    tile: TileTensor[mut=True, address_space=.GENERIC, ...],
+    tile: TileTensor[mut=True, address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, tile.origin]:
     """Rebuilds `tile` as a mutable view over its pointer.
 
@@ -3107,7 +3629,7 @@ def _mut_pointer_tile(
 
 @inline(.always)
 def _imm_pointer_tile(
-    tile: TileTensor[address_space=.GENERIC, ...],
+    tile: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, ImmOrigin(tile.origin)]:
     """Rebuilds `tile` as an immutable view over its pointer.
 
@@ -4511,32 +5033,32 @@ def _execute_mha_ragged_paged[
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
-    q: TileTensor[q_dtype, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
+    q: TileTensor[q_dtype, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_blocks: TileTensor[mut=True, address_space=.generic, ...],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     kv_lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_prompt_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_cache_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     layer_idx: UInt32,
     scale: Float32,
     mha_decode_dispatch_metadata: TileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
     mixed_step_split: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,
@@ -4618,23 +5140,23 @@ def _mha_ragged_mixed_step_split[
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    output: TileTensor[mut=True, out_dtype, address_space=.GENERIC, ...],
-    q: TileTensor[q_dtype, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, out_dtype, address_space=.generic, ...],
+    q: TileTensor[q_dtype, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_blocks: TileTensor[mut=True, address_space=.generic, ...],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     kv_lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_q_len: Int,
     max_cache_len: Int,
     mixed_step_split: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     layer_idx: UInt32,
     scale: Float32,
@@ -5732,7 +6254,7 @@ struct Struct_mla_decode_graph_paged_fp8_sm103(_MLADecodeGraphPagedFP8Op):
 def _sparse_indices_ptr[
     indices_stride: Int
 ](
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
     num_tokens: Int,
 ) raises -> MutPointer[Int32, MutAnyOrigin]:
     """Returns the sparse indices after checking their shape.
@@ -5757,9 +6279,9 @@ def _sparse_gather_indices[
     indices_stride: Int,
 ](
     mut scratch: Optional[DeviceBuffer[DType.int32]],
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
     kv_blocks: TileTensor,
     ctx: DeviceContext,
 ) raises -> MutPointer[Int32, MutAnyOrigin]:
@@ -5788,9 +6310,9 @@ def _sparse_decode_indices[
     physical_indices: Bool,
 ](
     mut scratch: Optional[DeviceBuffer[DType.int32]],
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
     kv_blocks: TileTensor,
     num_tokens: Int,
     ctx: DeviceContext,
@@ -5832,9 +6354,9 @@ def _sparse_prefill_indices[
     q_dtype: DType = DType.bfloat16,
 ](
     mut scratch: Optional[DeviceBuffer[DType.int32]],
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
     kv_blocks: TileTensor[cache_dtype, ...],
     max_seq_len: Int,
     ctx: DeviceContext,
@@ -6985,7 +7507,7 @@ trait _MLADecodeGraphBF16PagedSparseNVFP4Op:
 
 @inline(.always)
 def _cp_sparse_lengths_ptr(
-    sparse_lengths: TileTensor[DType.int32, address_space=.GENERIC, ...],
+    sparse_lengths: TileTensor[DType.int32, address_space=.generic, ...],
     num_tokens: Int,
 ) raises -> NonNullPointer[DType.int32]:
     """Returns the per-token valid lengths of a `.cp` op after checking them.
@@ -7008,7 +7530,7 @@ def _cp_check_rank[dcp_size: Int](dcp_rank: Int32) raises:
 
 @inline(.always)
 def _cp_lse_ptr(
-    lse: TileTensor[DType.float32, address_space=.GENERIC, ...],
+    lse: TileTensor[DType.float32, address_space=.generic, ...],
     num_tokens: Int,
     num_heads: Int,
 ) raises -> NonNullPointer[DType.float32]:
@@ -7078,6 +7600,8 @@ struct Struct_mla_decode_graph_paged_fp8_sparse_cp:
         sparse_lengths: Some[Input & Tensor],
         split_len_bound: Int32,
         dcp_rank: Int32,
+        num_partitions_scalar: Some[Input & Tensor],
+        mixed_step_split: Some[Input & Tensor],
         context: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(output), TileTensorable)
@@ -7097,6 +7621,10 @@ struct Struct_mla_decode_graph_paged_fp8_sparse_cp:
         comptime assert conforms_to(type_of(w_uk_scale), TileTensorable)
         comptime assert conforms_to(type_of(w_uv_scale), TileTensorable)
         comptime assert conforms_to(type_of(scalar_args), TileTensorable)
+        comptime assert conforms_to(
+            type_of(num_partitions_scalar), TileTensorable
+        )
+        comptime assert conforms_to(type_of(mixed_step_split), TileTensorable)
         comptime assert conforms_to(type_of(sparse_indices), TileTensorable)
         comptime assert conforms_to(type_of(sparse_lengths), TileTensorable)
         comptime dtype = type_of(output).dtype
@@ -7114,6 +7642,8 @@ struct Struct_mla_decode_graph_paged_fp8_sparse_cp:
         comptime assert type_of(kv_blocks).rank == 6
         comptime assert type_of(page_stride).rank == 1
         comptime assert type_of(cache_lengths).rank == 1
+        comptime assert type_of(num_partitions_scalar).rank == 1
+        comptime assert type_of(mixed_step_split).rank == 1
         comptime assert type_of(kv_lookup_table).rank == 2
         comptime assert type_of(max_prompt_length).rank == 1
         comptime assert type_of(max_cache_length).rank == 1
@@ -7169,6 +7699,18 @@ struct Struct_mla_decode_graph_paged_fp8_sparse_cp:
             var gather_indices = _sparse_indices_ptr[indices_stride](
                 sparse_indices.to_tile_tensor[.int32](), num_tokens
             )
+            # The decode view's split-K count is discarded: this op sizes
+            # split-K from its own bound, not the host's count.
+            var split, _ = _mla_mixed_split(
+                mixed_step_split.to_tile_tensor[.uint32](),
+                num_partitions_scalar.to_tile_tensor[.int64](),
+                input_row_offsets.to_tile_tensor[.uint32](),
+                scalar_args.to_tile_tensor[.int64](),
+                num_tokens,
+                Int(kv_collection.max_seq_length),
+                Int(kv_collection.max_cache_length),
+                context,
+            )
             mla_decode_branch_fp8[
                 kernels=SM100MLAGraph,
                 m_scale_granularity=m_scale_granularity,
@@ -7203,6 +7745,7 @@ struct Struct_mla_decode_graph_paged_fp8_sparse_cp:
                 lse_out=lse_ptr,
                 split_len_bound=Int(split_len_bound),
                 dcp_rank=Int(dcp_rank),
+                mixed_split=split,
             )
 
 
@@ -7256,6 +7799,8 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
         sparse_lengths: Some[Input & Tensor],
         split_len_bound: Int32,
         dcp_rank: Int32,
+        num_partitions_scalar: Some[Input & Tensor],
+        mixed_step_split: Some[Input & Tensor],
         context: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(output), TileTensorable)
@@ -7273,6 +7818,10 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
         comptime assert conforms_to(type_of(max_prompt_length), TileTensorable)
         comptime assert conforms_to(type_of(max_cache_length), TileTensorable)
         comptime assert conforms_to(type_of(scalar_args), TileTensorable)
+        comptime assert conforms_to(
+            type_of(num_partitions_scalar), TileTensorable
+        )
+        comptime assert conforms_to(type_of(mixed_step_split), TileTensorable)
         comptime assert conforms_to(type_of(sparse_indices), TileTensorable)
         comptime assert conforms_to(type_of(sparse_lengths), TileTensorable)
         comptime assert type_of(output).rank == 3
@@ -7291,6 +7840,8 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
         comptime assert type_of(max_prompt_length).rank == 1
         comptime assert type_of(max_cache_length).rank == 1
         comptime assert type_of(scalar_args).rank == 1
+        comptime assert type_of(num_partitions_scalar).rank == 1
+        comptime assert type_of(mixed_step_split).rank == 1
         comptime assert type_of(sparse_indices).rank == 2
         comptime assert type_of(sparse_lengths).rank == 1
         comptime assert type_of(kv).dtype == DType.bfloat16
@@ -7336,6 +7887,18 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
             var gather_indices = _sparse_indices_ptr[indices_stride](
                 sparse_indices.to_tile_tensor[.int32](), num_tokens
             )
+            # The decode view's split-K count is discarded: this op sizes
+            # split-K from its own bound, not the host's count.
+            var split, _ = _mla_mixed_split(
+                mixed_step_split.to_tile_tensor[.uint32](),
+                num_partitions_scalar.to_tile_tensor[.int64](),
+                input_row_offsets.to_tile_tensor[.uint32](),
+                scalar_args.to_tile_tensor[.int64](),
+                num_tokens,
+                Int(kv_collection.max_seq_length),
+                Int(kv_collection.max_cache_length),
+                context,
+            )
             mla_decode_branch_bf16[
                 kernels=SM100MLAGraph,
                 mask_str=mask_str,
@@ -7367,6 +7930,7 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
                 lse_out=lse_ptr,
                 split_len_bound=Int(split_len_bound),
                 dcp_rank=Int(dcp_rank),
+                mixed_split=split,
             )
 
 
@@ -7426,6 +7990,8 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
         sparse_lengths: Some[Input & Tensor],
         split_len_bound: Int32,
         dcp_rank: Int32,
+        num_partitions_scalar: Some[Input & Tensor],
+        mixed_step_split: Some[Input & Tensor],
         context: DeviceContext,
     ) raises:
         _cp_check_rank[dcp_size](dcp_rank)
@@ -7457,6 +8023,10 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
             type_of(scales_lookup_table), TileTensorable
         )
         comptime assert conforms_to(type_of(scalar_args), TileTensorable)
+        comptime assert conforms_to(
+            type_of(num_partitions_scalar), TileTensorable
+        )
+        comptime assert conforms_to(type_of(mixed_step_split), TileTensorable)
         comptime assert conforms_to(type_of(sparse_indices), TileTensorable)
         comptime assert conforms_to(type_of(sparse_lengths), TileTensorable)
         comptime assert type_of(output).rank == 3
@@ -7478,6 +8048,8 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
         comptime assert type_of(scales_page_stride).rank == 1
         comptime assert type_of(scales_lookup_table).rank == 2
         comptime assert type_of(scalar_args).rank == 1
+        comptime assert type_of(num_partitions_scalar).rank == 1
+        comptime assert type_of(mixed_step_split).rank == 1
         comptime assert type_of(sparse_indices).rank == 2
         comptime assert type_of(sparse_lengths).rank == 1
         comptime assert type_of(kv).dtype == DType.bfloat16
@@ -7522,6 +8094,18 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
             var gather_indices = _sparse_indices_ptr[indices_stride](
                 sparse_indices.to_tile_tensor[.int32](), num_tokens
             )
+            # The decode view's split-K count is discarded: this op sizes
+            # split-K from its own bound, not the host's count.
+            var split, _ = _mla_mixed_split(
+                mixed_step_split.to_tile_tensor[.uint32](),
+                num_partitions_scalar.to_tile_tensor[.int64](),
+                input_row_offsets.to_tile_tensor[.uint32](),
+                scalar_args.to_tile_tensor[.int64](),
+                num_tokens,
+                Int(kv_collection.max_seq_length),
+                Int(kv_collection.max_cache_length),
+                context,
+            )
             mla_decode_branch_bf16[
                 kernels=SM100MLAGraph,
                 mask_str=mask_str,
@@ -7553,6 +8137,7 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
                 lse_out=lse_ptr,
                 split_len_bound=Int(split_len_bound),
                 dcp_rank=Int(dcp_rank),
+                mixed_split=split,
             )
 
 
@@ -8701,16 +9286,16 @@ struct Struct_mla_store_ragged_paged_nvfp4:
 @inline(.always)
 def _mla_mixed_split(
     mixed_step_split: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     num_partitions_scalar: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     input_row_offsets: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     scalar_args: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     q_rows: Int,
     max_seq_length: Int,

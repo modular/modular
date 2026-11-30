@@ -159,12 +159,12 @@ def matmul_kernel[
     )
 
     # Allocate A, B tile in shared memory.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a_shared_storage = Array[Scalar[a_type], tile_size * tile_size](
         uninitialized=True
     )
     var a_shared = a_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var b_shared_storage = Array[Scalar[b_type], tile_size * tile_size](
         uninitialized=True
     )
@@ -650,7 +650,7 @@ def _amdgpu_matmul_build_block_shape_list[N: Int]() -> List[Tuple[Int, Int]]:
 
     @inline(.always)
     def process_m(m: Int) {mut emit_block_shape, imm}:
-        var best_score = Int.MAX
+        var best_score = Int.max
         var best_idx = 0
         var idx = 0
 
@@ -1855,7 +1855,7 @@ def _matmul_gpu_impl[
                 # SM idle time by scoring how evenly work distributes across all SMs.
                 # Lower score = better load balance (fewer idle SMs in the last wave).
                 var best_idx = 0
-                var best_score = Int.MAX
+                var best_score = Int.max
 
                 comptime for i in range(len(block_shape_list)):
                     comptime block_shape = block_shape_list[i]

@@ -6,28 +6,67 @@
 // `kgen-pog-attrs-errors.mlir`.
 
 // CHECK-LABEL: "empty.metadata"
-// CHECK-SAME: #lit.fn_meta_origin_data<0>
-"empty.metadata"() {metadata = #lit.fn_meta_origin_data<0>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<0>
+"empty.metadata"() {metadata = #lit.fn_origin_metadata<0>} : () -> ()
 
 // CHECK-LABEL: "some.metadata1"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, {mut lt}>
-"some.metadata1"() {metadata = #lit.fn_meta_origin_data<2, {mut lt}>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, {mut lt}>
+"some.metadata1"() {metadata = #lit.fn_origin_metadata<2, {mut lt}>} : () -> ()
 
 // CHECK-LABEL: "some.metadata2"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, {mut lt}, true>
-"some.metadata2"() {metadata = #lit.fn_meta_origin_data<2, {mut lt}, true>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, {mut lt}, true>
+"some.metadata2"() {metadata = #lit.fn_origin_metadata<2, {mut lt}, true>} : () -> ()
 
 // CHECK-LABEL: "some.metadata3"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, true>
-"some.metadata3"() {metadata = #lit.fn_meta_origin_data<2, true>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, true>
+"some.metadata3"() {metadata = #lit.fn_origin_metadata<2, true>} : () -> ()
 
 // CHECK-LABEL: "some.metadata4"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, false>
-"some.metadata4"() {metadata = #lit.fn_meta_origin_data<2, false>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, false>
+"some.metadata4"() {metadata = #lit.fn_origin_metadata<2, false>} : () -> ()
 
 // CHECK-LABEL: "some.metadata5"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, false, true>
-"some.metadata5"() {metadata = #lit.fn_meta_origin_data<2, false, true>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, false, true>
+"some.metadata5"() {metadata = #lit.fn_origin_metadata<2, false, true>} : () -> ()
+
+// CHECK-LABEL: kgen.generator @origin_access_attrs
+kgen.generator @origin_access_attrs<
+    x: !lit.origin<false>, y: !lit.origin<true>>() {
+  // CHECK: #lit.origin_access_set<#kgen.param.decl.ref<"x"> : !lit.origin<false> : {}>
+  "none.access"() {
+    access = #lit.origin_access_set<
+      #kgen.param.decl.ref<"x"> : !lit.origin<false> : {}>
+  } : () -> ()
+
+  // CHECK: #lit.origin_access_set<#kgen.param.decl.ref<"y"> : !lit.origin<true> : {imm (mutcast mut y->left), mut y->right}>
+  "refined.arg"() {
+    accesses = #lit.origin_access_set<
+      #kgen.param.decl.ref<"y"> : !lit.origin<true> : {
+        imm #lit.origin.mutcast<#lit.origin.field<
+          #kgen.param.decl.ref<"y"> : !lit.origin<true>,
+          "left"> : !lit.origin<true>> : !lit.origin<false>,
+        mut #lit.origin.field<
+          #kgen.param.decl.ref<"y"> : !lit.origin<true>,
+          "right"> : !lit.origin<true>
+      }>
+  } : () -> ()
+
+  // CHECK: #lit.fn_origin_metadata<2 : accesses = [<#kgen.param.decl.ref<"x"> : !lit.origin<false> : {}>, <#kgen.param.decl.ref<"y"> : !lit.origin<true> : {imm (mutcast mut y->field)}>]>
+  "metadata.accesses"() {
+    metadata = #lit.fn_origin_metadata<2: accesses = [
+      #lit.origin_access_set<
+        #kgen.param.decl.ref<"x"> : !lit.origin<false> : {}>,
+      #lit.origin_access_set<
+        #kgen.param.decl.ref<"y"> : !lit.origin<true> : {
+          imm #lit.origin.mutcast<#lit.origin.field<
+            #kgen.param.decl.ref<"y"> : !lit.origin<true>,
+            "field"> : !lit.origin<true>> : !lit.origin<false>
+        }>
+    ]>
+  } : () -> ()
+
+  hlcf.return
+}
 
 // CHECK-LABEL: "none.type"
 // CHECK-SAME: #kgen.none : !kgen.none

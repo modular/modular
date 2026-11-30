@@ -167,9 +167,9 @@ def _launch_producer(
 def _combine[
     num_splits: Int, ragged: Bool, warps_per_head: Int, split_parallel: Bool
 ](
-    o_accum: TileTensor[dtype, address_space=.GENERIC, ...],
-    lse_accum: TileTensor[accum_dtype, address_space=.GENERIC, ...],
-    output: TileTensor[dtype, address_space=.GENERIC, ...],
+    o_accum: TileTensor[dtype, address_space=.generic, ...],
+    lse_accum: TileTensor[accum_dtype, address_space=.generic, ...],
+    output: TileTensor[dtype, address_space=.generic, ...],
     row_offsets: DeviceBuffer[DType.uint32],
     batch: Int,
     seq: Int,
@@ -386,9 +386,9 @@ comptime BMM_N = 128
 def _combine_heads[
     num_splits: Int, heads: Int
 ](
-    o_tt: TileTensor[dtype, address_space=.GENERIC, ...],
-    lse_tt: TileTensor[accum_dtype, address_space=.GENERIC, ...],
-    a_tt: TileTensor[dtype, address_space=.GENERIC, ...],
+    o_tt: TileTensor[dtype, address_space=.generic, ...],
+    lse_tt: TileTensor[accum_dtype, address_space=.generic, ...],
+    a_tt: TileTensor[dtype, address_space=.generic, ...],
     offsets_buf: DeviceBuffer[DType.uint32],
     num_rows: Int,
     ctx: DeviceContext,

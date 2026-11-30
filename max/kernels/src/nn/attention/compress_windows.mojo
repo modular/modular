@@ -101,17 +101,17 @@ def compress_windows_ragged_paged[
     rotate: Bool,
     groups: Int,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    kv: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    score: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    ape: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    norm_weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    freqs: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    kv: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    score: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    ape: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    norm_weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    freqs: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    window_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    starts: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    window_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    starts: TileTensor[mut=False, .int32, address_space=.generic, ...],
     kv_cache: cache_t,
     score_cache: cache_t,
     zone_cache: zone_t,
@@ -333,19 +333,19 @@ def compress_windows_ragged_paged[
                     groups * head_dim,
                     Float32,
                     alignment=align,
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ]()
                 var dens = unsafe_stack_allocation[
                     groups * head_dim,
                     Float32,
                     alignment=align,
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ]()
                 var nums = unsafe_stack_allocation[
                     groups * head_dim,
                     Float32,
                     alignment=align,
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ]()
                 maxes.unsafe_store(g * head_dim + c, run_max)
                 dens.unsafe_store(g * head_dim + c, den)

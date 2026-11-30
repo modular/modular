@@ -787,7 +787,7 @@ struct HMyUnsafePointer[
         pass
 
 
-# CHECK:  "signature": "struct HMyUnsafePointer[T: AnyType, address_space: AddressSpace = .GENERIC]",
+# CHECK:  "signature": "struct HMyUnsafePointer[T: AnyType, address_space: AddressSpace = .generic]",
 
 
 struct HList[T: ImplicitlyCopyable]:

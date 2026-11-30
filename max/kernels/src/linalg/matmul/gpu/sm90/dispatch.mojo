@@ -51,7 +51,7 @@ from .config import (
     MatmulConfig as MatmulConfigSM90,
 )
 
-comptime MAX_M = Int.MAX
+comptime MAX_M = Int.max
 
 # TODO: Move to a general location and use for all dispatch
 

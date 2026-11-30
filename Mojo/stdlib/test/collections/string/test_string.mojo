@@ -59,11 +59,11 @@ def test_constructors() raises:
 
     # Construction with capacity
     var s4 = String(capacity_bytes=1)
-    assert_true(s4.capacity_bytes() <= String.INLINE_CAPACITY)
+    assert_true(s4.capacity_bytes() <= String._inline_capacity)
 
     # Construction from Codepoint
     var s5 = String(Codepoint(65))
-    assert_true(s5.capacity_bytes() <= String.INLINE_CAPACITY)
+    assert_true(s5.capacity_bytes() <= String._inline_capacity)
     assert_equal(s5, "A")
 
 
@@ -513,7 +513,7 @@ def test_atol() raises:
         _ = atol("9223372036854775832")
 
     # Overflow detection must be exact at the Int boundaries: values one past
-    # Int.MAX / Int.MIN raise instead of silently wrapping.
+    # Int.max / Int.min raise instead of silently wrapping.
     with assert_raises(
         contains="String expresses an integer too large to store in Int."
     ):
@@ -524,10 +524,10 @@ def test_atol() raises:
     ):
         _ = atol("-9223372036854775809")
 
-    assert_equal(Int.MAX, atol("9223372036854775807"))
-    assert_equal(Int.MIN, atol("-9223372036854775808"))
-    assert_equal(Int.MAX, atol("0x7FFF_FFFF_FFFF_FFFF", 16))
-    assert_equal(Int.MIN, atol("-0x8000_0000_0000_0000", 16))
+    assert_equal(Int.max, atol("9223372036854775807"))
+    assert_equal(Int.min, atol("-9223372036854775808"))
+    assert_equal(Int.max, atol("0x7FFF_FFFF_FFFF_FFFF", 16))
+    assert_equal(Int.min, atol("-0x8000_0000_0000_0000", 16))
 
 
 def test_atol_base_0() raises:
@@ -1019,46 +1019,46 @@ def test_isspace() raises:
 
 
 def test_ascii_aliases() raises:
-    assert_true("a" in String.ASCII_LOWERCASE)
-    assert_true("b" in String.ASCII_LOWERCASE)
-    assert_true("y" in String.ASCII_LOWERCASE)
-    assert_true("z" in String.ASCII_LOWERCASE)
+    assert_true("a" in String.ascii_lowercase)
+    assert_true("b" in String.ascii_lowercase)
+    assert_true("y" in String.ascii_lowercase)
+    assert_true("z" in String.ascii_lowercase)
 
-    assert_true("A" in String.ASCII_UPPERCASE)
-    assert_true("B" in String.ASCII_UPPERCASE)
-    assert_true("Y" in String.ASCII_UPPERCASE)
-    assert_true("Z" in String.ASCII_UPPERCASE)
+    assert_true("A" in String.ascii_uppercase)
+    assert_true("B" in String.ascii_uppercase)
+    assert_true("Y" in String.ascii_uppercase)
+    assert_true("Z" in String.ascii_uppercase)
 
-    assert_true("a" in String.ASCII_LETTERS)
-    assert_true("b" in String.ASCII_LETTERS)
-    assert_true("y" in String.ASCII_LETTERS)
-    assert_true("z" in String.ASCII_LETTERS)
-    assert_true("A" in String.ASCII_LETTERS)
-    assert_true("B" in String.ASCII_LETTERS)
-    assert_true("Y" in String.ASCII_LETTERS)
-    assert_true("Z" in String.ASCII_LETTERS)
+    assert_true("a" in String.ascii_letters)
+    assert_true("b" in String.ascii_letters)
+    assert_true("y" in String.ascii_letters)
+    assert_true("z" in String.ascii_letters)
+    assert_true("A" in String.ascii_letters)
+    assert_true("B" in String.ascii_letters)
+    assert_true("Y" in String.ascii_letters)
+    assert_true("Z" in String.ascii_letters)
 
-    assert_true("0" in String.DIGITS)
-    assert_true("9" in String.DIGITS)
+    assert_true("0" in String.digits)
+    assert_true("9" in String.digits)
 
-    assert_true("0" in String.HEX_DIGITS)
-    assert_true("9" in String.HEX_DIGITS)
-    assert_true("A" in String.HEX_DIGITS)
-    assert_true("F" in String.HEX_DIGITS)
+    assert_true("0" in String.hex_digits)
+    assert_true("9" in String.hex_digits)
+    assert_true("A" in String.hex_digits)
+    assert_true("F" in String.hex_digits)
 
-    assert_true("7" in String.OCT_DIGITS)
-    assert_false("8" in String.OCT_DIGITS)
+    assert_true("7" in String.oct_digits)
+    assert_false("8" in String.oct_digits)
 
-    assert_true("," in String.PUNCTUATION)
-    assert_true("." in String.PUNCTUATION)
-    assert_true("\\" in String.PUNCTUATION)
-    assert_true("@" in String.PUNCTUATION)
-    assert_true('"' in String.PUNCTUATION)
-    assert_true("'" in String.PUNCTUATION)
+    assert_true("," in String.punctuation)
+    assert_true("." in String.punctuation)
+    assert_true("\\" in String.punctuation)
+    assert_true("@" in String.punctuation)
+    assert_true('"' in String.punctuation)
+    assert_true("'" in String.punctuation)
 
     var text = "I love my Mom and Dad so much!!!\n"
     for cp in text.codepoint_slices():
-        assert_true(cp in String.PRINTABLE)
+        assert_true(cp in String.printable)
 
 
 def test_rstrip() raises:
@@ -1331,9 +1331,9 @@ def test_indexing() raises:
 def test_string_codepoints_iter() raises:
     var s = "abc"
     var iter = s.codepoints()
-    assert_equal(iter.__next__(), Codepoint.ord("a"))
-    assert_equal(iter.__next__(), Codepoint.ord("b"))
-    assert_equal(iter.__next__(), Codepoint.ord("c"))
+    assert_equal(iter.__next__(), Codepoint("a"))
+    assert_equal(iter.__next__(), Codepoint("b"))
+    assert_equal(iter.__next__(), Codepoint("c"))
     with assert_raises():
         _ = iter.__next__()  # raises StopIteration
 
@@ -1678,7 +1678,7 @@ def test_unshare_keeps_capacity() raises:
     assert_equal(appended.capacity_bytes(), capacity)
 
     var pushed = original.copy()
-    pushed.append(Codepoint.ord("y"))
+    pushed.append(Codepoint("y"))
     assert_equal(pushed.capacity_bytes(), capacity)
 
     var edited = original.copy()
@@ -1799,7 +1799,7 @@ def test_sso() raises:
     # Adding a single char should remove the nul terminator and inline it.
     s += "f"
     assert_equal(s.byte_length(), 6)
-    assert_equal(s.capacity_bytes(), String.INLINE_CAPACITY)
+    assert_equal(s.capacity_bytes(), String._inline_capacity)
     assert_equal(s._is_inline(), True)
     assert_equal(s._has_nul_terminator(), False)
     assert_equal(s, "hellof")
@@ -1823,20 +1823,20 @@ def test_sso() raises:
 
     # Empty strings are stored inline.
     s = String()
-    assert_equal(s.capacity_bytes(), String.INLINE_CAPACITY)
+    assert_equal(s.capacity_bytes(), String._inline_capacity)
     assert_equal(s._is_inline(), True)
     assert_equal(s._has_nul_terminator(), False)
 
-    s += "f" * String.INLINE_CAPACITY
-    assert_equal(s.byte_length(), String.INLINE_CAPACITY)
-    assert_equal(s.capacity_bytes(), String.INLINE_CAPACITY)
+    s += "f" * String._inline_capacity
+    assert_equal(s.byte_length(), String._inline_capacity)
+    assert_equal(s.capacity_bytes(), String._inline_capacity)
     assert_equal(s._is_inline(), True)
 
     # One more byte.
     s += "f"
 
     # The capacity should be 2x the previous amount, rounded up to 8.
-    comptime expected_capacity = (String.INLINE_CAPACITY * 2 + 7) & ~7
+    comptime expected_capacity = (String._inline_capacity * 2 + 7) & ~7
     assert_equal(s.capacity_bytes(), Int(expected_capacity))
     assert_equal(s._is_inline(), False)
 
@@ -2058,36 +2058,36 @@ def test_from_utf8() raises:
 
 def test_append_codepoint() raises:
     var s = String()
-    s.append(Codepoint.ord("a"))
+    s.append(Codepoint("a"))
     assert_equal(s, "a")
     assert_equal(s.byte_length(), 1)
 
-    s.append(Codepoint.ord("€"))
+    s.append(Codepoint("€"))
     assert_equal(s, "a€")
     assert_equal(s.byte_length(), 4)
 
-    s.append(Codepoint.ord("🔥"))
+    s.append(Codepoint("🔥"))
     assert_equal(s, "a€🔥")
     assert_equal(s.byte_length(), 8)
 
     # A short static string moves inline.
     var short = String("hi")
-    short.append(Codepoint.ord("!"))
+    short.append(Codepoint("!"))
     assert_equal(short, "hi!")
     assert_true(short._is_inline())
 
     # Appending to a shared buffer leaves the other owner untouched.
     var heap = String("x") * 40
     var shared = heap.copy()
-    shared.append(Codepoint.ord("€"))
+    shared.append(Codepoint("€"))
     assert_equal(shared, "x" * 40 + "€")
     assert_equal(heap, "x" * 40)
 
     # Overflowing the inline buffer moves the string to the heap.
-    var full = String("a") * String.INLINE_CAPACITY
+    var full = String("a") * String._inline_capacity
     assert_true(full._is_inline())
-    full.append(Codepoint.ord("🔥"))
-    assert_equal(full, "a" * String.INLINE_CAPACITY + "🔥")
+    full.append(Codepoint("🔥"))
+    assert_equal(full, "a" * String._inline_capacity + "🔥")
     assert_false(full._is_inline())
 
 
@@ -2095,7 +2095,7 @@ def test_string_zero_init() raises:
     var s = String()
     assert_equal(Int(s._ptr_or_data), 0)
     assert_equal(s._len_or_data, 0)
-    assert_equal(s._capacity_or_data, String.FLAG_IS_INLINE)
+    assert_equal(s._capacity_or_data, String._flag_is_inline)
 
 
 def test_convertible_to_Python() raises:
@@ -2110,7 +2110,7 @@ def test_convertible_to_Python() raises:
 
 
 def test_string_niche() raises:
-    assert_equal(String.niche_count(), String.FLAG_IS_REF_COUNTED)
+    assert_equal(String.niche_count(), String._flag_is_ref_counted)
     assert_equal(size_of[Optional[String]](), size_of[String]())
     check_niches[String]()
 
@@ -2121,7 +2121,7 @@ def test_string_niche() raises:
 
     # Every representation must read back as a live value.
     var empty = String()
-    assert_equal(empty.capacity_bytes(), String.INLINE_CAPACITY)
+    assert_equal(empty.capacity_bytes(), String._inline_capacity)
     assert_optional_keeps(empty)
 
     var literal = String("static literal")
@@ -2140,7 +2140,7 @@ def test_string_niche() raises:
 
     var inline = String("short")
     inline += "!"
-    assert_equal(inline.capacity_bytes(), String.INLINE_CAPACITY)
+    assert_equal(inline.capacity_bytes(), String._inline_capacity)
     assert_optional_keeps(inline)
     _ = inline.as_c_string_span()
     assert_optional_keeps(inline)

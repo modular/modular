@@ -454,10 +454,10 @@ of the input tensors.
 
 ```mojo
 var a_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BM, BK]())
 var b_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BK, BN]())
 
 var dst_reg: c.ElementType = 0
@@ -557,14 +557,14 @@ var row, col = udivmod(thread_idx.x, BN)
 var dst = c.tile[BM, BN](block_idx.y, block_idx.x).tile[TM, 1](row, col)
 
 var a_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BM, BK]())
 var b_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BK, BN]())
 
 var dst_reg = stack_allocation[
-    dtype=dtype, address_space=.LOCAL
+    dtype=dtype, address_space=.local
 ](row_major[TM]())
 dst_reg.copy_from(dst)
 
@@ -618,21 +618,21 @@ var dst = c.tile[BM, BN](block_idx.y, block_idx.x).tile[TM, TN](
 )
 
 var a_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BM, BK]())
 var b_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BK, BN]())
 
 var dst_reg = stack_allocation[
-    dtype=dtype, address_space=.LOCAL
+    dtype=dtype, address_space=.local
 ](row_major[TM, TN]())
 dst_reg.copy_from(dst)
 
-var a_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+var a_reg = stack_allocation[dtype=dtype, address_space=.local](
     row_major[TM]()
 )
-var b_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+var b_reg = stack_allocation[dtype=dtype, address_space=.local](
     row_major[TN]()
 )
 
@@ -689,21 +689,21 @@ var dst = c.tile[BM, BN](block_idx.y, block_idx.x).tile[TM, TN](
 )
 
 var a_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](col_major[BM, BK]())
 var b_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BK, BN]())
 
 var dst_reg = stack_allocation[
-    dtype=dtype, address_space=.LOCAL
+    dtype=dtype, address_space=.local
 ](row_major[TM, TN]())
 dst_reg.copy_from(dst)
 
-var a_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+var a_reg = stack_allocation[dtype=dtype, address_space=.local](
     row_major[TM]()
 )
-var b_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+var b_reg = stack_allocation[dtype=dtype, address_space=.local](
     row_major[TN]()
 )
 
@@ -812,14 +812,14 @@ def tensor_core_matrix_multiplication[
 
     var mma_op = TensorCore[A.dtype, C.dtype, coord[MMA_M, MMA_N, MMA_K]]()
 
-    var A_sram_tile = stack_allocation[A.dtype, address_space=.SHARED](
+    var A_sram_tile = stack_allocation[A.dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var B_sram_tile = stack_allocation[B.dtype, address_space=.SHARED](
+    var B_sram_tile = stack_allocation[B.dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
-    var c_reg = stack_allocation[C.dtype, address_space=.LOCAL](
+    var c_reg = stack_allocation[C.dtype, address_space=.local](
         row_major[WM // MMA_M, (WN * 4) // MMA_N]()
     ).fill(0)
 

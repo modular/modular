@@ -4567,7 +4567,7 @@ UnaryOpNode::emitLValueIfImplicitlyTyped(IREmitter &emitter,
 /// Evaluate the operand of an `@__address_space` decorator to the address
 /// space index it names. Returns null after diagnosing if it doesn't name one.
 static TypedAttr emitVarAddressSpace(const ExprNode *expr, IREmitter &emitter) {
-  // The contextual type is what lets the operand be written as `.SHARED`.
+  // The contextual type is what lets the operand be written as `.shared`.
   ASTType addrSpaceType = emitter.shared.lookupBuiltinType(
       "AddressSpace", emitter.declScope, expr->getLoc());
   if (addrSpaceType.isTypeCheckErrorType())
@@ -5087,6 +5087,7 @@ AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   argList.isThin = isThin;
   argList.isUnsafeNestedOriginsReadOnly = isUnsafeNestedOriginsReadOnly;
   argList.isNestedOriginsReadOnly = isNestedOriginsReadOnly;
+  argList.refinedAccesses = llvm::to_vector(refinedAccesses);
   argList.isParsingClosure = !isThin;
   argList.thrownTypeExpr = const_cast<ExprNode *>(thrownTypeExpr);
 

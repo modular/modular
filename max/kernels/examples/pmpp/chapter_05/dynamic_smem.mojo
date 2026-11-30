@@ -47,11 +47,11 @@ def matrixMulKernel(
     # Allocate shared memory using external_memory (following working pattern)
     # Use max tile size of 32x32 for allocation
     var Mds = rebind[
-        MutPointer[Float32, MutUntrackedOrigin, address_space=.SHARED]
+        MutPointer[Float32, MutUntrackedOrigin, address_space=.shared]
     ](
         external_memory[
             Float32,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=16,
             name="shared_dynamic_memory",
         ]()

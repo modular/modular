@@ -47,14 +47,14 @@ comptime _ARegTile[dtype: DType, num_frags: Int, frag_size: Int] = TileTensor[
     dtype,
     type_of(row_major[num_frags, frag_size]()),
     MutUntrackedOrigin,
-    address_space=.LOCAL,
+    address_space=.local,
 ]
 
 
 @inline(.always)
 def _load_a_reg_tile[
     dtype: DType, BM: Int, BK: Int, wgmma_shape: DynamicCoord[.int, 3]
-](smem_tile: TileTensor[dtype, address_space=.SHARED, ...]) -> _ARegTile[
+](smem_tile: TileTensor[dtype, address_space=.shared, ...]) -> _ARegTile[
     dtype,
     (BM // wgmma_shape[0]) * (BK // wgmma_shape[2]),
     wgmma_shape[0] * wgmma_shape[2] // 128,
@@ -73,7 +73,7 @@ def _load_a_reg_tile[
     comptime num_k_mmas = BK // WGMMA_K
     comptime frag_size = WGMMA_M * WGMMA_K // 128
 
-    var ret = stack_allocation[dtype=dtype, address_space=.LOCAL, alignment=16](
+    var ret = stack_allocation[dtype=dtype, address_space=.local, alignment=16](
         row_major[num_m_mmas * num_k_mmas, frag_size]()
     )
 
@@ -197,21 +197,21 @@ def _tma_wgmma_body[
     comptime assert type_of(a_smem_layout).all_dims_known
     comptime assert BSmemLayout.all_dims_known
 
-    var a_smem_tile = TileTensor[address_space=.SHARED](
+    var a_smem_tile = TileTensor[address_space=.shared](
         unsafe_stack_allocation[
             BM * BK,
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ](),
         a_smem_layout,
     )
 
-    var b_smem_tile = TileTensor[address_space=.SHARED](
+    var b_smem_tile = TileTensor[address_space=.shared](
         unsafe_stack_allocation[
             BN * BK,
             Scalar[b_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ](),
         b_smem_layout,
@@ -230,7 +230,7 @@ def _tma_wgmma_body[
 
     comptime c_frag_size = wgmma_shape[0] * wgmma_shape[1] // 128
     var c_reg_tile = stack_allocation[
-        dtype=accum_type, address_space=.LOCAL, alignment=16
+        dtype=accum_type, address_space=.local, alignment=16
     ](row_major[num_m_mmas * num_n_mmas, c_frag_size]())
 
     _ = c_reg_tile.fill(0.0)
@@ -242,7 +242,7 @@ def _tma_wgmma_body[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     if thread_idx.x == 0:
@@ -308,7 +308,7 @@ def _tma_wgmma_body[
             # for this warp.
             var c_frag = c_reg_tile.tile[1, c_frag_size](mma_id, 0)
             var c_output_frag = stack_allocation[
-                dtype=c_type, address_space=.LOCAL, alignment=16
+                dtype=c_type, address_space=.local, alignment=16
             ](row_major[1, c_frag_size]())
 
             # Scalar views avoid requiring wider SIMD alignment on C registers.

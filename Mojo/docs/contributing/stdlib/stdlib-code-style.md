@@ -200,7 +200,9 @@ code.
 | `__union` type                               | `__union IpAddr`                           | `PascalCase` |
 | `__enum` or `__union` case                   | `case not_found`                           | `snake_case` |
 | Module-level `comptime` type alias           | `comptime Int8 = Scalar[DType.int8]`       | `PascalCase` |
+| Struct-member `comptime` value               | `comptime max_size = 64`                   | `snake_case` |
 | Type parameter                               | `struct List[T: Movable]`                  | `PascalCase` |
+| Variadic type parameter pack                 | `def print[*Ts: Writable]()`               | `PascalCase` |
 | Value parameter                              | `def repeat[count: Int]()`                 | `snake_case` |
 | Origin parameter                             | `struct CStringSpan[origin: ImmOrigin]`    | `snake_case` |
 | Function or method                           | `def engage_hyperdrive()`                  | `snake_case` |

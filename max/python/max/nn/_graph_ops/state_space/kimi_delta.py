@@ -1611,19 +1611,27 @@ def kda_verify_ring_kgroup_conv(
     ring: BufferValue,
     ring_indices: TensorValue,
     verify_width: TensorValue,
+    *,
+    norm_weight: TensorValue,
+    norm_gate: TensorValue,
+    norm_eps: float,
 ) -> tuple[TensorValue, TensorValue]:
-    """Runs a verify's short conv and its :func:`kda_verify_ring` as one op.
+    """Runs a verify's short conv, ring recurrence and gated o_norm as one op.
 
     Computes
     :func:`~max.nn._graph_ops.state_space.gated_delta_conv1d_verify_fwd`
     with ``silu`` over the raw conv input, then :func:`kda_verify_ring`
-    with ``kgroup`` over that conv's q, k and v, and returns what the two
-    ops return, bit for bit: the readout, the ring records, the pools and the
-    conv input copy. With drafts it is one launch that keeps the conv output
-    out of memory. Unlike :func:`kda_verify_ring_conv`, which fuses the conv
-    into the ring kernel that ``kgroup`` replaces, it keeps the K-group
-    kernel. At a verify width of zero, and for a batch holding a prompt row,
-    it runs the two ops' own kernels.
+    with ``kgroup`` over that conv's q, k and v, then
+    ``(rms_norm(readout, norm_weight.cast(float32), norm_eps) *
+    norm_gate).cast(qkv.dtype)``, and returns what those return, bit for bit:
+    the normalized readout, the ring records, the pools and the conv input
+    copy. With drafts the conv and the recurrence are one launch that keeps
+    the conv output out of memory, and where a CTA holds a whole head the
+    norm is that launch's epilogue. Unlike :func:`kda_verify_ring_conv`,
+    which fuses the conv into the ring kernel that ``kgroup`` replaces, it
+    keeps the K-group kernel. At a verify width of zero, and for a batch
+    holding a prompt row, it runs the two ops' own kernels; those and
+    narrower batches run the norm as a launch of its own.
 
     The contract is :func:`kda_verify_ring_kgroup_conv_servable`'s: float32
     operands and pools but for ``qkv``, ``K = V = 128``, the ``"safe"`` gate
@@ -1651,11 +1659,16 @@ def kda_verify_ring_kgroup_conv(
         ring_indices: ``[batch_size]`` ring row per sequence.
         verify_width: The operand
             :func:`~max.nn._graph_ops.state_space.verify_width_operand` returns.
+        norm_weight: ``[value_head_dim]`` bf16 or float32 o_norm weight.
+        norm_gate: ``[total_tokens, num_value_heads, value_head_dim]``
+            float32 output gate, after its sigmoid.
+        norm_eps: The o_norm epsilon.
 
     Returns:
-        The readout, ``[total_tokens, num_value_heads, value_head_dim]``
-        float32, and the conv input copy the rollback places the conv windows
-        from, ``[batch_size * (K + 1), conv_dim]`` float32.
+        The normalized readout, ``[total_tokens, num_value_heads,
+        value_head_dim]`` in ``qkv``'s dtype, and the conv input copy the
+        rollback places the conv windows from, ``[batch_size * (K + 1),
+        conv_dim]`` float32.
 
     Raises:
         ValueError: If the dtypes, ranks or extents fall outside the contract.
@@ -1671,12 +1684,18 @@ def kda_verify_ring_kgroup_conv(
         dt_bias=dt_bias,
         state_pool=state_pool,
         ring=ring,
+        norm_gate=norm_gate,
     )
+    if norm_weight.dtype not in (DType.bfloat16, DType.float32):
+        raise ValueError(
+            f"{_KGROUP_CONV_OP} takes a bf16 or float32 norm_weight, got"
+            f" {norm_weight.dtype}"
+        )
     _check_dtype(
         DType.int32, cu_seqlens=cu_seqlens, state_indices=state_indices
     )
     _check_rank(2, beta_logits=beta_logits, dt_bias=dt_bias)
-    _check_rank(3, raw_gate=raw_gate)
+    _check_rank(3, raw_gate=raw_gate, norm_gate=norm_gate)
     _check_rank(4, state_pool=state_pool, ring=ring)
     _check_rank(
         1,
@@ -1684,6 +1703,7 @@ def kda_verify_ring_kgroup_conv(
         cu_seqlens=cu_seqlens,
         state_indices=state_indices,
         ring_indices=ring_indices,
+        norm_weight=norm_weight,
     )
     total_tokens, num_value_heads, key_head_dim = raw_gate.shape
     conv_dim = qkv.shape[1]
@@ -1692,6 +1712,7 @@ def kda_verify_ring_kgroup_conv(
         qkv=qkv.shape[0],
         raw_gate=total_tokens,
         beta_logits=beta_logits.shape[0],
+        norm_gate=norm_gate.shape[0],
     )
     _check_same_dim(
         "the value-head axis",
@@ -1701,12 +1722,19 @@ def kda_verify_ring_kgroup_conv(
         dt_bias=dt_bias.shape[0],
         state_pool=state_pool.shape[1],
         ring=ring.shape[1],
+        norm_gate=norm_gate.shape[1],
     )
     # The pool is K_FIRST, so its third axis is the key-head width.
     _check_same_dim(
         "the key-head width",
         raw_gate=key_head_dim,
         state_pool=state_pool.shape[2],
+    )
+    _check_same_dim(
+        "the value-head width",
+        state_pool=state_pool.shape[3],
+        norm_weight=norm_weight.shape[0],
+        norm_gate=norm_gate.shape[2],
     )
     _check_conv_shapes(conv_dim, conv_weight, conv_pool)
     _check_fused_head_dims(_KGROUP_CONV_OP, key_head_dim, state_pool.shape[3])
@@ -1728,11 +1756,13 @@ def kda_verify_ring_kgroup_conv(
             state_indices,
             ring,
             ring_indices.cast(DType.int32),
+            norm_weight,
+            norm_gate,
             verify_width,
         ],
         [
             TensorType(
-                DType.float32,
+                qkv.dtype,
                 [1, total_tokens, num_value_heads, _FUSED_HEAD_DIM],
                 device,
             ),
@@ -1742,6 +1772,7 @@ def kda_verify_ring_kgroup_conv(
                 device,
             ),
         ],
+        parameters={"norm_eps": norm_eps},
     )
     return (
         ops.squeeze(results[0].tensor, 0),

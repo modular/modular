@@ -108,7 +108,7 @@ comptime ROCSHMEM_CMP_LE: c_int = 5
 comptime PROXY_GLOBAL_EXIT_INIT: c_int = 1
 comptime PROXY_GLOBAL_EXIT_REQUESTED: c_int = 2
 comptime PROXY_GLOBAL_EXIT_FINISHED: c_int = 3
-comptime PROXY_GLOBAL_EXIT_MAX_STATE: c_int = c_int.MAX
+comptime PROXY_GLOBAL_EXIT_MAX_STATE: c_int = c_int.max
 
 comptime PROXY_DMA_REQ_BYTES: c_int = 32
 comptime PROXY_AMO_REQ_BYTES: c_int = 40
@@ -119,7 +119,7 @@ comptime ROCSHMEM_STATUS_IS_BOOTSTRAPPED: c_int = 1
 comptime ROCSHMEM_STATUS_IS_INITIALIZED: c_int = 2
 comptime ROCSHMEM_STATUS_LIMITED_MPG: c_int = 4
 comptime ROCSHMEM_STATUS_FULL_MPG: c_int = 5
-comptime ROCSHMEM_STATUS_INVALID: c_int = c_int.MAX
+comptime ROCSHMEM_STATUS_INVALID: c_int = c_int.max
 
 comptime ROCSHMEM_SIGNAL_SET: c_int = 0
 comptime ROCSHMEM_SIGNAL_ADD: c_int = 1
@@ -138,7 +138,7 @@ comptime ROCSHMEM_TEAM_SAME_GPU_INDEX: rocshmem_team_id_t = 4
 comptime ROCSHMEMI_TEAM_GPU_LEADERS: rocshmem_team_id_t = 5
 comptime ROCSHMEM_TEAM_GPU_LEADERS_INDEX: rocshmem_team_id_t = 5
 comptime ROCSHMEM_TEAMS_MIN: rocshmem_team_id_t = 6
-comptime ROCSHMEM_TEAM_INDEX_MAX: rocshmem_team_id_t = rocshmem_team_id_t.MAX
+comptime ROCSHMEM_TEAM_INDEX_MAX: rocshmem_team_id_t = rocshmem_team_id_t.max
 
 
 # Structs

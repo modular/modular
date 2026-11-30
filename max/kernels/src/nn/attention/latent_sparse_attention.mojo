@@ -620,13 +620,13 @@ def latent_sparse_attention_ragged_paged[
     split_k: Bool = True,
     portable_p_bf16: Bool = False,
 ](
-    output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+    q: TileTensor[mut=False, q_type, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    comp_indices: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    comp_indices: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
     swa_cache: PagedKVCache[...],
     comp_cache: PagedKVCache[...],
     scale: Float32,
@@ -704,13 +704,13 @@ def latent_sparse_attention_ragged_paged_sm100[
     split_k: Bool = True,
     portable_p_bf16: Bool = False,
 ](
-    output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+    q: TileTensor[mut=False, q_type, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    comp_indices: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    comp_indices: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
     swa_cache: PagedKVCache[...],
     comp_cache: PagedKVCache[...],
     scale: Float32,
@@ -843,13 +843,13 @@ def latent_sparse_attention_ragged_paged_portable[
     split_k: Bool = True,
     portable_p_bf16: Bool = False,
 ](
-    output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+    q: TileTensor[mut=False, q_type, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    comp_indices: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    comp_indices: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
     swa_cache: PagedKVCache[...],
     comp_cache: PagedKVCache[...],
     scale: Float32,

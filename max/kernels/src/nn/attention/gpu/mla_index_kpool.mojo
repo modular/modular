@@ -32,6 +32,7 @@ job instead.
 """
 
 from std.math import ceildiv, exp, max
+from std.memory import unsafe_stack_allocation
 
 from internal_utils.fp8_utils import (
     cast_saturating,
@@ -41,9 +42,10 @@ from internal_utils.fp8_utils import (
 from kv_cache.types import KVCacheT
 from layout import TensorEngine, TensorLayout, TileTensor, row_major
 
-from max.gpu import block_dim, block_idx, thread_idx
+from max.gpu import WARP_SIZE, block_dim, block_idx, lane_id, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.primitives import block
+from max.gpu.sync import barrier
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     pdl_launch_attributes,
@@ -54,6 +56,11 @@ from max.gpu.primitives.grid_controls import (
 # pools with block-wide scans, so every launch must use exactly this width.
 comptime KPOOL_EXPAND_BLOCK_SIZE = 128
 
+# Key channels one lane holds when a warp layer-norms a key in the `knorm`
+# writers: a 128-channel key is one warp pass, the layout of the graph's own
+# `layer_norm` at that width (its warp tier at SIMD width 4).
+comptime KPOOL_KNORM_LANE = 4
+
 
 @inline(.always)
 def pool_channel[
@@ -63,7 +70,7 @@ def pool_channel[
 
     Shared by the prefill and decode writers so the two cannot drift.
     """
-    var m_max = -Float32.MAX
+    var m_max = -Float32.max
     for m in range(kpool):
         m_max = max(m_max, logits[m])
 
@@ -900,15 +907,15 @@ def kpool_append_ragged_paged[
     head_dim: Int,
     kpool: Int,
 ](
-    tail: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    gate: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    ape: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    tail: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    k: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    gate: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    ape: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    cache_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    slot_idx: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    cache_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    slot_idx: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     k_cache: cache_t,
     scale_ub: Float32,
     ctx: DeviceContext,
@@ -1066,6 +1073,341 @@ def kpool_append_ragged_paged[
     ctx.enqueue_closure(
         kernel,
         grid_dim=num_blocks,
+        block_dim=head_dim,
+        attributes=pdl_launch_attributes(PDLLevel.ON),
+    )
+
+
+def kpool_append_ragged_paged_knorm[
+    dtype: DType,
+    cache_t: KVCacheT,
+    KNormFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def(Int) -> SIMD[dtype, KPOOL_KNORM_LANE],
+    GateFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def(Int, Int) -> Scalar[dtype],
+    //,
+    head_dim: Int,
+    kpool: Int,
+](
+    tail: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    k_norm_fn: KNormFnType,
+    gate_fn: GateFnType,
+    ape: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[
+        mut=False, .uint32, address_space=.generic, ...
+    ],
+    cache_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    slot_idx: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    k_cache: cache_t,
+    scale_ub: Float32,
+    num_tokens: Int,
+    ctx: DeviceContext,
+) raises:
+    """Pools, quantizes and caches every pool this call completes, from raw
+    keys it layer-norms itself.
+
+    Writes the bytes `kpool_append_ragged_paged` writes given the normed keys:
+    each pool's new members are normed in the grid, one warp a member, so
+    neither the norm nor a copy of the gate scores runs as a launch of its
+    own. The tail ring holds normed keys either way. A compressed pool finds
+    its request with one block scan over the batch's pool counts.
+
+    Parameters:
+        dtype: Element type of `tail`, the keys and the gate scores
+            (inferred).
+        cache_t: The pooled key cache of one layer (inferred).
+        KNormFnType: Type of `k_norm_fn` (inferred).
+        GateFnType: Type of `gate_fn` (inferred).
+        head_dim: Channels per key; also the block width. Must be
+            `WARP_SIZE * KPOOL_KNORM_LANE`.
+        kpool: Tokens per pool.
+
+    Args:
+        tail: Per-slot ring, `[max_slots, 2, kpool, head_dim]`.
+        k_norm_fn: Called by a whole warp with a key row: returns lane `l`'s
+            channels `[KPOOL_KNORM_LANE * l, KPOOL_KNORM_LANE * (l + 1))` of
+            that row's layer-normed key.
+        gate_fn: Gate score of `(row, channel)`.
+        ape: Within-pool position embedding, `[kpool, head_dim]`, f32.
+        input_row_offsets: Token row offsets per request, `[batch + 1]`.
+        cache_lengths: Cached-prefix length per request, `[batch]`.
+        slot_idx: Ring slot per request, `[batch]`.
+        k_cache: The layer's pooled key cache.
+        scale_ub: Upper bound on a pool's max-abs before the scale derives.
+        num_tokens: Rows of keys this call brings.
+        ctx: Device context to launch on.
+    """
+    comptime pooled_dim = head_dim // kpool
+    comptime num_warps = head_dim // WARP_SIZE
+    comptime assert head_dim % kpool == 0, "a pooled key spans kpool rows"
+    comptime assert (
+        head_dim == WARP_SIZE * KPOOL_KNORM_LANE
+    ), "a key is one warp pass of KPOOL_KNORM_LANE channels a lane"
+    comptime assert tail.flat_rank == 4, "tail is [slots, 2, kpool, head_dim]"
+    comptime assert ape.flat_rank == 2, "ape is [kpool, head_dim]"
+    comptime assert (
+        cache_t.kv_params.head_size == pooled_dim
+    ), "the cache holds head_dim // kpool values per position"
+    comptime fp8_dtype = DType.float8_e4m3fn
+
+    var batch = Int(input_row_offsets.dim[0]()) - 1
+    if batch <= 0:
+        return
+    # The compressed pools number at most `num_tokens // kpool`; blocks past
+    # the true count exit.
+    var num_blocks = batch + num_tokens // kpool
+    var num_requests = Int32(batch)
+
+    def kernel() {
+        var tail,
+        var k_norm_fn,
+        var gate_fn,
+        var ape,
+        var input_row_offsets,
+        var cache_lengths,
+        var slot_idx,
+        var k_cache,
+        var scale_ub,
+        var num_requests,
+    }:
+        # Same ordering contract as the other k-pool kernels: wait before any
+        # global read and before any early return.
+        wait_on_dependent_grids()
+        var batch_size = Int(num_requests)
+        var c = thread_idx.x
+
+        # Member `m` of this block's pool is ring entry `m` below
+        # `ring_members`, else key row `first_row + m`.
+        var b: Int
+        var pool_id: Int
+        var ring_members = 0
+        var slot = 0
+        var first_row: Int
+        var blk = block_idx.x
+        if blk < batch_size:
+            # The pending tail-ring pool; see `kpool_ring_close_kernel`.
+            b = blk
+            var cache_len = Int(cache_lengths[b])
+            ring_members = cache_len % kpool
+            var row_start = Int(input_row_offsets[b])
+            var n = Int(input_row_offsets[b + 1]) - row_start
+            if ring_members == 0 or n < kpool - ring_members:
+                return
+            pool_id = cache_len // kpool
+            slot = Int(slot_idx[b])
+            first_row = row_start - ring_members
+        else:
+            # The `local`-th pool built entirely from this call's tokens; see
+            # `kpool_compress_kernel`. Each thread counts one request's whole
+            # pools at a time and a block scan finds the request that owns
+            # `pool_row`: one round of loads, where a serial walk over the
+            # batch costs one dependent round per request.
+            var pool_row = blk - batch_size
+            var owner = unsafe_stack_allocation[
+                2, Int32, address_space=.shared
+            ]()
+            if c == 0:
+                owner.unsafe_store(0, Int32(-1))
+            barrier()
+            var seen = 0
+            for base in range(0, batch_size, head_dim):
+                var i = base + c
+                var full = 0
+                if i < batch_size:
+                    var len_i = Int(cache_lengths[i])
+                    var n_i = Int(input_row_offsets[i + 1]) - Int(
+                        input_row_offsets[i]
+                    )
+                    full = max(
+                        (len_i + n_i) // kpool - ceildiv(len_i, kpool), 0
+                    )
+                var inclusive = Int(
+                    block.prefix_sum[block_size=head_dim](Int32(full))
+                )
+                var start = seen + inclusive - full
+                if pool_row >= start and pool_row < seen + inclusive:
+                    owner.unsafe_store(0, Int32(i))
+                    owner.unsafe_store(1, Int32(pool_row - start))
+                seen += Int(
+                    block.broadcast[block_size=head_dim](
+                        Int32(inclusive), src_thread=head_dim - 1
+                    )
+                )
+            barrier()
+            b = Int(owner.unsafe_load(0))
+            if b < 0:
+                return
+            var local = Int(owner.unsafe_load(1))
+            var cache_len = Int(cache_lengths[b])
+            pool_id = ceildiv(cache_len, kpool) + local
+            var align = (kpool - cache_len % kpool) % kpool
+            first_row = Int(input_row_offsets[b]) + align + local * kpool
+
+        # Ring slot plane 0 holds keys, plane 1 their gate scores. The gate
+        # logits load first, so their latency overlaps the norm.
+        comptime key_plane = 0
+        comptime gate_plane = 1
+        var logits = Array[Float32, kpool]()
+        var vals = Array[Float32, kpool]()
+        for m in range(kpool):
+            var ape_m = ape[m, c][0]
+            if m < ring_members:
+                logits[m] = (
+                    tail[slot, gate_plane, m, c][0].cast[.float32]() + ape_m
+                )
+                vals[m] = tail[slot, key_plane, m, c][0].cast[.float32]()
+            else:
+                logits[m] = gate_fn(first_row + m, c).cast[.float32]() + ape_m
+
+        # Every return above is uniform across the block, so the whole block
+        # reaches the barrier.
+        var normed = unsafe_stack_allocation[
+            kpool * head_dim, Scalar[dtype], address_space=.shared
+        ]()
+        var lane = Int(lane_id())
+        for m in range(c // WARP_SIZE, kpool, num_warps):
+            if m >= ring_members:
+                normed.unsafe_store(
+                    m * head_dim + lane * KPOOL_KNORM_LANE,
+                    k_norm_fn(first_row + m),
+                )
+        barrier()
+        for m in range(kpool):
+            if m >= ring_members:
+                vals[m] = normed.unsafe_load(m * head_dim + c).cast[.float32]()
+
+        # Round through `dtype` as the unfused path's pooled tensor does, then
+        # quantize the whole key as one group.
+        var x = pool_channel[kpool](logits, vals).cast[dtype]().cast[.float32]()
+        var pool_max = block.max[block_size=head_dim, broadcast=True](abs(x))
+        var scale, scale_recip = compute_dynamic_fp8_scale[fp8_dtype](
+            pool_max, scale_ub
+        )
+        var q = fp8_quantize[fp8_dtype](x, scale_recip)
+
+        var pos = pool_id * kpool + c // pooled_dim
+        k_cache.store(
+            b, 0, pos, c % pooled_dim, cast_saturating[cache_t.dtype](q)
+        )
+        if c % pooled_dim == 0:
+            k_cache.store_scale(b, 0, pos, 0, scale.cast[cache_t.scale_dtype]())
+
+    ctx.enqueue_closure(
+        kernel,
+        grid_dim=num_blocks,
+        block_dim=head_dim,
+        attributes=pdl_launch_attributes(PDLLevel.ON),
+    )
+
+
+def kpool_seed_tail_knorm[
+    dtype: DType,
+    KNormFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def(Int) -> SIMD[dtype, KPOOL_KNORM_LANE],
+    GateFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def(Int, Int) -> Scalar[dtype],
+    //,
+    head_dim: Int,
+    kpool: Int,
+](
+    tail: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    k_norm_fn: KNormFnType,
+    gate_fn: GateFnType,
+    input_row_offsets: TileTensor[
+        mut=False, .uint32, address_space=.generic, ...
+    ],
+    cache_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    slot_idx: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    ctx: DeviceContext,
+) raises:
+    """Stashes a call's trailing keys, which it layer-norms itself, and their
+    gate scores in the tail ring.
+
+    Stores what `kpool_seed_tail_kernel` stores given the normed keys; each
+    trailing key is normed by one warp, as in
+    `kpool_append_ragged_paged_knorm`.
+
+    Parameters:
+        dtype: Element type of `tail`, the keys and the gate scores
+            (inferred).
+        KNormFnType: Type of `k_norm_fn` (inferred).
+        GateFnType: Type of `gate_fn` (inferred).
+        head_dim: Channels per key; also the block width. Must be
+            `WARP_SIZE * KPOOL_KNORM_LANE`.
+        kpool: Tokens per pool.
+
+    Args:
+        tail: Per-slot ring, `[max_slots, 2, kpool, head_dim]`.
+        k_norm_fn: See `kpool_append_ragged_paged_knorm`.
+        gate_fn: Gate score of `(row, channel)`.
+        input_row_offsets: Token row offsets per request, `[batch + 1]`.
+        cache_lengths: Cached-prefix length per request, `[batch]`.
+        slot_idx: Ring slot per request, `[batch]`.
+        ctx: Device context to launch on.
+    """
+    comptime num_warps = head_dim // WARP_SIZE
+    comptime assert (
+        head_dim == WARP_SIZE * KPOOL_KNORM_LANE
+    ), "a key is one warp pass of KPOOL_KNORM_LANE channels a lane"
+    comptime assert tail.flat_rank == 4, "tail is [slots, 2, kpool, head_dim]"
+
+    var batch_size = Int(input_row_offsets.dim[0]()) - 1
+    if batch_size <= 0:
+        # A step can legitimately carry no requests, and a zero-width grid is
+        # a launch error.
+        return
+    var num_requests = Int32(batch_size)
+
+    def kernel() {
+        var tail,
+        var k_norm_fn,
+        var gate_fn,
+        var input_row_offsets,
+        var cache_lengths,
+        var slot_idx,
+        var num_requests,
+    }:
+        # Same ordering contract as the other k-pool kernels.
+        wait_on_dependent_grids()
+        var r = block_idx.x
+        if r >= Int(num_requests):
+            return
+        var c = thread_idx.x
+
+        var row_start = Int(input_row_offsets[r])
+        var n = Int(input_row_offsets[r + 1]) - row_start
+        var cache_len = Int(cache_lengths[r])
+        var end = cache_len + n
+        # Positions after the last complete pool, clipped to this call.
+        var seed_start = max((end // kpool) * kpool, cache_len)
+        var tail_base = Int(slot_idx[r]) * 2 * kpool * head_dim
+        var tail_flat = tail.reshape(row_major(tail.num_elements()))
+
+        for pos in range(seed_start, end):
+            var row = row_start + (pos - cache_len)
+            tail_flat.store(
+                (tail_base + (kpool + pos % kpool) * head_dim + c,),
+                gate_fn(row, c),
+            )
+        var lane = Int(lane_id())
+        for pos in range(seed_start + c // WARP_SIZE, end, num_warps):
+            var row = row_start + (pos - cache_len)
+            tail_flat.store(
+                (
+                    tail_base
+                    + (pos % kpool) * head_dim
+                    + lane * KPOOL_KNORM_LANE,
+                ),
+                k_norm_fn(row),
+            )
+
+    ctx.enqueue_closure(
+        kernel,
+        grid_dim=batch_size,
         block_dim=head_dim,
         attributes=pdl_launch_attributes(PDLLevel.ON),
     )

@@ -214,8 +214,8 @@ def run_case[
     ctx.enqueue_copy(w_buf, w_dev_host)
     ctx.enqueue_copy(src_buf, src_host)
     # a poisoned output: a skipped or misplaced store shows as a mismatch
-    y_buf.enqueue_fill(Scalar[dt].MAX_FINITE)
-    out_buf.enqueue_fill(Scalar[dt].MAX_FINITE)
+    y_buf.enqueue_fill(Scalar[dt].max_finite)
+    out_buf.enqueue_fill(Scalar[dt].max_finite)
 
     var x = TileTensor(x_buf, row_major[N, H, W, C]())
     var y = TileTensor(y_buf, row_major[N, H_out, W_out, F]())

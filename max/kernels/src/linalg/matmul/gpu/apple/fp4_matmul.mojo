@@ -274,7 +274,7 @@ struct AppleM5Fp4MatMul[
         # Double-buffered (2, BN, BK) bf16 SMEM weight sub-tile. Wrapped in a
         # TileTensor view so both buffers are addressed by `(buf, nrow, col)`
         # indexing (in-bounds by construction) -- no raw SMEM pointer arithmetic.
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var b_smem_storage = Array[Scalar[Self.in_type], 2 * BN * BK](
             uninitialized=True
         )
@@ -293,7 +293,7 @@ struct AppleM5Fp4MatMul[
         # read on the `coalesce_scales` path.
         comptime NBLK = Self.NBLK_PER_STRIP
         comptime SCALE_SMEM = (2 * BN * NBLK) if Self.coalesce_scales else 1
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var s_smem_storage = Array[Float32, SCALE_SMEM](uninitialized=True)
         var s_smem = s_smem_storage.unsafe_ptr()
         var s_smem_view = TileTensor(

@@ -221,14 +221,31 @@ static TriBool canConvertGeneratorTypes(ASTExprAnd<CValue> valueExpr,
 /// affect its representation, so signature comparisons that only care about
 /// representation compare the metadata with them cleared.
 static FnMetadataAttr withoutCaptureOrigins(FnMetadataAttr metadata) {
-  auto originData = cast_or_null<FnMetaOriginDataAttr>(metadata.getMetadata());
+  auto originData = cast_or_null<FnOriginMetadataAttr>(metadata.getMetadata());
   if (!originData)
     return metadata;
-  return metadata.getWithMetadata(FnMetaOriginDataAttr::get(
+  return metadata.getWithMetadata(FnOriginMetadataAttr::get(
       metadata.getContext(), originData.getNumImplicitOriginDecls(),
       /*captureOrigins=*/{}, originData.getDefinesInteriorOrigins(),
       originData.getIsUnsafeNestedOriginsReadOnly(),
-      originData.getIsEnforcedNestedOriginsReadOnly()));
+      originData.getIsEnforcedNestedOriginsReadOnly(),
+      originData.getAccessSets()));
+}
+
+/// Return metadata with origin information that does not affect the runtime
+/// representation cleared. Refined accesses are checked for subtyping
+/// separately.
+static FnMetadataAttr
+withoutRepresentationOnlyOriginMetadata(FnMetadataAttr metadata) {
+  auto originData = cast_or_null<FnOriginMetadataAttr>(metadata.getMetadata());
+  if (!originData)
+    return metadata;
+  return metadata.getWithMetadata(FnOriginMetadataAttr::get(
+      metadata.getContext(), originData.getNumImplicitOriginDecls(),
+      /*captureOrigins=*/{}, originData.getDefinesInteriorOrigins(),
+      originData.getIsUnsafeNestedOriginsReadOnly(),
+      originData.getIsEnforcedNestedOriginsReadOnly(),
+      /*accessSets=*/{}));
 }
 
 // Strip out irrelevant details of a function that can be rebound away to make
@@ -731,12 +748,13 @@ static CValue convertFunctionGeneratorValue(CValue value, const ExprNode *expr,
   // The thunk metadata and function type will mostly look like `expected`,
   // except for the thunk param types (which also includes clarifying
   // parameters, see TAPCPTTT).
-  auto thunkMetadata = FnMetaOriginDataAttr::get(
+  auto thunkMetadata = FnOriginMetadataAttr::get(
       ctx, reducedExpected.getNumImplicitOriginDecls(),
       reducedExpected.getCaptureOrigins(),
       reducedExpected.getDefinesInteriorOrigins(),
-      reducedExpected.getFnMetaOriginData().getIsUnsafeNestedOriginsReadOnly(),
-      reducedExpected.getIsEnforcedNestedOriginsReadOnly());
+      reducedExpected.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly(),
+      reducedExpected.getIsEnforcedNestedOriginsReadOnly(),
+      reducedExpected.getFnOriginMetadata().getAccessSets());
   auto thunkFuncType = sugarCast<FunctionType>(
       paramRefsReplacer.getReboundType(reducedExpected.getValues()));
   SmallVector<ConstraintAttr> thunkBodyConstraints;
@@ -1197,11 +1215,10 @@ isValidUpCastToTypeType(SharedState &shared, ASTType fromType, ASTType toType) {
 /// match is intentionally looser than `getWithoutBodyConstraints()` equality.
 static bool canZeroCostConvertFnTypes(FnTypeGeneratorType from,
                                       FnTypeGeneratorType to) {
-  // If the fn meta data mismatches (different arg conventions, effects, or
-  // origin metadata), return false. Capture origins are excluded from the
-  // comparison (it will be deleted anyway in the near future).
-  if (withoutCaptureOrigins(from.getFnMetadata()) !=
-      withoutCaptureOrigins(to.getFnMetadata()))
+  // Capture origins and refined accesses do not affect representation.
+  // Refined accesses are checked for subtyping below.
+  if (withoutRepresentationOnlyOriginMetadata(from.getFnMetadata()) !=
+      withoutRepresentationOnlyOriginMetadata(to.getFnMetadata()))
     return false;
 
   // Allow signature types to be converted for free if they differ only in
@@ -1215,6 +1232,13 @@ static bool canZeroCostConvertFnTypes(FnTypeGeneratorType from,
 
   for (auto [idx, fromTy, toTy, conv] : llvm::enumerate(
            from.getArguments(), to.getArguments(), from.getArgConventions())) {
+    // Access refinements do not change representation, but conversion must
+    // preserve their semantic promise. For example, `accesses(imm x)` can
+    // convert to an unrestricted `mut x` type, but not the reverse.
+    if (!areArgumentAccessesSubtype(cast<FuncType>(from.getBody()), idx,
+                                    cast<FuncType>(to.getBody()), idx))
+      return false;
+
     Type fromCmpTy = RefType::stripRefConvention(fromTy, conv);
     Type toCmpTy = RefType::stripRefConvention(toTy, conv);
     if (!ASTType(fromCmpTy).isEqualCanon(toCmpTy))

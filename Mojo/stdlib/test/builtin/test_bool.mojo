@@ -21,8 +21,8 @@ def test_default() raises:
 
 
 def test_min_max() raises:
-    assert_equal(Bool.MIN, False)
-    assert_equal(Bool.MAX, True)
+    assert_equal(Bool.min, False)
+    assert_equal(Bool.max, True)
 
 
 def test_bool_cast_to_int() raises:

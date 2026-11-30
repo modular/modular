@@ -90,7 +90,7 @@ __extension HopperMatmulSM90Kernel:
         var wgmma_op = Self.WgmmaOp()
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SMem]()[]
 
@@ -230,7 +230,7 @@ __extension HopperMatmulSM90Kernel:
         var wgmma_op = Self.WgmmaOp()
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SMem]()[]
 

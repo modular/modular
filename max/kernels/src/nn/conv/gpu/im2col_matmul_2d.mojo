@@ -566,7 +566,7 @@ def dispatch_im2col_matmul_conv2d[
         filter.unsafe_ptr()
         .unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC]()
+        .unsafe_address_space_cast[.generic]()
     )
 
     # The row-copy kernel also repacks the filter in its trailing blocks. Its

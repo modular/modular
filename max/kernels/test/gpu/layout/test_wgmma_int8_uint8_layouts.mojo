@@ -63,11 +63,11 @@ def wgmma_kernel[
     comptime assert type_of(operand_b).LayoutType.shape_known
     comptime assert result_c.rank == result_c.flat_rank == 2
     var smem_operand_a = stack_allocation[
-        dtype=a_type, address_space=.SHARED, alignment=128
+        dtype=a_type, address_space=.shared, alignment=128
     ](smem_operand_a_layout)
 
     var smem_operand_b = stack_allocation[
-        dtype=b_type, address_space=.SHARED, alignment=128
+        dtype=b_type, address_space=.shared, alignment=128
     ](smem_operand_b_layout)
 
     var c_reg = SIMD[.uint32, 4](0)

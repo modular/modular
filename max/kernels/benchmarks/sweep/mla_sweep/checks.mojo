@@ -124,7 +124,7 @@ def agreement(
     var denom = sqrt(sums[1] * sums[2])
     return Agreement(
         sums[0] / denom if denom > 0 else 0.0,
-        sums[4] / sums[3] if sums[3] > 0 else Float64.MAX,
+        sums[4] / sums[3] if sums[3] > 0 else Float64.max,
         Int(sums[5]),
     )
 

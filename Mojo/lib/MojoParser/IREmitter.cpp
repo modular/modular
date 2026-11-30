@@ -2817,12 +2817,16 @@ IREmitter::bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig) {
   // convention and one implicit origin decl); we can only do it here since we
   // cannot build a parameter expression on the metadata when constructing the
   // alias decl op in the closure trait.
-  auto originData = FnMetaOriginDataAttr::get(
-      ctx, sig.getFnMetaOriginData().getNumImplicitOriginDecls() + 1,
-      sig.getFnMetaOriginData().getCaptureOrigins(),
-      sig.getFnMetaOriginData().getDefinesInteriorOrigins(),
-      sig.getFnMetaOriginData().getIsUnsafeNestedOriginsReadOnly(),
-      sig.getFnMetaOriginData().getIsEnforcedNestedOriginsReadOnly());
+  SmallVector<OriginAccessSetAttr> accessSets;
+  for (OriginAccessSetAttr set : sig.getFnOriginMetadata().getAccessSets())
+    accessSets.push_back(cast<OriginAccessSetAttr>(shifter.replace(set)));
+  auto originData = FnOriginMetadataAttr::get(
+      ctx, sig.getFnOriginMetadata().getNumImplicitOriginDecls() + 1,
+      sig.getFnOriginMetadata().getCaptureOrigins(),
+      sig.getFnOriginMetadata().getDefinesInteriorOrigins(),
+      sig.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly(),
+      sig.getFnOriginMetadata().getIsEnforcedNestedOriginsReadOnly(),
+      accessSets);
   SmallVector<ArgConvention> argConventions;
   // FIXME:(MOCO-4812): this should not be an ImmMem unconditionally.
   argConventions.push_back(ArgConvention::ImmMem);
@@ -2868,23 +2872,26 @@ IREmitter::stripSelfFromClosureSig(FnTypeGeneratorType sigWithSelf) {
 
   MLIRContext *ctx = sigWithSelf.getContext();
   FuncType body = sigWithSelf.getBody();
-  FnMetaOriginDataAttr originData = sigWithSelf.getFnMetaOriginData();
+  FnOriginMetadataAttr originData = sigWithSelf.getFnOriginMetadata();
   assert(!sigWithSelf.getInputParamTypes().empty() &&
          originData.getNumImplicitOriginDecls() != 0 &&
          "expected a signature carrying the closure trait's `Self`");
 
   SelfSlotShifter shifter(/*prepend=*/false);
+  SmallVector<OriginAccessSetAttr> accessSets;
+  for (OriginAccessSetAttr set : originData.getAccessSets())
+    accessSets.push_back(cast<OriginAccessSetAttr>(shifter.replace(set)));
   return FnTypeGeneratorType::get(
       shifter.replace(sigWithSelf.getInputParamTypes().drop_front()),
       FunctionType::get(ctx, shifter.replace(body.getArguments().drop_front()),
                         shifter.replace(body.getResults())),
       sigWithSelf.getArgConventions().drop_front(), sigWithSelf.getFnEffects(),
-      FnMetaOriginDataAttr::get(
-          ctx, originData.getNumImplicitOriginDecls() - 1,
-          originData.getCaptureOrigins(),
-          originData.getDefinesInteriorOrigins(),
-          originData.getIsUnsafeNestedOriginsReadOnly(),
-          originData.getIsEnforcedNestedOriginsReadOnly()),
+      FnOriginMetadataAttr::get(ctx, originData.getNumImplicitOriginDecls() - 1,
+                                originData.getCaptureOrigins(),
+                                originData.getDefinesInteriorOrigins(),
+                                originData.getIsUnsafeNestedOriginsReadOnly(),
+                                originData.getIsEnforcedNestedOriginsReadOnly(),
+                                accessSets),
       dropFrontPog(sigWithSelf.getParamListAttrs()),
       dropFrontPog(sigWithSelf.getArgListAttrs()));
 }

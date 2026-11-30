@@ -429,7 +429,7 @@ struct SegmentMask[
     def start_column[
         BM: Int, BN: Int, page_size: Int
     ](self, seq_id: UInt32, row: UInt32) -> UInt32:
-        return self._key_range[BM, BN](seq_id, row, UInt32.MAX)[0]
+        return self._key_range[BM, BN](seq_id, row, UInt32.max)[0]
 
     @staticmethod
     def start_column_alignment[BM: Int, BN: Int, page_size: Int]() -> Int:

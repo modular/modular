@@ -171,7 +171,7 @@ def _dtopk_sort_desc[
     L: Int, b_origin: MutOrigin
 ](
     keys_in: SIMD[.uint32, _dtopk_sort_items[L]()],
-    buf: Pointer[UInt32, b_origin, address_space=.SHARED],
+    buf: Pointer[UInt32, b_origin, address_space=.shared],
 ) -> SIMD[.uint32, _dtopk_sort_items[L]()]:
     """Bitonic sort of `L` keys, descending.
 
@@ -207,7 +207,7 @@ def _dtopk_sort_desc[
                         comptime if (a & d) == 0:
                             _dtopk_cas[T, a, a + d](v, (a & s) == 0)
         else:
-            var mask = SIMD[.uint32, T](UInt32.MAX if (i0 & s) != 0 else 0)
+            var mask = SIMD[.uint32, T](UInt32.max if (i0 & s) != 0 else 0)
             v ^= mask
             comptime for step in range(ls):
                 comptime d = 1 << (ls - 1 - step)
@@ -247,10 +247,10 @@ def _dtopk_place[
     p_origin: MutOrigin,
 ](
     keys: SIMD[.uint32, _dtopk_sort_items[_DTOPK_KEYS // CS]()],
-    xbuf: Pointer[UInt32, x_origin, address_space=.SHARED],
-    chunk: Pointer[UInt32, c_origin, address_space=.SHARED],
-    allk: Pointer[UInt32, a_origin, address_space=.SHARED],
-    pairs: Pointer[UInt32, p_origin, address_space=.SHARED],
+    xbuf: Pointer[UInt32, x_origin, address_space=.shared],
+    chunk: Pointer[UInt32, c_origin, address_space=.shared],
+    allk: Pointer[UInt32, a_origin, address_space=.shared],
+    pairs: Pointer[UInt32, p_origin, address_space=.shared],
     sink: S,
     out_base: Int,
     rank: Int,
@@ -347,7 +347,7 @@ def _dtopk_hist_group[
 ](
     phi: _Group,
     live: Int,
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
 ):
     """Counts a group into round 0's bins; dead columns go to the spare bin."""
     comptime for j in range(_DTOPK_VEC):
@@ -366,7 +366,7 @@ def _dtopk_fine_group[
     live: Int,
     split: UInt32,
     mut n_above: UInt32,
-    pub: Pointer[UInt32, u_origin, address_space=.SHARED],
+    pub: Pointer[UInt32, u_origin, address_space=.shared],
 ):
     """Counts a group's columns above the split bin, and its columns in the
     split bin into their fine bins; the rest go to the spare word."""
@@ -403,7 +403,7 @@ def _dtopk_emit_group[
     take: UInt32,
     mut eq_i: UInt32,
     mut g: UInt32,
-    pairs: Pointer[UInt32, p_origin, address_space=.SHARED],
+    pairs: Pointer[UInt32, p_origin, address_space=.shared],
 ):
     """Delivers a group's selected `(key, column)` pairs to the ranks that
     own their positions, in column order."""
@@ -457,28 +457,28 @@ def _topk_cluster_det_impl[
 
     # One spare bin past the histogram takes the dead columns' counts.
     var hist = unsafe_stack_allocation[
-        _DTOPK_BINS + 4, UInt32, alignment=16, address_space=.SHARED
+        _DTOPK_BINS + 4, UInt32, alignment=16, address_space=.shared
     ]()
     # `(key, column)` of each position of this rank's chunk, written by the
     # rank that selected it.
     var pairs = unsafe_stack_allocation[
-        2 * L, UInt32, alignment=16, address_space=.SHARED
+        2 * L, UInt32, alignment=16, address_space=.shared
     ]()
     var chunk = unsafe_stack_allocation[
-        L, UInt32, alignment=16, address_space=.SHARED
+        L, UInt32, alignment=16, address_space=.shared
     ]()
     # Once the threshold is known nothing reads the histogram again, so the
     # sort's exchange buffer and the gathered chunks take it over.
     comptime assert 2 * L + (_DTOPK_KEYS if CS > 1 else 0) <= _DTOPK_BINS
     var xbuf = hist
     var allk = hist.unsafe_offset(_DTOPK_BINS - _DTOPK_KEYS)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var wsum_storage = Array[UInt32, _DTOPK_GROUPS](uninitialized=True)
     var wsum = wsum_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var pub_storage = Array[UInt32, _DTOPK_PUB + 1](uninitialized=True)
     var pub = pub_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var peers_storage = Array[UInt32, _DTOPK_PUB * _DTOPK_MAX_CS](
         uninitialized=True
     )
@@ -487,7 +487,7 @@ def _topk_cluster_det_impl[
     # count above the split bin, [4] threshold `phi16`, [5] where this rank's
     # positions start, [6] how many of its threshold columns it takes, [7]
     # count above the threshold.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var ctl_storage = Array[UInt32, 8](uninitialized=True)
     var ctl = ctl_storage.unsafe_ptr()
 

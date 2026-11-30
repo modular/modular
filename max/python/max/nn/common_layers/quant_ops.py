@@ -43,6 +43,7 @@ from max.nn.kernels import (
     dynamic_scaled_matmul,
     fused_silu,
     fused_silu_quantized,
+    grouped_dynamic_block_scaled_matmul_amd,
     grouped_dynamic_scaled_fp8_matmul,
     grouped_matmul_block_scaled,
     grouped_matmul_ragged,
@@ -1161,7 +1162,12 @@ def grouped_matmul(
     for an :class:`MXFP8Tensor` weight with the block-scaled FP8 kernel, and
     for an :class:`MXFP4Tensor` weight with it at W4A8 (MXFP8 activations
     against the packed E2M1 weights). The MX branches quantize bf16
-    activations here or take :class:`MXFP8Activation` rows as they are.
+    activations here or take :class:`MXFP8Activation` rows as they are. On
+    AMD, an MXFP4 weight runs the same W4A8 arithmetic on the AMD grouped
+    kernel. That arm takes bf16 activations only, forwards
+    ``estimated_total_m`` and ``out_type``, and ignores
+    ``expert_usage_stats``, ``scales_offset``, ``decode_grid_m_cap``,
+    ``expert_scales`` and ``pow2_scales``.
 
     Args:
         x: Ragged activations of shape ``[total_tokens, K]``.
@@ -1226,6 +1232,15 @@ def grouped_matmul(
             expert_scales,
             estimated_total_m=estimated_total_m,
             out_type=out_type,
+        )
+    if isinstance(weight, MXFP4Tensor) and _is_amd_gpu():
+        return _grouped_matmul_mxfp4_amd(
+            x,
+            weight,
+            expert_start_indices,
+            expert_ids,
+            out_type=out_type,
+            estimated_total_m=estimated_total_m,
         )
     if isinstance(weight, (MXFP8Tensor, MXFP4Tensor)):
         # Both MX weights read MXFP8 activations: MXFP4 runs W4A8. MX has no
@@ -1297,6 +1312,51 @@ def grouped_matmul(
     assert expert_usage_stats is not None
     return grouped_matmul_ragged(
         x, weight, expert_start_indices, expert_ids, expert_usage_stats
+    )
+
+
+def _grouped_matmul_mxfp4_amd(
+    x: QuantAwareTensor,
+    weight: MXFP4Tensor,
+    expert_start_indices: Tensor,
+    expert_ids: Tensor,
+    *,
+    out_type: DType,
+    estimated_total_m: Tensor | None,
+) -> Tensor:
+    """W4A8 grouped matmul on AMD CDNA4: MXFP8 rows against packed MXFP4.
+
+    The AMD kernel reads both operands' E8M0 scales row-major, so the
+    activations take the ungrouped quantize and the weight scales skip the
+    SM100 interleave. No per-expert scale offsets are needed.
+    """
+    if not isinstance(x, Tensor):
+        raise TypeError(
+            "the AMD MXFP4 grouped matmul quantizes bf16 activations itself;"
+            f" got {type(x).__name__}. Expert-parallel MXFP8 dispatch rows"
+            " are not supported on AMD at W4A8."
+        )
+    x_fp8, x_scales = quantize_dynamic_block_scaled(
+        x,
+        sf_vector_size=_MX_SF_VECTOR_SIZE,
+        scales_type=MXFP8Tensor.scale_dtype,
+        out_type=MXFP8Tensor.storage_dtype,
+    )
+    # No expert holds more rows than the call routes in total, so the row
+    # count bounds the kernel's per-expert row loop.
+    usage_stats_host = F.shape_to_tensor(
+        [x.shape[0], expert_ids.shape[0]]
+    ).cast(DType.uint32)
+    return grouped_dynamic_block_scaled_matmul_amd(
+        x_fp8,
+        weight.weight,
+        x_scales,
+        weight.weight_scale,
+        expert_start_indices,
+        expert_ids,
+        usage_stats_host,
+        out_type=out_type,
+        estimated_total_m=estimated_total_m,
     )
 
 
@@ -1604,12 +1664,14 @@ def grouped_matmul_silu(
         # carry a float32 gate/up accumulation. ``ExpertParallelMoE``'s weight
         # layout is gated on the same condition.
         and accum_dtype is None
-        and not swiglu_limit
     ):
         assert isinstance(gate_up, NVFP4Tensor) and isinstance(
             down, NVFP4Tensor
         )
         assert offset is not None
+        # The fused kernel takes the clamp as its activation's limit.
+        if activation is None and swiglu_limit:
+            activation = GatedActivation("silu", limit=swiglu_limit)
         # Gate/up epilogue uses the uniform scale the dispatch quantized with;
         # the down input is re-quantized with the per-expert down.input_scale.
         scales = scales or NVFP4ExpertScales.of(

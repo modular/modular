@@ -315,10 +315,10 @@ def _halfclean4[
     cv_origin: MutOrigin,
     sv_origin: MutOrigin,
 ](
-    champ_v: MutPointer[Float32, cv_origin, address_space=.SHARED],
-    champ_i: MutPointer[Int32, cv_origin, address_space=.SHARED],
-    scratch_v: MutPointer[Float32, sv_origin, address_space=.SHARED],
-    scratch_i: MutPointer[Int32, sv_origin, address_space=.SHARED],
+    champ_v: MutPointer[Float32, cv_origin, address_space=.shared],
+    champ_i: MutPointer[Int32, cv_origin, address_space=.shared],
+    scratch_v: MutPointer[Float32, sv_origin, address_space=.shared],
+    scratch_i: MutPointer[Int32, sv_origin, address_space=.shared],
     tid: Int,
 ) -> Tuple[SIMD[.float32, _PTOPK_ITEMS], SIMD[.int32, _PTOPK_ITEMS]]:
     """Batcher half-cleaner: element-wise max of the champion and reversed tile.
@@ -421,8 +421,8 @@ def _bitonic_sort_desc[
     mut i1: Int32,
     mut i2: Int32,
     mut i3: Int32,
-    smem_v: MutPointer[Float32, sv_origin, address_space=.SHARED],
-    smem_i: MutPointer[Int32, si_origin, address_space=.SHARED],
+    smem_v: MutPointer[Float32, sv_origin, address_space=.shared],
+    smem_i: MutPointer[Int32, si_origin, address_space=.shared],
     tid: Int,
 ):
     """Full descending bitonic sort of `_PTOPK_TOTAL` elements in place.
@@ -618,8 +618,8 @@ def _bitonic_merge_desc[
     mut i1: Int32,
     mut i2: Int32,
     mut i3: Int32,
-    smem_v: MutPointer[Float32, sv_origin, address_space=.SHARED],
-    smem_i: MutPointer[Int32, si_origin, address_space=.SHARED],
+    smem_v: MutPointer[Float32, sv_origin, address_space=.shared],
+    smem_i: MutPointer[Int32, si_origin, address_space=.shared],
     tid: Int,
 ):
     """Descending bitonic *merge* of a `_PTOPK_TOTAL`-element bitonic sequence.
@@ -769,10 +769,10 @@ def _persistent_topk_2048_impl[
     var tid = thread_idx.x
     var token = block_idx.x
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_v_storage = Array[Float32, _PTOPK_TOTAL](uninitialized=True)
     var smem_v = smem_v_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_i_storage = Array[Int32, _PTOPK_TOTAL](uninitialized=True)
     var smem_i = smem_i_storage.unsafe_ptr()
 
@@ -840,25 +840,25 @@ def _streaming_topk_kernel[
         _TILE,
         Float32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var champ_i = unsafe_stack_allocation[
         _TILE,
         Int32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var scratch_v = unsafe_stack_allocation[
         _TILE,
         Float32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var scratch_i = unsafe_stack_allocation[
         _TILE,
         Int32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     var _N = Int(N)
@@ -1264,7 +1264,7 @@ def _score_pad[
     select-all row must classify by position rather than by `phi`.
     """
     return SIMD[_score_bits[in_dtype](), width](
-        Scalar[_score_bits[in_dtype]()].MAX
+        Scalar[_score_bits[in_dtype]()].max
     )
 
 
@@ -1435,7 +1435,7 @@ def _hsel_block_scan[
     block_size: Int, mut_origin: MutOrigin
 ](
     val: UInt32,
-    wsum: MutPointer[UInt32, mut_origin, address_space=.SHARED],
+    wsum: MutPointer[UInt32, mut_origin, address_space=.shared],
 ) -> UInt32:
     """Block-wide inclusive prefix sum across `block_size` threads, one barrier.
 
@@ -1468,7 +1468,7 @@ def _hsel_split_scan[
     block_size: Int, one_barrier: Bool, mut_origin: MutOrigin
 ](
     val: UInt32,
-    wsum: MutPointer[UInt32, mut_origin, address_space=.SHARED],
+    wsum: MutPointer[UInt32, mut_origin, address_space=.shared],
 ) -> UInt32:
     """The round split's block-wide inclusive prefix sum, whichever is faster here.
 
@@ -1893,7 +1893,7 @@ def _histsel_topk_impl[
     var tid = thread_idx.x
     var token = block_idx.x
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var hist_storage = Array[UInt32, _HSEL_BINS + 1](uninitialized=True)
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
@@ -1902,22 +1902,22 @@ def _histsel_topk_impl[
         sel_cap,
         UInt64,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     # [0] split bin, [1] keys strictly above it, [2] keys at or above it,
     # [3] append cursor into `sel`, [4] collect cursor into `cand`.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var ctl_storage = Array[UInt32, 8](uninitialized=True)
     var ctl = ctl_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var wcur_storage = Array[UInt32, _HSEL_WARPS](uninitialized=True)
     var wcur = wcur_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var wor_storage = Array[UInt64, 2 * _HSEL_WARPS + 2](uninitialized=True)
     var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var cand = external_memory[
         Int32,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[Int32](),
     ]()
 
@@ -1962,9 +1962,9 @@ def _histsel_topk_impl[
     # pair a round does not mention folds away, and neither bracket needs the
     # reset a shared one would take when the domain switches.
     var slo = Scalar[phi_dtype](0)
-    var shi = Scalar[phi_dtype].MAX
+    var shi = Scalar[phi_dtype].max
     var clo = UInt32(0)
-    var chi = UInt32.MAX
+    var chi = UInt32.max
     var need = _K
     # Columns the append will park. Exactly `_K` unless a round hands over early.
     var m_sel = count if select_all else _K
@@ -2009,7 +2009,7 @@ def _histsel_topk_impl[
                 comptime if half == 1 and r == 0:
                     resolved = _N <= (1 << w_out)
                 if resolved:
-                    clo = (UInt32.MAX >> UInt32(w_out)) << UInt32(w_out)
+                    clo = (UInt32.max >> UInt32(w_out)) << UInt32(w_out)
                     chi = clo + ((UInt32(1) << UInt32(w_out)) - 1)
                 else:
                     var z = tid
@@ -2490,7 +2490,7 @@ def _hsel_digit_of[
 ](
     key: UInt64,
     packed: SIMD[.uint64, 2],
-    dmap: MutPointer[UInt32, d_origin, address_space=.SHARED],
+    dmap: MutPointer[UInt32, d_origin, address_space=.shared],
     left: Int,
     right: Int,
     use_bin: Bool,
@@ -2530,12 +2530,12 @@ def _hsel_rank_write[
     c_origin: MutOrigin,
     d_origin: MutOrigin,
 ](
-    sel_k: MutPointer[UInt64, sk_origin, address_space=.SHARED],
-    hist: MutPointer[UInt32, h_origin, address_space=.SHARED],
-    cur: MutPointer[UInt32, c_origin, address_space=.SHARED],
-    wor: MutPointer[UInt64, sk_origin, address_space=.SHARED],
-    dmap: MutPointer[UInt32, d_origin, address_space=.SHARED],
-    banchor: MutPointer[UInt64, d_origin, address_space=.SHARED],
+    sel_k: MutPointer[UInt64, sk_origin, address_space=.shared],
+    hist: MutPointer[UInt32, h_origin, address_space=.shared],
+    cur: MutPointer[UInt32, c_origin, address_space=.shared],
+    wor: MutPointer[UInt64, sk_origin, address_space=.shared],
+    dmap: MutPointer[UInt32, d_origin, address_space=.shared],
+    banchor: MutPointer[UInt64, d_origin, address_space=.shared],
     sink: S,
     out_base: Int,
     M: Int,
@@ -3010,7 +3010,7 @@ def _histsel_resident_impl[
     var tid = thread_idx.x
     var token = block_idx.x
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var hist_storage = Array[UInt32, _HSEL_BINS + 1](uninitialized=True)
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
@@ -3024,21 +3024,21 @@ def _histsel_resident_impl[
         selk_n,
         UInt64,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     # The leading slots are `_histsel_topk_kernel`'s: [0] split bin, [1] keys
     # strictly above it, [2] keys at or above it, [3] append cursor. [6] and [7]
     # are the plateau fold's reduction of the bracket's extremes.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var ctl_storage = Array[UInt32, 8](uninitialized=True)
     var ctl = ctl_storage.unsafe_ptr()
     # The rank's per-bin cursor and its staged output. The streaming path folds
     # these into its dead candidate list; with no candidate list there is nothing
     # to fold into.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var cur_storage = Array[UInt32, cur_n](uninitialized=True)
     var cur = cur_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var wor_storage = Array[UInt64, wor_n](uninitialized=True)
     var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     # The one-barrier block scan is taken wherever it measured faster, which is
@@ -3052,25 +3052,25 @@ def _histsel_resident_impl[
     comptime wscan_n = res_vecs * wscan_warps if (
         (not ordered) and deterministic
     ) else (wscan_warps if one_barrier_scan else 1)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var wscan_storage = Array[UInt32, wscan_n](uninitialized=True)
     var wscan = wscan_storage.unsafe_ptr()
     # Round 0's occupied bins, numbered densely, and one representative key per
     # bin -- both only for the instantiation whose digit uses them.
     comptime nbin_aux = _HSEL_BINS if (bin_digit and ordered) else 1
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var dmap_storage = Array[UInt32, nbin_aux](uninitialized=True)
     var dmap = dmap_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var banchor_storage = Array[UInt64, nbin_aux](uninitialized=True)
     var banchor = banchor_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
     # Each warp's largest and smallest key, for the range digit.
     comptime rmm_n = 2 * (_HSEL_RES_BLOCK // WARP_SIZE) if range_digit else 1
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var rmm_storage = Array[UInt32, rmm_n](uninitialized=True)
     var rmm = rmm_storage.unsafe_ptr()
 
@@ -3144,9 +3144,9 @@ def _histsel_resident_impl[
     var t_phi = Scalar[phi_dtype](0)
     var t_rcol = UInt32(0)
     var slo = Scalar[phi_dtype](0)
-    var shi = Scalar[phi_dtype].MAX
+    var shi = Scalar[phi_dtype].max
     var clo = UInt32(0)
-    var chi = UInt32.MAX
+    var chi = UInt32.max
     var need = _K
     var m_sel = count if select_all else _K
     var nocc = 0
@@ -3183,7 +3183,7 @@ def _histsel_resident_impl[
         # Pads, past the row end or a slice's `-1` slots, are `phi == 0`, below
         # every score, and must not stretch the range.
         var pmax = UInt32(0)
-        var pmin = UInt32.MAX
+        var pmin = UInt32.max
         comptime for k in range(items):
             var p = ph[k].cast[.uint32]()
             if p != 0:
@@ -3201,7 +3201,7 @@ def _histsel_resident_impl[
         barrier()
 
         var xmax = UInt32(0)
-        var xmin = UInt32.MAX
+        var xmin = UInt32.max
         if lane < n_warps:
             xmax = rmm[lane]
             xmin = rmm[n_warps + lane]
@@ -3213,8 +3213,8 @@ def _histsel_resident_impl[
         # everything outside it, and a later round splits whichever bin the
         # key is in -- so no data makes it wrong, only slower. A warp with no
         # live key reports `(0, MAX)` and bounds nothing.
-        var ub = warp.min(xmax if xmax != 0 else UInt32.MAX)
-        var lb = warp.max(xmin if xmin != UInt32.MAX else UInt32(0))
+        var ub = warp.min(xmax if xmax != 0 else UInt32.max)
+        var lb = warp.max(xmin if xmin != UInt32.max else UInt32(0))
         if ub <= lb:
             lb = lo
             ub = hi
@@ -3317,11 +3317,11 @@ def _histsel_resident_impl[
                     zz += _HSEL_RES_BLOCK
                 if tid == 0:
                     ctl[6] = UInt32(0)
-                    ctl[7] = UInt32.MAX
+                    ctl[7] = UInt32.max
                 barrier()
 
                 var qmax = UInt32(0)
-                var qmin = UInt32.MAX
+                var qmin = UInt32.max
                 comptime for k in range(items):
                     var p = ph[k].cast[.uint32]()
                     if p >= nlo and p <= nhi:
@@ -3434,7 +3434,7 @@ def _histsel_resident_impl[
                 comptime if half == 1 and r == 0:
                     resolved = _N <= (1 << w_out)
                 if resolved:
-                    clo = (UInt32.MAX >> UInt32(w_out)) << UInt32(w_out)
+                    clo = (UInt32.max >> UInt32(w_out)) << UInt32(w_out)
                     chi = clo + ((UInt32(1) << UInt32(w_out)) - 1)
                 else:
                     var z = tid
@@ -3461,7 +3461,7 @@ def _histsel_resident_impl[
                     comptime if fold_bracket:
                         if tid == 0:
                             ctl[6] = UInt32(0)
-                            ctl[7] = UInt32.MAX
+                            ctl[7] = UInt32.max
                     barrier()
 
                     # Zero-extended to 32 bits and kept there: the block
@@ -3469,7 +3469,7 @@ def _histsel_resident_impl[
                     # zero-extension preserves the order a narrow `phi` compares
                     # in, so the fold's verdict is the same at either width.
                     var pmax = UInt32(0)
-                    var pmin = UInt32.MAX
+                    var pmin = UInt32.max
                     comptime for v in range(res_vecs):
                         var c0 = tid * _PTOPK_ITEMS + v * res_step
                         comptime for j in range(_PTOPK_ITEMS):
@@ -4002,25 +4002,25 @@ def _split_partial_kernel[
         _TILE,
         Float32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var champ_i = unsafe_stack_allocation[
         _TILE,
         Int32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var scratch_v = unsafe_stack_allocation[
         _TILE,
         Float32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var scratch_i = unsafe_stack_allocation[
         _TILE,
         Int32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     var e0 = tid * 4
@@ -4155,25 +4155,25 @@ def _reduce_partials_kernel(
         _TILE,
         Float32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var champ_i = unsafe_stack_allocation[
         _TILE,
         Int32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var scratch_v = unsafe_stack_allocation[
         _TILE,
         Float32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var scratch_i = unsafe_stack_allocation[
         _TILE,
         Int32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     var e0 = tid * 4
@@ -4294,25 +4294,25 @@ def _merge_partials_kernel(
         _TILE,
         Float32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var champ_i = unsafe_stack_allocation[
         _TILE,
         Int32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var scratch_v = unsafe_stack_allocation[
         _TILE,
         Float32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var scratch_i = unsafe_stack_allocation[
         _TILE,
         Int32,
         alignment=_V4_ALIGN,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     var e0 = tid * 4

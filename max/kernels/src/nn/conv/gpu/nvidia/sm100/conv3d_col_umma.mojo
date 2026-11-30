@@ -330,7 +330,7 @@ struct Conv3dColUmma[
         Self._checks()
         comptime assert output_type == Self.act_type
         var smem = external_memory[
-            UInt8, address_space=.SHARED, alignment=1024
+            UInt8, address_space=.shared, alignment=1024
         ]()
         var sa = smem.unsafe_offset(Self.A_OFF).unsafe_bitcast[
             Scalar[Self.act_type]
@@ -417,8 +417,8 @@ struct Conv3dColUmma[
     @always_inline
     def _filter_load(
         filt_desc: TMADescriptor,
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         n_units: Int,
         cty: Int,
     ):
@@ -466,8 +466,8 @@ struct Conv3dColUmma[
     @always_inline
     def _load_filter_box(
         desc: OpaquePointer[mut=False, _],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         mut ring: RingCursor[Self.FST],
         k0: Int,
         cty: Int,
@@ -490,8 +490,8 @@ struct Conv3dColUmma[
     @always_inline
     def _act_load(
         act_desc: TMADescriptor,
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         cta: Int,
         ncta: Int,
         n_units: Int,
@@ -551,8 +551,8 @@ struct Conv3dColUmma[
     @always_inline
     def _load_window(
         desc: OpaquePointer[mut=False, _],
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         mut ring: RingCursor[Self.RSLOTS],
         channel: Int,
         row: Int,
@@ -605,7 +605,7 @@ struct Conv3dColUmma[
     @always_inline
     def _release(
         mma_op: Self.MmaOp,
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         barrier_index: Int,
     ):
         """Frees a ring slot once the UMMAs issued so far have read it."""
@@ -615,10 +615,10 @@ struct Conv3dColUmma[
     @staticmethod
     @always_inline
     def _mma(
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
         n_units: Int,
     ):
         """Allocates TMEM, issues every UMMA of every pass, and frees TMEM."""
@@ -680,7 +680,7 @@ struct Conv3dColUmma[
         mma_op: Self.MmaOp,
         a_desc: MMASmemDescriptor,
         b_desc: MMASmemDescriptor,
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         tmem: UInt32,
         mut ra: RingCursor[Self.RSLOTS],
         mut rb: RingCursor[Self.FST],
@@ -773,7 +773,7 @@ struct Conv3dColUmma[
         mma_op: Self.MmaOp,
         a_desc: MMASmemDescriptor,
         b_desc: MMASmemDescriptor,
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         tmem: UInt32,
         mut ra: RingCursor[Self.RSLOTS],
         mut rb: RingCursor[Self.FST],
@@ -849,9 +849,9 @@ struct Conv3dColUmma[
             output_origin,
             Engine=OutputEngine,
         ],
-        sc: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sc: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
         tid: Int,
         cta: Int,
         ncta: Int,
@@ -1015,9 +1015,9 @@ def launch_conv3d_col_umma_packed[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, act_type, address_space=.generic, ...],
     packed: DeviceBuffer[packed_type],
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
@@ -1142,9 +1142,9 @@ def launch_conv3d_col_umma[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, act_type, address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,

@@ -176,18 +176,18 @@ def _run_c384_fcrs_parity[
 
     @inline(.always)
     def _run(
-        input_tt: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+        input_tt: TileTensor[mut=True, dtype, address_space=.generic, ...],
         candidate_shape_tt: TileTensor[
-            mut=True, dtype, address_space=.GENERIC, ...
+            mut=True, dtype, address_space=.generic, ...
         ],
         candidate_store_tt: TileTensor[
-            mut=True, dtype, address_space=.GENERIC, ...
+            mut=True, dtype, address_space=.generic, ...
         ],
         reference_shape_tt: TileTensor[
-            mut=True, dtype, address_space=.GENERIC, ...
+            mut=True, dtype, address_space=.generic, ...
         ],
         reference_store_tt: TileTensor[
-            mut=True, dtype, address_space=.GENERIC, ...
+            mut=True, dtype, address_space=.generic, ...
         ],
     ) raises {imm}:
         comptime static_n = input_tt.static_shape[0]
@@ -373,8 +373,8 @@ def _run_sparse_reference[
     var padding = Coord(1, 1, 1, 1)
 
     def invoke(
-        input_tt: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-        output_tt: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+        input_tt: TileTensor[mut=True, dtype, address_space=.generic, ...],
+        output_tt: TileTensor[mut=True, dtype, address_space=.generic, ...],
     ) raises {imm}:
         comptime if dynamic:
             comptime assert (

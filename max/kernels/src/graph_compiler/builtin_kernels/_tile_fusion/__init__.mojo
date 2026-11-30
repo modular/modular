@@ -37,7 +37,7 @@ struct _TileStoreConsumer[
 ](TileConsumer):
     """Terminal `TileConsumer` that copies each fragment into the output."""
 
-    comptime src_address_space = AddressSpace.LOCAL
+    comptime src_address_space = AddressSpace.local
 
     var output: TileTensor[Self.out_dtype, Self.OutLayout, MutUntrackedOrigin]
 
@@ -85,7 +85,7 @@ struct _LegacyTileStoreConsumer[
     host value cannot call `store`.
     """
 
-    comptime src_address_space = AddressSpace.GENERIC
+    comptime src_address_space = AddressSpace.generic
 
     var output: Self.OutType
 
@@ -140,7 +140,7 @@ struct _LegacyTileComputeOp[
     the device: the host value cannot call `compute`.
     """
 
-    comptime src_address_space = AddressSpace.GENERIC
+    comptime src_address_space = AddressSpace.generic
 
     var output: Self.OutType
 

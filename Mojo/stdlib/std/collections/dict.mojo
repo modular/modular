@@ -1337,7 +1337,7 @@ struct Dict[
         print(missing_value)  # => -1
 
         from std.testing import assert_true
-        assert_true(my_dict["a"] == my_dict.get("a").or_else(Int.MAX))
+        assert_true(my_dict["a"] == my_dict.get("a").or_else(Int.max))
         ```
         """
         return self.find(key)
@@ -1361,14 +1361,14 @@ struct Dict[
         var my_dict = Dict[String, Int]()
         my_dict["a"] = 1
         my_dict["b"] = 2
-        var value = my_dict.get("a", Int.MAX)
+        var value = my_dict.get("a", Int.max)
         print(value)  # => 1
 
         var missing_value = my_dict.get("c", -1)
         print(missing_value)  # => -1
 
         from std.testing import assert_true
-        assert_true(my_dict["a"] == my_dict.get("a", Int.MAX))
+        assert_true(my_dict["a"] == my_dict.get("a", Int.max))
         ```
         """
         # Probes the table directly instead of going through `find`, which

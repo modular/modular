@@ -533,9 +533,9 @@ def enqueue_apple_grouped_mma[
     comptime b_bytes = size_of[Scalar[b_type]]()
     comptime c_bytes = size_of[Scalar[c_type]]()
     var fits_i32 = (
-        max_num_tokens_per_expert * N * c_bytes <= Int(Int32.MAX)
-        and max_num_tokens_per_expert * K * a_bytes <= Int(Int32.MAX)
-        and N * K * b_bytes <= Int(Int32.MAX)
+        max_num_tokens_per_expert * N * c_bytes <= Int(Int32.max)
+        and max_num_tokens_per_expert * K * a_bytes <= Int(Int32.max)
+        and N * K * b_bytes <= Int(Int32.max)
     )
 
     var g0 = 0

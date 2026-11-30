@@ -141,21 +141,12 @@ origin is statically known to be mutable remains a mutable reference and uses
 the corresponding mutable argument convention.
 
 This change establishes `imm` as the default access for a parametric `ref`
-before the general `accesses` syntax is available. Once access clauses are
-implemented, the rare function that conditionally mutates can request that
-capability explicitly with `accesses(mut value)`:
-
-```mojo
-def maybe_update(ref value: T)
-  accesses(mut value):
-    comptime if origin_of(value).mut:
-        value.update()
-```
-
-At the call site, the mutable instantiation permits reads and writes, and the
-immutable instantiation permits reads. The body must still establish that the
-origin is mutable before writing through it. The spelling of the compile-time
-mutability test is illustrative; this opt-in behavior is future work.
+before the general `accesses` syntax is available. Access clauses initially
+only narrow an argument's default access. They cannot upgrade a parametric
+`ref` from `imm` to `mut`, even when a specialization supplies a mutable
+origin. This keeps the initial feature aligned with the access permitted in
+function bodies. A future proposal can add widening if a concrete use case
+justifies the additional semantics.
 
 ### Expressing an argument that is not accessed
 
@@ -253,8 +244,9 @@ def update_from_y(mut p: Point)
 ```
 
 A `ref` with parametric mutability now defaults to `imm` for its referent. The
-proposed access clauses will allow that default to be explicitly relaxed to
-`none` or upgraded to `mut` if the callee needs to. The relevant defaults are:
+proposed access clauses allow that default to be narrowed to `none`, but not
+upgraded to `mut`. More generally, an explicit access set must be a subset of
+the default access set it replaces. The relevant defaults are:
 
 - A read-only borrow permits immutable access.
 - A `mut` argument permits mutable (and immutable) access.
@@ -293,6 +285,64 @@ Accesses to an object's own fields are distinct from accesses to memory
 described by origins carried inside the object. For example, `none self.origin`
 can prevent element dereferences while allowing a `Span` method to read its
 pointer and size metadata.
+
+### Argument storage and embedded origins are independent
+
+An argument's origin describes the storage of the argument itself. Origins
+carried by its type describe other storage that the value can access. These
+origins are separate roots, even when substitution makes them refer to the same
+caller storage.
+
+For example, `ptr` and `origin` identify independent capabilities in this
+signature:
+
+```mojo
+def update[origin: MutOrigin](
+    mut ptr: Pointer[Int, origin],
+    mut value: Int,
+) accesses(imm ptr):
+    ...
+```
+
+The `imm ptr` refinement changes access to the slot containing the `Pointer`
+value. It does not make `origin` immutable. Because `origin` is unmentioned,
+access through the pointer retains its mutable default. A call that passes
+`Pointer(to=value)` as `ptr` and the same `value` as the second argument still
+has two mutable accesses to `value` and violates exclusivity.
+
+This distinction is analogous to the independent `const` qualifiers on a C++
+pointer and its pointee. Changing whether the pointer value can be reassigned
+does not change whether the pointee can be mutated, and changing pointee access
+does not change access to the pointer value.
+
+The converse refinement affects only the pointee:
+
+```mojo
+def forward_without_dereference[origin: MutOrigin](
+    mut ptr: Pointer[Int, origin],
+) accesses(none origin):
+    ...
+```
+
+Here, the function retains the default mutable access to the `ptr` argument
+slot, but it cannot access memory through the pointer. To refine both roots, the
+clause must name both, such as `accesses(imm ptr, none origin)`.
+
+An explicit origin can also be carried by several arguments:
+
+```mojo
+def compare_pointers[origin: MutOrigin](
+    lhs: Pointer[Int, origin],
+    rhs: Pointer[Int, origin],
+) accesses(none origin):
+    ...
+```
+
+The clause defines one empty replacement set for `origin`, not one set per
+argument. It suppresses pointee access through both pointers while leaving the
+independent defaults for `lhs` and `rhs` unchanged. By contrast, specifications
+rooted in two arguments remain distinct and can conflict if call substitution
+makes their origins alias.
 
 ### Access-path replacement
 
@@ -433,10 +483,17 @@ origin/lifetime constraints remain independently enforced.
 
 The parser and type checker parse, preserve, resolve the declared access
 specifiers, reject invalid overlaps, and store the information in
-`FnMetaOriginDataAttr`, which is part of function types. The parser does not
+`FnOriginMetadataAttr`, which is part of function types. The parser does not
 need to enforce every memory access in the body of the function during ordinary
 type checking. Enforcement belongs primarily in `CheckLifetimes` in its initial
 “uninit pass,” which already processes every access.
+
+The IR stores a sparse list of replacement sets. Each entry contains an origin
+root and the origins accessible beneath that root. A missing root retains its
+default access, while an entry with an empty list represents `none`. A mutable
+origin represents `mut`; an `OriginMutCastAttr` to an immutable origin
+represents `imm`. Roots are independent of argument ownership, so one entry can
+refine an explicit origin carried by multiple arguments.
 
 `accesses` can be a contextual keyword. The lexer can continue to produce an
 identifier, and the function-signature parser recognizes it only after the

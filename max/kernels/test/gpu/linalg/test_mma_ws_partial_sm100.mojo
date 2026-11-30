@@ -251,7 +251,7 @@ def ss_qk_partial_kernel[
 
     # ---- Dynamic SMEM ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var a_smem_ptr = smem_base.unsafe_offset(QK_A_OFFSET).unsafe_bitcast[
         Scalar[FP8_TYPE]
@@ -465,7 +465,7 @@ def ss_qk_multistage_kernel[
     with k_start>0.
     """
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var a_smem_ptr = smem_base.unsafe_offset(QK_A_OFFSET).unsafe_bitcast[
         Scalar[FP8_TYPE]
@@ -1265,7 +1265,7 @@ def ss_nonws_partial_kernel[
 
     # ---- Dynamic SMEM ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var a_smem_ptr = smem_base.unsafe_offset(NW_A_OFFSET).unsafe_bitcast[
         Scalar[FP8_TYPE]
@@ -1849,7 +1849,7 @@ def ts_partial_kernel[
     `dense_mma_ws_ts_kernel`; only the MMA call differs.
     """
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
 
     var q_smem_ptr = smem_base.unsafe_bitcast[Scalar[TS_OP_TYPE]]()

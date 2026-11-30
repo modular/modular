@@ -438,7 +438,7 @@ LIT::StructType::canElideSugarFor(TypedAttr attr) const {
 
     // Aggressively desugar address spaces with known values.
     if (typeName == "AddressSpace") {
-      // We never need to sugar AddressSpace.GENERIC since AstPrinter knows
+      // We never need to sugar AddressSpace.generic since AstPrinter knows
       // about this.  We special case this because it is so common and would
       // otherwise massively bloat the IR of all pointers and references.
       if (auto addrElt =
@@ -1346,6 +1346,11 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
   if (failed(*result))
     return failure();
 
+  SmallVector<OriginAccessSetAttr> accessSets;
+  if (OptionalParseResult result = parseOptionalOriginAccessSets(p, accessSets);
+      result.has_value() && failed(*result))
+    return failure();
+
   SmallVector<PassingKind> argPassingKinds;
   passingKindParser.populatePassingKinds(argPassingKinds);
 
@@ -1353,9 +1358,10 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
   auto pogList = PogListAttr::get(ctx, argNames, argPassingKinds, argVariadics,
                                   defaultValues, origVariadicConvention,
                                   /*bodyConstraints=*/{});
-  auto metadata = FnMetaOriginDataAttr::get(
+  auto metadata = FnOriginMetadataAttr::get(
       ctx, numOriginDecls, captureOrigins, definesInteriorOrigins,
-      isUnsafeNestedOriginsReadOnly, isEnforcedNestedOriginsReadOnly);
+      isUnsafeNestedOriginsReadOnly, isEnforcedNestedOriginsReadOnly,
+      accessSets);
   signature =
       FuncType::getChecked([&] { return p.emitError(startLoc); }, functionType,
                            argConventions, effects, metadata, pogList);
@@ -1432,27 +1438,27 @@ void LITDialect::printType(Type type, DialectAsmPrinter &p) const {
 //===----------------------------------------------------------------------===//
 
 TypedAttr FuncType::getCaptureOrigins() {
-  return ::cast<FnMetaOriginDataAttr>(getMetadata()).getCaptureOrigins();
+  return ::cast<FnOriginMetadataAttr>(getMetadata()).getCaptureOrigins();
 }
 
 bool FuncType::getIsNestedOriginsReadOnly() {
-  return ::cast<FnMetaOriginDataAttr>(getMetadata())
+  return ::cast<FnOriginMetadataAttr>(getMetadata())
       .getIsNestedOriginsReadOnly();
 }
 
 /// Return whether the checked nested-origin read-only promise is present.
 bool FuncType::getIsEnforcedNestedOriginsReadOnly() {
-  return ::cast<FnMetaOriginDataAttr>(getMetadata())
+  return ::cast<FnOriginMetadataAttr>(getMetadata())
       .getIsEnforcedNestedOriginsReadOnly();
 }
 
 bool FuncType::getDefinesInteriorOrigins() {
-  return ::cast<FnMetaOriginDataAttr>(getMetadata())
+  return ::cast<FnOriginMetadataAttr>(getMetadata())
       .getDefinesInteriorOrigins();
 }
 
 size_t FuncType::getNumImplicitOriginDecls() {
-  return ::cast<FnMetaOriginDataAttr>(getMetadata())
+  return ::cast<FnOriginMetadataAttr>(getMetadata())
       .getNumImplicitOriginDecls();
 }
 
@@ -1512,12 +1518,13 @@ FunctionType FuncType::substituteImplicitOriginsIntoValues(
 }
 
 FuncType FuncType::getWithCaptureOrigins(TypedAttr origins) {
-  auto metadata = ::cast<FnMetaOriginDataAttr>(getMetadata());
+  auto metadata = ::cast<FnOriginMetadataAttr>(getMetadata());
   return getWithMetadata(
-      FnMetaOriginDataAttr::get(getContext(), getNumImplicitOriginDecls(),
+      FnOriginMetadataAttr::get(getContext(), getNumImplicitOriginDecls(),
                                 origins, getDefinesInteriorOrigins(),
                                 metadata.getIsUnsafeNestedOriginsReadOnly(),
-                                getIsEnforcedNestedOriginsReadOnly()),
+                                getIsEnforcedNestedOriginsReadOnly(),
+                                metadata.getAccessSets()),
       getArgListAttrs());
 }
 
