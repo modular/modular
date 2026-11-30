@@ -1423,14 +1423,19 @@ class TestImageFlags:
         assert config.image_fraction == 0.0
         assert config.image_turn == "first"
 
-    def test_conflicts_with_random_image_count(self) -> None:
+    @pytest.mark.parametrize(
+        "random_image_flag",
+        [
+            pytest.param({"random_image_count": 1}, id="count"),
+            pytest.param({"random_image_size": "512,512"}, id="size"),
+        ],
+    )
+    def test_conflicts_with_random_image_flags(
+        self, random_image_flag: dict[str, int | str]
+    ) -> None:
         with pytest.raises(ValueError, match="cannot be combined"):
-            ServingBenchmarkConfig(image_fraction=0.1, random_image_count=1)
-
-    def test_conflicts_with_random_image_size(self) -> None:
-        with pytest.raises(ValueError, match="cannot be combined"):
-            ServingBenchmarkConfig(
-                image_fraction=0.1, random_image_size="512,512"
+            ServingBenchmarkConfig.model_validate(
+                {"image_fraction": 0.1, **random_image_flag}
             )
 
     def test_rejects_unknown_image_turn(self) -> None:

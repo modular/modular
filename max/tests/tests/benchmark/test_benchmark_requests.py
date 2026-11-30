@@ -1395,14 +1395,19 @@ class TestOpenAIStreamRecorder:
         assert "1 tokenizer call failed" in warning.getMessage()
 
 
+def _response_with_body(mocker: MockerFixture, body: StreamBody) -> AsyncMock:
+    """Returns a 200 response mock that reads from ``body``."""
+    response = mocker.AsyncMock()
+    response.status = 200
+    response.content = body
+    return response
+
+
 def _streaming_response(
     mocker: MockerFixture, chunks: Sequence[bytes]
 ) -> AsyncMock:
     """Returns a 200 response mock whose body streams ``chunks``."""
-    response = mocker.AsyncMock()
-    response.status = 200
-    response.content = StreamBody(chunks)
-    return response
+    return _response_with_body(mocker, StreamBody(chunks))
 
 
 def _sse(payload: dict[str, Any]) -> bytes:
@@ -1899,10 +1904,9 @@ class TestRequestDriver:
                 b"data: [DONE]\n\n",
             ]
         )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         driver = OpenAIChatCompletionsRequestDriver(
             session=mock_aiohttp_session
@@ -1950,10 +1954,9 @@ class TestRequestDriver:
                 b"data: [DONE]\n\n",
             ]
         )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         driver = OpenAIChatCompletionsRequestDriver(
             session=mock_aiohttp_session
@@ -2009,10 +2012,9 @@ class TestRequestDriver:
                 b"data: [DONE]\n\n",
             ]
         )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         driver = OpenAIChatCompletionsRequestDriver(
             session=mock_aiohttp_session
@@ -2244,10 +2246,9 @@ class TestRequestDriver:
         ]
 
         body = StreamBody(mock_response_data)
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         result = await OpenAIChatCompletionsRequestDriver(
             session=mock_aiohttp_session
@@ -2286,10 +2287,9 @@ class TestRequestDriver:
                 b"data: {not json\n\n",
             ]
         )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         started = time.perf_counter()
         result = await OpenAIChatCompletionsRequestDriver(
@@ -2336,10 +2336,9 @@ class TestRequestDriver:
                 b'data: {"choices": [{"delta": {"content": "TRAILER"}}]}\n\n',
             ]
         )
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = body
-        mock_aiohttp_session.setup_post_response(response)
+        mock_aiohttp_session.setup_post_response(
+            _response_with_body(mocker, body)
+        )
 
         started = time.perf_counter()
         result = await OpenAIChatCompletionsRequestDriver(
