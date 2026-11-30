@@ -132,6 +132,7 @@
 /Mojo/**/MojoTooling @modular/mojo-tooling
 /Mojo/**/ToolCommon @modular/mojo-compiler @modular/mojo-tooling
 /max/BUILD.bazel @modular/sdlc
+/max/contrib/ @modular/max-sdk
 /max/mojo/max/__init__.mojo @modular/stdlib @modular/kernels @copilot-pull-request-reviewer @modular/driver
 /max/mojo/max/_category_.json @modular/mojo-docs
 /max/mojo/max/BUILD.bazel @modular/stdlib
