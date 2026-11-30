@@ -308,6 +308,47 @@ def test_as_binding() raises:
     assert_equal(_as_binding(200), 0)
 
 
+# --- Case conditions ---
+
+
+def _classify(maybe_reading: Optional[Int]) -> String:
+    match maybe_reading:
+        case .Some(reading) if reading > 0:
+            return String("positive reading: ", reading)
+        case .Some(reading) if reading < 0:
+            return String("negative reading: ", reading)
+        case .Some(reading) if reading == 0:
+            return "zero reading"
+        case _:
+            return "no reading"
+
+
+def _note_check(mut checks: Int) -> Bool:
+    checks += 1
+    return True
+
+
+def _checks_run(maybe_reading: Optional[Int]) -> Int:
+    var checks = 0
+    match maybe_reading:
+        case .Some(_) if _note_check(checks):
+            pass
+        case _:
+            pass
+    return checks
+
+
+def test_case_conditions() raises:
+    # False conditions continue to the next case.
+    assert_equal(_classify(7), "positive reading: 7")
+    assert_equal(_classify(-3), "negative reading: -3")
+    assert_equal(_classify(0), "zero reading")
+    assert_equal(_classify(None), "no reading")
+    # The condition runs only after its pattern matches.
+    assert_equal(_checks_run(5), 1)
+    assert_equal(_checks_run(None), 0)
+
+
 # --- Conditional patterns ---
 
 
@@ -655,6 +696,7 @@ def main() raises:
     test_bare_name_binds_new_name()
     test_ref_and_var_bindings()
     test_as_binding()
+    test_case_conditions()
     test_if_case()
     test_while_case()
     test_while_basic()

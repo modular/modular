@@ -12,9 +12,11 @@ description: >
      parseMatchStmt(), parseForStmt(), parseTryStmt(), parseWithStmt(),
      parseComptimeCompoundStmt(), parseComptimeIf(), parseComptimeFor(),
      parseSuite(); ExprPatterns.h; Signatures.cpp parseCaptureList()
-     Compiler verified: 2026-11-17, Mojo 1.3.0.dev2026111105 (d00b2893)
-       (match and comptime match exhaustiveness, match evaluation order)
-     Last updated: 2026-11-17 (exhaustiveness warnings, no-match behavior) -->
+     Compiler verified: 2026-11-30, repo build at df77139af40 (bazel tests
+       on macOS ARM64; case conditions, match and comptime match
+       exhaustiveness, match evaluation order)
+     Last updated: 2026-11-30 (guards renamed to case conditions, example
+       added) -->
 
 A *compound statement* has a header and a body. The header ends
 with `:` and is followed by an indented block with the body.
@@ -173,11 +175,24 @@ match status_code:
         pass
 ```
 
-### Guards
+### Case conditions
 
-A guard adds a condition after the pattern: `case pattern if condition:`.
-The guard runs only after the pattern matches, and it can use the names the
-pattern bound. If the guard is false, matching continues with the next case.
+Use an `if` clause after a pattern to further restrict when a case
+matches: `case pattern if condition:`. The clause is evaluated only
+after the pattern matches and can use the names bound by the pattern.
+If the condition is false, matching continues with the next case.
+
+```mojo
+match maybe_reading:
+    case .Some(reading) if reading > 0:
+        print("positive reading:", reading)
+    case .Some(reading) if reading < 0:
+        print("negative reading:", reading)
+    case .Some(reading) if reading == 0:
+        print("zero reading")
+    case _:
+        print("no reading")
+```
 
 ### Exhaustiveness
 
@@ -188,7 +203,7 @@ every value of its subject:
   another `EnumLike` type, the warning names the missing case.
 - For an open-ended subject, such as `Int` or `String`, the compiler can't
   list every value, so a `match` without a `case _` catch-all produces the
-  warning, even when its cases use guards.
+  warning, even when its cases use case conditions.
 
 Use `case _: pass` when unmatched values should do nothing. A build that treats
 warnings as errors, such as one with `-Werror`, fails on a `match` that isn't
