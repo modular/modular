@@ -1270,6 +1270,7 @@ modular_cc_library(
         ":Driver/CAPIHandles",
         ":Driver/ChunkedStagingRegion",
         ":Driver/DeviceContextAPI",
+        ":Driver/MemoryManager",
         "//Support:Base",
         "//Support:SymbolExport",
         "@llvm-project//llvm:Support",

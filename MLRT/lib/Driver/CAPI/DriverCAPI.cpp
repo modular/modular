@@ -31,6 +31,7 @@
 #include "MLRT/Driver/CAPI/DriverCAPIHandles.h"
 #include "MLRT/Driver/DeviceContext/ChunkedStagingRegion.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "Support/ErrorOr.h"
 
 #include "llvm/ADT/StringRef.h"
@@ -1291,6 +1292,350 @@ M_DriverStatus M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer,
                 "M_DriverBufferExportDmaBuf: this device cannot export "
                 "dma-bufs");
   *fd = *exported.get();
+  return succeed();
+#endif
+}
+
+//===----------------------------------------------------------------------===//
+// Reserved buffers and the allocator budget
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+#if !MODULAR_HAL_DEVICE_CONTEXT
+/// A reserved buffer's address range and the pages committed to it. Every
+/// committed byte was taken from the device memory manager's budget, and goes
+/// back to it with the page. The buffer's destructor function releases all of
+/// this.
+struct Reservation {
+  DeviceContextRef ctx;
+  void *base = nullptr;
+  size_t capacity = 0;
+  size_t granularity = 0;
+  std::mutex mu;
+  /// One physical handle per granule, 0 where nothing is committed.
+  std::vector<uint64_t> handles;
+  size_t committed = 0;
+};
+
+/// Reserved buffers by their driver buffer, so every handle to the buffer,
+/// such as one a tensor hands out, finds the same record.
+/// TODO(DRIV-816): key on a handle-based buffer once `createBufferOwning`
+/// goes, rather than on the legacy buffer object.
+struct ReservationTable {
+  std::mutex mu;
+  std::map<const DeviceBuffer *, std::shared_ptr<Reservation>> byBuffer;
+};
+
+ReservationTable &reservations() {
+  // Leaked: buffers can be released during static destruction.
+  static ReservationTable *table = new ReservationTable();
+  return *table;
+}
+
+std::shared_ptr<Reservation> reservationOf(const M_DriverBuffer &buffer) {
+  ReservationTable &table = reservations();
+  std::lock_guard<std::mutex> lock(table.mu);
+  auto it = table.byBuffer.find(buffer.buffer.getPointer());
+  return it == table.byBuffer.end() ? nullptr : it->second;
+}
+
+/// Releases a reservation's pages and range, then gives their budget back, so
+/// it comes back only once the memory is gone. Frees are stream ordered, so it
+/// first waits for the work queued on the context's streams; releasing a
+/// reserved buffer is rare enough that a full sync is fine.
+void releaseReservation(Reservation &res) {
+  (void)res.ctx->synchronize();
+  Device &device = res.ctx->device();
+  std::lock_guard<std::mutex> lock(res.mu);
+  char *base = static_cast<char *>(res.base);
+  for (size_t i = 0; i < res.handles.size(); ++i) {
+    if (res.handles[i] == 0)
+      continue;
+    (void)device.vmmUnmap(base + i * res.granularity, res.granularity);
+    (void)device.vmmRelease(res.handles[i]);
+    res.handles[i] = 0;
+  }
+  (void)device.vmmAddressFree(res.base, res.capacity);
+  device.memoryManager().returnCarveOut(res.committed);
+  res.committed = 0;
+}
+
+/// Checks a commit or decommit range, writing its first and end granules.
+M_DriverStatus granuleRange(const Reservation &res, uint64_t offset,
+                            uint64_t byteSize, const char *what, size_t &first,
+                            size_t &end) {
+  if (offset % res.granularity != 0 || byteSize % res.granularity != 0)
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                Twine(what) + ": offset and size must be multiples of " +
+                    Twine(res.granularity) + " bytes");
+  if (offset > res.capacity || byteSize > res.capacity - offset)
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                Twine(what) + ": the range runs past the buffer");
+  first = offset / res.granularity;
+  end = first + byteSize / res.granularity;
+  return M_DRIVER_OK;
+}
+
+/// Whether the device's memory manager can hand physical memory back.
+bool canCarveOut(DeviceContext &ctx) {
+  return ctx.device().vmmSupported() &&
+         ctx.device().memoryManager().isVmmEnabled();
+}
+
+/// Takes `bytes` from the budget of `ctx`'s device memory manager and releases
+/// that much physical memory to the driver, for a reserved buffer to commit.
+M_DriverStatus takeBudget(DeviceContext &ctx, size_t bytes, const char *what) {
+  // TODO(DRIV-815): refuse while any context of the device captures, not
+  // just this one. Pre-backing maps free pages a capture on another context
+  // may need, and taking budget can release them.
+  if (ctx.isGraphCapturing())
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                Twine(what) + ": not while the device's context captures");
+  // Memory this context and its idle stream views cache belongs to their
+  // free lists, not the manager's root, so the manager could not hand it
+  // back. Return it and wait for the work that last used it.
+  const bool flushed = ctx.flushIdleStreamViews();
+  if (ctx.freeList().deferCachedToParent() || flushed)
+    if (M::ErrorOrSuccess synced = ctx.synchronize(); synced.isError())
+      return fail(what, synced.getError());
+  if (M::ErrorOrSuccess carved = ctx.device().memoryManager().carveOut(bytes);
+      carved.isError())
+    return fail(what, carved.getError(), M_DRIVER_OUT_OF_MEMORY);
+  return M_DRIVER_OK;
+}
+#endif
+
+#if MODULAR_HAL_DEVICE_CONTEXT
+M_DriverStatus notSupportedInHal(const char *what) {
+  return fail(M_DRIVER_NOT_SUPPORTED,
+              Twine(what) + " is not available in a HAL device context build");
+}
+#endif
+
+} // namespace
+
+M_DriverStatus M_DriverBufferCreateReserved(const M_DriverDevice *device,
+                                            uint64_t capacity,
+                                            M_DriverBuffer **out) {
+  if (device == nullptr || out == nullptr)
+    return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
+  *out = nullptr;
+  if (capacity == 0)
+    return fail(M_DRIVER_INVALID_ARGUMENT, "capacity is 0");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  return notSupportedInHal("M_DriverBufferCreateReserved");
+#else
+  DeviceContext &ctx = contextOf(*device);
+  Device &dev = ctx.device();
+  if (!canCarveOut(ctx))
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverBufferCreateReserved: the device has no virtual "
+                "memory management, or its memory manager has no VMM arena "
+                "to take committed memory from");
+  ErrorOr<size_t> granularity = dev.vmmGranularity();
+  if (granularity.isError())
+    return fail(granularity, "M_DriverBufferCreateReserved");
+  const size_t gran = granularity.get();
+  if (capacity > SIZE_MAX - (gran - 1))
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferCreateReserved: capacity is too large");
+  const size_t rounded = (capacity + gran - 1) / gran * gran;
+  ErrorOr<void *> va = dev.vmmAddressReserve(rounded);
+  if (va.isError())
+    return fail(va, "M_DriverBufferCreateReserved", M_DRIVER_OUT_OF_MEMORY);
+
+  auto res = std::make_shared<Reservation>();
+  res->ctx = DeviceContextRef::copy(&ctx);
+  res->base = va.get();
+  res->capacity = rounded;
+  res->granularity = gran;
+  res->handles.assign(rounded / gran, 0);
+  // TODO(DRIV-816): the V1 compatibility constructor, until buffers have a
+  // handle-based way to wrap memory they do not own. Owning, so the
+  // destructor runs the function below; a non-owning buffer skips it, and
+  // with a destructor function set the buffer never frees the range itself.
+  DeviceBufferRef buffer =
+      ctx.createBufferOwning(res->base, rounded, /*owning=*/true);
+  const DeviceBuffer *key = buffer.getPointer();
+  buffer->setDestructorFn([res, key] {
+    releaseReservation(*res);
+    ReservationTable &table = reservations();
+    std::lock_guard<std::mutex> lock(table.mu);
+    table.byBuffer.erase(key);
+  });
+  {
+    ReservationTable &table = reservations();
+    std::lock_guard<std::mutex> lock(table.mu);
+    table.byBuffer[key] = res;
+  }
+  *out = new M_DriverBuffer{std::move(buffer)};
+  return succeed();
+#endif
+}
+
+M_DriverStatus M_DriverDeviceCommitGranularity(const M_DriverDevice *device,
+                                               uint64_t *out) {
+  if (device == nullptr || out == nullptr)
+    return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  return notSupportedInHal("M_DriverDeviceCommitGranularity");
+#else
+  Device &dev = contextOf(*device).device();
+  if (!dev.vmmSupported())
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverDeviceCommitGranularity: the device has no virtual "
+                "memory management");
+  ErrorOr<size_t> granularity = dev.vmmGranularity();
+  if (granularity.isError())
+    return fail(granularity, "M_DriverDeviceCommitGranularity");
+  *out = granularity.get();
+  return succeed();
+#endif
+}
+
+M_DriverStatus M_DriverBufferCommit(const M_DriverBuffer *buffer,
+                                    uint64_t offset, uint64_t byte_size) {
+  if (buffer == nullptr || !buffer->buffer.getPointer())
+    return fail(M_DRIVER_INVALID_ARGUMENT, "buffer is null");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  (void)offset;
+  (void)byte_size;
+  return notSupportedInHal("M_DriverBufferCommit");
+#else
+  std::shared_ptr<Reservation> res = reservationOf(*buffer);
+  if (!res)
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferCommit: the buffer is not reserved");
+  size_t first = 0, end = 0;
+  if (M_DriverStatus bad = granuleRange(*res, offset, byte_size,
+                                        "M_DriverBufferCommit", first, end);
+      bad != M_DRIVER_OK)
+    return bad;
+  Device &dev = res->ctx->device();
+  std::lock_guard<std::mutex> lock(res->mu);
+  char *base = static_cast<char *>(res->base);
+  const size_t gran = res->granularity;
+  size_t newBytes = 0;
+  for (size_t i = first; i < end; ++i)
+    if (res->handles[i] == 0)
+      newBytes += gran;
+  if (newBytes == 0)
+    return succeed();
+  if (M_DriverStatus taken =
+          takeBudget(*res->ctx, newBytes, "M_DriverBufferCommit");
+      taken != M_DRIVER_OK)
+    return taken;
+  std::vector<size_t> mappedNow;
+  auto rollback = [&] {
+    for (size_t i : mappedNow) {
+      (void)dev.vmmUnmap(base + i * gran, gran);
+      (void)dev.vmmRelease(res->handles[i]);
+      res->handles[i] = 0;
+      res->committed -= gran;
+    }
+    dev.memoryManager().returnCarveOut(newBytes);
+  };
+  for (size_t i = first; i < end; ++i) {
+    if (res->handles[i] != 0)
+      continue;
+    ErrorOr<uint64_t> handle = dev.vmmCreate(gran);
+    if (handle.isError()) {
+      rollback();
+      return fail(handle, "M_DriverBufferCommit", M_DRIVER_OUT_OF_MEMORY);
+    }
+    if (M::ErrorOrSuccess mapped =
+            dev.vmmMapAndSetAccess(base + i * gran, gran, handle.get());
+        mapped.isError()) {
+      (void)dev.vmmRelease(handle.get());
+      rollback();
+      return fail("M_DriverBufferCommit", mapped.getError());
+    }
+    res->handles[i] = handle.get();
+    res->committed += gran;
+    mappedNow.push_back(i);
+  }
+  return succeed();
+#endif
+}
+
+M_DriverStatus M_DriverBufferDecommit(const M_DriverBuffer *buffer,
+                                      uint64_t offset, uint64_t byte_size) {
+  if (buffer == nullptr || !buffer->buffer.getPointer())
+    return fail(M_DRIVER_INVALID_ARGUMENT, "buffer is null");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  (void)offset;
+  (void)byte_size;
+  return notSupportedInHal("M_DriverBufferDecommit");
+#else
+  std::shared_ptr<Reservation> res = reservationOf(*buffer);
+  if (!res)
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferDecommit: the buffer is not reserved");
+  size_t first = 0, end = 0;
+  if (M_DriverStatus bad = granuleRange(*res, offset, byte_size,
+                                        "M_DriverBufferDecommit", first, end);
+      bad != M_DRIVER_OK)
+    return bad;
+  if (res->ctx->isGraphCapturing())
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferDecommit: not while the device's context "
+                "captures");
+  // Work queued on the context's streams may still use the pages.
+  if (M::ErrorOrSuccess synced = res->ctx->synchronize(); synced.isError())
+    return fail("M_DriverBufferDecommit", synced.getError());
+  Device &dev = res->ctx->device();
+  std::lock_guard<std::mutex> lock(res->mu);
+  char *base = static_cast<char *>(res->base);
+  const size_t gran = res->granularity;
+  size_t released = 0;
+  M_DriverStatus status = M_DRIVER_OK;
+  for (size_t i = first; i < end; ++i) {
+    if (res->handles[i] == 0)
+      continue;
+    if (M::ErrorOrSuccess unmapped = dev.vmmUnmap(base + i * gran, gran);
+        unmapped.isError()) {
+      status = fail("M_DriverBufferDecommit", unmapped.getError());
+      break;
+    }
+    (void)dev.vmmRelease(res->handles[i]);
+    res->handles[i] = 0;
+    res->committed -= gran;
+    released += gran;
+  }
+  dev.memoryManager().returnCarveOut(released);
+  return status == M_DRIVER_OK ? succeed() : status;
+#endif
+}
+
+M_DriverStatus M_DriverBufferCommittedSize(const M_DriverBuffer *buffer,
+                                           uint64_t *out) {
+  if (buffer == nullptr || out == nullptr || !buffer->buffer.getPointer())
+    return fail(M_DRIVER_INVALID_ARGUMENT, "buffer or out is null");
+#if !MODULAR_HAL_DEVICE_CONTEXT
+  if (std::shared_ptr<Reservation> res = reservationOf(*buffer)) {
+    std::lock_guard<std::mutex> lock(res->mu);
+    *out = res->committed;
+    return succeed();
+  }
+#endif
+  *out = static_cast<uint64_t>(buffer->buffer->byteSize());
+  return succeed();
+}
+
+M_DriverStatus M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device,
+                                               uint64_t *out) {
+  if (device == nullptr || out == nullptr)
+    return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  return notSupportedInHal("M_DriverDeviceAllocatorHeadroom");
+#else
+  DeviceContext &ctx = contextOf(*device);
+  if (!canCarveOut(ctx))
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverDeviceAllocatorHeadroom: the device's memory manager "
+                "has no VMM arena, so it cannot hand memory back");
+  *out = ctx.device().memoryManager().carvableBytes();
   return succeed();
 #endif
 }

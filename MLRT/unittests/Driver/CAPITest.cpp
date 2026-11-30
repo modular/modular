@@ -110,7 +110,7 @@ TEST(DriverCApi, VersionMatchesTheHeader) {
                 (static_cast<uint32_t>(M_DRIVER_CAPI_VERSION_MINOR) << 16) |
                 static_cast<uint32_t>(M_DRIVER_CAPI_VERSION_PATCH));
   EXPECT_EQ(version >> 24, 2u);
-  EXPECT_EQ((version >> 16) & 0xffu, 2u);
+  EXPECT_EQ((version >> 16) & 0xffu, 3u);
   EXPECT_EQ(version & 0xffffu, 0u);
 
   // The query returns no status, so it leaves the message of an earlier
@@ -2912,6 +2912,177 @@ TEST(DriverCApi, AcceleratorMaxSingleAllocationSizeMatchesDevice) {
   ASSERT_FALSE(context.isError()) << context.getError();
   expectMaxSingleAllocationSizeMatchesDevice(device.get(), **context);
 }
+
+#if MODULAR_HAL_DEVICE_CONTEXT
+TEST(DriverCApi, ReservedBuffersAreNotSupportedInAHalBuild) {
+  DeviceHandle device;
+  ASSERT_TRUE(makeCpuDevice(device));
+  BufferHandle reserved;
+  uint64_t value = 0;
+  EXPECT_EQ(
+      M_DriverBufferCreateReserved(device.get(), 1 << 20, reserved.receive()),
+      M_DRIVER_NOT_SUPPORTED);
+  EXPECT_EQ(M_DriverDeviceCommitGranularity(device.get(), &value),
+            M_DRIVER_NOT_SUPPORTED);
+  EXPECT_EQ(M_DriverDeviceAllocatorHeadroom(device.get(), &value),
+            M_DRIVER_NOT_SUPPORTED);
+}
+#else
+TEST(DriverCApi, CpuCannotReserve) {
+  DeviceHandle device;
+  ASSERT_TRUE(makeCpuDevice(device));
+  BufferHandle reserved;
+  uint64_t value = 0;
+  EXPECT_EQ(
+      M_DriverBufferCreateReserved(device.get(), 1 << 20, reserved.receive()),
+      M_DRIVER_NOT_SUPPORTED);
+  EXPECT_EQ(M_DriverDeviceAllocatorHeadroom(device.get(), &value),
+            M_DRIVER_NOT_SUPPORTED);
+
+  // A buffer that is not reserved is committed in full.
+  BufferHandle plain;
+  ASSERT_EQ(M_DriverBufferAllocate(device.get(), 4096, /*pinned_host=*/false,
+                                   plain.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverBufferCommittedSize(plain.get(), &value), M_DRIVER_OK);
+  EXPECT_EQ(value, 4096u);
+  EXPECT_EQ(M_DriverBufferCommit(plain.get(), 0, 4096),
+            M_DRIVER_INVALID_ARGUMENT);
+}
+
+TEST(DriverCApi, ReservedBufferCommitsAndDecommitsInPlace) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "no accelerator on this host";
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK);
+  uint64_t gran = 0, headroom = 0;
+  if (M_DriverDeviceAllocatorHeadroom(device.get(), &headroom) ==
+      M_DRIVER_NOT_SUPPORTED)
+    GTEST_SKIP() << "the memory manager cannot hand memory back: "
+                 << lastError();
+  ASSERT_EQ(M_DriverDeviceCommitGranularity(device.get(), &gran), M_DRIVER_OK);
+  ASSERT_GT(gran, 0u);
+
+  BufferHandle tooBig;
+  EXPECT_EQ(
+      M_DriverBufferCreateReserved(device.get(), UINT64_MAX, tooBig.receive()),
+      M_DRIVER_INVALID_ARGUMENT);
+
+  BufferHandle reserved;
+  ASSERT_EQ(M_DriverBufferCreateReserved(device.get(), 3 * gran + 1,
+                                         reserved.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  uint64_t value = 0;
+  ASSERT_EQ(M_DriverBufferByteSize(reserved.get(), &value), M_DRIVER_OK);
+  EXPECT_EQ(value, 4 * gran);
+  ASSERT_EQ(M_DriverBufferCommittedSize(reserved.get(), &value), M_DRIVER_OK);
+  EXPECT_EQ(value, 0u);
+
+  EXPECT_EQ(M_DriverBufferCommit(reserved.get(), 1, gran),
+            M_DRIVER_INVALID_ARGUMENT);
+  EXPECT_EQ(M_DriverBufferCommit(reserved.get(), 4 * gran, gran),
+            M_DRIVER_INVALID_ARGUMENT);
+  ASSERT_EQ(M_DriverBufferCommit(reserved.get(), 0, 2 * gran), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverBufferCommit(reserved.get(), 0, 2 * gran), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverBufferCommittedSize(reserved.get(), &value), M_DRIVER_OK);
+  EXPECT_EQ(value, 2 * gran);
+
+  // The committed bytes hold data.
+  StreamHandle stream;
+  ASSERT_EQ(M_DriverStreamCreate(device.get(), stream.receive()), M_DRIVER_OK);
+  std::vector<uint8_t> source(gran, 0x5A), back(gran, 0);
+  ASSERT_EQ(M_DriverCopyHostToBuffer(
+                stream.get(), M_DriverBufferView{reserved.get(), gran, gran},
+                source.data()),
+            M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(
+      M_DriverCopyBufferToHost(stream.get(), back.data(),
+                               M_DriverBufferView{reserved.get(), gran, gran}),
+      M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverStreamSynchronize(stream.get()), M_DRIVER_OK);
+  EXPECT_EQ(back, source);
+
+  ASSERT_EQ(M_DriverBufferDecommit(reserved.get(), gran, gran), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverBufferCommittedSize(reserved.get(), &value), M_DRIVER_OK);
+  EXPECT_EQ(value, gran);
+}
+
+TEST(DriverCApi, CommitTakesBudgetUntilDecommitOrRelease) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "no accelerator on this host";
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK);
+  uint64_t before = 0;
+  if (M_DriverDeviceAllocatorHeadroom(device.get(), &before) ==
+      M_DRIVER_NOT_SUPPORTED)
+    GTEST_SKIP() << "the memory manager cannot hand memory back: "
+                 << lastError();
+  uint64_t gran = 0;
+  ASSERT_EQ(M_DriverDeviceCommitGranularity(device.get(), &gran), M_DRIVER_OK);
+
+  // More than the whole budget never fits, and the refusal changes nothing.
+  // Other tests share the device's memory manager, so this must not leak
+  // budget.
+  uint64_t budget = 0;
+  ASSERT_EQ(M_DriverDeviceAllocatorMemoryInfo(device.get(), &budget, nullptr),
+            M_DRIVER_OK);
+  {
+    BufferHandle huge;
+    ASSERT_EQ(M_DriverBufferCreateReserved(device.get(), budget + gran,
+                                           huge.receive()),
+              M_DRIVER_OK)
+        << lastError();
+    uint64_t size = 0;
+    ASSERT_EQ(M_DriverBufferByteSize(huge.get(), &size), M_DRIVER_OK);
+    EXPECT_EQ(M_DriverBufferCommit(huge.get(), 0, size),
+              M_DRIVER_OUT_OF_MEMORY);
+    uint64_t committed = 1;
+    ASSERT_EQ(M_DriverBufferCommittedSize(huge.get(), &committed), M_DRIVER_OK);
+    EXPECT_EQ(committed, 0u);
+  }
+
+  uint64_t during = 0;
+  {
+    BufferHandle reserved;
+    ASSERT_EQ(M_DriverBufferCreateReserved(device.get(), 3 * gran,
+                                           reserved.receive()),
+              M_DRIVER_OK)
+        << lastError();
+    // Headroom is a lower bound: memory the context caches counts as held
+    // until a commit returns it. The first commit returns it, so headroom
+    // read after it moves only by what later calls take or give back.
+    ASSERT_EQ(M_DriverBufferCommit(reserved.get(), 0, gran), M_DRIVER_OK)
+        << lastError();
+    ASSERT_EQ(M_DriverDeviceAllocatorHeadroom(device.get(), &before),
+              M_DRIVER_OK);
+    ASSERT_GT(before, 2 * gran);
+    ASSERT_EQ(M_DriverBufferCommit(reserved.get(), gran, 2 * gran), M_DRIVER_OK)
+        << lastError();
+    ASSERT_EQ(M_DriverDeviceAllocatorHeadroom(device.get(), &during),
+              M_DRIVER_OK);
+    EXPECT_EQ(during + 2 * gran, before);
+
+    // Decommitting gives its bytes back.
+    ASSERT_EQ(M_DriverBufferDecommit(reserved.get(), gran, gran), M_DRIVER_OK)
+        << lastError();
+    uint64_t afterDecommit = 0;
+    ASSERT_EQ(M_DriverDeviceAllocatorHeadroom(device.get(), &afterDecommit),
+              M_DRIVER_OK);
+    EXPECT_EQ(afterDecommit, during + gran);
+  }
+  // The buffer gave back the two pages it still held when it went.
+  uint64_t after = 0;
+  ASSERT_EQ(M_DriverDeviceAllocatorHeadroom(device.get(), &after), M_DRIVER_OK);
+  EXPECT_EQ(after, during + 3 * gran);
+}
+#endif
 
 #if MODULAR_HAL_DEVICE_CONTEXT
 TEST(DriverCApi, AllocatorStatsAreNotSupportedInAHalBuild) {

@@ -91,7 +91,7 @@ extern "C" {
 /// does not know, so it treats an unknown status as a failure and an unknown
 /// enum value as unsupported rather than ignoring it.
 #define M_DRIVER_CAPI_VERSION_MAJOR 2
-#define M_DRIVER_CAPI_VERSION_MINOR 2
+#define M_DRIVER_CAPI_VERSION_MINOR 3
 #define M_DRIVER_CAPI_VERSION_PATCH 0
 
 /// Returns the interface version the library implements, packed as
@@ -910,6 +910,75 @@ M_DRIVER_API M_DriverStatus M_DriverBufferIsHost(const M_DriverBuffer *buffer,
 /// platform that cannot export dma-bufs returns `M_DRIVER_NOT_SUPPORTED`.
 M_DRIVER_API M_DriverStatus
 M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer, int *fd);
+
+//===----------------------------------------------------------------------===//
+// Reserved buffers and the allocator budget
+//===----------------------------------------------------------------------===//
+//
+// A reserved buffer fixes its address range now and gets memory later, for a
+// caller that must bind work, such as a captured device graph, to a buffer
+// before it knows how big the buffer can be. Committing to it takes the same
+// bytes from the device memory manager's budget, and decommitting or releasing
+// it gives them back, so the manager never counts on memory the buffer holds.
+//
+// A typical boot: reserve the most the buffer could need, commit a little,
+// capture against the buffer, measure what capture and warmup used, read
+// `M_DriverDeviceAllocatorHeadroom`, then commit the rest. No call takes or
+// returns a device address.
+//
+// Needs VMM on the device and a memory manager with a VMM arena; elsewhere,
+// and in a HAL device context build, these return `M_DRIVER_NOT_SUPPORTED`.
+
+/// Reserves `capacity` bytes of address space on `device`, rounded up to
+/// `M_DriverDeviceCommitGranularity`, with nothing committed, and writes the
+/// buffer to `*out`. Its byte size is the rounded capacity. Touching bytes
+/// that are not committed faults. Release it with `M_DriverBufferDestroy`.
+/// When its last reference drops, it synchronizes the device's context, then
+/// releases the committed memory and the address range and gives the budget
+/// back.
+M_DRIVER_API M_DriverStatus M_DriverBufferCreateReserved(
+    const M_DriverDevice *device, uint64_t capacity, M_DriverBuffer **out);
+
+/// Writes the granularity reserved buffers commit and decommit in, in bytes.
+M_DRIVER_API M_DriverStatus
+M_DriverDeviceCommitGranularity(const M_DriverDevice *device, uint64_t *out);
+
+/// Commits memory to [`offset`, `offset` + `byte_size`) of a reserved buffer.
+/// Both must be multiples of the commit granularity and inside the buffer.
+/// Pages already committed are left as they are, so committing a range twice
+/// is fine. The bytes this call newly commits come out of the device memory
+/// manager's budget first: it returns the memory the device's context and its
+/// idle streams cache, waiting for those streams, drains the frees whose work
+/// has finished, and releases that much physical memory to the driver. If the
+/// manager cannot hand the bytes back, it fails with `M_DRIVER_OUT_OF_MEMORY`.
+/// On any failure nothing this call committed or took stays. The new bytes are
+/// uninitialized. Not while the device's context captures.
+M_DRIVER_API M_DriverStatus M_DriverBufferCommit(const M_DriverBuffer *buffer,
+                                                 uint64_t offset,
+                                                 uint64_t byte_size);
+
+/// Decommits [`offset`, `offset` + `byte_size`) of a reserved buffer, with the
+/// same alignment rules as `M_DriverBufferCommit`, and gives the bytes back to
+/// the memory manager's budget. It synchronizes the device's context first, so
+/// work queued on its streams finishes before the pages go. Not while the
+/// device's context captures. On failure, the pages before the one that failed
+/// stay decommitted.
+M_DRIVER_API M_DriverStatus M_DriverBufferDecommit(const M_DriverBuffer *buffer,
+                                                   uint64_t offset,
+                                                   uint64_t byte_size);
+
+/// Writes how many bytes of the buffer are committed. For a buffer that is not
+/// reserved, that is its byte size.
+M_DRIVER_API M_DriverStatus
+M_DriverBufferCommittedSize(const M_DriverBuffer *buffer, uint64_t *out);
+
+/// Writes a lower bound on how many bytes `M_DriverBufferCommit` could take
+/// from the device memory manager's budget now: the budget less the memory it
+/// holds that it cannot hand back, because something uses it or a stream's
+/// free list still owns it. Memory the device's context and its idle streams
+/// cache counts as held here, though a commit returns it first.
+M_DRIVER_API M_DriverStatus
+M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device, uint64_t *out);
 
 /// A host range the caller owns that has been made device-accessible for DMA,
 /// for example a `MAP_SHARED` mapping of a memory file descriptor that a
