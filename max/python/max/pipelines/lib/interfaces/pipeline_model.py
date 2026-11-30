@@ -33,7 +33,11 @@ from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, Value
 from max.graph.weights import WeightData, Weights, WeightsAdapter
-from max.nn._weight_utils import _SAFE_CAST_DTYPES, log_casts
+from max.nn._weight_utils import (
+    _SAFE_CAST_DTYPES,
+    declaring_parameters,
+    log_casts,
+)
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import (
     CacheLeafParamInterface,
@@ -1744,7 +1748,14 @@ class ModuleV3PipelineModelWithKVCache(
         module_default_dtype = self._module_default_dtype(
             state_dict, model_config
         )
-        with F.lazy(), default_dtype(module_default_dtype):
+        # ``construct_module`` declares the module's own parameters. This
+        # covers the layers built on top of it here, which quantizing a
+        # checkpoint on load and wrapping for LoRA both add.
+        with (
+            F.lazy(),
+            declaring_parameters(),
+            default_dtype(module_default_dtype),
+        ):
             nn_model = self._instantiate_module(model_config)
             if isinstance(self._lora_manager, LoRAManagerV3):
                 nn_model = self._lora_manager.wrap(nn_model)

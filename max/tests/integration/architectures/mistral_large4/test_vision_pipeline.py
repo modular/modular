@@ -67,6 +67,7 @@ from max.driver import (
 )
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
+from max.nn._weight_utils import valued_parameters
 from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
 from max.pipelines.architectures.deepseekV3_modulev3.batch_processor import (
     DeepseekV3ModuleV3BatchProcessor,
@@ -609,12 +610,13 @@ def _seeded_model(
     ):
         text_module = MistralLarge4(config, kv_params, config.ep_config)
         vision_module = MistralLarge4Vision(VISION_CONFIG)
-    # The modules' own lazy weights stand in for the parsed checkpoint: the
-    # production names, no allocation, exactly what a ModuleV3 graph stages
-    # with when it is handed no weights of its own.
+    # The modules' own weights stand in for the parsed checkpoint: the
+    # production names, exactly what a ModuleV3 graph stages with when it is
+    # handed no weights of its own. Valued, because a module built to be
+    # compiled declares its parameters, and a declaration holds no data.
     model._checkpoint = {
-        **dict(cast(Any, text_module).parameters),
-        **dict(cast(Any, vision_module).parameters),
+        **valued_parameters(cast(Any, text_module).parameters),
+        **valued_parameters(cast(Any, vision_module).parameters),
     }
     return cast(MistralLarge4Model, model), config
 

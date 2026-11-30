@@ -27,9 +27,10 @@ call site.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import logging
 import weakref
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, NoReturn
 
 import numpy.typing as npt
@@ -86,6 +87,66 @@ _SAME_WIDTH_LOSS: dict[CastRecord, str] = {
 #: keyed so that a graph's entries are released with the graph.
 _RECORDED: weakref.WeakKeyDictionary[Graph, dict[str, tuple[GraphValue, ...]]]
 _RECORDED = weakref.WeakKeyDictionary()
+
+
+#: Whether a module is declaring its parameters rather than valuing them.
+_DECLARING: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "declaring_parameters", default=False
+)
+
+
+@contextlib.contextmanager
+def declaring_parameters() -> Any:
+    """Declares the parameters built in this scope instead of valuing them."""
+    token = _DECLARING.set(True)
+    try:
+        yield
+    finally:
+        _DECLARING.reset(token)
+
+
+def new_parameter(
+    shape: ShapeLike,
+    dtype: DType | None = None,
+    device: Device | DeviceMapping | DeviceMesh | None = None,
+) -> Tensor:
+    """A parameter of this shape, dtype and placement.
+
+    A declaration inside :func:`declaring_parameters`, because
+    ``Module.compile`` replaces every parameter with one of those anyway and
+    discards whatever value was built for it. A zero tensor otherwise, which
+    is what a layer built to run eagerly needs to run on.
+    """
+    if _DECLARING.get():
+        return _ExternalWeight(shape, dtype, device)
+    return Tensor.zeros(shape, dtype=dtype, device=device)
+
+
+def valued_parameters(
+    parameters: Iterable[tuple[str, Tensor]],
+) -> dict[str, Tensor]:
+    """``parameters`` as values, for a compile that supplies no weights.
+
+    A module compiled without weights uses its own parameters as the
+    checkpoint, which a declaration cannot serve: it holds no data. Zeros
+    are what a parameter held before it was declared, so this rebuilds them
+    for that path alone.
+    """
+    # Staged, not realized: a parameter declared under a virtual device has
+    # no hardware to hold a real zero tensor, which is where this is used.
+    with lazy():
+        return {
+            name: (
+                Tensor.zeros(
+                    tuple(int(d) for d in parameter.shape),
+                    dtype=parameter.dtype,
+                    device=parameter._mapping,
+                )
+                if isinstance(parameter, _ExternalWeight)
+                else parameter
+            )
+            for name, parameter in parameters
+        }
 
 
 class _ExternalWeight(Tensor):
@@ -191,6 +252,32 @@ class _ExternalWeight(Tensor):
     def num_shards(self) -> int:
         """Returns the number of devices the weight is placed on."""
         return self._mapping.mesh.num_devices
+
+    def to(
+        self, target: Device | DeviceMesh | DeviceMapping
+    ) -> _ExternalWeight:
+        """Re-places the declaration, without staging a transfer.
+
+        A parameter is placed while the module is built, before any graph is
+        traced, so there is no value here to move. Recording the placement
+        leaves ``graph_values`` to declare the external constant on
+        ``_mapping`` and stage the transfer inside the graph, which is what it
+        does for a parameter the module handed over already placed.
+        """
+        if self.name is not None:
+            return super().to(target)  # type: ignore[return-value]
+        placed = _ExternalWeight(
+            self._shape, self._dtype, target, source=self.source
+        )
+        if placed.source is None and placed.is_distributed:
+            # As ``like`` does: the checkpoint holds a distributed parameter
+            # whole on the host.
+            placed.source = _ExternalWeight(
+                Shape(global_dim(dim) for dim in placed.shape),
+                placed.dtype,
+                CPU(),
+            )
+        return placed
 
     @property
     def local_shards(self) -> tuple[Tensor, ...]:

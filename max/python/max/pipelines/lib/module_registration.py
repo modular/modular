@@ -122,6 +122,7 @@ from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, TensorType, Type
 from max.graph.weights import WeightsAdapter
 from max.nn import Module
+from max.nn._weight_utils import declaring_parameters
 from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
@@ -298,11 +299,13 @@ def construct_module(
     """Constructs a registered module as ``module_cls(config)`` on ``mesh``.
 
     The caller enters ``F.lazy()``, so the module holds no weights until it
-    compiles.
+    compiles. Its parameters are declared rather than valued for the same
+    reason: this module exists to be compiled, and ``Module.compile``
+    discards whatever value a parameter was built with.
     """
     # A registered module takes its config, which type[Module] can't say.
     constructor: Any = module_cls
-    with default_device(mesh):
+    with default_device(mesh), declaring_parameters():
         module = constructor(config)
     assert isinstance(module, Module)
     return module

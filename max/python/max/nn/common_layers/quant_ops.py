@@ -33,6 +33,7 @@ from max.nn._graph_ops import (
     grouped_matmul_blocked_swiglu as _grouped_matmul_blocked_swiglu,
 )
 from max.nn._graph_ops.ep import uses_mx_ep_token_format
+from max.nn._weight_utils import new_parameter
 from max.nn.activation import GatedActivation
 from max.nn.ep import Grouped
 from max.nn.ep_config import EPConfig
@@ -470,7 +471,7 @@ def quantized_weight(
     """
     shape = (int(out_dim), int(in_dim))
     if quant_config is None:
-        return Tensor.zeros(shape)
+        return new_parameter(shape)
     if quant_config.report_error and not quant_config.quantizes_on_load:
         raise ValueError(
             "report_error needs a weight that is quantized on load; "
