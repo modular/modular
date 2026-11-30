@@ -715,10 +715,11 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
     // Fetch the destructor and trivial witness entries from the conformance op.
     TypedAttr dtorAttr;
     TypedAttr isTrivialAttr;
+    StringRef isTrivialFlagName =
+        SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind::kDeinit);
     for (WitnessOp witness : conformance.getOps<WitnessOp>()) {
-      // ImplicitlyDestructable has two witnesses: Ignore del_is_trivial.
-      if (witness.getName() == "__del__is_trivial") {
-        assert(!isTrivialAttr && "Multiple __del__is_trivial witnesses found");
+      if (witness.getName() == isTrivialFlagName) {
+        assert(!isTrivialAttr && "Multiple triviality flag witnesses found");
         isTrivialAttr = witness.getValue();
       } else {
         assert(witness.getName().starts_with("__deinit__(") &&
@@ -736,7 +737,7 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
 
     // Now that we found the conformance information, check to see if the
     // destructor is trivial. We have to substitute any "actual" parameters into
-    // the __del__is_trivial witness to determine this.
+    // the triviality flag witness to determine this.
     auto actualStructType = sugarCast<LIT::StructType>(type);
 
     ParameterEvaluator evaluator = getParameterEvaluator(

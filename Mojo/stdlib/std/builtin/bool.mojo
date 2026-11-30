@@ -123,9 +123,9 @@ struct Bool(
     # Trivial bits for special functions.
     # ===-------------------------------------------------------------------===#
 
-    comptime __del__is_trivial: Bool = True
-    comptime __move_ctor_is_trivial: Bool = True
-    comptime __copy_ctor_is_trivial: Bool = True
+    comptime __unsafe_is_trivially_deinitable: Bool = True
+    comptime __unsafe_is_trivially_movable: Bool = True
+    comptime __unsafe_is_trivially_copyable: Bool = True
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods

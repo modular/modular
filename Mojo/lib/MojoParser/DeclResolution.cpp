@@ -4510,12 +4510,12 @@ LogicalResult EnumCaseASTDecl::resolveAndCheckRedefinition(
 LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   auto &resolver = shared.getDeclResolver();
   StructDeclOp structOp = getOp();
-  // If the type lacks a __sp_fn__is_trivial member, synthesize it to
-  // unresolved.
-  auto synthesizeTrivialFlagIfNeeded = [&](StringRef spFnName) {
-    std::string trivialDelTag = (spFnName + "is_trivial").str();
-    if (!shared.typeHasMember(*this, trivialDelTag, getLoc()))
-      StructEmitter(*this).synthesizeUnresolvedAlias(trivialDelTag);
+  // If the type lacks the triviality flag of a special function, synthesize it
+  // to unresolved.
+  auto synthesizeTrivialFlagIfNeeded = [&](SpecialFunctionKind kind) {
+    StringRef flagName = SpecialFunctionInfo::getIsTrivialFlagName(kind);
+    if (!shared.typeHasMember(*this, flagName, getLoc()))
+      StructEmitter(*this).synthesizeUnresolvedAlias(flagName);
   };
 
   // Push the debug scope for this struct if necessary so that nested operations
@@ -4596,7 +4596,7 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
 
     // If the structure conforms to "Deinitable", we populate the
     // trivial flag.
-    synthesizeTrivialFlagIfNeeded("__del__");
+    synthesizeTrivialFlagIfNeeded(SpecialFunctionKind::kDeinit);
   }
 
   // If the struct conforms to well-known traits but doesn't have explicit
@@ -4609,7 +4609,7 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
       moveFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/true, *movableConstraint);
     if (moveFn) {
-      synthesizeTrivialFlagIfNeeded("__move_ctor_");
+      synthesizeTrivialFlagIfNeeded(SpecialFunctionKind::kMoveCtor);
       structOp.setMoveInitAttr(
           moveFn.getBoundSymbolRef(shared.getEvaluationContext()));
     }
@@ -4621,7 +4621,7 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
       copyFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/false, *copyableConstraint);
     if (copyFn) {
-      synthesizeTrivialFlagIfNeeded("__copy_ctor_");
+      synthesizeTrivialFlagIfNeeded(SpecialFunctionKind::kCopyCtor);
       structOp.setCopyInitAttr(
           copyFn.getBoundSymbolRef(shared.getEvaluationContext()));
     }
@@ -5004,14 +5004,19 @@ LogicalResult EnumCaseASTDecl::resolveSignature(Lexer &lexer) {
   StructASTDecl &enumDecl = getEnumDecl();
 
   // Struct synthesis generates the following members for every enum and union,
-  // and `__copy_ctor_is_trivial` for a `Copyable` one, but only when no member
-  // of that name exists yet. A case's member is generated first, so a case of
-  // that name would silently stand in for the generated member; reject it.
+  // and the copy initializer's triviality flag for a `Copyable` one, but only
+  // when no member of that name exists yet. A case's member is generated first,
+  // so a case of that name would silently stand in for the generated member;
+  // reject it.
   StringRef caseName = caseOp.getName();
   SmallVector<StringRef, 5> structMemberNames = {
-      "__init__", "__deinit__", "__del__is_trivial", "__move_ctor_is_trivial"};
+      "__init__", "__deinit__",
+      SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind::kDeinit),
+      SpecialFunctionInfo::getIsTrivialFlagName(
+          SpecialFunctionKind::kMoveCtor)};
   if (enumDecl.getOp().getConformanceCondition("Copyable"))
-    structMemberNames.push_back("__copy_ctor_is_trivial");
+    structMemberNames.push_back(SpecialFunctionInfo::getIsTrivialFlagName(
+        SpecialFunctionKind::kCopyCtor));
   if (llvm::is_contained(structMemberNames,
                          SpecialFunctionInfo::getCanonicalSpelling(caseName))) {
     shared.emitError(getLoc())
@@ -5421,25 +5426,14 @@ LogicalResult DefASTDecl::resolveSyntheticSignature() {
 LogicalResult AliasASTDecl::resolveSyntheticSignature() {
   auto &resolver = shared.getDeclResolver();
   AliasDeclOp inheritedAliasOp = getOp();
-  auto getFnIsTrivialKind = [](StringRef trivialTagName) {
-    // Matching by name is a bit gross, but we don't have general synthesized
-    // decls so it should be robust.
-    if (trivialTagName == "__del__is_trivial")
-      return SpecialFunctionKind::kDeinit;
-    if (trivialTagName == "__move_ctor_is_trivial")
-      return SpecialFunctionKind::kMoveCtor;
-    if (trivialTagName == "__copy_ctor_is_trivial")
-      return SpecialFunctionKind::kCopyCtor;
-
-    return SpecialFunctionKind::kNormal;
-  };
-
   auto &structDecl = cast<StructASTDecl>(*getParentDecl());
 
-  // '__*__is_trivial' aliases are synthesized when a struct inherits from a
-  // trait that declares them, and take their value from the struct's fields
-  // rather than from the trait.
-  SpecialFunctionKind spFn = getFnIsTrivialKind(inheritedAliasOp.getDeclName());
+  // Triviality flag aliases are synthesized when a struct inherits from a trait
+  // that declares them, and take their value from the struct's fields rather
+  // than from the trait. Matching by name is a bit gross, but we don't have
+  // general synthesized decls so it should be robust.
+  SpecialFunctionKind spFn = SpecialFunctionInfo::lookupIsTrivialFlagKind(
+      inheritedAliasOp.getDeclName());
   if (spFn != SpecialFunctionKind::kNormal) {
     TypedAttr isTrivial =
         StructEmitter(structDecl).populateSpecialFnIsTrivial(spFn);

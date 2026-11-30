@@ -31,6 +31,7 @@
 #include "Mojo/KGENDialect/ParameterEvaluator.h"
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/SpecialFunctions.h"
 
 using namespace M;
 using namespace M::KGEN;
@@ -778,21 +779,17 @@ TriBool ASTType::isSpecialFunctionTrivial(llvm::SMLoc loc,
     return TriBool::yes();
 
   StringRef traitName;
-  StringRef isTrivialHook;
   switch (kind) {
   default:
     llvm_unreachable("Invalid special function kind");
   case SpecialFunctionKind::kDeinit:
     traitName = "Deinitable";
-    isTrivialHook = "__del__is_trivial";
     break;
   case SpecialFunctionKind::kCopyCtor:
     traitName = "Copyable";
-    isTrivialHook = "__copy_ctor_is_trivial";
     break;
   case SpecialFunctionKind::kMoveCtor:
     traitName = "Movable";
-    isTrivialHook = "__move_ctor_is_trivial";
     break;
   }
 
@@ -809,7 +806,8 @@ TriBool ASTType::isSpecialFunctionTrivial(llvm::SMLoc loc,
 
   MLIRContext *ctx = shared.getContext();
 
-  auto witnessName = StringAttr::get(ctx, isTrivialHook);
+  auto witnessName =
+      StringAttr::get(ctx, SpecialFunctionInfo::getIsTrivialFlagName(kind));
   auto traitSymbol = TraitSymbolAttr::get(traitDecl->getSymbolRef());
 
   ASTType boolType = shared.lookupBuiltinType("Bool", scope, loc);

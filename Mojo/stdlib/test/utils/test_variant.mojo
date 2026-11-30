@@ -292,7 +292,7 @@ def test_variant_trivial_copyinit() raises:
     # conform to `Copyable`, so we read the trivial-flag field directly
     # rather than calling `IsTriviallyCopyable`, which constrains its
     # type parameter to `Copyable`.
-    assert_false(Variant[MoveOnly[Int]].__copy_ctor_is_trivial)
+    assert_false(Variant[MoveOnly[Int]].__unsafe_is_trivially_copyable)
 
 
 def test_variant_trivial_moveinit() raises:

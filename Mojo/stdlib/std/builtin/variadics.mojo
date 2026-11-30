@@ -1171,7 +1171,7 @@ struct VariadicList[
         self._value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size))
 
     # The destructor for this type is trivial if not an "owned" list.
-    comptime __del__is_trivial: Bool = not Self.is_owned
+    comptime __unsafe_is_trivially_deinitable: Bool = not Self.is_owned
 
     @inline(.always)
     def __deinit__(deinit self):
@@ -1449,7 +1449,7 @@ struct VariadicPack[
         self._value = copy._value
 
     # The destructor for this type is trivial if not an "owned" pack.
-    comptime __del__is_trivial: Bool = not Self.is_owned
+    comptime __unsafe_is_trivially_deinitable: Bool = not Self.is_owned
 
     @inline(.nodebug)
     def __deinit__(deinit self):

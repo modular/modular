@@ -376,8 +376,8 @@ struct BitwiseTracked(ImplicitlyCopyable, Movable):
     """A payload that declares a trivial copy and move, so storage copies it
     bitwise and its constructors print only if storage calls them anyway."""
 
-    comptime __copy_ctor_is_trivial = True
-    comptime __move_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_copyable = True
+    comptime __unsafe_is_trivially_movable = True
 
     var id: Int
 

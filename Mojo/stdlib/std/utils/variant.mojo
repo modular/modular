@@ -184,9 +184,9 @@ struct _NichedOptionalStorage[
     pattern) is repurposed to encode the "empty" state, eliminating the extra
     byte of overhead that `_DefaultVariantStorage` would require."""
 
-    comptime __del__is_trivial = IsTriviallyDeinitable[Self.T]
-    comptime __copy_ctor_is_trivial = IsTriviallyCopyable[Self.T]
-    comptime __move_ctor_is_trivial = IsTriviallyMovable[Self.T]
+    comptime __unsafe_is_trivially_deinitable = IsTriviallyDeinitable[Self.T]
+    comptime __unsafe_is_trivially_copyable = IsTriviallyCopyable[Self.T]
+    comptime __unsafe_is_trivially_movable = IsTriviallyMovable[Self.T]
 
     var _memory: _NicheStorageFor[Self.T]
 
@@ -287,9 +287,11 @@ struct _DefaultVariantStorage[*Ts: AnyType](
     tracks the active type via an integer discriminant. Used whenever the
     variant types do not qualify for the niche-optimized path."""
 
-    comptime __del__is_trivial = Self.Ts.all[IsTriviallyDeinitable]()
-    comptime __copy_ctor_is_trivial = Self.Ts.all[IsTriviallyCopyable]()
-    comptime __move_ctor_is_trivial = Self.Ts.all[IsTriviallyMovable]()
+    comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
+        IsTriviallyDeinitable
+    ]()
+    comptime __unsafe_is_trivially_copyable = Self.Ts.all[IsTriviallyCopyable]()
+    comptime __unsafe_is_trivially_movable = Self.Ts.all[IsTriviallyMovable]()
 
     comptime _mlir_type = __mlir_type[
         `!kgen.variant<[rebind(:`,
@@ -316,7 +318,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
 
     @inline(.always)
     def __init__(out self, *, copy: Self):
-        comptime if Self.__copy_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_copyable:
             self._impl = copy._impl
             return
         self = Self(unsafe_uninitialized=())
@@ -332,7 +334,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
 
     @inline(.always)
     def __init__(out self, *, deinit move: Self):
-        comptime if Self.__move_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_movable:
             self._impl = move._impl
             return
         self = Self(unsafe_uninitialized=())
@@ -548,9 +550,11 @@ struct Variant[*Ts: AnyType](
 
     comptime _Storage: _VariantStorage = _VariantStorageFor[*Self.Ts]
 
-    comptime __del__is_trivial = IsTriviallyDeinitable[Self._Storage]
-    comptime __copy_ctor_is_trivial = IsTriviallyCopyable[Self._Storage]
-    comptime __move_ctor_is_trivial = IsTriviallyMovable[Self._Storage]
+    comptime __unsafe_is_trivially_deinitable = IsTriviallyDeinitable[
+        Self._Storage
+    ]
+    comptime __unsafe_is_trivially_copyable = IsTriviallyCopyable[Self._Storage]
+    comptime __unsafe_is_trivially_movable = IsTriviallyMovable[Self._Storage]
 
     comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
         "value"

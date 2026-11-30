@@ -124,21 +124,29 @@ trait Deinitable:
         """
         ...
 
-    comptime __del__is_trivial: Bool
-    """A flag (often compiler generated) to indicate whether the implementation of `__deinit__` is trivial.
+    comptime __unsafe_is_trivially_deinitable: Bool
+    """Indicates whether `__deinit__` is trivial.
 
-    The implementation of `__deinit__` is considered to be trivial if:
-    - The struct has a compiler-generated trivial destructor and all its fields
-      have a trivial `__deinit__` method.
+    The compiler generates this flag. It is `True` when the struct uses the
+    compiler-generated destructor and all of its fields are trivially
+    deinitable, which makes `__deinit__` a no-op. Read it through
+    `IsTriviallyDeinitable`.
 
-    In practice, it means that the `__deinit__` can be considered as no-op.
+    Safety:
+
+    - Overriding this flag is unsafe. When it is `True`, the compiler and the
+      standard library can skip `__deinit__`. The destructors of the type and
+      its fields then do not run, and the resources they own leak.
     """
 
 
 # TODO(MOCO-4525): Remove `downcast`
 comptime IsTriviallyDeinitable[T: AnyType]: Bool = conforms_to(
     T, TrivialRegisterPassable
-) or (conforms_to(T, Deinitable) and downcast[T, Deinitable].__del__is_trivial)
+) or (
+    conforms_to(T, Deinitable)
+    and downcast[T, Deinitable].__unsafe_is_trivially_deinitable
+)
 """Indicates whether `T` is `Deinitable` with a trivial deinitializer.
 
 A deinitializer is trivial when the compiler generates it and all of `T`'s

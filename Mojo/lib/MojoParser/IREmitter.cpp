@@ -1628,8 +1628,8 @@ RValue IREmitter::emitScalarBool(ASTExprAnd<CValue> value,
   // paths.  Both of those call lookupAndResolveDecl → resolveBody(Bool), which
   // can trigger a circular dependency when evaluating a struct-conformance
   // ‘where’ clause that involves Scalar (e.g. SIMD’s DevicePassable where
-  // clause): resolveBody(Bool) processes Bool.__del__is_trivial (= True),
-  // which resolves ALL Bool.__init__ overloads, including
+  // clause): resolveBody(Bool) processes Bool.__unsafe_is_trivially_deinitable
+  // (= True), which resolves ALL Bool.__init__ overloads, including
   // Bool.__init__(value: Scalar[DType.bool]). That resolution needs
   // Scalar[DType.bool] → Scalar, which is already in declsCurrentlyProcessing.
   //
@@ -1932,8 +1932,9 @@ CValue IREmitter::emitBool(ASTExprAnd<PValue> value, ExprDest &dest) {
   // or `@always_inline("builtin")` comparisons): build the Bool struct
   // attribute directly rather than going through emitConstructorCall →
   // OverloadSet::lookup("__init__", Bool) → lookupAndResolveDecl →
-  // resolveBody(Bool).  resolveBody(Bool) triggers Bool.__del__is_trivial
-  // (= True), which resolves ALL Bool.__init__ overloads including
+  // resolveBody(Bool).  resolveBody(Bool) triggers
+  // Bool.__unsafe_is_trivially_deinitable (= True), which resolves ALL
+  // Bool.__init__ overloads including
   // Bool.__init__(value: Scalar[DType.bool]). That in turn needs
   // Scalar[DType.bool] → Scalar, causing a circular dependency when Scalar is
   // already in declsCurrentlyProcessing (e.g. while evaluating SIMD's

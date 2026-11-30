@@ -903,7 +903,7 @@ trait Copyable(Movable):
     def copy(self) -> Self:
         return Self(copy=self)
 
-    comptime __copy_ctor_is_trivial: Bool
+    comptime __unsafe_is_trivially_copyable: Bool
 
 
 trait ImplicitlyCopyable(Copyable):
@@ -945,14 +945,14 @@ trait Movable:
     def __init__(out self, *, deinit move: Self):
         ...
 
-    comptime __move_ctor_is_trivial: Bool
+    comptime __unsafe_is_trivially_movable: Bool
 
 
 trait Deinitable:
     def __deinit__(deinit self, /):
         ...
 
-    comptime __del__is_trivial: Bool
+    comptime __unsafe_is_trivially_deinitable: Bool
 
 
 # ===----------------------------------------------------------------------=== #

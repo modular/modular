@@ -340,7 +340,7 @@ struct CopyCounter[
         trivial_copy: Weather the copy constructor should be considered trivial.
     """
 
-    comptime __copy_ctor_is_trivial = Self.trivial_copy
+    comptime __unsafe_is_trivially_copyable = Self.trivial_copy
 
     var value: Self.T
     """The wrapped value."""
@@ -358,7 +358,7 @@ struct CopyCounter[
             s: The value to wrap.
         """
         comptime assert (
-            Self.T.__copy_ctor_is_trivial or not Self.trivial_copy
+            Self.T.__unsafe_is_trivially_copyable or not Self.trivial_copy
         ), (
             "You cannot override CopyCounter's trivial copy construct when T"
             " does not have one"
@@ -401,7 +401,7 @@ struct MoveCounter[T: Copyable & Deinitable, *, trivial_move: Bool = False](
         trivial_move: Weather the move constructor should be treated as trivial.
     """
 
-    comptime __move_ctor_is_trivial = Self.trivial_move
+    comptime __unsafe_is_trivially_movable = Self.trivial_move
 
     var value: Self.T
     """The wrapped value."""
@@ -416,7 +416,7 @@ struct MoveCounter[T: Copyable & Deinitable, *, trivial_move: Bool = False](
             value: The value to wrap.
         """
         comptime assert (
-            Self.T.__move_ctor_is_trivial or not Self.trivial_move
+            Self.T.__unsafe_is_trivially_movable or not Self.trivial_move
         ), (
             "You cannot override MoveCounter's trivial move construct when T"
             " does not have one"
@@ -489,7 +489,7 @@ struct TriviallyCopyableMoveCounter(Copyable):
     """Number of times this instance has been moved."""
 
     # Copying this type is trivial, it doesn't care to track copies.
-    comptime __copy_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_copyable = True
 
     def __init__(out self, *, deinit move: Self):
         """Moves from an existing instance and increments the count.
@@ -614,7 +614,7 @@ struct DelCounter[counter_origin: ImmOrigin, *, trivial_del: Bool = False](
         trivial_del: Whether the destructor is trivial.
     """
 
-    comptime __del__is_trivial = Self.trivial_del
+    comptime __unsafe_is_trivially_deinitable = Self.trivial_del
 
     var counter: Pointer[Int, Self.counter_origin]
     """Pointer to counter incremented on destruction."""
@@ -858,9 +858,9 @@ struct ConfigureTrivial[
         moveinit_is_trivial: Whether the move initializer is trivial.
     """
 
-    comptime __del__is_trivial = Self.del_is_trivial
-    comptime __copy_ctor_is_trivial = Self.copyinit_is_trivial
-    comptime __move_ctor_is_trivial = Self.moveinit_is_trivial
+    comptime __unsafe_is_trivially_deinitable = Self.del_is_trivial
+    comptime __unsafe_is_trivially_copyable = Self.copyinit_is_trivial
+    comptime __unsafe_is_trivially_movable = Self.moveinit_is_trivial
 
 
 # ===----------------------------------------------------------------------=== #

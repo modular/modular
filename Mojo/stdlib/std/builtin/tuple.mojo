@@ -98,9 +98,11 @@ struct Tuple[*Ts: AnyType](
         Ts: The elements type.
     """
 
-    comptime __del__is_trivial = Self.Ts.all[IsTriviallyDeinitable]()
-    comptime __copy_ctor_is_trivial = Self.Ts.all[IsTriviallyCopyable]()
-    comptime __move_ctor_is_trivial = Self.Ts.all[IsTriviallyMovable]()
+    comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
+        IsTriviallyDeinitable
+    ]()
+    comptime __unsafe_is_trivially_copyable = Self.Ts.all[IsTriviallyCopyable]()
+    comptime __unsafe_is_trivially_movable = Self.Ts.all[IsTriviallyMovable]()
 
     @doc_hidden
     comptime __element_types = Self.Ts.values
@@ -239,7 +241,7 @@ struct Tuple[*Ts: AnyType](
         Args:
             copy: The value to copy from.
         """
-        comptime if Self.__copy_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_copyable:
             self._mlir_value = copy._mlir_value
         else:
             self = Self(
@@ -255,7 +257,7 @@ struct Tuple[*Ts: AnyType](
         Args:
             move: The value to move from.
         """
-        comptime if Self.__move_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_movable:
             self._mlir_value = move._mlir_value
         else:
             # Mark '_mlir_value' as being initialized so we can work on it.

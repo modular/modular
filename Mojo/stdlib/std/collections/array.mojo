@@ -275,9 +275,11 @@ struct Array[T: AnyType, length: Int](
     comptime _cabi_element_type: AnyType = Self.T
     comptime _cabi_length: Int = Self.length
 
-    comptime __del__is_trivial: Bool = IsTriviallyDeinitable[Self.T]
-    comptime __copy_ctor_is_trivial: Bool = IsTriviallyCopyable[Self.T]
-    comptime __move_ctor_is_trivial: Bool = IsTriviallyMovable[Self.T]
+    comptime __unsafe_is_trivially_deinitable: Bool = IsTriviallyDeinitable[
+        Self.T
+    ]
+    comptime __unsafe_is_trivially_copyable: Bool = IsTriviallyCopyable[Self.T]
+    comptime __unsafe_is_trivially_movable: Bool = IsTriviallyMovable[Self.T]
 
     # Fields
     comptime type = __mlir_type[

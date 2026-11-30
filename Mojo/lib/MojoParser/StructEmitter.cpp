@@ -1049,19 +1049,15 @@ AliasASTDecl *StructEmitter::synthesizeUnresolvedAlias(StringRef name) {
 }
 
 TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
-  StringRef baseName;
   StringRef traitName;
   switch (kind) {
   case SpecialFunctionKind::kDeinit:
-    baseName = "__del__";
     traitName = "Deinitable";
     break;
   case SpecialFunctionKind::kCopyCtor:
-    baseName = "__copy_ctor_";
     traitName = "Copyable";
     break;
   case SpecialFunctionKind::kMoveCtor:
-    baseName = "__move_ctor_";
     traitName = "Movable";
     break;
   default:
@@ -1104,8 +1100,8 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
 
   TraitASTDecl *traitDecl =
       shared.lookupBuiltinTrait(traitName, structDecl.getLoc());
-  auto witnessName =
-      StringAttr::get(getContext(), Twine(baseName) + "is_trivial");
+  auto witnessName = StringAttr::get(
+      getContext(), SpecialFunctionInfo::getIsTrivialFlagName(kind));
   auto traitSymbol = TraitSymbolAttr::get(traitDecl->getSymbolRef());
 
   ASTType boolType =

@@ -575,6 +575,29 @@ StringRef SpecialFunctionInfo::getCanonicalSpelling(StringRef name) {
   return name == "__del__" ? "__deinit__" : name;
 }
 
+StringRef SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind kind) {
+  switch (kind) {
+  case SpecialFunctionKind::kDeinit:
+    return "__unsafe_is_trivially_deinitable";
+  case SpecialFunctionKind::kMoveCtor:
+    return "__unsafe_is_trivially_movable";
+  case SpecialFunctionKind::kCopyCtor:
+    return "__unsafe_is_trivially_copyable";
+  default:
+    llvm_unreachable("special function has no triviality flag");
+  }
+}
+
+SpecialFunctionKind
+SpecialFunctionInfo::lookupIsTrivialFlagKind(StringRef name) {
+  for (SpecialFunctionKind kind :
+       {SpecialFunctionKind::kDeinit, SpecialFunctionKind::kMoveCtor,
+        SpecialFunctionKind::kCopyCtor})
+    if (name == getIsTrivialFlagName(kind))
+      return kind;
+  return SpecialFunctionKind::kNormal;
+}
+
 /// If this is a special function like __init__ return the enum that
 /// identifies it, otherwise return kNormal.
 const SpecialFunctionInfo &SpecialFunctionInfo::get(SpecialFunctionKind kind) {

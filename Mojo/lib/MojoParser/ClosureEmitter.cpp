@@ -685,10 +685,11 @@ static ConformanceOp lookupConformanceTable(StructDeclOp op,
 }
 
 static void
-generateIsTrivialSpecialAlias(StringRef name, bool value, SharedState &shared,
-                              StructASTDecl &structDecl,
+generateIsTrivialSpecialAlias(SpecialFunctionKind kind, bool value,
+                              SharedState &shared, StructASTDecl &structDecl,
                               const ClosureEmitter::ClosureParent &parent) {
   auto ctx = shared.getContext();
+  StringRef name = SpecialFunctionInfo::getIsTrivialFlagName(kind);
   auto declOp = structDecl.getOp();
   auto conformanceOp = lookupConformanceTable(declOp, parent.getSymbolRef());
 
@@ -794,11 +795,11 @@ void ClosureEmitter::addTrivialClosureLifecycle(
 
   // All of these operations are trivial in all cases; the struct has no
   // runtime fields.
-  generateIsTrivialSpecialAlias("__del__is_trivial", true, shared, structDecl,
-                                deinitable);
-  generateIsTrivialSpecialAlias("__move_ctor_is_trivial", true, shared,
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kDeinit, true, shared,
+                                structDecl, deinitable);
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kMoveCtor, true, shared,
                                 structDecl, movable);
-  generateIsTrivialSpecialAlias("__copy_ctor_is_trivial", true, shared,
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kCopyCtor, true, shared,
                                 structDecl, copyable);
 
   // Marker parents (AnyType, ImplicitlyCopyable, RegisterPassable,
@@ -1981,13 +1982,13 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
     addWitnessTable(closureParent);
 
   bool isTrivial = convention == TypeConvention::RegisterPassableTrivial;
-  generateIsTrivialSpecialAlias("__del__is_trivial", isTrivial, shared,
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kDeinit, isTrivial, shared,
                                 structDecl, getDeinitableParent());
-  generateIsTrivialSpecialAlias("__move_ctor_is_trivial", isTrivial, shared,
-                                structDecl, getMoveParent());
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kMoveCtor, isTrivial,
+                                shared, structDecl, getMoveParent());
   if (methodImpls.contains(ClosureMethod::COPY))
-    generateIsTrivialSpecialAlias("__copy_ctor_is_trivial", isTrivial, shared,
-                                  structDecl, getCopyParent());
+    generateIsTrivialSpecialAlias(SpecialFunctionKind::kCopyCtor, isTrivial,
+                                  shared, structDecl, getCopyParent());
   LIT::StructType boundClosureStructType = structOp.bindAllReferences(
       &shared.getEvaluationContext(), concreteStructBindings);
   TypedAttr typeParamAttr =

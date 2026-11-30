@@ -109,9 +109,9 @@ def takeItMaybe[
 
 
 struct CheckForTrivialAliases[F: Copyable & def(z: Int) -> Int]:
-    comptime DEL_IS_TRIVIAL = Self.F.__del__is_trivial
-    comptime MOVE_IS_TRIVIAL = Self.F.__move_ctor_is_trivial
-    comptime COPY_IS_TRIVIAL = Self.F.__copy_ctor_is_trivial
+    comptime DEL_IS_TRIVIAL = Self.F.__unsafe_is_trivially_deinitable
+    comptime MOVE_IS_TRIVIAL = Self.F.__unsafe_is_trivially_movable
+    comptime COPY_IS_TRIVIAL = Self.F.__unsafe_is_trivially_copyable
 
 
 struct NonTrivialCopy(ImplicitlyCopyable, RegisterPassable):

@@ -269,8 +269,8 @@ __union ReservedByStruct(Copyable):
     case a()
     # expected-error @+1 {{invalid redefinition of '__init__'}}
     case __init__(Int)
-    # expected-error @+1 {{invalid redefinition of '__copy_ctor_is_trivial'}}
-    case __copy_ctor_is_trivial()
+    # expected-error @+1 {{invalid redefinition of '__unsafe_is_trivially_copyable'}}
+    case __unsafe_is_trivially_copyable()
     # expected-error @+1 {{invalid redefinition of '__del__'}}
     case __del__()
     # expected-error @+1 {{case '__eq__' must not use the name of a special method that takes 'self'; rename the case}}

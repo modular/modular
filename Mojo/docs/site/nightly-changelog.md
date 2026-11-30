@@ -224,6 +224,21 @@ This version is still a work in progress.
   namespace, assuming it has been precompiled to be built at that namespace.
   See the help for `mojo precompile --namespace` for more information.
 
+- The compiler-generated flags that tell whether a type's destructor, move
+  constructor, and copy constructor are trivial are renamed to match their
+  traits, with an `unsafe` prefix because overriding them is unsafe:
+
+  - `__del__is_trivial` is now `__unsafe_is_trivially_deinitable`
+    ([`Deinitable`](/docs/std/traits/deinitable/Deinitable/)).
+  - `__move_ctor_is_trivial` is now `__unsafe_is_trivially_movable`
+    ([`Movable`](/docs/std/traits/movable/Movable/)).
+  - `__copy_ctor_is_trivial` is now `__unsafe_is_trivially_copyable`
+    ([`Copyable`](/docs/std/traits/copyable/Copyable/)).
+
+  The compiler ignores a struct member that still uses an old name, so rename
+  any override. To read a flag, use `IsTriviallyDeinitable`,
+  `IsTriviallyMovable`, or `IsTriviallyCopyable`.
+
 ## Library stabilizations
 
 <!-- rumdl-disable MD013 -->

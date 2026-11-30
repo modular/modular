@@ -1519,7 +1519,7 @@ struct OccasionallyTrivial[a: Int](Movable where False):
     def __deinit__(deinit self):
         pass
 
-    comptime __del__is_trivial: Bool = Self.a == 0
+    comptime __unsafe_is_trivially_deinitable: Bool = Self.a == 0
 
     def use(ref self): pass
 
