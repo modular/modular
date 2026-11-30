@@ -919,7 +919,7 @@ def quantize(
         config_kwargs["quantization_format"] = "nvfp4"
     if not config_kwargs.get("targets"):
         raise click.ClickException(
-            "Pass --targets with one or more tensor-name regexes of the"
+            "Pass --targets with one or more module-path regexes of the"
             " linears to quantize."
         )
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
@@ -1129,7 +1129,7 @@ def cli_export(
         )
     if quantization_format is not None and not targets:
         raise click.ClickException(
-            "Pass --targets with one or more tensor-name regexes of the"
+            "Pass --targets with one or more module-path regexes of the"
             " linears to quantize."
         )
     if (
