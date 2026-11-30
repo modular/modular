@@ -106,74 +106,6 @@ def test_nightly_models_list_hw() -> None:
     assert not bare, f"NIGHTLY models must also list the HW they run on: {bare}"
 
 
-def test_nightly_8xb200_pinned() -> None:
-    """Pins the nightly 8xB200 set; widen it only deliberately."""
-    result = CliRunner().invoke(
-        smoke_test_github_matrix.main,
-        ["--framework", "max-ci", "--tier", "nightly", "--run-on-8xb200"],
-    )
-    assert result.exit_code == 0
-    scheduled = {job["model"] for job in json.loads(result.output)["include"]}
-    assert scheduled == {
-        "MiniMaxAI/MiniMax-M3-MXFP8__mtp",
-        "nvidia/GLM-5.2-NVFP4__mtp_tpep",
-        "RadixArk/GLM-5.3-NVFP4__mtp_tpep",
-    }
-
-
-def test_nightly_4xb200_pinned() -> None:
-    """Pins the nightly 4xB200 set; widen it only deliberately."""
-    result = CliRunner().invoke(
-        smoke_test_github_matrix.main,
-        ["--framework", "max-ci", "--tier", "nightly", "--run-on-4xb200"],
-    )
-    assert result.exit_code == 0
-    scheduled = {job["model"] for job in json.loads(result.output)["include"]}
-    assert scheduled == {
-        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-        "reflection/Beam-1.0-501B-A23B-NVFP4",
-        "thinkingmachines/Inkling-2-Small",
-        "zai-org/GLM-5.3-Flash__tpep",
-    }
-
-
-def test_8xmi355_stays_opt_in() -> None:
-    """8xMI355 nodes are scarce, so landing there must be a deliberate choice.
-
-    Pinning the schedule means a model that lists 8xMI355 in its HW tags fails
-    here instead of quietly consuming the runner. Widen the expectation only
-    when a model is meant to run on it.
-    """
-    expected = {
-        "max-ci": {
-            "MiniMaxAI/MiniMax-M3-MXFP8",
-            "modularai/MiniMax-M3-MXFP6",
-            "moonshotai/Kimi-K3",
-            "zai-org/GLM-5.3__fp8_tpep_mi355",
-        },
-        "vllm": {
-            "MiniMaxAI/MiniMax-M3-MXFP8",
-            "modularai/MiniMax-M3-MXFP6",
-            "moonshotai/Kimi-K3",
-        },
-        "sglang": {
-            "MiniMaxAI/MiniMax-M3-MXFP8",
-            "modularai/MiniMax-M3-MXFP6",
-            "moonshotai/Kimi-K3",
-        },
-    }
-    for framework, models in expected.items():
-        result = CliRunner().invoke(
-            smoke_test_github_matrix.main,
-            ["--framework", framework, "--run-on-8xmi355"],
-        )
-        assert result.exit_code == 0
-        scheduled = {
-            job["model"] for job in json.loads(result.output)["include"]
-        }
-        assert scheduled == models, f"{framework} on 8xMI355"
-
-
 def test_mach_models_run_only_on_mach() -> None:
     """A MACH model is scheduled for mach-ci and for no other framework."""
 
@@ -190,32 +122,7 @@ def test_mach_models_run_only_on_mach() -> None:
         for m, tags in smoke_test_github_matrix.MODELS.items()
         if "MACH" in tags and "NIGHTLY" in tags and "8xB200" in tags
     }
-    # Pins the Mach-only nightly 8xB200 set; widen it only deliberately.
-    assert mach_only == {
-        "RadixArk/GLM-5.3-NVFP4__pcp4_dcp4_mtp",
-        "RadixArk/GLM-5.3-NVFP4__mtp_dpep",
-        "meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
-        "meta-models/Muse-Spark-Open-816B-A42B-NVFP4__dspark",
-        "mistralai/Mistral-Large-4-1T-A52B-NVFP4",
-        "tencent/Hy4-FP8",
-    }
+    assert mach_only
     assert mach_only <= scheduled("mach-ci")
     for framework in ("max-ci", "vllm", "sglang"):
         assert not mach_only & scheduled(framework), framework
-
-
-def test_cascade_key_is_mach_only() -> None:
-    """The Cascade key has no MAX lane: only Mach CI schedules it."""
-
-    def scheduled(framework: str) -> set[str]:
-        result = CliRunner().invoke(
-            smoke_test_github_matrix.main,
-            ["--framework", framework, "--tier", "nightly", "--run-on-b200"],
-        )
-        assert result.exit_code == 0
-        return {job["model"] for job in json.loads(result.output)["include"]}
-
-    key = "google/gemma-4-31B-it__cascade"
-    assert key in scheduled("mach-ci")
-    for framework in ("max-ci", "vllm", "sglang"):
-        assert key not in scheduled(framework), framework

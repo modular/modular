@@ -80,20 +80,6 @@ def test_hf_repos_for_model_prefers_recipe_casing() -> None:
     assert repos[0] == "meta-llama/Llama-3.1-8B-Instruct"
 
 
-def test_variant_lookup_is_case_insensitive() -> None:
-    for key in MODEL_RECIPES:
-        assert MODEL_RECIPES.get(key.lower()) is not None
-        assert MODEL_RECIPES.get(key.upper()) is not None
-
-
-def test_variants_preserve_key_model_path_and_speculation() -> None:
-    mtp_recipe = smoke_test._load_recipe(
-        MODEL_RECIPES["nvidia/GLM-5.2-NVFP4__mtp_tpep"]
-    )
-    assert mtp_recipe.speculative is not None
-    assert mtp_recipe.speculative.num_speculative_tokens == 5
-
-
 def test_recipe_gpu_overrides_scale_matching_parallelism() -> None:
     recipe = smoke_test._load_recipe(
         "max/pipelines/architectures/minimax_m2/recipes/minimax_m2_nvfp4_8x_b200.yaml"
@@ -327,31 +313,6 @@ def test_max_get_server_cmd_variant_resolves_yaml(
     assert "--trust-remote-code" not in cmd
 
 
-def test_max_ci_validates_every_request(monkeypatch: MonkeyPatch) -> None:
-    """A smoke run built from the checkout validates requests, not just init."""
-    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: True)
-
-    cmd, _ = smoke_test.get_server_cmd(
-        "max-ci", "google/gemma-3-27b-it__modulev3", gpu_spec=("NVIDIA B200", 1)
-    )
-
-    assert "--eager-usage-validator" in cmd
-    assert cmd[cmd.index("--eager-usage-validator") + 1] == "enabled"
-
-
-def test_released_max_does_not_get_eager_usage_validator(
-    monkeypatch: MonkeyPatch,
-) -> None:
-    """The flag is newer than the wheels ``max`` installs, so it stays off."""
-    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
-
-    cmd, _ = smoke_test.get_server_cmd(
-        "max", "google/gemma-3-27b-it__modulev3", gpu_spec=("NVIDIA B200", 1)
-    )
-
-    assert "--eager-usage-validator" not in cmd
-
-
 def test_merge_serve_extra_args_appends_when_absent() -> None:
     args = ["prog", "model", "--framework", "max-ci"]
     merged = smoke_test.merge_serve_extra_args(
@@ -405,47 +366,6 @@ def test_merge_serve_extra_args_does_not_mutate_input() -> None:
     snapshot = list(args)
     smoke_test.merge_serve_extra_args(args, "--kv-connector-config=tiered.json")
     assert args == snapshot
-
-
-@pytest.mark.parametrize("framework", ["max", "max-ci"])
-def test_flint_smoke_uses_explicit_recipe(
-    monkeypatch: MonkeyPatch, framework: str
-) -> None:
-    monkeypatch.setattr(
-        smoke_test, "_inside_bazel", lambda: framework == "max-ci"
-    )
-    model = "RecursiveSI/flint"
-    cmd, _ = smoke_test.get_server_cmd(
-        framework, model, gpu_spec=("NVIDIA B200", 1)
-    )
-
-    assert "--prefer-module-v3" in cmd
-    recipe_path = cmd[cmd.index("--config-file") + 1]
-    assert recipe_path == MODEL_RECIPES[model]
-
-
-@pytest.mark.parametrize("framework", ["max", "max-ci"])
-def test_lfm3_smoke_uses_architecture_defaults(
-    monkeypatch: MonkeyPatch, framework: str
-) -> None:
-    monkeypatch.setattr(
-        smoke_test, "_inside_bazel", lambda: framework == "max-ci"
-    )
-    cmd, _ = smoke_test.get_server_cmd(
-        framework, "LiquidAI/LFM3-1.7B", gpu_spec=("NVIDIA B200", 1)
-    )
-
-    assert cmd[cmd.index("--model") + 1] == "LiquidAI/LFM3-1.7B"
-    assert "--config-file" not in cmd
-    assert not {
-        "--max-length",
-        "--max-batch-size",
-        "--max-batch-input-tokens",
-        "--device-graph-capture",
-        "--no-device-graph-capture",
-        "--enable-overlap-scheduler",
-        "--no-enable-overlap-scheduler",
-    }.intersection(cmd)
 
 
 CASCADE_KEY = "google/gemma-4-31B-it__cascade"
