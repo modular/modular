@@ -385,9 +385,7 @@ def test_next_power_of_two() raises:
         comptime max_power_exponent = (
             bit_width_of[dtype]() - 1 - Int(dtype.is_signed())
         )
-        var max_power = SIMD[dtype, 1](1) << SIMD[dtype, 1](
-            max_power_exponent
-        )
+        var max_power = SIMD[dtype, 1](1) << SIMD[dtype, 1](max_power_exponent)
         assert_equal(next_power_of_two(max_power), max_power)
         assert_equal(
             next_power_of_two(max_power + SIMD[dtype, 1](1)),
