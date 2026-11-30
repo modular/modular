@@ -346,6 +346,9 @@ def test_next_power_of_two() raises:
     assert_equal(next_power_of_two(Int(4)), 4)
     assert_equal(next_power_of_two(Int(5)), 8)
     assert_equal(next_power_of_two(Int(2**59 - 3)), 2**59)
+    assert_equal(next_power_of_two(Int8(64)), 64)
+    assert_equal(next_power_of_two(Int8(65)), 0)
+    assert_equal(next_power_of_two(Int.MAX), 0)
 
     # test for UInt
     assert_equal(next_power_of_two(UInt(0)), 1)
@@ -357,6 +360,10 @@ def test_next_power_of_two() raises:
         next_power_of_two(UInt(2**59 - 3)),
         UInt(2) ** 59,
     )
+    assert_equal(next_power_of_two(UInt8(128)), 128)
+    assert_equal(next_power_of_two(UInt8(129)), 0)
+    assert_equal(next_power_of_two(UInt8.MAX), 0)
+    assert_equal(next_power_of_two(UInt.MAX), 0)
 
 
 def test_next_power_of_two_simd() raises:
@@ -371,7 +378,7 @@ def test_next_power_of_two_simd() raises:
     )
     assert_equal(
         next_power_of_two(var1),
-        SIMD[int8_t, simd_width](1, 1, Int8(2**7), Int8(2**6)),
+        SIMD[int8_t, simd_width](1, 1, 0, Int8(2**6)),
     )
 
     comptime var2 = SIMD[int16_t, simd_width](
