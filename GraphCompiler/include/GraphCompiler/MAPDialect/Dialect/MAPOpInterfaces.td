@@ -290,6 +290,13 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
            "const ::mlir::IRMapping &":$outerValues)
     >,
     InterfaceMethod<
+      "Returns the spec's signature. For a load index, `getOut()` is the "
+      "shape `getIndex()` addresses and `getIn()` the shape of the index it "
+      "returns.",
+      "::M::MAP::ViewSignatureAttr", "getSignature", (ins), [{}],
+      "return $_op.getSpec().getSignature();"
+    >,
+    InterfaceMethod<
       [{Tracks which loop dimension each coordinate of an index is.
 
         `dims[k]` is the loop dimension coordinate `k` of `getIndex()` equals,

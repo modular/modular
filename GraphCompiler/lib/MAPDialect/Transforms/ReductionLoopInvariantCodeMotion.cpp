@@ -49,6 +49,21 @@ bool isRowValue(IterMapOp phase, Value value) {
   return !phase.getBody().isAncestor(value.getParentRegion());
 }
 
+// Whether `transform` maps between shapes of the same extents, except along the
+// reduced axis `axis`. `dims` is the loop dimension of each coordinate. Two
+// unknown extents may differ at run time.
+bool keepsExtentsOffAxis(IndexTransformOpInterface transform,
+                         ArrayRef<int64_t> dims, int64_t axis) {
+  ViewSignatureAttr signature = transform.getSignature();
+  return llvm::all_of(llvm::zip_equal(dims, signature.getIn().getValues(),
+                                      signature.getOut().getValues()),
+                      [&](auto coordinate) {
+                        auto [dim, in, out] = coordinate;
+                        return dim == axis ||
+                               (in == out && !isa<KGEN::UnknownAttr>(in));
+                      });
+}
+
 // Re-indexes `load` by the row, before `phase`, when its index ignores the
 // reduced axis. The index may move along that axis first, as in a concat
 // select's region.
@@ -67,9 +82,12 @@ void hoistLoad(IterRowwiseOp dst, IterMapOp phase, LoadOp load,
     root = cast<IndexTransformOpInterface>(def).getIndex();
   }
   // The phase's index or a select region's argument: any index in the row. A
-  // transform that keeps every loop dimension in place only moves the
-  // coordinate along the row, which the load ignores, so it goes: copies read
-  // in a select's regions then match for CSE.
+  // transform that keeps the loop dimensions, and the extents off the row, only
+  // moves the coordinate along the row, which the load ignores, so it goes:
+  // copies read in a select's regions then match for CSE. A slice off the row
+  // stays, since the ops after it address its shape:
+  //
+  //   load %g[slice<[4] -> [1]>(broadcast<[1] -> [8, 128]>(%i))]
   IRMapping toRow;
   toRow.map(root, dst.getRowArg());
   auto loopDims = llvm::to_vector(
@@ -79,7 +97,8 @@ void hoistLoad(IterRowwiseOp dst, IterMapOp phase, LoadOp load,
     std::optional<SmallVector<int64_t>> next =
         transform.mapLoopDims(loopDims, dst.getAxis());
     ASSERT_STREAM(next, << "traceLoopDims mapped the whole chain");
-    if (*next == loopDims) {
+    if (*next == loopDims &&
+        keepsExtentsOffAxis(transform, *next, dst.getAxis())) {
       toRow.map(def->getResult(0), toRow.lookup(transform.getIndex()));
       continue;
     }

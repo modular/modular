@@ -42,6 +42,28 @@ mo.graph @rowScale(%x: !mo.tensor<[8, 128], f32>, %b: !mo.tensor<[8, 1], f32>) -
   mo.output %y : !mo.tensor<[8, 128], f32>
 }
 
+// A side input read through a zero-start slice off the row, then a broadcast:
+// the load moves to row level and keeps the slice, which narrows [4] to [1]
+// for the broadcast after it.
+// CHECK-LABEL: mo.graph @offAxisSlice
+// CHECK:       row     (%[[ROW9:.*]]: !map.index<2>)
+// CHECK:         %[[BI9:.*]] = map.index.broadcast<#map.index.broadcast.spec<[1] -> [8, 128]>> (%[[ROW9]])
+// CHECK-NEXT:    %[[SI9:.*]] = map.index.slice<{{.*}}[4] -> [1]{{.*}}> (%[[BI9]]
+// CHECK-NEXT:    map.load %{{.*}}[%[[SI9]]] : !mo.tensor<[4], f32>
+// CHECK:         map.iter.map
+mo.graph @offAxisSlice(%x: !mo.tensor<[8, 128], f32>, %g: !mo.tensor<[4], f32>) -> !mo.tensor<[8, 128], f32> {
+  %s = mo.reduce.add(%x) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32>
+  %sb = mo.static.broadcast_to(%s) : !mo.tensor<[8, 1], f32> -> !mo.tensor<[8, 128], f32>
+  %start = mo.constant <#M.dense_array<0> : tensor<1xsi64>> : !mo.tensor<[1], si64>
+  %stop = mo.constant <#M.dense_array<1> : tensor<1xsi64>> : !mo.tensor<[1], si64>
+  %step = mo.constant <#M.dense_array<1> : tensor<1xsi64>> : !mo.tensor<[1], si64>
+  %gs = mo.slice(%g, %start, %stop, %step) : (!mo.tensor<[4], f32>, !mo.tensor<[1], si64>, !mo.tensor<[1], si64>, !mo.tensor<[1], si64>) -> !mo.tensor<[1], f32>
+  %gb = mo.static.broadcast_to(%gs) : !mo.tensor<[1], f32> -> !mo.tensor<[8, 128], f32>
+  %m = mo.mul(%x, %sb) : !mo.tensor<[8, 128], f32>
+  %y = mo.add(%m, %gb) : !mo.tensor<[8, 128], f32>
+  mo.output %y : !mo.tensor<[8, 128], f32>
+}
+
 // A kernel that reads its element's index stays in the phase, even when its
 // operands are row values.
 // CHECK-LABEL: mo.graph @indexedCall
