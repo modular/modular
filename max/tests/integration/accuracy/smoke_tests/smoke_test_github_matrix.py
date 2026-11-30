@@ -69,7 +69,6 @@ MACH = {"MACH"}
 # Linear ticket at the end of the line, as `# TODO(PROJ-1234)`.
 # fmt: off
 MODELS: Mapping[str, set[str]] = {
-    "amd/MiniMax-M3-MXFP4": NIGHTLY | _4xMI355,
     "ByteDance-Seed/academic-ds-9B": DISABLE,  # TODO(SERVOPT-1120)
     "deepseek-ai/DeepSeek-V4-Flash-0731__modulev3": NIGHTLY | VARIANT | _2xB200,
     "deepseek-ai/DeepSeek-V4-Flash-0731__tp2": NIGHTLY | VARIANT | _2xB200,
@@ -104,7 +103,6 @@ MODELS: Mapping[str, set[str]] = {
     "MiniMaxAI/MiniMax-M3-MXFP8__mtp": NIGHTLY | VARIANT | PRIVATE | _8xB200,
     "mistralai/Mistral-Large-4-1T-A52B-NVFP4": NIGHTLY | MACH | _8xB200,
     "modularai/Llama-3.1-405B-Instruct-autofp8": _4xMI355 | _8xB200,
-    "modularai/MiniMax-M3-MXFP6": NIGHTLY | _4xMI355 | _8xMI355,
     "moonshotai/Kimi-K3": NIGHTLY | _8xMI355,
     "moonshotai/Kimi-K3__dspark": NIGHTLY | VARIANT | MACH | _8xMI355,
     "nvidia/DeepSeek-V4.1-Flash-NVFP4": _4xB200,
