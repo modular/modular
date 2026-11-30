@@ -366,12 +366,11 @@ struct LegacyDeviceGraphCache(Movable):
         inputs: VariadicPack[
             origin=origin, element_trait=LegacyDeviceGraphInput, False, *Ts
         ],
-        ctx: LegacyDeviceContext.Optional = LegacyDeviceContext.NoneValue,
     ) -> String:
         var key = Self._closure_key(build)
 
-        if case .Some(ctx) = ctx:
-            key.write(t"Device({ctx.device().id})", "|")
+        # if case .Some(ctx) = ctx:
+        #     key.write(t"Device({ctx.device().id})", "|")
 
         # Every contribution is separated, so no set of inputs can spell the
         # same key as a different set by running together -- inputs writing

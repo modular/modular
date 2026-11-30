@@ -78,6 +78,7 @@ from max.gpu.host import (
     ClusterLaunchConfig,
     GridBlockLaunchConfig,
 )
+from max.gpu.host.launch_config import _supports_cluster_launch
 from max.gpu.host.nvidia.launch_config import (
     _CLUSTER_DIM_ATTRIBUTE_ERROR,
     _holds_cluster_dim_attribute,
@@ -538,11 +539,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     ```
     """
 
-    comptime default_device_info = (
-        Self._Legacy.default_device_info if use_legacy_backend() else get_gpu_info[
-            Self.target._arch()
-        ]()
-    )
+    comptime default_device_info = get_gpu_info[Self.target._arch()]()
     """`GPUInfo` object for the default accelerator."""
 
     comptime FunctionWrapper: DeviceFunctionWrapper = MaxPluginForTarget[
@@ -563,7 +560,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     )
 
     comptime ExecutionConfigType: ExecutionConfig = (
-        Self._Legacy.ExecutionConfigType if use_legacy_backend() else (
+        (
+            ClusterAttributeLaunchConfig if _supports_cluster_launch[
+                Self.target
+            ]() else (
+                GridBlockAttributeLaunchConfig if Self.target.is_nvidia_gpu() else GridBlockLaunchConfig
+            )
+        ) if use_legacy_backend() else (
             (
                 ClusterAttributeLaunchConfig if Self._plugin_has_clusters else GridBlockAttributeLaunchConfig
             ) if Self._plugin_has_attributes else (
@@ -609,13 +612,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             `"cpu"` for a CPU target, otherwise the API of the target
             accelerator.
         """
-        comptime if use_legacy_backend():
-            return LegacyDeviceContext[Self.target]._default_api()
+        comptime if Self.target.is_cpu():
+            return "cpu"
         else:
-            comptime if Self.target.is_cpu():
-                return "cpu"
-            else:
-                return String(Self.default_device_info.api)
+            return String(Self.default_device_info.api)
 
     @staticmethod
     def _api_matches_target(api: String) -> Bool:
@@ -783,9 +783,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     t" from: {call_location()}"
                 )
             )
-        comptime guard not use_legacy_backend() else:
-            return DeviceContext.CPU(_impl=self._impl.assert_cpu_target())
-
         return rebind_var[DeviceContext.CPU](self^)
 
     # FIXME: The more obvious spelling of this currently crashes the compiler:
@@ -838,12 +835,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Returns:
             This device context with an unknown target.
         """
-        comptime if use_legacy_backend():
-            return DeviceContext.Unknown(_impl=self._impl.into_unknown_target())
-        else:
-            return DeviceContext.Unknown(
-                _impl=rebind_var[DeviceContext.Unknown._Impl](self._impl.copy())
-            )
+        return DeviceContext.Unknown(
+            _impl=rebind_var[DeviceContext.Unknown._Impl](self._impl.copy())
+        )
 
     # ===-------------------------------------------------------------------===#
     # Escape hatches

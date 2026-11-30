@@ -21,7 +21,6 @@ from .device_context import (
     LegacyCompletionFlag,
     LegacyDeviceBuffer,
     LegacyDeviceContext,
-    LegacyDeviceContextArray,
     LegacyDeviceEvent,
     LegacyDeviceFunction,
     LegacyDeviceMulticastBuffer,
