@@ -258,7 +258,8 @@ FnOp StructEmitter::synthesizeDefaultTraitMethodWrapper(
       wrapperSignature.getNumImplicitOriginDecls());
 
   SmallVector<ParamDeclAttr> mangledParams;
-  for (ParamDeclAttr param : params) {
+  for (auto [param, paramTy] :
+       llvm::zip_equal(params, wrapperSignature.getInputParamTypes())) {
     // Mangle the param name if a conflict exists -- this is needed for cases
     // where the struct we're creating the wrapper function in has a param with
     // the same name as one defined by the default trait method, for example:
@@ -267,10 +268,14 @@ FnOp StructEmitter::synthesizeDefaultTraitMethodWrapper(
     //   def foo[x: Int](): ...
     //
     // struct Bar[x: Int](Foo): ...
+    //
+    // We use the type from the wrapped signature (whose `_Self` has been
+    // substituted) but reusing the name from the original trait function.
     StringAttr mangledName =
         structDecl.mangleUserDefinedParamName(param.getName());
-    ParamDeclAttr newParamDecl =
-        ParamDeclAttr::get(mangledName, param.getType());
+    // Remap to name based rep.
+    ParamDeclAttr newParamDecl = ParamDeclAttr::get(
+        mangledName, replaceIndexRefsWithNamedRefs(paramTy, mangledParams));
     mangledParams.push_back(newParamDecl);
   }
 
