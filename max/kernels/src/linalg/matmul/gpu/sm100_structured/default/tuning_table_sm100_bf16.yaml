@@ -1078,3 +1078,23 @@ params:
   NUM_ACCUM_PIPELINE_STAGES: 1
   NUM_CLC_PIPELINE_STAGES: 0
   NUM_SPLIT_K: 8
+# GLM-5.3-Flash's KDA gate up-projections at TP4 (f_b and g_b: 128 -> 2048)
+# at prefill rows. g_b's epilogue is the gate's cast and sigmoid, which the
+# heuristic's 7-stage two-CTA tile runs on one CTA an SM; this one-CTA tile
+# with a two-stage ring runs more CTAs an SM, bit-identical.
+- <<: *defaults
+  M: 3072
+  M_END: 131072
+  N: 2048
+  K: 128
+  MMA_M: 128
+  MMA_N: 128
+  CTA_GROUP: 1
+  CLUSTER_X: 1
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  K_GROUP_SIZE: 2
+  NUM_ACCUM_PIPELINE_STAGES: 1
+  NUM_CLC_PIPELINE_STAGES: 0
+  NUM_PIPELINE_STAGES: 2
