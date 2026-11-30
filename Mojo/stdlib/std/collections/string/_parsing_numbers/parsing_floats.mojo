@@ -667,9 +667,9 @@ def decimal_to_float64(
 # Fixed-capacity unsigned big integer for the exact slow path. 4096 bits
 # covers the worst case: 768 significant digits scaled by 10^340 or 2^1075.
 struct _BigUInt(Movable):
-    comptime LIMBS = 128
+    comptime max_limbs = 128
 
-    var _limbs: Array[UInt32, Self.LIMBS]
+    var _limbs: Array[UInt32, Self.max_limbs]
     var _length: Int
 
     def __init__(out self, value: UInt64):
@@ -684,13 +684,13 @@ struct _BigUInt(Movable):
     def multiply_add(mut self, factor: UInt32, addend: UInt32):
         var carry = UInt64(addend)
         debug_assert(
-            carry == 0 or self._length < Self.LIMBS, "_BigUInt overflow"
+            carry == 0 or self._length < Self.max_limbs, "_BigUInt overflow"
         )
         for i in range(self._length):
             var product = UInt64(self._limbs[i]) * UInt64(factor) + carry
             self._limbs[i] = UInt32(product & 0xFFFFFFFF)
             carry = product >> 32
-        if carry != 0 and self._length < Self.LIMBS:
+        if carry != 0 and self._length < Self.max_limbs:
             self._limbs[self._length] = UInt32(carry)
             self._length += 1
 
@@ -710,7 +710,7 @@ struct _BigUInt(Movable):
         var bit_shift = bits % 32
         if self._length == 0:
             return
-        var new_length = min(self._length + limb_shift + 1, Self.LIMBS)
+        var new_length = min(self._length + limb_shift + 1, Self.max_limbs)
         for i in range(new_length - 1, -1, -1):
             var source = i - limb_shift
             var value: UInt32 = 0

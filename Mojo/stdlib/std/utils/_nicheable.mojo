@@ -21,7 +21,7 @@ struct NicheIndex(Equatable, TrivialRegisterPassable):
 
     A `NicheIndex` either identifies which niche bit pattern was found in a
     memory location, or indicates that the memory holds a valid (non-niche)
-    instance via the sentinel `NicheIndex.NotANiche`.
+    instance via the sentinel `NicheIndex.not_a_niche`.
 
     Niche indices are zero-based: `NicheIndex(0)` refers to the first niche,
     `NicheIndex(1)` to the second, and so on up to
@@ -52,7 +52,7 @@ struct NicheIndex(Equatable, TrivialRegisterPassable):
         """
         return self._index == other._index
 
-    comptime NotANiche: Self = Self(-1)
+    comptime not_a_niche: Self = Self(-1)
     """Sentinel returned by `classify_niche` when the memory holds a valid
     `Self` instance rather than a niche bit pattern.
     """
@@ -139,7 +139,7 @@ trait UnsafeNicheable:
             # UInt.max is the niche (index 0), anything else is a valid value.
             if memory.unsafe_bitcast[UInt]()[] == UInt.max:
                 return NicheIndex(0)
-            return NicheIndex.NotANiche
+            return .not_a_niche
     ```
     """
 
@@ -188,7 +188,7 @@ trait UnsafeNicheable:
                 contains either a niche bit pattern or a valid `Self` value.
 
         Returns:
-            `NicheIndex.NotANiche` if the memory holds a valid `Self`
+            `NicheIndex.not_a_niche` if the memory holds a valid `Self`
             instance, or a `NicheIndex` with value `i`
             (where `0 <= i < Self.niche_count()`) if the memory holds
             niche bit pattern `i`.
@@ -318,9 +318,9 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
 
         Returns:
             `NicheIndex(0)` if `isa_niche` returns `True`,
-            `NicheIndex.NotANiche` otherwise.
+            `NicheIndex.not_a_niche` otherwise.
         """
-        return NicheIndex(0) if Self.isa_niche(memory) else NicheIndex.NotANiche
+        return NicheIndex(0) if Self.isa_niche(memory) else .not_a_niche
 
 
 trait _FieldNicheable(UnsafeNicheable):
@@ -328,9 +328,9 @@ trait _FieldNicheable(UnsafeNicheable):
     implements the trait.
     """
 
-    comptime _KgenNichedFieldName: __mlir_type.`!kgen.string`
+    comptime _kgen_niched_field_name: __mlir_type.`!kgen.string`
     comptime _NichedField: UnsafeNicheable = downcast[
-        reflect[Self].field[StringLiteral[Self._KgenNichedFieldName]()].T,
+        reflect[Self].field[StringLiteral[Self._kgen_niched_field_name]()].T,
         UnsafeNicheable,
     ]
 
@@ -342,7 +342,7 @@ trait _FieldNicheable(UnsafeNicheable):
         MaybeUninit[Self._NichedField], memory_origin
     ]:
         comptime offset = reflect[Self].field_offset[
-            name=StringLiteral[Self._KgenNichedFieldName]()
+            name=StringLiteral[Self._kgen_niched_field_name]()
         ]()
         return (
             memory.unsafe_bitcast[Byte]()
@@ -415,4 +415,4 @@ struct _NonNegativeScalarNiche[
         memory: ImmPointer[MaybeUninit[Self.T], _]
     ) -> NicheIndex:
         var value = Self._field(memory)[]
-        return NicheIndex(Int(~value)) if value < 0 else NicheIndex.NotANiche
+        return NicheIndex(Int(~value)) if value < 0 else .not_a_niche

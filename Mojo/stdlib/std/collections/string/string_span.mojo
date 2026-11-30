@@ -528,7 +528,7 @@ struct StringSpan[origin: ImmOrigin](
         except:
             raise cpython.get_error()
 
-    comptime _KgenNichedFieldName = "_slice".value
+    comptime _kgen_niched_field_name = "_slice".value
 
     comptime ConversionToPythonErrorType = Error
     """The error type raised if conversion to a PythonObject fails."""

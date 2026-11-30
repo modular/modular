@@ -257,7 +257,7 @@ struct _NichedOptionalStorage[
     def isa[U: AnyType](self) -> Bool:
         Self._check[U]()
         var niche = Self.T.classify_niche(self._memory.as_uninit[Self.T]())
-        var is_some = niche == NicheIndex.NotANiche
+        var is_some = niche == .not_a_niche
         comptime if U == Self.T:
             return is_some
         else:

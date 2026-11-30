@@ -864,7 +864,7 @@ struct List[T: AnyType, /](
             fmt.TypeNames[Self.T](),
         ).fields(write_fields)
 
-    comptime _KgenNichedFieldName = "_storage".value
+    comptime _kgen_niched_field_name = "_storage".value
 
     # ===-------------------------------------------------------------------===#
     # Methods

@@ -236,13 +236,13 @@ def vfork() -> c_int:
 
 
 struct SignalCodes:
-    comptime HUP = 1  # (hang up)
-    comptime INT = 2  # (interrupt)
-    comptime QUIT = 3  # (quit)
-    comptime ABRT = 6  # (abort)
-    comptime KILL = 9  # (non-catchable, non-ignorable kill)
-    comptime ALRM = 14  # (alarm clock)
-    comptime TERM = 15  # (software termination signal)
+    comptime hup = 1  # (hang up)
+    comptime int = 2  # (interrupt)
+    comptime quit = 3  # (quit)
+    comptime abrt = 6  # (abort)
+    comptime kill = 9  # (non-catchable, non-ignorable kill)
+    comptime alrm = 14  # (alarm clock)
+    comptime term = 15  # (software termination signal)
 
 
 @inline(.always)

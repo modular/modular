@@ -231,7 +231,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         """
         self._fd^.close()
 
-    comptime _KgenNichedFieldName = "_fd".value
+    comptime _kgen_niched_field_name = "_fd".value
 
     def read(self, size: Int = -1) raises -> String:
         """Reads data from a file and sets the file handle seek position. If

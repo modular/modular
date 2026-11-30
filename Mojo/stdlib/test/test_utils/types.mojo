@@ -833,7 +833,7 @@ struct Observable[
             .unsafe_load()
         )
         if value == 0:
-            return NicheIndex.NotANiche
+            return .not_a_niche
         else:
             return NicheIndex(Int(value - 1))
 

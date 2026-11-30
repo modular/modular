@@ -313,7 +313,7 @@ struct Process:
         Returns:
           Upon successful completion, True is returned else False.
         """
-        return self._kill(SignalCodes.HUP)
+        return self._kill(SignalCodes.hup)
 
     def interrupt(mut self) -> Bool:
         """Send the Interrupt signal to the managed child process.
@@ -321,7 +321,7 @@ struct Process:
         Returns:
           Upon successful completion, True is returned else False.
         """
-        return self._kill(SignalCodes.INT)
+        return self._kill(SignalCodes.int)
 
     def kill(mut self) -> Bool:
         """Send the Kill signal to the managed child process.
@@ -329,7 +329,7 @@ struct Process:
         Returns:
           Upon successful completion, True is returned else False.
         """
-        return self._kill(SignalCodes.KILL)
+        return self._kill(SignalCodes.kill)
 
     def poll(mut self) raises -> ProcessStatus:
         """Check if the child process has terminated in a non-blocking way.

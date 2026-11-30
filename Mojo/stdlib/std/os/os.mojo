@@ -57,7 +57,7 @@ comptime SEEK_END: UInt8 = 2
 
 
 struct _dirent_linux(Copyable):
-    comptime MAX_NAME_SIZE = 256
+    comptime max_name_size = 256
     var d_ino: Int64
     """File serial number."""
     var d_off: Int64
@@ -66,12 +66,12 @@ struct _dirent_linux(Copyable):
     """Length of the record."""
     var d_type: Int8
     """Type of file."""
-    var name: Array[c_char, Self.MAX_NAME_SIZE]
+    var name: Array[c_char, Self.max_name_size]
     """Name of entry."""
 
 
 struct _dirent_macos(Copyable):
-    comptime MAX_NAME_SIZE = 1024
+    comptime max_name_size = 1024
     var d_ino: Int64
     """File serial number."""
     var d_off: Int64
@@ -82,7 +82,7 @@ struct _dirent_macos(Copyable):
     """Length of the name."""
     var d_type: Int8
     """Type of file."""
-    var name: Array[c_char, Self.MAX_NAME_SIZE]
+    var name: Array[c_char, Self.max_name_size]
     """Name of entry."""
 
 
@@ -136,7 +136,7 @@ struct _DirHandle:
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,
                     length=Int(
-                        _unsafe_strlen(name_ptr, _dirent_linux.MAX_NAME_SIZE)
+                        _unsafe_strlen(name_ptr, _dirent_linux.max_name_size)
                     ),
                 )
             )
@@ -163,7 +163,7 @@ struct _DirHandle:
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,
                     length=Int(
-                        _unsafe_strlen(name_ptr, _dirent_macos.MAX_NAME_SIZE)
+                        _unsafe_strlen(name_ptr, _dirent_macos.max_name_size)
                     ),
                 )
             )

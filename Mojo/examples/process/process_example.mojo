@@ -81,7 +81,7 @@ def test_interrupt_process() raises:
 
     if case .Some(term_signal) = status.term_signal:
         print("Process terminated by signal:", term_signal)
-        if term_signal == SignalCodes.INT:
+        if term_signal == SignalCodes.int:
             print("Termination signal was SIGINT, as expected.")
     elif case .Some(exit_code) = status.exit_code:
         print("Process finished with exit code:", exit_code)
@@ -109,7 +109,7 @@ def test_kill_process() raises:
 
     if case .Some(term_signal) = status.term_signal:
         print("Process terminated by signal:", term_signal)
-        if term_signal == SignalCodes.KILL:
+        if term_signal == SignalCodes.kill:
             print("Termination signal was SIGKILL, as expected.")
     elif case .Some(exit_code) = status.exit_code:
         print("Process finished with exit code:", exit_code)

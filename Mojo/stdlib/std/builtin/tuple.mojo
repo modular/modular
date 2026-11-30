@@ -380,7 +380,7 @@ struct Tuple[*Ts: AnyType](
             memory: Storage holding a tuple or one of its niches.
 
         Returns:
-            The niche the element holds, or `NicheIndex.NotANiche` when the
+            The niche the element holds, or `NicheIndex.not_a_niche` when the
             storage holds a tuple.
 
         Constraints:

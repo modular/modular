@@ -489,7 +489,7 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         """
         self.write_to(writer)
 
-    comptime _KgenNichedFieldName = "_layout".value
+    comptime _kgen_niched_field_name = "_layout".value
 
 
 struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
@@ -655,7 +655,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         """
         return len(self._alloc)
 
-    comptime _KgenNichedFieldName = "_alloc".value
+    comptime _kgen_niched_field_name = "_alloc".value
 
 
 struct ThinAllocation[T: AnyType](
@@ -815,7 +815,7 @@ struct ThinAllocation[T: AnyType](
         """
         self.write_to(writer)
 
-    comptime _KgenNichedFieldName = "_ptr".value
+    comptime _kgen_niched_field_name = "_ptr".value
 
 
 def _alloc_bytes(

@@ -504,9 +504,9 @@ def _create_colored_diff(lhs: String, rhs: String) -> String:
     """
     return String(
         "\n   left: ",
-        _colorize_diff_string[Color.RED](lhs, rhs),
+        _colorize_diff_string[.red](lhs, rhs),
         "\n  right: ",
-        _colorize_diff_string[Color.GREEN](rhs, lhs),
+        _colorize_diff_string[.green](rhs, lhs),
     )
 
 

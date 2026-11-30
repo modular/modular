@@ -1269,10 +1269,7 @@ struct _NicheableOptionalRegStorage[
 
     @inline(.always)
     def __bool__(self) -> Bool:
-        return (
-            Tuple[Self.T].classify_niche(self._payload())
-            == NicheIndex.NotANiche
-        )
+        return Tuple[Self.T].classify_niche(self._payload()) == .not_a_niche
 
 
 comptime _OptionalRegStorageFor[

@@ -482,7 +482,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         if self._delete:
             std.os.remove(self.name)
 
-    comptime _KgenNichedFieldName = "_file_handle".value
+    comptime _kgen_niched_field_name = "_file_handle".value
 
     def read(self, size: Int = -1) raises -> String:
         """Reads the data from the file.

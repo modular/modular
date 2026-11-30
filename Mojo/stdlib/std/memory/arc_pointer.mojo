@@ -487,7 +487,7 @@ struct ArcPointer[T: Movable](
             TypeNames[Self.T](),
         ).fields(Repr(self[]))
 
-    comptime _KgenNichedFieldName = "_inner".value
+    comptime _kgen_niched_field_name = "_inner".value
 
 
 struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
