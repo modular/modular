@@ -3400,7 +3400,7 @@ def conv_shape[
         mut=False, paddings_type, address_space=.generic, ...
     ],
     num_groups_scalar: Scalar,
-) raises -> DynamicCoord[DType.int, input_buf.flat_rank]:
+) raises -> DynamicCoord[DType.int, input_buf.rank]:
     """
     Compute the output shape of a `conv` operation, and assert the inputs are
     compatible.
@@ -3464,7 +3464,7 @@ def conv_shape[
             "[convolution] output_channels must be divisible by num_groups"
         )
 
-    var output_shape = DynamicCoord[DType.int, input_buf.flat_rank]()
+    var output_shape = DynamicCoord[DType.int, input_buf.rank]()
     output_shape.replace_dynamic[0](batch_size)
     output_shape.replace_dynamic[input_buf.flat_rank - 1](output_channels)
 
