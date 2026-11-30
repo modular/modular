@@ -98,8 +98,8 @@ def _f32_inputs() -> List[Float32]:
         0.0,
         inf[.float32](),
         -inf[.float32](),
-        Float32.MAX_FINITE,
-        Float32.MIN_FINITE,
+        Float32.max_finite,
+        Float32.min_finite,
     ]
     comptime n = 1 << 15
     for i in range(-n, n + 1):

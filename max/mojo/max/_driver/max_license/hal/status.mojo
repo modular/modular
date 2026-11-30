@@ -37,7 +37,7 @@ comptime STATUS_UNKNOWN_SYMBOL: Int64 = -18
 comptime STATUS_UNSUPPORTED: Int64 = -19
 comptime STATUS_UNIMPLEMENTED: Int64 = -20
 
-comptime STATUS_UNINIT: Int64 = Int64.MAX_FINITE
+comptime STATUS_UNINIT: Int64 = Int64.max_finite
 
 
 struct HALError(Movable, Writable):

@@ -756,7 +756,7 @@ def minp_max_threshold_kernel[
     var row = probs_.unsafe_offset(batch_id * _vocab)
 
     # Pass 1: the row maximum, the same reduction the K=1 top-k does.
-    var thread_max = Scalar[dtype].MIN_FINITE
+    var thread_max = Scalar[dtype].min_finite
     for i in range(tid, _vocab, block_size):
         thread_max = max(thread_max, row[i])
     var row_max = block.max[block_size=block_size](thread_max)

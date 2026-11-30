@@ -20,8 +20,8 @@ __extension SIMD:
     @staticmethod
     def strategy(
         *,
-        min: Scalar[dtype] = Scalar[dtype].MIN_FINITE,
-        max: Scalar[dtype] = Scalar[dtype].MAX_FINITE,
+        min: Scalar[dtype] = Scalar[dtype].min_finite,
+        max: Scalar[dtype] = Scalar[dtype].max_finite,
     ) -> _SIMDStrategy[dtype, length]:
         """Returns a strategy for generating random SIMD values.
 
@@ -44,8 +44,8 @@ struct _SIMDStrategy[dtype: DType, size: Int](Movable, Strategy):
     def __init__(
         out self,
         *,
-        min: Scalar[Self.dtype] = Scalar[Self.dtype].MIN_FINITE,
-        max: Scalar[Self.dtype] = Scalar[Self.dtype].MAX_FINITE,
+        min: Scalar[Self.dtype] = Scalar[Self.dtype].min_finite,
+        max: Scalar[Self.dtype] = Scalar[Self.dtype].max_finite,
     ):
         self._min = min
         self._max = max

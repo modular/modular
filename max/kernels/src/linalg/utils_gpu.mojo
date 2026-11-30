@@ -460,8 +460,8 @@ def select_config[
     var best_bmnk = (128, 128, _bk_base[a_type]())
     var best_num_k_partitions = 1
     var best_num_stages = 4
-    var min_num_waves = Int.MAX
-    var min_work_per_SM = Int.MAX
+    var min_num_waves = Int.max
+    var min_work_per_SM = Int.max
 
     comptime _128x128_4 = (128, 128, _bk_base[a_type](), 4)
     comptime _256x64_4 = (64, 256, _bk_base[a_type](), 4)

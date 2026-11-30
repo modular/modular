@@ -358,9 +358,9 @@ struct NoScoreHook(IndexerScoreHook):
         """Returns an unbounded row cap, as the hook keeps no scratch.
 
         Returns:
-            `Int.MAX`.
+            `Int.max`.
         """
-        return Int.MAX
+        return Int.max
 
     def after_window(
         self, ctx: DeviceContext, first_row: Int, rows: Int
@@ -3101,18 +3101,18 @@ def fp8_index_score_sm100_prefill[
     # `max_num_keys` crosses the ABI as `Int32` and the kernel's whole key-index
     # chain is 32-bit signed, so the narrowing here is a silent truncation of a
     # caller-supplied `Int`. One key tile of headroom rather than stopping at
-    # `Int32.MAX`: `key_local` already reaches one tile past `num_keys` on the
-    # last tile of a non-BM-aligned range, and at `Int32.MAX` that wraps negative
+    # `Int32.max`: `key_local` already reaches one tile past `num_keys` on the
+    # last tile of a non-BM-aligned range, and at `Int32.max` that wraps negative
     # and passes the signed `key_local < key_bound` store guard. It used to be
     # two tiles because the consumer speculatively gathered `k_scale` one tile
     # ahead; the k-scale TMA reads only the tile it is staging, so that extra
     # tile is no longer touched.
     comptime KEY_INDEX_HEADROOM = BM_key
     debug_assert[assert_mode="safe"](
-        max_num_keys <= Int(Int32.MAX) - KEY_INDEX_HEADROOM,
+        max_num_keys <= Int(Int32.max) - KEY_INDEX_HEADROOM,
         (
             "fp8 index prefill: max_num_keys must leave one key tile of"
-            " headroom under Int32.MAX; the device-side key"
+            " headroom under Int32.max; the device-side key"
             " arithmetic is 32-bit signed"
         ),
     )

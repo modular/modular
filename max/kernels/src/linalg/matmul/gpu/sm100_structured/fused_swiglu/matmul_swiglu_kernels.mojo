@@ -219,7 +219,7 @@ def load_AB[
     b_multicast_mask: UInt16,
     iter_idx: UInt32,
     elect_one_cta: Bool,
-    stage_in: UInt32 = UInt32.MAX,
+    stage_in: UInt32 = UInt32.max,
 ):
     """TMA producer phase that loads A and B tiles from GMEM into SMEM via multicast.
 
@@ -299,7 +299,7 @@ def load_AB[
         stage = load_mma_pipeline.producer_stage()
     else:
         debug_assert(
-            stage_in != UInt32.MAX,
+            stage_in != UInt32.max,
             "claim_stage=False needs the stage an earlier call claimed",
         )
     var tma_mbar = load_mma_pipeline.producer_mbar(stage)

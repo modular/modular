@@ -895,7 +895,7 @@ def _elementwise_impl_gpu[
     var packed_elems_per_row = ufloordiv(Int(shape[rank - 1]), width)
 
     var length = Int(shape.product())
-    var use_32bit = length <= Int(UInt32.MAX)
+    var use_32bit = length <= Int(UInt32.max)
 
     if length == 0:
         return
@@ -1057,7 +1057,7 @@ def _dual_elementwise_impl_gpu[
     var len_1 = Int(shape_1.product())
     if len_1 > max_length:
         max_length = len_1
-    var use_32bit = max_length <= Int(UInt32.MAX)
+    var use_32bit = max_length <= Int(UInt32.max)
 
     comptime rank = shape_0.rank
     comptime shape_0_types = type_of(shape_0).ParamListType

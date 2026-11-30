@@ -205,7 +205,7 @@ def fused_attention_cpu[
 
         comptime for tile_d in range(D // BD):
             var m_1 = stack_allocation[Q.dtype](row_major[BN]()).fill(
-                Scalar[Q.dtype].MIN
+                Scalar[Q.dtype].min
             )
 
             var l_1 = stack_allocation[Q.dtype](row_major[BN]()).fill(0)
@@ -355,7 +355,7 @@ def fused_attention_kernel[
     var Q_tile = Q.tile[BN, D](block_idx.y, 0)
 
     var m_1 = stack_allocation[q_dtype](row_major[BN]()).fill(
-        Scalar[q_dtype].MIN
+        Scalar[q_dtype].min
     )
     var l_1 = stack_allocation[q_dtype](row_major[BN]()).fill(0)
     var O_i = stack_allocation[q_dtype](row_major[BN, BD]()).fill(0)

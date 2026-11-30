@@ -98,21 +98,21 @@ def make_inputs[dtype: DType]() -> List[Scalar[dtype]]:
     seed(0xDEADBEEF)
     var inputs = List[Scalar[dtype]](capacity=COUNT)
     for _ in range(COUNT):
-        inputs.append(random_ui64(0, UInt64.MAX).cast[dtype]())
+        inputs.append(random_ui64(0, UInt64.max).cast[dtype]())
     return inputs^
 
 
 def check[dtype: DType, d: Scalar[dtype]](inputs: List[Scalar[dtype]]) raises:
     var edges: List[Scalar[dtype]] = [
-        Scalar[dtype].MIN,
-        Scalar[dtype].MIN + 1,
+        Scalar[dtype].min,
+        Scalar[dtype].min + 1,
         -2,
         -1,
         0,
         1,
         2,
-        Scalar[dtype].MAX - 1,
-        Scalar[dtype].MAX,
+        Scalar[dtype].max - 1,
+        Scalar[dtype].max,
         d - 1,
         d,
         d + 1,
@@ -176,7 +176,7 @@ def add_dtype[dtype: DType](mut m: Bench) raises:
         -100,
         -86400,
     ]:
-        comptime if d <= Int(Scalar[dtype].MAX) and d >= Int(Scalar[dtype].MIN):
+        comptime if d <= Int(Scalar[dtype].max) and d >= Int(Scalar[dtype].min):
             add_divisor[dtype, Scalar[dtype](d)](m, inputs)
 
 

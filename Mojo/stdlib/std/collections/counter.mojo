@@ -799,7 +799,7 @@ struct Counter[
         var counter = Counter[Int]([1, 2, 3, 1, 2, 1, 1, 1, 2, 5, 2, 9])
 
         # Find most populous key
-        var max_count: Int = Int.MIN
+        var max_count: Int = Int.min
         for count in counter.values():
             if count > max_count:
                 max_count = count

@@ -580,7 +580,7 @@ struct _QuantizeFp8Kernel[
         amax_floor: Float32,
     ) -> Tuple[Scalar[Self.scales_type], Scalar[accum_type]]:
         """Derives a group's scale and its reciprocal from the group max-abs."""
-        comptime fp8_max = Scalar[Self.out_type].MAX_FINITE
+        comptime fp8_max = Scalar[Self.out_type].max_finite
 
         comptime if Self.scales_type == .float8_e8m0fnu or Self.pow2_scales:
             var scale_factor = (
@@ -993,7 +993,7 @@ struct _QuantizeFp8GroupedMxKernel[
         var input_fn = self.input_fn
         var output = TileTensor(self.output.ptr, self.output.layout)
         var amax_floor = self.amax_floor
-        comptime fp8_max = Scalar[Self.out_type].MAX_FINITE
+        comptime fp8_max = Scalar[Self.out_type].max_finite
         comptime accum_type = get_accum_type[Self.in_type]()
         comptime assert accum_type == .float32, (
             "float8_e8m0fnu quantization is only supported for float32 accum"
@@ -1144,7 +1144,7 @@ struct _ComputeScalesFp8Kernel[
         """
         var input_fn = self.input_fn
         var scales = self.scales
-        comptime fp8_max = Scalar[Self.out_type].MAX_FINITE
+        comptime fp8_max = Scalar[Self.out_type].max_finite
         comptime accum_type = get_accum_type[Self.in_type]()
 
         comptime assert Self.scales_type in (

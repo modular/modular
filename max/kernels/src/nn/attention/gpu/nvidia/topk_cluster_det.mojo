@@ -207,7 +207,7 @@ def _dtopk_sort_desc[
                         comptime if (a & d) == 0:
                             _dtopk_cas[T, a, a + d](v, (a & s) == 0)
         else:
-            var mask = SIMD[.uint32, T](UInt32.MAX if (i0 & s) != 0 else 0)
+            var mask = SIMD[.uint32, T](UInt32.max if (i0 & s) != 0 else 0)
             v ^= mask
             comptime for step in range(ls):
                 comptime d = 1 << (ls - 1 - step)

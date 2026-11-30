@@ -70,7 +70,7 @@ def pool_channel[
 
     Shared by the prefill and decode writers so the two cannot drift.
     """
-    var m_max = -Float32.MAX
+    var m_max = -Float32.max
     for m in range(kpool):
         m_max = max(m_max, logits[m])
 

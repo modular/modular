@@ -519,7 +519,7 @@ def choose_swiglu_config[
     var k_group_size = 1
 
     var mma_mn = Tuple[Int, Int](256, 256)
-    var min_num_waves = Int.MAX
+    var min_num_waves = Int.max
 
     if M < M_pivote:
         for bm, mma_n in product(
@@ -569,7 +569,7 @@ def choose_swiglu_config[
     if output_block_size <= 64 * 16 and ceildiv(K, BK) % 4 == 0:
         k_group_size = 4
 
-    var min_load_volume = Int.MAX
+    var min_load_volume = Int.max
     var optimal_block_swizzle_size = 0
     if min_num_waves >= 4:
         var BM = mma_mn[0] // cta_group

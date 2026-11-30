@@ -2036,7 +2036,7 @@ def _allreduce_lamport_p2p[
     comptime two_shot_min_bytes = get_defined_int[
         "ALLREDUCE_LAMPORT_TWO_SHOT_MIN_BYTES",
         LAMPORT_TWO_SHOT_MIN_BYTES if ngpus == 4
-        and sm_version == "sm_100a" else Int.MAX,
+        and sm_version == "sm_100a" else Int.max,
     ]()
     var part_packs = ceildiv(num_elements // atomic_width, ngpus)
     var use_two_shot = 2 * part_packs <= Lamport.MAX_PACKS and (

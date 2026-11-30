@@ -1379,7 +1379,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_split_k[
     # store addressing in one register.
     var c_row_stride = Int(c_device.dynamic_stride(0))
     comptime if parallel:
-        if c_row_stride > Int(UInt32.MAX):
+        if c_row_stride > Int(UInt32.max):
             raise Error(
                 (
                     "split-K parallel reduction needs a row stride of C below"

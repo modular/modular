@@ -779,7 +779,7 @@ def mgp_buffer_alloc(
     byte_size: Int, dev_context: DeviceContext
 ) raises -> OwnedByteBuffer:
     # Default to alignment of 0 which means kPreferredMemoryAlignment if cRawAlign is kUnknownSize (SizeUtils.h).
-    # alias alignment = 0 if bRawAlign == UInt64.MAX else Int(bRawAlign)
+    # alias alignment = 0 if bRawAlign == UInt64.max else Int(bRawAlign)
 
     # This primitive has a byte-size input, so always assume a byte format
     return {dev_context.enqueue_create_buffer[.int8](byte_size)}

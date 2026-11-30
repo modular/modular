@@ -226,8 +226,8 @@ def _test_memcmp_extensive[
             ptr2[unsafe_offset=i] = nan[dtype]()
             dptr2[unsafe_offset=i] = nan[dtype]()
         elif extremes == "inf":
-            ptr2[unsafe_offset=i] = Scalar[dtype].MAX
-            dptr2[unsafe_offset=i] = Scalar[dtype].MAX
+            ptr2[unsafe_offset=i] = Scalar[dtype].max
+            dptr2[unsafe_offset=i] = Scalar[dtype].max
 
     assert_equal(
         unsafe_memcmp(ptr1, ptr1, count),

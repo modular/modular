@@ -23,11 +23,11 @@ def cap_io_length(length: Int) -> Int:
     """Returns `length`, capped at the most bytes one `read`, `write`, `recv`
     or `send` call accepts.
 
-    macOS fails a call of more than `c_int.MAX` bytes with `EINVAL` instead of
+    macOS fails a call of more than `c_int.max` bytes with `EINVAL` instead of
     transferring fewer.
     """
     comptime if CompilationTarget.is_macos():
-        return min(length, Int(c_int.MAX))
+        return min(length, Int(c_int.max))
     else:
         return length
 

@@ -2688,8 +2688,8 @@ def atol(str_slice: StringSpan, base: Int = 10) raises -> Int:
     var has_space_after_number = False
 
     # The largest magnitude that fits in `Int`: one more for negative results,
-    # since |Int.MIN| == Int.MAX + 1.
-    var limit = UInt(Int.MAX) + UInt(1 if is_negative else 0)
+    # since |Int.min| == Int.max + 1.
+    var limit = UInt(Int.max) + UInt(1 if is_negative else 0)
     var mul_cutoff = limit // UInt(real_base)
     comptime too_large = (
         " String expresses an integer too large to store in Int."
@@ -2745,8 +2745,8 @@ def atol(str_slice: StringSpan, base: Int = 10) raises -> Int:
             if not Codepoint(buff[unsafe_offset=pos]).is_posix_space():
                 raise Error(_str_to_base_error(base, str_slice))
     if is_negative:
-        if result == UInt(Int.MAX) + 1:
-            return Int.MIN
+        if result == UInt(Int.max) + 1:
+            return Int.min
         return -Int(result)
     return Int(result)
 

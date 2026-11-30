@@ -85,7 +85,7 @@ def _verify_buffers_gpu[
     """
     var abs_diff_sum: Float32 = 0
     var abs_ref_sum: Float32 = 0
-    var max_violation = Float32.MIN_FINITE
+    var max_violation = Float32.min_finite
     var out_nz: Float32 = 0
     var ref_nz: Float32 = 0
 
@@ -159,7 +159,7 @@ def _check_verification_result[
 
     var total_abs_diff: Float32 = 0
     var total_abs_ref: Float32 = 0
-    var worst_violation = Float32.MIN_FINITE
+    var worst_violation = Float32.min_finite
     var any_out_nz: Float32 = 0
     var any_ref_nz: Float32 = 0
 

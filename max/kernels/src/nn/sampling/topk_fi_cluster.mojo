@@ -79,7 +79,7 @@ comptime _MAX_CUTOFF_CLUSTER = 4
 # is the fast path the single-block kernels already take (`topk_fi.mojo:2487`
 # in the sampler and the mask-disabled guard of the masked-probs kernel at
 # `:3519`). A row qualifies when `k == d` (no top-k), `p >= 1` (no top-p,
-# so `_topp_budget` returns `Float32.MAX`) and nothing zeroed its weights.
+# so `_topp_budget` returns `Float32.max`) and nothing zeroed its weights.
 # The search reaches the same cutoff -- it walks its bracket down to the
 # smallest staged weight -- so skipping it is a pure work saving and the
 # row's own scalars decide it.
@@ -176,8 +176,8 @@ def _block_reduce_cutoff_stats[
             return warp.sum(v)
 
     var initial = StaticTuple[Float32, n](0)
-    initial[0] = Float32.MAX_FINITE
-    initial[1] = Float32.MIN_FINITE
+    initial[0] = Float32.max_finite
+    initial[1] = Float32.min_finite
 
     return block._block_reduce[block_size, broadcast=broadcast](
         vals, initial_vals=initial, warp_reduce_fn=_reduce_fn
@@ -486,7 +486,7 @@ def TopKTopPMaskedProbsClusterKernel[
     # CTA would branch differently through the search. The block reduction
     # does not broadcast: thread 0 publishes to the peers, and the cluster
     # combine supplies the result to the rest of the block.
-    var thread_max = Float32.MIN
+    var thread_max = Float32.min
     for i in range(vec_begin + tx, vec_end, block_size):
         var v = logits_row.load[width=vec_size]((Idx[0], i * vec_size)).cast[
             .float32
@@ -556,7 +556,7 @@ def TopKTopPMaskedProbsClusterKernel[
     # CTA.
     var search = has_dist and (total_count >= Int32(k) or z > p_eff)
     # `k == _d` keeps every token and `p >= 1` puts the budget at
-    # `Float32.MAX` (`_topp_budget`), so nothing can fail the predicate the
+    # `Float32.max` (`_topp_budget`), so nothing can fail the predicate the
     # search exists to invert: the answer is a zero cutoff over the whole
     # row. Walking the bracket down to it costs a staged read of the slice
     # plus a cluster combine per round, and the API defaults (`top_k` unset,
@@ -938,7 +938,7 @@ def _sampling_rejection_loop_cluster[
         # lets the cutoff-stats reduce serve unchanged.
         var slice_stats = _block_reduce_cutoff_stats[
             block_size, 3, broadcast=False
-        ](StaticTuple[Float32, 3](Float32.MAX_FINITE, thread_last, thread_sum))
+        ](StaticTuple[Float32, 3](Float32.max_finite, thread_last, thread_sum))
         var slice_last = slice_stats[1]
         var slice_last_val = Float32(0)
         if tx == 0 and slice_last >= 0:
@@ -1243,7 +1243,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # Row max, combined across the cluster in rank order so every CTA holds
     # the same bits. Every value below derives from it, so one disagreeing
     # CTA would branch differently through the loop and the search.
-    var thread_max = Float32.MIN
+    var thread_max = Float32.min
     for i in range(vec_begin + tx, vec_end, block_size):
         var v = probs_row.load[width=vec_size]((Idx[0], i * vec_size)).cast[
             .float32
@@ -1312,7 +1312,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # A row that never accepted (non-finite logits, or the bracket collapsing)
     # has no constraint set to report, so its distribution stays zero --
     # callers read that as "no distribution for this row".
-    var cutoff = Float32.MAX_FINITE
+    var cutoff = Float32.max_finite
     var kept_mass = Float32(1)
 
     # So does a row with a non-finite total mass. The row max ignores a NaN
@@ -1333,7 +1333,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # pure work saving on exactly the rows the API defaults produce.
     var search_for_dist = has_dist
     # `k == _d` keeps every token and `p >= 1` puts the budget at
-    # `Float32.MAX` (`_topp_budget`); `min_p_thresh > 0` is exactly when the
+    # `Float32.max` (`_topp_budget`); `min_p_thresh > 0` is exactly when the
     # staging pass zeroed weights, so with no threshold the staged row is the
     # whole softmax and `masked_z == z`. All three are row scalars held
     # identically by every CTA of the cluster, so the test is cluster-uniform

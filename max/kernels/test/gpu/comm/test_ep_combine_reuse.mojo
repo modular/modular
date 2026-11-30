@@ -225,7 +225,7 @@ def main() raises:
         d_send.append(ctx.enqueue_create_buffer[.uint8](MAX_TOK * msg_bytes))
         d_recv.append(ctx.enqueue_create_buffer[.uint8](MAX_RECV * msg_bytes))
         d_recv_count.append(ctx.enqueue_create_buffer[.uint64](N_EXPERTS))
-        ctx.enqueue_memset(d_recv_count[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(d_recv_count[i], UInt64.max_finite)
         c_send.append(ctx.enqueue_create_buffer[.uint8](4096))
         c_recv.append(
             ctx.enqueue_create_buffer[.uint8](
@@ -234,7 +234,7 @@ def main() raises:
         )
         ctx.enqueue_memset(c_recv[i], UInt8(0))
         c_recv_count.append(ctx.enqueue_create_buffer[.uint64](N_EXPERTS))
-        ctx.enqueue_memset(c_recv_count[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(c_recv_count[i], UInt64.max_finite)
         counters.append(ctx.enqueue_create_buffer[.int32](counters_size))
         ctx.enqueue_memset(counters[i], Int32(0))
         d_out.append(ctx.enqueue_create_buffer[input_type](MAX_RECV * HIDDEN))

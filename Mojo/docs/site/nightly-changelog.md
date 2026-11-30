@@ -288,6 +288,11 @@ This version is still a work in progress.
     backticks. Match patterns still use the uppercase names, as in
     `case .SHARED:`.
 
+- The bounds constants on `SIMD` and `Bool` now use `snake_case` names:
+  `SIMD.max`, `SIMD.min`, `SIMD.max_finite`, `SIMD.min_finite`, `Bool.max`,
+  and `Bool.min`. They reach every scalar alias too, as in `Int.max` and
+  `Float32.max_finite`. The uppercase names remain as deprecated aliases.
+
 - An optional mutable pointer now implicitly converts to an optional
   immutable pointer, as `Pointer` does.
 

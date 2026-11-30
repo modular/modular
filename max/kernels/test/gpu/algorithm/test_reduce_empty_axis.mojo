@@ -39,7 +39,7 @@ buffer.
 Ambiguous-monoid note (`max`/`argmax`): `numpy.amax` raises on an empty
 axis; this codebase does not special-case it. Every `ReduceOp` monoid's
 `__init__` is a required, unconditional identity (`ReduceMax`:
-`min_finite`; `ArgMax`: `Int64.MAX`, clamped to index `0` by
+`min_finite`; `ArgMax`: `Int64.max`, clamped to index `0` by
 `_in_range_index` — the same clamp `test_arg_reduce_nan.mojo` already
 exercises for an all-NaN row, since "no candidate ever won" covers both
 cases identically), and `rowwise.launch` runs one generic code path for

@@ -34,8 +34,8 @@ comptime INT_DTYPES = [
 
 
 def in_range[dtype: DType](value: Int256) -> Bool:
-    return Int256(Scalar[dtype].MIN) <= value and value <= Int256(
-        Scalar[dtype].MAX
+    return Int256(Scalar[dtype].min) <= value and value <= Int256(
+        Scalar[dtype].max
     )
 
 
@@ -78,12 +78,12 @@ def check_boundaries[src: DType, dst: DType, width: Int]() raises:
         Int256(0),
         1,
         -1,
-        Int256(Scalar[src].MIN),
-        Int256(Scalar[src].MAX),
-        Int256(Scalar[dst].MIN) - 1,
-        Int256(Scalar[dst].MIN),
-        Int256(Scalar[dst].MAX),
-        Int256(Scalar[dst].MAX) + 1,
+        Int256(Scalar[src].min),
+        Int256(Scalar[src].max),
+        Int256(Scalar[dst].min) - 1,
+        Int256(Scalar[dst].min),
+        Int256(Scalar[dst].max),
+        Int256(Scalar[dst].max) + 1,
     ]
     for value in filter(candidates, in_range[src]):
         check_try_cast[src, dst, width](value)
@@ -103,24 +103,24 @@ def test_try_cast_wide_vectors() raises:
 
 
 def test_try_cast_256_bit() raises:
-    assert_equal(Int256.MAX.try_cast[.uint256](), UInt256(Int256.MAX))
-    assert_equal(UInt128.MAX.try_cast[.int256](), Int256(UInt128.MAX))
+    assert_equal(Int256.max.try_cast[.uint256](), UInt256(Int256.max))
+    assert_equal(UInt128.max.try_cast[.int256](), Int256(UInt128.max))
     assert_equal(Int256(-128).try_cast[.int8](), -128)
-    assert_equal(UInt256(UInt64.MAX).try_cast[.uint64](), UInt64.MAX)
+    assert_equal(UInt256(UInt64.max).try_cast[.uint64](), UInt64.max)
     with assert_raises():
-        _ = UInt256.MAX.try_cast[.int256]()
+        _ = UInt256.max.try_cast[.int256]()
     with assert_raises():
-        _ = (UInt256(Int256.MAX) + 1).try_cast[.int256]()
+        _ = (UInt256(Int256.max) + 1).try_cast[.int256]()
     with assert_raises():
         _ = Int256(-1).try_cast[.uint256]()
     with assert_raises():
-        _ = (UInt256(UInt64.MAX) + 1).try_cast[.uint64]()
+        _ = (UInt256(UInt64.max) + 1).try_cast[.uint64]()
     with assert_raises():
         _ = Int256(128).try_cast[.int8]()
     with assert_raises():
         _ = Int256(-129).try_cast[.int8]()
     with assert_raises():
-        _ = UInt256.MAX.try_cast[.int8]()
+        _ = UInt256.max.try_cast[.int8]()
     with assert_raises():
         _ = Int8(-1).try_cast[.uint256]()
 

@@ -358,7 +358,7 @@ def test_sqrt() raises:
     assert_equal(sqrt(2**34 - 1), 2**17 - 1)
     assert_equal(sqrt(2**34), 2**17)
     assert_equal(sqrt(10**16), 10**8)
-    assert_equal(sqrt(Int.MAX), 3037000499)
+    assert_equal(sqrt(Int.max), 3037000499)
 
     var i = SIMD[.int, 4](0, 1, 2, 3)
     assert_equal(sqrt(i**2), i)
@@ -875,11 +875,11 @@ def _log_ulp_diff[
     got: Scalar[dtype], want: Scalar[dtype]
 ) -> Int where dtype.is_floating_point():
     if isnan(got) or isnan(want):
-        return 0 if isnan(got) and isnan(want) else Int.MAX
+        return 0 if isnan(got) and isnan(want) else Int.max
     if got == want:
         return 0
     if isinf(got) or isinf(want):
-        return Int.MAX
+        return Int.max
     comptime sign_shift = UInt64(bit_width_of[dtype]() - 1)
     var got_bits = got.to_bits().cast[.uint64]()
     var want_bits = want.to_bits().cast[.uint64]()
@@ -888,8 +888,8 @@ def _log_ulp_diff[
         and want != 0
         and ((got_bits >> sign_shift) != (want_bits >> sign_shift))
     ):
-        return Int.MAX
-    # Same-sign finite magnitudes differ by less than Int.MAX, even for f64.
+        return Int.max
+    # Same-sign finite magnitudes differ by less than Int.max, even for f64.
     comptime magnitude_mask = (UInt64(1) << sign_shift) - 1
     var got_magnitude = got_bits & magnitude_mask
     var want_magnitude = want_bits & magnitude_mask
@@ -903,15 +903,15 @@ def _test_log_ulp_comparator[
 ]() raises where dtype.is_floating_point():
     comptime T = Scalar[dtype]
     assert_equal(_log_ulp_diff(nan[dtype](), nan[dtype]()), 0)
-    assert_equal(_log_ulp_diff(nan[dtype](), T(1)), Int.MAX)
-    assert_equal(_log_ulp_diff(T(1), nan[dtype]()), Int.MAX)
+    assert_equal(_log_ulp_diff(nan[dtype](), T(1)), Int.max)
+    assert_equal(_log_ulp_diff(T(1), nan[dtype]()), Int.max)
     assert_equal(_log_ulp_diff(inf[dtype](), inf[dtype]()), 0)
     assert_equal(_log_ulp_diff(-inf[dtype](), -inf[dtype]()), 0)
-    assert_equal(_log_ulp_diff(T.MAX_FINITE, inf[dtype]()), Int.MAX)
-    assert_equal(_log_ulp_diff(inf[dtype](), T.MAX_FINITE), Int.MAX)
-    assert_equal(_log_ulp_diff(-T.MAX_FINITE, -inf[dtype]()), Int.MAX)
-    assert_equal(_log_ulp_diff(inf[dtype](), -inf[dtype]()), Int.MAX)
-    assert_equal(_log_ulp_diff(T(-1), T(1)), Int.MAX)
+    assert_equal(_log_ulp_diff(T.max_finite, inf[dtype]()), Int.max)
+    assert_equal(_log_ulp_diff(inf[dtype](), T.max_finite), Int.max)
+    assert_equal(_log_ulp_diff(-T.max_finite, -inf[dtype]()), Int.max)
+    assert_equal(_log_ulp_diff(inf[dtype](), -inf[dtype]()), Int.max)
+    assert_equal(_log_ulp_diff(T(-1), T(1)), Int.max)
     assert_equal(_log_ulp_diff(T(0), T(-0.0)), 0)
     assert_equal(_log_ulp_diff(T(1), T(1)), 0)
     assert_equal(_log_ulp_diff(T(-1), T(-1)), 0)
@@ -924,14 +924,14 @@ def test_log_ulp_comparator() raises:
     _test_log_ulp_comparator[.bfloat16]()
     var wrong_sign = Float64(from_bits=UInt64(0x3FFF5D4DC0C4548D))
     var reference = Float64(from_bits=UInt64(0xC000A2B23F3BAB73))
-    assert_equal(_log_ulp_diff(wrong_sign, reference), Int.MAX)
-    assert_equal(_log_ulp_diff(reference, wrong_sign), Int.MAX)
+    assert_equal(_log_ulp_diff(wrong_sign, reference), Int.max)
+    assert_equal(_log_ulp_diff(reference, wrong_sign), Int.max)
     var next_positive = Float64(from_bits=UInt64(0x3FF0000000000001))
     var next_negative = Float64(from_bits=UInt64(0xBFF0000000000001))
     assert_equal(_log_ulp_diff(next_positive, Float64(1)), 1)
     assert_equal(_log_ulp_diff(next_negative, Float64(-1)), 1)
     assert_equal(
-        _log_ulp_diff(Float64(0), Float64.MAX_FINITE), 0x7FEFFFFFFFFFFFFF
+        _log_ulp_diff(Float64(0), Float64.max_finite), 0x7FEFFFFFFFFFFFFF
     )
     var min_subnormal = Float64(from_bits=UInt64(1))
     assert_equal(_log_ulp_diff(min_subnormal, Float64(-0.0)), 1)
@@ -1000,7 +1000,7 @@ def _check_bit_classification[
     comptime T = Scalar[dtype]
     comptime TInt = Scalar[_integral_type_of[dtype]()]
     comptime mw = FPUtils[dtype].mantissa_width()
-    comptime sign = TInt.MIN
+    comptime sign = TInt.min
     for neg in range(2):
         var s = sign if neg == 1 else TInt(0)
         assert_true(_is_zero_bits(T(from_bits=s)))
@@ -1104,7 +1104,7 @@ def test_ulp() raises:
     assert_true(isinf(ulp(inf[.float32]())))
     assert_true(isinf(ulp(-inf[.float32]())))
     assert_almost_equal(ulp(Float64(0)), 5e-324)
-    assert_equal(ulp(Float64.MAX_FINITE), 1.99584030953472e292)
+    assert_equal(ulp(Float64.max_finite), 1.99584030953472e292)
     assert_equal(ulp(Float64(5)), 8.881784197001252e-16)
     assert_equal(ulp(Float64(-5)), 8.881784197001252e-16)
 
@@ -1115,7 +1115,7 @@ def test_ulp_at_comptime() raises:
     assert_equal(u1, ulp(Float32(1.0)))
     comptime u5 = ulp(Float64(5))
     assert_equal(u5, 8.881784197001252e-16)
-    comptime u_max = ulp(Float64.MAX_FINITE)
+    comptime u_max = ulp(Float64.max_finite)
     assert_equal(u_max, 1.99584030953472e292)
 
 
@@ -1157,9 +1157,9 @@ def test_ceildiv_unsigned_overflow() raises:
     # Regression test for https://github.com/modular/modular/issues/6836:
     # `self + denominator - 1` overflows near the unsigned type's max, which
     # used to wrap the result to a small value instead of the true ceiling.
-    assert_equal(ceildiv(UInt.MAX, UInt(2)), UInt(9223372036854775808))
-    assert_equal(ceildiv(UInt.MAX, UInt(3)), UInt(6148914691236517205))
-    assert_equal(ceildiv(UInt.MAX, UInt(1)), UInt.MAX)
+    assert_equal(ceildiv(UInt.max, UInt(2)), UInt(9223372036854775808))
+    assert_equal(ceildiv(UInt.max, UInt(3)), UInt(6148914691236517205))
+    assert_equal(ceildiv(UInt.max, UInt(1)), UInt.max)
 
     # Exact multiples must not round up.
     assert_equal(ceildiv(UInt(8), UInt(4)), UInt(2))
@@ -1174,7 +1174,7 @@ def test_ceildiv_unsigned_overflow() raises:
     assert_equal(ceildiv(Int(548), Int(-7)), -78)
 
     # SIMD vector width > 1, near the type max in every lane.
-    comptime max8 = UInt8.MAX
+    comptime max8 = UInt8.max
     var lanes = SIMD[.uint8, 4](max8, max8 - 1, 8, 7)
     var divisors = SIMD[.uint8, 4](2, 2, 4, 2)
     assert_equal(
@@ -1585,18 +1585,18 @@ def _ulp_diff[
 ) -> Int where dtype.is_floating_point():
     """Counts the floats between `got` and `want`. Bit-identical values give
     0; a NaN, an infinity, or differing signs (other than +0 and -0) give
-    `Int.MAX`."""
+    `Int.max`."""
     comptime sign = UInt64(1) << UInt64(bit_width_of[dtype]() - 1)
     var a = got.to_bits().cast[.uint64]()
     var b = want.to_bits().cast[.uint64]()
     if a == b:
         return 0
     if isnan(got) or isnan(want) or isinf(got) or isinf(want):
-        return Int.MAX
+        return Int.max
     var ma = a & (sign - 1)
     var mb = b & (sign - 1)
     if ((a ^ b) & sign) != 0:
-        return Int(ma + mb) if ma == 0 or mb == 0 else Int.MAX
+        return Int(ma + mb) if ma == 0 or mb == 0 else Int.max
     return Int(max(ma, mb) - min(ma, mb))
 
 

@@ -96,7 +96,7 @@ def test_cp_async_description() raises:
     assert_true(conforms_to(E.Barrier, SealsToBarrier))
     assert_false(conforms_to(E, HasCount))
     assert_false(conforms_to(E, HasHandles))
-    assert_equal(E.Groups.Wait.max_pending, Int.MAX)
+    assert_equal(E.Groups.Wait.max_pending, Int.max)
 
 
 def test_cp_async_bulk_description() raises:

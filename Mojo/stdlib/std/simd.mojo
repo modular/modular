@@ -728,17 +728,33 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime MAX = Self(_max_or_inf[Self.dtype]())
+    comptime max = Self(_max_or_inf[Self.dtype]())
     """Gets the maximum value for the SIMD value, potentially +inf."""
 
-    comptime MIN = Self(_min_or_neg_inf[Self.dtype]())
+    comptime min = Self(_min_or_neg_inf[Self.dtype]())
     """Gets the minimum value for the SIMD value, potentially -inf."""
 
-    comptime MAX_FINITE = Self(_max_finite[Self.dtype]())
+    comptime max_finite = Self(_max_finite[Self.dtype]())
     """Returns the maximum finite value of SIMD value."""
 
-    comptime MIN_FINITE = Self(_min_finite[Self.dtype]())
+    comptime min_finite = Self(_min_finite[Self.dtype]())
     """Returns the minimum (lowest) finite value of SIMD value."""
+
+    @deprecated(use=max)
+    comptime MAX = Self.max
+    """Alias for `max`."""
+
+    @deprecated(use=min)
+    comptime MIN = Self.min
+    """Alias for `min`."""
+
+    @deprecated(use=max_finite)
+    comptime MAX_FINITE = Self.max_finite
+    """Alias for `max_finite`."""
+
+    @deprecated(use=min_finite)
+    comptime MIN_FINITE = Self.min_finite
+    """Alias for `min_finite`."""
 
     comptime _Mask = SIMD[.bool, Self.length]
 
@@ -4078,7 +4094,7 @@ def _powi(
             )
 
     var a = base
-    # Negating in the unsigned type gives `MIN` a magnitude too.
+    # Negating in the unsigned type gives `min` a magnitude too.
     var b = exp.cast[_unsigned_integral_type_of[exp.dtype]()]()
     if exp < 0:
         b = 0 - b

@@ -44,7 +44,7 @@ struct MLAPrefillQKVFP8Tests[K: MLAKernels]:
         seq_len: Int,
         num_keys: Int,
         ctx: DeviceContext,
-        max_rel_l2: Float64 = Float64.MAX,
+        max_rel_l2: Float64 = Float64.max,
     ) raises:
         print(
             t"test_mla_prefill batch_size: {batch_size} seq_len:"

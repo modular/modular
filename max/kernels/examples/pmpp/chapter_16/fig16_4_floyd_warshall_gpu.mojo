@@ -21,7 +21,7 @@ from max.gpu.host import DeviceContext
 from std.itertools import product
 from std.memory.alloc import unsafe_alloc
 
-comptime INF_DIST = Float32.MAX
+comptime INF_DIST = Float32.max
 
 # ========================== KERNEL CODE ==========================
 

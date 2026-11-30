@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 #
-# `range(...).__len__()` asserts when an unsigned count exceeds `Int.MAX`. The
+# `range(...).__len__()` asserts when an unsigned count exceeds `Int.max`. The
 # assert aborts, so verify it with FileCheck rather than a regular unit test.
 #
 # ===----------------------------------------------------------------------=== #
@@ -20,7 +20,7 @@
 # CHECK-LABEL: test_range_len_overflow_aborts
 def main():
     print("== test_range_len_overflow_aborts")
-    # CHECK: range length exceeds Int.MAX
-    var n = range(UInt(0), UInt.MAX).__len__()
+    # CHECK: range length exceeds Int.max
+    var n = range(UInt(0), UInt.max).__len__()
     # CHECK-NOT: is never reached
     print("is never reached", n)

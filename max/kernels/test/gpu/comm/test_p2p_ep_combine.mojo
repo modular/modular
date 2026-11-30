@@ -216,13 +216,13 @@ def test_combine[
         dispatch_send_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * n_tokens_per_rank * msg_bytes))
         dispatch_recv_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * max_recv_num_tokens * msg_bytes))
         dispatch_recv_count_bufs_list.append(ctx.enqueue_create_buffer[.uint64](n_slots * n_experts))
-        ctx.enqueue_memset(dispatch_recv_count_bufs_list[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(dispatch_recv_count_bufs_list[i], UInt64.max_finite)
 
         # Combine buffers
         combine_send_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * max_recv_num_tokens * combine_msg_bytes))
         combine_recv_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * n_tokens_per_rank * top_k * combine_msg_bytes))
         combine_recv_count_bufs_list.append(ctx.enqueue_create_buffer[.uint64](n_slots * n_experts))
-        ctx.enqueue_memset(combine_recv_count_bufs_list[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(combine_recv_count_bufs_list[i], UInt64.max_finite)
 
         # Shared atomic counter
         atomic_counters_list.append(ctx.enqueue_create_buffer[.int32](
@@ -561,10 +561,10 @@ def test_combine[
         var ctx = list_of_ctx[dev_idx]
         ctx.enqueue_memset(atomic_counters_list[dev_idx], Int32(0))
         ctx.enqueue_memset(
-            dispatch_recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE
+            dispatch_recv_count_bufs_list[dev_idx], UInt64.max_finite
         )
         ctx.enqueue_memset(
-            combine_recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE
+            combine_recv_count_bufs_list[dev_idx], UInt64.max_finite
         )
 
     # Each device resets its own recv counts on its own stream, but peers

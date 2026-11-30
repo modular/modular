@@ -1068,7 +1068,7 @@ def ep_signal_completion[
             if old_count == Int32(n_experts_per_device - 1):
                 # A word of its own, never one of the per-expert signal words.
                 # SENTINEL discipline: the buffer is pre-set to
-                # `UInt64.MAX_FINITE`; the elected producer release-stores
+                # `UInt64.max_finite`; the elected producer release-stores
                 # `n_experts_per_device`, and the DESTINATION restores the
                 # sentinel after consuming the dispatch, so a stale flag can
                 # never satisfy the next generation's wait. By the induction
@@ -1788,7 +1788,7 @@ struct BlockwiseFP8TokenFormat[
         The `group_lanes` adjacent lanes that hold a group's vectors call it
         together: the scale is their shared maximum.
         """
-        comptime fp8_max_t = Scalar[Self.fp8_dtype].MAX_FINITE.cast[
+        comptime fp8_max_t = Scalar[Self.fp8_dtype].max_finite.cast[
             Self.scales_dtype
         ]()
         var loaded_vec = vec.cast[Self.scales_dtype]()
@@ -5291,7 +5291,7 @@ struct EPDispatchKernel[
         if tid < Self.n_experts:
             # System scope: `recv_count_p` is written by the peer.
             var _token_count = _acquire_wait[wait_while_equal=True](
-                recv_count_p.unsafe_offset(tid), UInt64.MAX_FINITE
+                recv_count_p.unsafe_offset(tid), UInt64.max_finite
             )
             token_count = UInt32(_token_count)
         Self._comm_barrier[n_comm_threads, comm_barrier_id]()
@@ -5424,7 +5424,7 @@ struct EPDispatchKernel[
             atomic_counter.unsafe_store(tid * 2 + 1, Int32(pair_token_count))
 
             # Reset the receive count buffer.
-            recv_count_p.unsafe_store(tid, UInt64.MAX_FINITE)
+            recv_count_p.unsafe_store(tid, UInt64.max_finite)
 
             # After the ready flag, so the layer-index load and the atomic stay
             # off the path that releases the copy SMs. The last rank's prefix
@@ -6106,7 +6106,7 @@ def dispatch_wait_kernel[
     """
     This kernel is called after the `dispatch_kernel` to complete the
     communication. It will keep polling the receive count buffer, and once the
-    count is no longer MAX_FINITE, it can confirm that the communication is
+    count is no longer max_finite, it can confirm that the communication is
     complete from a remote rank.
 
     The kernel will also aggregate the tokens from all the experts, and store
@@ -7085,9 +7085,9 @@ struct EPCombineKernel[
             var target_count_ptr = recv_count_p.unsafe_offset(thread_idx.x)
             # System scope: `recv_count_p` is written by the peer.
             _ = _acquire_wait[wait_while_equal=True](
-                target_count_ptr, UInt64.MAX_FINITE
+                target_count_ptr, UInt64.max_finite
             )
-            target_count_ptr[] = UInt64.MAX_FINITE
+            target_count_ptr[] = UInt64.max_finite
         barrier()
 
         # Once all the tokens have been received, set flags for other SMs to
@@ -7437,7 +7437,7 @@ def combine_wait_kernel[
     """
     This kernel is called after the `combine_kernel` to complete the
     communication. It will keep polling the receive count buffer, and once the
-    count is no longer MAX_FINITE, it can confirm that the communication is
+    count is no longer max_finite, it can confirm that the communication is
     complete from a remote rank.
 
     Parameters:

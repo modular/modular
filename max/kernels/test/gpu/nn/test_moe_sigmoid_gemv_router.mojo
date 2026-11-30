@@ -170,7 +170,7 @@ def test_sigmoid_gemv_router_no_tokens(ctx: DeviceContext) raises:
     ctx.synchronize()
     for i in range(topk):
         indices_host[i] = -1
-        weights_host[i] = Float32.MAX
+        weights_host[i] = Float32.max
     var hidden_dev = ctx.enqueue_create_buffer[.bfloat16](hidden_size)
     var weight_dev = ctx.enqueue_create_buffer[.float32](
         n_experts * hidden_size
@@ -195,7 +195,7 @@ def test_sigmoid_gemv_router_no_tokens(ctx: DeviceContext) raises:
     ctx.synchronize()
     for i in range(topk):
         assert_equal(indices_host[i], -1)
-        assert_equal(weights_host[i], Float32.MAX)
+        assert_equal(weights_host[i], Float32.max)
 
 
 def test_sigmoid_gemv_router_bf16_weight[

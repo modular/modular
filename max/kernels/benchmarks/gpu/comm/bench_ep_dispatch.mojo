@@ -659,7 +659,7 @@ def bench_dispatch_common[
             n_slots * EPLocalSyncCounters[n_experts].total_size()
         ))
         ctx.enqueue_memset(atomic_counters_list[i], Int32(0))
-        ctx.enqueue_memset(recv_count_bufs_list[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(recv_count_bufs_list[i], UInt64.max_finite)
 
         host_topk_ids_list[i] = unsafe_alloc[Int32](n_slots * n_tokens_per_rank * top_k)
 
@@ -893,7 +893,7 @@ def bench_dispatch_common[
     def clean_up(dev_idx: Int) raises {imm}:
         var ctx = list_of_ctx[dev_idx]
         ctx.enqueue_memset(atomic_counters_list[dev_idx], Int32(0))
-        ctx.enqueue_memset(recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(recv_count_bufs_list[dev_idx], UInt64.max_finite)
 
     # warm up by running once
     for dev_i in range(n_ranks):

@@ -323,7 +323,7 @@ def _quantize_a_Q8_K[
             ] = block_ptr[].q_bits.unsafe_ptr()
 
             for row in range(tile_m):
-                var max_value_simd = SIMD[dtype, group_size](Scalar[dtype].MIN)
+                var max_value_simd = SIMD[dtype, group_size](Scalar[dtype].min)
 
                 for g in range(group_count):
                     var fp_data = a.load[

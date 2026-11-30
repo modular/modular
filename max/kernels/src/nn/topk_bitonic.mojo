@@ -1264,7 +1264,7 @@ def _score_pad[
     select-all row must classify by position rather than by `phi`.
     """
     return SIMD[_score_bits[in_dtype](), width](
-        Scalar[_score_bits[in_dtype]()].MAX
+        Scalar[_score_bits[in_dtype]()].max
     )
 
 
@@ -1962,9 +1962,9 @@ def _histsel_topk_impl[
     # pair a round does not mention folds away, and neither bracket needs the
     # reset a shared one would take when the domain switches.
     var slo = Scalar[phi_dtype](0)
-    var shi = Scalar[phi_dtype].MAX
+    var shi = Scalar[phi_dtype].max
     var clo = UInt32(0)
-    var chi = UInt32.MAX
+    var chi = UInt32.max
     var need = _K
     # Columns the append will park. Exactly `_K` unless a round hands over early.
     var m_sel = count if select_all else _K
@@ -2009,7 +2009,7 @@ def _histsel_topk_impl[
                 comptime if half == 1 and r == 0:
                     resolved = _N <= (1 << w_out)
                 if resolved:
-                    clo = (UInt32.MAX >> UInt32(w_out)) << UInt32(w_out)
+                    clo = (UInt32.max >> UInt32(w_out)) << UInt32(w_out)
                     chi = clo + ((UInt32(1) << UInt32(w_out)) - 1)
                 else:
                     var z = tid
@@ -3144,9 +3144,9 @@ def _histsel_resident_impl[
     var t_phi = Scalar[phi_dtype](0)
     var t_rcol = UInt32(0)
     var slo = Scalar[phi_dtype](0)
-    var shi = Scalar[phi_dtype].MAX
+    var shi = Scalar[phi_dtype].max
     var clo = UInt32(0)
-    var chi = UInt32.MAX
+    var chi = UInt32.max
     var need = _K
     var m_sel = count if select_all else _K
     var nocc = 0
@@ -3183,7 +3183,7 @@ def _histsel_resident_impl[
         # Pads, past the row end or a slice's `-1` slots, are `phi == 0`, below
         # every score, and must not stretch the range.
         var pmax = UInt32(0)
-        var pmin = UInt32.MAX
+        var pmin = UInt32.max
         comptime for k in range(items):
             var p = ph[k].cast[.uint32]()
             if p != 0:
@@ -3201,7 +3201,7 @@ def _histsel_resident_impl[
         barrier()
 
         var xmax = UInt32(0)
-        var xmin = UInt32.MAX
+        var xmin = UInt32.max
         if lane < n_warps:
             xmax = rmm[lane]
             xmin = rmm[n_warps + lane]
@@ -3213,8 +3213,8 @@ def _histsel_resident_impl[
         # everything outside it, and a later round splits whichever bin the
         # key is in -- so no data makes it wrong, only slower. A warp with no
         # live key reports `(0, MAX)` and bounds nothing.
-        var ub = warp.min(xmax if xmax != 0 else UInt32.MAX)
-        var lb = warp.max(xmin if xmin != UInt32.MAX else UInt32(0))
+        var ub = warp.min(xmax if xmax != 0 else UInt32.max)
+        var lb = warp.max(xmin if xmin != UInt32.max else UInt32(0))
         if ub <= lb:
             lb = lo
             ub = hi
@@ -3317,11 +3317,11 @@ def _histsel_resident_impl[
                     zz += _HSEL_RES_BLOCK
                 if tid == 0:
                     ctl[6] = UInt32(0)
-                    ctl[7] = UInt32.MAX
+                    ctl[7] = UInt32.max
                 barrier()
 
                 var qmax = UInt32(0)
-                var qmin = UInt32.MAX
+                var qmin = UInt32.max
                 comptime for k in range(items):
                     var p = ph[k].cast[.uint32]()
                     if p >= nlo and p <= nhi:
@@ -3434,7 +3434,7 @@ def _histsel_resident_impl[
                 comptime if half == 1 and r == 0:
                     resolved = _N <= (1 << w_out)
                 if resolved:
-                    clo = (UInt32.MAX >> UInt32(w_out)) << UInt32(w_out)
+                    clo = (UInt32.max >> UInt32(w_out)) << UInt32(w_out)
                     chi = clo + ((UInt32(1) << UInt32(w_out)) - 1)
                 else:
                     var z = tid
@@ -3461,7 +3461,7 @@ def _histsel_resident_impl[
                     comptime if fold_bracket:
                         if tid == 0:
                             ctl[6] = UInt32(0)
-                            ctl[7] = UInt32.MAX
+                            ctl[7] = UInt32.max
                     barrier()
 
                     # Zero-extended to 32 bits and kept there: the block
@@ -3469,7 +3469,7 @@ def _histsel_resident_impl[
                     # zero-extension preserves the order a narrow `phi` compares
                     # in, so the fold's verdict is the same at either width.
                     var pmax = UInt32(0)
-                    var pmin = UInt32.MAX
+                    var pmin = UInt32.max
                     comptime for v in range(res_vecs):
                         var c0 = tid * _PTOPK_ITEMS + v * res_step
                         comptime for j in range(_PTOPK_ITEMS):

@@ -53,7 +53,7 @@ one key in the last row's selection and must change the output.
 
 What the test cannot see:
 
-* With the default `SparseRowLayout` the per-row slot limit is `Int.MAX`, so
+* With the default `SparseRowLayout` the per-row slot limit is `Int.max`, so
   the row-length bound the k-pool layouts rely on is not exercised; those
   layouts are out of scope.
 * Both arms run the same kernels, so a bug that moves a verify row and its

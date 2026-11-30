@@ -869,7 +869,7 @@ def fp8_index_score_amd[
 
     # A key tile addresses up to 63 columns past the last valid key, and the
     # kernel compares keys in 32 bits.
-    if max_num_keys > Int(Int32.MAX) - (_AMD_BN_KEY - 1):
+    if max_num_keys > Int(Int32.max) - (_AMD_BN_KEY - 1):
         raise Error("the AMD FP8 scorer requires max_num_keys to fit in Int32")
 
     comptime kernel = _fp8_index_score_amd_kernel[

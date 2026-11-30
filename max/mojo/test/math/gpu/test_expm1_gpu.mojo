@@ -22,7 +22,7 @@ from test_utils.math import libm_call
 
 from std.utils.coord import Coord
 
-# Sweep ends just past the overflow threshold log(MAX_FINITE) of each dtype.
+# Sweep ends just past the overflow threshold log(max_finite) of each dtype.
 comptime expm1_f64_sweep_hi = 720.0
 comptime expm1_f32_sweep_hi = 95.0
 comptime expm1_libm = libm_call["expm1f", "expm1"]
@@ -33,7 +33,7 @@ def _ulp_distance[
 ](a: Scalar[dtype], b: Scalar[dtype]) -> Int where dtype.is_floating_point():
     comptime assert dtype in (DType.float32, DType.float64)
     if isnan(a) or isnan(b):
-        return 0 if isnan(a) and isnan(b) else Int.MAX
+        return 0 if isnan(a) and isnan(b) else Int.max
     comptime uint_type = DType.uint32 if dtype == .float32 else DType.uint64
     comptime sign_bit = Scalar[uint_type](1) << Scalar[uint_type](
         31 if dtype == .float32 else 63
@@ -43,8 +43,8 @@ def _ulp_distance[
     if ia == ib:
         return 0
     if isinf(a) or isinf(b) or ((ia ^ ib) & sign_bit) != 0:
-        return Int.MAX
-    # Same-sign finite encodings differ by at most Int.MAX, even for f64.
+        return Int.max
+    # Same-sign finite encodings differ by at most Int.max, even for f64.
     return Int(max(ia, ib) - min(ia, ib))
 
 

@@ -76,7 +76,7 @@ def test_establishing_types() raises:
 
 def test_casting() raises:
     # same-width signed/unsigned keeps the bits
-    assert_equal(UInt(Int(-1)), UInt.MAX)
+    assert_equal(UInt(Int(-1)), UInt.max)
     var f64: Float64 = 1.0
     var f32: Float32 = 1.0
     var i32: Int32 = 2
@@ -148,7 +148,7 @@ def test_numeric_conversion() raises:
     assert_equal(fp64.cast[DType.int32](), 3)  # .cast works on Float64
     assert_equal(Int(300).cast[DType.int8](), 44)  # integer casts wrap
     assert_equal(Float64(-2.5).cast[DType.int32](), -2)  # toward zero
-    assert_equal(UInt(Int(-1)), UInt.MAX)  # same bits
+    assert_equal(UInt(Int(-1)), UInt.max)  # same bits
     assert_equal(Float64(7), 7.0)
     assert_equal(String(42), "42")
     assert_true(Bool(3))
@@ -204,10 +204,10 @@ def test_parse_failures() raises:
     with assert_raises():
         _ = Int("")
     with assert_raises():
-        _ = Int("9223372036854775808")  # Int.MAX + 1
+        _ = Int("9223372036854775808")  # Int.max + 1
     # Float64(s) accepts exponents and inf, raises on empty or garbage
     assert_equal(Float64("1e3"), 1000.0)
-    assert_equal(Float64("inf"), Float64.MAX * 2)  # overflows to +inf
+    assert_equal(Float64("inf"), Float64.max * 2)  # overflows to +inf
     with assert_raises():
         _ = Float64("")
     with assert_raises():

@@ -31,7 +31,7 @@ from layout import TileTensor
 from std.utils import StaticTuple
 from std.utils.coord import Coord
 
-comptime bin_width = Int(UInt8.MAX)
+comptime bin_width = Int(UInt8.max)
 
 
 def _histogram_cpu(
@@ -50,7 +50,7 @@ def _histogram_gpu(
     input: TileTensor[.uint8, ...],
     ctx_ptr: DeviceContext,
 ) raises:
-    comptime bin_width = Int(UInt8.MAX) + 1
+    comptime bin_width = Int(UInt8.max) + 1
     comptime block_dim = bin_width
 
     # Set the maximum number of threads per block to the block dimension.

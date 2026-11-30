@@ -2523,7 +2523,7 @@ def _m3_mxfp8_bands(lane_bytes: Int, N: Int, K: Int) -> List[_MXFP8Band]:
             _MXFP8Band(128, 64, 128, 128, 64, 32, 12, 1),
             _MXFP8Band(384, 128, 128, 128, 64, 64, 4, 2),
             _MXFP8Band(768, 64, 128, 128, 64, 32, 4, 2),
-            _MXFP8Band(Int.MAX, 128, 128, 128, 64, 64, 1, 2),
+            _MXFP8Band(Int.max, 128, 128, 128, 64, 64, 1, 2),
         ]
     if N == 3072 and K == 6144:
         # Shared-expert gate and up.
@@ -2533,7 +2533,7 @@ def _m3_mxfp8_bands(lane_bytes: Int, N: Int, K: Int) -> List[_MXFP8Band]:
             _MXFP8Band(64, 32, 64, 128, 16, 32, 4, 1),
             _MXFP8Band(384, 64, 128, 128, 64, 32, 4, 2),
             _MXFP8Band(768, 64, 64, 128, 32, 32, 1, 2),
-            _MXFP8Band(Int.MAX, 128, 128, 128, 64, 64, 1, 2),
+            _MXFP8Band(Int.max, 128, 128, 128, 64, 64, 1, 2),
         ]
     if N == 12288 and K == 6144:
         # Dense-layer MLP gate and up.
@@ -2543,7 +2543,7 @@ def _m3_mxfp8_bands(lane_bytes: Int, N: Int, K: Int) -> List[_MXFP8Band]:
             _MXFP8Band(128, 64, 128, 128, 64, 32, 4, 2),
             _MXFP8Band(256, 64, 128, 128, 32, 64, 1, 2),
             _MXFP8Band(1536, 128, 128, 128, 64, 64, 1, 2),
-            _MXFP8Band(Int.MAX, 256, 128, 128, 64, 64, 1, 2),
+            _MXFP8Band(Int.max, 256, 128, 128, 64, 64, 1, 2),
         ]
     if N == 6144 and (K == 2048 or K == 3072):
         # Attention output projection and shared-expert down.
@@ -2554,7 +2554,7 @@ def _m3_mxfp8_bands(lane_bytes: Int, N: Int, K: Int) -> List[_MXFP8Band]:
             _MXFP8Band(128, 32, 64, 128, 16, 32, 1, 2),
             _MXFP8Band(384, 64, 64, 128, 32, 32, 1, 2),
             _MXFP8Band(512, 128, 128, 128, 32, 64, 1, 2),
-            _MXFP8Band(Int.MAX, 128, 128, 128, 64, 64, 1, 2),
+            _MXFP8Band(Int.max, 128, 128, 128, 64, 64, 1, 2),
         ]
     if N == 6144 and K == 12288:
         # Dense-layer MLP down.
@@ -2565,7 +2565,7 @@ def _m3_mxfp8_bands(lane_bytes: Int, N: Int, K: Int) -> List[_MXFP8Band]:
             _MXFP8Band(256, 64, 128, 128, 64, 32, 4, 2),
             _MXFP8Band(640, 128, 128, 128, 64, 64, 2, 1),
             _MXFP8Band(3072, 128, 128, 128, 64, 64, 1, 2),
-            _MXFP8Band(Int.MAX, 256, 128, 128, 64, 64, 1, 2),
+            _MXFP8Band(Int.max, 256, 128, 128, 64, 64, 1, 2),
         ]
     return []
 

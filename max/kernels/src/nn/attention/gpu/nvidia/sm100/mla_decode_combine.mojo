@@ -479,7 +479,7 @@ def mla_combine_kernel[
     # Compute global LSE
     var global_lse: Float32
     if sum_exp == 0.0:
-        global_lse = Float32.MAX  # +inf placeholder
+        global_lse = Float32.max  # +inf placeholder
     else:
         global_lse = log2(sum_exp) + max_lse
 
@@ -490,7 +490,7 @@ def mla_combine_kernel[
     comptime if has_attn_sink:
         var attn_sink_val = params.attn_sink_ptr.unsafe_value()[head_idx]
         var attn_sink_log2_val = attn_sink_val * Float32(log2e)
-        if global_lse != Float32.MAX:
+        if global_lse != Float32.max:
             # Normal case: merge attn_sink into the global LSE.
             # global_lse += log2(1 + exp2(attn_sink_log2 - global_lse))
             global_lse += log2(
@@ -501,7 +501,7 @@ def mla_combine_kernel[
             # attn_sink alone. If attn_sink is -inf, output is zero
             # (global_lse = +inf makes all scales 0).
             if attn_sink_val == min_or_neg_inf[.float32]():
-                global_lse = Float32.MAX  # +inf => output = 0
+                global_lse = Float32.max  # +inf => output = 0
             else:
                 global_lse = attn_sink_log2_val
 

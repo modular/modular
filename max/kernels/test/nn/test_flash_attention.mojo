@@ -149,7 +149,7 @@ def reference_attention_bshd[
 
             # Compute: `score = softmax(score)`
             for m in range(seq_len):
-                var max_val = Scalar[dtype].MIN
+                var max_val = Scalar[dtype].min
                 for n in range(kv_seq_len):
                     max_val = max(max_val, score_2d[m, n][0])
 
@@ -275,7 +275,7 @@ def reference_attention_bshd_with_sinks[
             # Compute softmax with sink tokens (following PyTorch reference)
             for m in range(seq_len):
                 # Find max among attention logits
-                var logits_max = Scalar[dtype].MIN
+                var logits_max = Scalar[dtype].min
                 for n in range(kv_seq_len):
                     logits_max = max(logits_max, score_2d[m, n][0])
 

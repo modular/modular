@@ -438,7 +438,7 @@ def _block_reduce_cutoff_stats[
             max_le_high,
         ),
         initial_vals=StaticTuple[Float32, 6](
-            0, 0, 0, 0, Float32.MAX_FINITE, Float32.MIN_FINITE
+            0, 0, 0, 0, Float32.max_finite, Float32.min_finite
         ),
         warp_reduce_fn=_reduce_fn,
     )
@@ -701,8 +701,8 @@ def _sampling_rejection_loop_coop[
             thread_count_1,
             thread_mass_0,
             thread_mass_1,
-            Float32.MAX_FINITE,
-            Float32.MIN_FINITE,
+            Float32.max_finite,
+            Float32.min_finite,
         )
         var combined = coop.combine[4, _coop_sum](
             coop_ws,
@@ -740,7 +740,7 @@ def _topp_budget(p: Float32, z: Float32) -> Float32:
     Independent reductions can disagree by a few ulps, so using ``z`` as the
     limit can reject a valid pivot.
     """
-    return Float32.MAX if p >= 1.0 else p * z
+    return Float32.max if p >= 1.0 else p * z
 
 
 comptime _CUTOFF_RADIX_BITS = 11
@@ -953,7 +953,7 @@ def _topk_topp_cutoff_search[
 
     var p_scaled = p_eff * _CUTOFF_FIXED_SCALE
     var p_fixed = (
-        UInt64(p_scaled) if p_scaled < _CUTOFF_FIXED_LIMIT else UInt64.MAX
+        UInt64(p_scaled) if p_scaled < _CUTOFF_FIXED_LIMIT else UInt64.max
     )
     var k_count = UInt64(max(k, Int32(0)))
     var above_m = UInt64(0)
@@ -1287,8 +1287,8 @@ def TopKTopPSamplingFromProbKernel[
             # wins, even at index 0, and a row with nothing above -inf reports
             # 0. `k` is uniform per block, so the collectives stay legal.
             if k == 1:
-                var best = Float32.MIN
-                var best_id = Int32.MAX
+                var best = Float32.min
+                var best_id = Int32.max
                 for i in range(vec_begin + Int(tx), vec_end, block_size):
                     var v = probs_row.load[width=vec_size](
                         (Idx[0], i * vec_size)
@@ -1302,10 +1302,10 @@ def TopKTopPSamplingFromProbKernel[
                 )
                 var first_id = block.min[
                     block_size=block_size, broadcast=False
-                ](best_id if best == row_best else Int32.MAX)
+                ](best_id if best == row_best else Int32.max)
                 if tx == 0:
                     output[bx] = Scalar[out_idx_type](
-                        0 if first_id == Int32.MAX else Int(first_id)
+                        0 if first_id == Int32.max else Int(first_id)
                     )
                 return
 
@@ -1369,7 +1369,7 @@ def TopKTopPSamplingFromProbKernel[
 
             # Every block needs the same row maximum because later control
             # flow contains group barriers.
-            var thread_max = Float32.MIN
+            var thread_max = Float32.min
             for i in range(vec_begin + Int(tx), vec_end, block_size):
                 var v = probs_row.load[width=vec_size](
                     (Idx[0], i * vec_size)
@@ -2404,7 +2404,7 @@ def TopKTopPMaskedProbsKernel[
 
     # Every block needs the same row maximum because the search contains
     # group barriers.
-    var thread_max = Float32.MIN
+    var thread_max = Float32.min
     for i in range(vec_begin + Int(tx), vec_end, block_size):
         var v = logits_row.load[width=vec_size]((Idx[0], i * vec_size)).cast[
             .float32

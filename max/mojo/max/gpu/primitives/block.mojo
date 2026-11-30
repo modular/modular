@@ -440,7 +440,7 @@ def max[
 
     return _block_reduce[
         block_size, warp_reduce_fn=warp.max, broadcast=broadcast
-    ](val.reduce_max(), initial_val=Scalar[dtype].MIN_FINITE)
+    ](val.reduce_max(), initial_val=Scalar[dtype].min_finite)
 
 
 @inline(.always)
@@ -485,7 +485,7 @@ def max[
         block_dim_z,
         warp_reduce_fn=warp.max,
         broadcast=broadcast,
-    ](val.reduce_max(), initial_val=Scalar[dtype].MIN_FINITE)
+    ](val.reduce_max(), initial_val=Scalar[dtype].min_finite)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -526,7 +526,7 @@ def min[
 
     return _block_reduce[
         block_size, warp_reduce_fn=warp.min, broadcast=broadcast
-    ](val.reduce_min(), initial_val=Scalar[dtype].MAX_FINITE)
+    ](val.reduce_min(), initial_val=Scalar[dtype].max_finite)
 
 
 @inline(.always)
@@ -570,7 +570,7 @@ def min[
         block_dim_z,
         warp_reduce_fn=warp.min,
         broadcast=broadcast,
-    ](val.reduce_min(), initial_val=Scalar[dtype].MAX_FINITE)
+    ](val.reduce_min(), initial_val=Scalar[dtype].max_finite)
 
 
 # ===-----------------------------------------------------------------------===#

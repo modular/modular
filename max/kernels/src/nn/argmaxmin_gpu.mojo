@@ -526,7 +526,7 @@ def argmax_with_bias_gpu[
             raise Error("argmax_with_bias_gpu: output must be [rows]")
         if num_rows == 0 or num_elements == 0:
             return
-        if num_elements > Int(Int32.MAX):
+        if num_elements > Int(Int32.max):
             raise Error(
                 "argmax_with_bias_gpu: inner dimension exceeds the int32 index"
                 " range"

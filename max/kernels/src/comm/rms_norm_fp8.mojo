@@ -71,7 +71,7 @@ def block_reduce_sum_and_max[
         broadcast=True,
     ](
         StaticTuple[Scalar[dtype], 2](sum_val, max_val),
-        initial_vals=StaticTuple[Scalar[dtype], 2](0, Scalar[dtype].MIN_FINITE),
+        initial_vals=StaticTuple[Scalar[dtype], 2](0, Scalar[dtype].min_finite),
         warp_reduce_fn=_reduce_fn,
     )
     return (results[0], results[1])

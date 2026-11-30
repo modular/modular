@@ -376,7 +376,7 @@ def _softmax_3_pass_base[
     # Generate fused input-reduction
     _reduce_generator[reduce_dim=0](
         Coord((output.num_elements(),)),
-        Scalar[dtype].MIN,
+        Scalar[dtype].min,
         input_fn,
         output_fn,
         reduce_impl,
@@ -617,7 +617,7 @@ def softmax_kernel[
         # each block reduces a row, which is convenient because it requires no partial
         # reductions across blocks
         for row_idx in range(block_idx.x, num_rows, grid_dim.x):
-            var sink_val = Scalar[accum_type].MIN
+            var sink_val = Scalar[accum_type].min
 
             # Step 1: compute max in row
             var row_coords = _get_nd_indices_from_flat_index(
@@ -649,7 +649,7 @@ def softmax_kernel[
                 1,
                 accum_type=accum_type,
                 axis=axis,
-            ](row_coords, Scalar[dtype].MIN, row_size, input_fn, _max)
+            ](row_coords, Scalar[dtype].min, row_size, input_fn, _max)
 
             comptime if sink:
                 row_max = max(row_max, sink_val)
@@ -1168,7 +1168,7 @@ def _softmax_temperature_kernel[
     # NaN`, which then poisons `exp_sum` for the rest of the row.
     # Skip lanes whose value equals the negative-infinity sentinel so
     # the recurrence only advances on finite inputs.
-    comptime NEG_INF = Scalar[accum_type].MIN
+    comptime NEG_INF = Scalar[accum_type].min
 
     with PDL():
         for row_idx in range(block_idx.x, num_rows, grid_dim.x):
@@ -1186,7 +1186,7 @@ def _softmax_temperature_kernel[
             var inv_temp = Scalar[accum_type](1) / temp
 
             # Step 1: online max + exp_sum in a single pass over the input.
-            var row_max = Scalar[accum_type].MIN
+            var row_max = Scalar[accum_type].min
             var exp_sum = Scalar[accum_type](0)
 
             for tile_base in range(0, row_size, BLOCK_SPAN):
@@ -1306,7 +1306,7 @@ def _softmax_split_partial_kernel[
     ), "accum_type must be floating point"
     comptime axis = Coord[*shape_types].rank - 1
     comptime BLOCK_SPAN = BLOCK_SIZE * simd_width
-    comptime NEG_INF = Scalar[accum_type].MIN
+    comptime NEG_INF = Scalar[accum_type].min
 
     var row_size = Int(shape[axis])
     var num_rows = ufloordiv(Int(shape.product()), row_size)
@@ -1330,7 +1330,7 @@ def _softmax_split_partial_kernel[
             temp = max(temp, Scalar[accum_type](1e-6))
             var inv_temp = Scalar[accum_type](1) / temp
 
-            var row_max = Scalar[accum_type].MIN
+            var row_max = Scalar[accum_type].min
             var exp_sum = Scalar[accum_type](0)
 
             # BLOCK_SPAN-aligned chunk so `lane_base` stays simd_width-aligned and
@@ -1421,7 +1421,7 @@ def _softmax_split_combine_kernel[
     ), "accum_type must be floating point"
     comptime axis = Coord[*shape_types].rank - 1
     comptime BLOCK_SPAN = BLOCK_SIZE * simd_width
-    comptime NEG_INF = Scalar[accum_type].MIN
+    comptime NEG_INF = Scalar[accum_type].min
 
     var row_size = Int(shape[axis])
     var num_rows = ufloordiv(Int(shape.product()), row_size)
@@ -1445,7 +1445,7 @@ def _softmax_split_combine_kernel[
             var inv_temp = Scalar[accum_type](1) / temp
 
             # Threads outside `[0, num_splits)` contribute the neutral `(NEG_INF, 0)`.
-            var my_max = Scalar[accum_type].MIN
+            var my_max = Scalar[accum_type].min
             var my_sum = Scalar[accum_type](0)
             if tid < num_splits:
                 my_max = partial_max[row_idx * num_splits + tid]

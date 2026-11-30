@@ -75,7 +75,7 @@ def _expand[
         var start = starts[unsafe_offset=row * Int(start_stride)]
         var stop = stops[unsafe_offset=row * Int(stop_stride)]
         var limit = ceildiv(max(stop - start, Int32(0)), Int32(block_kv))
-        var values = Array[Int32, items](fill=Int32.MAX)
+        var values = Array[Int32, items](fill=Int32.max)
         var count = Int32(0)
         var last = Int32(-1)
         comptime for item in range(items):

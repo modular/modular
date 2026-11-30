@@ -1442,7 +1442,7 @@ def launch[
     # never takes it.
     comptime if shape.rank > 2:
         var num_rows = _num_outputs_excluding_axis[axis](shape)
-        if num_rows > Int(UInt32.MAX):
+        if num_rows > Int(UInt32.max):
             comptime wide_params = ContextParams(
                 axis=axis,
                 emit_tile_width=1,

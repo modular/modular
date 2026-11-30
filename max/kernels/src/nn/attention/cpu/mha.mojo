@@ -878,7 +878,7 @@ struct _FlashAttention[
                 var o_ptr = output_ptr_fn(get_nd_index(m, n))
                 var q_ptr = input_q_ptr_fn(get_nd_index(m, 0))
 
-                _ = max_vals.fill(Scalar[Self._accum_type].MIN)
+                _ = max_vals.fill(Scalar[Self._accum_type].min)
                 _ = sum_vals.fill(0)
 
                 for kv_seq_idx in range(0, kv_seq_len, Self._config.qk_block_n):

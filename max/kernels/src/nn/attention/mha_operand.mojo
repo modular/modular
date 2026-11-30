@@ -142,7 +142,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
         Returns:
             The entry's valid key count.
         """
-        return Int.MAX
+        return Int.max
 
     @inline(.always)
     def check_indexed_rows(self, batch_idx: UInt32):

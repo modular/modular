@@ -586,7 +586,7 @@ struct AMDBufferResource(TrivialRegisterPassable):
         # TODO: This should propagate mutability correctly.
         # E.g. only allow AMDBufferResource.store when mutable.
         gds_ptr: Pointer[Scalar[dtype], ...],
-        num_records: Int = Int(UInt32.MAX),
+        num_records: Int = Int(UInt32.max),
     ):
         """Constructs an AMD buffer resource descriptor.
 

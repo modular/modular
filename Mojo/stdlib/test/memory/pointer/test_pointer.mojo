@@ -867,11 +867,11 @@ def test_alloc_free_many_zst() raises:
         size_of[ZST]() == 0
     ), "Please find a ZST to use for this test."
 
-    var layout = std.memory.alloc.Layout[ZST](length=Int.MAX)
+    var layout = std.memory.alloc.Layout[ZST](length=Int.max)
     var ptr = alloc(layout).unsafe_leak()
 
     assert_equal(0, len(ptr[]))  # dereference the pointer
-    assert_equal(0, len(ptr.unsafe_offset(Int.MAX)[]))
+    assert_equal(0, len(ptr.unsafe_offset(Int.max)[]))
 
     std.memory.alloc.dealloc(
         std.memory.alloc.ThinAllocation(

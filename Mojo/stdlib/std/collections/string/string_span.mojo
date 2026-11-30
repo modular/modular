@@ -2639,7 +2639,7 @@ def _affix_matches[
     var start_byte = _normalize_affix_bound(start, length)
     if end == -1:
         var affix_length = affix.byte_length()
-        # Subtract, don't add: the sum overflows near `Int.MAX`.
+        # Subtract, don't add: the sum overflows near `Int.max`.
         if start_byte > length - affix_length:
             return False
         if affix_length == 0:
@@ -2673,7 +2673,7 @@ def _affix_matches[
 
 
 @inline(.always)
-def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.MAX) -> Int:
+def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.max) -> Int:
     """Get the length of a null-terminated string from a pointer.
 
     Args:

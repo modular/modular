@@ -344,7 +344,7 @@ def execute_fp8_index_prefill[
     )
     comptime num_layers = 1
     comptime score_bytes = bit_width_of[out_dtype]() // 8
-    comptime unwritten_score = -Scalar[out_dtype].MAX
+    comptime unwritten_score = -Scalar[out_dtype].max
 
     # The page pool, LUT width and cache-collection bound are all sized by the
     # deepest entry, as production's captured-graph metadata is. Score rows are

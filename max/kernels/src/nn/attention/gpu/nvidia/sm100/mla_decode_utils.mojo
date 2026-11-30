@@ -4935,8 +4935,8 @@ struct MLA_SM100_Decode_Common[
         # padding past the row's valid length (`SparseRowLayout`), below the
         # causal horizon. Slots from `main_slots_hi` on are the extra-KV
         # segment, which the row's length does not describe.
-        row_slot_limit: Int = Int.MAX,
-        main_slots_hi: Int = Int.MAX,
+        row_slot_limit: Int = Int.max,
+        main_slots_hi: Int = Int.max,
         # This lane's prefetched position; read only under `logical_ballot`.
         ballot_pos: Int32 = -1,
     ) -> Scalar[Self.AccumType]:
@@ -5036,7 +5036,7 @@ struct MLA_SM100_Decode_Common[
                 ), "ballot logical mask needs the half-row softmax, no fold"
                 if use_sparse_causal_logical:
                     var visible = ballot_pos >= 0 and ballot_pos <= Int32(
-                        min(causal_limit - 1, Int(Int32.MAX))
+                        min(causal_limit - 1, Int(Int32.max))
                     )
                     # Lane j voted for slot j of the warp's 2 * half_load;
                     # this thread's half_load start at `col0 & half_load`.
@@ -5077,7 +5077,7 @@ struct MLA_SM100_Decode_Common[
                     # required), and saturating the bound keeps a horizon wider
                     # than Int32 admitting every slot, as the Int compare did.
                     var causal_last = SIMD[.int32, logical_batch](
-                        Int32(min(causal_limit - 1, Int(Int32.MAX)))
+                        Int32(min(causal_limit - 1, Int(Int32.max)))
                     )
                     # -1 marks a padding slot, so the low bound rejects it.
                     comptime lowest_pos = SIMD[.int32, logical_batch](0)
@@ -5512,8 +5512,8 @@ struct MLA_SM100_Decode_Common[
         else:
             score_row = UInt32(decode_seq_idx[Self.config]())
 
-        var row_slot_limit: Int = Int.MAX
-        var main_slots_hi: Int = Int.MAX
+        var row_slot_limit: Int = Int.max
+        var main_slots_hi: Int = Int.max
         comptime if _op_sparse and CausalMask and not fold_q:
             row_slot_limit = sparse_row.row_limit(
                 cache_len + Int(score_row) + 1, selection_lag
@@ -5664,7 +5664,7 @@ struct MLA_SM100_Decode_Common[
                             + _MLA_SMX_BOUND_SLACK,
                             -1,
                         ),
-                        Int(Int32.MAX),
+                        Int(Int32.max),
                     )
                 )
         # Trap state: this lane's slot of the gathered row, kept one tile ahead

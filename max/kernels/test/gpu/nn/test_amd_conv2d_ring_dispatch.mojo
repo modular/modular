@@ -257,7 +257,7 @@ def run_case[
     ctx.enqueue_copy(src_buf, src_host)
     ctx.enqueue_copy(bias_buf, bias_host)
     # a poisoned output: a path that never stores must not match
-    got_buf.enqueue_fill(Scalar[dt].MAX_FINITE)
+    got_buf.enqueue_fill(Scalar[dt].max_finite)
 
     var x = TileTensor(x_buf, row_major[N, H, W, C]())
     var ref_tt = TileTensor(ref_buf, row_major[N, H_out, W_out, F]())

@@ -138,7 +138,7 @@ struct _DraftBest(Defaultable, TrivialRegisterPassable):
     var index: Int32
 
     def __init__(out self):
-        self.value = -Float32.MAX
+        self.value = -Float32.max
         self.index = Int32(0)
 
     @inline(.always)
@@ -277,7 +277,7 @@ def DSparkDraftSampleClusterKernel[
     var bias_row = bias[bx : bx + 1, :]
 
     # Stage x and the running max. Each lane writes the slots it reads back.
-    var thread_max = -Float32.MAX
+    var thread_max = -Float32.max
     for i in range(vec_begin + tx, vec_end, _DRAFT_BLOCK):
         var v = (
             logits_row.load[width=_DRAFT_VEC]((Idx[0], i * _DRAFT_VEC)).cast[

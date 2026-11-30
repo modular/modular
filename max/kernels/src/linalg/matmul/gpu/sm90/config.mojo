@@ -138,7 +138,7 @@ struct MatmulConfig[
         comptime BK = 128 // size_of[Self.a_type]()
 
         var mma_mn = Tuple[Int, Int](256, 256)
-        var min_num_waves = Int.MAX
+        var min_num_waves = Int.max
 
         comptime bm = 64
         mma_mn[0] = bm
@@ -477,8 +477,8 @@ def swapAB_smallM[
 
     comptime num_SMs = H100.sm_count
 
-    var num_waves = Int.MAX
-    var compute_ratio = Float64.MAX
+    var num_waves = Int.max
+    var compute_ratio = Float64.max
     var ctas_used: Int = 0
 
     var total_m_computed = ualign_up(M, BM)

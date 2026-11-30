@@ -107,13 +107,13 @@ def _sentinel_val[dtype: DType, ascending: Bool]() -> Scalar[dtype]:
         ascending: Sort direction.
 
     Returns:
-        MAX_FINITE for ascending sort, MIN_FINITE for descending sort.
+        max_finite for ascending sort, min_finite for descending sort.
     """
 
     comptime if ascending:
-        return Scalar[dtype].MAX_FINITE
+        return Scalar[dtype].max_finite
     else:
-        return Scalar[dtype].MIN_FINITE
+        return Scalar[dtype].min_finite
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](256))

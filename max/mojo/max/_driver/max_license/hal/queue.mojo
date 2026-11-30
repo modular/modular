@@ -171,7 +171,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
 
         The plugin's `ArgPacker` packs the arguments and its `Launcher`
         launches them. The default launcher takes grid/block configs whose
-        dimensions are all in `[1, Int32.MAX]`; a plugin's own launcher
+        dimensions are all in `[1, Int32.max]`; a plugin's own launcher
         decides what else it takes, and a config it can't launch fails to
         compile. A grid/block config that can hold constant memory mappings
         is a compile-time error too, since they don't reach the launch, and

@@ -745,7 +745,7 @@ def _ctopk_load[
         return bitcast[bits_dtype, scan_items](
             src.unsafe_load[width=scan_items, alignment=_V4_ALIGN](Int(base))
         )
-    var v = SIMD[bits_dtype, scan_items](Scalar[bits_dtype].MAX)
+    var v = SIMD[bits_dtype, scan_items](Scalar[bits_dtype].max)
     comptime for j in range(scan_items):
         if base + UInt32(j) < my_len:
             v[j] = bitcast[bits_dtype, 1](
@@ -1972,7 +1972,7 @@ def _topk_cluster_impl[
             hist0,
             stage,
             UInt32(0),
-            UInt32.MAX,
+            UInt32.max,
             UInt32(0),
             UInt32(0),
         )
@@ -1996,7 +1996,7 @@ def _topk_cluster_impl[
                 selbuf,
                 K,
                 UInt32(0),
-                UInt32.MAX,
+                UInt32.max,
                 UInt32(0),
                 UInt32(0),
                 sink,
@@ -2017,7 +2017,7 @@ def _topk_cluster_impl[
                 hist0,
                 stage,
                 UInt32(0),
-                UInt32.MAX,
+                UInt32.max,
                 UInt32(0),
                 UInt32(0),
             )

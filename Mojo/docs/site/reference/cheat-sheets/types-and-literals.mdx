@@ -141,10 +141,10 @@ No bare `Float` type. Each is an alias for a 1-lane SIMD.
 | Name                  | Meaning                                  |
 |-----------------------|------------------------------------------|
 | `bit_width_of[Int]()` | 64 on most platforms (from std.sys.info) |
-| UInt8.MAX             | 255                                      |
-| Int8.MIN              | -128                                     |
-| Float32.MAX_FINITE    | largest finite                           |
-| Float32.MAX           | inf                                      |
+| UInt8.max             | 255                                      |
+| Int8.min              | -128                                     |
+| Float32.max_finite    | largest finite                           |
+| Float32.max           | inf                                      |
 
 IEEE floats carry `inf`, `-inf`, `nan`, `-0.0`. Make them with
 `inf[DType.float64]()` and `nan[DType.float64]()` from `std.math`.

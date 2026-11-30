@@ -608,7 +608,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
         # `PyLong_AsSize_t` returns `(size_t)-1` on error (e.g. a negative
         # input, which raises `OverflowError`). Unlike the signed path, the
         # sentinel is the maximum `size_t`, so we must check `PyErr_Occurred`.
-        if num == c_size_t.MAX and cpy.PyErr_Occurred():
+        if num == c_size_t.max and cpy.PyErr_Occurred():
             raise cpy.unsafe_get_error()
         return num
 

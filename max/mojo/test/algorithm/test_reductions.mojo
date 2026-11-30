@@ -111,8 +111,8 @@ def test_fused_reductions_inner() raises:
         else:
             return left + right
 
-    var init_min = Scalar[test_type].MAX
-    var init_max = Scalar[test_type].MIN
+    var init_min = Scalar[test_type].max
+    var init_max = Scalar[test_type].min
     var init = StaticTuple[Scalar[test_type], num_reductions](
         init_min, init_max, 0
     )
@@ -187,8 +187,8 @@ def test_fused_reductions_outer() raises:
         else:
             return left + right
 
-    var init_min = Scalar[test_type].MAX
-    var init_max = Scalar[test_type].MIN
+    var init_min = Scalar[test_type].max
+    var init_max = Scalar[test_type].min
     var init = StaticTuple[Scalar[test_type], num_reductions](
         init_min, init_max, 0
     )

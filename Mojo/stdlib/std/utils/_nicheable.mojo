@@ -33,7 +33,7 @@ struct NicheIndex(Equatable, TrivialRegisterPassable):
     @inline(.always)
     def __init__(out self, index: Int):
         """Construct a `NicheIndex` with the given index value. Must be in the
-        range (`0` <= index <= `Int.MAX`).
+        range (`0` <= index <= `Int.max`).
 
         Args:
             index: The niche index value.
@@ -105,7 +105,7 @@ trait UnsafeNicheable:
 
     Example:
 
-    A `NonMaxUInt` that uses `UInt.MAX` as its single niche:
+    A `NonMaxUInt` that uses `UInt.max` as its single niche:
 
     ```mojo
     from std.utils._nicheable import UnsafeNicheable, NicheIndex
@@ -115,8 +115,8 @@ trait UnsafeNicheable:
         var _n: UInt
 
         def __init__(out self, var n: UInt) raises:
-            if n == UInt.MAX:
-                raise Error("NonMaxUInt cannot be constructed from a UInt.MAX!")
+            if n == UInt.max:
+                raise Error("NonMaxUInt cannot be constructed from a UInt.max!")
             else:
                 self._n = n
 
@@ -129,15 +129,15 @@ trait UnsafeNicheable:
         def write_niche[index: Int](
             memory: MutPointer[MaybeUninit[Self], _]
         ):
-            # Write UInt.MAX into the storage, not a valid NonMaxUInt.
-            memory.unsafe_bitcast[UInt]().unsafe_store(UInt.MAX)
+            # Write UInt.max into the storage, not a valid NonMaxUInt.
+            memory.unsafe_bitcast[UInt]().unsafe_store(UInt.max)
 
         @staticmethod
         def classify_niche(
             memory: ImmPointer[MaybeUninit[Self], _]
         ) -> NicheIndex:
-            # UInt.MAX is the niche (index 0), anything else is a valid value.
-            if memory.unsafe_bitcast[UInt]()[] == UInt.MAX:
+            # UInt.max is the niche (index 0), anything else is a valid value.
+            if memory.unsafe_bitcast[UInt]()[] == UInt.max:
                 return NicheIndex(0)
             return NicheIndex.NotANiche
     ```
@@ -220,7 +220,7 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
 
     Example:
 
-    A `NonMaxUInt` that uses `UInt.MAX` as its single niche:
+    A `NonMaxUInt` that uses `UInt.max` as its single niche:
 
     ```mojo
     from std.utils._nicheable import UnsafeSingleNicheable
@@ -230,8 +230,8 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
         var _n: UInt
 
         def __init__(out self, var n: UInt) raises:
-            if n == UInt.MAX:
-                raise Error("NonMaxUInt cannot be constructed from UInt.MAX!")
+            if n == UInt.max:
+                raise Error("NonMaxUInt cannot be constructed from UInt.max!")
             else:
                 self._n = n
 
@@ -239,13 +239,13 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
         def write_niche(
             memory: MutPointer[MaybeUninit[Self], _]
         ):
-            memory.unsafe_bitcast[UInt]().unsafe_store(UInt.MAX)
+            memory.unsafe_bitcast[UInt]().unsafe_store(UInt.max)
 
         @staticmethod
         def isa_niche(
             memory: ImmPointer[MaybeUninit[Self], _]
         ) -> Bool:
-            return memory.unsafe_bitcast[UInt]()[] == UInt.MAX
+            return memory.unsafe_bitcast[UInt]()[] == UInt.max
     ```
     """
 
@@ -377,8 +377,8 @@ struct _NonNegativeScalarNiche[
     there, such as a length.
 
     Niche `i` is stored as `~i` (`-1 - i`). That reaches every negative value
-    but `scalar.MIN`, which would need a niche count of `scalar.MAX + 1`. A
-    scalar wider than `Int` is capped at `Int.MAX` niches.
+    but `scalar.min`, which would need a niche count of `scalar.max + 1`. A
+    scalar wider than `Int` is capped at `Int.max` niches.
     """
 
     @staticmethod
@@ -400,9 +400,9 @@ struct _NonNegativeScalarNiche[
     @inline(.always)
     def niche_count() -> Int:
         comptime if size_of[Self.dtype]() > size_of[DType.int]():
-            return Int.MAX
+            return Int.max
         else:
-            return Int(Scalar[Self.dtype].MAX)
+            return Int(Scalar[Self.dtype].max)
 
     @staticmethod
     @inline(.always)

@@ -1035,7 +1035,7 @@ def choose_config[
     var k_group_size = 1  # maybe increased for small M later
 
     var mma_mn = Tuple[Int, Int](256, 256)
-    var min_num_waves = Int.MAX
+    var min_num_waves = Int.max
 
     # Traverse possible combinations of BM x MMA_N to choose the one minimizes the
     # workload per SM. The computation per SM is the flops (ignoring 2x in 2MNK)
@@ -1135,7 +1135,7 @@ def choose_config[
     if output_block_size <= 64 * 16 and ceildiv(K, BK) % 4 == 0:
         k_group_size = 4
 
-    var min_load_volume = Int.MAX
+    var min_load_volume = Int.max
     var optimal_block_swizzle_size = 0
 
     # Tile waves when there are >= 4 waves. In theory it should be >=2, but let's
@@ -1784,7 +1784,7 @@ def choose_block_scaled_config[
     var k_group_size = 1  # maybe increased for small M later
 
     var mma_mn = Tuple[Int, Int](256, 256)
-    var min_num_waves = Int.MAX
+    var min_num_waves = Int.max
 
     # Traverse possible combinations of BM x MMA_N to choose the one minimizes the
     # workload per SM. The computation per SM is the flops (ignoring 2x in 2MNK)
@@ -1847,7 +1847,7 @@ def choose_block_scaled_config[
     if output_block_size <= 64 * 16 and num_k_iters % 4 == 0:
         k_group_size = 4
 
-    var min_load_volume = Int.MAX
+    var min_load_volume = Int.max
     var optimal_block_swizzle_size = 0
 
     # Tile waves when there are >= 4 waves. In theory it should be >=2, but let's

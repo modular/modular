@@ -424,7 +424,7 @@ def init_vector_gpu[
                 values = SIMD[dtype, 4](rng.step_uniform())
 
             elif dtype.is_unsigned():
-                values = (rng.step() & Scalar[dtype].MAX.cast[.uint32]()).cast[
+                values = (rng.step() & Scalar[dtype].max.cast[.uint32]()).cast[
                     dtype
                 ]()
             else:

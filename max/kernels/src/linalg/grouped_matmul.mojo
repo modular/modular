@@ -494,7 +494,7 @@ def dispatch_amd_matmul_by_block_shape[
         # SM idle time by scoring how evenly work distributes across all SMs.
         # Lower score = better load balance (fewer idle SMs in the last wave).
         var best_idx = -1
-        var best_score = Int.MAX
+        var best_score = Int.max
         var sm_count = ctx.default_device_info.sm_count
 
         comptime for i in range(len(block_shape_list)):

@@ -72,7 +72,7 @@ struct CpAsyncWaitGroup(CounterWaitAtom):
     """`cp.async.wait_group`: waits on the thread's committed `cp.async`
     groups."""
 
-    comptime max_pending = Int.MAX
+    comptime max_pending = Int.max
     """Any number of committed groups can stay outstanding."""
 
     @always_inline

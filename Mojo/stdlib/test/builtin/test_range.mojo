@@ -105,22 +105,22 @@ def test_range_scalar_bounds() raises:
 def test_larger_than_int_max_bounds() raises:
     def test[I: Iterator](iter: I) raises:
         var lower, upper = iter.bounds()
-        assert_equal(lower, Int.MAX)
+        assert_equal(lower, Int.max)
         assert_false(upper)
 
     # UInt
-    test(range(UInt.MAX))
-    test(range(UInt(1), UInt.MAX))
-    test(range(UInt(1), UInt.MAX, UInt(1)))
+    test(range(UInt.max))
+    test(range(UInt(1), UInt.max))
+    test(range(UInt(1), UInt.max, UInt(1)))
 
     # UInt64
-    test(range(UInt64.MAX))
-    test(range(UInt64(1), UInt64.MAX))
-    test(range(UInt64(1), UInt64.MAX, UInt64(1)))
+    test(range(UInt64.max))
+    test(range(UInt64(1), UInt64.max))
+    test(range(UInt64(1), UInt64.max, UInt64(1)))
 
     # Reversing preserves the element count, so it has to clamp the same way.
-    test(reversed(range(UInt(1), UInt.MAX, UInt(1))))
-    test(reversed(range(UInt64(1), UInt64.MAX, UInt64(1))))
+    test(reversed(range(UInt(1), UInt.max, UInt(1))))
+    test(reversed(range(UInt64(1), UInt64.max, UInt64(1))))
 
 
 def test_range_len() raises:
@@ -148,15 +148,15 @@ def test_range_len() raises:
 
 
 def test_range_len_uint_maxuint() raises:
-    # `__len__()` returns `Int`. A count that exceeds `Int.MAX` asserts rather
+    # `__len__()` returns `Int`. A count that exceeds `Int.max` asserts rather
     # than clamping, so it can't be exercised here under `-D ASSERT=all`; the
     # clamped size hint for that case is covered by
     # `test_larger_than_int_max_bounds`. An empty range still reports 0 without
     # overflowing.
     assert_equal(
-        range(UInt.MAX, UInt(0), UInt(1)).__len__(),
+        range(UInt.max, UInt(0), UInt(1)).__len__(),
         0,
-        "len(range(UInt.MAX, 0, 1))",
+        "len(range(UInt.max, 0, 1))",
     )
 
 
@@ -340,16 +340,16 @@ def test_range_forward_step_past_dtype_limit() raises:
     # with `len()` (MSTDL-2975).
     _assert_forward_terminates(UInt8(250), UInt8(255), UInt8(2))
     _assert_forward_terminates(UInt8(0), UInt8(255), UInt8(200))
-    _assert_forward_terminates(UInt64.MAX - 1, UInt64.MAX, UInt64(5))
+    _assert_forward_terminates(UInt64.max - 1, UInt64.max, UInt64(5))
     # Signed overflows the same way, in both step directions.
     _assert_forward_terminates(Int8(120), Int8(127), Int8(5))
-    _assert_forward_terminates(Int8(126), Int8.MAX, Int8(5))
+    _assert_forward_terminates(Int8(126), Int8.max, Int8(5))
     _assert_forward_terminates(Int8(-120), Int8(-128), Int8(-5))
-    _assert_forward_terminates(Int8.MIN + 1, Int8.MIN, Int8(-5))
-    _assert_forward_terminates(Int64.MAX - 1, Int64.MAX, Int64(5))
-    _assert_forward_terminates(Int64.MIN + 1, Int64.MIN, Int64(-5))
+    _assert_forward_terminates(Int8.min + 1, Int8.min, Int8(-5))
+    _assert_forward_terminates(Int64.max - 1, Int64.max, Int64(5))
+    _assert_forward_terminates(Int64.min + 1, Int64.min, Int64(-5))
     # The grid landing exactly on `end` never wrapped, and still must not.
-    _assert_forward_terminates(UInt8(250), UInt8.MAX, UInt8(1))
+    _assert_forward_terminates(UInt8(250), UInt8.max, UInt8(1))
     _assert_forward_terminates(Int8(120), Int8(125), Int8(5))
     # Reversing such a range agrees with forward now that it terminates.
     _assert_scalar_reversed_matches(UInt8(250), UInt8(255), UInt8(2))
@@ -372,11 +372,11 @@ def _prop_forward_terminates[dtype: DType](var draw: SIMD[dtype, 4]) raises:
     # The wrap needs the last step to cross the limit, which a uniform draw
     # reaches on `Int8` and never on `Int64`, so pin the remaining triples
     # against both bounds (MSTDL-3095).
-    _assert_forward_terminates(T.MAX - span, T.MAX, step)
-    _assert_forward_terminates(T.MIN, T.MIN + span, step)
+    _assert_forward_terminates(T.max - span, T.max, step)
+    _assert_forward_terminates(T.min, T.min + span, step)
     comptime if not dtype.is_unsigned():
-        _assert_forward_terminates(T.MIN + span, T.MIN, -step)
-        _assert_forward_terminates(T.MAX, T.MAX - span, -step)
+        _assert_forward_terminates(T.min + span, T.min, -step)
+        _assert_forward_terminates(T.max, T.max - span, -step)
 
 
 def test_range_forward_scalar_properties() raises:
@@ -391,20 +391,20 @@ def test_range_forward_scalar_properties() raises:
 def test_range_forward_step_past_int_limit() raises:
     # The `Indexer` overloads reach the same cursor through `DType.int`.
     var seen = List[Int]()
-    for x in range(Int.MAX - 1, Int.MAX, 5):
+    for x in range(Int.max - 1, Int.max, 5):
         if len(seen) > 1:
             break
         seen.append(x)
     assert_equal(len(seen), 1)
-    assert_equal(seen[0], Int.MAX - 1)
+    assert_equal(seen[0], Int.max - 1)
 
     var descending = List[Int]()
-    for x in range(Int.MIN + 1, Int.MIN, -5):
+    for x in range(Int.min + 1, Int.min, -5):
         if len(descending) > 1:
             break
         descending.append(x)
     assert_equal(len(descending), 1)
-    assert_equal(descending[0], Int.MIN + 1)
+    assert_equal(descending[0], Int.min + 1)
 
 
 def test_range_forward_bounds_past_dtype_limit() raises:
@@ -415,8 +415,8 @@ def test_range_forward_bounds_past_dtype_limit() raises:
     _test_range_iter_bounds(range(UInt8(0), UInt8(255), UInt8(200)), 2)
     _test_range_iter_bounds(range(Int8(120), Int8(127), Int8(5)), 2)
     _test_range_iter_bounds(range(Int8(-120), Int8(-128), Int8(-5)), 2)
-    _test_range_iter_bounds(range(Int.MAX - 1, Int.MAX, 5), 1)
-    _test_range_iter_bounds(range(Int.MIN + 1, Int.MIN, -5), 1)
+    _test_range_iter_bounds(range(Int.max - 1, Int.max, 5), 1)
+    _test_range_iter_bounds(range(Int.min + 1, Int.min, -5), 1)
 
 
 def test_range_forward_step_past_dtype_limit_comptime() raises:
@@ -441,18 +441,18 @@ def test_range_forward_step_past_dtype_limit_comptime() raises:
 def test_range_reversed_scalar_at_dtype_bounds() raises:
     # A reversed range must not depend on `start - step` being representable:
     # these all sit within `step` of the dtype's limit (MSTDL-2973).
-    _assert_scalar_reversed_matches(Int8.MIN, Int8.MIN + 8, Int8(1))
-    _assert_scalar_reversed_matches(Int8.MIN, Int8.MIN + 12, Int8(3))
-    _assert_scalar_reversed_matches(Int8.MAX, Int8.MAX - 8, Int8(-1))
-    _assert_scalar_reversed_matches(Int16.MIN, Int16.MIN + 8, Int16(1))
-    _assert_scalar_reversed_matches(Int32.MIN, Int32.MIN + 8, Int32(1))
-    _assert_scalar_reversed_matches(Int64.MIN, Int64.MIN + 8, Int64(1))
-    _assert_scalar_reversed_matches(Int64.MAX, Int64.MAX - 8, Int64(-1))
+    _assert_scalar_reversed_matches(Int8.min, Int8.min + 8, Int8(1))
+    _assert_scalar_reversed_matches(Int8.min, Int8.min + 12, Int8(3))
+    _assert_scalar_reversed_matches(Int8.max, Int8.max - 8, Int8(-1))
+    _assert_scalar_reversed_matches(Int16.min, Int16.min + 8, Int16(1))
+    _assert_scalar_reversed_matches(Int32.min, Int32.min + 8, Int32(1))
+    _assert_scalar_reversed_matches(Int64.min, Int64.min + 8, Int64(1))
+    _assert_scalar_reversed_matches(Int64.max, Int64.max - 8, Int64(-1))
     _assert_scalar_reversed_matches(UInt8(0), UInt8(8), UInt8(1))
     # Empty at the limit: the last element the reversed iterator would start
     # from is itself outside the dtype, so it must never be materialized.
-    _assert_scalar_reversed_matches(Int8.MIN, Int8.MIN, Int8(1))
-    _assert_scalar_reversed_matches(Int8.MAX, Int8.MAX, Int8(-1))
+    _assert_scalar_reversed_matches(Int8.min, Int8.min, Int8(1))
+    _assert_scalar_reversed_matches(Int8.max, Int8.max, Int8(-1))
     _assert_scalar_reversed_matches(UInt8(0), UInt8(0), UInt8(1))
 
 
@@ -464,7 +464,7 @@ def test_range_reversed_scalar_wide_span() raises:
     _assert_scalar_reversed_matches(Int8(-128), Int8(120), Int8(5))
     _assert_scalar_reversed_matches(Int8(-128), Int8(100), Int8(1))
     _assert_scalar_reversed_matches(Int8(127), Int8(-120), Int8(-3))
-    _assert_scalar_reversed_matches(Int16.MIN, Int16(30000), Int16(3))
+    _assert_scalar_reversed_matches(Int16.min, Int16(30000), Int16(3))
 
 
 def test_range_reversed_scalar_unsigned() raises:
@@ -477,8 +477,8 @@ def test_range_reversed_scalar_unsigned() raises:
     _assert_scalar_reversed_matches(UInt8(5), UInt8(5), UInt8(1))
     _assert_scalar_reversed_matches(UInt8(10), UInt8(5), UInt8(1))
     # High values, but no step that would carry the forward cursor past
-    # `UInt8.MAX` (see MSTDL-2975).
-    _assert_scalar_reversed_matches(UInt8(250), UInt8.MAX, UInt8(1))
+    # `UInt8.max` (see MSTDL-2975).
+    _assert_scalar_reversed_matches(UInt8(250), UInt8.max, UInt8(1))
     _assert_scalar_reversed_matches(UInt8(248), UInt8(254), UInt8(2))
 
 
@@ -497,11 +497,11 @@ def _prop_reversed_matches[dtype: DType](var draw: SIMD[dtype, 4]) raises:
     # A uniform draw lands within a step of the limit about 3% of the time on
     # `Int8` and never on `Int64`, so pin the remaining triples there until a
     # strategy can bias toward boundary values on its own (MSTDL-3095).
-    _assert_scalar_reversed_matches(T.MIN, T.MIN + span, step)
-    _assert_scalar_reversed_matches(T.MAX - span, T.MAX, step)
+    _assert_scalar_reversed_matches(T.min, T.min + span, step)
+    _assert_scalar_reversed_matches(T.max - span, T.max, step)
     comptime if not dtype.is_unsigned():
-        _assert_scalar_reversed_matches(T.MAX, T.MAX - span, -step)
-        _assert_scalar_reversed_matches(T.MIN + span, T.MIN, -step)
+        _assert_scalar_reversed_matches(T.max, T.max - span, -step)
+        _assert_scalar_reversed_matches(T.min + span, T.min, -step)
 
 
 def test_range_reversed_scalar_properties() raises:
@@ -517,14 +517,14 @@ def test_range_reversed_scalar_sequential() raises:
     # The one- and two-argument scalar forms reverse to the same inclusive
     # bound, so they hold at the dtype's limit too.
     var descending = List[Int8]()
-    for x in reversed(range(Int8.MIN, Int8.MIN + 4)):
+    for x in reversed(range(Int8.min, Int8.min + 4)):
         descending.append(x)
     assert_equal(len(descending), 4)
-    assert_equal(descending[0], Int8.MIN + 3)
-    assert_equal(descending[3], Int8.MIN)
+    assert_equal(descending[0], Int8.min + 3)
+    assert_equal(descending[3], Int8.min)
 
     var empty = 0
-    for _ in reversed(range(Int8.MIN, Int8.MIN)):
+    for _ in reversed(range(Int8.min, Int8.min)):
         empty += 1
     assert_equal(empty, 0)
 
@@ -548,7 +548,7 @@ def test_range_reversed_bounds() raises:
     _test_range_iter_bounds(reversed(range(5, 10)), 5)
     _test_range_iter_bounds(reversed(range(0, 10, 3)), 4)
     _test_range_iter_bounds(reversed(range(10, 0, -3)), 4)
-    _test_range_iter_bounds(reversed(range(Int8.MIN, Int8.MIN + 8, Int8(1))), 8)
+    _test_range_iter_bounds(reversed(range(Int8.min, Int8.min + 8, Int8(1))), 8)
     _test_range_iter_bounds(reversed(range(UInt8(0), UInt8(8), UInt8(2))), 4)
     _test_range_iter_bounds(reversed(range(5, 5)), 0)
 
@@ -569,10 +569,10 @@ def test_range_reversed_getitem() raises:
 
     # At the dtype's limit, where the forward range's `start - step` is itself
     # unrepresentable.
-    var at_limit = reversed(range(Int8.MIN, Int8.MIN + 8, Int8(2)))
+    var at_limit = reversed(range(Int8.min, Int8.min + 8, Int8(2)))
     assert_equal(len(at_limit), 4)
-    assert_equal(at_limit[0], Int8.MIN + 6)
-    assert_equal(at_limit[3], Int8.MIN)
+    assert_equal(at_limit[0], Int8.min + 6)
+    assert_equal(at_limit[3], Int8.min)
 
     var unsigned = reversed(range(UInt8(0), UInt8(8), UInt8(2)))
     assert_equal(len(unsigned), 4)
@@ -809,8 +809,8 @@ def test_range_compile_time() raises:
         assert_true(i >= 0)
 
     # The reversed walk's inclusive bound has to hold at comptime too.
-    comptime for i in reversed(range(Int8.MIN, Int8.MIN + 4, Int8(1))):
-        assert_true(i <= Int8.MIN + 3)
+    comptime for i in reversed(range(Int8.min, Int8.min + 4, Int8(1))):
+        assert_true(i <= Int8.min + 3)
 
     comptime for i in range(Int64(10), 1, -2):
         assert_true(i > 0)
