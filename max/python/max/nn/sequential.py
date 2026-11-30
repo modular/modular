@@ -79,6 +79,59 @@ class ModuleList(list[T], Module[[Tensor], Tensor]):
     __repr__ = Module.__repr__
 
 
+class ModuleDict(dict[str, T], Module[[Tensor], Tensor]):
+    """A ``Module`` subclass which is locally a dict container.
+
+    ``ModuleDict`` instances use their keys as the names of their submodules
+    for the purposes of qualified paths, so a module built from a subset of
+    a larger one, such as one pipeline stage's layers, keeps the paths the
+    whole one has.
+
+    For example:
+
+    .. code-block:: python
+
+        from max.nn import Linear, ModuleDict
+
+        layers = ModuleDict({"3": Linear(5, 10), "7": Linear(10, 5)})
+
+        assert dict(layers.parameters).keys() == {
+            "3.weight", "3.bias", "7.weight", "7.bias"
+        }
+    """
+
+    def __tree_flatten__(self) -> tuple[dict[Any, Any], None]:
+        """Returns the held modules by key, then the attributes."""
+        children: dict[Any, Any] = dict(self)
+        attributes, _ = super().__tree_flatten__()
+        children.update(attributes)
+        return children, None
+
+    @classmethod
+    def __tree_empty__(cls, meta: None) -> "ModuleDict[Any]":
+        """Creates an empty dict whose children are set afterwards."""
+        del meta
+        return dict.__new__(cls)
+
+    def __tree_setattr__(self, key: Any, value: Any) -> None:
+        """Holds a digit-string ``key``'s child, else sets an attribute.
+
+        The keys are layer ids, as a ``ModuleList``'s are.
+        """
+        if isinstance(key, str) and key.isdigit():
+            self[key] = value
+        else:
+            super().__tree_setattr__(key, value)
+
+    def __rich_repr__(self):
+        """Omits the path for children in the repr."""
+        for _, child in self.children:
+            yield child
+
+    # C3 linearization resolves dict.__repr__ before Module.__repr__.
+    __repr__ = Module.__repr__
+
+
 class Sequential(ModuleList[T]):
     """A ``Module`` subclass which holds a sequence of unary modules.
 

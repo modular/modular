@@ -181,17 +181,26 @@ def _closest_cuts(spec: PartitionSpec, even: list[int]) -> list[int]:
     return cuts
 
 
-def pipeline_stages(sizes: list[int]) -> list[PipelineStage]:
+def pipeline_stages(
+    sizes: list[int], draft_slots: int = 0
+) -> list[PipelineStage]:
     """Returns the stages of a partition, in order.
 
     Args:
         sizes: Each stage's layer count, as :func:`split_layers` returns.
+        draft_slots: :attr:`PipelineStage.draft_slots` of every stage.
     """
     stages = []
     start = 0
     for index, size in enumerate(sizes):
         stages.append(
-            PipelineStage(index, len(sizes), range(start, start + size))
+            PipelineStage(
+                index,
+                len(sizes),
+                range(start, start + size),
+                partition=tuple(sizes),
+                draft_slots=draft_slots,
+            )
         )
         start += size
     return stages
@@ -209,7 +218,9 @@ def stage_layers(pipeline_config: PipelineConfig, num_layers: int) -> range:
     Raises:
         ValueError: If the stage's layers do not fit the decoder.
     """
-    stage = pipeline_config.model.pipeline_stage
+    # A model config without the field (an older or a test config) is the
+    # whole model.
+    stage = getattr(pipeline_config.model, "pipeline_stage", None)
     if stage is None:
         return range(num_layers)
     layers = stage.layers

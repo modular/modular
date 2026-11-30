@@ -47,6 +47,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithVisionCache,
     ModelOutputConfig,
 )
+from max.pipelines.lib.pipeline_parallel import PartitionSpec, stage_layers
 from max.pipelines.lib.registration_runtime import (
     ExpertParallelDeploymentConfig,
     ModuleRuntime,
@@ -139,6 +140,16 @@ class Glm5NextConfig(
     attention, or the device count for one replica per device. Under data
     parallelism every device runs whole heads on its own replica's rows, and
     the MoE layers run expert-parallel."""
+
+    layer_ids: range | None = None
+    """The decoder layers this config builds: every layer, unless it builds
+    one pipeline stage. Weight names stay global; the caches hold slots for
+    only these layers, padded to the widest stage's."""
+
+    last_stage_embeds: bool = False
+    """Whether the last of several pipeline stages also builds the token
+    embedding: its fused graph runs the MTP layer, whose draft embeds each
+    position's successor token through the target's table."""
 
     vocab_size: int = 129280
     hidden_size: int = 7168
@@ -344,6 +355,40 @@ class Glm5NextConfig(
                 f"layer_types has {len(self.layer_types)} entries but "
                 f"num_hidden_layers is {self.num_hidden_layers}."
             )
+        if self.layer_ids not in (None, range(self.num_hidden_layers)):
+            self._check_pipeline_stage()
+
+    def _check_pipeline_stage(self) -> None:
+        """Refuses a pipeline stage the decoder does not build.
+
+        A stage hands the next its residual streams as one tensor for one
+        replica, and its experts are its own device's, so it runs without
+        data or expert parallelism.
+        """
+        if self.data_parallel_degree > 1:
+            raise ValueError(
+                "a pipeline stage runs one attention replica (got"
+                f" data_parallel_degree {self.data_parallel_degree})."
+            )
+        if self.ep_config is not None:
+            raise ValueError(
+                "a pipeline stage runs its experts on its own device, not"
+                " expert-parallel."
+            )
+
+    @classmethod
+    def construct_partition_spec(
+        cls, huggingface_config: AutoConfig
+    ) -> PartitionSpec:
+        """Returns where the decoder may be cut into pipeline stages.
+
+        Any layer may start a stage: a KDA layer's state and a sparse
+        layer's caches are each their own layer's, and no layer reads a
+        selection an earlier layer made.
+        """
+        return PartitionSpec(
+            num_layers=hybrid_layout.get_num_layers(huggingface_config)
+        )
 
     @override
     def get_kv_params(self) -> KVCacheParamInterface:
@@ -445,14 +490,31 @@ class Glm5NextConfig(
         return self.declared_dtype or DType.bfloat16
 
     @property
+    def built_layers(self) -> range:
+        """The decoder layers this config builds."""
+        if self.layer_ids is None:
+            return range(self.num_hidden_layers)
+        return self.layer_ids
+
+    def _built_layers_of(self, kind: str) -> tuple[int, ...]:
+        built = self.built_layers
+        return tuple(
+            i for i in layer_indices(self.layer_types, kind) if i in built
+        )
+
+    @property
     def kda_layers(self) -> tuple[int, ...]:
-        """Indices of the KDA linear-attention layers."""
-        return layer_indices(self.layer_types, LINEAR_ATTENTION)
+        """Indices of the KDA linear-attention layers this config builds."""
+        return self._built_layers_of(LINEAR_ATTENTION)
 
     @property
     def sparse_attention_layers(self) -> tuple[int, ...]:
-        """Indices of the sparse-MLA layers."""
-        return layer_indices(self.layer_types, SPARSE_ATTENTION)
+        """Indices of the sparse-MLA layers this config builds.
+
+        Their count is the slot the MTP layer's caches take, one past this
+        config's sparse layers' slots.
+        """
+        return self._built_layers_of(SPARSE_ATTENTION)
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
@@ -608,11 +670,18 @@ class Glm5NextConfig(
                 "above 0."
             )
 
+        speculative = pipeline_config.speculative
         return cls(
             dtype=dtype,
             kv_params=kv_params,
             devices=device_refs,
             data_parallel_degree=model_config.data_parallel_degree,
+            layer_ids=stage_layers(
+                pipeline_config, text_config.num_hidden_layers
+            ),
+            # Flash speculates with its MTP layer only, whose drafts the last
+            # stage embeds.
+            last_stage_embeds=speculative is not None,
             quantization_encoding=quantization_encoding,
             vocab_size=text_config.vocab_size,
             hidden_size=text_config.hidden_size,
