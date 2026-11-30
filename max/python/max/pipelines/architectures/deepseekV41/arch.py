@@ -33,6 +33,7 @@ deepseekV41_arch = SupportedArchitecture(
     task=PipelineTask.TEXT_GENERATION,
     example_repo_ids=[
         "nvidia/DeepSeek-V4.1-Flash-NVFP4",
+        "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4",
     ],
     default_encoding=DeepseekV41Config.DEFAULT_ENCODING,
     supported_encodings=DeepseekV41Config.SUPPORTED_ENCODINGS,

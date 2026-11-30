@@ -254,7 +254,7 @@ def test_sglang_uses_data_parallel_attention_for_recipe_dp(
 
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
-        "nvidia/DeepSeek-V4.1-Flash-NVFP4",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
         serve_image="lmsysorg/sglang:v0.5.18",
         gpu_spec=("NVIDIA B200", 4),
     )

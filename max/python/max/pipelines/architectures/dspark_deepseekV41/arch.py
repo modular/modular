@@ -29,7 +29,10 @@ __all__ = ["dspark_deepseekV41_draft_arch"]
 dspark_deepseekV41_draft_arch = SupportedArchitecture(
     name="DSparkDeepseekV41DraftModel",
     task=PipelineTask.TEXT_GENERATION,
-    example_repo_ids=["nvidia/DeepSeek-V4.1-Flash-NVFP4"],
+    example_repo_ids=[
+        "nvidia/DeepSeek-V4.1-Flash-NVFP4",
+        "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4",
+    ],
     default_encoding=DeepseekV41Config.DEFAULT_ENCODING,
     supported_encodings=DeepseekV41Config.SUPPORTED_ENCODINGS,
     # Split over the trunk's devices, as the trunk is.
