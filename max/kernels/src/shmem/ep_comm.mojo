@@ -7283,6 +7283,31 @@ struct EPCombineKernel[
                 )
 
 
+@inline(.always)
+def _check_combine_msg_bytes[msg_bytes: Int, mx_msg: Bool]() -> Int:
+    """Rejects a combine message that is not whole 32-byte units.
+
+    The combine copy flattens a message into `simd_width_of[DType.uint8]()`
+    vectors of 16 bytes and moves them in pairs, and a peer writes a token
+    index into a whole `EP_TOKEN_INDEX_BYTES` (32-byte) sector, so the unit is
+    32 bytes either way. A message that stops inside one fails in the offload
+    pass, which names no source line. A dispatch message adds its source-info
+    and top-k tail and is not held to this rule. MX messages carry their scales
+    and keep `_copy_token_mxfp8`'s `hid_dim % EP_MX_MSG_GROUP` rule instead.
+
+    Callers thread this through the kernel's parameter list rather than assert
+    in the body, because a body assert reports only behind that pass error.
+    """
+    comptime assert mx_msg or msg_bytes % 32 == 0, (
+        "EP combine messages must be whole 32-byte units (two 16-byte copy"
+        " vectors),"
+        " got "
+        + String(msg_bytes)
+        + " bytes; for a bf16 token that means hidden_size % 16 == 0"
+    )
+    return msg_bytes
+
+
 @__llvm_metadata(
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(num_threads))
 )
@@ -7376,7 +7401,7 @@ def combine_async_kernel[
         top_k,
         n_experts,
         n_ranks,
-        msg_bytes,
+        _check_combine_msg_bytes[msg_bytes, mx_msg](),
         max_tokens_per_rank,
         p2p_world_size,
         use_shmem,
@@ -7478,7 +7503,7 @@ def combine_wait_kernel[
         top_k,
         n_experts,
         n_ranks,
-        msg_bytes,
+        _check_combine_msg_bytes[msg_bytes, mx_msg](),
         max_tokens_per_rank,
         1,  # p2p world size is not used in combine_wait
         use_shmem=False,
@@ -8031,7 +8056,7 @@ def combine_kernel[
         top_k,
         n_experts,
         n_ranks,
-        msg_bytes,
+        _check_combine_msg_bytes[msg_bytes, False](),
         max_tokens_per_rank,
         p2p_world_size,
         use_shmem,
