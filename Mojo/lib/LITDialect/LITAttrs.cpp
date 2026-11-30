@@ -51,6 +51,24 @@ void LITDialect::registerAttributes() {
 LogicalResult
 OriginAccessSetAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                             TypedAttr root, ArrayRef<TypedAttr> accesses) {
+  auto containsUnsupportedOrigin = [](TypedAttr origin) {
+    bool result = false;
+    origin.walk([&](Attribute attr) {
+      result |= sugarIsa<AnyOriginAttr, OriginUnionAttr, OriginSubtreeAttr,
+                         InteriorOriginAttr>(attr);
+    });
+    return result;
+  };
+
+  // Source-level checking rejects unsupported origins before constructing an
+  // access set. Parameter evaluation can later replace a valid origin
+  // parameter with `#lit.any.origin` while evaluating an otherwise generic
+  // function type. That incomplete specialization cannot be checked here;
+  // keep the set until it is either fully specialized or discarded.
+  if (containsUnsupportedOrigin(root) ||
+      llvm::any_of(accesses, containsUnsupportedOrigin))
+    return success();
+
   auto isSupportedOrigin = [](TypedAttr origin) {
     return isa<OriginType>(origin.getType()) &&
            !sugarIsa<AnyOriginAttr, OriginUnionAttr, OriginSubtreeAttr,

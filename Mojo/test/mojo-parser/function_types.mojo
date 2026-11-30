@@ -339,6 +339,11 @@ def mutable_embedded_origin_is_not_argument_storage[
 ) __accesses(mut origin):
     pass
 
+# Preserve the receiver's origin contract after specializing `Self.origin`.
+def call_refined_receiver_access[origin: Origin](
+    value: RefinedAccessCarrier[origin],
+):
+    value.through_type()
 
 # CHECK-LABEL: lit.fn @"refined_explicit_origin
 # CHECK-SAME: accesses[mut=#lit.struct.extract<:!Bool *(0,0), "_mlir_value">, *(0,1):

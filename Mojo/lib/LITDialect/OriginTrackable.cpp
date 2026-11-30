@@ -19,7 +19,6 @@
 #include "Mojo/LITDialect/OriginTrackable.h"
 #include "Mojo/HLCFDialect/HLCFOps.h"
 #include "Mojo/KGENDialect/KGENOps.h"
-#include "Mojo/KGENDialect/ParameterEvaluator.h"
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITUtils.h"
 #include "Mojo/LITDialect/SpecialFunctions.h"
@@ -69,6 +68,11 @@ static bool isOriginWithinImpl(TypedAttr origin, TypedAttr root,
   if (isSpecialized) {
     origin = OriginType::stripMutCastAndRebind(origin);
     root = OriginType::stripMutCastAndRebind(root);
+    // Substitution can materialize an interior origin even though access
+    // specifications cannot spell one. Treat identical opaque origins as
+    // equal, but do not reason about containment through them.
+    if (origin == root)
+      return true;
     if (auto unionAttr = sugarDynCast<OriginUnionAttr>(origin))
       return llvm::all_of(unionAttr.getOperands(), [&](TypedAttr element) {
         return isOriginWithinImpl(element, root, isSpecialized);
@@ -177,6 +181,7 @@ static bool typeContainsAccessRoot(Type type, TypedAttr root,
       return true;
   return false;
 }
+
 } // namespace
 
 EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
@@ -189,23 +194,33 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
   OriginSubstitutor substitutor;
   substitutor.values = implicitOrigins;
 
+  // Access metadata uses signature index references. Resolve them to the
+  // caller origins supplied by this call.
+  auto specializeOrigin = [&](TypedAttr origin) {
+    return cast<TypedAttr>(substitutor.replace(Attribute(origin)));
+  };
+
+  // Preserve both forms of every argument origin. The formal form identifies
+  // the callee contract even when several origins specialize to the same
+  // caller origin.
   SmallVector<SmallVector<std::pair<TypedAttr, TypedAttr>>>
       argumentOriginMappings(signature.getNumArguments());
-  for (auto [index, argumentType] : llvm::enumerate(signature.getArguments())) {
+  for (auto [index, argumentType] : llvm::enumerate(signature.getArguments()))
     for (TypedAttr formalOrigin : originFinder.findOriginsIn(argumentType)) {
-      auto origin =
-          cast<TypedAttr>(substitutor.replace(Attribute(formalOrigin)));
+      auto origin = specializeOrigin(formalOrigin);
       argumentOriginMappings[index].push_back({formalOrigin, origin});
     }
-  }
 
   auto accessSets = signature.getFnOriginMetadata().getAccessSets();
+  // Find the operand that carries an access root. Prefer the formal signature
+  // to distinguish parameters that alias only after specialization, then fall
+  // back to the actual type for roots specialized during generic binding.
   auto findArgumentIndex = [&](OriginAccessSetAttr set, TypedAttr root) {
     std::optional<size_t> argumentIndex;
     // Prefer the formal signature because it preserves declaration identity
     // when several arguments specialize to the same caller origin.
     for (auto [index, argument] : llvm::enumerate(arguments)) {
-      if (typeContainsAccessRoot(signature.getArgument(index), set.getRoot(),
+      if (typeContainsAccessRoot(signature.getArgument(index), root,
                                  originFinder)) {
         argumentIndex = index;
         break;
@@ -221,30 +236,36 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
         }
       }
     }
-    assert(argumentIndex &&
-           "access root must be reachable through an argument");
-    return *argumentIndex;
+    return argumentIndex;
   };
 
+  // Explicit sets replace the default accesses below their roots. Keep
+  // argument storage separate from origins embedded in the argument's value.
   auto isOverridden = [&](TypedAttr formalOrigin, TypedAttr origin,
                           size_t argumentIndex, bool isArgumentOrigin) {
     auto formalImplicitRoot = getImplicitAccessRoot(formalOrigin);
     return llvm::any_of(accessSets, [&](OriginAccessSetAttr set) {
       auto setImplicitRoot = getImplicitAccessRoot(set.getRoot());
-      auto root =
-          cast<TypedAttr>(substitutor.replace(Attribute(set.getRoot())));
+      auto root = specializeOrigin(set.getRoot());
       // Argument storage and origins embedded in its value are independent
       // even when substitution aliases them.
-      if (setImplicitRoot)
-        return isArgumentOrigin &&
-               findArgumentIndex(set, root) == argumentIndex;
+      if (setImplicitRoot) {
+        // A projection from an implicit origin can also denote an origin
+        // parameter on a parametric receiver, such as `Self.origin`. Only
+        // treat it as argument storage when it is actually reachable through
+        // a call argument.
+        if (auto rootArgumentIndex = findArgumentIndex(set, root))
+          return isArgumentOrigin && *rootArgumentIndex == argumentIndex;
+      }
       if (isArgumentOrigin || formalImplicitRoot)
         return false;
-      return isSpecializedOriginWithin(formalOrigin, set.getRoot()) ||
+      return isSpecializedOriginWithin(formalOrigin, root) ||
              isSpecializedOriginWithin(origin, root);
     });
   };
 
+  // Add one default access unless an explicit set replaces it. Flatten unions
+  // so each effective access has one origin for downstream analysis.
   auto addAccess = [&](TypedAttr formalOrigin, TypedAttr origin,
                        size_t argumentIndex, Value value,
                        bool isArgumentOrigin) {
@@ -262,9 +283,13 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
   };
 
   bool nestedOriginsReadOnly = signature.getIsNestedOriginsReadOnly();
+  // Derive the default storage and embedded-origin accesses for one operand
+  // from its convention and value type.
   auto addValueAccesses = [&](Value value, size_t argumentIndex,
                               ArgConvention convention) {
     auto refType = dyn_cast<RefType>(value.getType());
+    // Recover the formal origin that produced a specialized caller origin so
+    // explicit sets can still identify it after aliasing.
     auto getFormalOrigin = [&](TypedAttr origin) {
       auto mapping = llvm::find_if(
           argumentOriginMappings[argumentIndex], [&](const auto &entry) {
@@ -312,6 +337,8 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
     }
   };
 
+  // Collect defaults from fixed arguments and each decoded variadic element.
+  // The variadic container itself is immutable storage owned by the call.
   for (auto [argumentIndex, argument] : llvm::enumerate(arguments)) {
     ArgConvention convention = signature.getArgConvention(argumentIndex);
     if (!signature.isPack(argumentIndex) &&
@@ -335,17 +362,20 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
                 argumentIndex, container, /*isArgumentOrigin=*/true);
   }
 
+  // Add the replacement accesses themselves. A root that is absent from the
+  // call operands cannot contribute an effective access at this call site.
   for (OriginAccessSetAttr set : accessSets) {
-    auto root = cast<TypedAttr>(substitutor.replace(Attribute(set.getRoot())));
-    size_t argumentIndex = findArgumentIndex(set, root);
+    auto root = specializeOrigin(set.getRoot());
     bool isArgumentOrigin = bool(getImplicitAccessRoot(set.getRoot()));
+    auto argumentIndex = findArgumentIndex(set, root);
+    if (!argumentIndex)
+      continue;
     if (isArgumentOrigin)
-      refinedArgumentStorage[argumentIndex] = true;
+      refinedArgumentStorage[*argumentIndex] = true;
     for (TypedAttr access : set.getAccesses()) {
-      auto specializedAccess =
-          cast<TypedAttr>(substitutor.replace(Attribute(access)));
+      auto specializedAccess = specializeOrigin(access);
       accesses.push_back({access, specializedAccess, isArgumentOrigin,
-                          argumentIndex, arguments[argumentIndex]});
+                          *argumentIndex, arguments[*argumentIndex]});
     }
   }
 }
