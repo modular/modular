@@ -28,6 +28,7 @@ from std.bit import (
     rotate_bits_left,
     rotate_bits_right,
 )
+from std.sys import bit_width_of
 from std.testing import assert_equal
 from std.testing import TestSuite
 
@@ -337,6 +338,7 @@ def test_bit_width_simd() raises:
 
 def test_next_power_of_two() raises:
     # test for Int
+    assert_equal(next_power_of_two(Int.MIN), 1)
     assert_equal(next_power_of_two(Int(-(2**59))), 1)
     assert_equal(next_power_of_two(Int(-2)), 1)
     assert_equal(next_power_of_two(Int(-1)), 1)
@@ -346,6 +348,7 @@ def test_next_power_of_two() raises:
     assert_equal(next_power_of_two(Int(4)), 4)
     assert_equal(next_power_of_two(Int(5)), 8)
     assert_equal(next_power_of_two(Int(2**59 - 3)), 2**59)
+    assert_equal(next_power_of_two(Int8.MIN), 1)
     assert_equal(next_power_of_two(Int8(64)), 64)
     assert_equal(next_power_of_two(Int8(65)), 0)
     assert_equal(next_power_of_two(Int.MAX), 0)
@@ -365,20 +368,58 @@ def test_next_power_of_two() raises:
     assert_equal(next_power_of_two(UInt8.MAX), 0)
     assert_equal(next_power_of_two(UInt.MAX), 0)
 
+    comptime for dtype in [
+        DType.int8,
+        DType.uint8,
+        DType.int16,
+        DType.uint16,
+        DType.int32,
+        DType.uint32,
+        DType.int64,
+        DType.uint64,
+        DType.int128,
+        DType.uint128,
+        DType.int256,
+        DType.uint256,
+    ]:
+        comptime max_power_exponent = (
+            bit_width_of[dtype]() - 1 - Int(dtype.is_signed())
+        )
+        var max_power = SIMD[dtype, 1](1) << SIMD[dtype, 1](
+            max_power_exponent
+        )
+        assert_equal(next_power_of_two(max_power), max_power)
+        assert_equal(
+            next_power_of_two(max_power + SIMD[dtype, 1](1)),
+            SIMD[dtype, 1](0),
+        )
+        comptime if dtype.is_signed():
+            var min_value = SIMD[dtype, 1](1) << SIMD[dtype, 1](
+                bit_width_of[dtype]() - 1
+            )
+            assert_equal(next_power_of_two(min_value), SIMD[dtype, 1](1))
+
 
 def test_next_power_of_two_simd() raises:
     comptime simd_width = 4
     comptime int8_t = DType.int8
+    comptime uint8_t = DType.uint8
     comptime int16_t = DType.int16
     comptime int32_t = DType.int32
     comptime int64_t = DType.int64
 
     comptime var1 = SIMD[int8_t, simd_width](
-        -114, 0, Int8(2**7 - 3), Int8(2**6)
+        Int8.MIN, 0, Int8(2**7 - 3), Int8(2**6)
     )
     assert_equal(
         next_power_of_two(var1),
         SIMD[int8_t, simd_width](1, 1, 0, Int8(2**6)),
+    )
+
+    comptime unsigned = SIMD[uint8_t, simd_width](127, 128, 129, 0)
+    assert_equal(
+        next_power_of_two(unsigned),
+        SIMD[uint8_t, simd_width](128, 128, 0, 1),
     )
 
     comptime var2 = SIMD[int16_t, simd_width](

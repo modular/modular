@@ -345,12 +345,13 @@ def next_power_of_two[
     comptime max_power_exponent = (
         bit_width_of[dtype]() - 1 - Int(dtype.is_signed())
     )
-    var max_power = SIMD[dtype, width](1 << max_power_exponent)
+    var max_power = SIMD[dtype, width](1) << SIMD[dtype, width](
+        max_power_exponent
+    )
     var overflow = val.gt(max_power)
     var safe_val = overflow.select(max_power, val)
-    var result = safe_val.gt(1).select(
-        SIMD[dtype, width](1 << bit_width(safe_val - 1)), 1
-    )
+    safe_val = val.gt(1).select(safe_val, SIMD[dtype, width](1))
+    var result = SIMD[dtype, width](1) << bit_width(safe_val - 1)
     return overflow.select(SIMD[dtype, width](0), result)
 
 
