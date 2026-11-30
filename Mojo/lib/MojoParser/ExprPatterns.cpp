@@ -1094,21 +1094,17 @@ static CValue emitEnumPayloadElement(IREmitter &emitter, CValue payload,
 
 CValue PatternEmitState::getPathValue(IREmitter &emitter,
                                       const PatternPath *path,
-                                      const ExprNode *expr, bool consume) {
+                                      const ExprNode *expr) {
   assert(path && "null pattern path");
-  if (!consume) {
-    if (auto it = pathValues.find(path); it != pathValues.end())
-      return it->second;
-  }
+  if (auto it = pathValues.find(path); it != pathValues.end())
+    return it->second;
 
   if (path->kind == PatternPath::Root) {
     assert(path == rootPath && "unexpected root path");
-    if (consume)
-      return rootSubject;
     return pathValues[path] = rootSubject;
   }
 
-  CValue parent = getPathValue(emitter, path->parent, expr, consume);
+  CValue parent = getPathValue(emitter, path->parent, expr);
   if (!parent)
     return {};
 
@@ -1171,30 +1167,6 @@ CValue PatternEmitState::getPathValue(IREmitter &emitter,
     CValue payload = emitter.emitExprCValue(&payloadCall, EC_MatchSubject);
     if (!payload)
       return {};
-
-    // If we are allowed to consume the subject and it is an RValue, we do a
-    // little dance to mark the enum as destroyed while keeping the reference
-    // we got back from _unsafe_get_enum_payload alive.  This allows us to bind
-    // var patterns to enum payloads without them even needing to be movable.
-    if (consume && parent.getIfMRValue()) {
-      auto parentRef = parent.getMValueReference();
-      auto payloadRef = payload.getMValueReference();
-      assert(payloadRef && "enum payload projection requires memory values");
-      Location loc = expr->getLocation(emitter);
-      Value payloadPtr =
-          RefToPointerOp::create(*emitter.builder, loc, payloadRef);
-      // Propagate the origin, but transfer ownership to the new value.
-      auto origin = cast<RefType>(parentRef.getType()).getOrigin();
-      StringAttr name = StringAttr::get(emitter.getContext(), "(enum payload)");
-      // The new value will own the original value, but define the start of a
-      // new live range.
-      Value ownedPayload = RefFromPointerOp::create(
-          *emitter.builder, loc, payloadPtr, origin, name,
-          /*startsUninit=*/false, /*endsUninit=*/true);
-      // Make the parent subject look consumed here on after.
-      OwnershipMarkDestroyedOp::create(*emitter.builder, loc, parentRef);
-      return MRValue(ownedPayload);
-    }
 
     return pathValues[path] = payload;
   }
@@ -1462,14 +1434,25 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
       auto childRef = child.getMValueReference();
       if (!childRef)
         return failure();
+
+      // Move the projected value into independent storage before disarming the
+      // aggregate. This keeps the result an RValue without tying its physical
+      // storage lifetime to the aggregate's temporary.
       Value pointer = RefToPointerOp::create(*emitter.builder, loc, childRef);
-      Value owned = RefFromPointerOp::create(
+      Value ownedSource = RefFromPointerOp::create(
           *emitter.builder, loc, pointer,
           cast<RefType>(rootRef.getType()).getOrigin(),
           StringAttr::get(emitter.getContext(), "(pattern child)"),
           /*startsUninit=*/false, /*endsUninit=*/true);
-      ownedChildren.push_back(MRValue(owned));
+      RValue owned = emitter.emitIndependentRValue({MRValue(ownedSource), expr},
+                                                   EC_MatchSubject);
+      if (!owned)
+        return failure();
+      ownedChildren.push_back(owned);
     }
+    // The projected references alias the aggregate's storage. Keep that
+    // storage live until every child has moved into its independent RValue.
+    OwnershipUseOp::create(*emitter.builder, loc, rootRef);
     OwnershipMarkDestroyedOp::create(*emitter.builder, loc, rootRef);
   }
 

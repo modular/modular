@@ -5688,10 +5688,9 @@ AnyValue MagicFunctionNode::emitStructFieldRef(ExprDest &dest,
   return emitter.emitCResult(result, this, dest);
 }
 
-// Split an rvalue tuple into independently owned element references before
-// disarming the aggregate. For `var (a, b) = get_tuple()`, this preserves the
-// children for the bindings while preventing the aggregate destructor from
-// destroying them a second time.
+// Move an rvalue tuple's elements into independent RValues before disarming
+// the aggregate. For `var (a, b) = get_tuple()`, this preserves the children
+// for the bindings without tying them to the aggregate's physical storage.
 LogicalResult
 TupleNode::getConsumedElements(CValue tuple, const ExprNode *expr,
                                IREmitter &emitter,
@@ -5726,21 +5725,25 @@ TupleNode::getConsumedElements(CValue tuple, const ExprNode *expr,
     if (!childRef)
       return failure();
 
-    // The subscript is a borrow derived from the aggregate. Round-trip it
-    // through a pointer to create an independently owned reference to the same
-    // storage: this steals responsibility for destroying the element without
-    // moving or copying its bytes.
+    // The subscript is a borrow derived from the aggregate. Make it a
+    // short-lived owner so the normal RValue materialization path can move it
+    // into independent register or memory storage.
     Value pointer = RefToPointerOp::create(*emitter.builder, loc, childRef);
     auto origin = cast<RefType>(tupleRef.getType()).getOrigin();
-    Value owned = RefFromPointerOp::create(
+    Value ownedSource = RefFromPointerOp::create(
         *emitter.builder, loc, pointer, origin,
         StringAttr::get(emitter.getContext(), "(tuple element)"),
         /*startsUninit=*/false, /*endsUninit=*/true);
-    elements.push_back(MRValue(owned));
+    RValue owned = emitter.emitIndependentRValue({MRValue(ownedSource), expr},
+                                                 EC_TupleElement);
+    if (!owned)
+      return failure();
+    elements.push_back(owned);
   }
 
-  // Each element now owns its storage. Disable the aggregate owner so its
-  // destructor cannot destroy the stolen elements a second time.
+  // The projections alias the aggregate's storage. Keep it live until all
+  // elements have moved, then disable its aggregate destructor.
+  OwnershipUseOp::create(*emitter.builder, loc, tupleRef);
   OwnershipMarkDestroyedOp::create(*emitter.builder, loc, tupleRef);
   return success();
 }

@@ -18,7 +18,7 @@
 # 2. Borrow and consume payloads with linear lifecycle methods.
 # 3. Evaluate patterns and matches at compile time.
 
-from std.collections import List, Optional
+from std.collections import List, Optional, OptionalReg
 from std.os import abort
 
 
@@ -29,16 +29,6 @@ struct Point(ImplicitlyCopyable):
 
 
 struct LinearPayload(Movable):
-    var value: Int
-
-    def __init__(out self, value: Int):
-        self.value = value
-
-    def take(deinit self) -> Int:
-        return self.value
-
-
-struct NonMovablePayload(Deinitable, not Movable):
     var value: Int
 
     def __init__(out self, value: Int):
@@ -83,20 +73,6 @@ def take_optional_linear_payload() -> Int:
             abort("unreachable")
 
 
-def make_optional_non_movable_payload() -> Optional[NonMovablePayload]:
-    return Optional[NonMovablePayload](
-        init_with=lambda () -> NonMovablePayload: NonMovablePayload(99)
-    )
-
-
-def take_optional_non_movable_payload() -> Int:
-    match make_optional_non_movable_payload():
-        case .Some(var payload):
-            return payload^.take()
-        case .None:
-            abort("unreachable")
-
-
 def describe_guard_optional(opt: Optional[Int]) -> String:
     guard case .Some(value) = opt else:
         return "none"
@@ -109,6 +85,36 @@ def mutate_guard_ref() -> Int:
         return -1
     value.append(42)
     return len(value)
+
+
+def take_guard_optional_linear_payload() -> Int:
+    guard case .Some(var payload) = make_optional_linear_payload() else:
+        abort("unreachable")
+    return payload^.take()
+
+
+@no_inline
+def make_optional_reg(value: Int) -> OptionalReg[Int]:
+    return value
+
+
+struct RegisterHolder(TrivialRegisterPassable):
+    var optional: OptionalReg[Int]
+
+    def __init__(out self, value: Int):
+        self.optional = value
+
+    def get(self) -> Int:
+        guard case .Some(var value) = self.optional else:
+            return -1
+        return value
+
+
+@no_inline
+def take_if_case_optional_reg() -> Int:
+    if case .Some(var value) = make_optional_reg(7):
+        return value
+    return -1
 
 
 def classify_if_clauses(enabled: Bool, opt: Optional[Int]) -> String:
@@ -154,6 +160,11 @@ def handle_multiple_errors(first: Bool) -> String:
 
 def make_linear_payload_pair() -> Tuple[LinearPayload, LinearPayload]:
     return (LinearPayload(17), LinearPayload(25))
+
+
+@no_inline
+def make_register_pair() -> Tuple[Int, Int]:
+    return 17, 25
 
 
 def take_tuple_linear_payload() -> Int:
@@ -374,6 +385,26 @@ def take_if_case_tuple_linear_payload() -> Int:
         return payload^.take()
 
 
+def take_guard_tuple_linear_payload(enabled: Bool) -> Int:
+    guard enabled; case (var payload, _) = make_linear_payload_pair() else:
+        abort("unreachable")
+    return payload^.take()
+
+
+@no_inline
+def take_guard_register_pair(enabled: Bool) -> Int:
+    guard enabled; case (var value, _) = make_register_pair() else:
+        return -1
+    return value
+
+
+@no_inline
+def take_if_case_register_pair(enabled: Bool) -> Int:
+    if enabled; case (var value, _) = make_register_pair():
+        return value
+    return -1
+
+
 def pop_optional_linear_payload(mut count: Int) -> Optional[LinearPayload]:
     if count == 0:
         return None
@@ -492,8 +523,6 @@ def test_optional():
 
     # CHECK: moved-linear: 42
     print("moved-linear:", take_optional_linear_payload())
-    # CHECK: moved-non-movable: 99
-    print("moved-non-movable:", take_optional_non_movable_payload())
     # CHECK: moved-tuple-linear: 17
     print("moved-tuple-linear:", take_tuple_linear_payload())
     # CHECK: destructured-tuple-linear: 42
@@ -512,6 +541,14 @@ def test_guard():
     print(describe_guard_optional(Optional[Int](None)))
     # CHECK: 1
     print(mutate_guard_ref())
+    # CHECK: guard-moved-linear: 42
+    print("guard-moved-linear:", take_guard_optional_linear_payload())
+    # CHECK: guard-register-payload: 7
+    print("guard-register-payload:", RegisterHolder(7).get())
+    # CHECK: guard-moved-tuple-linear: 17
+    print("guard-moved-tuple-linear:", take_guard_tuple_linear_payload(True))
+    # CHECK: guard-register-tuple: 17
+    print("guard-register-tuple:", take_guard_register_pair(True))
 
 
 def test_conditional_clauses():
@@ -732,8 +769,12 @@ def test_if_case():
 
     # CHECK: if-case-moved-linear: 42
     print("if-case-moved-linear:", take_if_case_optional_linear_payload())
+    # CHECK: if-case-register-payload: 7
+    print("if-case-register-payload:", take_if_case_optional_reg())
     # CHECK: if-case-moved-tuple-linear: 17
     print("if-case-moved-tuple-linear:", take_if_case_tuple_linear_payload())
+    # CHECK: if-case-register-tuple: 17
+    print("if-case-register-tuple:", take_if_case_register_pair(True))
 
 
 def test_while_case():

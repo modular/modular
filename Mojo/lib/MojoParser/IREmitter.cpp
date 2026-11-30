@@ -671,6 +671,49 @@ MRValue IREmitter::emitMRValue(ASTExprAnd<AnyValue> value, ExprContext context,
   llvm_unreachable("unknown RValue");
 }
 
+/// Moves an owned memory projection into storage independent of its source.
+///
+/// Consuming patterns use this after projecting a child from an aggregate. For
+/// example:
+///
+///   if case .Some(var payload) = make_optional():
+///       consume(payload^)
+///
+/// The payload projection initially refers into the temporary `Optional`:
+///
+///   %payload = lit.ref.from_pointer %payload_ptr end_uninit
+///
+/// The pattern must disarm the `Optional` so its destructor cannot also destroy
+/// the payload, but `%payload` cannot outlive the stack slot that contains the
+/// `Optional`. This helper first moves the payload elsewhere. For a
+/// register-passable payload it emits a consuming load into an SRValue. For a
+/// memory-only payload it creates a synthesized variable and invokes the move
+/// constructor:
+///
+///   %storage = lit.var.decl "anonymous*" synth
+///   lit.call @Payload::__init__(move: %payload, self: %storage)
+///   // The caller can now mark the aggregate destroyed.
+///
+/// The returned RValue therefore has an ownership lifetime independent of the
+/// aggregate storage. The caller must keep the aggregate alive through this
+/// operation and may disarm it only after every projected child is moved.
+RValue IREmitter::emitIndependentRValue(ASTExprAnd<MRValue> value,
+                                        ExprContext context) {
+  ASTType valueType = value.ir.getRValueType();
+  if (valueType.isRegisterPassable(value.expr->getLoc(), shared))
+    return emitSRValue(value, context, valueType);
+
+  Location loc = value.expr->getLocation(*this);
+  VarDeclOp storage =
+      emitVarDecl("anonymous*", valueType, loc, VarDeclKind::Synthesized);
+  if (!storage)
+    return {};
+  ExprDest dest(MLValue(storage), context);
+  if (!emitCResult(value.ir, value.expr, dest))
+    return {};
+  return MRValue(storage);
+}
+
 /// This helper emits the specified value as an MBValue which has
 /// memory-only representation, materializing PValues as needed. This
 /// returns null if emission fails.

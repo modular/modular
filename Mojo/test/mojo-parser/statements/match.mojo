@@ -1019,13 +1019,16 @@ def make_linear_tuple() -> Tuple[SomeLinearType, SomeLinearType]:
 
 # CHECK-LABEL: lit.fn @"match_rvalue_tuple_var_binding
 # CHECK:          lit.ref.to_pointer
-# CHECK:          [[X:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK:          [[X_SOURCE:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK:          [[X:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK:          {{.*}}@"__init__(move{{.*}}([[X_SOURCE]], [[X]]
 # CHECK:          lit.ref.to_pointer
-# CHECK:          [[UNBOUND:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK:          [[UNBOUND_SOURCE:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK:          [[UNBOUND:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK:          {{.*}}@"__init__(move{{.*}}([[UNBOUND_SOURCE]], [[UNBOUND]]
+# CHECK:          lit.ownership.use
 # CHECK:          lit.ownership.mark_destroyed
-# CHECK:          lit.var.decl "anonymous*" synth
 # CHECK-NOT:      lit.var.decl "x" var
-# CHECK:          {{.*}}@"__init__(move{{.*}}([[UNBOUND]]
 # CHECK:          lit.ownership.use [[X]]
 # CHECK:          {{.*}}@"consume{{.*}}([[X]])
 # CHECK-NOT:      lit.memcpy
@@ -1080,9 +1083,12 @@ def match_rvalue_var_binding(var arg: SomeLinearType, a: SomeLinearType):
 # CHECK-NEXT:      [[CONSUMING_STORAGE:%.*]] = lit.ref.struct.ger [[PAYLOAD_TUPLE]][_mlir_value]
 # CHECK-NEXT:      [[CONSUMING_STORAGE_PTR:%.*]] = lit.ref.to_pointer [[CONSUMING_STORAGE]]
 # CHECK-NEXT:      [[CONSUMING_ELEMENT_PTR:%.*]] = kgen.struct.gep [[CONSUMING_STORAGE_PTR]][0]
-# CHECK-NEXT:      [[CONSUMING_PAYLOAD:%.*]] = lit.ref.from_kgen_ptr [[CONSUMING_ELEMENT_PTR]]
-# CHECK-NEXT:      [[TRANSFER_PTR:%.*]] = lit.ref.to_pointer [[CONSUMING_PAYLOAD]]
-# CHECK-NEXT:      [[OWNED_PAYLOAD:%.*]] = lit.ref.from_pointer [[TRANSFER_PTR]] "(pattern child)" end_uninit
+# CHECK-NEXT:      [[CONSUMING_ELEMENT:%.*]] = lit.ref.from_kgen_ptr [[CONSUMING_ELEMENT_PTR]]
+# CHECK-NEXT:      [[TRANSFER_PTR:%.*]] = lit.ref.to_pointer [[CONSUMING_ELEMENT]]
+# CHECK-NEXT:      [[CONSUMING_PAYLOAD:%.*]] = lit.ref.from_pointer [[TRANSFER_PTR]] "(pattern child)" end_uninit
+# CHECK-NEXT:      [[OWNED_PAYLOAD:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK-NEXT:      {{.*}} = lit.call {{.*}}__init__{{.*}}[[CONSUMING_PAYLOAD]], [[OWNED_PAYLOAD]]
+# CHECK-NEXT:      lit.ownership.use [[SUBJECT]]
 # CHECK-NEXT:      lit.ownership.mark_destroyed [[SUBJECT]]
 # CHECK-NEXT:      lit.ownership.use [[OWNED_PAYLOAD]]
 # CHECK-NEXT:      {{.*}}@"consume{{.*}}([[OWNED_PAYLOAD]])

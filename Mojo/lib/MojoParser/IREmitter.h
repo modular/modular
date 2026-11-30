@@ -426,6 +426,11 @@ public:
   MRValue emitMRValue(ASTExprAnd<AnyValue> value, ExprContext context,
                       ASTType resultType = {});
 
+  /// Moves an owned memory value into independent storage. Register-passable
+  /// values become SRValues; memory-only values use a synthesized variable.
+  /// Returns null if emission fails.
+  RValue emitIndependentRValue(ASTExprAnd<MRValue> value, ExprContext context);
+
   /// This helper emits the specified value as an MBValue which has
   /// memory-only representation, materializing PValues as needed. This
   /// returns null if emission fails.
