@@ -331,6 +331,15 @@ struct RefinedAccessCarrier[origin: Origin]:
         pass
 
 
+# The argument's immutable convention does not constrain its embedded origin.
+def mutable_embedded_origin_is_not_argument_storage[
+    origin: Origin[mut=True]
+](
+    value: RefinedAccessCarrier[origin],
+) __accesses(mut origin):
+    pass
+
+
 # CHECK-LABEL: lit.fn @"refined_explicit_origin
 # CHECK-SAME: accesses[mut=#lit.struct.extract<:!Bool *(0,0), "_mlir_value">, *(0,1):
 # CHECK-SAME: [imm (mutcast mut=#lit.struct.extract<:!Bool *(0,0), "_mlir_value">, *(0,1))]]

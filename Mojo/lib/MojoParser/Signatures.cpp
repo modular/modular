@@ -2804,8 +2804,9 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
   tcSignature.fullResultType = fullResultType;
 }
 
-// Return the declaration name at the root of a parenthesized field path.
-static StringRef getAccessPathRootName(const ExprNode *expr) {
+// Return the declaration or `Self` expression at the root of a parenthesized
+// field path.
+static const ExprNode *getAccessPathRoot(const ExprNode *expr) {
   while (true) {
     if (auto *attr = dyn_cast<AttributeRefNode>(expr))
       expr = attr->base;
@@ -2814,26 +2815,9 @@ static StringRef getAccessPathRootName(const ExprNode *expr) {
     else
       break;
   }
-  if (auto *declRef = dyn_cast<DeclRefNode>(expr))
-    return declRef->spelling;
-  if (expr->kind == ExprNode::kSelfLiteral)
-    return "self";
-  return {};
-}
-
-// Return whether this is a field path rooted in the `Self` expression.
-static bool isProjectedSelfPath(const ExprNode *expr) {
-  while (auto *paren = dyn_cast<ParenNode>(expr))
-    expr = paren->subExpr;
-
-  bool hasProjection = false;
-  while (auto *attr = dyn_cast<AttributeRefNode>(expr)) {
-    hasProjection = true;
-    expr = attr->base;
-    while (auto *paren = dyn_cast<ParenNode>(expr))
-      expr = paren->subExpr;
-  }
-  return hasProjection && expr->kind == ExprNode::kSelfLiteral;
+  return isa<DeclRefNode>(expr) || expr->kind == ExprNode::kSelfLiteral
+             ? expr
+             : nullptr;
 }
 
 /// Type check the source access specifications in `argList.refinedAccesses`
@@ -2857,23 +2841,24 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
   for (const ParsedOriginAccess &parsed : argList.refinedAccesses) {
     // Verify that it is syntactically valid so we can reject invalid cases with
     // a good error message.
-    StringRef rootName = getAccessPathRootName(parsed.originExpr);
-    if (rootName.empty()) {
+    const ExprNode *pathRoot = getAccessPathRoot(parsed.originExpr);
+    if (!pathRoot) {
       shared.emitError(parsed.originExpr->getLoc(),
                        "access origin must be a name or field path");
       continue;
     }
-    bool isProjectedSelf = isProjectedSelfPath(parsed.originExpr);
     // Result slots are not in the expression scope, so reject an `out`
-    // argument here before resolving its name. A projected `Self` path may
-    // instead name an origin parameter, which is resolved below.
-    if (!isProjectedSelf &&
-        argList.resultArg.convention == ParsedArgument::kConventionOut &&
-        argList.resultArg.name && argList.resultArg.name.strref() == rootName) {
-      shared.emitError(parsed.loc, "'out' arguments cannot have refined access "
-                                   "specifications");
-      continue;
-    }
+    // argument here before resolving its name. `Self` is a type expression,
+    // so `Self.origin` does not refer to an out `self` result slot.
+    if (auto *declRef = dyn_cast<DeclRefNode>(pathRoot))
+      if (argList.resultArg.convention == ParsedArgument::kConventionOut &&
+          argList.resultArg.name &&
+          argList.resultArg.name.strref() == declRef->spelling) {
+        shared.emitError(
+            parsed.loc,
+            "'out' arguments cannot have refined access specifications");
+        continue;
+      }
 
     TypedAttr origin;
     // An access path may name a value field, an explicit origin parameter, or
@@ -2896,14 +2881,18 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
       continue;
     }
 
-    std::optional<size_t> namedArgumentIndex;
-    // A path rooted in an argument name identifies that argument directly.
-    for (auto [idx, arg] : llvm::enumerate(argList.parsedArgs)) {
-      if (arg.name && arg.name.strref() == rootName) {
-        namedArgumentIndex = idx;
-        break;
-      }
-    }
+    TypedAttr root = OriginMutCastAttr::strip(origin);
+    while (auto field = dyn_cast<OriginFieldAttr>(root))
+      root = OriginMutCastAttr::strip(field.getBase());
+
+    // Only an argument's outer reference denotes its storage. Origins inside
+    // the argument's value are independent function parameters, even when the
+    // source path starts with an argument expression such as `self.origin`.
+    SmallVector<size_t> storageArguments;
+    for (auto [index, argType] : llvm::enumerate(fullArgTypes))
+      if (auto refType = dyn_cast<RefType>(argType);
+          refType && isEqualCanon(refType.getOrigin(), root))
+        storageArguments.push_back(index);
 
     auto argumentContainsOrigin = [&](Type argType) {
       SmallVector<TypedAttr> argumentOrigins =
@@ -2912,48 +2901,47 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
         return isUnspecializedOriginWithin(origin, argumentOrigin);
       });
     };
-    if (!namedArgumentIndex &&
-        llvm::none_of(fullArgTypes, argumentContainsOrigin)) {
+    if (llvm::none_of(fullArgTypes, argumentContainsOrigin)) {
       shared.emitError(parsed.originExpr->getLoc(),
                        "access origin is not reachable through any argument");
       continue;
     }
 
-    // `Self.origin` names a generic origin parameter, not storage belonging to
-    // the implicit `self` argument. Other paths rooted in an argument remain
-    // subject to that argument's convention restrictions.
-    bool isSelfOriginParameter =
-        isProjectedSelf && !getImplicitAccessRoot(origin);
-    if (namedArgumentIndex && !isSelfOriginParameter) {
-      auto &argument = argList.parsedArgs[*namedArgumentIndex];
+    bool invalidStorageArgument = false;
+    for (size_t argumentIndex : storageArguments) {
+      auto &argument = argList.parsedArgs[argumentIndex];
       if (argument.convention == ParsedArgument::kConventionVar) {
         shared.emitError(parsed.loc,
                          "'var' arguments are always mutable and cannot have "
                          "refined access specifications");
-        continue;
-      }
-      if (argument.convention == ParsedArgument::kConventionByRefResult) {
+        invalidStorageArgument = true;
+      } else if (argument.convention ==
+                 ParsedArgument::kConventionByRefResult) {
         shared.emitError(
             parsed.loc,
             "'out' arguments cannot have refined access specifications");
-        continue;
-      }
-      if (argument.variadicKind != VariadicKind::None) {
+        invalidStorageArgument = true;
+      } else if (argument.variadicKind != VariadicKind::None) {
         shared.emitError(parsed.loc,
                          "variadic arguments and packs cannot have refined "
                          "access specifications");
-        continue;
+        invalidStorageArgument = true;
       }
+      if (invalidStorageArgument)
+        break;
     }
+    if (invalidStorageArgument)
+      continue;
 
-    // Refinements may only narrow the default access of the reference origin.
+    // A storage refinement may only narrow every argument that uses that
+    // origin directly. Embedded origins are independent of their containers'
+    // argument conventions.
     bool expandsDefault =
         parsed.kind == ParsedOriginAccess::Mutable &&
-        llvm::any_of(llvm::enumerate(fullArgTypes), [&](auto indexed) {
+        llvm::any_of(storageArguments, [&](size_t argumentIndex) {
           auto defaultAccess = getDefaultArgumentAccess(
-              argList.parsedArgs[indexed.index()].kgenConvention);
-          return argumentContainsOrigin(indexed.value()) && defaultAccess &&
-                 !*defaultAccess;
+              argList.parsedArgs[argumentIndex].kgenConvention);
+          return defaultAccess && !*defaultAccess;
         });
     if (expandsDefault) {
       shared.emitError(
@@ -2965,9 +2953,6 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
     // Field projections share one replacement root. Explicit origin
     // parameters naturally remain their own roots, even when several
     // arguments carry them.
-    TypedAttr root = OriginMutCastAttr::strip(origin);
-    while (auto field = dyn_cast<OriginFieldAttr>(root))
-      root = OriginMutCastAttr::strip(field.getBase());
     auto setIt = llvm::find_if(sets, [&](const AccessSet &set) {
       return isEqualCanon(set.root, root);
     });
@@ -2990,14 +2975,14 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
       continue;
     }
 
-    if (namedArgumentIndex) {
-      auto defaultAccess = getDefaultArgumentAccess(
-          argList.parsedArgs[*namedArgumentIndex].kgenConvention);
-      auto argumentType = dyn_cast<RefType>(fullArgTypes[*namedArgumentIndex]);
+    if (!storageArguments.empty() && isEqualCanon(root, origin)) {
       bool specifiesMutable = parsed.kind == ParsedOriginAccess::Mutable;
-      if (defaultAccess && parsed.kind != ParsedOriginAccess::None &&
-          *defaultAccess == specifiesMutable && argumentType &&
-          isEqualCanon(argumentType.getOrigin(), origin))
+      if (parsed.kind != ParsedOriginAccess::None &&
+          llvm::all_of(storageArguments, [&](size_t argumentIndex) {
+            auto defaultAccess = getDefaultArgumentAccess(
+                argList.parsedArgs[argumentIndex].kgenConvention);
+            return defaultAccess && *defaultAccess == specifiesMutable;
+          }))
         shared.emitWarning(
             parsed.loc,
             "access specification is redundant with the argument's default "
