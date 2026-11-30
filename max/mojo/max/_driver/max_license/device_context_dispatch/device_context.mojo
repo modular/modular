@@ -76,12 +76,14 @@ from max._driver.max_license.hal.plugin_spec import (
 )
 from max._plugin import MaxPluginForTarget
 from max._driver.max_license.hal._machine import DeviceRef, DeviceSpec
+from max._driver.max_license.hal._plugin.cuda.cuda_plugin import (
+    _supports_cluster_launch,
+)
 from max.gpu.host import (
     ClusterExecutionConfig,
     ClusterLaunchConfig,
     GridBlockLaunchConfig,
 )
-from max.gpu.host.launch_config import _supports_cluster_launch
 from max.gpu.host.nvidia.launch_config import (
     _CLUSTER_DIM_ATTRIBUTE_ERROR,
     _holds_cluster_dim_attribute,

@@ -36,32 +36,10 @@ with DeviceContext() as ctx:
 ```
 """
 
-from std.sys.info import CompilationTarget
-
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
 )
 from ._legacy.dim import Dim
-
-
-def _supports_cluster_launch[target: CompilationTarget]() -> Bool:
-    """Returns whether a target can launch thread block clusters.
-
-    True on sm_90, sm_100, sm_101, sm_103 and sm_110. sm_120 and sm_121 are
-    left out to match the HAL per-target configurations, not for lack of
-    hardware support.
-
-    Parameters:
-        target: The compilation target to check.
-
-    Returns:
-        True if `target` supports cluster launch.
-    """
-    return (
-        target._is_sm_9x()
-        or target._has_blackwell_tcgen05()
-        or target._is_sm_110x()
-    )
 
 
 trait ExecutionConfig:
