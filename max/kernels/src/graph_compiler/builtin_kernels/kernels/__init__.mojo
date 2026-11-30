@@ -450,7 +450,7 @@ def max_pool_shape(
     strides: Some[TileTensorable],
     dilations: Some[TileTensorable],
     paddings: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.max_pool` graph op.
 
     Args:
@@ -478,15 +478,13 @@ def max_pool_shape(
         and type_of(dilations).dtype == type_of(filter).dtype
         and type_of(paddings).dtype == type_of(filter).dtype
     ), "filter, strides, dilations, and paddings must share a dtype"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            pool_shape(
-                input.to_tile_tensor(),
-                filter.to_tile_tensor(),
-                strides.to_tile_tensor(),
-                dilations.to_tile_tensor(),
-                paddings.to_tile_tensor(),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        pool_shape(
+            input.to_tile_tensor(),
+            filter.to_tile_tensor(),
+            strides.to_tile_tensor(),
+            dilations.to_tile_tensor(),
+            paddings.to_tile_tensor(),
         )
     )
 
@@ -535,7 +533,7 @@ def max_pool_ceil_mode_true_shape(
     strides: Some[TileTensorable],
     dilations: Some[TileTensorable],
     paddings: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.max_pool_ceil_mode_true` graph op.
 
     Args:
@@ -563,15 +561,13 @@ def max_pool_ceil_mode_true_shape(
         and type_of(dilations).dtype == type_of(filter).dtype
         and type_of(paddings).dtype == type_of(filter).dtype
     ), "filter, strides, dilations, and paddings must share a dtype"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            pool_shape_ceil(
-                input.to_tile_tensor(),
-                filter.to_tile_tensor(),
-                strides.to_tile_tensor(),
-                dilations.to_tile_tensor(),
-                paddings.to_tile_tensor(),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        pool_shape_ceil(
+            input.to_tile_tensor(),
+            filter.to_tile_tensor(),
+            strides.to_tile_tensor(),
+            dilations.to_tile_tensor(),
+            paddings.to_tile_tensor(),
         )
     )
 
@@ -625,7 +621,7 @@ def non_maximum_suppression_shape(
     max_output_boxes_per_class: Int64,
     iou_threshold: Float32,
     score_threshold: Float32,
-) -> IndexList[2]:
+) -> Coord[Int, Int]:
     """Computes the output shape for the `mo.non_maximum_suppression` graph op.
 
     Args:
@@ -642,7 +638,7 @@ def non_maximum_suppression_shape(
             with score below this value are filtered out.
 
     Returns:
-        Two-element `IndexList` of shape `(num_selected_boxes, 3)`.
+        Two-element `Coord` of shape `(num_selected_boxes, 3)`.
     """
     comptime assert type_of(boxes).rank == 3, "boxes must be rank 3"
     comptime assert type_of(scores).rank == 3, "scores must be rank 3"
@@ -653,14 +649,12 @@ def non_maximum_suppression_shape(
     var iou_threshold_float = iou_threshold
     var score_threshold_float = score_threshold
 
-    return coord_to_index_list(
-        non_max_suppression_shape_func(
-            boxes.to_tile_tensor(),
-            scores.to_tile_tensor().bitcast[type_of(boxes).dtype](),
-            max_output_boxes_int,
-            iou_threshold_float,
-            score_threshold_float,
-        )
+    return non_max_suppression_shape_func(
+        boxes.to_tile_tensor(),
+        scores.to_tile_tensor().bitcast[type_of(boxes).dtype](),
+        max_output_boxes_int,
+        iou_threshold_float,
+        score_threshold_float,
     )
 
 
@@ -805,7 +799,7 @@ struct RepeatInterleave:
 @extensibility.register_shape_function("repeat_interleave")
 def repeat_interleave_kernel_shape(
     input: Some[Tensor], repeats: Some[TileTensorable], axis: Scalar
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `repeat_interleave` graph op.
 
     Args:
@@ -822,13 +816,11 @@ def repeat_interleave_kernel_shape(
     comptime assert axis.dtype.is_integral(), "axis value must be integer type"
     comptime assert type_of(repeats).rank == 1, "repeats must be rank 1"
 
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            repeat_interleave_shape(
-                input.shape(),
-                repeats.to_tile_tensor(),
-                Int(normalize_neg_index(axis, type_of(input).rank)),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        repeat_interleave_shape(
+            input.shape(),
+            repeats.to_tile_tensor(),
+            Int(normalize_neg_index(axis, type_of(input).rank)),
         )
     )
 
@@ -1166,7 +1158,7 @@ def fold_kernel_shape[
     input: Some[Tensor],
     output_size: Some[TileTensorable],
     kernel_size: Some[TileTensorable],
-) raises -> IndexList[4]:
+) raises -> Coord[Int, Int, Int, Int]:
     """Computes the output shape for the `fold` graph op.
 
     Parameters:
@@ -1199,14 +1191,10 @@ def fold_kernel_shape[
     var kernel_size_tt = kernel_size.to_tile_tensor()
     var output_size_tuple = (Int(output_size_tt[0]), Int(output_size_tt[1]))
     var kernel_size_tuple = (Int(kernel_size_tt[0]), Int(kernel_size_tt[1]))
-    return coord_to_index_list(
-        fold_shape(
-            rebind[DynamicCoord[.int64, 3]](
-                input.shape().make_dynamic[.int64]()
-            ),
-            output_size_tuple,
-            kernel_size_tuple,
-        )
+    return fold_shape(
+        rebind[DynamicCoord[.int64, 3]](input.shape().make_dynamic[.int64]()),
+        output_size_tuple,
+        kernel_size_tuple,
     )
 
 
@@ -3409,17 +3397,15 @@ struct PackConvTransposeFilterShape:
 @extensibility.register_shape_function("pack_conv_transpose_filter_shape")
 def pack_conv_transpose_filter_shape_shape(
     filter_buf: Some[TileTensorable],
-) -> IndexList[type_of(filter_buf).rank + 1]:
+) -> DynamicCoord[.int, type_of(filter_buf).rank + 1]:
     """Computes the output shape for the `pack_conv_transpose_filter_shape` graph op.
 
     Args:
         filter_buf: Input transposed-convolution filter tensor whose packed
             output shape is computed.
     """
-    return rebind[IndexList[type_of(filter_buf).rank + 1]](
-        coord_to_index_list(
-            pack_filter_shape_conv_transpose(filter_buf.to_tile_tensor(), 1)
-        )
+    return rebind[DynamicCoord[.int, type_of(filter_buf).rank + 1]](
+        pack_filter_shape_conv_transpose(filter_buf.to_tile_tensor(), 1)
     )
 
 

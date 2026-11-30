@@ -40,9 +40,9 @@ from layout import (
     DefaultEngine,
     TileTensor,
     UNKNOWN_VALUE,
-    coord_to_index_list,
     row_major,
 )
+from layout.coord import DynamicCoord
 from linalg.bmm import batched_matmul, batched_matmul_shape
 from linalg.fp8_quantization import matmul_dynamic_scaled_fp8
 from linalg.block_scaled_quantization import block_scaled_matmul
@@ -132,7 +132,6 @@ from std.logger import Logger
 comptime logger = Logger()
 
 from max.algorithm.functional import elementwise
-from std.utils import IndexList
 from std.utils.numerics import get_accum_type
 
 # ===-----------------------------------------------------------------------===#
@@ -691,7 +690,7 @@ struct BatchMatmulGPU:
 @extensibility.register_shape_function("mo.batch_matmul")
 def batch_matmul_shape(
     a: Some[TileTensorable], b: Some[TileTensorable]
-) raises -> IndexList[type_of(a).rank]:
+) raises -> DynamicCoord[.int, type_of(a).rank]:
     """Computes the output shape for the `mo.batch_matmul` graph op.
 
     Args:
@@ -704,13 +703,9 @@ def batch_matmul_shape(
     comptime assert (
         type_of(a).rank == type_of(b).rank
     ), "a and b must share a rank"
-    return rebind[IndexList[type_of(a).rank]](
-        coord_to_index_list(
-            batched_matmul_shape[type_of(a).rank](
-                a.to_tile_tensor(),
-                b.to_tile_tensor(),
-            )
-        )
+    return batched_matmul_shape[type_of(a).rank](
+        a.to_tile_tensor(),
+        b.to_tile_tensor(),
     )
 
 
@@ -2516,7 +2511,7 @@ def pack_matmul_b_shape_func_shape[
     c_type: DType,
     c_shape: Coord,
     transpose_in_0: Bool,
-](b_input: Some[TileTensorable]) -> IndexList[2]:
+](b_input: Some[TileTensorable]) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `pack_matmul_b_shape_func` graph op.
 
     Parameters:
@@ -2543,13 +2538,11 @@ def pack_matmul_b_shape_func_shape[
     var kernel_type_m = 0
     comptime if a_shape.element_types[0].is_static_value:
         kernel_type_m = Int(a_shape[0])
-    return coord_to_index_list(
-        pack_matmul_b_shape_func[
-            a_type,
-            c_type,
-            transpose_in_0,
-        ](b_input.to_tile_tensor().as_imm(), kernel_type_m)
-    )
+    return pack_matmul_b_shape_func[
+        a_type,
+        c_type,
+        transpose_in_0,
+    ](b_input.to_tile_tensor().as_imm(), kernel_type_m)
 
 
 @extensibility.register("matmul.dynamic_scaled_fp8")

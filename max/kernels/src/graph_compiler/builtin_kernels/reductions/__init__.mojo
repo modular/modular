@@ -80,7 +80,12 @@ comptime logger = Logger()
 """Logger for the reductions module."""
 
 from std.utils import IndexList
-from std.utils.coord import ComptimeInt, Coord, coord_to_index_list
+from std.utils.coord import (
+    ComptimeInt,
+    Coord,
+    DynamicCoord,
+    coord_to_index_list,
+)
 from layout import UNKNOWN_VALUE
 from std.utils.index import Index
 
@@ -249,18 +254,16 @@ struct ArgNonZero:
 
 
 @extensibility.register_shape_function("mo.arg_nonzero")
-def arg_nonzero_shape(input_buffer: Some[TileTensorable]) -> IndexList[2]:
+def arg_nonzero_shape(input_buffer: Some[TileTensorable]) -> Coord[Int, Int]:
     """Computes the output shape for the `mo.arg_nonzero` graph op.
 
     Args:
         input_buffer: Input tensor whose nonzero element indices are returned.
 
     Returns:
-        The output shape as a rank-2 `IndexList` of nonzero element indices.
+        The two-element output shape of the nonzero element indices.
     """
-    return coord_to_index_list(
-        arg_nonzero.arg_nonzero_shape(input_buffer.to_tile_tensor())
-    )
+    return arg_nonzero.arg_nonzero_shape(input_buffer.to_tile_tensor())
 
 
 @extensibility.register("reduction.row_mean_of_squares")
@@ -1331,7 +1334,7 @@ def bottom_k_shape(
     k: Scalar,
     axis: Scalar,
     sorted: Scalar[.bool],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.bottom_k` graph op.
 
     Args:
@@ -1343,13 +1346,11 @@ def bottom_k_shape(
     Returns:
         The output shape after selecting the bottom-k values along `axis`.
     """
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            top_k_shape_impl(
-                input.to_tile_tensor(),
-                Int(k),
-                Int(axis),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        top_k_shape_impl(
+            input.to_tile_tensor(),
+            Int(k),
+            Int(axis),
         )
     )
 
@@ -1415,7 +1416,7 @@ def top_k_shape(
     k: Scalar,
     axis: Scalar,
     sorted: Scalar[.bool],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.top_k` graph op.
 
     Args:
@@ -1427,13 +1428,11 @@ def top_k_shape(
     Returns:
         The output shape after selecting the top-k values along `axis`.
     """
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            top_k_shape_impl(
-                input.to_tile_tensor(),
-                Int(k),
-                Int(axis),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        top_k_shape_impl(
+            input.to_tile_tensor(),
+            Int(k),
+            Int(axis),
         )
     )
 
