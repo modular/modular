@@ -81,7 +81,7 @@ _MIN_CLIENT_API_LEVEL = 1
 
 
 class DkvClientTooOldError(RuntimeError):
-    """The installed dkv_connector extension predates what this shim calls."""
+    """The installed ``dkv_connector`` extension lacks the API this shim requires."""
 
 
 def _require_client_api_level(client_cls: type) -> None:
@@ -1416,7 +1416,7 @@ class DKVConnector(KVConnector):
         params: KVCacheParamInterface,
         sequence_major_striping: bool = False,
     ) -> None:
-        """Constructs and admits one dKV Rust client per DP replica.
+        """Constructs and admits one dKV client per leaf and data-parallel replica.
 
         Args:
             leaves: Mapping from leaf identity to attention group.
@@ -1425,17 +1425,22 @@ class DKVConnector(KVConnector):
             devices: The pipeline's flat, ordered device list across replicas.
             params: KV-cache parameters, folded into the tenant store's layout
                 ``kv_config_hash``.
-            sequence_major_striping: Targets new blocks with equal placement
-                keys to one dKV region per TP shard. Deduplicated blocks keep
-                their stored locations. Advertises this in the handshake.
+            sequence_major_striping: Whether dKV targets new blocks with equal
+                placement keys to one dKV region per tensor-parallel shard.
+                Deduplicated blocks keep their stored locations. The Rust
+                client advertises this setting in the handshake. Defaults to
+                ``False``.
 
         Raises:
-            ValueError: If either operator-injected variable is missing —
-                ``MODULAR_NIXL_TRANSFER_BACKEND`` (dKV auto-selects no
-                transport) or ``MODULAR_DKV_TENANT_ID`` (dKV has no
-                default/legacy single-tenant path, so it fails model load
-                rather than silently keying an unfenced shared store). Both are
-                checked in one pass, so a pod missing both is told about both.
+            DkvClientTooOldError: If the installed ``dkv_connector`` extension
+                has no ``API_LEVEL`` or its value is below
+                ``_MIN_CLIENT_API_LEVEL``.
+            ValueError: If a connector argument or environment variable is
+                invalid. This includes an empty or unsupported leaf tree,
+                mismatched replica KV memory, an unsupported NIXL transport,
+                and missing ``MODULAR_NIXL_TRANSFER_BACKEND`` or
+                ``MODULAR_DKV_TENANT_ID``. The constructor reports missing
+                operator variables together.
         """
         # First, and before the deferred import below: this is a pure check on
         # the leaf tree, it is the cheapest thing here, and an unsupported tree

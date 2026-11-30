@@ -42,6 +42,7 @@ Base classes
    :template: autosummary/class.rst
 
    Module
+   ModuleDict
    ModuleList
    PinnedDeviceTensor
    Sequential

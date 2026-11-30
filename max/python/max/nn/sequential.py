@@ -80,12 +80,11 @@ class ModuleList(list[T], Module[[Tensor], Tensor]):
 
 
 class ModuleDict(dict[str, T], Module[[Tensor], Tensor]):
-    """A ``Module`` subclass which is locally a dict container.
+    """A :class:`Module` subclass that stores child modules by string key.
 
-    ``ModuleDict`` instances use their keys as the names of their submodules
-    for the purposes of qualified paths, so a module built from a subset of
-    a larger one, such as one pipeline stage's layers, keeps the paths the
-    whole one has.
+    The keys become child names in qualified paths. A pipeline stage that
+    selects a subset of a complete model's layers keeps each layer's qualified
+    path unchanged.
 
     For example:
 
