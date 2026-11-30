@@ -28,7 +28,7 @@ from max.pipelines.lib.interfaces.pipeline_model import (
 from max.pipelines.speculative.config import SpeculativeConfig
 from transformers import AutoConfig
 
-from ..inkling_modulev3.arch_config import (
+from ..inkling.arch_config import (
     GLOBAL_ATTENTION,
     LOCAL_ATTENTION,
     InklingArchConfig,

@@ -31,10 +31,10 @@ from .tokenizer import InklingTokenizer
 from .tool_parser import (
     InklingToolParser,  # noqa: F401  registers "inkling"
 )
-from .weight_adapters import inkling_modulev3_weight_rules
+from .weight_adapters import inkling_weight_rules
 
-inkling_modulev3_arch = SupportedArchitecture(
-    name="InklingForConditionalGeneration_ModuleV3",
+inkling_arch = SupportedArchitecture(
+    name="InklingForConditionalGeneration",
     task=PipelineTask.TEXT_GENERATION,
     input_modalities={InputModality.TEXT, InputModality.IMAGE},
     example_repo_ids=["thinkingmachines/Inkling"],
@@ -50,7 +50,7 @@ inkling_modulev3_arch = SupportedArchitecture(
     context_type=TextAndVisionContext,
     config=InklingConfig,
     tool_parser="inkling",
-    weight_rules=inkling_modulev3_weight_rules,
+    weight_rules=inkling_weight_rules,
     use_weight_rules=True,
     multi_gpu_supported=True,
     supports_device_graph_capture=True,

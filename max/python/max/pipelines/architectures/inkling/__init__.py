@@ -16,7 +16,7 @@
 A text-and-vision model with KV cache and short-convolution state.
 """
 
-from .arch import inkling_modulev3_arch
+from .arch import inkling_arch
 from .model_config import InklingConfig
 
-__all__ = ["InklingConfig", "inkling_modulev3_arch"]
+__all__ = ["InklingConfig", "inkling_arch"]

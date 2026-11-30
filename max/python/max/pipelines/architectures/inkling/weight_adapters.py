@@ -40,7 +40,7 @@ def _checkpoint_rules() -> Sequence[WeightRule]:
     )
 
 
-def inkling_modulev3_weight_rules(
+def inkling_weight_rules(
     huggingface_config: PretrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns rules for the registered decoder and vision modules."""

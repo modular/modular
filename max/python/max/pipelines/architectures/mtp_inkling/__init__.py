@@ -12,11 +12,11 @@
 # ===----------------------------------------------------------------------=== #
 """Inkling's MTP depths for the ModuleV3 target."""
 
-from .arch import mtp_inkling_modulev3_draft_arch
+from .arch import mtp_inkling_draft_arch
 from .draft import InklingMTPDraft, mtp_draft_registration
 
 __all__ = [
     "InklingMTPDraft",
     "mtp_draft_registration",
-    "mtp_inkling_modulev3_draft_arch",
+    "mtp_inkling_draft_arch",
 ]

@@ -75,7 +75,7 @@ from max.pipelines.architectures.gemma4.vision_model.vision_model import (
     Gemma4VisionModel,
 )
 from max.pipelines.architectures.gemma4_modulev3.modules import Gemma4Decoder
-from max.pipelines.architectures.inkling_modulev3.modules import InklingVision
+from max.pipelines.architectures.inkling.modules import InklingVision
 from max.pipelines.architectures.lfm2_vl.model_config import (
     ATTN_CACHE_KEY as LFM2_VL_ATTN_CACHE_KEY,
 )

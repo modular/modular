@@ -8,7 +8,7 @@ filegroup(
 )
 
 modular_py_library(
-    name = "inkling_modulev3",
+    name = "inkling",
     srcs = glob(["**/*.py"]),
     data = [
         "formatspec.json",

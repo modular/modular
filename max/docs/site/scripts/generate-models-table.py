@@ -239,19 +239,20 @@ def _relative_import_modules(tree: ast.Module, package_dir: Path) -> list[Path]:
 
 
 def _resolve_class_collections(
-    tree: ast.Module,
+    trees: list[ast.Module],
 ) -> dict[str, dict[str, list[str]]]:
     """Map ``{class_name: {attr: [str, ...]}}`` for class-level set/list
-    constants in a ``model_config.py``.
+    constants in the given modules.
 
     Lets an ``arch.py`` registration that passes
     ``supported_encodings=<Arch>Config.SUPPORTED_ENCODINGS`` (a class-attribute
-    reference) resolve to the underlying values. Same-file base-class constants
-    are merged into subclasses so inherited constants resolve too.
+    reference) resolve to the underlying values. Base-class constants from any
+    of the modules are merged into subclasses, so a constant inherited from a
+    class in another file resolves too.
     """
     raw: dict[str, dict[str, list[str]]] = {}
     bases: dict[str, list[str]] = {}
-    for node in ast.iter_child_nodes(tree):
+    for node in (n for tree in trees for n in ast.iter_child_nodes(tree)):
         if not isinstance(node, ast.ClassDef):
             continue
         attrs: dict[str, list[str]] = {}
@@ -293,6 +294,11 @@ def _resolve_class_collections(
 def _parse_optional(path: Path) -> ast.Module | None:
     """Parse a Python file to an AST module, or ``None`` if it doesn't exist."""
     return ast.parse(path.read_text()) if path.exists() else None
+
+
+def _parse_modules(paths: list[Path]) -> list[ast.Module]:
+    """Parse the paths that exist, skipping the others."""
+    return [tree for path in paths if (tree := _parse_optional(path))]
 
 
 def _derived_arch_row(
@@ -366,20 +372,22 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
     module_collections = _resolve_module_level_collections(tree)
     # Config classes (and their SUPPORTED_ENCODINGS constants) may live in
     # arch.py itself (diffusion arches) or the sibling model_config.py.
-    class_collections: dict[str, dict[str, list[str]]] = {}
-    for class_tree in (
-        tree,
-        _parse_optional(arch_path.parent / "model_config.py"),
-        # An arch that reuses another architecture's config (mtp_qwen3_5 on
-        # qwen3_5) names it through a relative import, so the constant is in
-        # neither file above and the encodings column would render empty.
-        *(
-            _parse_optional(module)
-            for module in _relative_import_modules(tree, arch_path.parent)
-        ),
-    ):
-        if class_tree is not None:
-            class_collections.update(_resolve_class_collections(class_tree))
+    model_config = _parse_optional(arch_path.parent / "model_config.py")
+    class_trees = [tree]
+    if model_config is not None:
+        class_trees.append(model_config)
+        # The config class may inherit the constant from a base class in
+        # another module (InklingConfig from arch_config.InklingArchConfig).
+        class_trees += _parse_modules(
+            _relative_import_modules(model_config, arch_path.parent)
+        )
+    # An arch that reuses another architecture's config (mtp_qwen3_5 on
+    # qwen3_5) names it through a relative import, so the constant is in
+    # neither file above and the encodings column would render empty.
+    class_trees += _parse_modules(
+        _relative_import_modules(tree, arch_path.parent)
+    )
+    class_collections = _resolve_class_collections(class_trees)
     results: list[dict[str, Any]] = []
 
     for node in ast.iter_child_nodes(tree):

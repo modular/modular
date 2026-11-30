@@ -15,7 +15,7 @@
 from max.pipelines.lib.registration_draft import DraftRegistration
 from max.tensor import default_dtype
 
-from ..inkling_modulev3.mtp import InklingMultiTokenPredictor
+from ..inkling.mtp import InklingMultiTokenPredictor
 from .model_config import (
     MTPInklingDraftArchConfig,
     configure_mtp_draft,

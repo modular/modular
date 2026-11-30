@@ -311,9 +311,9 @@ def register_all_models() -> None:
             "inkling2_dspark_draft_arch",
         ),
         _LazyArch(
-            "InklingForConditionalGeneration_ModuleV3",
-            ".inkling_modulev3",
-            "inkling_modulev3_arch",
+            "InklingForConditionalGeneration",
+            ".inkling",
+            "inkling_arch",
         ),
         _LazyArch("InternVLChatModel", ".internvl", "internvl_arch"),
         _LazyArch(
@@ -392,9 +392,9 @@ def register_all_models() -> None:
             "glm5_1_mtp_draft_arch",
         ),
         _LazyArch(
-            "MTPInklingDraftModel_ModuleV3",
-            ".mtp_inkling_modulev3",
-            "mtp_inkling_modulev3_draft_arch",
+            "MTPInklingDraftModel",
+            ".mtp_inkling",
+            "mtp_inkling_draft_arch",
         ),
         _LazyArch(
             "MTPQwen3_5DraftModel", ".mtp_qwen3_5", "mtp_qwen3_5_draft_arch"

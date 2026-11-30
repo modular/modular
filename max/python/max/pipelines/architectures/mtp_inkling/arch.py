@@ -17,8 +17,8 @@ from max.pipelines.context import TextAndVisionContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import PipelineTask
 
-from ..inkling_modulev3.arch_config import InklingArchConfig
-from ..inkling_modulev3.tokenizer import InklingTokenizer
+from ..inkling.arch_config import InklingArchConfig
+from ..inkling.tokenizer import InklingTokenizer
 from .draft import InklingMTPDraft, mtp_draft_registration
 from .model_config import (
     MTPInklingDraftArchConfig,
@@ -26,12 +26,12 @@ from .model_config import (
 )
 from .weight_adapters import inkling_mtp_weight_rules
 
-__all__ = ["mtp_inkling_modulev3_draft_arch"]
+__all__ = ["mtp_inkling_draft_arch"]
 
 # The MTP depths ship in the target's checkpoint, which has no config of its
 # own, so spec decoding names this architecture from the target's.
-mtp_inkling_modulev3_draft_arch = SupportedArchitecture(
-    name="MTPInklingDraftModel_ModuleV3",
+mtp_inkling_draft_arch = SupportedArchitecture(
+    name="MTPInklingDraftModel",
     task=PipelineTask.TEXT_GENERATION,
     example_repo_ids=["thinkingmachines/Inkling"],
     default_encoding=InklingArchConfig.DEFAULT_ENCODING,
