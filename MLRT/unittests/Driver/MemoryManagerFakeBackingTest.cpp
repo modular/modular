@@ -438,4 +438,48 @@ TEST_F(MemoryManagerFakeBackingTest, RefusedMapRollsBackAndIsUnaccounted) {
   EXPECT_NO_ERR(root.free(block));
 }
 
+// Reclaim takes the highest free pages, so the low pages allocations reuse
+// stay mapped: backing one region must not make the next allocation in a low
+// hole unmap and map again.
+TEST_F(MemoryManagerFakeBackingTest, ReclaimKeepsLowFreePagesMapped) {
+  createManager(vmmOptions(/*budgetPages=*/6));
+  MemoryManagerFreeList &root = *mm_->freeList();
+  ASSIGN_NO_ERR(void *, a, root.allocate(kPage, kSync));
+  ASSIGN_NO_ERR(void *, hole, root.allocate(2 * kPage, kSync));
+  ASSIGN_NO_ERR(void *, c, root.allocate(kPage, kSync));
+  EXPECT_NO_ERR(root.free(hole));
+  EXPECT_NO_ERR(mm_->preBackForCapture());
+  ASSERT_EQ(vmm_->liveMappings(), 6u);
+
+  // Too big for the hole, so it lands past `c` and needs one more page than
+  // is mapped there: reclaim takes one of the hole's two pages.
+  ASSIGN_NO_ERR(void *, d, root.allocate(3 * kPage, kSync));
+  EXPECT_NE(vmm_->handleAt(hole), 0u);
+  const size_t unmaps = vmm_->unmapCount();
+  ASSIGN_NO_ERR(void *, again, root.allocate(kPage, kSync));
+  EXPECT_EQ(again, hole);
+  EXPECT_EQ(vmm_->unmapCount(), unmaps);
+  for (void *p : {a, c, d, again})
+    EXPECT_NO_ERR(root.free(p));
+}
+
+// Memory another stream freed, once its work has run, is free for a capture,
+// though nothing has drained that stream's free list yet.
+TEST_F(MemoryManagerFakeBackingTest, PreBackingTakesFreesWhoseWorkHasRun) {
+  createManager(vmmOptions(/*budgetPages=*/4));
+  Child &eager = addChild("eager");
+  Child &capture = addChild("capture");
+  ASSIGN_NO_ERR(void *, scratch, eager.list->allocate(4 * kPage, kSync));
+  EXPECT_NO_ERR(eager.list->free(scratch));
+  eager.stream->runAll();
+
+  EXPECT_NO_ERR(mm_->preBackForCapture());
+  capture.stream->capturing = true;
+  ASSIGN_NO_ERR(void *, workspace, capture.list->allocate(4 * kPage, kSync));
+  capture.stream->capturing = false;
+  EXPECT_NO_ERR(capture.list->free(workspace));
+  capture.stream->runAll();
+  EXPECT_NO_ERR(mm_->drainCompletedFrees());
+}
+
 } // namespace

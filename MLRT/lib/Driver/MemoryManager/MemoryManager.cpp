@@ -2097,7 +2097,12 @@ size_t MemoryManager::reclaimMappedGranules(Chunk *c, size_t count) {
   const size_t ps = c->pageSize_;
   char *base = static_cast<char *>(c->base_);
   size_t reclaimed = 0;
-  for (size_t i = 0; i < c->granuleBacked_.size() && reclaimed < count; ++i) {
+  // Highest addresses first. Allocations and pre-backing land low, so the
+  // pages eager work keeps reusing stay mapped; taking them from the bottom
+  // makes the next allocation there unmap another page to map it back.
+  const size_t n = c->granuleBacked_.size();
+  for (size_t k = 0; k < n && reclaimed < count; ++k) {
+    const size_t i = n - 1 - k;
     // Reclaim only granules that are physically mapped AND safe to unmap (not
     // overlapped by an in-use desc or a non-root-owned free desc whose memory
     // may still be referenced by in-flight GPU work).
@@ -2567,6 +2572,12 @@ ErrorOrSuccess MemoryManager::ensureRegionBacked(Desc *desc) {
 ErrorOrSuccess MemoryManager::preBackForCapture() {
   if (!vmmEnabled_)
     return success();
+  // Frees whose device work has finished sit in per-stream buffers until
+  // something drains them, and an allocation inside the capture window
+  // cannot: it skips the drain while capturing. Drain them now, so memory
+  // that eager work just released is free for the capture. This only polls;
+  // it never waits on work still in flight.
+  (void)drainCompletedFrees();
   std::lock_guard<std::mutex> lock(mu_);
   if (chunks_ == nullptr || !chunks_->vmmBacked_)
     return success();

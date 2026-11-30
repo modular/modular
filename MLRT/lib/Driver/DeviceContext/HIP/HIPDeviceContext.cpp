@@ -2139,13 +2139,16 @@ bool HIPDeviceContext::flushIdleStreamViews() {
     auto &hipView = static_cast<HIPDeviceContext &>(*view);
     if (hipView.isGraphCapturing())
       continue;
-    // A raw stream sync, not `synchronize()`: that also runs the view's event
-    // handlers, which could allocate and re-enter this lock.
-    if (driver_.hipStreamSynchronize(hipView.stream_) != HIPDriver::SUCCESS)
-      continue;
     // Only the ordinary free list: `graphFreeList` backs captured graphs that
     // may still replay.
-    flushed |= hipView.freeList().deferCachedToParent();
+    if (!hipView.freeList().deferCachedToParent())
+      continue;
+    flushed = true;
+    // Sync after the defer: it records an event on the view's stream that
+    // gates the moved blocks, and a drain right after this returns must find
+    // it fired. A raw stream sync, not `synchronize()`: that also runs the
+    // view's event handlers, which could allocate and re-enter this lock.
+    (void)driver_.hipStreamSynchronize(hipView.stream_);
   }
   return flushed;
 }
