@@ -55,7 +55,7 @@ def test_float_to_int_truncates() raises:
 def test_bounds() raises:
     assert_equal(UInt8.max, UInt8(255))
     assert_equal(Int8.min, Int8(-128))
-    assert_equal(Float32.max, inf[DType.float32]())  # MAX is inf for floats
+    assert_equal(Float32.max, inf[DType.float32]())  # max is inf for floats
     assert_true(Float32.max_finite < Float32.max)
     var n = nan[DType.float64]()
     assert_false(n == n)  # nan never equals itself
