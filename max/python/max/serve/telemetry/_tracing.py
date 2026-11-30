@@ -378,7 +378,7 @@ def configure_tracing(settings: Settings, max_links: int | None = None) -> None:
             " OTEL_EXPORTER_OTLP_TRACES_ENDPOINT; not exporting traces."
         )
     else:
-        logger.info(
+        logger.debug(
             "Tracing off; set OTEL_EXPORTER_OTLP_TRACES_ENDPOINT to export"
             " spans."
         )
