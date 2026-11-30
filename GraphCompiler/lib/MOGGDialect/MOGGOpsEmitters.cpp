@@ -107,12 +107,12 @@ LogicalResult CallBuildGraphOp::emitMojo(EmitMojoState &state) {
   // of the device context), and captures the recorded node handle as the op's
   // result.
   KernelDeclOp buildGraphKernelDecl =
-      state.registry.lookupKernelBySymName(getKernelSymName());
+      state.registry.lookupKernelBySymName(getCallee());
 
   KernelDeclAdaptor buildGraphAdaptor(buildGraphKernelDecl);
   if (!buildGraphAdaptor.buildGraphFunction)
     return emitOpError("kernel '")
-           << getKernelSymName() << "' has no 'build_graph' function";
+           << getCallee() << "' has no 'build_graph' function";
 
   // Collect kernel I/Os: DPS outputs, then inputs (mirroring `execute`).
   auto kernelOperands = llvm::map_to_vector(
@@ -408,8 +408,8 @@ LogicalResult FuncOp::emitMojoMOGGABI(EmitMojoState &state) {
   state.file->def(
       getSymNameAttr().str(), /*parameters=*/{}, inputTypes, returnType,
       /*exported=*/false,
-      /*raises=*/isThrows(), /*isAlwaysInline=*/false,
-      [&](const MOGG::FunctionBody &functionBody) {
+      /*raises=*/isThrows(state.moduleSymbolTable),
+      /*isAlwaysInline=*/false, [&](const MOGG::FunctionBody &functionBody) {
         for (auto &&[mlirArg, mojoArg] :
              llvm::zip(getBody().getArguments(), functionBody.arguments))
           state.setMojoValueFor(mlirArg, mojoArg.resolvedName);
@@ -3417,7 +3417,7 @@ LogicalResult CallAsyncOp::emitMojo(EmitMojoState &state) {
 
   // 2. Create async wrapper closure that calls the stub
   SmallVector<MojoValue> stubArgs = getStubCallOperands(state, getOperands());
-  MojoValue stubFunc(getCallee().getSymNameAttr().str());
+  MojoValue stubFunc(getName().str());
 
   // TODO(MOCO-5158): an async closure whose captures are all
   // register-passable is invoked with a pointer to a by-value context.

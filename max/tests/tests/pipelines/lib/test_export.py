@@ -63,6 +63,7 @@ from max._artifact.export import (
     vision_preprocess_modules,
 )
 from max._artifact.kv_cache import (
+    CacheDispatch,
     ContextParallel,
     KVCacheLayout,
     KVCacheQuantization,
@@ -1054,18 +1055,6 @@ def test_a_prefill_budget_past_the_input_capacity_is_refused() -> None:
         pipeline_engine_config(config, _PLAN, prefill_token_budget=4096)
 
 
-def test_engine_config_records_the_capture_cache_bound() -> None:
-    config = _pipeline_config(sampling=SamplingConfig.model_construct())
-    assert pipeline_engine_config(
-        config, _PLAN, capture_cache_bound="bucketed"
-    ).capture == EngineCaptureConfig(
-        max_batch_size=8, prefill_max_tokens=0, cache_bound="bucketed"
-    )
-    assert pipeline_engine_config(config, _PLAN).capture.cache_bound == (
-        "aligned"
-    )
-
-
 @pytest.mark.parametrize("greedy", [False, True])
 def test_engine_config_copies_the_speculative_settings(greedy: bool) -> None:
     config = _pipeline_config(
@@ -1346,11 +1335,46 @@ def test_a_cli_export_for_a_target_needs_a_batch_size(
     assert not exported
 
 
+def test_an_artifact_export_refuses_a_per_row_verify_before_the_build(
+    tmp_path: Path,
+) -> None:
+    class _Built(Exception):
+        pass
+
+    def config(per_row_verify: bool) -> PipelineConfig:
+        return _pipeline_config(
+            sampling=SamplingConfig.model_construct(),
+            speculative=SpeculativeConfig.model_construct(
+                speculative_method="mtp",
+                num_speculative_tokens=3,
+                per_row_verify=per_row_verify,
+            ),
+        )
+
+    registry = export_module.PIPELINE_REGISTRY
+    with (
+        patch.object(
+            ModelManifest,
+            "main_architecture_name",
+            new_callable=PropertyMock,
+            return_value="LlamaForCausalLM",
+        ),
+        patch.object(registry, "retrieve_pipeline_task", side_effect=_Built),
+    ):
+        with pytest.raises(ArtifactError, match="--per-row-verify"):
+            export_module.export_pipeline(config(True), tmp_path / "pipeline")
+        # Without per-row verify the same export goes on to the build.
+        with pytest.raises(_Built):
+            export_module.export_pipeline(config(False), tmp_path / "pipeline")
+
+
 def test_engine_config_records_the_verify_facts() -> None:
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_construct(
-            speculative_method="mtp", num_speculative_tokens=3
+            speculative_method="mtp",
+            num_speculative_tokens=3,
+            per_row_verify=True,
         ),
     )
     # Mixed values, so a swapped field cannot pass.
@@ -1366,13 +1390,16 @@ def test_engine_config_records_the_verify_facts() -> None:
     assert speculative.verify_takes_prefill_rows
     assert not speculative.verify_commits_long_rows
     assert speculative.successor_replay
+    assert speculative.per_row_verify
 
 
 def test_engine_config_records_the_reversed_verify_facts() -> None:
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_construct(
-            speculative_method="mtp", num_speculative_tokens=3
+            speculative_method="mtp",
+            num_speculative_tokens=3,
+            per_row_verify=False,
         ),
     )
     # The reverse mix, so the two keys cannot be swapped anywhere.
@@ -1388,6 +1415,7 @@ def test_engine_config_records_the_reversed_verify_facts() -> None:
     assert not speculative.verify_takes_prefill_rows
     assert speculative.verify_commits_long_rows
     assert speculative.successor_replay
+    assert not speculative.per_row_verify
 
 
 def test_engine_config_without_verify_facts_reads_all_false() -> None:
@@ -1402,6 +1430,7 @@ def test_engine_config_without_verify_facts_reads_all_false() -> None:
     assert not speculative.verify_takes_prefill_rows
     assert not speculative.verify_commits_long_rows
     assert not speculative.successor_replay
+    assert not speculative.per_row_verify
 
 
 def test_verify_facts_read_the_spec_pipeline_model() -> None:
@@ -1587,6 +1616,14 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
                 stride_alignment=None,
             ),
         ),
+        # What the params' own descriptor sets, and nothing else.
+        dispatch=CacheDispatch(
+            kind="mha",
+            num_kv_heads=4,
+            head_dim=64,
+            page_size=128,
+            window_size=1024,
+        ),
     )
     full = layout.caches[1]
     assert isinstance(full, MHAKVCache)
@@ -1626,6 +1663,7 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
         speculative_method=None,
         num_draft_tokens=0,
         leaves=(full_leaf("indexer"),),
+        dispatch=CacheDispatch(kind="msa_index"),
     )
     assert layout.caches[4] == MLAKVCache(
         name="latent",
@@ -1645,6 +1683,17 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
         leaves=(full_leaf("latent"),),
         # An unscaled BF16 latent.
         sparse_kv_form="plain",
+        dispatch=CacheDispatch(
+            kind="mla",
+            num_q_heads=16,
+            head_dim=576,
+            page_size=128,
+            sparse_indices_stride=64,
+            # Not FP8, the plain sparse form, and a fixed top-k.
+            kv_dtype=0,
+            kv_form=0,
+            flags=2,
+        ),
     )
     assert layout.caches[5] == RecurrentStateCache(
         name="state",
@@ -1667,36 +1716,6 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
             ),
         ),
     )
-
-
-def test_kv_cache_records_the_unread_dispatch_of_named_mla_caches() -> None:
-    mla = MLAKVCacheParams(
-        dtype=DType.bfloat16,
-        head_dim=576,
-        num_layers=1,
-        devices=[DeviceRef.CPU()],
-        num_q_heads=16,
-    )
-    params = MultiKVCacheParams.from_params(
-        {
-            "target": MultiKVCacheParams.from_params(
-                {"mla": mla, "indexer": mla}
-            ),
-            "draft": MultiKVCacheParams.from_params(
-                {"mla": mla, "indexer": mla}
-            ),
-        }
-    )
-    layout = pipeline_kv_cache(params, ("indexer",))
-    assert [
-        (cache.name, isinstance(cache, MLAKVCache) and cache.dispatch_unread)
-        for cache in layout.caches
-    ] == [
-        ("target.mla", False),
-        ("target.indexer", True),
-        ("draft.mla", False),
-        ("draft.indexer", True),
-    ]
 
 
 class _CustomKVCacheParams(MHAKVCacheParams):

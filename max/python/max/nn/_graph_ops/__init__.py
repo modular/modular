@@ -11243,10 +11243,11 @@ def amd_mega_ffn_workspace_words(
 
     For each decode launch grid, one padded counter slot per possible 16-row
     block (each expert adds at most one partial block) and per workgroup of
-    the launch (at most 1024), plus the two parity ticket words; then the
-    prefill MegaFFN's region, laid out the same way with a slot per 128-row
-    block of the dispatch buffer (``mega_prefill_region_words`` in
-    ``mega_ffn_amd_prefill.mojo``).
+    the launch (at most 1024); the decode kernel keeps its tail ticket
+    cursors in the padding of the first slots, so a region holds nothing past
+    them. Then the prefill MegaFFN's region, laid out the same way with a slot
+    per 128-row block of the dispatch buffer (``mega_prefill_region_words`` in
+    ``mega_ffn_amd_prefill.mojo``), plus its own two parity ticket words.
 
     Args:
         num_experts: Expert slots of the FFN.
@@ -11263,11 +11264,7 @@ def amd_mega_ffn_workspace_words(
     pad = 32  # u32 words of a counter slot: mega_ffn_amd_decode.PAD
     blocks = num_experts + -(-max_rows // 16)
     prefill_blocks = num_experts + -(-dispatch_rows // 128)
-    return (
-        grids * (max(blocks, 1024) * pad + 2)
-        + max(prefill_blocks, 1024) * pad
-        + 2
-    )
+    return grids * max(blocks, 1024) * pad + max(prefill_blocks, 1024) * pad + 2
 
 
 def amd_mega_ffn_tp_scratch_bytes(
@@ -14505,6 +14502,90 @@ def quantize_dynamic_scaled_float8_grouped_mx(
             TensorType(
                 dtype=DType.float8_e4m3fn,
                 shape=[input.shape[0], k],
+                device=input.device,
+            ),
+            TensorType(
+                dtype=DType.float8_e8m0fnu,
+                shape=[
+                    ceildiv(Dim(num_scale_rows), Dim(128)),
+                    k // 128,
+                    32,
+                    4,
+                    4,
+                ],
+                device=input.device,
+            ),
+        ],
+        parameters=parameters,
+    )
+    return result[0].tensor, result[1].tensor
+
+
+def quantize_dynamic_scaled_float8_grouped_mx_gather(
+    input: TensorValue,
+    row_index: TensorValue,
+    group_starts: TensorValue,
+    scale_offsets: TensorValue,
+    num_scale_rows: DimLike,
+    amax_floor: float = 0.0,
+) -> tuple[TensorValue, TensorValue]:
+    """Quantizes ``input`` rows gathered by ``row_index`` into MX scale tiles.
+
+    :func:`quantize_dynamic_scaled_float8_grouped_mx` of ``input[row_index]``,
+    bit for bit, without materializing the gathered rows.
+
+    Args:
+        input: ``[T, K]`` activations; ``K`` must be static and a multiple
+            of 128.
+        row_index: ``[rows]`` int32; output row ``m`` quantizes
+            ``input[row_index[m]]``.
+        group_starts: As :func:`quantize_dynamic_scaled_float8_grouped_mx`.
+        scale_offsets: As :func:`quantize_dynamic_scaled_float8_grouped_mx`.
+        num_scale_rows: As :func:`quantize_dynamic_scaled_float8_grouped_mx`.
+        amax_floor: As :func:`quantize_dynamic_scaled_float8_grouped_mx`.
+
+    Returns:
+        The ``[rows, K]`` ``float8_e4m3fn`` codes and the
+        ``[ceildiv(num_scale_rows, 128), K / 128, 32, 4, 4]``
+        ``float8_e8m0fnu`` scales.
+    """
+    if input.rank != 2:
+        raise ValueError("input must be rank 2 tensor")
+    if not isinstance(input.shape[1], StaticDim):
+        raise ValueError(
+            "input.shape[1] must be a statically known dimension. Input shape"
+            f" received: {input.shape}"
+        )
+    k = int(input.shape[1])
+    if k % 128:
+        raise ValueError(f"K={k} is not a multiple of 128")
+    _check_rank(
+        1,
+        row_index=row_index,
+        group_starts=group_starts,
+        scale_offsets=scale_offsets,
+    )
+    _check_dtype(DType.int32, row_index=row_index)
+    _check_dtype(
+        DType.uint32, group_starts=group_starts, scale_offsets=scale_offsets
+    )
+    if not math.isfinite(amax_floor) or amax_floor < 0.0:
+        raise ValueError(
+            f"amax_floor must be finite and non-negative, got {amax_floor}"
+        )
+
+    parameters: dict[str, bool | int | float | str | DType] = {}
+    if amax_floor > 0.0:
+        parameters["amax_floor"] = amax_floor
+
+    result = ops.custom(
+        "quantization.quantize_dynamic_scaled_float8.grouped_mx_gather",
+        device=input.device,
+        values=[input, row_index, group_starts, scale_offsets],
+        out_types=[
+            TensorType(
+                dtype=DType.float8_e4m3fn,
+                shape=[row_index.shape[0], k],
                 device=input.device,
             ),
             TensorType(
@@ -18546,6 +18627,96 @@ def argmax_with_bias(
                 device=logits.device,
             )
         ],
+    )[0].tensor
+
+
+def top_token_logit(logits: TensorValue) -> TensorValue:
+    """Scores each row's top token as ``-log(excluded_mass)``.
+
+    The excluded mass is
+    ``sum_{j != top} exp(l_j - l_max) + (ties - 1)`` over one row of
+    logits, so the score is the top token's logit with the head's
+    renormalization removed. Masked ``-inf`` logits contribute nothing.
+    A row whose only finite logit is the top scores ``inf``; the caller
+    clamps. Runs on CPU and GPU in one launch.
+
+    Args:
+        logits: Logits ``[rows, vocab_size]``, float32 or bfloat16.
+
+    Returns:
+        The per-row score, float32 ``[rows, 1]``.
+
+    Raises:
+        ValueError: If the logits are not rank-2 floating-point.
+    """
+    if logits.rank != 2:
+        raise ValueError(
+            f"top_token_logit requires rank-2 logits, got {logits.rank}"
+        )
+    if not logits.dtype.is_float():
+        raise ValueError(
+            f"top_token_logit requires floating-point logits, got"
+            f" {logits.dtype}"
+        )
+
+    return ops.custom(
+        "spec.top_token_logit",
+        device=logits.device,
+        values=[logits],
+        out_types=[
+            TensorType(
+                dtype=DType.float32,
+                shape=[logits.shape[0], Dim(1)],
+                device=logits.device,
+            ),
+        ],
+    )[0].tensor
+
+
+def top_token_pieces(logits: TensorValue, start: int) -> TensorValue:
+    """Reduces each row to its top token's allgather pieces.
+
+    The pieces are the row max, the lowest index of the max plus
+    ``start`` (the shard's start in the joined vocabulary), and the
+    excluded mass ``sum(exp(l_j - max))`` over every element except one
+    top element, with tied maxima summed back minus one. Masked
+    ``-inf`` logits contribute nothing. Runs on CPU and GPU in one
+    launch.
+
+    Args:
+        logits: Logits ``[rows, vocab_size]``, float32 or bfloat16.
+        start: The shard's start in the joined vocabulary, added to
+            each row's local max index.
+
+    Returns:
+        The per-row pieces, float32 ``[rows, 3]`` in the column order
+        ``(max, index, excluded mass)``.
+
+    Raises:
+        ValueError: If the logits are not rank-2 floating-point.
+    """
+    if logits.rank != 2:
+        raise ValueError(
+            f"top_token_pieces requires rank-2 logits, got {logits.rank}"
+        )
+    if not logits.dtype.is_float():
+        raise ValueError(
+            f"top_token_pieces requires floating-point logits, got"
+            f" {logits.dtype}"
+        )
+
+    return ops.custom(
+        "spec.top_token_pieces",
+        device=logits.device,
+        values=[logits],
+        out_types=[
+            TensorType(
+                dtype=DType.float32,
+                shape=[logits.shape[0], Dim(3)],
+                device=logits.device,
+            ),
+        ],
+        parameters={"start": start},
     )[0].tensor
 
 

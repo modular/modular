@@ -843,7 +843,6 @@ struct String(
     def __len__(self) -> Int:
         ...
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, byte: Int
@@ -866,7 +865,6 @@ struct String(
         string_slice._check_valid_index(idx)
         return string_slice._unchecked_get_byte(idx)
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__[
         I: Indexer, //
@@ -892,7 +890,6 @@ struct String(
         string_slice._check_valid_index(idx)
         return string_slice._unchecked_get_byte(idx)
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, byte: IntLiteral
@@ -918,7 +915,6 @@ struct String(
         string_slice._check_valid_index(byte)
         return string_slice._unchecked_get_byte(byte)
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, byte: ContiguousSlice
@@ -943,7 +939,7 @@ struct String(
         _ = check_slice_bounds(byte, self.byte_length(), call_location())
         return self._interior_slice()[byte=byte]
 
-    @__unsafe_nested_origins_read_only
+    @__nested_origins_read_only
     def __getitem__[
         I: Indexer, //
     ](self, *, codepoint: I) -> StringSpan[
@@ -963,7 +959,6 @@ struct String(
         """
         return self._interior_slice()[codepoint=codepoint]
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, codepoint: ContiguousSlice
@@ -979,7 +974,7 @@ struct String(
         """
         return self._interior_slice()[codepoint=codepoint]
 
-    @__unsafe_nested_origins_read_only
+    @__nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, grapheme: Some[Indexer]
@@ -1481,7 +1476,6 @@ struct String(
             ]()
 
     @inline(.nodebug)
-    @__unsafe_nested_origins_read_only
     def unsafe_ptr(
         self,
     ) -> Pointer[Byte, Self._InteriorOrigin[origin_of(self)]]:
@@ -1580,7 +1574,6 @@ struct String(
         # are invalidated when the string is mutated.
         return StringSpan(unsafe_from_utf8=self.as_bytes())
 
-    @__unsafe_nested_origins_read_only
     def unsafe_as_bytes_mut(
         mut self,
     ) -> Span[Byte, Self._InteriorOrigin[origin_of(self)]]:
@@ -2508,7 +2501,7 @@ def chr(c: Int) -> String:
     if c <= _LARGEST_UNICODE_ASCII_BYTE:
         return _unsafe_chr_ascii(UInt8(c))
 
-    __guard case .Some(char) = Codepoint.from_u32(UInt32(c)) else:
+    guard case .Some(char) = Codepoint.from_u32(UInt32(c)) else:
         # TODO: Raise ValueError instead.
         abort(t"chr({c}) is not a valid Unicode codepoint")
     return String(char)

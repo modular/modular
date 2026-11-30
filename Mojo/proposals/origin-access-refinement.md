@@ -501,6 +501,270 @@ polymorphic access sets, and callback APIs that preserve or parameterize over
 the effects of supplied functions. These are not required for the initial
 implementation.
 
+### Forwarding access sets through generic wrappers
+
+Generic forwarding functions need a dependent access contract. For example,
+the access set of `len(value)` should be the access set of the `__len__()`
+implementation selected for `T`, after substituting `value` for that method's
+`self` argument:
+
+```mojo
+trait Sized:
+    def __len__(self) -> Int:
+        ...
+
+def len[T: Sized](value: T) -> Int:
+    return value.__len__()
+```
+
+No single fixed contract on `len()` is correct for every conformance. A
+container might compute its length entirely from inline metadata and use
+`accesses(none self.origin)`. Another type might compute its length by scanning
+storage and require `accesses(imm self.origin)`. Giving `len()` the conservative
+default loses the precision of the selected method, while declaring the
+narrower contract is unsound for conformances that access storage.
+
+This is not ordinary access inference. The result remains symbolic while
+`len()` is type checked and becomes concrete only after selecting a conformance
+for `T`. The compiler must preserve that dependency in generic function types,
+substitute the selected method's origins at an instantiation or call site, and
+then apply the normal access-set inclusion checks. This means that generic code
+will have to be conservative, but users can use a concrete code of
+`len(someSpan)` without thinking the origin within the span is accessed.
+
+Several designs are worth investigating:
+
+- **Explicit access projection**: Allow a forwarding function to project the
+  contract of a resolved call. An illustrative spelling is
+  `accesses(forward value.__len__())`. The expression would not execute; it
+  would resolve the method, obtain its access set, substitute `value` for
+  `self`, and expose that result as the contract of `len()`. This is the most
+  direct and predictable model for public wrappers and separate compilation.
+- **Access-set parameters or associated effects**: Let a trait requirement
+  carry a symbolic access-set member that each conformance supplies. Both
+  `__len__()` and `len()` could refer to that member. This makes the dependency
+  explicit in the trait witness and may generalize well to higher-order APIs,
+  but it introduces a new kind of compile-time value and more surface syntax.
+
+Explicit projection is the best initial direction because it keeps exported
+contracts reviewable and does not require general effect inference. The
+underlying IR should nevertheless represent projected access sets symbolically
+so that later inference can produce the same representation instead of creating
+a second mechanism.
+
+### Trait requirements, generic storage, and downcasts
+
+Generic collections expose another important interaction between access
+contracts and traits. Consider appending a mutable pointer to a list. The
+pointer passed as `value` can carry the same mutable origin as a pointer already
+stored in `self`:
+
+```mojo
+var element = 0
+var values = List[MutPointer[Int, origin_of(element)]]()
+values.append(Pointer(to=element))
+```
+
+The conservative model sees the origin of `element` through both `self` and
+`value`. Because both arguments otherwise permit mutation, it reports an
+exclusivity conflict. However, `append()` only changes the list representation,
+moves the pointer value into storage, and perhaps moves existing elements while
+growing the allocation. None of those operations need to mutate the pointee.
+This is not a special property of `Pointer`; it should follow from the
+operations that `append()` is allowed to perform on an arbitrary `T`.
+
+The relevant operation is the move constructor required by `Movable`.
+`Movable` should require move construction not to mutate origins nested in the
+value. The existing checked decorator illustrates the initial form of this
+requirement:
+
+```mojo
+trait Movable:
+    @__nested_origins_read_only
+    def __init__(out self, *, deinit move: Self):
+        ...
+```
+
+The move constructor can still modify the immediate storage of `move` and
+initialize `self`. It can move a pointer, span, or other reference-carrying
+field without mutating the memory described by that field. It may read nested
+origins if its declared contract permits immutable access. A move constructor
+that dereferences a stored mutable pointer and modifies its pointee does not
+satisfy this `Movable` requirement, even if the concrete type could otherwise
+declare a wider contract on an unrelated method.
+
+This is a requirement on the trait witness, not an inferred fact about common
+conforming types. Every explicit conformance must be checked against the
+requirement using the same function-conversion rule as any other trait method:
+an implementation can provide a narrower access set, but not a wider one.
+Synthesized move constructors satisfy the requirement compositionally when the
+move operations selected for their fields satisfy it.
+
+This guarantee lets `List.append()` make the same checked promise:
+
+```mojo
+@__nested_origins_read_only
+def append[T: AnyType](mut self: List[T], var value: T)
+  where conforms_to(T, Movable):
+    ...
+```
+
+The body can mutate `self`'s length, capacity, allocation, and element slots.
+It can also invoke the `Movable` witness for `T`. The witness contract ensures
+that moving `value` or relocating existing elements does not mutate origins
+nested in those values. The same reasoning applies to operations such as
+`Deque.append()` and `LinkedList.append()`.
+
+The guarantee is operation-specific. Storing a `T` does not permanently hide
+its nested origins, and a collection is not generally read-only with respect to
+its elements. An indexing operation can project an element and expose its
+origins. A method constrained by another trait can invoke that trait's
+requirements. Copy construction and destruction need their own contracts;
+they do not inherit the `Movable` guarantee merely because they operate on the
+same type.
+
+Generic types are also not intrinsically opaque. A generic method can test for
+an additional conformance and downcast `T` to that trait:
+
+```mojo
+trait MayMutateNestedOrigins:
+    def update(mut self):
+        ...
+
+@__nested_origins_read_only
+def update_if_supported[T: Movable](mut value: T):
+    comptime if conforms_to(T, MayMutateNestedOrigins):
+        rebind[downcast[T, MayMutateNestedOrigins]](value).update()
+```
+
+This function must be rejected for the instantiations that enter the branch.
+The downcast makes the requirements of `MayMutateNestedOrigins` available, but
+it does not erase their access effects. Because `update()` has the conservative
+default contract, it can mutate origins nested in `value`, which exceeds the
+enclosing read-only promise.
+
+More generally, checking a generic body must use the capabilities of the
+current static view:
+
+- An operation selected through a declared bound uses the contract of that
+  trait requirement.
+- A trait downcast adds the contracts of the target trait. Calls through the
+  downcast are checked against those contracts.
+- A rebind or compile-time branch that reveals an exact concrete type uses the
+  selected concrete operation's contract.
+- The enclosing function's contract remains an upper bound after substituting
+  the concrete type and resolving compile-time control flow.
+
+Ideally, the compiler diagnoses an incompatible downcast while checking the
+generic definition whenever the target trait's requirement is already known to
+be too broad. At minimum, it must reject every specialization that makes the
+incompatible path reachable. Separate compilation favors definition-time
+checking because callers should not discover that a public generic function
+violates its own signature only for a particular conforming type.
+
+The general `accesses` syntax also needs a way to quantify over origins nested
+in an otherwise opaque generic value. A generic type can contain any number of
+origin-carrying fields, so `append()` cannot name those origins individually.
+The eventual spelling should distinguish access to the immediate value storage
+from access through every origin reachable inside that value. Conceptually,
+`append()` needs mutable access to the list and value slots but only immutable
+access through nested origins. The exact quantified-origin syntax is left for a
+follow-up proposal; the checked `@__nested_origins_read_only` decorator can
+serve as the implementation bridge.
+
+This direction can be implemented incrementally:
+
+1. Put the checked nested-origin contract on the `Movable` move requirement and
+   verify it on explicit and synthesized conformances.
+2. Propagate trait-requirement contracts through witness calls, conditional
+   conformance checks, and downcasts. Diagnose a call whose target requirement
+   exceeds the enclosing contract.
+3. Convert generic collection mutators from the unsafe decorator to the checked
+   decorator once all operations they invoke have checked requirements.
+4. Add an `accesses` form that quantifies over nested origins and use it to
+   replace the checked decorator with ordinary function-type semantics.
+5. Add symbolic definition-time checking for generic branches whose access
+   sets depend on conformance selection, building on access projection for
+   generic wrappers.
+
+These steps deliberately avoid a `Pointer` or collection special case. The
+precision comes from checked contracts on trait requirements and from retaining
+those contracts when generic code narrows a type.
+
+### Scoped unsafe access widening
+
+Checking an access contract creates a practical need for an explicit escape
+hatch. Low-level code sometimes knows a fact that the origin model cannot
+express, such as two spans with the same origin covering disjoint ranges, or a
+mutation preserving every outstanding interior reference. Such a function
+might promise read-only nested origins and perform one carefully audited
+mutation that the checker would otherwise reject.
+
+This cannot be an ordinary helper function. Transitive access checking would
+correctly observe the helper's mutation and reject the caller. The escape hatch
+must therefore have compiler-recognized semantics, either directly or through a
+capability represented in IR.
+
+An unsafe escape does not change the function's externally visible contract.
+The caller continues to rely on that contract for exclusivity and invalidation.
+The programmer is responsible for proving that the hidden access does not break
+those assumptions. If the mutation is part of the function's ordinary
+observable behavior and callers must account for it, the function should
+declare a wider access set instead of using an escape hatch.
+
+Several designs are worth considering:
+
+- **An unchecked value or origin cast**: Existing unsafe origin casts can erase
+  the connection between a local view and the function's tracked input origins.
+  For example, code that has separately established that three spans do not
+  overlap can reconstruct local views with an untracked mutable origin:
+
+  ```mojo
+  var unsafe_input = input.unsafe_origin_cast[MutUntrackedOrigin]()
+  var unsafe_output = output.unsafe_origin_cast[MutUntrackedOrigin]()
+  ```
+
+  Normal operations on these local views no longer appear to access the
+  enclosing function's tracked origins. This works with the existing origin
+  model, makes the unsafe boundary explicit, and requires no closure or new
+  control-flow syntax. It is therefore a practical implementation bridge.
+
+  The cast also erases useful lifetime and exclusivity information. Its result
+  can be returned, stored, or passed elsewhere, accidentally laundering the
+  unchecked authority. Code should create the untracked view immediately
+  before the operation that needs it, keep it local, and retain the original
+  tracked value for all other work. A dedicated cast could enforce that its
+  result is lexical and non-escaping, making this approach substantially safer
+  than an ordinary first-class `MutUntrackedOrigin` value.
+
+- **A scoped closure intrinsic**: A compiler-known function could accept an
+  explicit access list and a non-escaping closure:
+
+  ```mojo
+  __unsafe_with_accesses(
+      mut span1.origin,
+      mut span2.origin,
+      mut result.origin,
+      body=merge_body,
+  )
+  ```
+
+  `CheckLifetimes` would verify the closure against the widened local set while
+  continuing to verify the rest of the enclosing function normally. The
+  intrinsic must guarantee that the closure does not escape and that lowering
+  introduces no runtime call or allocation. This is implementable without new
+  surface syntax and makes each exception easy to find, but closure capture
+  inference and diagnostics could make simple low-level code cumbersome.
+
+The recommended short-term bridge is a small, explicit untracked-origin cast at
+each existing low-level use site. The preferred language design remains
+`unsafe accesses`, potentially prototyped first as a compiler-known scoped
+closure intrinsic. Both scoped forms should require an explicit list of widened
+origins and access modes; a blanket "disable access checking" operation would
+hide unrelated mistakes in the same scope. Longer term, disjoint-range proofs,
+pointer-stability guarantees, and other safe abstractions should replace common
+uses of every escape hatch.
+
 ### Broader effects
 
 Access refinement resembles a small, concrete effect system for memory. Other

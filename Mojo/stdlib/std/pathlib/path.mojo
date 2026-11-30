@@ -87,7 +87,7 @@ def _dir_of_current_file() raises -> Path:
 
 @inline(.never)
 def _dir_of_current_file_impl(file_name: StaticString) raises -> Path:
-    __guard case .Some(i) = file_name.rfind(DIR_SEPARATOR) else:
+    guard case .Some(i) = file_name.rfind(DIR_SEPARATOR) else:
         return Path(".")
     if i == 0:
         return Path(DIR_SEPARATOR)
@@ -465,7 +465,10 @@ struct Path(
         ```
         """
         with open(self, "r") as f:
-            return f.read_bytes()
+            try:
+                return f.read_bytes()
+            except e:
+                raise e._with_subject(.path(self.path))
 
     def write_text[T: Writable](self, value: T) raises IOError:
         """Writes the value to the file as text.

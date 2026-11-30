@@ -1,8 +1,8 @@
 # ===----------------------------------------------------------------------=== #
 # Copyright (c) 2026, Modular Inc. All rights reserved.
 #
-# Licensed under the MAX License:
-# https://modular.com/legal/max-license
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
@@ -10,10 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Execution Configurations for CPUs
+"""CPU session fixture for driver step tests."""
 
-For now, CPUs are treated as a single target, but this may change in the future.
-"""
-from max.gpu.host import ExecutionConfig
-from .cpu_execution_config import CPUExecutionConfiguration
-from std.collections.type_dict import TypeDict
+import pytest
+from max.driver import CPU
+from max.engine import InferenceSession
+
+
+@pytest.fixture(scope="module", name="session")
+def cpu_session() -> InferenceSession:
+    return InferenceSession(devices=[CPU()])

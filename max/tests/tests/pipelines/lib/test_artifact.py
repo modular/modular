@@ -47,6 +47,7 @@ from max._artifact.engine_config import (
 )
 from max._artifact.format_spec import FormatSpec
 from max._artifact.kv_cache import (
+    CacheDispatch,
     ContextParallel,
     KVCacheLayout,
     KVPoolLeaf,
@@ -632,6 +633,7 @@ SPECULATIVE = EngineSpeculativeConfig(
     verify_takes_prefill_rows=True,
     verify_commits_long_rows=False,
     successor_replay=True,
+    per_row_verify=True,
 )
 
 ENGINE_CONFIG = EngineConfig(
@@ -650,7 +652,6 @@ ENGINE_CONFIG = EngineConfig(
             "paged_kv.max_cache_length": CapturedHostInput("shape"),
             "spec_decode.max_k": CapturedHostInput("pinned", -1),
         },
-        cache_bound="bucketed",
     ),
     sampling=EngineSamplingConfig(
         needs_bitmask_constraints=True,
@@ -693,7 +694,6 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
                     "spec_decode.max_k": {"mode": "pinned", "value": -1},
                     "spec_decode.min_top_p": {"mode": "pinned", "value": 0.0},
                 },
-                "cache_bound": "bucketed",
             },
             "sampling": {
                 "needs_bitmask_constraints": True,
@@ -713,6 +713,7 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
                 "verify_takes_prefill_rows": True,
                 "verify_commits_long_rows": False,
                 "successor_replay": True,
+                "per_row_verify": True,
             },
             "prefill_context_parallel": None,
             "prefix_caching": False,
@@ -779,6 +780,38 @@ def test_inconsistent_parallel_layouts_are_refused(
         )
 
 
+def test_an_artifact_without_per_row_verify_reads_it_as_off(
+    tmp_path: Path,
+) -> None:
+    dest = serialize(ModelArtifact(engine_config=ENGINE_CONFIG), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    del sections["engine_config"]["speculative"]["per_row_verify"]
+    _rewrite_sections(dest, sections)
+    engine_config = deserialize(dest).engine_config
+    assert engine_config is not None
+    assert engine_config.speculative is not None
+    assert not engine_config.speculative.per_row_verify
+
+
+def test_a_per_row_verify_of_false_serializes_with_no_key(
+    tmp_path: Path,
+) -> None:
+    """Checks that flag-off artifacts omit the per-row key and read it as off."""
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=dataclasses.replace(SPECULATIVE, per_row_verify=False),
+    )
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"][
+        "speculative"
+    ]
+    assert "per_row_verify" not in section
+    engine_config = deserialize(dest).engine_config
+    assert engine_config is not None
+    assert engine_config.speculative is not None
+    assert not engine_config.speculative.per_row_verify
+
+
 def test_the_pcp_record_comes_only_with_pcp_ranks() -> None:
     with pytest.raises(ArtifactError, match="prefill_context_parallel"):
         dataclasses.replace(ENGINE_CONFIG, prefill_context_parallel=PCP)
@@ -834,7 +867,6 @@ def test_a_plain_pipeline_records_no_speculative_facts(tmp_path: Path) -> None:
         "max_batch_size": 0,
         "prefill_max_tokens": 0,
         "host_inputs": {},
-        "cache_bound": "aligned",
     }
     assert deserialize(dest).engine_config == config
 
@@ -962,8 +994,6 @@ def test_prefill_capture_needs_decode_capture() -> None:
             {"a.b": {"mode": "shape"}}
         ),
         lambda section: section["capture"].update(max_batch_size=True),
-        lambda section: section["capture"].pop("cache_bound"),
-        lambda section: section["capture"].update(cache_bound="sometimes"),
         lambda section: section["sampling"].update(enable_penalties=1),
         lambda section: section["devices"].append({"type": "tpu", "id": 0}),
         lambda section: section["speculative"].update(
@@ -1048,9 +1078,11 @@ KV_CACHE = KVCacheLayout(
             **_attention_fields("latent", "full_group"),
             num_q_heads=16,
             sparse_indices_stride=2048,
-            dispatch_unread=True,
             sparse_kv_form="plain",
             context_parallel=ContextParallel(degree=4, interleave=128),
+            dispatch=CacheDispatch(
+                kind="mla", num_q_heads=8, head_dim=576, kv_dtype=1, flags=2
+            ),
         ),
         RecurrentStateCache(
             name="state",
@@ -1122,8 +1154,17 @@ def test_kv_cache_round_trip(tmp_path: Path) -> None:
             }
         ],
         "context_parallel": None,
+        "dispatch": None,
     }
     assert caches[2]["context_parallel"] == {"degree": 4, "interleave": 128}
+    # A field the attention kind does not set is left out.
+    assert caches[2]["dispatch"] == {
+        "kind": "mla",
+        "num_q_heads": 8,
+        "head_dim": 576,
+        "kv_dtype": 1,
+        "flags": 2,
+    }
     assert deserialize(dest).kv_cache == KV_CACHE
 
 
@@ -1139,6 +1180,7 @@ def test_kv_cache_round_trip(tmp_path: Path) -> None:
         lambda section: section["caches"][3]["regions"][0].pop("row_shape"),
         lambda section: section["caches"][2]["context_parallel"].pop("degree"),
         lambda section: section["caches"][1].pop("context_parallel"),
+        lambda section: section["caches"][1].pop("dispatch"),
     ],
 )
 def test_malformed_kv_cache_rejected(
@@ -1152,11 +1194,10 @@ def test_malformed_kv_cache_rejected(
         deserialize(dest)
 
 
-@pytest.mark.parametrize("field", ["sparse_kv_form", "dispatch_unread"])
-def test_a_cache_field_is_required(tmp_path: Path, field: str) -> None:
+def test_the_sparse_kv_form_is_required(tmp_path: Path) -> None:
     dest = serialize(ModelArtifact(kv_cache=KV_CACHE), tmp_path / "a")
     sections = json.loads((dest / "artifact.json").read_text())
-    del sections["kv_cache"]["caches"][2][field]
+    del sections["kv_cache"]["caches"][2]["sparse_kv_form"]
     _rewrite_sections(dest, sections)
     with pytest.raises(ArtifactError, match="component 'kv_cache'"):
         deserialize(dest)

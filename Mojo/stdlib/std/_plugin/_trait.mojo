@@ -24,7 +24,6 @@ from std.math.math import (
 )
 from std.memory.stack_allocation import _StackAllocationPluginHookFnType
 from std.simd import _CastPluginHookFnType
-from std.memory.pointer import _UnsafeDanglingPluginHookFnType
 from std.sys.intrinsics import PrefetchOptions, _PrefetchPluginHookFnType
 from std._gpu.primitives.id import _GPUIdPluginHookFnType
 from std.io.io import _PrintEmitPluginHookFnType, _PrintfEmitPluginHookFnType
@@ -339,19 +338,6 @@ trait PluginHooks:
         not define it.
     """
 
-    comptime unsafe_dangling_fn: OptionalReg[
-        _UnsafeDanglingPluginHookFnType
-    ] = None
-    """`Pointer.unsafe_dangling()` address override.
-
-    Parameters:
-        alignment: The natural alignment of the pointee type, which the
-            stdlib default uses as the dangling address.
-
-    Returns:
-        The raw integer address used to construct the dangling pointer.
-    """
-
     # ===------------------------------------------------------------------=== #
     # GPU Operations
     # ===------------------------------------------------------------------=== #
@@ -465,6 +451,11 @@ trait PluginHooks:
     `OptionalReg.value()` → `debug_assert` recurses back through
     `_debug_assert_msg` and deadlocks instantiation when assertions are
     enabled."""
+
+    comptime supports_assertions: Bool = True
+    """If `False`, `debug_assert` compiles to nothing on this target in every
+    `ASSERT` mode. For a target that cannot run the failed-assertion path,
+    such as one with no way to report the failure or stop the program."""
 
 
 # ===-----------------------------------------------------------------------===#

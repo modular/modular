@@ -17,13 +17,16 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import huggingface_hub
-from max._kv_cache_ops import MLASparseKVForm
+from max._kv_cache_ops import (
+    ATTN_DISPATCH_UNSET,
+    AttnDispatchDesc,
+    MLASparseKVForm,
+)
 from max.driver import CPU, Device
 from max.dtype import DType
 from max.engine import InferenceSession
@@ -74,7 +77,6 @@ from max.tensor.sharding import BufferLayout, TensorLayout
 from .batch_processor import BatchProcessorDims
 from .block_diffusion import BlockDiffusionMetadata
 from .engine_config import (
-    CaptureCacheBound,
     CapturedHostInput,
     EngineCaptureConfig,
     EngineConfig,
@@ -86,6 +88,7 @@ from .engine_config import (
 )
 from .format_spec import FormatSpec
 from .kv_cache import (
+    CacheDispatch,
     ContextParallel,
     KVCache,
     KVCacheLayout,
@@ -658,6 +661,7 @@ def pipeline_speculative_config(
         verify_takes_prefill_rows=facts.verify_takes_prefill_rows,
         verify_commits_long_rows=facts.verify_commits_long_rows,
         successor_replay=facts.successor_replay,
+        per_row_verify=speculative.per_row_verify,
     )
 
 
@@ -698,7 +702,6 @@ def pipeline_engine_config(
     prefix_caching: bool = True,
     prefill_token_budget: int | None = None,
     prefill_capture_tokens: int = 0,
-    capture_cache_bound: CaptureCacheBound = "aligned",
     context_parallel: ContextParallel | None = None,
     prefill_context_parallel: EnginePrefillContextParallel | None = None,
     host_inputs: Mapping[str, CapturedHostInput] | None = None,
@@ -729,8 +732,6 @@ def pipeline_engine_config(
         prefill_capture_tokens: The most tokens a captured prefill step
             holds, capped at the prefill tokens a step takes; 0 captures
             no prefill step.
-        capture_cache_bound: The host cache bound a replayed step keeps,
-            as the architecture declares it.
         context_parallel: How the caches split token positions across a
             decode context parallel group, or ``None`` when no cache splits
             them. It sets ``parallel.dcp`` and ``parallel.dcp_interleave``.
@@ -786,7 +787,6 @@ def pipeline_engine_config(
             max_batch_size=max_batch_size,
             prefill_max_tokens=min(prefill_capture_tokens, prefill_tokens),
             host_inputs=dict(host_inputs or {}),
-            cache_bound=capture_cache_bound,
         ),
         sampling=EngineSamplingConfig(
             needs_bitmask_constraints=pipeline_config.needs_bitmask_constraints,
@@ -875,9 +875,7 @@ _SPARSE_KV_FORMS: dict[MLASparseKVForm, SparseKVForm] = {
 }
 
 
-def pipeline_kv_cache(
-    params: CacheLeafParamInterface, unread_dispatch: Collection[str] = ()
-) -> KVCacheLayout:
+def pipeline_kv_cache(params: CacheLeafParamInterface) -> KVCacheLayout:
     """Returns the KV cache a pipeline's graphs are built for, for its artifact.
 
     Each cache in the tree is recorded with every parameter its graphs are
@@ -886,8 +884,6 @@ def pipeline_kv_cache(
 
     Args:
         params: The pipeline's KV cache parameters.
-        unread_dispatch: The last path keys of the MLA caches whose kernels
-            never read their dispatch record.
 
     Returns:
         The artifact's ``kv_cache`` component.
@@ -896,18 +892,30 @@ def pipeline_kv_cache(
         ArtifactError: If the tree holds a cache of a type the component
             doesn't record.
     """
-    caches = tuple(
-        replace(cache, dispatch_unread=True)
-        if isinstance(cache, MLAKVCache)
-        and cache.name.rpartition(".")[2] in unread_dispatch
-        else cache
-        for cache in _caches(params, "")
-    )
+    caches = tuple(_caches(params, ""))
     recorded = {leaf.leaf_id for cache in caches for leaf in cache.leaves}
     assert recorded == set(params.leaves()), (
         "each cache's pool leaves must be the tree's"
     )
     return KVCacheLayout(page_size=params.page_size, caches=caches)
+
+
+def _dispatch(desc: AttnDispatchDesc) -> CacheDispatch:
+    def field(value: int) -> int | None:
+        return None if value == ATTN_DISPATCH_UNSET else int(value)
+
+    return CacheDispatch(
+        kind=desc.kind,
+        num_q_heads=field(desc.num_q_heads),
+        num_kv_heads=field(desc.num_kv_heads),
+        head_dim=field(desc.head_dim),
+        page_size=field(desc.page_size),
+        window_size=field(desc.window_size),
+        sparse_indices_stride=field(desc.sparse_indices_stride),
+        kv_dtype=field(desc.kv_dtype),
+        kv_form=field(desc.kv_form),
+        flags=int(desc.flags),
+    )
 
 
 _MHA_RECORDS: dict[type[CacheLeafParamInterface], type[MHAKVCache]] = {
@@ -948,6 +956,7 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
             num_draft_tokens=params.num_draft_tokens,
             leaves=leaves,
             context_parallel=_context_parallel(params),
+            dispatch=_dispatch(params.dispatch_desc),
         )
     elif type(params) is MLAKVCacheParams:
         assert isinstance(params, MLAKVCacheParams)
@@ -971,6 +980,7 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
             if params.sparse_indices_stride is None
             else _SPARSE_KV_FORMS[params.resolved_sparse_kv_form],
             context_parallel=_context_parallel(params),
+            dispatch=_dispatch(params.dispatch_desc),
         )
     elif type(params) is RecurrentStateParams:
         assert isinstance(params, RecurrentStateParams)
@@ -1231,8 +1241,8 @@ def export_pipeline(
         The path of the written artifact.
 
     Raises:
-        ArtifactError: If the pipeline cannot be exported, or the destination
-            exists.
+        ArtifactError: If the pipeline cannot be exported, the destination
+            exists, or the configuration asks for a per-row verify.
     """
     dest = Path(path)
     if dest.suffix != ARTIFACT_SUFFIX:
@@ -1240,6 +1250,13 @@ def export_pipeline(
     # Fail before the build, which can take minutes; serialize checks again.
     if dest.exists():
         raise ArtifactError(f"artifact destination {dest} already exists")
+    # The artifact boot stages no draft scores, so it refuses a per-row export.
+    spec = pipeline_config.speculative
+    if spec is not None and spec.per_row_verify:
+        raise ArtifactError(
+            "--per-row-verify is not exported for an artifact: the artifact"
+            " boot does not serve a per-row verify"
+        )
     # An architecture whose artifact graphs differ from MAX Serve's reads
     # this when it initializes its config; the caller's config is unchanged.
     pipeline_config = pipeline_config.model_copy(
@@ -1326,13 +1343,7 @@ def export_pipeline(
             time.monotonic() - started,
         )
         model = PipelineModules({**model.roles, **helpers})
-    kv_cache = (
-        pipeline_kv_cache(
-            kv_params, arch.unread_dispatch_caches if arch is not None else ()
-        )
-        if kv_params is not None
-        else None
-    )
+    kv_cache = pipeline_kv_cache(kv_params) if kv_params is not None else None
     _warn_unhonored_context_parallel(pipeline_config, architecture, kv_cache)
     artifact = model_artifact(
         model,
@@ -1345,9 +1356,6 @@ def export_pipeline(
             prefix_caching=serves_prefix_caching(checkpoint_arch),
             prefill_token_budget=prefill_token_budget,
             prefill_capture_tokens=prefill_capture_tokens,
-            capture_cache_bound=arch.capture_cache_bound
-            if arch is not None
-            else "aligned",
             context_parallel=_position_split(kv_cache),
             prefill_context_parallel=_prefill_context_parallel(
                 pipeline_config, kv_cache
