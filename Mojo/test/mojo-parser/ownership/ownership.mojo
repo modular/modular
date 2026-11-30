@@ -1130,10 +1130,10 @@ def test_ref_field(var mem: MemPair):
   # Pointer comparison doesn't access the pointee so the value is already deleted.
 
   # CHECK: lit.ref.load %r
-  # CHECK: lit.ref.load %r
-  # CHECK: lit.call {{.*}}__eq__
-  _ = r == r
+  # CHECK-NEXT: lit.ref.load %r
   # CHECK-NEXT: lit.call {{.*}}MemPair::@"__deinit__
+  _ = r == r
+  # CHECK: lit.call {{.*}}__eq__
 
 def get_inner_ptr(s: String) -> Pointer[UInt8, AnyOrigin[mut=True]]:
   return {}

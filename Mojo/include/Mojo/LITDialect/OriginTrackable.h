@@ -273,6 +273,10 @@ enum class OverallOpValueEffect {
 };
 
 /// Operand, result, and origin effects produced by `OperationEffects::analyze`.
+///
+/// These are normalized semantic effects. Calls with refined access sets emit
+/// the same memory and origin effects as other operations, so consumers do not
+/// need a call-specific or custom-access case.
 struct OperationEffects {
   SmallVector<std::pair<Value, OperandEffect>> operands;
   SmallVector<ResultEffect> results;

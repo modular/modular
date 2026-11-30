@@ -1088,6 +1088,17 @@ bool ValueInfo::shouldWarnOnUnusedAssignment() const {
   return false;
 }
 
+/// One explicit replacement access set specialized into a function body.
+struct FunctionAccessContract {
+  /// The origin whose default access is replaced.
+  TypedAttr root;
+  /// The field-sensitive origins the body may access instead.
+  SmallVector<TypedAttr, 2> accesses;
+  /// The argument number for an argument-storage root. Origins embedded in an
+  /// argument's type leave this unset because those two forms are orthogonal.
+  std::optional<size_t> argumentIndex;
+};
+
 /// This tracks the values in a function (including nested functions) that are
 /// relevant for ownership - that needs to be tracked for uses without being
 /// initialized, or that need a destructor to be run.
@@ -1124,6 +1135,14 @@ struct ValueSet {
   /// Diagnose a disallowed mutable access to an origin. Returns true if it
   /// emitted a diagnostic.
   void checkDisallowedOriginAccess(TypedAttr origin, Operation &op);
+
+  /// Diagnose an operation that exceeds this function's explicit access
+  /// contract.
+  void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
+                           std::optional<size_t> argumentIndex = std::nullopt);
+
+  /// Return the function argument whose storage contains this access.
+  std::optional<size_t> getArgumentStorageIndex(Value value, bool isDeref);
 
   /// Return the number of values we are tracking.
   MutableArrayRef<ValueInfo> getValueInfos() { return valueInfos; }
@@ -1254,6 +1273,11 @@ private:
   /// Origins reachable through arguments and captures when this function
   /// promises to access nested origins read-only.
   SmallPtrSet<Attribute, 8> readOnlyInputOrigins;
+  /// Explicit replacement access sets specialized into the function body.
+  SmallVector<FunctionAccessContract> functionAccessContracts;
+  /// Avoid redundant diagnostics when one operation exposes the same forbidden
+  /// access through more than one effect.
+  SmallPtrSet<Operation *, 8> accessContractDiagnosedOps;
 
   /// Add a value to the set that we are tracking.  This includes:
   ///  * the MLIR representation for the value itself
@@ -1261,6 +1285,28 @@ private:
   ///  * The bitrange it covers
   void addValue(Value val, const OriginTrackable &trackable,
                 DebugInfo::DILocalVariableAttr debugVariable);
+};
+} // namespace
+
+namespace {
+/// Substitute signature index references with their body representations.
+struct FunctionOriginSubstitutor
+    : IndexParameterReplacer<FunctionOriginSubstitutor> {
+  Type tryReplace(Type, size_t) { return {}; }
+  Attribute tryReplace(Attribute attr, size_t depth) {
+    if (auto ref = dyn_cast<ImplicitOriginRefAttr>(attr);
+        ref && ref.getDepth() == depth) {
+      auto iter = implicitOrigins.find(ref.getIndex());
+      if (iter != implicitOrigins.end())
+        return iter->second;
+    }
+    if (auto ref = dyn_cast<ParamIndexRefAttr>(attr);
+        ref && ref.getDepth() == depth)
+      return parameterValues[ref.getIndex()];
+    return {};
+  }
+  DenseMap<size_t, TypedAttr> implicitOrigins;
+  SmallVector<TypedAttr> parameterValues;
 };
 } // namespace
 
@@ -1365,12 +1411,40 @@ ValueSet::ValueSet(PerThreadCache &perThreadCache, FnOp func,
       addValue(arg, trackable, debugVariable);
   }
 
+  auto signature = func.getFuncTypeGenerator();
+  auto accessSets = signature.getFnOriginMetadata().getAccessSets();
+  if (!accessSets.empty()) {
+    // Access metadata uses index references because it is part of the function
+    // type. Convert argument-storage roots and generic origin parameters to
+    // the named origins used by operations in the body.
+    FunctionOriginSubstitutor substitutor;
+    for (BlockArgument argument : func.getBodyRegion().front().getArguments())
+      if (auto refType = dyn_cast<RefType>(argument.getType()))
+        substitutor.implicitOrigins.try_emplace(argument.getArgNumber(),
+                                                refType.getOrigin());
+    for (ParamDeclAttr decl : func.getInputParams())
+      substitutor.parameterValues.push_back(
+          ParamDeclRefAttr::get(decl.getName(), decl.getType()));
+
+    auto specializeAccess = [&](TypedAttr access) {
+      return cast<TypedAttr>(substitutor.replace(Attribute(access)));
+    };
+    for (OriginAccessSetAttr set : accessSets) {
+      FunctionAccessContract contract;
+      if (auto implicitRoot = getImplicitAccessRoot(set.getRoot()))
+        contract.argumentIndex = implicitRoot.getIndex();
+      contract.root = specializeAccess(set.getRoot());
+      for (TypedAttr access : set.getAccesses())
+        contract.accesses.push_back(specializeAccess(access));
+      functionAccessContracts.push_back(std::move(contract));
+    }
+  }
+
   // If this functions has the @__nested_origins_read_only decorator, we collect
   // any nested origins that we need to disable mutable accesses to.
   if (!func.getFuncTypeGenerator().getIsEnforcedNestedOriginsReadOnly())
     return;
 
-  auto signature = func.getFuncTypeGenerator();
   SmallVector<Type> argTypes =
       getUserArgTypes(func, perThreadCache.typeDeclInfo);
   for (TypedAttr origin : getOriginFinder().findOriginsIn(
@@ -1426,6 +1500,68 @@ void ValueSet::checkDisallowedOriginAccess(TypedAttr origin, Operation &op) {
       worklist.push_back(interior.getBase());
     else if (auto subtree = dyn_cast<OriginSubtreeAttr>(candidate))
       worklist.push_back(subtree.getBase());
+  }
+}
+
+/// Return the entry-block argument whose storage contains this direct access.
+std::optional<size_t> ValueSet::getArgumentStorageIndex(Value value,
+                                                        bool isDeref) {
+  ValueRef valueRef = getDirectValueRef(value, isDeref);
+  if (!valueRef)
+    return std::nullopt;
+
+  auto argument = dyn_cast<BlockArgument>(valueInfos[valueRef.valueId].value);
+  if (!argument || argument.getOwner() != &func.getBodyRegion().front())
+    return std::nullopt;
+  return argument.getArgNumber();
+}
+
+/// Diagnose a read or mutation excluded by an explicit access set.
+///
+/// Reads may use either immutable or mutable permissions. Mutations require a
+/// mutable permission. Containment makes this field sensitive: permission for
+/// `arg.field` does not permit an access to all of `arg`.
+void ValueSet::checkFunctionAccess(TypedAttr origin, Operation &op,
+                                   bool isMutable,
+                                   std::optional<size_t> argumentIndex) {
+  if (functionAccessContracts.empty() ||
+      accessContractDiagnosedOps.contains(&op))
+    return;
+
+  SmallVector<TypedAttr> worklist{origin};
+  while (!worklist.empty()) {
+    TypedAttr candidate =
+        OriginType::stripMutCastAndRebind(worklist.pop_back_val());
+    if (auto unionAttr = sugarDynCast<OriginUnionAttr>(candidate)) {
+      llvm::append_range(worklist, unionAttr.getOperands());
+      continue;
+    }
+
+    for (const FunctionAccessContract &contract : functionAccessContracts) {
+      // Argument storage and origins embedded in the argument's type are
+      // independent even when they specialize to the same origin.
+      bool applies = contract.argumentIndex
+                         ? contract.argumentIndex == argumentIndex
+                         : isSpecializedOriginWithin(candidate, contract.root);
+      if (!applies)
+        continue;
+
+      bool isPermitted =
+          llvm::any_of(contract.accesses, [&](TypedAttr allowed) {
+            return isSpecializedOriginWithin(candidate, allowed) &&
+                   (!isMutable ||
+                    OriginType::isMutableKnown(allowed, /*value=*/true));
+          });
+      if (isPermitted)
+        break;
+
+      emitError(op.getLoc()) << "function access contract does not permit "
+                             << (isMutable ? "mutating" : "reading")
+                             << " origin '" << getOriginStr(candidate) << "'";
+      accessContractDiagnosedOps.insert(&op);
+      markErrorEmitted();
+      return;
+    }
   }
 }
 
@@ -2384,11 +2520,16 @@ private:
   void diagnoseUsageError(ValueRef valueRef, Operation &op);
   void checkInteriorOriginUsage(InteriorOriginAttr interior, Value operand,
                                 Operation &op);
-  void checkUse(Value value, Operation &op, bool isDeref);
+  void checkDirectAccess(Value value, Operation &op, bool isDeref,
+                         bool isMutable);
+  void checkLive(Value value, Operation &op, bool isDeref);
+  void checkUse(Value value, Operation &op, bool isDeref,
+                bool isMutable = false);
   void checkDef(Value value, Operation &op, bool isDeref);
   void checkConsume(Value value, Operation &op, bool isDeref);
   void checkMarkDestroyed(Value value, Operation &op);
-  void checkOriginAccesses(TypedAttr origin, Value operand, Operation &op);
+  void checkOriginAccesses(TypedAttr origin, Value operand, Operation &op,
+                           bool isMutable);
   void handleAnyOriginUse(Operation &op, ArrayRef<TypedAttr> definedOrigins);
 
   SmallVector<InteriorOriginAttr> findInteriorOriginsInType(Type type);
@@ -2592,10 +2733,36 @@ void UninitializedValueScan::invalidateInteriorOriginsForOperand(
       cast<RefType>(operand.getType()).getOrigin(), liveness, op);
 }
 
+/// Check the permissions for a direct memory access.
+///
+/// Result effects define new storage rather than accessing an existing value,
+/// so they do not participate in the explicit function contract.
+void UninitializedValueScan::checkDirectAccess(Value value, Operation &op,
+                                               bool isDeref, bool isMutable) {
+  if (!isDeref)
+    return;
+
+  auto refType = cast<RefType>(value.getType());
+  valueSet.checkDisallowedOriginAccess(refType.getOrigin(), op);
+  if (value.getDefiningOp() == &op)
+    return;
+
+  valueSet.checkFunctionAccess(
+      refType.getOrigin(), op, isMutable,
+      valueSet.getArgumentStorageIndex(value, /*isDeref=*/true));
+}
+
+/// Check a semantic use of a value, including its access permissions.
+void UninitializedValueScan::checkUse(Value value, Operation &op, bool isDeref,
+                                      bool isMutable) {
+  checkDirectAccess(value, op, isDeref, isMutable);
+  checkLive(value, op, isDeref);
+}
+
 /// Verify that the specified ValueRef is live at this point, diagnosing an
 /// error at the specified operation if not.
-void UninitializedValueScan::checkUse(Value value, Operation &op,
-                                      bool isDeref) {
+void UninitializedValueScan::checkLive(Value value, Operation &op,
+                                       bool isDeref) {
   SmallVector<InteriorOriginAttr> interiorOrigins;
   SmallVector<ValueRef> accesses;
 
@@ -2618,12 +2785,6 @@ void UninitializedValueScan::checkUse(Value value, Operation &op,
   // Verify that any accessed interior origins are also live.
   for (auto origin : interiorOrigins)
     checkInteriorOriginUsage(origin, value, op);
-
-  // Check to see if we're accessing an origin marked inaccessible.  If so,
-  // generate an error about the invalid access.
-  if (isDeref)
-    valueSet.checkDisallowedOriginAccess(
-        cast<RefType>(value.getType()).getOrigin(), op);
 }
 
 /// One of the specified fields is missing, so emit an error about it.  This is
@@ -2690,11 +2851,7 @@ void UninitializedValueScan::diagnoseUsageError(ValueRef valueRef,
 
 void UninitializedValueScan::checkDef(Value value, Operation &op,
                                       bool isDeref) {
-  // Check that we're not storing to a mutable origin marked read only by a
-  // @__nested_origins_read_only decorator.
-  if (isDeref)
-    valueSet.checkDisallowedOriginAccess(
-        cast<RefType>(value.getType()).getOrigin(), op);
+  checkDirectAccess(value, op, isDeref, /*isMutable=*/true);
 
   // Invalidate any interior origins derived from the defined value.
   invalidateInteriorOriginsForOperand(value, isDeref, op);
@@ -2728,12 +2885,7 @@ void UninitializedValueScan::checkDef(Value value, Operation &op,
 
 void UninitializedValueScan::checkConsume(Value value, Operation &op,
                                           bool isDeref) {
-  // Check to see if we're mutating a mutable origin marked read only by a
-  // @__nested_origins_read_only decorator.  If so, generate an error about the
-  // invalid access.
-  if (isDeref)
-    valueSet.checkDisallowedOriginAccess(
-        cast<RefType>(value.getType()).getOrigin(), op);
+  checkDirectAccess(value, op, isDeref, /*isMutable=*/true);
 
   ValueRef valueRef = valueSet.getDirectValueRef(value, isDeref);
   if (!valueRef) {
@@ -2991,7 +3143,8 @@ void UninitializedValueScan::checkInteriorOriginUsage(
 
 /// Check any unstructured origins that are accessed by the operation.
 void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
-                                                 Value operand, Operation &op) {
+                                                 Value operand, Operation &op,
+                                                 bool isMutable) {
   SmallVector<InteriorOriginAttr> interiorOrigins;
   SmallVector<ValueRef> accesses =
       valueSet.getValueRefsForOrigin(origin, interiorOrigins);
@@ -3008,6 +3161,7 @@ void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
   // If this operation is accessing an mutable origin marked read only by a
   // @__nested_origins_read_only decorator, generate an error.
   valueSet.checkDisallowedOriginAccess(origin, op);
+  valueSet.checkFunctionAccess(origin, op, isMutable);
 }
 
 /// This function is called when an operation uses a #lit.any.origin origin.
@@ -3188,7 +3342,7 @@ void UninitializedValueScan::scanBlock(Block &block) {
       case OperandEffect::memMut:
         hasAnyOrigin |= sugarIsa<AnyOriginAttr>(
             cast<RefType>(operand.getType()).getOrigin());
-        checkUse(operand, op, /*isDeref=*/true);
+        checkUse(operand, op, /*isDeref=*/true, /*isMutable=*/true);
         // Call access contracts model their mutations below. Other operations
         // define the operand directly.
         if (!opEffects.isCall)
@@ -3208,7 +3362,9 @@ void UninitializedValueScan::scanBlock(Block &block) {
 
     // Process any origins accessed indirectly.
     for (auto [origin, value] : opEffects.origins) {
-      checkOriginAccesses(origin, value, op);
+      checkOriginAccesses(
+          origin, value, op,
+          /*isMutable=*/!OriginType::isMutableKnown(origin, false));
       hasAnyOrigin |= sugarIsa<AnyOriginAttr>(origin);
     }
 
@@ -3405,7 +3561,7 @@ void UninitializedValueScan::checkTerminatorOp(Operation &op) {
         continue;
 
       // Otherwise, it must be live at return/raise.
-      checkUse(valueInfo.value, op, /*isDeref=*/valueInfo.isIndirect);
+      checkLive(valueInfo.value, op, /*isDeref=*/valueInfo.isIndirect);
     }
   } else {
     auto unreachable = cast<HLCF::UnreachableOp>(op);

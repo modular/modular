@@ -1377,9 +1377,8 @@ struct VariadicPack[
     ]
     var _value: Self._mlir_pack_type
 
-    # This disables nested origin exclusivity checking because it is taking a
-    # raw variadic pack which can have nested origins in it (which this does not
-    # dereference).
+    # The pack carries origins, but initialization only stores the pack itself;
+    # it does not access any of those origins.
     @__unsafe_nested_origins_read_only
     def __init__(out self, value: Self._mlir_pack_type):
         self._value = value
@@ -1522,15 +1521,19 @@ struct Pointer[
     def unsafe_dangling() -> Self:
         return Self()
 
-    @__unsafe_nested_origins_read_only
-    def __getitem__(self) -> ref[Self.origin, Self.address_space] Self.T:
+    def __getitem__(
+        self,
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         while True:
             pass
 
-    @__unsafe_nested_origins_read_only
     def __getitem__(
         self, offset: Int
-    ) -> ref[Self.origin, Self.address_space] Self.T:
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         while True:
             pass
 
@@ -1616,11 +1619,10 @@ struct Pointer[
     ) -> Self._OriginCastType[Self.origin.unsafe_mut_cast[False]()]:
         return self.unsafe_mut_cast[False]()
 
-    @__unsafe_nested_origins_read_only
     @always_inline("nodebug")
     def __eq__(
         self, rhs: Pointer[Self.T, _, address_space=Self.address_space]
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin):
         return True
 
     @always_inline("nodebug")

@@ -566,12 +566,7 @@ struct StringSpan[origin: ImmOrigin](
     def __len__(self) -> Int:
         ...
 
-    # This decorator informs the compiler that indirect address spaces are not
-    # dereferenced by the method.
-    # TODO: replace with a safe model that checks the body of the method for
-    # accesses to the origin.
-    @__nested_origins_read_only
-    def __eq__(self, rhs_same: Self) -> Bool:
+    def __eq__(self, rhs_same: Self) -> Bool __accesses(imm Self.origin):
         """Verify if a `StringSpan` is equal to another `StringSpan` with the
         same origin.
 
@@ -605,12 +600,7 @@ struct StringSpan[origin: ImmOrigin](
         """
         return self == StaticString(rhs)
 
-    # This decorator informs the compiler that indirect address spaces are not
-    # dereferenced by the method.
-    # TODO: replace with a safe model that checks the body of the method for
-    # accesses to the origin.
-    @__nested_origins_read_only
-    def __eq__(self, rhs: StringSpan) -> Bool:
+    def __eq__(self, rhs: StringSpan) -> Bool __accesses(imm Self.origin):
         """Verify if a `StringSpan` is equal to another `StringSpan`.
 
         Args:
@@ -630,8 +620,7 @@ struct StringSpan[origin: ImmOrigin](
             return True
         return unsafe_memcmp(s_ptr, rhs_ptr, s_len) == 0
 
-    @__nested_origins_read_only
-    def __ne__(self, rhs_same: Self) -> Bool:
+    def __ne__(self, rhs_same: Self) -> Bool __accesses(imm Self.origin):
         """Verify if a `StringSpan` is not equal to another `StringSpan` with
         the same origin.
 
@@ -644,9 +633,8 @@ struct StringSpan[origin: ImmOrigin](
         """
         return Self.__ne__(self, rhs=rhs_same)
 
-    @__nested_origins_read_only
     @inline(.always)
-    def __ne__(self, rhs: StringSpan) -> Bool:
+    def __ne__(self, rhs: StringSpan) -> Bool __accesses(imm Self.origin):
         """Verify if span is not equal to another `StringSpan`.
 
         Args:

@@ -670,9 +670,12 @@ struct Pointer[
     # Operator dunders
     # ===-------------------------------------------------------------------===#
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __getitem__(self) -> ref[Self.origin, Self.address_space] Self.T:
+    def __getitem__(
+        self,
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Return a reference to the underlying data.
 
         Returns:
@@ -684,11 +687,12 @@ struct Pointer[
             ](self._mlir_value)
         )
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __getitem__[
         I: Indexer
-    ](self, *, unsafe_offset: I) -> ref[Self.origin, Self.address_space] Self.T:
+    ](self, *, unsafe_offset: I) -> ref[
+        Self.origin, Self.address_space
+    ] Self.T __accesses(none Self.origin):
         """Return a reference to the underlying data, offset by the given index.
 
         Parameters:
@@ -710,7 +714,6 @@ struct Pointer[
         """
         return self.unsafe_offset(unsafe_offset)[]
 
-    @__nested_origins_read_only
     @doc_hidden
     @inline(.nodebug)
     @deprecated(
@@ -718,7 +721,9 @@ struct Pointer[
     )
     def __getitem__[
         I: Indexer, //
-    ](self, offset: I) -> ref[Self.origin, Self.address_space] Self.T:
+    ](self, offset: I) -> ref[
+        Self.origin, Self.address_space
+    ] Self.T __accesses(none Self.origin):
         """Return a reference to the underlying data, offset by the given index.
 
         Parameters:
@@ -1184,7 +1189,9 @@ struct Pointer[
     # ===-------------------------------------------------------------------===#
 
     @inline(.nodebug)
-    def unsafe_offset[I: Indexer](self, offset: I, /) -> Self:
+    def unsafe_offset[
+        I: Indexer
+    ](self, offset: I, /) -> Self __accesses(none Self.origin):
         """Return a pointer at an offset from the current one.
 
         Parameters:
