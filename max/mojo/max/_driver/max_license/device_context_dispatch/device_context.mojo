@@ -67,6 +67,9 @@ from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagResetV1,
 )
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    GPUExecutionConfiguration,
+)
 from max._driver.max_license.hal.plugin_spec import (
     DriverPluginEntry,
     parse_driver_plugins,
@@ -560,24 +563,17 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     )
 
     comptime ExecutionConfigType: ExecutionConfig = (
-        (
-            ClusterAttributeLaunchConfig if _supports_cluster_launch[
-                Self.target
-            ]() else (
-                GridBlockAttributeLaunchConfig if Self.target.is_nvidia_gpu() else GridBlockLaunchConfig
-            )
-        ) if use_legacy_backend() else (
-            (
-                ClusterAttributeLaunchConfig if Self._plugin_has_clusters else GridBlockAttributeLaunchConfig
-            ) if Self._plugin_has_attributes else (
-                ClusterLaunchConfig if Self._plugin_has_clusters else (
-                    GridBlockLaunchConfig if conforms_to(
-                        Self._PluginExecutionConfigType,
-                        GridBlockExecutionConfig,
-                    ) else Self._PluginExecutionConfigType
-                )
-            )
-        )
+        GPUExecutionConfiguration[
+            has_cluster_dim=_supports_cluster_launch[Self.target](),
+            has_launch_attributes=Self.target.is_nvidia_gpu(),
+        ]
+    ) if use_legacy_backend() else (
+        Self._PluginExecutionConfigType if not conforms_to(
+            Self._PluginExecutionConfigType, GridBlockExecutionConfig
+        ) else GPUExecutionConfiguration[
+            has_cluster_dim=Self._plugin_has_clusters,
+            has_launch_attributes=Self._plugin_has_attributes,
+        ]
     )
     """The launch configuration type with every launch capability this target
     supports.
