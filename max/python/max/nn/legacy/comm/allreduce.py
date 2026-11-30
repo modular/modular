@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Iterable, Sequence
 
@@ -63,12 +64,10 @@ class Allreduce(Module):
         if num_accelerators < 1:
             raise ValueError("At least one accelerator required for Allreduce")
 
-        # Opening the driver devices is deferred: building a graph that never
-        # calls this layer (a single device, or a host without accelerators)
-        # must not require one.
+        # Graphs that never call this layer must not need an accelerator.
         self.num_accelerators = num_accelerators
 
-    @property
+    @functools.cached_property
     def devices(self) -> list[Accelerator]:
         """List of accelerators involved in the allreduce operation."""
         return [Accelerator(id=id) for id in range(self.num_accelerators)]

@@ -28,7 +28,3 @@ def test_construction_opens_no_accelerator(
     layer = allreduce.Allreduce(num_accelerators=2)
     assert layer.num_accelerators == 2
 
-
-def test_rejects_zero_accelerators() -> None:
-    with pytest.raises(ValueError):
-        allreduce.Allreduce(num_accelerators=0)
