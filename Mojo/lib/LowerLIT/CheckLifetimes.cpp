@@ -2369,8 +2369,10 @@ void InteriorOriginTracker::addInteriorOrigin(InteriorOriginAttr interior) {
       body = interior.getBase();
     } else {
       // Otherwise it must be a leaf. We're done.  Enumerate this to make sure
-      // we don't discover any other forms later.
-      assert(isa<ParamDeclRefAttr>(body) && "Unknown origin structure");
+      // we don't discover any other forms later. A static origin is a leaf
+      // too: it is never invalidated, only mutated.
+      assert((isa<ParamDeclRefAttr, StaticOriginAttr>(body)) &&
+             "Unknown origin structure");
       break;
     }
   }

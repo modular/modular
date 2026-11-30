@@ -218,6 +218,11 @@ def test_vardecl_store_handling(list: MyList[Int]):
     p = Pointer(to=list[])
     _ = p
 
+# An interior origin of a static origin: global memory is never invalidated,
+# only mutated.
+def test_static_origin_base(ref[ImmStaticOrigin] list: MyList[Int]):
+    use_any(list[])
+
 def test_bad_io_concrete[attr: StringLiteral](ptr: Pointer[Int, _]) -> Int:
     var str = String()
     # expected-error @+1 {{interior origin name must be a string literal, it cannot be parametric when used}}
