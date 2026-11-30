@@ -34,11 +34,10 @@
     file and one result JSON file per `--max-concurrency` value.
 
     To also save the results to a JSON file at a path you choose, set
-    `--result-filename` (the value can include a directory, which is created
-    if needed):
+    `--result-filename`:
 
     ```sh
-    max benchmark ... --result-filename results/gemma-run.json
+    max benchmark ... --result-filename gemma-run.json
     ```
 
     Instead of passing all these benchmark options, you can pass a configuration
@@ -614,8 +613,9 @@
 
     - `--result-filename`: Path to a JSON file for benchmark results, in
       addition to the result files in `--log-dir`. When unset, no file is
-      written at a custom path. The path may include directories that the
-      command creates if they don't exist.
+      written at a custom path. The file's directory must already exist. If
+      the file exists, the command renames it with an `.orig` suffix before
+      writing the new result.
 
     - `--always-save-result`: Write result files even when the run fails
       validation (for example, when some requests fail). The command still
