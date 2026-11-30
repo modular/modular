@@ -50,6 +50,7 @@ from layout.coord import (
     ComptimeInt,
     _IntToComptimeInt,
     crd2idx,
+    DynamicCoord,
 )
 from layout.tile_io import TileCopier
 from layout.layout import Layout, TensorLayout, _RowMajor
@@ -371,7 +372,7 @@ trait ComputeOutputFusionTile(TrivialRegisterPassable):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         val: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
@@ -401,7 +402,7 @@ trait OutputFusionTile(TrivialRegisterPassable):
         StoreCopier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         store_copier: StoreCopier,
         val: TileTensor[dtype, LayoutType, MutAnyOrigin],
@@ -424,7 +425,7 @@ trait ElementwiseFusionTile(TrivialRegisterPassable):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:

@@ -44,7 +44,7 @@ from layout import Coord, MutTileTensor, TensorLayout, TileTensor
 from layout.tile_io import TileCopier
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.os import abort
-from std.utils import IndexList
+from std.utils.coord import DynamicCoord
 from extensibility import (
     ComputeOutputFusionTile,
     Fused,
@@ -159,7 +159,7 @@ struct _MoggLegacyTileStoreFusionTensor[
         StoreCopier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         store_copier: StoreCopier,
         val: MutTileTensor[dtype, LayoutType, _],
@@ -300,7 +300,7 @@ struct _MoggLegacyTileTransformFusionTensor[
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         val: MutTileTensor[dtype, LayoutType, _],
     ) -> type_of(val):

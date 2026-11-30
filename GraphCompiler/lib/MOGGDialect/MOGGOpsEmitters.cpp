@@ -2295,7 +2295,8 @@ emitTileFusionMethodSignature(TileFusionKind lane,
 
   methodArgs.push_back(NamedMojoDef::asVerbatim(kParameterSelf));
   methodArgs.push_back(NamedMojoDef::asVerbatim(
-      kParameterTileCoords, kStructIndexList[kParameterRank]));
+      kParameterTileCoords,
+      kAliasDynamicCoord[{kStructDType.get(kEnumDTypeInt), kParameterRank}]));
   methodArgs.push_back(
       NamedMojoDef::asVerbatim(kParameterCopier, kParameterCopierType));
   if (isStore)

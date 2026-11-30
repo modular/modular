@@ -3444,7 +3444,12 @@ struct _ElementwiseFusionTileAdapter[
         # column. Carried into the kernel as a closure (the adapter is not
         # `DevicePassable`, so its captures cross via the same mechanism
         # `functional.elementwise` uses for its body closure).
-        var tile_coords = IndexList[Self.rank](block_idx.y, block_idx.x)
+        comptime assert (
+            Self.rank == 2
+        ), "a tile is addressed by its block's (row, column)"
+        var tile_coords = rebind[DynamicCoord[DType.int, Self.rank]](
+            Coord(Int(block_idx.y), Int(block_idx.x))
+        )
         # NOTE(GEX-3913): we likely want to replace the adapter defining the
         # load copier here with a `functional.tile_elementwise` primitive, so
         # the load / tiling policy is reusable.
