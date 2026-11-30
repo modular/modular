@@ -266,8 +266,8 @@ This version is still a work in progress.
 
 ## Library changes
 
-- The following enum-like types now use `snake_case` member names. The
-  uppercase names remain as deprecated aliases:
+- The following types now use `snake_case` member names. The uppercase names
+  remain as deprecated aliases:
 
   - `Ordering`: `not_atomic`, `unordered`, `relaxed`, `acquire`, `release`,
     `acquire_release`, and `sequential`.
@@ -287,11 +287,11 @@ This version is still a work in progress.
     keyword, you can write `AddressSpace.global` and `.global` without
     backticks. Match patterns still use the uppercase names, as in
     `case .SHARED:`.
-
-- The bounds constants on `SIMD` and `Bool` now use `snake_case` names:
-  `SIMD.max`, `SIMD.min`, `SIMD.max_finite`, `SIMD.min_finite`, `Bool.max`,
-  and `Bool.min`. They reach every scalar alias too, as in `Int.max` and
-  `Float32.max_finite`. The uppercase names remain as deprecated aliases.
+  - `SIMD`: `max`, `min`, `max_finite`, and `min_finite`. Every scalar alias
+    has them too, as in `Int.max` and `Float32.max_finite`.
+  - `Bool`: `max` and `min`.
+  - `String`: `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`,
+    `digits`, `hex_digits`, `oct_digits`, `punctuation`, and `printable`.
 
 - An optional mutable pointer now implicitly converts to an optional
   immutable pointer, as `Pointer` does.
