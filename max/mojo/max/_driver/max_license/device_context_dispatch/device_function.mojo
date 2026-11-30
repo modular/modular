@@ -384,7 +384,9 @@ struct DeviceFunction[
                 shared_mem_bytes.or_else(0) >= 0,
                 "shared_mem_bytes must be non-negative",
             )
-            var config = GPUExecutionConfiguration(grid_dim, block_dim)
+            var config = GPUExecutionConfiguration(
+                grid_dim=grid_dim, block_dim=block_dim
+            )
             config.set_near_compute_scratchpad_usage(
                 shared_mem_bytes.or_else(0)
             )

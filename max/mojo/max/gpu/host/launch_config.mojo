@@ -38,6 +38,9 @@ with DeviceContext() as ctx:
 
 from std.sys.info import CompilationTarget
 
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    GPUExecutionConfiguration,
+)
 from ._legacy.dim import Dim
 
 
@@ -126,134 +129,17 @@ trait ClusterExecutionConfig(GridBlockExecutionConfig):
         ...
 
 
-struct GridBlockLaunchConfig(
-    GridBlockExecutionConfig,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
-    TrivialRegisterPassable,
-):
-    """A portable launch configuration: grid, block, and dynamic shared memory.
+comptime GridBlockLaunchConfig = GPUExecutionConfiguration[]
+"""A portable launch configuration: grid, block, and dynamic shared memory.
 
-    A dynamic shared memory request above the target's default limit raises
-    the kernel's limit, so no `func_attribute` is needed.
-    """
-
-    var grid_dim: Dim
-    """The grid dimensions."""
-    var block_dim: Dim
-    """The block dimensions."""
-    var shared_mem_bytes: Int
-    """The dynamic shared memory per thread block, in bytes."""
-
-    def __init__(
-        out self, *, grid_dim: Dim, block_dim: Dim, shared_mem_bytes: Int = 0
-    ):
-        """Creates a portable launch configuration.
-
-        Args:
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            shared_mem_bytes: The dynamic shared memory per thread block, in
-                bytes.
-        """
-        self.grid_dim = grid_dim
-        self.block_dim = block_dim
-        self.shared_mem_bytes = shared_mem_bytes
-
-    def get_grid_dim(self) -> Dim:
-        """Returns the grid dimensions.
-
-        Returns:
-            The grid dimensions.
-        """
-        return self.grid_dim
-
-    def get_block_dim(self) -> Dim:
-        """Returns the block dimensions.
-
-        Returns:
-            The block dimensions.
-        """
-        return self.block_dim
-
-    def get_near_compute_scratchpad_usage(self) -> Int:
-        """Returns the dynamic shared memory per thread block.
-
-        Returns:
-            The dynamic shared memory per thread block, in bytes.
-        """
-        return self.shared_mem_bytes
+A dynamic shared memory request above the target's default limit raises
+the kernel's limit, so no `func_attribute` is needed.
+"""
 
 
-struct ClusterLaunchConfig(
-    ClusterExecutionConfig,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
-    TrivialRegisterPassable,
-):
-    """A launch configuration that groups thread blocks into clusters.
+comptime ClusterLaunchConfig = GPUExecutionConfiguration[has_cluster_dim=True]
+"""A launch configuration that groups thread blocks into clusters.
 
-    Launching with this configuration fails to compile on a target without
-    cluster launch.
-    """
-
-    var grid_dim: Dim
-    """The grid dimensions."""
-    var block_dim: Dim
-    """The block dimensions."""
-    var cluster_dim: Dim
-    """The cluster dimensions."""
-    var shared_mem_bytes: Int
-    """The dynamic shared memory per thread block, in bytes."""
-
-    def __init__(
-        out self,
-        *,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Dim,
-        shared_mem_bytes: Int = 0,
-    ):
-        """Creates a cluster launch configuration.
-
-        Args:
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            cluster_dim: The cluster dimensions.
-            shared_mem_bytes: The dynamic shared memory per thread block, in
-                bytes.
-        """
-        self.grid_dim = grid_dim
-        self.block_dim = block_dim
-        self.cluster_dim = cluster_dim
-        self.shared_mem_bytes = shared_mem_bytes
-
-    def get_grid_dim(self) -> Dim:
-        """Returns the grid dimensions.
-
-        Returns:
-            The grid dimensions.
-        """
-        return self.grid_dim
-
-    def get_block_dim(self) -> Dim:
-        """Returns the block dimensions.
-
-        Returns:
-            The block dimensions.
-        """
-        return self.block_dim
-
-    def get_cluster_dim(self) -> Dim:
-        """Returns the cluster dimensions.
-
-        Returns:
-            The cluster dimensions.
-        """
-        return self.cluster_dim
-
-    def get_near_compute_scratchpad_usage(self) -> Int:
-        """Returns the dynamic shared memory per thread block.
-
-        Returns:
-            The dynamic shared memory per thread block, in bytes.
-        """
-        return self.shared_mem_bytes
+Launching with this configuration fails to compile on a target without
+cluster launch.
+"""
