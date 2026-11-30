@@ -1659,8 +1659,10 @@ DeclResolver::createSelfContainedSignature(FnTypeGeneratorType original) {
   return {std::move(captured), unbound};
 }
 
-static bool allCopyable(ArrayRef<Capture> captures, SharedState &shared,
-                        SMLoc loc, ASTDecl &scope) {
+static ClosureCopyability copyabilityOf(ArrayRef<Capture> captures,
+                                        SharedState &shared, SMLoc loc,
+                                        ASTDecl &scope) {
+  ClosureCopyability result = ClosureCopyability::ImplicitlyCopyable;
   for (const Capture &capture : captures) {
     switch (capture.getCaptureConvention()) {
     case CaptureConvention::kConventionCopy:
@@ -1669,13 +1671,17 @@ static bool allCopyable(ArrayRef<Capture> captures, SharedState &shared,
     case CaptureConvention::kConventionRead:
     case CaptureConvention::kConventionMut:
       continue;
-    default:
-      if (!capture.getValue().getRValueType().isCopyable(loc, shared, true,
-                                                         scope))
-        return false;
+    default: {
+      ASTType type = capture.getValue().getRValueType();
+      if (!type.isCopyable(loc, shared, /*isImplicit=*/false, scope))
+        return ClosureCopyability::NotCopyable;
+      if (result == ClosureCopyability::ImplicitlyCopyable &&
+          !type.isCopyable(loc, shared, /*isImplicit=*/true, scope))
+        result = ClosureCopyability::Copyable;
+    }
     }
   }
-  return true;
+  return result;
 }
 
 static MLValue
@@ -1695,7 +1701,8 @@ emitClosureInstance(ArrayRef<Capture> captures, DefASTDecl &nestedFnDecl,
   auto [capturedRefs, _] =
       DeclResolver::createSelfContainedSignature(closureSig);
 
-  bool isCopyable = allCopyable(captures, shared, loc, nestedFnDecl);
+  ClosureCopyability copyability =
+      copyabilityOf(captures, shared, loc, nestedFnDecl);
 
   ClosureEmitter &emitter = shared.getClosureEmitter();
   // Merge in parameter captures found in the body (from runtime capture types,
@@ -1711,7 +1718,7 @@ emitClosureInstance(ArrayRef<Capture> captures, DefASTDecl &nestedFnDecl,
     }
   }
   Value closureInstance = emitter.emitClosure(
-      *moduleDecl, nestedFnDecl, captures, mlirLoc, isCopyable, capturedRefs);
+      *moduleDecl, nestedFnDecl, captures, mlirLoc, copyability, capturedRefs);
   if (!closureInstance)
     return {};
   return MLValue(closureInstance);

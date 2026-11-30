@@ -48,6 +48,21 @@ struct MovableMem(ImplicitlyCopyable):
         return self.str1 + self.str2
 
 
+struct CopyOnlyMem(Copyable):
+    var str1: String
+
+    def __init__(out self, str1: String):
+        self.str1 = str1
+
+    def __init__(out self, *, copy: Self):
+        self.str1 = copy.str1
+        print("copied copy-only mem")
+
+
+def dup[F: Copyable](f: F) -> F:
+    return F(copy=f)
+
+
 def takeIt[T: def() -> String](state: T):
     print("captures: ", state())
 
@@ -109,3 +124,15 @@ def main() raises:
     copyMem()
     # CHECK: foofoo
     copyOfClosure()
+
+    # COM: A capture that is `Copyable` but not `ImplicitlyCopyable` makes the
+    # COM: closure `Copyable`.
+    var copyOnlyMem = CopyOnlyMem(x)
+
+    def readCopyOnly() {var^} -> String:
+        return copyOnlyMem.str1
+
+    # CHECK: copied copy-only mem
+    var dupOfClosure = dup(readCopyOnly)
+    # CHECK: captures:  foo
+    takeIt(dupOfClosure)

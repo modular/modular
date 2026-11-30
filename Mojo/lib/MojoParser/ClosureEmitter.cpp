@@ -2070,7 +2070,7 @@ static TypeConvention typeConventionOf(SharedState &shared, ParamType paramType,
 Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
                                   DefASTDecl &nestedFnDecl,
                                   ArrayRef<Capture> captures, Location location,
-                                  bool isCopyable,
+                                  ClosureCopyability copyability,
                                   ArrayRef<ParamDeclRefAttr> paramCaptures) {
   // (1) Lift the nested function into a storage struct and instantiate it.
   FnOp nestedFn = nestedFnDecl.getOp();
@@ -2245,10 +2245,10 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
   closureParents.append(
       {getMoveParent(), getDeinitableParent(), getAnyParent()});
 
-  if (isCopyable) {
+  if (copyability != ClosureCopyability::NotCopyable)
     closureParents.push_back(getCopyParent());
+  if (copyability == ClosureCopyability::ImplicitlyCopyable)
     closureParents.push_back(getImplicitlyCopyableParent());
-  }
   if (highestCaptureConvention == TypeConvention::RegisterPassableTrivial) {
     closureParents.push_back(getTrivialRegisterTypeParent());
     closureParents.push_back(getRegisterPassableParent());
