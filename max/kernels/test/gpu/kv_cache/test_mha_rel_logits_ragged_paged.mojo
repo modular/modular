@@ -22,6 +22,7 @@ with a zero value.
 
 from std.math import align_up, ceildiv, exp, rsqrt
 from std.sys import size_of
+from std.math import isnan
 from std.random import seed
 
 from max.gpu.host import DeviceContext
@@ -330,9 +331,9 @@ def execute_rel_logits_flash_attention_test[
                         )
                 checked += 1
             row_start += rows
+        print(t"  sink effect {max_sink_effect}, {checked} rows checked")
         # The check must be able to fail: the sink has to matter somewhere.
         assert_true(max_sink_effect > 0.1)
-        print(t"  sink effect {max_sink_effect}, {checked} rows checked")
 
     print(t"PASSED [{label}]")
 
@@ -423,9 +424,34 @@ def main() raises:
                 num_partitions=4,
             )
 
-            # GQA group 6 (Inkling 2) with per-token sink logits: a prompt
-            # past the window and `extent`, decode rows beside a prompt, and
-            # split-K decode.
+            # GQA group 6 (Inkling 2) with per-token sink logits and a split-K
+            # decode. The FA2 route clamps a sink decode to one partition, so a
+            # split with a sink only exists on the FA4 route, which folds the
+            # sink in per partition.
+            execute_rel_logits_flash_attention_test[
+                window=0,
+                num_q_heads=12,
+                kv_params=KVCacheStaticParams(num_heads=2, head_size=128),
+                page_size=128,
+                extent=1024,
+                token_sink=True,
+            ](
+                [1, 1],
+                [2048, 1500],
+                "group6+decode+global+sink+splitk_p4",
+                ctx,
+                num_partitions=4,
+            )
+
+        # Blackwell consumer (GB10) takes the FA2 route, which seeds the
+        # per-token sink in its own prefill and decode kernels.
+        comptime if ctx.default_device_info == B200 or (
+            ctx.default_device_info.compute >= 12.0
+            and ctx.default_device_info.compute < 13.0
+        ):
+            # GQA group 6 (Inkling 2 at TP2) with per-token sink logits: a
+            # prompt past the window and `extent`, and decode rows beside a
+            # prompt.
             execute_rel_logits_flash_attention_test[
                 window=1024,
                 num_q_heads=12,
@@ -449,17 +475,22 @@ def main() raises:
                 ctx,
             )
 
+            # Inkling 2 at TP1 (24 query heads over 8 KV heads): a long decode
+            # row, with and without a sink. Its auto partition count is one on
+            # GB10 (`mha_decoding_num_partitions` clamps split-K there).
             execute_rel_logits_flash_attention_test[
                 window=0,
-                num_q_heads=12,
-                kv_params=KVCacheStaticParams(num_heads=2, head_size=128),
+                num_q_heads=24,
+                kv_params=KVCacheStaticParams(num_heads=8, head_size=128),
+                page_size=128,
+                extent=1024,
+            ]([1, 1], [2048, 1500], "group3+decode+global", ctx)
+
+            execute_rel_logits_flash_attention_test[
+                window=0,
+                num_q_heads=24,
+                kv_params=KVCacheStaticParams(num_heads=8, head_size=128),
                 page_size=128,
                 extent=1024,
                 token_sink=True,
-            ](
-                [1, 1],
-                [2048, 1500],
-                "group6+decode+global+sink+splitk_p4",
-                ctx,
-                num_partitions=4,
-            )
+            ]([1, 1], [2048, 1500], "group3+decode+global+sink", ctx)

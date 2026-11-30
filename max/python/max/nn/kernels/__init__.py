@@ -71,6 +71,7 @@ from .moe import (
     fused_silu,
     fused_silu_quantized,
     grouped_matmul_ragged,
+    grouped_matmul_weight_only,
     mixed_gemv_epilogue,
     moe_create_indices,
     moe_create_indices_packed,

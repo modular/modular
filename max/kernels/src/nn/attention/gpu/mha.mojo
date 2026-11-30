@@ -1110,11 +1110,21 @@ def flash_attention_dispatch[
             dtype.is_float8()
             or (q_half_float and (ragged or not _use_valid_length))
         )
+        # FA4 reads the mask sink at every depth but 256 and 512, where it
+        # hands off to a kernel that does not. The FA2 prefill and decode
+        # kernels below seed it themselves, and the depths FA2 serves are
+        # exactly the ones those kernels handle, so any NVIDIA part without a
+        # FA4 or FA3 route (GB10, A100/L40) reads it too. The AMD kernels take
+        # the same `sink_weights` operand but no per-token sink, so they stay
+        # out of this allowance rather than dropping it silently.
+        comptime fa2_route = (
+            not is_sm90 and not is_sm100 and not ctx.target.is_amd_gpu()
+        )
         comptime assert not mask_t.has_token_sink or (
-            fa4_route and depth != 256 and depth != 512
+            (fa4_route and depth != 256 and depth != 512) or fa2_route
         ), (
-            "a per-token mask sink is read only by the SM100 FA4 route at a"
-            " depth other than 256 or 512"
+            "a per-token mask sink is read only by the FA4 route at a depth"
+            " other than 256 or 512, or by the FA2 route"
         )
         comptime if fa4_route:
             # Decode callers supply a graph-computed cache length; prefill does
@@ -1755,6 +1765,15 @@ def flash_attention_dispatch[
                         or (is_sm100 and dtype.is_float8() and depth <= 512)
                     )
                 )
+
+                # FA2 producers store their maxima in log2 units, but the
+                # split-K reducer merges partitions in base e, so a split
+                # re-weights every non-max partition by the wrong base. Keep
+                # sink decodes on one partition, over an explicit request too,
+                # until the two agree.
+                comptime if mask_t.has_token_sink and not use_fa3_kernel:
+                    num_partitions_value = 1
+                    max_num_partitions_value = 1
 
                 comptime if (not use_fa3_kernel) and (depth % 64) != 0:
                     # FA2 kernel only supports depth % 64 == 0
@@ -3126,25 +3145,51 @@ def mha_single_batch[
         WM, accum_type, alignment=row_alignment
     ]()
 
+    # Seeding `rowmax` with the sink and `rowsum` with 1 folds the sink into the
+    # running softmax as one extra score of exp(0). `rowmax` is per thread and
+    # indexed by MMA slot, and each slot holds the row of the thread's lane
+    # group, so a per-token sink is read per slot instead of once per warp.
     comptime for i in range(0, WM, 2):
-        comptime if sink:
-            assert Bool(
-                sink_weights
-            ), "expect sink_weights to be non-null when sink=true"
-            var sink_logit_log2 = (
-                sink_weights.value()[Int(head_idx)].cast[accum_type]() * log2e
+        comptime if mask_t.has_token_sink:
+            comptime m_mma = i // 2
+            var sink_base = (
+                q_tile_idx * UInt32(BM)
+                + start_pos
+                + warp_y * UInt32(WM)
+                + UInt32(ufloordiv(umod(thread_idx.x, WARP_SIZE), 4))
             )
-            rowmax.unsafe_store(
-                i,
-                SIMD[accum_type, 2](sink_logit_log2),
-            )
-            # exp(sink_val-sink_val) = exp(0) = 1
+            var sink_pair = SIMD[accum_type, 2]()
+            comptime for sub in range(2):
+                sink_pair[sub] = (
+                    mask.token_sink(
+                        UInt32(batch_idx),
+                        head_idx,
+                        sink_base + UInt32(m_mma * MMA_M + sub * (MMA_M // 2)),
+                    ).cast[accum_type]()
+                    * log2e
+                )
+            rowmax.unsafe_store(i, sink_pair)
             rowsum.unsafe_store(i, SIMD[accum_type, 2](1))
         else:
-            rowmax.unsafe_store(
-                i, SIMD[accum_type, 2](min_or_neg_inf[accum_type]())
-            )
-            rowsum.unsafe_store(i, SIMD[accum_type, 2](0))
+            comptime if sink:
+                assert Bool(
+                    sink_weights
+                ), "expect sink_weights to be non-null when sink=true"
+                var sink_logit_log2 = (
+                    sink_weights.value()[Int(head_idx)].cast[accum_type]()
+                    * log2e
+                )
+                rowmax.unsafe_store(
+                    i,
+                    SIMD[accum_type, 2](sink_logit_log2),
+                )
+                # exp(sink_val-sink_val) = exp(0) = 1
+                rowsum.unsafe_store(i, SIMD[accum_type, 2](1))
+            else:
+                rowmax.unsafe_store(
+                    i, SIMD[accum_type, 2](min_or_neg_inf[accum_type]())
+                )
+                rowsum.unsafe_store(i, SIMD[accum_type, 2](0))
 
     # Shared memory for P = Q * K^t
     # This overlaps key tile but are used at the same time i.e. no race condition.
@@ -3800,28 +3845,54 @@ def mha_single_batch_pipelined[
         WM, accum_type, alignment=row_alignment
     ]()
 
+    # See `mha_single_batch`: `rowmax` is per thread and indexed by MMA slot.
     comptime for i in range(0, WM, p_frag_simdwidth):
-        comptime if sink:
-            assert Bool(
-                sink_weights
-            ), "expect sink_weights to be non-null when sink=true"
-            var sink_logit_log2 = (
-                sink_weights.value()[Int(head_idx)].cast[accum_type]() * log2e
+        comptime if mask_t.has_token_sink:
+            var sink_base = (
+                q_tile_idx * UInt32(BM)
+                + start_pos
+                + warp_y * UInt32(WM)
+                + UInt32(ufloordiv(umod(thread_idx.x, WARP_SIZE), 4))
             )
-            rowmax.unsafe_store(
-                i,
-                SIMD[accum_type, p_frag_simdwidth](sink_logit_log2),
-            )
-            # exp(sink_val-sink_val) = exp(0) = 1
+            var sink_vec = SIMD[accum_type, p_frag_simdwidth]()
+            comptime for j in range(p_frag_simdwidth):
+                sink_vec[j] = (
+                    mask.token_sink(
+                        UInt32(batch_idx),
+                        head_idx,
+                        sink_base
+                        + UInt32(
+                            ((i + j) // 2) * MMA_M
+                            + ((i + j) % 2) * (MMA_M // 2)
+                        ),
+                    ).cast[accum_type]()
+                    * log2e
+                )
+            rowmax.unsafe_store(i, sink_vec)
             rowsum.unsafe_store(i, SIMD[accum_type, p_frag_simdwidth](1))
         else:
-            rowmax.unsafe_store(
-                i,
-                SIMD[accum_type, p_frag_simdwidth](
-                    min_or_neg_inf[accum_type]()
-                ),
-            )
-            rowsum.unsafe_store(i, SIMD[accum_type, p_frag_simdwidth](0))
+            comptime if sink:
+                assert Bool(
+                    sink_weights
+                ), "expect sink_weights to be non-null when sink=true"
+                var sink_logit_log2 = (
+                    sink_weights.value()[Int(head_idx)].cast[accum_type]()
+                    * log2e
+                )
+                rowmax.unsafe_store(
+                    i,
+                    SIMD[accum_type, p_frag_simdwidth](sink_logit_log2),
+                )
+                # exp(sink_val-sink_val) = exp(0) = 1
+                rowsum.unsafe_store(i, SIMD[accum_type, p_frag_simdwidth](1))
+            else:
+                rowmax.unsafe_store(
+                    i,
+                    SIMD[accum_type, p_frag_simdwidth](
+                        min_or_neg_inf[accum_type]()
+                    ),
+                )
+                rowsum.unsafe_store(i, SIMD[accum_type, p_frag_simdwidth](0))
 
     # Shared memory for P = Q * K^t
     # Only use BN/BK tiles. Setting circular so that the prefetch in matmul
@@ -4905,13 +4976,10 @@ def mha_decoding_single_batch[
     var rowmax = unsafe_stack_allocation[WM, accum_type, alignment=row_align]()
     var rowsum = unsafe_stack_allocation[WM, accum_type, alignment=row_align]()
 
+    # See `mha_single_batch`: the per-token sink of the decoded token is the
+    # same for every row of the block, so read it per head.
     comptime for i in range(WM):
-        comptime if sink:
-            assert Bool(
-                sink_weights
-            ), "expect sink_weights to be non-null when sink=true"
-            # Warps tile the depth columns and each lane divides its fragment by
-            # its own rowsum, so every warp seeds the sink.
+        comptime if mask_t.has_token_sink:
             comptime m_mma = i // 2
             var frag_row = (
                 m_mma * MMA_M
@@ -4920,9 +4988,11 @@ def mha_decoding_single_batch[
             )
             if frag_row < group:
                 var sink_logit_log2 = (
-                    sink_weights.value()[kv_head_idx * group + frag_row].cast[
-                        accum_type
-                    ]()
+                    mask.token_sink(
+                        UInt32(batch_idx),
+                        UInt32(kv_head_idx * group + frag_row),
+                        UInt32(num_keys - 1),
+                    ).cast[accum_type]()
                     * log2e
                 )
                 rowmax[i] = sink_logit_log2
@@ -4934,8 +5004,36 @@ def mha_decoding_single_batch[
                 rowmax[i] = min_or_neg_inf[accum_type]()
                 rowsum[i] = 0.0
         else:
-            rowmax[i] = min_or_neg_inf[accum_type]()
-            rowsum[i] = 0.0
+            comptime if sink:
+                assert Bool(
+                    sink_weights
+                ), "expect sink_weights to be non-null when sink=true"
+                # Warps tile the depth columns and each lane divides its
+                # fragment by its own rowsum, so every warp seeds the sink.
+                comptime m_mma = i // 2
+                var frag_row = (
+                    m_mma * MMA_M
+                    + (i % 2) * (MMA_M // 2)
+                    + ufloordiv(umod(thread_idx.x, WARP_SIZE), 4)
+                )
+                if frag_row < group:
+                    var sink_logit_log2 = (
+                        sink_weights.value()[
+                            kv_head_idx * group + frag_row
+                        ].cast[accum_type]()
+                        * log2e
+                    )
+                    rowmax[i] = sink_logit_log2
+                    if partition_idx == 0:
+                        rowsum[i] = 1.0
+                    else:
+                        rowsum[i] = 0.0
+                else:
+                    rowmax[i] = min_or_neg_inf[accum_type]()
+                    rowsum[i] = 0.0
+            else:
+                rowmax[i] = min_or_neg_inf[accum_type]()
+                rowsum[i] = 0.0
 
     # Shared memory for P = Q * K^t
     # This overlaps key tile but are used at the same time i.e. no race condition.
@@ -5581,13 +5679,10 @@ def mha_decoding_single_batch_pipelined[
 
     var partition_idx = block_idx.x
 
+    # See `mha_single_batch`: the per-token sink of the decoded token is the
+    # same for every row of the block, so read it per head.
     comptime for i in range(WM):
-        comptime if sink:
-            assert Bool(
-                sink_weights
-            ), "expect sink_weights to be non-null when sink=true"
-            # Warps tile the depth columns and each lane divides its fragment by
-            # its own rowsum, so every warp seeds the sink.
+        comptime if mask_t.has_token_sink:
             comptime m_mma = i // 2
             var frag_row = (
                 m_mma * MMA_M
@@ -5596,9 +5691,11 @@ def mha_decoding_single_batch_pipelined[
             )
             if frag_row < group:
                 var sink_logit_log2 = (
-                    sink_weights.value()[kv_head_idx * group + frag_row].cast[
-                        accum_type
-                    ]()
+                    mask.token_sink(
+                        UInt32(batch_idx),
+                        UInt32(kv_head_idx * group + frag_row),
+                        UInt32(num_keys - 1),
+                    ).cast[accum_type]()
                     * log2e
                 )
                 rowmax[i] = sink_logit_log2
@@ -5610,8 +5707,36 @@ def mha_decoding_single_batch_pipelined[
                 rowmax[i] = min_or_neg_inf[accum_type]()
                 rowsum[i] = 0.0
         else:
-            rowmax[i] = min_or_neg_inf[accum_type]()
-            rowsum[i] = 0.0
+            comptime if sink:
+                assert Bool(
+                    sink_weights
+                ), "expect sink_weights to be non-null when sink=true"
+                # Warps tile the depth columns and each lane divides its
+                # fragment by its own rowsum, so every warp seeds the sink.
+                comptime m_mma = i // 2
+                var frag_row = (
+                    m_mma * MMA_M
+                    + (i % 2) * (MMA_M // 2)
+                    + ufloordiv(umod(thread_idx.x, WARP_SIZE), 4)
+                )
+                if frag_row < group:
+                    var sink_logit_log2 = (
+                        sink_weights.value()[
+                            kv_head_idx * group + frag_row
+                        ].cast[accum_type]()
+                        * log2e
+                    )
+                    rowmax[i] = sink_logit_log2
+                    if partition_idx == 0:
+                        rowsum[i] = 1.0
+                    else:
+                        rowsum[i] = 0.0
+                else:
+                    rowmax[i] = min_or_neg_inf[accum_type]()
+                    rowsum[i] = 0.0
+            else:
+                rowmax[i] = min_or_neg_inf[accum_type]()
+                rowsum[i] = 0.0
 
     # Share memory tile for Value, reuse K's shared memory tile.
     comptime v_smem_size = num_pipeline_stages * BN * BK
@@ -6001,6 +6126,11 @@ def mha_splitk_reduce[
         exp_sums_storage.unsafe_ptr(),
         row_major[WARP_SIZE](),
     )
+    # The vectorized accumulate below reads whole `simd_width` groups of
+    # partitions, so slots past `_num_partitions` are read as weights too. Zero
+    # them here; leftover LDS there re-weights an out-of-range plane and
+    # corrupts the reduction.
+    exp_sums[thread_idx.x] = 0
 
     var intermediate_output = TileTensor(
         intermediate_ptr,
@@ -6052,12 +6182,13 @@ def mha_splitk_reduce[
         ]
 
         comptime for i in range(simd_width):
+            # The vector spans `simd_width` partitions; keep the load inside the
+            # real planes. Its weight is zero there, so the term drops out.
+            var plane = min(partition_idx + i, _num_partitions - 1)
             var x_load = intermediate_output.load[
                 width=width,
                 alignment=width * size_of[intermediate_type](),
-            ]((partition_idx + i, batch_idx, q_head_idx, depth_idx)).cast[
-                accum_type
-            ]()
+            ]((plane, batch_idx, q_head_idx, depth_idx)).cast[accum_type]()
             var scale = partition_exp_sum[i]
             var mask = SIMD[.bool, width](fill=scale > 0)
             var safe_load = mask.select(x_load, type_of(x_load)(0))

@@ -44,6 +44,8 @@ from layout import (
 )
 from layout.coord import DynamicCoord
 from linalg.bmm import batched_matmul, batched_matmul_shape
+from linalg.grouped_matmul_mxfp8 import grouped_matmul_mxfp8
+from linalg.grouped_matmul_nvfp4 import grouped_matmul_nvfp4
 from linalg.fp8_quantization import matmul_dynamic_scaled_fp8
 from linalg.block_scaled_quantization import block_scaled_matmul
 from linalg.matmul.gpu.sm100.block_scaled_dispatch import (
@@ -974,6 +976,145 @@ struct Struct_grouped_matmul_ragged:
             expert_start_indices.to_tile_tensor[.uint32](),
             expert_ids.to_tile_tensor[.int32](),
             expert_usage_stats.to_tile_tensor[.uint32](),
+            context,
+        )
+
+
+@extensibility.register("matmul.grouped.nvfp4_weight_only")
+struct Struct_grouped_matmul_nvfp4_weight_only:
+    """Registers the grouped NVFP4 weight matmul with the graph compiler.
+
+    A device without tensor-core block scaling cannot run
+    `mo.composite.grouped_matmul_block_scaled`, whose scales feed the SM100
+    scale-factor path. This op reads the same packed checkpoint with bfloat16
+    activations: the kernel unpacks the E2M1 nibbles, applies the
+    `float8_e4m3fn` block scale over each 16-element K group and multiplies in
+    the expert's outer scale.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute(
+        c: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        b_scales: Some[Input & Tensor],
+        expert_start_indices: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
+        expert_scales: Some[Input & Tensor],
+        num_active_experts: UInt32,
+        context: DeviceContext,
+    ) raises:
+        """Runs the grouped NVFP4 weight matmul.
+
+        Args:
+            c: The output tensor of shape (total_tokens, N).
+            a: The activation tensor of shape (total_tokens, K).
+            b: The packed weight tensor of shape (num_experts, N, K // 2).
+            b_scales: The weight block scales of shape
+                (num_experts, N, K // 16), one per 16-element K group.
+            expert_start_indices: The first token row of each group.
+            expert_ids: The expert id of each group.
+            expert_scales: The per-expert outer scale of shape
+                (num_experts,).
+            num_active_experts: The number of groups the grid covers.
+            context: The device context.
+        """
+        comptime assert conforms_to(type_of(c), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert conforms_to(type_of(b_scales), TileTensorable)
+        comptime assert conforms_to(
+            type_of(expert_start_indices), TileTensorable
+        )
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
+        comptime assert conforms_to(type_of(expert_scales), TileTensorable)
+        comptime assert type_of(c).rank == 2
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(b).rank == 3
+        comptime assert type_of(b_scales).rank == 3
+        comptime assert type_of(expert_start_indices).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
+        comptime assert type_of(expert_scales).rank == 1
+        comptime assert (
+            context.target.is_gpu()
+        ), "grouped NVFP4 matmul only supports GPUs"
+
+        grouped_matmul_nvfp4(
+            c.to_tile_tensor(),
+            a.to_tile_tensor(),
+            b.to_tile_tensor[.uint8](),
+            b_scales.to_tile_tensor[.float8_e4m3fn](),
+            expert_start_indices.to_tile_tensor[.uint32](),
+            expert_ids.to_tile_tensor[.int32](),
+            expert_scales.to_tile_tensor[.float32](),
+            Int(num_active_experts),
+            context,
+        )
+
+
+@extensibility.register("matmul.grouped.mxfp8_weight_only")
+struct Struct_grouped_matmul_mxfp8_weight_only:
+    """Registers the grouped MXFP8 weight matmul with the graph compiler.
+
+    A checkpoint can mix expert formats, and the MXFP8 layers of a device
+    without tensor-core block scaling cannot run
+    `mo.composite.grouped_matmul_block_scaled`. This op reads those layers'
+    `float8_e4m3fn` weights with their `float8_e8m0fnu` block scales in place
+    instead of dequantizing them to bfloat16, with bfloat16 activations.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute(
+        c: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        b_scales: Some[Input & Tensor],
+        expert_start_indices: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
+        num_active_experts: UInt32,
+        context: DeviceContext,
+    ) raises:
+        """Runs the grouped MXFP8 weight matmul.
+
+        Args:
+            c: The output tensor of shape (total_tokens, N).
+            a: The activation tensor of shape (total_tokens, K).
+            b: The weight tensor of shape (num_experts, N, K).
+            b_scales: The weight block scales of shape
+                (num_experts, N, K // 32), one per 32-element K group.
+            expert_start_indices: The first token row of each group.
+            expert_ids: The expert id of each group.
+            num_active_experts: The number of groups the grid covers.
+            context: The device context.
+        """
+        comptime assert conforms_to(type_of(c), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert conforms_to(type_of(b_scales), TileTensorable)
+        comptime assert conforms_to(
+            type_of(expert_start_indices), TileTensorable
+        )
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
+        comptime assert type_of(c).rank == 2
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(b).rank == 3
+        comptime assert type_of(b_scales).rank == 3
+        comptime assert type_of(expert_start_indices).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
+        comptime assert (
+            context.target.is_gpu()
+        ), "grouped MXFP8 matmul only supports GPUs"
+
+        grouped_matmul_mxfp8(
+            c.to_tile_tensor(),
+            a.to_tile_tensor(),
+            b.to_tile_tensor[.float8_e4m3fn](),
+            b_scales.to_tile_tensor[.float8_e8m0fnu](),
+            expert_start_indices.to_tile_tensor[.uint32](),
+            expert_ids.to_tile_tensor[.int32](),
+            Int(num_active_experts),
             context,
         )
 

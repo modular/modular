@@ -25,7 +25,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass
-from typing import Any, ParamSpec, TypeVar, cast
+from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
 
 import numpy as np
 from max._core.dialects import builtin, kgen, mo
@@ -6481,8 +6481,8 @@ def flash_attention_ragged(
         raise ValueError("token_sink requires rel_logits")
     if token_sink is not None and input.device.is_cpu():
         raise ValueError(
-            "token_sink is read only by the SM100 GPU kernel; the CPU kernel"
-            " would drop it"
+            "token_sink is read only by the GPU attention kernels; the CPU"
+            " kernel would drop it"
         )
 
     dispatch_metadata = kv_collection.attention_dispatch_metadata
@@ -12698,6 +12698,155 @@ def grouped_matmul_block_scaled(
         else expert_usage_stats_host[0],
         expert_usage_stats_host[1],
         has_a_row_scales=builtin.BoolAttr(a_row_scales is not None),
+    )[0].tensor
+
+    return output
+
+
+class _PackedWeightFormat(NamedTuple):
+    """How one packed weight format is read."""
+
+    op: str
+    """The name the kernel is registered under."""
+
+    scale_dtype: DType
+    """The element type of its block scales."""
+
+    values_per_byte: int
+    """How many K values one packed weight byte holds."""
+
+
+_WEIGHT_ONLY_MATMUL_FORMATS: dict[DType, _PackedWeightFormat] = {
+    DType.uint8: _PackedWeightFormat(
+        "matmul.grouped.nvfp4_weight_only", DType.float8_e4m3fn, 2
+    ),
+    DType.float8_e4m3fn: _PackedWeightFormat(
+        "matmul.grouped.mxfp8_weight_only", DType.float8_e8m0fnu, 1
+    ),
+}
+
+
+def grouped_matmul_weight_only(
+    hidden_states: TensorValueLike,
+    weight: TensorValueLike,
+    weight_scales: TensorValueLike,
+    expert_start_indices: TensorValueLike,
+    expert_ids: TensorValueLike,
+    expert_scales: TensorValueLike | None = None,
+    out_type: DType = DType.bfloat16,
+) -> TensorValue:
+    """Performs a grouped block-scaled weight matmul for MoE layers.
+
+    The weights stay packed and the activations stay in ``out_type``. The
+    weight dtype picks the format: ``uint8`` is NVFP4, two E2M1 values per
+    byte with a ``float8_e4m3fn`` block scale over each 16-element K group and
+    a per-expert outer scale; ``float8_e4m3fn`` is MXFP8, with a
+    ``float8_e8m0fnu`` block scale over each 32-element K group. A device
+    without tensor-core block scaling runs this instead of
+    ``grouped_matmul_block_scaled``, which needs the SM100 scale-factor path.
+
+    Args:
+        hidden_states: The expert-sorted activations, ``[total_tokens, K]``.
+        weight: The packed expert weights, ``[num_experts, N, K]`` for MXFP8
+            or ``[num_experts, N, K // 2]`` for NVFP4.
+        weight_scales: The weight block scales, ``[num_experts, N, K // 32]``
+            for MXFP8 or ``[num_experts, N, K // 16]`` for NVFP4.
+        expert_start_indices: Where each group's rows start in
+            ``hidden_states``.
+        expert_ids: The expert id of each group.
+        expert_scales: Per-expert outer scale, ``[num_experts]``, multiplied
+            into the group's rows. Required for NVFP4, absent for MXFP8.
+        out_type: Output dtype. Defaults to bfloat16.
+
+    Returns:
+        The matmul result with shape ``[total_tokens, N]`` and dtype
+        ``out_type``.
+
+    Raises:
+        ValueError: If the weight dtype is not a supported packed format, if
+            NVFP4 arrives without ``expert_scales``, or if the weight row does
+            not hold the activation's K values.
+    """
+    hidden_states = TensorValue(hidden_states)
+    weight = TensorValue(weight)
+    weight_scales = TensorValue(weight_scales)
+    expert_start_indices = TensorValue(expert_start_indices)
+    expert_ids = TensorValue(expert_ids)
+
+    _check_rank(2, hidden_states=hidden_states)
+    _check_rank(3, weight=weight)
+    _check_rank(3, weight_scales=weight_scales)
+    _check_rank(1, expert_start_indices=expert_start_indices)
+    _check_rank(1, expert_ids=expert_ids)
+
+    packed = _WEIGHT_ONLY_MATMUL_FORMATS.get(weight.dtype)
+    if packed is None:
+        raise ValueError(
+            f"unsupported packed weight dtype {weight.dtype}; expected one of"
+            f" {', '.join(str(d) for d in _WEIGHT_ONLY_MATMUL_FORMATS)}"
+        )
+    _check_dtype(packed.scale_dtype, weight_scales=weight_scales)
+    _check_dtype(DType.int32, expert_ids=expert_ids)
+    _check_dtype(DType.uint32, expert_start_indices=expert_start_indices)
+
+    values: list[TensorValue] = [
+        hidden_states,
+        weight,
+        weight_scales,
+        expert_start_indices,
+        expert_ids,
+    ]
+    if weight.dtype == DType.uint8:
+        if expert_scales is None:
+            raise ValueError("the NVFP4 grouped matmul needs expert_scales")
+        expert_scales = TensorValue(expert_scales)
+        _check_rank(1, expert_scales=expert_scales)
+        _check_dtype(DType.float32, expert_scales=expert_scales)
+        values.append(expert_scales)
+        _check_same_device(
+            hidden_states=hidden_states,
+            weight=weight,
+            weight_scales=weight_scales,
+            expert_start_indices=expert_start_indices,
+            expert_ids=expert_ids,
+            expert_scales=expert_scales,
+        )
+    else:
+        _check_same_device(
+            hidden_states=hidden_states,
+            weight=weight,
+            weight_scales=weight_scales,
+            expert_start_indices=expert_start_indices,
+            expert_ids=expert_ids,
+        )
+
+    packed_k = weight.shape[2]
+    if isinstance(packed_k, StaticDim):
+        held = int(packed_k) * packed.values_per_byte
+        if held != int(hidden_states.shape[1]):
+            raise ValueError(
+                f"hidden_states has {hidden_states.shape[1]} columns but the"
+                f" weight row holds {held} values"
+            )
+
+    output_type = TensorType(
+        dtype=out_type,
+        shape=[hidden_states.shape[0], weight.shape[1]],
+        device=hidden_states.device,
+    )
+    # The kernel sizes its launch grid from the group count, so it takes that
+    # count as a rank-0 host scalar.
+    num_active_experts = ops.constant(
+        np.array([int(expert_ids.shape[0])], np.uint32),
+        DType.uint32,
+        device=DeviceRef.CPU(),
+    )[0]
+    values.append(num_active_experts)
+    output = ops.custom(
+        packed.op,
+        device=hidden_states.device,
+        values=values,
+        out_types=[output_type],
     )[0].tensor
 
     return output
