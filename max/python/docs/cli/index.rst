@@ -24,6 +24,7 @@
 
    benchmark.rst
    encode.rst
+   export.rst
    generate.rst
    list.rst
    quantize.rst

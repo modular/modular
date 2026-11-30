@@ -1071,16 +1071,6 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
         " (the default) captures no prefill step."
     ),
 )
-@click.option(
-    "--target",
-    type=str,
-    default=None,
-    help=(
-        "Target API and architecture to compile for (e.g., cuda, cuda:sm_90, "
-        "hip:gfx942, metal). When specified, uses virtual devices for "
-        "compilation without requiring physical hardware."
-    ),
-)
 def cli_export(
     output: Path,
     format_spec: Path | None,
