@@ -47,8 +47,8 @@ class Allreduce(Module):
         num_accelerators: Number of accelerators participating in the allreduce operation
     """
 
-    devices: list[Accelerator]
-    """List of accelerators involved in the allreduce operation."""
+    num_accelerators: int
+    """Number of accelerators participating in the allreduce operation."""
 
     def __init__(self, num_accelerators: int) -> None:
         """Initialize the Allreduce layer with a specified number of accelerators.
@@ -63,7 +63,15 @@ class Allreduce(Module):
         if num_accelerators < 1:
             raise ValueError("At least one accelerator required for Allreduce")
 
-        self.devices = [Accelerator(id=id) for id in range(num_accelerators)]
+        # Opening the driver devices is deferred: building a graph that never
+        # calls this layer (a single device, or a host without accelerators)
+        # must not require one.
+        self.num_accelerators = num_accelerators
+
+    @property
+    def devices(self) -> list[Accelerator]:
+        """List of accelerators involved in the allreduce operation."""
+        return [Accelerator(id=id) for id in range(self.num_accelerators)]
 
     def __call__(
         self,
