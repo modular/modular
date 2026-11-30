@@ -162,7 +162,7 @@ a given code block correctly raises an expected error.
 ```mojo
 def inc(n: Int) raises -> Int:
     if n == Int.max:
-         raise Error("inc overflow")
+        raise Error("inc overflow")
     return n + 1
 
 print("Test passes because the error is raised")
