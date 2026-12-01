@@ -24,6 +24,7 @@ from dataclasses import dataclass
 
 from max import functional as F
 from max.nn.common_layers.mesh_axis import DP
+from max.nn.ep_config import EPConfig
 from max.tensor import Tensor
 from max.tensor.sharding import (
     DeviceMapping,
@@ -37,6 +38,7 @@ from .utils import split_replicated_batch
 
 __all__ = [
     "DataParallelBatch",
+    "check_data_parallel_experts",
     "gather_last_tokens",
     "gather_replica_rows",
     "is_data_parallel",
@@ -44,6 +46,34 @@ __all__ = [
     "replica_rows_mapping",
     "split_replicas",
 ]
+
+
+def check_data_parallel_experts(
+    data_parallel_degree: int, ep: EPConfig | None
+) -> None:
+    """Raises if data-parallel attention runs an expert layout not validated.
+
+    Under data parallelism the all-reduce expert exchange needs every
+    replica's rows on every device. The shared feed-forward entry point
+    gathers them, but no GPU run has shown it matches the tensor-parallel
+    tokens yet, and the exchange's buffers are sized for one replica's rows.
+
+    Args:
+        data_parallel_degree: The number of attention replicas.
+        ep: The expert-parallel exchange, or ``None`` without one.
+
+    Raises:
+        NotImplementedError: If more than one replica runs the all-reduce
+            expert exchange.
+    """
+    # TODO(MXSERV-1102): Accept it once the exchange is sized for the
+    # gathered rows and a GPU run matches the tensor-parallel tokens.
+    if data_parallel_degree > 1 and ep is not None and ep.use_allreduce:
+        raise NotImplementedError(
+            f"data_parallel_degree={data_parallel_degree} with the allreduce "
+            "expert exchange (ep_use_allreduce) is not supported yet. Turn "
+            "off ep_use_allreduce."
+        )
 
 
 def is_data_parallel(mesh: DeviceMesh) -> bool:

@@ -35,6 +35,7 @@ from max.nn.common_layers.multi_latent_attention import (
 )
 from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.pipelines.lib.data_parallel import replica_mapping
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
@@ -67,7 +68,6 @@ from max.tensor.sharding import (
     DeviceMesh,
     Replicated,
     Sharded,
-    Unknown,
 )
 
 from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
@@ -117,13 +117,7 @@ def _kv_mapping(mesh: DeviceMesh, data_parallel_degree: int) -> DeviceMapping:
     """
     if data_parallel_degree == 1:
         return DeviceMapping.replicated(mesh)
-    return DeviceMapping(
-        mesh,
-        tuple(
-            Unknown() if name == DP else Replicated()
-            for name in mesh.axis_names
-        ),
-    )
+    return replica_mapping(mesh)
 
 
 def _replica_rows(mesh: DeviceMesh) -> DeviceMapping:
