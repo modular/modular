@@ -90,3 +90,62 @@ struct WorkspaceVariadic:
         ctx: DeviceContext,
     ) raises:
         pass
+
+
+@extensibility.register("workspace_tuple")
+struct WorkspaceTuple:
+    @staticmethod
+    def workspace_size[
+        Xs: TypeList[Trait=Tensor, ...],
+        //,
+    ](xs: TensorTuple[*Xs]) -> Int:
+        return 0
+
+    @staticmethod
+    def execute[
+        Xs: TypeList[Trait=Input & TileTensorable, ...],
+        //,
+    ](
+        res: Some[Output & TileTensorable],
+        xs: TensorTuple[*Xs],
+        workspace: Some[Workspace],
+        ctx: DeviceContext,
+    ) raises:
+        pass
+
+
+# A scalar input, which `workspace_size` does not take.
+@extensibility.register("workspace_scalar")
+struct WorkspaceScalar:
+    @staticmethod
+    def workspace_size(x: Some[Tensor]) -> Int:
+        return 0
+
+    @staticmethod
+    def execute(
+        res: Some[Output & TileTensorable],
+        x: Some[Input & TileTensorable],
+        scale: Float32,
+        workspace: Some[Workspace],
+        ctx: DeviceContext,
+    ) raises:
+        pass
+
+
+# A kernel parameter, which `workspace_size` gets as `execute` does.
+@extensibility.register("workspace_param")
+struct WorkspaceParam:
+    @staticmethod
+    def workspace_size[factor: Int](x: Some[Tensor]) -> Int:
+        return factor
+
+    @staticmethod
+    def execute[
+        factor: Int
+    ](
+        res: Some[Output & TileTensorable],
+        x: Some[Input & TileTensorable],
+        workspace: Some[Workspace],
+        ctx: DeviceContext,
+    ) raises:
+        pass
