@@ -42,12 +42,9 @@ static void collectInteriorOriginsDefinedByType(
     SmallVectorImpl<InteriorOriginAttr> &interiorOriginsDefined) {
   for (TypedAttr origin : originFinder.findOriginsIn({userResultType})) {
     // Given a def of something with an "a.list["x"].second.field["y"].z"
-    // origin, we need to mark the "x" and "y" interior origins live.
-    origin.walk([&](Attribute nested) {
-      if (auto into = dyn_cast<InteriorOriginAttr>(nested)) {
-        interiorOriginsDefined.push_back(into);
-      } else if (auto subtree = dyn_cast<OriginSubtreeAttr>(nested))
-        interiorOriginsDefined.push_back(getInteriorForSubtreeOrigin(subtree));
+    // origin, this reports the "x" and "y" interior origins.
+    forEachInteriorOrigin(origin, [&](InteriorOriginAttr interior) {
+      interiorOriginsDefined.push_back(interior);
     });
   }
 }

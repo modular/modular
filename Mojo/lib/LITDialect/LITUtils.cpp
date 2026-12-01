@@ -335,6 +335,16 @@ InteriorOriginAttr LIT::getInteriorForSubtreeOrigin(OriginSubtreeAttr subtree) {
   return cast<InteriorOriginAttr>(result);
 }
 
+void LIT::forEachInteriorOrigin(
+    TypedAttr origin, llvm::function_ref<void(InteriorOriginAttr)> fn) {
+  origin.walk([&](Attribute nested) {
+    if (auto interior = dyn_cast<InteriorOriginAttr>(nested))
+      fn(interior);
+    else if (auto subtree = dyn_cast<OriginSubtreeAttr>(nested))
+      fn(getInteriorForSubtreeOrigin(subtree));
+  });
+}
+
 std::optional<bool> LIT::getDefaultArgumentAccess(ArgConvention convention) {
   switch (convention) {
   // Immutable and shared references permit reads.
