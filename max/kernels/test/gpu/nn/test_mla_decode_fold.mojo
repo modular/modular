@@ -350,8 +350,8 @@ def run_fold_case[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ](
         blocks_tt.as_unsafe_any_origin(),

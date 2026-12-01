@@ -343,7 +343,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     comptime BScalesTile = TileTensor[
         Self.b_scales_type,
         Self.b_scales_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=Self.b_scales_engine,
     ]
 

@@ -241,7 +241,7 @@ def create_flat_kv_tma_tile[
     dtype: DType, //, BN: Int, BK: Int, swizzle_mode: TensorMapSwizzle
 ](
     ctx: DeviceContext,
-    ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rows: Int,
     heads: Int,
     depth: Int,
@@ -1559,7 +1559,7 @@ trait KVCacheT(DevicePassable, TrivialRegisterPassable):
     ) -> TileTensor[
         .uint32,
         _1d_tt_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=Self.cache_lengths_engine,
     ]:
         """Returns the cache lengths as a TileTensor."""

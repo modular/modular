@@ -161,8 +161,8 @@ def execute_rel_logits_flash_attention_test[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(

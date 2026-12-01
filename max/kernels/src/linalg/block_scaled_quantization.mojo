@@ -398,7 +398,7 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
 ](
     output: TileTensor[out_dtype, output_layout, MutAnyOrigin],
     scales: TileTensor[scales_dtype, scales_layout, MutAnyOrigin],
-    input: TileTensor[in_dtype, input_layout, ImmutAnyOrigin],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin],
     num_cols: Int32,
     num_cols_padded: Int32,
     tensor_sf: Float32,
@@ -693,7 +693,7 @@ def block_scales_interleave_fp4_kernel[
     SF_VECTOR_SIZE: Int = 16,
     num_max_threads: Int = 1024,
 ](
-    input_scales: TileTensor[scales_dtype, input_scales_layout, ImmutAnyOrigin],
+    input_scales: TileTensor[scales_dtype, input_scales_layout, ImmAnyOrigin],
     output_scales: TileTensor[scales_dtype, output_scales_layout, MutAnyOrigin],
 ):
     """GPU kernel that reinterleaves rank-2 scale factors into the 5D TCGEN layout.
@@ -937,10 +937,10 @@ def naive_block_scaled_matmul_kernel[
     transpose_b: Bool = True,
 ](
     c: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
     alpha: Float32,
 ):
     """Naive GPU kernel that emulates a block-scaled matmul using TCGEN scale factors.
@@ -1714,22 +1714,22 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
         scales_dtype, scales_tile_shape, scales_desc_shape
     ],
     input_tensor: TileTensor[
-        input_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
+        input_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, ImmutAnyOrigin, Engine=RowOffsetsEngine
+        .uint32, row_offsets_layout, ImmAnyOrigin, Engine=RowOffsetsEngine
     ],
     scales_offsets: TileTensor[
         .uint32,
         scales_offsets_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=ScalesOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, ImmutAnyOrigin, Engine=ExpertIdsEngine
+        .int32, expert_ids_layout, ImmAnyOrigin, Engine=ExpertIdsEngine
     ],
     sf_tensor: TileTensor[
-        .float32, sf_layout, ImmutAnyOrigin, Engine=SfEngine
+        .float32, sf_layout, ImmAnyOrigin, Engine=SfEngine
     ],  # tensor-wise scale factor
     row_indices: OptionalReg[
         TileTensor[
@@ -2307,23 +2307,23 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
         scales_dtype, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
     input_tensor: TileTensor[
-        input_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
+        input_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, ImmutAnyOrigin, Engine=RowOffsetsEngine
+        .uint32, row_offsets_layout, ImmAnyOrigin, Engine=RowOffsetsEngine
     ],
     scales_offsets: TileTensor[
         .uint32,
         scales_offsets_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=ScalesOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, ImmutAnyOrigin, Engine=ExpertIdsEngine
+        .int32, expert_ids_layout, ImmAnyOrigin, Engine=ExpertIdsEngine
     ],
-    sf_tensor: TileTensor[.float32, sf_layout, ImmutAnyOrigin, Engine=SfEngine],
+    sf_tensor: TileTensor[.float32, sf_layout, ImmAnyOrigin, Engine=SfEngine],
     restore: TileTensor[
-        .uint32, restore_layout, ImmutAnyOrigin, Engine=RestoreEngine
+        .uint32, restore_layout, ImmAnyOrigin, Engine=RestoreEngine
     ],
 ):
     """GPU kernel that quantizes each MoE token row to NVFP4 once for all its experts.
@@ -2776,15 +2776,15 @@ def grouped_quantize_nvfp4_row_amax_kernel[
         .bfloat16, row_scales_layout, MutAnyOrigin, Engine=RowScalesEngine
     ],
     input_tensor: TileTensor[
-        input_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
+        input_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, ImmutAnyOrigin, Engine=RowOffsetsEngine
+        .uint32, row_offsets_layout, ImmAnyOrigin, Engine=RowOffsetsEngine
     ],
     scales_offsets: TileTensor[
         .uint32,
         scales_offsets_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=ScalesOffsetsEngine,
     ],
     row_indices: OptionalReg[
@@ -4612,9 +4612,9 @@ def rms_norm_quantize_mxfp8_q_kv_kernel[
     output: TileTensor[_MXFP8_Q_DTYPE, output_layout, MutAnyOrigin],
     scales: TileTensor[MXFP8_SF_DTYPE, scales_layout, MutAnyOrigin],
     kv_output: TileTensor[DType.bfloat16, kv_layout, MutAnyOrigin],
-    input: TileTensor[DType.bfloat16, input_layout, ImmutAnyOrigin],
-    q_gamma: TileTensor[DType.bfloat16, q_gamma_layout, ImmutAnyOrigin],
-    kv_gamma: TileTensor[DType.bfloat16, kv_gamma_layout, ImmutAnyOrigin],
+    input: TileTensor[DType.bfloat16, input_layout, ImmAnyOrigin],
+    q_gamma: TileTensor[DType.bfloat16, q_gamma_layout, ImmAnyOrigin],
+    kv_gamma: TileTensor[DType.bfloat16, kv_gamma_layout, ImmAnyOrigin],
     epsilon: Float32,
     num_rows: Int32,
 ):
@@ -5113,11 +5113,9 @@ def _moe_gather_quantize_mx_amd_kernel[
     scales: TileTensor[
         .float8_e8m0fnu, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
     token_expert_order: TileTensor[
-        .uint32, order_layout, ImmutAnyOrigin, Engine=OrderEngine
+        .uint32, order_layout, ImmAnyOrigin, Engine=OrderEngine
     ],
     topk: Int32,
     num_cols: Int32,
@@ -5519,9 +5517,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
     scales: TileTensor[
         .float8_e8m0fnu, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
     order: TileTensor[.uint32, order_layout, MutAnyOrigin, Engine=OrderEngine],
     start: TileTensor[.uint32, start_layout, MutAnyOrigin, Engine=StartEngine],
     restore: TileTensor[
@@ -5530,7 +5526,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
     ids: TileTensor[.int32, ids_layout, MutAnyOrigin, Engine=IdsEngine],
     stats: TileTensor[.uint32, stats_layout, MutAnyOrigin, Engine=StatsEngine],
     topk_ids: TileTensor[
-        .int32, topk_ids_layout, ImmutAnyOrigin, Engine=TopkIdsEngine
+        .int32, topk_ids_layout, ImmAnyOrigin, Engine=TopkIdsEngine
     ],
     topk: Int32,
     num_slots: Int32,
@@ -6079,9 +6075,7 @@ def _moe_cast_window_bf16_kernel[
     window: TileTensor[
         .bfloat16, window_layout, MutAnyOrigin, Engine=WindowEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
 ):
     """Rounds one producer row's trailing window to bfloat16, one CTA a row.
 
@@ -6215,11 +6209,9 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     scales: TileTensor[
         .float8_e8m0fnu, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
     restore: TileTensor[
-        .uint32, restore_layout, ImmutAnyOrigin, Engine=RestoreEngine
+        .uint32, restore_layout, ImmAnyOrigin, Engine=RestoreEngine
     ],
     topk: Int32,
     num_slots: Int32,
@@ -6754,9 +6746,7 @@ def quantize_dynamic_block_scaled_mxfp4_kernel[
     output_scales: TileTensor[
         .float8_e8m0fnu, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
     num_elements: Int32,
 ):
     var _num_elements = Int(num_elements)
@@ -6974,13 +6964,13 @@ def matmul_dynamic_block_scaled_amd_kernel[
     BScalesEngine: TensorEngine,
 ](
     c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=AEngine],
-    b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=BEngine],
+    a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=AEngine],
+    b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=BEngine],
     a_scales: TileTensor[
-        .float8_e8m0fnu, a_scales_layout, ImmutAnyOrigin, Engine=AScalesEngine
+        .float8_e8m0fnu, a_scales_layout, ImmAnyOrigin, Engine=AScalesEngine
     ],
     b_scales: TileTensor[
-        .float8_e8m0fnu, b_scales_layout, ImmutAnyOrigin, Engine=BScalesEngine
+        .float8_e8m0fnu, b_scales_layout, ImmAnyOrigin, Engine=BScalesEngine
     ],
     M: Int32,
     N: Int32,
@@ -7111,19 +7101,19 @@ def grouped_matmul_block_scaled_amd_kernel[
     ExpertIdsEngine: TensorEngine,
 ](
     c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=AEngine],
-    b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=BEngine],
+    a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=AEngine],
+    b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=BEngine],
     a_scales: TileTensor[
-        .float8_e8m0fnu, a_scales_layout, ImmutAnyOrigin, Engine=AScalesEngine
+        .float8_e8m0fnu, a_scales_layout, ImmAnyOrigin, Engine=AScalesEngine
     ],
     b_scales: TileTensor[
-        .float8_e8m0fnu, b_scales_layout, ImmutAnyOrigin, Engine=BScalesEngine
+        .float8_e8m0fnu, b_scales_layout, ImmAnyOrigin, Engine=BScalesEngine
     ],
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, ImmutAnyOrigin, Engine=RowOffsetsEngine
+        .uint32, row_offsets_layout, ImmAnyOrigin, Engine=RowOffsetsEngine
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, ImmutAnyOrigin, Engine=ExpertIdsEngine
+        .int32, expert_ids_layout, ImmAnyOrigin, Engine=ExpertIdsEngine
     ],
     num_active_experts: Int32,
     M: Int32,

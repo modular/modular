@@ -875,7 +875,7 @@ struct RandomNormal:
             variance,
             seed_value.to_tile_tensor[.uint64]()
             .as_imm()
-            .ptr.unsafe_origin_cast[ImmutAnyOrigin](),
+            .ptr.unsafe_origin_cast[ImmAnyOrigin](),
             ctx,
             output_fn,
         )
@@ -964,7 +964,7 @@ struct RandomUniform:
             upper_bound,
             seed_value.to_tile_tensor[.uint64]()
             .as_imm()
-            .ptr.unsafe_origin_cast[ImmutAnyOrigin](),
+            .ptr.unsafe_origin_cast[ImmAnyOrigin](),
             ctx,
             output_fn,
         )
@@ -4833,7 +4833,7 @@ struct GatedDeltaConvReplay:
                 " window row"
             )
 
-        comptime Ptr = ImmPointer[Scalar[work_dtype], ImmutAnyOrigin]
+        comptime Ptr = ImmPointer[Scalar[work_dtype], ImmAnyOrigin]
         var window_ptrs = StaticTuple[Ptr, NUM_LAYERS]()
         comptime for i in range(NUM_LAYERS):
             comptime assert conforms_to(type_of(windows[i]), TileTensorable)
@@ -6482,7 +6482,7 @@ struct Mamba2ReplayFold[dt_softplus: Bool = True]:
                 .value()
             )
 
-            comptime Ptr = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+            comptime Ptr = ImmPointer[Scalar[dtype], ImmAnyOrigin]
             var projected = StaticTuple[Ptr, NUM_LAYERS]()
             var convolved = StaticTuple[Ptr, NUM_LAYERS]()
             var A = StaticTuple[Ptr, NUM_LAYERS]()

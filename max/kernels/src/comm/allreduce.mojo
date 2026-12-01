@@ -618,7 +618,7 @@ def _naive_reduce_kernel[
     dtype: DType
 ](
     dst_buf: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src_buf: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_buf: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int32,
 ):
     """
@@ -651,7 +651,7 @@ def _naive_reduce_kernel_with_lambda[
     OutputLambdaType: CollectiveEpilogueFn,
 ](
     output_layout: out_layout,
-    src_buf: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_buf: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int32,
     output_lambda: OutputLambdaType,
 ):
@@ -909,7 +909,7 @@ def _allreduce_2stage_kernel[
 ](
     output_layout: out_layout,
     src_tensors: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine],
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine],
         1 if use_multimem else ngpus,
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
@@ -1157,7 +1157,7 @@ def _allreduce_1stage_reduce_store_one[
 ](
     elem_idx: Int,
     ptrs: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine],
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine],
         num_tensors,
     ],
     output_layout: out_layout,
@@ -1205,7 +1205,7 @@ def _allreduce_1stage_kernel[
 ](
     output_layout: out_layout,
     src_tensors: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine],
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine],
         1 if use_multimem else ngpus,
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
@@ -1261,7 +1261,7 @@ def _allreduce_1stage_kernel[
     var my_sig = rank_sigs[_my_rank]
 
     comptime TileType = TileTensor[
-        dtype, in_layout, ImmutAnyOrigin, Engine=in_engine
+        dtype, in_layout, ImmAnyOrigin, Engine=in_engine
     ]
     # Input pointers in GLOBAL rank order (0, 1, ..., ngpus - 1) on every
     # rank, so every rank rounds the float sum identically and replicas agree
@@ -1411,7 +1411,7 @@ def _allreduce_lamport_kernel[
 ](
     output_layout: out_layout,
     src_tensors: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine], ngpus
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine], ngpus
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     num_elements: Int32,
@@ -1690,7 +1690,7 @@ def _allreduce_lamport_2shot_kernel[
 ](
     output_layout: out_layout,
     src_tensors: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin, Engine=in_engine], ngpus
+        TileTensor[dtype, in_layout, ImmAnyOrigin, Engine=in_engine], ngpus
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     num_elements: Int32,
@@ -2153,7 +2153,7 @@ def _enqueue_lamport[
 ](
     output_layout: out_layout,
     flat_inputs: Array[
-        TileTensor[dtype, flat_layout, ImmutAnyOrigin, Engine=in_engine], ngpus
+        TileTensor[dtype, flat_layout, ImmAnyOrigin, Engine=in_engine], ngpus
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     num_elements: Int,

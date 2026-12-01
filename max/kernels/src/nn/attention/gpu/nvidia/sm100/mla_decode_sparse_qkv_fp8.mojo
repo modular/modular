@@ -1010,7 +1010,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             rebind[
                 Pointer[
                     Scalar[Self.ValidLengthType.dtype],
-                    ImmutAnyOrigin,
+                    ImmAnyOrigin,
                     address_space=.generic,
                 ]
             ](valid_length.value()),
@@ -1773,7 +1773,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             rebind[
                 Pointer[
                     Scalar[Self.ValidLengthType.dtype],
-                    ImmutAnyOrigin,
+                    ImmAnyOrigin,
                     address_space=.generic,
                 ]
             ](valid_length.value()),
@@ -1856,7 +1856,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     rebind[
                         Pointer[
                             Scalar[Self.ValidLengthType.dtype],
-                            ImmutAnyOrigin,
+                            ImmAnyOrigin,
                             address_space=.generic,
                         ]
                     ](valid_length.value()),

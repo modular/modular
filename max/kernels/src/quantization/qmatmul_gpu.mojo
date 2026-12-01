@@ -604,8 +604,8 @@ def multistage_qgemm_kernel[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c_tt: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin],
-    a_tt: TileTensor[mut=False, a_type, a_layout, ImmutAnyOrigin],
-    b_packed: TileTensor[mut=False, b_packed_type, b_layout, ImmutAnyOrigin],
+    a_tt: TileTensor[mut=False, a_type, a_layout, ImmAnyOrigin],
+    b_packed: TileTensor[mut=False, b_packed_type, b_layout, ImmAnyOrigin],
     epilogue_fn: EpilogueFnType,
 ):
     """Implements the GPU kernel for a multi-stage quantized GEMM with per-group scales.
@@ -1149,7 +1149,7 @@ def repack_Q4_0_for_sm8x[
     repack_layout: TensorLayout,
     scales_type: DType,
 ](
-    q_weight: TileTensor[mut=False, .uint8, q_layout, ImmutAnyOrigin],
+    q_weight: TileTensor[mut=False, .uint8, q_layout, ImmAnyOrigin],
     q_packed_weight: TileTensor[mut=True, .uint8, repack_layout, MutAnyOrigin],
 ):
     """Repacks Q4_0 quantized weights into the tiled layout expected by the SM8x quantized GEMM kernel.
@@ -1284,7 +1284,7 @@ def repack_Q4_0_for_sm8x[
 # [K_groups, N]. The input is a uint8 tensor of shape
 # [K_groups * group_bytes, N].
 comptime _PermutationTensor = TileTensor[
-    .int32, type_of(row_major(Int(0))), ImmutAnyOrigin
+    .int32, type_of(row_major(Int(0))), ImmAnyOrigin
 ]
 
 
@@ -1298,7 +1298,7 @@ def repack_GPTQ_for_sm8x[
     group_size: Int,
     has_perm: Bool,
 ](
-    in_tensor: TileTensor[mut=False, .uint8, in_layout, ImmutAnyOrigin],
+    in_tensor: TileTensor[mut=False, .uint8, in_layout, ImmAnyOrigin],
     out_tensor: TileTensor[mut=True, .uint8, out_layout, MutAnyOrigin],
     perm_idx: _PermutationTensor,
 ):
@@ -2310,9 +2310,9 @@ def gpu_qint4_repack_Q4_0(
 
     var smem_usage: Int = BN * 2 * group_bytes
 
-    var b = rebind[
-        TileTensor[.uint8, type_of(b_tt).LayoutType, ImmutAnyOrigin]
-    ](b_tt.reshape(b_tt.layout))
+    var b = rebind[TileTensor[.uint8, type_of(b_tt).LayoutType, ImmAnyOrigin]](
+        b_tt.reshape(b_tt.layout)
+    )
     var b_packed = rebind[
         TileTensor[.uint8, type_of(b_packed_tt).LayoutType, MutAnyOrigin]
     ](b_packed_tt.reshape(b_packed_tt.layout))
@@ -2356,9 +2356,9 @@ def gpu_qint4_repack_GPTQ[
     Raises:
         An error if the input tensors are not rank-2, the target is not a GPU, or the input and output dimensions are mismatched.
     """
-    var b = rebind[
-        TileTensor[.uint8, type_of(b_tt).LayoutType, ImmutAnyOrigin]
-    ](b_tt.reshape(b_tt.layout))
+    var b = rebind[TileTensor[.uint8, type_of(b_tt).LayoutType, ImmAnyOrigin]](
+        b_tt.reshape(b_tt.layout)
+    )
     var b_packed = rebind[
         TileTensor[.uint8, type_of(b_packed_tt).LayoutType, MutAnyOrigin]
     ](b_packed_tt.reshape(b_packed_tt.layout))

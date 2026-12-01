@@ -45,8 +45,13 @@ Parameters:
     mut: Whether the origin is mutable.
 """
 
-comptime ImmutAnyOrigin = AnyOrigin[mut=False]
+comptime ImmAnyOrigin = AnyOrigin[mut=False]
 """The immutable origin that might access any memory value."""
+
+
+@doc_hidden
+@deprecated(use=ImmAnyOrigin)
+comptime ImmutAnyOrigin = ImmAnyOrigin
 
 comptime MutAnyOrigin = AnyOrigin[mut=True]
 """The mutable origin that might access any memory value."""

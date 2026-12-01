@@ -870,7 +870,7 @@ def topk_cluster_det[
     # The alignment helper is shared with the top-k kernel host and takes its
     # scores as any-origin pointers; this entry point keeps the untracked form.
     _assert_scores_16b_aligned(
-        rebind[ImmPointer[BFloat16, ImmutAnyOrigin]](in_scores),
+        rebind[ImmPointer[BFloat16, ImmAnyOrigin]](in_scores),
         N,
         total_seq_len,
     )

@@ -280,7 +280,7 @@ def _gpu_negate_kernel[
     dtype: DType, LayoutType: TensorLayout
 ](
     output: TileTensor[dtype, LayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, LayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, LayoutType, ImmAnyOrigin],
     num_elements_dev: Int32,
 ):
     var num_elements = Int(num_elements_dev)
@@ -726,7 +726,7 @@ def _gpu_tensor_tuple_add_kernel[
     BiasLayoutType: TensorLayout,
 ](
     outputs: TensorTuple[*Outs].device_type,
-    bias: TileTensor[bias_dtype, BiasLayoutType, ImmutAnyOrigin],
+    bias: TileTensor[bias_dtype, BiasLayoutType, ImmAnyOrigin],
     inputs: TensorTuple[*Ins].device_type,
     offsets: StaticTuple[Int32, len(Ins) + 1],
     n_dev: Int32,
@@ -908,8 +908,8 @@ def _gpu_array_tuple_add_kernel[
     size: Int,
 ](
     outputs: Array[TileTensor[out_dtype, OutputLayoutType, MutAnyOrigin], size],
-    bias: TileTensor[bias_dtype, BiasLayoutType, ImmutAnyOrigin],
-    inputs: Array[TileTensor[in_dtype, InputLayoutType, ImmutAnyOrigin], size],
+    bias: TileTensor[bias_dtype, BiasLayoutType, ImmAnyOrigin],
+    inputs: Array[TileTensor[in_dtype, InputLayoutType, ImmAnyOrigin], size],
     n_dev: Int32,
 ):
     var i = Int(global_idx.x)
@@ -960,7 +960,7 @@ struct TraitTensorTupleAddArray:
                 out_dtype, DynamicLayout1D, MutAnyOrigin
             ]
             comptime InputTile = TileTensor[
-                in_dtype, DynamicLayout1D, ImmutAnyOrigin
+                in_dtype, DynamicLayout1D, ImmAnyOrigin
             ]
 
             def output_tile[k: Int]() {imm outputs} -> OutputTile:
@@ -1108,7 +1108,7 @@ def _gpu_fused_tuple_split_kernel[
     *Outs: StoreAccess,
 ](
     outputs: TensorTuple[*Outs].device_type,
-    input: TileTensor[dtype, LayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, LayoutType, ImmAnyOrigin],
     offsets: StaticTuple[Int32, len(Outs) + 1],
     n_dev: Int32,
 ):
@@ -1189,7 +1189,7 @@ def _gpu_fused_store_double_kernel[
     LayoutType: TensorLayout,
 ](
     output: ZHost.device_type,
-    input: TileTensor[dtype, LayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, LayoutType, ImmAnyOrigin],
     n_dev: Int32,
 ):
     comptime assert conforms_to(
@@ -1247,7 +1247,7 @@ def _gpu_fused_store_parameter_closure_kernel[
     ) thin -> None,
 ](
     output: ZHost.device_type,
-    input: TileTensor[dtype, LayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, LayoutType, ImmAnyOrigin],
     n_dev: Int32,
 ):
     comptime assert conforms_to(
@@ -1344,7 +1344,7 @@ def _gpu_fused_store_unified_closure_kernel[
     LayoutType: TensorLayout,
 ](
     output: ZHost.device_type,
-    input: TileTensor[dtype, LayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, LayoutType, ImmAnyOrigin],
     n_dev: Int32,
 ):
     comptime assert conforms_to(
@@ -1440,7 +1440,7 @@ def _gpu_fused_legacy_compute_bias_kernel[
     LayoutType: TensorLayout,
 ](
     z: ZHost.device_type,
-    x: TileTensor[dtype, LayoutType, ImmutAnyOrigin],
+    x: TileTensor[dtype, LayoutType, ImmAnyOrigin],
     n_dev: Int32,
 ):
     comptime assert conforms_to(
@@ -1468,7 +1468,7 @@ def _gpu_fused_legacy_compute_bias_store_form_kernel[
     LayoutType: TensorLayout,
 ](
     z: ZHost.device_type,
-    x: TileTensor[dtype, LayoutType, ImmutAnyOrigin],
+    x: TileTensor[dtype, LayoutType, ImmAnyOrigin],
     n_dev: Int32,
 ):
     comptime assert conforms_to(
@@ -1556,7 +1556,7 @@ def _gpu_fused_legacy_compute_bias_unified_closure_kernel[
     LayoutType: TensorLayout,
 ](
     z: ZHost.device_type,
-    x: TileTensor[dtype, LayoutType, ImmutAnyOrigin],
+    x: TileTensor[dtype, LayoutType, ImmAnyOrigin],
     n_dev: Int32,
 ):
     comptime assert conforms_to(

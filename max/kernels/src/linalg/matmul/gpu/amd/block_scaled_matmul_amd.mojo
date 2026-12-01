@@ -947,13 +947,13 @@ struct BlockScaledMatmulAMD[
         num_splits: Int = 1,
     ](
         c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=b_engine],
         sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
+            .float8_e8m0fnu, sfa_layout, ImmAnyOrigin, Engine=sfa_engine
         ],
         sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
+            .float8_e8m0fnu, sfb_layout, ImmAnyOrigin, Engine=sfb_engine
         ],
     ):
         """Block-scaled GEMM kernel with SMEM pipeline.
@@ -1026,13 +1026,13 @@ struct BlockScaledMatmulAMD[
         EpilogueFnType: ElementwiseEpilogueFn,
     ](
         c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=b_engine],
         sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
+            .float8_e8m0fnu, sfa_layout, ImmAnyOrigin, Engine=sfa_engine
         ],
         sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
+            .float8_e8m0fnu, sfb_layout, ImmAnyOrigin, Engine=sfb_engine
         ],
         epilogue_fn: EpilogueFnType,
     ):
@@ -1092,13 +1092,13 @@ struct BlockScaledMatmulAMD[
         ComputeFnType: ElementwiseComputeFn,
     ](
         c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=b_engine],
         sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
+            .float8_e8m0fnu, sfa_layout, ImmAnyOrigin, Engine=sfa_engine
         ],
         sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
+            .float8_e8m0fnu, sfb_layout, ImmAnyOrigin, Engine=sfb_engine
         ],
         compute_fn: ComputeFnType,
     ):
@@ -1158,13 +1158,13 @@ struct BlockScaledMatmulAMD[
         has_compute_fn: Bool,
     ](
         c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=b_engine],
         sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
+            .float8_e8m0fnu, sfa_layout, ImmAnyOrigin, Engine=sfa_engine
         ],
         sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
+            .float8_e8m0fnu, sfb_layout, ImmAnyOrigin, Engine=sfb_engine
         ],
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -3124,15 +3124,13 @@ def _preb_grid_kernel[
     K_BYTES: Int,
 ](
     c: TileTensor[mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=StoreC],
-    a: TileTensor[DType.uint8, LayoutA, ImmutAnyOrigin, Engine=StoreA],
-    b_pre: TileTensor[
-        DType.uint8, LayoutBPre, ImmutAnyOrigin, Engine=StoreBPre
-    ],
+    a: TileTensor[DType.uint8, LayoutA, ImmAnyOrigin, Engine=StoreA],
+    b_pre: TileTensor[DType.uint8, LayoutBPre, ImmAnyOrigin, Engine=StoreBPre],
     sfa: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=StoreSFA
+        DType.float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=StoreSFA
     ],
     sfb: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=StoreSFB
+        DType.float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=StoreSFB
     ],
 ):
     """Thin `enqueue_function` wrapper around `BlockScaledMatmulAMD_PreB.run`.
@@ -3197,15 +3195,13 @@ def _preb_grid_kernel_epilogue_fn[
     EpilogueFnType: ElementwiseEpilogueFn,
 ](
     c: TileTensor[mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=StoreC],
-    a: TileTensor[DType.uint8, LayoutA, ImmutAnyOrigin, Engine=StoreA],
-    b_pre: TileTensor[
-        DType.uint8, LayoutBPre, ImmutAnyOrigin, Engine=StoreBPre
-    ],
+    a: TileTensor[DType.uint8, LayoutA, ImmAnyOrigin, Engine=StoreA],
+    b_pre: TileTensor[DType.uint8, LayoutBPre, ImmAnyOrigin, Engine=StoreBPre],
     sfa: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=StoreSFA
+        DType.float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=StoreSFA
     ],
     sfb: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=StoreSFB
+        DType.float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=StoreSFB
     ],
     epilogue_fn: EpilogueFnType,
 ):
@@ -3272,15 +3268,13 @@ def _preb_grid_kernel_compute_fn[
     ComputeFnType: ElementwiseComputeFn,
 ](
     c: TileTensor[mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=StoreC],
-    a: TileTensor[DType.uint8, LayoutA, ImmutAnyOrigin, Engine=StoreA],
-    b_pre: TileTensor[
-        DType.uint8, LayoutBPre, ImmutAnyOrigin, Engine=StoreBPre
-    ],
+    a: TileTensor[DType.uint8, LayoutA, ImmAnyOrigin, Engine=StoreA],
+    b_pre: TileTensor[DType.uint8, LayoutBPre, ImmAnyOrigin, Engine=StoreBPre],
     sfa: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=StoreSFA
+        DType.float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=StoreSFA
     ],
     sfb: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=StoreSFB
+        DType.float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=StoreSFB
     ],
     compute_fn: ComputeFnType,
 ):
@@ -3323,7 +3317,7 @@ def _preshuffle_a_scale_4d_kernel[
     DstEngine: TensorEngine,
 ](
     src: TileTensor[
-        DType.float8_e8m0fnu, SrcLayout, ImmutAnyOrigin, Engine=SrcEngine
+        DType.float8_e8m0fnu, SrcLayout, ImmAnyOrigin, Engine=SrcEngine
     ],
     dst: TileTensor[
         mut=True,

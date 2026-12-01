@@ -613,8 +613,8 @@ def naive_batched_matmul_kernel[
     has_compute_fn: Bool = False,
 ](
     c_tensor: TileTensor[c_type, CTensorType, MutAnyOrigin],  # m
-    a_tensor: TileTensor[a_type, ATensorType, ImmutAnyOrigin],  # m * k
-    b_tensor: TileTensor[b_type, BTensorType, ImmutAnyOrigin],  # 1 * k
+    a_tensor: TileTensor[a_type, ATensorType, ImmAnyOrigin],  # m * k
+    b_tensor: TileTensor[b_type, BTensorType, ImmAnyOrigin],  # 1 * k
     c_buff_nd_shape: Coord[*CShapeTypes],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
@@ -721,8 +721,8 @@ def batched_matmul_kernel_gpu[
     has_compute_fn: Bool = False,
 ](
     c_tensor: TileTensor[c_type, CTensorType, MutAnyOrigin],  # m
-    a_tensor: TileTensor[a_type, ATensorType, ImmutAnyOrigin],  # m * k
-    b_tensor: TileTensor[b_type, BTensorType, ImmutAnyOrigin],  # 1 * k
+    a_tensor: TileTensor[a_type, ATensorType, ImmAnyOrigin],  # m * k
+    b_tensor: TileTensor[b_type, BTensorType, ImmAnyOrigin],  # 1 * k
     c_buff_nd_shape: Coord[*CShapeTypes],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
@@ -1669,7 +1669,7 @@ def _bmm_sm100_blockwise_scaled_fp8_kernel[
         a_scales_tile_shape,
         a_scales_desc_shape,
     ],
-    b_scales_tensor: TileTensor[b_scales_type, b_scales_layout, ImmutAnyOrigin],
+    b_scales_tensor: TileTensor[b_scales_type, b_scales_layout, ImmAnyOrigin],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,
 ):
@@ -2083,10 +2083,10 @@ def blockwise_scaled_fp8_matmul_amd_batched_kernel[
     K: Int,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
 ):
     """One launch for the whole batch of a blockwise-scaled FP8 dense matmul.
 

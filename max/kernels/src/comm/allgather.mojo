@@ -232,7 +232,7 @@ def _allgather_naive[
         device_buffers.append(
             DeviceBuffer(
                 rctx,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     input_buffers[i].ptr
                 ),
                 input_buffers[i].num_elements(),
@@ -294,7 +294,7 @@ def _allgather_p2p_kernel[
     var _my_rank = Int(my_rank)
     var my_sig = rank_sigs[_my_rank]
 
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var src_ptrs_rr = Array[_, ngpus](
         fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: rebind[SrcPtrType](
             src_tensors[circular_add[ngpus](_my_rank, i)].ptr

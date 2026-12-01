@@ -210,8 +210,8 @@ def _launch_amd_4wave_conv2d_runtime[
     stride: Int,
     pad: Int,
     ctx: DeviceContext,
-    source_ptr: ImmPointer[Scalar[output_type], ImmutAnyOrigin] = ImmPointer[
-        Scalar[output_type], ImmutAnyOrigin
+    source_ptr: ImmPointer[Scalar[output_type], ImmAnyOrigin] = ImmPointer[
+        Scalar[output_type], ImmAnyOrigin
     ].unsafe_dangling(),
     beta: Float32 = 0.0,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
@@ -948,13 +948,13 @@ def dispatch_amd_4wave_conv2d[
             # comptime, so the value is never dereferenced in the
             # has_residual=False path).
             var _src_ptr_for_kernel = ImmPointer[
-                Scalar[output_type], ImmutAnyOrigin
+                Scalar[output_type], ImmAnyOrigin
             ].unsafe_dangling()
             comptime if has_residual:
                 # The caller must supply source_ptr; the kernel only reads it.
                 if case .Some(source_ptr) = source_ptr:
                     _src_ptr_for_kernel = ImmPointer[
-                        Scalar[output_type], ImmutAnyOrigin
+                        Scalar[output_type], ImmAnyOrigin
                     ](unsafe_from_address=Int(source_ptr))
 
             # -------- Static vs runtime-HW dispatch --------------------

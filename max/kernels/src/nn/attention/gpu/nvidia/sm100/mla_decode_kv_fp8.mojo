@@ -349,7 +349,7 @@ struct MLA_SM100_Decode_KV_FP8[
             rebind[
                 ImmPointer[
                     Scalar[Self.ValidLengthType.dtype],
-                    ImmutAnyOrigin,
+                    ImmAnyOrigin,
                     address_space=.generic,
                 ]
             ](valid_length.value()),

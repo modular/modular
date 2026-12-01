@@ -81,19 +81,19 @@ def topk_topp_masked_probs[
     top_p_val: Float32 = 1.0,
     top_k_arr: Optional[
         TileTensor[
-            .int64, TopKArrLayoutType, ImmutAnyOrigin, Engine=TopKArrEngine
+            .int64, TopKArrLayoutType, ImmAnyOrigin, Engine=TopKArrEngine
         ]
     ] = None,
     top_p_arr: Optional[
         TileTensor[
-            .float32, TopPArrLayoutType, ImmutAnyOrigin, Engine=TopPArrEngine
+            .float32, TopPArrLayoutType, ImmAnyOrigin, Engine=TopPArrEngine
         ]
     ] = None,
     temperature: Optional[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
@@ -206,14 +206,14 @@ def topk_topp_sampling_from_prob[
     top_p_val: Float32 = 1.0,
     deterministic: Bool = False,
     rng_seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
     rng_offset: UInt64 = 0,
     indices: Optional[
         TileTensor[
             out_idx_type,
             IndicesLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=IndicesEngine,
         ]
     ] = None,
@@ -221,7 +221,7 @@ def topk_topp_sampling_from_prob[
         TileTensor[
             out_idx_type,
             TopKArrLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopKArrEngine,
         ]
     ] = None,
@@ -229,7 +229,7 @@ def topk_topp_sampling_from_prob[
         TileTensor[
             .float32,
             TopPArrLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopPArrEngine,
         ]
     ] = None,
@@ -237,12 +237,12 @@ def topk_topp_sampling_from_prob[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     min_p: Optional[
-        TileTensor[.float32, MinPLayoutType, ImmutAnyOrigin, Engine=MinPEngine]
+        TileTensor[.float32, MinPLayoutType, ImmAnyOrigin, Engine=MinPEngine]
     ] = None,
     out_dist: Optional[
         TileTensor[

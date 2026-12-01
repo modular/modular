@@ -77,7 +77,7 @@ def _launch_norm_full[
 ](
     in_ptr: MutPointer[Scalar[in_dtype], MutAnyOrigin],
     out_ptr: MutPointer[Scalar[in_dtype], MutAnyOrigin],
-    gamma_ptr: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    gamma_ptr: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     rows: Int,
     ctx: DeviceContext[],
 ) raises:
@@ -133,7 +133,7 @@ def _verify_results[
 
     # Shard views (non-rotated, offset 0) and full output views.
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -142,18 +142,18 @@ def _verify_results[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
     var in_shards = Array[ShardType, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_shards[i].offset_ptr(0)
             ),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
     )
     var gamma_view = GammaType(
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             gamma_dev.unsafe_ptr()
         ),
         row_major(Coord(num_cols)),
@@ -385,7 +385,7 @@ def bench_allgather_rmsnorm[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -394,11 +394,11 @@ def bench_allgather_rmsnorm[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
     var in_shards = Array[ShardType, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_shards[i].unsafe_ptr()
             ),
             row_major(Coord(config.rank_units(i), num_cols)),
@@ -421,7 +421,7 @@ def bench_allgather_rmsnorm[
         )
     )
     var gamma_shard = GammaType(
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             gamma_dev.unsafe_ptr()
         ),
         row_major(Coord(num_cols)),
@@ -447,7 +447,7 @@ def bench_allgather_rmsnorm[
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )
-    var gamma_ptr = rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+    var gamma_ptr = rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
         gamma_dev.unsafe_ptr().as_unsafe_any_origin()
     )
     for i in range(ngpus):
@@ -472,7 +472,7 @@ def bench_allgather_rmsnorm[
     ) {imm}:
         comptime for _j in range(ngpus):
             in_shards[_j] = ShardType(
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     cb_shards[_j].offset_ptr(cache_iter)
                 ),
                 row_major(Coord(rank_counts[_j], num_cols)),

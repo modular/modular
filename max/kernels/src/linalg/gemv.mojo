@@ -345,8 +345,8 @@ def gemv_kernel_vector[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],  # m
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],  # m * k
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],  # 1 * k
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],  # m * k
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],  # 1 * k
     m: Int32,
     n: Int32,
     k: Int32,
@@ -384,8 +384,8 @@ def gemv_kernel_vector_epilogue_fn[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -424,8 +424,8 @@ def gemv_kernel_vector_compute_fn[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -466,8 +466,8 @@ def _gemv_kernel_vector_impl[
     pdl_level: PDLLevel,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -574,8 +574,8 @@ def gemv_kernel_vector_multirow[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],  # m
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],  # m * k
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],  # 1 * k
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],  # m * k
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],  # 1 * k
     m: Int32,
     n: Int32,
     k: Int32,
@@ -615,8 +615,8 @@ def gemv_kernel_vector_multirow_epilogue_fn[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -657,8 +657,8 @@ def gemv_kernel_vector_multirow_compute_fn[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -701,8 +701,8 @@ def _gemv_kernel_vector_multirow_impl[
     pdl_level: PDLLevel,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -887,8 +887,8 @@ def gemv_split_k[
     act_wide_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -980,8 +980,8 @@ def gemv_split_k_epilogue_fn[
     small_m_static_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -1067,8 +1067,8 @@ def gemv_split_k_compute_fn[
     small_m_static_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -1211,8 +1211,8 @@ def _gemv_split_k_impl[
     act_wide_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -2114,8 +2114,8 @@ def router_gate_mixed_gemv[
     b_engine: TensorEngine,
 ](
     c: TileTensor[.float32, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[.bfloat16, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[.bfloat16, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int,
     n: Int,
     k: Int,
@@ -2418,8 +2418,8 @@ def mixed_gemv_store_epilogue[
     EpilogueFnType: ElementwiseEpilogueFn,
 ](
     c: TileTensor[.float32, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[.bfloat16, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[.float32, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[.bfloat16, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[.float32, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int,
     n: Int,
     k: Int,
@@ -5145,8 +5145,8 @@ def gemm_mma_cpasync_kernel[
     swapAB: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     gemm_m: Int32,
     gemm_k: Int32,
     gemm_n: Int32,
@@ -5202,8 +5202,8 @@ def gemm_mma_cpasync_kernel_epilogue_fn[
     swapAB: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     gemm_m: Int32,
     gemm_k: Int32,
     gemm_n: Int32,
@@ -5293,8 +5293,8 @@ def gemm_mma_cpasync_kernel_compute_fn[
     swapAB: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     gemm_m: Int32,
     gemm_k: Int32,
     gemm_n: Int32,
@@ -5382,8 +5382,8 @@ def _gemm_mma_cpasync_kernel_impl[
     swapAB: Bool,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     gemm_m: Int32,
     gemm_k: Int32,
     gemm_n: Int32,

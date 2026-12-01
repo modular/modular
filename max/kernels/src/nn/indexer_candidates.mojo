@@ -55,9 +55,9 @@ def _raw[
 def _expand[
     candidates: Int, ratio: Int, block_kv: Int
 ](
-    input: ImmPointer[Int32, ImmutAnyOrigin],
-    starts: ImmPointer[Int32, ImmutAnyOrigin],
-    stops: ImmPointer[Int32, ImmutAnyOrigin],
+    input: ImmPointer[Int32, ImmAnyOrigin],
+    starts: ImmPointer[Int32, ImmAnyOrigin],
+    stops: ImmPointer[Int32, ImmAnyOrigin],
     output: MutPointer[Int32, MutAnyOrigin],
     ends: MutPointer[Int32, MutAnyOrigin],
     input_stride: Int32,
@@ -227,9 +227,9 @@ def indexer_expand_candidates[
 def _remap[
     block_kv: Int
 ](
-    columns: ImmPointer[Int32, ImmutAnyOrigin],
-    blocks: ImmPointer[Int32, ImmutAnyOrigin],
-    starts: ImmPointer[Int32, ImmutAnyOrigin],
+    columns: ImmPointer[Int32, ImmAnyOrigin],
+    blocks: ImmPointer[Int32, ImmAnyOrigin],
+    starts: ImmPointer[Int32, ImmAnyOrigin],
     output: MutPointer[Int32, MutAnyOrigin],
     count: Int32,
     width: Int32,

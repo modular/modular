@@ -31,7 +31,7 @@ from max.gpu.host import DeviceContext
 
 
 def copy1(
-    a: ImmPointer[Float32, ImmutAnyOrigin],
+    a: ImmPointer[Float32, ImmAnyOrigin],
     b: MutPointer[Float32, MutAnyOrigin],
     n: Int32,
 ):
@@ -54,9 +54,9 @@ def copy1(
 
 
 def copy2(
-    b: ImmPointer[Float32, ImmutAnyOrigin],
+    b: ImmPointer[Float32, ImmAnyOrigin],
     c: MutPointer[Float32, MutAnyOrigin],
-    d: ImmPointer[Float32, ImmutAnyOrigin],
+    d: ImmPointer[Float32, ImmAnyOrigin],
     n: Int32,
 ):
     var result = Float32()
@@ -78,7 +78,7 @@ def copy2(
 
 
 def copy1_n(
-    a: ImmPointer[Float32, ImmutAnyOrigin],
+    a: ImmPointer[Float32, ImmAnyOrigin],
     b: MutPointer[Float32, MutAnyOrigin],
     n: Int32,
 ):
@@ -99,9 +99,9 @@ def copy1_n(
 
 
 def copy2_n(
-    b: ImmPointer[Float32, ImmutAnyOrigin],
+    b: ImmPointer[Float32, ImmAnyOrigin],
     c: MutPointer[Float32, MutAnyOrigin],
-    d: ImmPointer[Float32, ImmutAnyOrigin],
+    d: ImmPointer[Float32, ImmAnyOrigin],
     n: Int32,
 ):
     var result = Float32()

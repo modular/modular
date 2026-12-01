@@ -95,7 +95,7 @@ def test_decode_with_sink[
     lookup_table.to_device()
 
     comptime Collection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
     var kv_collection = Collection(
         kv_block.device_tensor().as_unsafe_any_origin(),

@@ -461,7 +461,7 @@ def bench_grouped_matmul[
                         total_num_tokens,
                         ctx,
                         a_row_scales=RealRowScales(
-                            rebind[Pointer[BFloat16, ImmutAnyOrigin]](
+                            rebind[Pointer[BFloat16, ImmAnyOrigin]](
                                 row_scales_dev_buffer.unsafe_ptr()
                             )
                         ),

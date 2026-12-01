@@ -347,9 +347,9 @@ def fused_attention_kernel[
     BN: Int,
     BD: Int,
 ](
-    Q: TileTensor[q_dtype, q_layout, ImmutAnyOrigin],
-    K: TileTensor[k_dtype, k_layout, ImmutAnyOrigin],
-    V: TileTensor[v_dtype, v_layout, ImmutAnyOrigin],
+    Q: TileTensor[q_dtype, q_layout, ImmAnyOrigin],
+    K: TileTensor[k_dtype, k_layout, ImmAnyOrigin],
+    V: TileTensor[v_dtype, v_layout, ImmAnyOrigin],
     O: TileTensor[o_dtype, o_layout, MutAnyOrigin],
 ):
     comptime N = Q.static_shape[0]

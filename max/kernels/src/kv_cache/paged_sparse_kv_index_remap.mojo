@@ -426,9 +426,9 @@ def _find_batch_for_row(
 
 @__name(t"paged_sparse_kv_index_remap_row_offs_kernel")
 def _paged_sparse_kv_index_remap_row_offs_kernel(
-    logical: ImmPointer[Int32, ImmutAnyOrigin],
-    row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-    lut: ImmPointer[UInt32, ImmutAnyOrigin],
+    logical: ImmPointer[Int32, ImmAnyOrigin],
+    row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+    lut: ImmPointer[UInt32, ImmAnyOrigin],
     physical_out: MutPointer[Int32, MutAnyOrigin],
     num_indices: Int32,
     lut_cols: Int32,

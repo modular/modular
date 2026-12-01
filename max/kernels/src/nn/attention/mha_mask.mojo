@@ -2475,7 +2475,7 @@ struct MaterializedMask[
 
     @__allow_legacy_any_origin_fields
     var start_pos: OptionalReg[
-        ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmutAnyOrigin]
+        ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin]
     ]
     var is_multiple_of_2: Bool
 
@@ -2496,7 +2496,7 @@ struct MaterializedMask[
         out self,
         mask_tensor: ImmTileTensor[Self.dtype_, Self.layout_, Self.origin_],
         start_pos: OptionalReg[
-            ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmutAnyOrigin]
+            ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin]
         ] = None,
     ):
         comptime assert Self.layout_.rank in (

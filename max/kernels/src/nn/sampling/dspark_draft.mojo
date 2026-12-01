@@ -227,8 +227,8 @@ def DSparkDraftSampleClusterKernel[
         dtype, LogitsLayoutType, logits_origin, Engine=LogitsEngine
     ],
     bias: TileTensor[.float32, BiasLayoutType, bias_origin, Engine=BiasEngine],
-    temperature: ImmPointer[Float32, ImmutAnyOrigin],
-    seed: ImmPointer[UInt64, ImmutAnyOrigin],
+    temperature: ImmPointer[Float32, ImmAnyOrigin],
+    seed: ImmPointer[UInt64, ImmAnyOrigin],
     out_tokens: TileTensor[
         mut=True, .int64, TokensLayoutType, MutAnyOrigin, Engine=TokensEngine
     ],
@@ -352,12 +352,10 @@ def dspark_draft_sample_gpu[
     temperature: TileTensor[
         .float32,
         TemperatureLayoutType,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=TemperatureEngine,
     ],
-    seed: TileTensor[
-        .uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine
-    ],
+    seed: TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine],
     out_tokens: TileTensor[
         mut=True, .int64, TokensLayoutType, MutAnyOrigin, Engine=TokensEngine
     ],

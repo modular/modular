@@ -1176,7 +1176,7 @@ struct MLAPrefillSparseQKVFP8[
         ],
         kv_lut: Self.KVLUTType,
         scale: Float32,
-        attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         indices_stride: Int32,
         v_tma_op: TMATensorTile[
             Self.KV_TMA_DTYPE, Self.v_tile_shape, Self.v_desc_shape
@@ -1803,7 +1803,7 @@ struct MLAPrefillSparseQKVFP8[
             Self.output_dtype, Self.o_tile_shape, Self.o_desc_shape
         ],
         scale: Float32,
-        attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         num_k_blocks: UInt32,
         seq_idx: UInt32,
         cta_id: UInt32,
@@ -2140,7 +2140,7 @@ def mla_prefill_sparse_qkv_fp8[
     kv_cache: cache_t,
     indices: TileTensor[.uint32, address_space=.generic, ...],
     topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
-    attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     scale: Float32,
     indices_stride: Int32,
     ctx: DeviceContext,

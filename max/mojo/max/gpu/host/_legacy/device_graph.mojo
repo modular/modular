@@ -2142,7 +2142,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
                 _DeviceBufferPtr[mut=True],
                 UInt64,
                 c_size_t,
-                Pointer[Int32, ImmutAnyOrigin],
+                Pointer[Int32, ImmAnyOrigin],
                 Int64,
             ](
                 self._handle,
@@ -2192,7 +2192,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
                 "AsyncRT_DeviceGraphBuilder_addEmpty",
                 _CString[],
                 _DeviceGraphBuilderPtr[mut=True],
-                Pointer[Int32, ImmutAnyOrigin],
+                Pointer[Int32, ImmAnyOrigin],
                 Int64,
             ](self._handle, dep_args.ids.as_unsafe_any_origin(), dep_args.count)
         )

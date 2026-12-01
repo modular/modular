@@ -471,7 +471,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
         return PythonObject(from_owned=tup_ptr)
 
     @inline(.never)
-    def as_string_slice(self, obj: PythonObject) -> StringSpan[ImmutAnyOrigin]:
+    def as_string_slice(self, obj: PythonObject) -> StringSpan[ImmAnyOrigin]:
         """Return a string representing the given Python object.
 
         Args:

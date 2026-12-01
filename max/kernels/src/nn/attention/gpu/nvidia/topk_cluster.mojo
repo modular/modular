@@ -728,7 +728,7 @@ def _ctopk_staged_phi[
 def _ctopk_load[
     in_dtype: DType, //, scan_items: Int
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
+    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     base: UInt32,
     my_len: UInt32,
     aligned: Bool,
@@ -873,7 +873,7 @@ def _ctopk_tma_stream[
     sel_origin: MutOrigin,
     S: TopkSink,
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     row_base: Int,
     my_len: UInt32,
     col0: Int32,
@@ -1002,7 +1002,7 @@ def _ctopk_scan[
     h_origin: MutOrigin,
     st_origin: MutOrigin,
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
+    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     my_len: UInt32,
     aligned: Bool,
     hist: Pointer[UInt32, h_origin, address_space=.shared],
@@ -1213,7 +1213,7 @@ def _ctopk_scatter[
     sel_origin: MutOrigin,
     S: TopkSink,
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
+    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     col0: Int32,
     my_len: UInt32,
     aligned: Bool,
@@ -1419,7 +1419,7 @@ def _ctopk_solo_col[in_dtype: DType](tid: UInt32, b: UInt32) -> UInt32:
 def _ctopk_solo_phi[
     in_dtype: DType
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     row_base: Int,
     c: UInt32,
 ) -> UInt32:
@@ -1433,7 +1433,7 @@ def _ctopk_solo_phi[
 def _ctopk_solo_load[
     in_dtype: DType
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
+    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     c0: UInt32,
     count: UInt32,
     aligned: Bool,
@@ -1465,7 +1465,7 @@ def _ctopk_solo_load[
 def _ctopk_solo_select[
     in_dtype: DType, //, W: Int, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.global],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     sink: S,
     row_base: Int,
     out_base: Int,
@@ -1745,7 +1745,7 @@ def _ctopk_solo_select[
 def _ctopk_solo_entry[
     in_dtype: DType, //, loads: Int, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
     row_base: Int,
     out_base: Int,
@@ -1787,7 +1787,7 @@ def _ctopk_solo_entry[
 def _topk_cluster_impl[
     in_dtype: DType, CS: Int, TMA: Bool, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
     N: Int,
     K: Int,
@@ -2513,7 +2513,7 @@ def _topk_cluster_impl[
 def _topk_cluster_kernel[
     in_dtype: DType, CS: Int, TMA: Bool
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: Pointer[Int32, MutAnyOrigin],
     N: Int32,
     K: Int32,
@@ -2533,7 +2533,7 @@ def _topk_cluster_kernel[
 def _topk_cluster_bounded_kernel[
     in_dtype: DType, CS: Int, TMA: Bool, RB: RowBound
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: Pointer[Int32, MutAnyOrigin],
     N: Int32,
     K: Int32,
@@ -2647,7 +2647,7 @@ def topk_cluster_split[
     in_dtype: DType, //, RB: RowBound = RowBoundsPtr
 ](
     ctx: DeviceContext,
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: Pointer[Int32, MutAnyOrigin],
     N: Int,
     K: Int,

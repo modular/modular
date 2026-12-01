@@ -89,7 +89,7 @@ def p2p_copy_kernel[
     width: Int,
 ](
     dst: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int32,
 ):
     var global_tid = global_idx.x
@@ -179,7 +179,7 @@ def bench_p2p[
             # Push: each GPU reads local, writes remote.
             # Pull: each GPU reads remote, writes local.
             var dst: MutPointer[Scalar[dtype], MutAnyOrigin]
-            var src: ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+            var src: ImmPointer[Scalar[dtype], ImmAnyOrigin]
 
             comptime if is_bidir:
                 comptime if is_push:

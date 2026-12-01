@@ -191,9 +191,9 @@ def tpool_patch_merger[
     BoundsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output: TileTensor[dtype, output_layout, MutAnyOrigin, Engine=OutputEngine],
-    x: TileTensor[dtype, x_layout, ImmutAnyOrigin, Engine=XEngine],
+    x: TileTensor[dtype, x_layout, ImmAnyOrigin, Engine=XEngine],
     bounds: TileTensor[
-        .int64, bounds_layout, ImmutAnyOrigin, Engine=BoundsEngine
+        .int64, bounds_layout, ImmAnyOrigin, Engine=BoundsEngine
     ],
     kH: Int,
     kW: Int,

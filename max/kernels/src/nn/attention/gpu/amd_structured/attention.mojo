@@ -567,7 +567,7 @@ struct Attention[
     ) -> TileTensor[
         operand_t.dtype,
         Self.KvTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=operand_t.Engine,
     ]:
         return operand.block_paged_tile[Int(Self.BN)](
@@ -589,12 +589,12 @@ struct Attention[
     def __init__(
         out self,
         output_ptr: MutPointer[Scalar[Self.output_type], MutAnyOrigin],
-        q: ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin],
+        q: ImmPointer[Scalar[Self.q_type], ImmAnyOrigin],
         k: Self.k_t,
         v: Self.v_t,
         mask: Self.mask_t,
         sink_weights: OptionalReg[
-            ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[Self.q_type], ImmAnyOrigin]
         ],
         batch_idx: Int,
         scale: Float32,
@@ -728,7 +728,7 @@ struct Attention[
             Self.output_depth
         ]()
 
-        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmutAnyOrigin](
+        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmAnyOrigin](
             ptr=q.unsafe_offset(Int(q_offset)),
             layout=Self.QTileLayout(
                 Coord(

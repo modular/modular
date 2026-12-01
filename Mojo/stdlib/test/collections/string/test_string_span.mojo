@@ -59,10 +59,10 @@ def test_string_span_layout() raises:
     # `llvm::StringRef`
 
     # StringSpan should be two words in size.
-    assert_equal(size_of[StringSpan[ImmutAnyOrigin]](), 2 * size_of[Int]())
+    assert_equal(size_of[StringSpan[ImmAnyOrigin]](), 2 * size_of[Int]())
     assert_equal(
-        size_of[StringSpan[ImmutAnyOrigin]](),
-        size_of[StringSpan[ImmutAnyOrigin]](),
+        size_of[StringSpan[ImmAnyOrigin]](),
+        size_of[StringSpan[ImmAnyOrigin]](),
     )
 
     var string_span = StringSpan("")
@@ -1271,7 +1271,7 @@ def test_replace() raises:
 def test_join() raises:
     # TODO(MOCO-2908): This explicit origin should not be necessary; the
     #   compiler ought to infer some default "bottom" origin.
-    assert_equal(StaticString("").join(Span[String, ImmutAnyOrigin]()), "")
+    assert_equal(StaticString("").join(Span[String, ImmAnyOrigin]()), "")
     assert_equal(StaticString("").join(["a", "b", "c"]), "abc")
     assert_equal(StaticString(" ").join(["a", "b", "c"]), "a b c")
     assert_equal(StaticString(" ").join(["a", "b", "c", ""]), "a b c ")

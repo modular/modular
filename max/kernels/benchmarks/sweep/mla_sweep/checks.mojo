@@ -30,8 +30,8 @@ comptime _SUMS = 6
 
 
 def _agreement_kernel(
-    reference: Pointer[BFloat16, ImmutAnyOrigin],
-    candidate: Pointer[BFloat16, ImmutAnyOrigin],
+    reference: Pointer[BFloat16, ImmAnyOrigin],
+    candidate: Pointer[BFloat16, ImmAnyOrigin],
     n: Int64,
     partials: Pointer[Float64, MutAnyOrigin],
 ):

@@ -909,7 +909,7 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
     cluster_dim: StaticTuple[Int32, 3],
     num_iters: Int32,
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     problem_shape: StaticTuple[Int32, 3],
 ):

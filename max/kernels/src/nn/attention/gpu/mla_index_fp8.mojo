@@ -155,7 +155,7 @@ trait IndexerTopk:
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
         out_idxs: MutPointer[Int32, MutAnyOrigin],
         n: Int,
         k: Int,
@@ -202,7 +202,7 @@ struct BlockSplitTopk[deterministic: Bool = False](IndexerTopk):
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
         out_idxs: MutPointer[Int32, MutAnyOrigin],
         n: Int,
         k: Int,
@@ -397,7 +397,7 @@ def _pin_kept_block_kernel[
     block_size: Int
 ](
     block_max: MutPointer[Float32, MutAnyOrigin],
-    positions: ImmPointer[Int32, ImmutAnyOrigin],
+    positions: ImmPointer[Int32, ImmAnyOrigin],
     live: MutPointer[Int32, MutAnyOrigin],
     num_blocks: Int32,
     rows: Int32,
@@ -423,7 +423,7 @@ def _pin_kept_block_kernel[
 
 
 def _drop_dead_kept_blocks_kernel(
-    block_max: ImmPointer[Float32, ImmutAnyOrigin],
+    block_max: ImmPointer[Float32, ImmAnyOrigin],
     ids: MutPointer[Int32, MutAnyOrigin],
     num_blocks: Int32,
     top_k: Int32,
@@ -456,7 +456,7 @@ comptime _EXPAND_THREADS = 256
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_EXPAND_THREADS))
 )
 def _expand_kept_blocks_kernel(
-    ids: ImmPointer[Int32, ImmutAnyOrigin],
+    ids: ImmPointer[Int32, ImmAnyOrigin],
     keep: MutPointer[UInt8, MutAnyOrigin],
     num_blocks: Int32,
     top_k: Int32,
@@ -522,7 +522,7 @@ struct BlockTopKScoreHook[block_size: Int](IndexerScoreHook):
         live: MutPointer[Int32, MutAnyOrigin],
         ids: MutPointer[Int32, MutAnyOrigin],
         top_k: Int,
-        positions: ImmPointer[Int32, ImmutAnyOrigin],
+        positions: ImmPointer[Int32, ImmAnyOrigin],
         ratio: Int,
     ):
         """Creates the hook.
@@ -698,7 +698,7 @@ struct BlockTopKMaskScoreHook[block_size: Int](IndexerScoreHook):
 
     def __init__(
         out self,
-        ids: ImmPointer[Int32, ImmutAnyOrigin],
+        ids: ImmPointer[Int32, ImmAnyOrigin],
         top_k: Int,
         keep: MutPointer[UInt8, MutAnyOrigin],
         num_blocks: Int,
@@ -947,8 +947,8 @@ struct _IndexerRowBound[
     @inline(.always)
     def __init__(
         out self,
-        row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-        cache_lengths: ImmPointer[UInt32, ImmutAnyOrigin],
+        row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+        cache_lengths: ImmPointer[UInt32, ImmAnyOrigin],
         batch_size: Int,
         first_row: Int,
         remap: Self.R,
@@ -1109,13 +1109,13 @@ struct _CPIndexerRowBound[
     @inline(.always)
     def __init__(
         out self,
-        row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-        cache_lengths: ImmPointer[UInt32, ImmutAnyOrigin],
+        row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+        cache_lengths: ImmPointer[UInt32, ImmAnyOrigin],
         batch_size: Int,
         first_row: Int,
         remap: Self.R,
         cp_rank: CPRankPtr,
-        scores: ImmPointer[Scalar[Self.in_dtype], ImmutAnyOrigin],
+        scores: ImmPointer[Scalar[Self.in_dtype], ImmAnyOrigin],
         scores_stride: Int,
         out_scores: MutPointer[BFloat16, MutAnyOrigin],
     ):
@@ -1530,9 +1530,9 @@ comptime MXFP4IndexKCache = PagedKVCache[
     _,
     MutUntrackedOrigin,
     DefaultEngine[element_width=1],
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
     DefaultEngine[element_width=1],
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
     DefaultEngine[element_width=1],
     MutUntrackedOrigin,
     DefaultEngine[element_width=1],
@@ -2017,7 +2017,7 @@ def _mla_indexer_paged_impl[
     remap: R,
     score_hook: H,
     scores_budget_bytes: Int,
-    q_sf: Optional[Pointer[UInt32, ImmutAnyOrigin]] = None,
+    q_sf: Optional[Pointer[UInt32, ImmAnyOrigin]] = None,
     cp_rank: CPRankPtr = CPRankPtr.unsafe_dangling(),
     out_scores: MutPointer[BFloat16, MutAnyOrigin] = MutPointer[
         BFloat16, MutAnyOrigin

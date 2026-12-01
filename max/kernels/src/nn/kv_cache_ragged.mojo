@@ -300,7 +300,7 @@ def generic_fused_qkv_matmul_kv_cache_paged_ragged_scale[
         TileTensor[
             output_dtype,
             RowMajorLayout[Int64],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             address_space=.generic,
         ]
     ] = None,
@@ -400,13 +400,13 @@ def generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
         mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
@@ -655,7 +655,7 @@ def _fused_qkv_matmul_kv_cache_ragged_scale[
         TileTensor[
             output_dtype,
             RowMajorLayout[Int64],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             address_space=.generic,
         ]
     ] = None,
@@ -723,13 +723,13 @@ def _fused_qkv_matmul_kv_cache_ragged_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
         mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     kv_collection: collection_t,
     layer_idx: UInt32,
@@ -1109,7 +1109,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale[
         TileTensor[
             output_dtype,
             RowMajorLayout[Int64],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             address_space=.generic,
         ]
     ] = None,
@@ -1373,13 +1373,13 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
         mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     k_cache: cache_t,
     v_cache: OptionalReg[cache_t],
@@ -1571,13 +1571,13 @@ def generic_fused_qkv_index_matmul_kv_cache_paged_ragged_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
         mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     kv_collection: PagedKVCacheCollection,
     index_kv_collection: PagedKVCacheCollection,
@@ -1711,13 +1711,13 @@ def _fused_qkv_index_matmul_kv_cache_ragged_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
         mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     kv_collection: collection_t,
     index_kv_collection: index_collection_t,
@@ -1785,13 +1785,13 @@ def _fused_qkv_index_matmul_kv_cache_ragged_impl_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
         mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     k_cache: cache_t,
     v_cache: cache_t,
@@ -2461,10 +2461,10 @@ def _matmul_blockwise_scaled_fp4_common[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scales_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scales_dtype, sfb_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scales_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scales_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     epilogue_fn: EpilogueFnType,
     context: DeviceContext,
@@ -3647,7 +3647,7 @@ def generic_fused_qk_rope_bshd_paged_ragged[
                     TileTensor[
                         .uint32,
                         type_of(position_ids).LayoutType,
-                        ImmutAnyOrigin,
+                        ImmAnyOrigin,
                     ]
                 ](position_ids.reshape(position_ids.layout)),
                 layer_idx,

@@ -347,7 +347,7 @@ def test_combine[
     def get_atomic_counters(dev_idx: Int, slot_idx: Int, out result: EPLocalSyncCounters[n_experts]) raises {mut atomic_counters_list, imm}:
         return EPLocalSyncCounters[n_experts](atomic_counters_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * EPLocalSyncCounters[n_experts].total_size()))
 
-    comptime get_topk_ids_tensor_result_type = TileTensor[.int32, type_of(topk_ids_layout), ImmutAnyOrigin]
+    comptime get_topk_ids_tensor_result_type = TileTensor[.int32, type_of(topk_ids_layout), ImmAnyOrigin]
     @inline(.always)
     def get_topk_ids_tensor(dev_idx: Int, slot_idx: Int, out result: get_topk_ids_tensor_result_type) raises {imm}:
         return type_of(result)(
@@ -355,7 +355,7 @@ def test_combine[
             layout=topk_ids_layout
         )
 
-    comptime get_input_tokens_tensor_result_type = TileTensor[input_type, type_of(input_tokens_layout), ImmutAnyOrigin]
+    comptime get_input_tokens_tensor_result_type = TileTensor[input_type, type_of(input_tokens_layout), ImmAnyOrigin]
     @inline(.always)
     def get_input_tokens_tensor(dev_idx: Int, slot_idx: Int, out result: get_input_tokens_tensor_result_type) raises {imm}:
         return type_of(result)(

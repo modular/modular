@@ -1057,7 +1057,7 @@ struct BTileGenerator[
     ) -> TileTensor[
         Self.b_type,
         Self.PackedTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=DefaultEngine[element_width=1],
     ]:
         """Get a packed matrix (B) tile.

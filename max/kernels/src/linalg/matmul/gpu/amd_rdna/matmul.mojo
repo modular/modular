@@ -94,8 +94,8 @@ def gemm_kernel_rdna[
     WARP_TILE_N: Int = 4,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -184,8 +184,8 @@ def gemm_kernel_rdna_epilogue_fn[
     WARP_TILE_N: Int = 4,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -231,8 +231,8 @@ def gemm_kernel_rdna_compute_fn[
     WARP_TILE_N: Int = 4,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -283,8 +283,8 @@ def _gemm_kernel_rdna_impl[
     WARP_TILE_N: Int,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -344,8 +344,8 @@ def _naive_matmul_kernel[
     s_type: DType,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int,
     n: Int,
     k: Int,
@@ -416,7 +416,7 @@ def _load_tile_to_smem[
     NUM_THREADS: Int,
 ](
     smem: MutPointer[Scalar[dtype], _, address_space=.shared],
-    tile: TileTensor[dtype, tile_layout, ImmutAnyOrigin, Engine=tile_engine],
+    tile: TileTensor[dtype, tile_layout, ImmAnyOrigin, Engine=tile_engine],
     block_row_offset: Int,
     k_offset: Int,
     max_rows: Int,
@@ -501,7 +501,7 @@ def _load_tile_regs[
     VECS_PER_THREAD: Int,
     VECTOR_WIDTH: Int,
 ](
-    tile: TileTensor[dtype, tile_layout, ImmutAnyOrigin, Engine=tile_engine],
+    tile: TileTensor[dtype, tile_layout, ImmAnyOrigin, Engine=tile_engine],
     block_row_offset: Int,
     k_offset: Int,
     max_rows: Int,
@@ -634,8 +634,8 @@ def _wmma_matmul_kernel[
     WARP_TILE_N: Int = 4,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int,
     n: Int,
     k: Int,

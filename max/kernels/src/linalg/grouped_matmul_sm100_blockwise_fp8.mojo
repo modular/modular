@@ -181,11 +181,11 @@ def matmul_sm100_grouped_blockwise_scaled_fp8_1d2d_kernel[
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    a_offsets: TileTensor[.uint32, a_offsets_layout, ImmutAnyOrigin],
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    a_offsets: TileTensor[.uint32, a_offsets_layout, ImmAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     c: TileTensor[c_type, c_layout, MutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scales_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmutAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scales_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmAnyOrigin],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,
 ):
@@ -927,7 +927,7 @@ def _copy_a_scales_strip_from_gmem[
     BM: Int,
 ](
     a_scales_gmem: TileTensor[
-        a_scales_type, a_scales_gmem_layout, ImmutAnyOrigin
+        a_scales_type, a_scales_gmem_layout, ImmAnyOrigin
     ],
     a_scales_smem_tile: TileTensor[
         mut=True, a_scales_type, address_space=.shared, ...
@@ -1015,9 +1015,9 @@ def load_AB[
     iter_idx: Int,
     elect_one_cta: Bool,
     scheduler: TileScheduler,
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     a_scales_gmem: TileTensor[
-        a_scales_type, a_scales_gmem_layout, ImmutAnyOrigin
+        a_scales_type, a_scales_gmem_layout, ImmAnyOrigin
     ],
     scales_by_warp: Bool,
     expert_end_row: Int,
@@ -1505,7 +1505,7 @@ def _promote_and_store_swapped[
     a_scales_stage_stride: Int,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmutAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmAnyOrigin],
     b_scales_n: Int,
     a_scales_smem_base: MutPointer[
         Scalar[a_scales_type], _, address_space=.shared
@@ -1517,7 +1517,7 @@ def _promote_and_store_swapped[
     mut load_mma_pipeline: ProducerConsumerPipeline[pipeline_stages],
     work_tile_coord: Tuple[Int, Int],
     num_k_iters: Int,
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     scheduler: TileScheduler,
 ):
     """Accumulates one swapped-AB tile over K and stores its rows of C.
@@ -1671,7 +1671,7 @@ def promote_accumulators[
     num_output_warps: Int,
     stage_stride_cols: Int,
 ](
-    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmutAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmAnyOrigin],
     b_scales_n: Int,
     a_scales_smem_base: MutPointer[
         Scalar[a_scales_type], _, address_space=.shared
@@ -1689,7 +1689,7 @@ def promote_accumulators[
     elect_one_warp: Bool,
     k_iter: Int,
     problem_shape: StaticTuple[Int32, 3],
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     scheduler: TileScheduler,
 ):
     """Loads MMA outputs from TMEM and accumulates them into register C fragments with blockwise FP8 scaling.
@@ -2057,13 +2057,13 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
         a_scales_tile_shape,
         a_scales_desc_shape,
     ],
-    a_offsets: ImmTileTensor[.uint32, OffsetsLayoutType, ImmutAnyOrigin],
+    a_offsets: ImmTileTensor[.uint32, OffsetsLayoutType, ImmAnyOrigin],
     num_iters: Int32,
-    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmutAnyOrigin],
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     problem_shape: StaticTuple[Int32, 3],
     a_scales_gmem: TileTensor[
-        a_scales_type, a_scales_gmem_layout, ImmutAnyOrigin
+        a_scales_type, a_scales_gmem_layout, ImmAnyOrigin
     ],
 ):
     comptime assert a_scales_gmem.rank == b_scales.rank == 2

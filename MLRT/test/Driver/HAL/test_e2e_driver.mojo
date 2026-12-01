@@ -26,8 +26,8 @@ from std.testing import assert_equal
 
 
 def vec_add(
-    a: Pointer[Float32, ImmutAnyOrigin],
-    b: Pointer[Float32, ImmutAnyOrigin],
+    a: Pointer[Float32, ImmAnyOrigin],
+    b: Pointer[Float32, ImmAnyOrigin],
     result: Pointer[Float32, MutAnyOrigin],
     n: Int,
 ):

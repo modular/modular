@@ -174,7 +174,7 @@ def mla_sm100_prefill_sparse[
     kv_cache: cache_t,
     indices: TileTensor[.uint32, address_space=.generic, ...],
     topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
-    attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     scale: Float32,
     ctx: DeviceContext,
 ) raises:

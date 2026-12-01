@@ -265,8 +265,8 @@ def test_split_cache[num_heads: Int](ctx: DeviceContext) raises:
         split_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime PaddedCollection = PagedKVCacheCollection[
@@ -274,8 +274,8 @@ def test_split_cache[num_heads: Int](ctx: DeviceContext) raises:
         padded_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 

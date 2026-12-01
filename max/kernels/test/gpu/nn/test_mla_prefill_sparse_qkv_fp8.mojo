@@ -416,8 +416,8 @@ def run_test_prefill_sparse_qkv_fp8[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -482,7 +482,7 @@ def run_test_prefill_sparse_qkv_fp8[
         group=num_heads,
     )
 
-    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](None)
+    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
     var sink_len = len(sink_values) if len(sink_values) > 0 else 1
     var sink_device = ctx.enqueue_create_buffer[.float32](sink_len)
     if len(sink_values) > 0:
@@ -492,7 +492,7 @@ def run_test_prefill_sparse_qkv_fp8[
         ctx.enqueue_copy(sink_device, sink_host)
         ctx.synchronize()
         sink_host.unsafe_free()
-        attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](
+        attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](
             sink_device.unsafe_ptr()
             .unsafe_bitcast[Float32]()
             .as_unsafe_any_origin()
@@ -919,8 +919,8 @@ def run_nope_native_512_prefill_fp8[
         kv_params_576,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_576 = Collection576(
@@ -937,8 +937,8 @@ def run_nope_native_512_prefill_fp8[
         kv_params_512,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_512 = Collection512(
@@ -1020,7 +1020,7 @@ def run_nope_native_512_prefill_fp8[
         kv_cache_576,
         indices_tt,
         topk_lengths_tt,
-        Optional[ImmPointer[Float32, ImmutAnyOrigin]](None),
+        Optional[ImmPointer[Float32, ImmAnyOrigin]](None),
         scale,
         Int32(topk),
         ctx,
@@ -1038,7 +1038,7 @@ def run_nope_native_512_prefill_fp8[
         kv_cache_512,
         indices_tt,
         topk_lengths_tt,
-        Optional[ImmPointer[Float32, ImmutAnyOrigin]](None),
+        Optional[ImmPointer[Float32, ImmAnyOrigin]](None),
         scale,
         Int32(topk),
         ctx,

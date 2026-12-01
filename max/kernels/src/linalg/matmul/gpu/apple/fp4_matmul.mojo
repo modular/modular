@@ -174,12 +174,12 @@ struct AppleM5Fp4MatMul[
         scale_engine: TensorEngine,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
         packed: TileTensor[
-            .uint8, packed_layout, ImmutAnyOrigin, Engine=packed_engine
+            .uint8, packed_layout, ImmAnyOrigin, Engine=packed_engine
         ],
         scales: TileTensor[
-            .float8_e4m3fn, scale_layout, ImmutAnyOrigin, Engine=scale_engine
+            .float8_e4m3fn, scale_layout, ImmAnyOrigin, Engine=scale_engine
         ],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,

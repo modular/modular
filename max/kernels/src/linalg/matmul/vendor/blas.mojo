@@ -499,7 +499,7 @@ def matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -507,7 +507,7 @@ def matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = False,
@@ -965,7 +965,7 @@ def _cublasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -973,7 +973,7 @@ def _cublasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = True,
@@ -1445,7 +1445,7 @@ def _hipblasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -1453,7 +1453,7 @@ def _hipblasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = True,

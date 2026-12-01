@@ -69,7 +69,7 @@ def scatter_pull_kernel[
     simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
 ](
     output: TileTensor[dtype, OutLayout, MutAnyOrigin, Engine=out_engine],
-    input_ptrs: Array[ImmPointer[Scalar[dtype], ImmutAnyOrigin], dp_size],
+    input_ptrs: Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], dp_size],
     chunk_num_elems: Array[Int32, dp_size],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     my_rank: Int32,
@@ -165,10 +165,10 @@ def scatter[
     if not is_p2p_enabled():
         raise Error("Scatter currently requires P2P access between GPUs")
 
-    comptime PtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime PtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var input_ptrs = Array[_, dp_size](
         fill_with=lambda (i: Int) -> PtrType: rebind[
-            ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+            ImmPointer[Scalar[dtype], ImmAnyOrigin]
         ](input_buffers[i].ptr)
     )
     var chunk_num_elems_int = Array[Int, dp_size](fill=0)

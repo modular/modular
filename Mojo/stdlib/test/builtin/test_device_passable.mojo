@@ -393,7 +393,7 @@ def test_unsafe_device_type_converts_to_safe_pointer_param() raises:
         Pointer[Int, MutAnyOrigin]
     ]()
     comptime assert Pointer[Int, MutAnyOrigin]._is_convertible_to_device_type[
-        Pointer[Int, ImmutAnyOrigin]
+        Pointer[Int, ImmAnyOrigin]
     ]()
     comptime assert Pointer[Int, MutAnyOrigin]._is_convertible_to_device_type[
         Pointer[Int, MutAnyOrigin]

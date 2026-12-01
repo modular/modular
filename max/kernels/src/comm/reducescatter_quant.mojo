@@ -161,9 +161,9 @@ def _reducescatter_quant_kernel[
     BLOCK_SIZE: Int,
     has_residual: Bool,
 ](
-    input: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    input: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
-    residual: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    residual: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     rows: Int32,
     cols: Int32,
@@ -304,9 +304,9 @@ def reducescatter_quant[
     quant_bits: Int,
     has_residual: Bool = False,
 ](
-    input: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    input: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
-    residual: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    residual: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rows: Int,
     cols: Int,
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],

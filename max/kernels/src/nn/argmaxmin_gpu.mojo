@@ -82,7 +82,7 @@ def _argmax_scan[
     unroll: Int,
     alignment: Int,
 ](
-    row: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    row: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int,
     tid: Int,
     block_size: Int,
@@ -146,7 +146,7 @@ def _argmax_collapse_lanes[
 def _argmax_block_partial[
     dtype: DType, simd_width: Int, unroll: Int
 ](
-    row: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    row: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     begin: Int,
     count: Int,
     aligned: Bool,
@@ -196,8 +196,8 @@ def _argmax_combine_kernel[
         MutAnyOrigin,
         Engine=OutIdxEngine,
     ],
-    part_vals: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
-    part_idxs: ImmPointer[Int32, ImmutAnyOrigin],
+    part_vals: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    part_idxs: ImmPointer[Int32, ImmAnyOrigin],
     num_splits_arg: Int32,
 ):
     """Reduces one row's per-slice winners to the final index.
@@ -257,11 +257,9 @@ def _argmax_biased_scan[
     bias_engine: TensorEngine,
 ](
     logits: TileTensor[
-        dtype, logits_layout, ImmutAnyOrigin, Engine=logits_engine
+        dtype, logits_layout, ImmAnyOrigin, Engine=logits_engine
     ],
-    bias: TileTensor[
-        bias_dtype, bias_layout, ImmutAnyOrigin, Engine=bias_engine
-    ],
+    bias: TileTensor[bias_dtype, bias_layout, ImmAnyOrigin, Engine=bias_engine],
     row_id: Int,
     position: Int,
     col_begin: Int,
@@ -331,11 +329,9 @@ def _argmax_biased_scan_kernel[
     bias_engine: TensorEngine,
 ](
     logits: TileTensor[
-        dtype, logits_layout, ImmutAnyOrigin, Engine=logits_engine
+        dtype, logits_layout, ImmAnyOrigin, Engine=logits_engine
     ],
-    bias: TileTensor[
-        bias_dtype, bias_layout, ImmutAnyOrigin, Engine=bias_engine
-    ],
+    bias: TileTensor[bias_dtype, bias_layout, ImmAnyOrigin, Engine=bias_engine],
     part_vals: MutPointer[Float32, MutAnyOrigin],
     part_idxs: MutPointer[Int32, MutAnyOrigin],
     num_elements_arg: Int32,

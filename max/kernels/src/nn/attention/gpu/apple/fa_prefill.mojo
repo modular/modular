@@ -316,15 +316,15 @@ def fa_prefill_apple_core[
     output: TileTensor[
         output_type, output_layout, MutAnyOrigin, Engine=output_engine
     ],
-    q: TileTensor[q_type, q_layout, ImmutAnyOrigin, Engine=q_engine],
+    q: TileTensor[q_type, q_layout, ImmAnyOrigin, Engine=q_engine],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
     valid_length: TileTensor[
-        .uint32, valid_length_layout, ImmutAnyOrigin, Engine=valid_length_engine
+        .uint32, valid_length_layout, ImmAnyOrigin, Engine=valid_length_engine
     ],
     sink_weights: OptionalReg[
-        TileTensor[q_type, sink_layout, ImmutAnyOrigin, Engine=sink_engine]
+        TileTensor[q_type, sink_layout, ImmAnyOrigin, Engine=sink_engine]
     ],
     scale: Float32,
     batch_size: Int32,

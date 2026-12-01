@@ -505,7 +505,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @doc_hidden
     def __init__(
-        out self: StringSpan[ImmutAnyOrigin],
+        out self: StringSpan[ImmAnyOrigin],
         *,
         unsafe_borrowed_obj: PythonObject,
     ) raises:

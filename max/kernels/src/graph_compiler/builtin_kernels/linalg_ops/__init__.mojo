@@ -1232,7 +1232,7 @@ struct Struct_grouped_matmul_block_scaled:
                 # The row scales are read through their flat pointer; a non-pointer
                 # storage policy aborts here at run time.
                 a_row_scales=RealRowScales(
-                    rebind[Pointer[BFloat16, ImmutAnyOrigin]](
+                    rebind[Pointer[BFloat16, ImmAnyOrigin]](
                         a_row_scales.to_tile_tensor().as_unsafe_any_origin().ptr
                     )
                 ),
@@ -1398,7 +1398,7 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
                 # The row scales are read through their flat pointer; a non-pointer
                 # storage policy aborts here at run time.
                 RealRowScales(
-                    rebind[Pointer[BFloat16, ImmutAnyOrigin]](
+                    rebind[Pointer[BFloat16, ImmAnyOrigin]](
                         a_row_scales.to_tile_tensor().as_unsafe_any_origin().ptr
                     )
                 ),
@@ -3050,7 +3050,7 @@ struct MatmulSwiGLUBias:
             b.to_tile_tensor(),
             ctx,
             OptionalReg(
-                ImmPointer[BFloat16, ImmutAnyOrigin](
+                ImmPointer[BFloat16, ImmAnyOrigin](
                     unsafe_from_address=Int(bias.to_tile_tensor().unsafe_ptr())
                 )
             ),
@@ -3677,7 +3677,7 @@ struct Struct_smallm_streaming_matmul:
         if M <= 32:
             # The kernel takes raw addresses; a non-pointer storage policy
             # aborts here at run time.
-            var b_ptr = ImmPointer[BFloat16, ImmutAnyOrigin](
+            var b_ptr = ImmPointer[BFloat16, ImmAnyOrigin](
                 unsafe_from_address=Int(
                     b_shuffled.to_tile_tensor[.bfloat16]()
                     .as_unsafe_any_origin()

@@ -202,7 +202,7 @@ def bench_reducescatter_2d[
         dtype, type_of(row_major(M, D)), MutAnyOrigin
     ]
     comptime InputTileType = TileTensor[
-        dtype, type_of(row_major(M, D)), ImmutAnyOrigin
+        dtype, type_of(row_major(M, D)), ImmAnyOrigin
     ]
     var in_bufs = Array[InputTileType, num_buffers](uninitialized=True)
     var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)
@@ -449,7 +449,7 @@ def bench_reducescatter[
         dtype, type_of(row_major(output_lengths[0])), MutAnyOrigin
     ]
     comptime InputTileType = TileTensor[
-        dtype, type_of(row_major(output_lengths[0])), ImmutAnyOrigin
+        dtype, type_of(row_major(output_lengths[0])), ImmAnyOrigin
     ]
     var in_bufs = Array[InputTileType, num_buffers](uninitialized=True)
     var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)

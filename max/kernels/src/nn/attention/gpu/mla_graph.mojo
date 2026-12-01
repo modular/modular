@@ -293,7 +293,7 @@ trait MLAGraphKernels:
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
-        attn_sink_opt: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_opt: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         scale: Float32,
         ctx: DeviceContext,
     ) raises:
@@ -400,7 +400,7 @@ struct AMDMLAGraph(MLAGraphKernels):
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
-        attn_sink_opt: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_opt: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         scale: Float32,
         ctx: DeviceContext,
     ) raises:
@@ -477,7 +477,7 @@ struct SM100MLAGraph(MLAGraphKernels):
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
-        attn_sink_opt: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_opt: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         scale: Float32,
         ctx: DeviceContext,
     ) raises:
@@ -662,7 +662,7 @@ struct LegacyNVMLAGraph(MLAGraphKernels):
         d_indices: MutPointer[Int32, MutAnyOrigin],
         topk_lengths: MutPointer[Int32, MutAnyOrigin],
         attn_sink_ptr: AttnSinkPtrType,
-        attn_sink_opt: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_opt: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         scale: Float32,
         ctx: DeviceContext,
     ) raises:
@@ -3409,9 +3409,9 @@ def mla_prefill_branch_sparse_fp8[
         row_major(seq_len, Idx[num_heads], Idx[kv_latent_dim]),
     )
 
-    var attn_sink_opt = Optional[ImmPointer[Float32, ImmutAnyOrigin]](None)
+    var attn_sink_opt = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
     if case .Some(attn_sink_ptr) = attn_sink_ptr:
-        attn_sink_opt = ImmPointer[Float32, ImmutAnyOrigin](attn_sink_ptr)
+        attn_sink_opt = ImmPointer[Float32, ImmAnyOrigin](attn_sink_ptr)
 
     var k_cache = kv_collection.get_key_cache(Int(layer_idx))
 
@@ -5429,11 +5429,11 @@ def mla_prefill_branch_sparse_bf16[
 
     # The NVFP4 convert-once path keeps the sink's comptime type; the other
     # sparse prefill kernels branch on it at runtime.
-    var attn_sink_opt = Optional[ImmPointer[Float32, ImmutAnyOrigin]](None)
+    var attn_sink_opt = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
     if case .Some(attn_sink) = rebind[
         OptionalReg[MutPointer[Float32, MutAnyOrigin]]
     ](as_optional_reg(attn_sink_ptr)):
-        attn_sink_opt = ImmPointer[Float32, ImmutAnyOrigin](attn_sink)
+        attn_sink_opt = ImmPointer[Float32, ImmAnyOrigin](attn_sink)
 
     kernels.sparse_prefill[
         num_heads=num_heads,
@@ -5802,7 +5802,7 @@ struct _MLASplitView[
     var plan_row_offsets: MutPointer[UInt32, MutAnyOrigin]
 
     @__allow_legacy_any_origin_fields
-    var plan_cache_offsets: ImmPointer[UInt32, ImmutAnyOrigin]
+    var plan_cache_offsets: ImmPointer[UInt32, ImmAnyOrigin]
     var plan_rows: Int
     var _rebased: Optional[DeviceBuffer[.uint32]]
     var _scalar_args: Optional[DeviceBuffer[.int64]]
@@ -5874,7 +5874,7 @@ def _mla_split_view[
         True
     ]().unsafe_origin_cast[MutAnyOrigin]()
     var plan_cache_offsets = cache_offsets.ptr.unsafe_origin_cast[
-        ImmutAnyOrigin
+        ImmAnyOrigin
     ]()
     var plan_rows = batch + 1
     comptime if not sparse_mla:
@@ -5892,7 +5892,7 @@ def _mla_split_view[
             plan_cache_offsets = (
                 plan_pointers[1]
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmutAnyOrigin]()
+                .unsafe_origin_cast[ImmAnyOrigin]()
             )
             plan_rows = view.rows + 1
             plan = view_plan^

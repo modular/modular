@@ -87,7 +87,7 @@ def _mbar_ref[
 def bulk_memcpy_kernel[
     NUM_THREADS: Int, BYTES_PER_COPY: Int, S: Int, PREFETCH: Bool
 ](
-    src: ImmPointer[UInt8, ImmutAnyOrigin],
+    src: ImmPointer[UInt8, ImmAnyOrigin],
     dst: MutPointer[UInt8, MutAnyOrigin],
     total_chunks: Int32,
 ):

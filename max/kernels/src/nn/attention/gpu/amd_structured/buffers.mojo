@@ -165,7 +165,7 @@ struct QRegisterBuffer[
     ](
         out self,
         q_tile: TileTensor[
-            Self.dtype, q_tile_layout, ImmutAnyOrigin, Engine=q_tile_engine
+            Self.dtype, q_tile_layout, ImmAnyOrigin, Engine=q_tile_engine
         ],
     ):
         """Load Q tile from DRAM into registers via buffer_load intrinsics.

@@ -144,7 +144,7 @@ def _tune_config[
 
 
 def _widen_e2m1_to_e4m3_gpu(
-    packed: ImmPointer[Scalar[.uint8], ImmutAnyOrigin],
+    packed: ImmPointer[Scalar[.uint8], ImmAnyOrigin],
     widened: MutPointer[Scalar[.float8_e4m3fn], MutAnyOrigin],
     num_bytes: Int32,
 ):
@@ -193,7 +193,7 @@ def _widen_e2m1_to_e4m3(
 
 
 def _pow2_e4m3_scales_gpu(
-    random_bytes: ImmPointer[Scalar[.uint8], ImmutAnyOrigin],
+    random_bytes: ImmPointer[Scalar[.uint8], ImmAnyOrigin],
     scales: MutPointer[Scalar[.float8_e4m3fn], MutAnyOrigin],
     length: Int32,
 ):
@@ -280,8 +280,8 @@ def _init_matched_scales[
 def _verify_buffers_gpu[
     c_type: DType, BLOCK_SIZE: Int
 ](
-    output: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
-    reference: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
+    output: ImmPointer[Scalar[c_type], ImmAnyOrigin],
+    reference: ImmPointer[Scalar[c_type], ImmAnyOrigin],
     length: Int32,
     atol: Float32,
     rtol: Float32,

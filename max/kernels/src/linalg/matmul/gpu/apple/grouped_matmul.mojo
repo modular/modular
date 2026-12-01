@@ -101,8 +101,8 @@ def grouped_gemv_kernel[
     has_compute_fn: Bool,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     a_offsets: TileTensor[
         mut=False, .uint32, ao_layout, MutAnyOrigin, Engine=ao_engine
     ],
@@ -253,8 +253,8 @@ def grouped_matmul_mma_kernel[
     has_compute_fn: Bool,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     a_offsets: TileTensor[
         mut=False, .uint32, ao_layout, MutAnyOrigin, Engine=ao_engine
     ],

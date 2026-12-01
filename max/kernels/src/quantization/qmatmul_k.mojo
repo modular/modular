@@ -1035,7 +1035,7 @@ def _matmul_Q4_K_tile[
         # The pointer origin is concrete because a `_` wildcard becomes a
         # distinct anonymous parameter on each side and fails to unify.
         def(
-            a_ptr: ImmPointer[Int8, ImmutAnyOrigin],
+            a_ptr: ImmPointer[Int8, ImmAnyOrigin],
             mut c_int32: _Accumulator[.int32, tile_m, tile_n, simd_width],
         ) -> None
     ],
@@ -1070,7 +1070,7 @@ def _matmul_Q4_K_tile[
 
         # Matrix multiply a single group of the block.
         matmul_group_fn(
-            a_q_bits_ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+            a_q_bits_ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
             c_int32_group,
         )
         a_q_bits_ptr = a_q_bits_ptr.unsafe_offset(tile_m * group_size)
@@ -1146,12 +1146,12 @@ def _matmul_Q4_K_columns[
             b_tile_ptr[]
             .q_bits.bits.unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin]()
+            .unsafe_origin_cast[ImmAnyOrigin]()
         )
 
         @__allow_legacy_any_origin_fields
         def matmul_group_packed(
-            a_q_bits_ptr: ImmPointer[Int8, ImmutAnyOrigin],
+            a_q_bits_ptr: ImmPointer[Int8, ImmAnyOrigin],
             mut c_int32_group: _Accumulator[.int32, 1, tile_n, simd_width],
         ) {mut b_q_bits_ptr, imm}:
             _matmul_group_packed_Q4_K(a_q_bits_ptr, b_q_bits_ptr, c_int32_group)
@@ -1193,7 +1193,7 @@ def _matmul_Q4_K_columns[
 
         @__allow_legacy_any_origin_fields
         def matmul_group_unpacked(
-            a_ptr: ImmPointer[Int8, ImmutAnyOrigin],
+            a_ptr: ImmPointer[Int8, ImmAnyOrigin],
             mut c_int32_group: _Accumulator[.int32, tile_m, tile_n, simd_width],
         ) {mut b_q_bits_ptr, imm}:
             _matmul_group_unpacked[group_size](
@@ -1284,7 +1284,7 @@ def _matmul_Q6_K_tile[
     matmul_group_fn: Some[
         # See `_matmul_Q4_K_tile` for why the origin is concrete.
         def(
-            a_ptr: ImmPointer[Int8, ImmutAnyOrigin],
+            a_ptr: ImmPointer[Int8, ImmAnyOrigin],
             mut c_int32_group: _Accumulator[.int32, tile_m, tile_n, simd_width],
         ) -> None
     ],
@@ -1326,7 +1326,7 @@ def _matmul_Q6_K_tile[
                     c_int32_group[row, col] = correction_val
         # Matrix multiply a single group of the block.
         matmul_group_fn(
-            a_q_bits_ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+            a_q_bits_ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
             c_int32_group,
         )
 
@@ -1396,12 +1396,12 @@ def _matmul_Q6_K_columns[
             b_tile_ptr[]
             .q_bits.bits.unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin]()
+            .unsafe_origin_cast[ImmAnyOrigin]()
         )
 
         @__allow_legacy_any_origin_fields
         def matmul_group_packed(
-            a_q_bits_ptr: ImmPointer[Int8, ImmutAnyOrigin],
+            a_q_bits_ptr: ImmPointer[Int8, ImmAnyOrigin],
             mut c_int32_group: _Accumulator[.int32, 1, tile_n, simd_width],
         ) {mut b_q_bits_ptr, imm}:
             _matmul_group_packed_Q6_K[zero_point=UInt8(b_zero_point)](
@@ -1438,7 +1438,7 @@ def _matmul_Q6_K_columns[
 
         @__allow_legacy_any_origin_fields
         def matmul_group_unpacked(
-            a_ptr: ImmPointer[Int8, ImmutAnyOrigin],
+            a_ptr: ImmPointer[Int8, ImmAnyOrigin],
             mut c_int32_group: _Accumulator[.int32, tile_m, tile_n, simd_width],
         ) {mut b_q_bits_ptr}:
             _matmul_group_unpacked[group_size](

@@ -1059,9 +1059,9 @@ def mha_sm100_dispatch[
             comptime if sink:
                 with_sink[NonNullPointer[KVType.dtype]](
                     {
-                        rebind[
-                            ImmPointer[Scalar[KVType.dtype], ImmutAnyOrigin]
-                        ](sink_weights.value().ptr)
+                        rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
+                            sink_weights.value().ptr
+                        )
                     }
                 )
             else:
@@ -1266,9 +1266,9 @@ def mha_sm100_dispatch[
             comptime if sink:
                 with_sink_q[NonNullPointer[KVType.dtype]](
                     {
-                        rebind[
-                            ImmPointer[Scalar[KVType.dtype], ImmutAnyOrigin]
-                        ](sink_weights.value().ptr)
+                        rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
+                            sink_weights.value().ptr
+                        )
                     }
                 )
             else:

@@ -466,6 +466,9 @@ This version is still a work in progress.
   deprecated. Use `StringSpan` instead. `StringSpan` is always immutable, so
   the `Imm` variants are redundant.
 
+- `ImmutAnyOrigin` is deprecated. Use `ImmAnyOrigin` instead, which matches
+  the `Imm` prefix of the other immutable origin aliases.
+
 - `Span` now conforms to `Equatable` when its element type does.
 
 - `stdin`, `stdout`, and `stderr` are now `BorrowedFileDescriptor` values,

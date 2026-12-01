@@ -1156,9 +1156,9 @@ struct _RebasedRemap[R: SparseIndexRemap](SparseIndexRemap):
 @inline(.always)
 def _split_record_pointer(
     record: TileTensor[mut=False, DType.uint32, address_space=.generic, ...],
-) -> ImmPointer[UInt32, ImmutAnyOrigin]:
+) -> ImmPointer[UInt32, ImmAnyOrigin]:
     """Returns the host pointer the split ops read the record through."""
-    return record.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin]()
+    return record.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin]()
 
 
 @inline(.always)
@@ -1217,7 +1217,7 @@ def _mla_indexer_ragged_float8_paged_execute[
     layer_idx: UInt32,
     remap: R,
     ctx: DeviceContext,
-    mixed_step_split: Optional[ImmPointer[UInt32, ImmutAnyOrigin]] = None,
+    mixed_step_split: Optional[ImmPointer[UInt32, ImmAnyOrigin]] = None,
 ) raises:
     """Shared body of the indexer ops.
 
@@ -1897,7 +1897,7 @@ def _mla_indexer_ragged_cp_body[
     layer_idx: UInt32,
     remap: R,
     cp_rank: ImmPointer[Int32, _],
-    mixed_step_split: ImmPointer[UInt32, ImmutAnyOrigin],
+    mixed_step_split: ImmPointer[UInt32, ImmAnyOrigin],
     ctx: DeviceContext,
 ) raises:
     """Shared body of the two CP indexer ops.
@@ -4616,7 +4616,7 @@ struct Struct_fused_qkv_matmul_padded_ragged_scale_bias:
             max_cache_length.to_tile_tensor[.uint32](),
         )
         comptime ExpectedBiasType = TileTensor[
-            output_type, RowMajorLayout[Int64], ImmutAnyOrigin
+            output_type, RowMajorLayout[Int64], ImmAnyOrigin
         ]
         var bias_tensor = bias.to_tile_tensor[output_type]()
         comptime assert bias_tensor.is_row_major

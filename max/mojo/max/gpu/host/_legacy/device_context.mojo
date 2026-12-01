@@ -3386,7 +3386,7 @@ struct LegacyDeviceExternalFunction[
 
         comptime num_args = Ts.length
 
-        var dense_args = DenseArgs[ImmutAnyOrigin, num_args]()
+        var dense_args = DenseArgs[ImmAnyOrigin, num_args]()
 
         comptime for i in range(num_args):
             dense_args.addrs.unsafe_get(i) = (

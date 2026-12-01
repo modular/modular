@@ -145,7 +145,7 @@ def post_norm_residual_test[
         comptime for g in range(ngpus):
             lamport_allreduce_post_norm_residual_rmsnorm(
                 g,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     act[g].unsafe_ptr()
                 ),
                 TileTensor(residual[g], row_major(M, K)),
@@ -153,7 +153,7 @@ def post_norm_residual_test[
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     normed[g].unsafe_ptr()
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma[g].unsafe_ptr()
                 ),
                 TileTensor(gamma2[g], row_major(K)),
@@ -218,15 +218,13 @@ def wide_row_test(
     with assert_raises(contains="cols too large"):
         lamport_allreduce_post_norm_residual_rmsnorm(
             0,
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](act.unsafe_ptr()),
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](act.unsafe_ptr()),
             TileTensor(residual, row_major(1, K)),
             TileTensor(joined, row_major(1, K)),
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                 normed.unsafe_ptr()
             ),
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-                gamma.unsafe_ptr()
-            ),
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](gamma.unsafe_ptr()),
             TileTensor(gamma, row_major(K)),
             TileTensor(mix, row_major[2]()),
             Array[MutPointer[Signal, MutAnyOrigin], 8](fill=sig),

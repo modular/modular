@@ -519,7 +519,7 @@ def distinct_stride(m: Int, window: Int, count: Int) -> Int:
 
 @inline(.always)
 def sparse_slot(
-    lut: Pointer[UInt32, ImmutAnyOrigin],
+    lut: Pointer[UInt32, ImmAnyOrigin],
     lut_cols: Int,
     page_size: Int,
     pad_invalid: Bool,
@@ -556,7 +556,7 @@ def sparse_slot(
 
 def _sparse_indices_kernel(
     dst: Pointer[Int32, MutAnyOrigin],
-    lut: Pointer[UInt32, ImmutAnyOrigin],
+    lut: Pointer[UInt32, ImmAnyOrigin],
     lut_cols: Int64,
     page_size: Int64,
     pad_invalid: Int64,
@@ -747,7 +747,7 @@ def linear_grade_host(n: Int, lo: Int, hi: Int) -> List[UInt32]:
 
 @inline(.always)
 def lut_view_at(
-    src: Pointer[UInt32, ImmutAnyOrigin],
+    src: Pointer[UInt32, ImmAnyOrigin],
     src_cols: Int,
     cols: Int,
     used_cols: Int,
@@ -767,7 +767,7 @@ def lut_view_at(
 
 def _fill_lut_view_kernel(
     dst: Pointer[UInt32, MutAnyOrigin],
-    src: Pointer[UInt32, ImmutAnyOrigin],
+    src: Pointer[UInt32, ImmAnyOrigin],
     n: Int64,
     src_cols: Int64,
     cols: Int64,

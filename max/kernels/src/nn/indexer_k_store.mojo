@@ -62,11 +62,11 @@ comptime FP8_INDEX_RECORD_BYTES = FP8_INDEX_VALUE_BYTES + INDEX_KEY_SCALE_BYTES
 def _indexer_k_store[
     fp4: Bool, ratio: Int
 ](
-    keys: ImmPointer[SIMD[.bfloat16, 1], ImmutAnyOrigin],
-    positions: ImmPointer[Int64, ImmutAnyOrigin],
-    frequencies: ImmPointer[Float32, ImmutAnyOrigin],
-    weight: ImmPointer[SIMD[.bfloat16, 1], ImmutAnyOrigin],
-    slots: ImmPointer[Int64, ImmutAnyOrigin],
+    keys: ImmPointer[SIMD[.bfloat16, 1], ImmAnyOrigin],
+    positions: ImmPointer[Int64, ImmAnyOrigin],
+    frequencies: ImmPointer[Float32, ImmAnyOrigin],
+    weight: ImmPointer[SIMD[.bfloat16, 1], ImmAnyOrigin],
+    slots: ImmPointer[Int64, ImmAnyOrigin],
     cache: MutPointer[UInt8, MutAnyOrigin],
     count_arg: Int32,
     key_stride_arg: Int32,

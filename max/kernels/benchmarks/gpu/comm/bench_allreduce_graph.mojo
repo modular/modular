@@ -127,11 +127,11 @@ def bench_graph[
     )
 
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
         fill_with=lambda (i: Int) {ref} -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
             row_major(length),

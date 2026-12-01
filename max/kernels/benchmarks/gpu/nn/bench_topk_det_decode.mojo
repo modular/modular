@@ -122,14 +122,14 @@ def _run(
             b[r] = Int32(bound)
     ctx.synchronize()
 
-    var scores = rebind[ImmPointer[BFloat16, ImmutAnyOrigin]](
+    var scores = rebind[ImmPointer[BFloat16, ImmAnyOrigin]](
         scores_buf.unsafe_ptr()
     )
     var ref_idxs = rebind[MutPointer[Int32, MutAnyOrigin]](ref_buf.unsafe_ptr())
     var out_idxs = rebind[MutPointer[Int32, MutAnyOrigin]](out_buf.unsafe_ptr())
     var dsp_idxs = rebind[MutPointer[Int32, MutAnyOrigin]](dsp_buf.unsafe_ptr())
     var bounds = RowBoundsPtr(
-        rebind[ImmPointer[Int32, ImmutAnyOrigin]](bounds_buf.unsafe_ptr())
+        rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_buf.unsafe_ptr())
     )
     var cs = cs_arg if cs_arg > 0 else topk_cluster_det_cluster_size[
         B200.sm_count

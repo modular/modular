@@ -2076,10 +2076,10 @@ def naive_blockwise_scaled_fp8_matmul_kernel[
     has_epilogue_fn: Bool,
 ](
     c: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
     epilogue_fn: EpilogueFnType,
 ):
     """Computes one output element per thread for the naive blockwise scaled FP8 matmul GPU kernel.
@@ -2359,12 +2359,12 @@ def naive_blockwise_scaled_fp8_grouped_matmul_kernel[
     scales_granularity_mnk: Optional[Coord[Int, Int, Int]] = None,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_offsets: TileTensor[a_offsets_type, a_offsets_layout, ImmutAnyOrigin],
-    expert_ids: TileTensor[expert_ids_type, expert_ids_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_offsets: TileTensor[a_offsets_type, a_offsets_layout, ImmAnyOrigin],
+    expert_ids: TileTensor[expert_ids_type, expert_ids_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
 ):
     """Computes one output element per thread for the naive blockwise scaled FP8 grouped matmul GPU kernel.
 

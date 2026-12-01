@@ -37,8 +37,8 @@ def batched_dot_fp32_gpu(
     m: Int32,
     n: Int32,
     k: Int32,
-    a: ImmPointer[Scalar[DType.float32], ImmutAnyOrigin],
-    b: ImmPointer[Scalar[DType.float32], ImmutAnyOrigin],
+    a: ImmPointer[Scalar[DType.float32], ImmAnyOrigin],
+    b: ImmPointer[Scalar[DType.float32], ImmAnyOrigin],
     c: MutPointer[Scalar[DType.float32], MutAnyOrigin],
 ):
     """Computes one batched product `C[b] = A[b] @ B[b]^T` per block.
@@ -87,8 +87,8 @@ def batched_dot_fp32_gpu(
 
 def batched_dot_fp32(
     ctx: DeviceContext,
-    a: ImmPointer[Scalar[DType.float32], ImmutAnyOrigin],
-    b: ImmPointer[Scalar[DType.float32], ImmutAnyOrigin],
+    a: ImmPointer[Scalar[DType.float32], ImmAnyOrigin],
+    b: ImmPointer[Scalar[DType.float32], ImmAnyOrigin],
     c: MutPointer[Scalar[DType.float32], MutAnyOrigin],
     batch: Int,
     m: Int,

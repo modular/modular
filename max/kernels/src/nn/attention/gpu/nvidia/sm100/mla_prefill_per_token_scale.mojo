@@ -512,7 +512,7 @@ __extension SM100MLA:
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
+                                ImmAnyOrigin,
                                 address_space=.shared,
                             ]
                         ](q_scale_smem)
@@ -521,7 +521,7 @@ __extension SM100MLA:
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
+                                ImmAnyOrigin,
                                 address_space=.shared,
                             ]
                         ](k_scale_smem)

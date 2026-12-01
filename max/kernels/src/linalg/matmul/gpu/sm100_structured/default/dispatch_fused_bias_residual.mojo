@@ -68,7 +68,7 @@ def fused_bias_residual_matmul_dispatch_sm100[
     epilogue_tensor: TileTensor[
         c_type,
         RowMajorLayout[Int64, Int64],
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=EpilogueEngine,
     ],
     ctx: DeviceContext,

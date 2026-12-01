@@ -492,10 +492,10 @@ def _nms_greedy_kernel[
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     boxes_arg: ImmTileTensor[
-        dtype, BoxesLayout, ImmutAnyOrigin, Engine=BoxesEngine
+        dtype, BoxesLayout, ImmAnyOrigin, Engine=BoxesEngine
     ],
     scores_arg: ImmTileTensor[
-        dtype, ScoresLayout, ImmutAnyOrigin, Engine=ScoresEngine
+        dtype, ScoresLayout, ImmAnyOrigin, Engine=ScoresEngine
     ],
     output_arg: MutTileTensor[
         .int64, OutputLayout, MutAnyOrigin, Engine=OutputEngine
@@ -716,11 +716,9 @@ def non_max_suppression_gpu[
     ScoresEngine: TensorEngine = DefaultEngine[element_width=1],
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    boxes: ImmTileTensor[
-        dtype, BoxesLayout, ImmutAnyOrigin, Engine=BoxesEngine
-    ],
+    boxes: ImmTileTensor[dtype, BoxesLayout, ImmAnyOrigin, Engine=BoxesEngine],
     scores: ImmTileTensor[
-        dtype, ScoresLayout, ImmutAnyOrigin, Engine=ScoresEngine
+        dtype, ScoresLayout, ImmAnyOrigin, Engine=ScoresEngine
     ],
     output: TileTensor[
         mut=True, .int64, OutputLayout, MutAnyOrigin, Engine=OutputEngine
@@ -843,11 +841,9 @@ def non_max_suppression[
     ScoresEngine: TensorEngine = DefaultEngine[element_width=1],
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    boxes: ImmTileTensor[
-        dtype, BoxesLayout, ImmutAnyOrigin, Engine=BoxesEngine
-    ],
+    boxes: ImmTileTensor[dtype, BoxesLayout, ImmAnyOrigin, Engine=BoxesEngine],
     scores: ImmTileTensor[
-        dtype, ScoresLayout, ImmutAnyOrigin, Engine=ScoresEngine
+        dtype, ScoresLayout, ImmAnyOrigin, Engine=ScoresEngine
     ],
     output: TileTensor[
         mut=True, .int64, OutputLayout, MutAnyOrigin, Engine=OutputEngine
@@ -970,11 +966,9 @@ def _nms_host_fallback[
     ScoresEngine: TensorEngine = DefaultEngine[element_width=1],
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    boxes: ImmTileTensor[
-        dtype, BoxesLayout, ImmutAnyOrigin, Engine=BoxesEngine
-    ],
+    boxes: ImmTileTensor[dtype, BoxesLayout, ImmAnyOrigin, Engine=BoxesEngine],
     scores: ImmTileTensor[
-        dtype, ScoresLayout, ImmutAnyOrigin, Engine=ScoresEngine
+        dtype, ScoresLayout, ImmAnyOrigin, Engine=ScoresEngine
     ],
     output: TileTensor[
         mut=True, .int64, OutputLayout, MutAnyOrigin, Engine=OutputEngine

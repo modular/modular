@@ -65,8 +65,8 @@ from linalg.matmul.gpu.sm100_structured.default.dispatch_fused_bias_residual imp
 def _verify_buffers_gpu[
     c_type: DType, BLOCK_SIZE: Int
 ](
-    output: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
-    reference: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
+    output: ImmPointer[Scalar[c_type], ImmAnyOrigin],
+    reference: ImmPointer[Scalar[c_type], ImmAnyOrigin],
     length: Int32,
     atol: Float32,
     rtol: Float32,

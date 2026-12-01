@@ -148,8 +148,8 @@ def topk_per_row_gpu[
     dtype: DType, //
 ](
     ctx: DeviceContext,
-    scores: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
-    k: ImmPointer[Int64, ImmutAnyOrigin],
+    scores: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    k: ImmPointer[Int64, ImmAnyOrigin],
     out_vals: MutPointer[Scalar[dtype], MutAnyOrigin],
     out_idxs: MutPointer[Int64, MutAnyOrigin],
     rows: Int,
@@ -198,7 +198,7 @@ def topk_per_row_gpu[
 
 def topk_row_ids_gpu(
     ctx: DeviceContext,
-    scores: ImmPointer[Scalar[DType.float32], ImmutAnyOrigin],
+    scores: ImmPointer[Scalar[DType.float32], ImmAnyOrigin],
     out_idxs: MutPointer[Scalar[DType.int64], MutAnyOrigin],
     rows: Int,
     n: Int,

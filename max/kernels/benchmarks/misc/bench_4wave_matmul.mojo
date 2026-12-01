@@ -50,8 +50,8 @@ from linalg.matmul.gpu.amd.amd_4wave_matmul import structured_4wave_matmul
 def _verify_buffers_gpu[
     c_type: DType, BLOCK_SIZE: Int
 ](
-    output: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
-    reference: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
+    output: ImmPointer[Scalar[c_type], ImmAnyOrigin],
+    reference: ImmPointer[Scalar[c_type], ImmAnyOrigin],
     length_dev: Int32,
     atol: Float32,
     rtol: Float32,

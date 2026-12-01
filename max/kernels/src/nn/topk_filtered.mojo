@@ -219,7 +219,7 @@ def _keep_pass[
     strict: Bool,
     by_phi: Bool,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     keys: MutPointer[UInt64, ko, address_space=.shared],
     ctl: MutPointer[UInt32, co, address_space=.shared],
     row: Int,
@@ -301,7 +301,7 @@ def _plateau_ties[
     //,
     poison: Int,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
     ctl: MutPointer[UInt32, co, address_space=.shared],
     row: Int,
@@ -351,7 +351,7 @@ def _plateau_ties[
 def _filtered_select[
     in_dtype: DType, S: TopkSink, so: MutOrigin, //, sig_bits: Int, poison: Int
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
     smem: MutPointer[UInt32, so, address_space=.shared],
     N: Int,
@@ -611,7 +611,7 @@ def filtered_topk_block[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     poison: Int = 0,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int,
     K: Int,
@@ -665,7 +665,7 @@ def filtered_topk_block[
 def _filtered_topk_kernel[
     in_dtype: DType, RB: RowBound, poison: Int
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int32,
     K: Int32,
@@ -694,12 +694,12 @@ def _filtered_topk_kernel[
 def _fallback_topk_kernel[
     in_dtype: DType, RB: RowBound
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
-    fallback: ImmPointer[UInt8, ImmutAnyOrigin],
+    fallback: ImmPointer[UInt8, ImmAnyOrigin],
 ):
     """The full select over the rows the filtered launch flagged; every other
     row's block exits at once."""
@@ -720,7 +720,7 @@ def filtered_topk_launch[
     in_dtype: DType, RB: RowBound, //, poison: Int = 0
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int,
     K: Int,
@@ -786,7 +786,7 @@ def filtered_topk_block_split[
     in_dtype: DType, RB: RowBound, //
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int,
     K: Int,
@@ -849,7 +849,7 @@ struct FilteredTopk(IndexerTopk):
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
         out_idxs: MutPointer[Int32, MutAnyOrigin],
         n: Int,
         k: Int,

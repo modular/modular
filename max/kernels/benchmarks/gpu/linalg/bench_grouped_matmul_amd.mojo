@@ -133,8 +133,8 @@ def _run_name(
 def _verify_buffers_gpu[
     c_type: DType, BLOCK_SIZE: Int
 ](
-    output: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
-    reference: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
+    output: ImmPointer[Scalar[c_type], ImmAnyOrigin],
+    reference: ImmPointer[Scalar[c_type], ImmAnyOrigin],
     length: Int32,
     atol: Float32,
     rtol: Float32,
@@ -209,10 +209,10 @@ def _verify_buffers_gpu[
 
 
 def _block_scaled_matmul_fp8_ref(
-    a_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    b_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
+    a_ptr: ImmPointer[UInt8, ImmAnyOrigin],
+    b_ptr: ImmPointer[UInt8, ImmAnyOrigin],
+    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmAnyOrigin],
+    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmAnyOrigin],
     c_ptr: MutPointer[Float32, MutAnyOrigin],
     M_arg: Int32,
     N_arg: Int32,

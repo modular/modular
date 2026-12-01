@@ -60,7 +60,7 @@ def broadcast_multimem_kernel[
     simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
 ](
     output: TileTensor[dtype, Layout, MutAnyOrigin, Engine=out_engine],
-    input: TileTensor[dtype, Layout, ImmutAnyOrigin, Engine=in_engine],
+    input: TileTensor[dtype, Layout, ImmAnyOrigin, Engine=in_engine],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     my_rank: Int32,
     root: Int32,
@@ -183,7 +183,7 @@ def broadcast_pull_1stage_kernel[
     simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
 ](
     output: TileTensor[dtype, layout, MutAnyOrigin, Engine=out_engine],
-    input: TileTensor[dtype, layout, ImmutAnyOrigin, Engine=in_engine],
+    input: TileTensor[dtype, layout, ImmAnyOrigin, Engine=in_engine],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     my_rank: Int32,
 ):
@@ -268,9 +268,7 @@ def broadcast_pull_2stage_kernel[
     BLOCK_SIZE: Int,
 ](
     result: TileTensor[dtype, OutputLayout, MutAnyOrigin, Engine=result_engine],
-    root_input: TileTensor[
-        dtype, OutputLayout, ImmutAnyOrigin, Engine=in_engine
-    ],
+    root_input: TileTensor[dtype, OutputLayout, ImmAnyOrigin, Engine=in_engine],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     num_elements: Int32,
     my_rank: Int32,

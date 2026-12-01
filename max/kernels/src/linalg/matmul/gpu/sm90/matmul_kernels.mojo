@@ -744,10 +744,10 @@ struct HopperMatmulSM90Kernel[
         ](),
     ](
         a: TileTensor[
-            Self.a_type, Self.a_layout, ImmutAnyOrigin, Engine=Self.a_engine
+            Self.a_type, Self.a_layout, ImmAnyOrigin, Engine=Self.a_engine
         ],
         b: TileTensor[
-            Self.b_type, Self.b_layout, ImmutAnyOrigin, Engine=Self.b_engine
+            Self.b_type, Self.b_layout, ImmAnyOrigin, Engine=Self.b_engine
         ],
     ) -> Tuple[
         TileLoaderCPAsync[
@@ -901,10 +901,10 @@ struct HopperMatmulSM90Kernel[
         b_tma_op: TMATensorTile[Self.b_type, b_tile_shape, b_desc_shape],
         c_tma_op: TMATensorTile[Self.c_type, c_tile_shape, c_desc_shape],
         a: TileTensor[
-            Self.a_type, a_tensor_layout, ImmutAnyOrigin, Engine=Self.a_engine
+            Self.a_type, a_tensor_layout, ImmAnyOrigin, Engine=Self.a_engine
         ],
         b: TileTensor[
-            Self.b_type, b_tensor_layout, ImmutAnyOrigin, Engine=Self.b_engine
+            Self.b_type, b_tensor_layout, ImmAnyOrigin, Engine=Self.b_engine
         ],
         c: TileTensor[
             Self.c_type, c_tensor_layout, MutAnyOrigin, Engine=Self.c_engine

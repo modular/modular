@@ -136,7 +136,7 @@ struct KBufferRDNA[
     # DRAM tile + strip iterator state.
     @__allow_legacy_any_origin_fields
     var gmem_tile: TileTensor[
-        Self.cache_dtype, Self.gmem_layout, ImmutAnyOrigin, Engine=Self.Engine
+        Self.cache_dtype, Self.gmem_layout, ImmAnyOrigin, Engine=Self.Engine
     ]
     var strip_idx: Int
     var load_tile_id: Int
@@ -147,7 +147,7 @@ struct KBufferRDNA[
         gmem_tile: TileTensor[
             Self.cache_dtype,
             Self.gmem_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=Self.Engine,
         ],
         shared_ptr: MutPointer[
@@ -358,7 +358,7 @@ struct VBufferRDNA[
     # `strip_idx` over BK strips internally on each load_from_dram.
     @__allow_legacy_any_origin_fields
     var gmem_tile: TileTensor[
-        Self.cache_dtype, Self.gmem_layout, ImmutAnyOrigin, Engine=Self.Engine
+        Self.cache_dtype, Self.gmem_layout, ImmAnyOrigin, Engine=Self.Engine
     ]
     var strip_idx: Int
     var current_stage: Int
@@ -370,7 +370,7 @@ struct VBufferRDNA[
         gmem_tile: TileTensor[
             Self.cache_dtype,
             Self.gmem_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=Self.Engine,
         ],
         shared_ptr: MutPointer[
@@ -636,9 +636,7 @@ struct QRegisterBufferRDNA[
         q_engine: TensorEngine,
     ](
         out self,
-        tensor: TileTensor[
-            Self.dtype, q_layout, ImmutAnyOrigin, Engine=q_engine
-        ],
+        tensor: TileTensor[Self.dtype, q_layout, ImmAnyOrigin, Engine=q_engine],
         valid_rows: Int,
     ):
         """Load each warp's Q sub-tile from DRAM into register MMA

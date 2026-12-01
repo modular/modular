@@ -553,7 +553,7 @@ def softmax_kernel[
     output: TileTensor[
         dtype, OutputLayoutType, output_origin, Engine=OutputEngine
     ],
-    sink_weights: TileTensor[sink_type, SinkWeightsLayoutType, ImmutAnyOrigin],
+    sink_weights: TileTensor[sink_type, SinkWeightsLayoutType, ImmAnyOrigin],
     input_fn: InputFnType,
 ):
     """GPU kernel implementing the three-pass softmax with optional sink-attention and logsoftmax variants.
@@ -805,7 +805,7 @@ def _softmax_gpu[
     axis: Int,
     ctx: DeviceContext,
     sink_weights: OptionalReg[
-        TileTensor[sink_type, _SinkWeightsTTLayout, ImmutAnyOrigin]
+        TileTensor[sink_type, _SinkWeightsTTLayout, ImmAnyOrigin]
     ] = None,
 ) raises:
     comptime rank = type_of(shape).rank
@@ -910,7 +910,7 @@ def _softmax_gpu[
                         TileTensor[
                             .float32,
                             RowMajorLayout[Int64],
-                            ImmutAnyOrigin,
+                            ImmAnyOrigin,
                             Engine=DefaultEngine[element_width=1],
                         ]
                     ]()
@@ -1133,9 +1133,7 @@ def _softmax_temperature_kernel[
     ],
     temperature: Float32,
     temperature_arr: Optional[
-        TileTensor[
-            temp_dtype, TempLayoutType, ImmutAnyOrigin, Engine=TempEngine
-        ]
+        TileTensor[temp_dtype, TempLayoutType, ImmAnyOrigin, Engine=TempEngine]
     ],
     input_fn: InputFnType,
 ):
@@ -1282,9 +1280,7 @@ def _softmax_split_partial_kernel[
     shape: Coord[*shape_types],
     temperature: Scalar[temp_dtype],
     temperature_arr: Optional[
-        TileTensor[
-            temp_dtype, TempLayoutType, ImmutAnyOrigin, Engine=TempEngine
-        ]
+        TileTensor[temp_dtype, TempLayoutType, ImmAnyOrigin, Engine=TempEngine]
     ],
     num_splits_dev: Int32,
     partial_max: MutPointer[Scalar[accum_type], MutAnyOrigin],
@@ -1399,9 +1395,7 @@ def _softmax_split_combine_kernel[
     ],
     temperature: Scalar[temp_dtype],
     temperature_arr: Optional[
-        TileTensor[
-            temp_dtype, TempLayoutType, ImmutAnyOrigin, Engine=TempEngine
-        ]
+        TileTensor[temp_dtype, TempLayoutType, ImmAnyOrigin, Engine=TempEngine]
     ],
     num_splits_dev: Int32,
     partial_max: MutPointer[Scalar[accum_type], MutAnyOrigin],

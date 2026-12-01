@@ -2892,7 +2892,7 @@ def mla_splitk_reduce[
     # byte-identically.
     ragged: Bool = False,
 ](
-    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmutAnyOrigin],
+    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmAnyOrigin],
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
     exp_sum_ptr: MutPointer[
         Scalar[get_accum_type[output_type]()], MutAnyOrigin
@@ -2903,7 +2903,7 @@ def mla_splitk_reduce[
     # input_row_offsets `[batch_size + 1]`. Read only on the `ragged and
     # q_seq_len > 1` path (remap the final store, skip short-sequence pad rows);
     # a zero-length placeholder otherwise.
-    valid_length_tt: TileTensor[.uint32, ValidLT, ImmutAnyOrigin],
+    valid_length_tt: TileTensor[.uint32, ValidLT, ImmAnyOrigin],
 ):
     var _batch_size = Int(batch_size)
     var _num_partitions = Int(num_partitions)
@@ -3162,7 +3162,7 @@ def mla_decoding_amd[
     num_partitions_dev: Int32,
     max_cache_valid_length_dev: Int32,  # longest KV cache entry
     valid_length_tt: TileTensor[
-        .uint32, ValidLT, ImmutAnyOrigin
+        .uint32, ValidLT, ImmAnyOrigin
     ],  # valid length per batch
     mask: mask_t,
 ):
@@ -3400,7 +3400,7 @@ def mla_decoding_legacy[
     num_partitions_dev: Int32,
     max_cache_valid_length_dev: Int32,  # longest KV cache entry
     valid_length_tt: TileTensor[
-        .uint32, ValidLT, ImmutAnyOrigin
+        .uint32, ValidLT, ImmAnyOrigin
     ],  # valid length per batch
     mask: mask_t,
 ):
@@ -4156,21 +4156,21 @@ def _ragged_kv_view(
 ) -> TileTensor[
     src.dtype,
     RowMajorLayout[*Coord[Int, Int, Int].element_types],
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
 ]:
     """Rebuild a ragged K/V buffer as a rank-3 row-major TileTensor view.
 
     The MLA prefill K/V operands are contiguous row-major
     `[total_keys, num_heads, depth]` tensors. Rebuilding the view directly
     from the source pointer normalizes the origin, address space, and
-    linear-index type to the canonical GENERIC + `ImmutAnyOrigin` form the
+    linear-index type to the canonical GENERIC + `ImmAnyOrigin` form the
     `RaggedMHAOperand` buffer field expects.
     """
     return rebind[
         TileTensor[
             src.dtype,
             RowMajorLayout[*Coord[Int, Int, Int].element_types],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
         ]
     ](
         src.reshape(
@@ -4183,7 +4183,7 @@ def _ragged_kv_view(
 def _ragged_offsets_view(
     src: TileTensor[.uint32, address_space=.generic, ...],
 ) -> TileTensor[
-    .uint32, RowMajorLayout[*Coord[Int].element_types], ImmutAnyOrigin
+    .uint32, RowMajorLayout[*Coord[Int].element_types], ImmAnyOrigin
 ]:
     """Rebuild ragged cache-row-offsets as a rank-1 row-major TileTensor view.
 
@@ -4191,7 +4191,7 @@ def _ragged_offsets_view(
     """
     return rebind[
         TileTensor[
-            .uint32, RowMajorLayout[*Coord[Int].element_types], ImmutAnyOrigin
+            .uint32, RowMajorLayout[*Coord[Int].element_types], ImmAnyOrigin
         ]
     ](src.reshape(row_major(Int(src.dim[0]()))))
 
@@ -4200,18 +4200,18 @@ def _ragged_offsets_view(
 def _ragged_scales_view(
     src: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[
-    src.dtype, RowMajorLayout[*Coord[Int, Int].element_types], ImmutAnyOrigin
+    src.dtype, RowMajorLayout[*Coord[Int, Int].element_types], ImmAnyOrigin
 ]:
     """Rebuild a ragged per-token scale buffer as a rank-2 row-major view.
 
     Mirrors `_ragged_kv_view` for the rank-2 `[total_keys, 1]` `k_scales`
-    operand, normalizing to the GENERIC + `ImmutAnyOrigin` scale-buffer form.
+    operand, normalizing to the GENERIC + `ImmAnyOrigin` scale-buffer form.
     """
     return rebind[
         TileTensor[
             src.dtype,
             RowMajorLayout[*Coord[Int, Int].element_types],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
         ]
     ](src.reshape(row_major(Int(src.dim[0]()), Int(src.dim[1]()))))
 
@@ -4946,7 +4946,7 @@ def mla_prefill_amd[
     scale: Float32,
     batch_size: Int32,
     seq_len_arg: Int32,
-    valid_length_tt: TileTensor[.uint32, valid_layout, ImmutAnyOrigin],
+    valid_length_tt: TileTensor[.uint32, valid_layout, ImmAnyOrigin],
     cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]],
     mask: mask_t,
     num_splits: Int32 = 1,
@@ -5209,7 +5209,7 @@ def mla_prefill_legacy[
     scale: Float32,
     batch_size: Int32,
     seq_len_arg: Int32,
-    valid_length_tt: TileTensor[.uint32, valid_layout, ImmutAnyOrigin],
+    valid_length_tt: TileTensor[.uint32, valid_layout, ImmAnyOrigin],
     cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]],
     mask: mask_t,
 ):

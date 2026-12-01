@@ -994,7 +994,7 @@ trait OptionalPointer(Copyable, DevicePassable, TrivialRegisterPassable):
     def value(
         self,
     ) -> ImmPointer[
-        Scalar[Self.dtype], ImmutAnyOrigin, address_space=Self.address_space
+        Scalar[Self.dtype], ImmAnyOrigin, address_space=Self.address_space
     ]:
         ...
 
@@ -1014,7 +1014,7 @@ struct NonNullPointer[dtype_: DType, address_space_: AddressSpace = .generic](
     comptime is_null: Bool = False
     comptime address_space: AddressSpace = Self.address_space_
     comptime PtrType = ImmPointer[
-        Scalar[Self.dtype], ImmutAnyOrigin, address_space=Self.address_space
+        Scalar[Self.dtype], ImmAnyOrigin, address_space=Self.address_space
     ]
 
     @__allow_legacy_any_origin_fields
@@ -1067,7 +1067,7 @@ struct NullPointer[dtype_: DType, address_space_: AddressSpace = .generic](
     comptime is_null: Bool = True
     comptime address_space: AddressSpace = Self.address_space_
     comptime PtrType = ImmPointer[
-        Scalar[Self.dtype], ImmutAnyOrigin, address_space=Self.address_space
+        Scalar[Self.dtype], ImmAnyOrigin, address_space=Self.address_space
     ]
 
     comptime device_type: AnyType = Self

@@ -165,15 +165,15 @@ def naive_fa_decode_apple_core[
     l_partial: TileTensor[
         p_type, p_layout, MutAnyOrigin, Engine=LPartialEngine
     ],
-    q: TileTensor[q_type, q_layout, ImmutAnyOrigin, Engine=QEngine],
+    q: TileTensor[q_type, q_layout, ImmAnyOrigin, Engine=QEngine],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
     valid_length: TileTensor[
-        .uint32, valid_length_layout, ImmutAnyOrigin, Engine=VLEngine
+        .uint32, valid_length_layout, ImmAnyOrigin, Engine=VLEngine
     ],
     sink_weights: OptionalReg[
-        TileTensor[q_type, sink_layout, ImmutAnyOrigin, Engine=SinkEngine]
+        TileTensor[q_type, sink_layout, ImmAnyOrigin, Engine=SinkEngine]
     ],
     scale: Float32,
     batch_size: Int32,
@@ -463,17 +463,17 @@ def naive_fa_decode_apple_stitch[
         output_type, output_layout, MutAnyOrigin, Engine=OutEngine
     ],
     o_partial: TileTensor[
-        p_type, p_layout, ImmutAnyOrigin, Engine=OPartialEngine
+        p_type, p_layout, ImmAnyOrigin, Engine=OPartialEngine
     ],
     m_partial: TileTensor[
-        p_type, p_layout, ImmutAnyOrigin, Engine=MPartialEngine
+        p_type, p_layout, ImmAnyOrigin, Engine=MPartialEngine
     ],
     l_partial: TileTensor[
-        p_type, p_layout, ImmutAnyOrigin, Engine=LPartialEngine
+        p_type, p_layout, ImmAnyOrigin, Engine=LPartialEngine
     ],
     k: k_t,
     valid_length: TileTensor[
-        .uint32, valid_length_layout, ImmutAnyOrigin, Engine=VLEngine
+        .uint32, valid_length_layout, ImmAnyOrigin, Engine=VLEngine
     ],
     max_prompt_len: Int32,
     # Full key count for the dense decode path; mirrors the producer so the

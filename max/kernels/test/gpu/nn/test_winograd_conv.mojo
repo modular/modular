@@ -145,11 +145,11 @@ def winograd_conv2d_gpu_nhwc[
     output_type: DType,
     block_size: Int,
 ](
-    input: TileTensor[input_type, input_layout, ImmutAnyOrigin],
+    input: TileTensor[input_type, input_layout, ImmAnyOrigin],
     filter: TileTensor[
         filter_type,
         filter_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
     ],
     output: TileTensor[
         mut=True,

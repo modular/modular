@@ -118,8 +118,8 @@ def run[
         kv_params,
         PAGE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_tt = TileTensor(

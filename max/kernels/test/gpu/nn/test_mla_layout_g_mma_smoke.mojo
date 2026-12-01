@@ -620,13 +620,13 @@ def test_qk_smoke(ctx: DeviceContext) raises:
         row_major(QK_M, QK_N),
     )
     var a_tt = TileTensor(
-        ImmPointer[Scalar[REF_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[REF_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(a_ref_dev.unsafe_ptr())
         ),
         row_major(QK_M, QK_K),
     )
     var b_tt = TileTensor(
-        ImmPointer[Scalar[REF_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[REF_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(b_ref_dev.unsafe_ptr())
         ),
         row_major(QK_N, QK_K),
@@ -809,13 +809,13 @@ def test_pv_smoke(ctx: DeviceContext) raises:
         row_major(PV_M, PV_N),
     )
     var a_tt = TileTensor(
-        ImmPointer[Scalar[REF_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[REF_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(a_ref_dev.unsafe_ptr())
         ),
         row_major(PV_M, PV_K),
     )
     var b_tt = TileTensor(
-        ImmPointer[Scalar[REF_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[REF_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(b_ref_dev.unsafe_ptr())
         ),
         row_major(PV_N, PV_K),

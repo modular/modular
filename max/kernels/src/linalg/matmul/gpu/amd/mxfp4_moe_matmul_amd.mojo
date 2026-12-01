@@ -502,14 +502,14 @@ def _mxfp4_moe_matmul_routed_kernel[
     EIEngine: TensorEngine,
 ](
     c: TileTensor[mut=True, out_dtype, CLayout, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, ALayout, ImmutAnyOrigin, Engine=AEngine],
-    b_pre: TileTensor[.uint8, BLayout, ImmutAnyOrigin, Engine=BEngine],
-    sfa_pre: TileTensor[.uint8, SFALayout, ImmutAnyOrigin, Engine=SFAEngine],
-    sfb_pre: TileTensor[.uint8, SFBLayout, ImmutAnyOrigin, Engine=SFBEngine],
+    a: TileTensor[.uint8, ALayout, ImmAnyOrigin, Engine=AEngine],
+    b_pre: TileTensor[.uint8, BLayout, ImmAnyOrigin, Engine=BEngine],
+    sfa_pre: TileTensor[.uint8, SFALayout, ImmAnyOrigin, Engine=SFAEngine],
+    sfb_pre: TileTensor[.uint8, SFBLayout, ImmAnyOrigin, Engine=SFBEngine],
     sorted_token_ids: TileTensor[
-        .uint32, STILayout, ImmutAnyOrigin, Engine=STIEngine
+        .uint32, STILayout, ImmAnyOrigin, Engine=STIEngine
     ],
-    expert_ids: TileTensor[.int32, EILayout, ImmutAnyOrigin, Engine=EIEngine],
+    expert_ids: TileTensor[.int32, EILayout, ImmAnyOrigin, Engine=EIEngine],
     num_tokens: Int32,
     size_expert_ids: Int32,
 ):

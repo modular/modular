@@ -2763,7 +2763,7 @@ def mha[
     _is_cache_length_accurate: Bool = False,
     _padded_ndbuffer: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -2902,7 +2902,7 @@ def mha[
             # size, and WMMA intrinsics, so each has its own kernel. RDNA
             # does not support depth 72 or 80.
             var sink_weights_ptr = OptionalReg[
-                ImmPointer[Scalar[q_type], ImmutAnyOrigin]
+                ImmPointer[Scalar[q_type], ImmAnyOrigin]
             ]()
             comptime if sink:
                 sink_weights_ptr = sink_weights.value().ptr
@@ -2969,7 +2969,7 @@ def mha_single_batch[
     group: Int = 1,
     sink: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -3681,7 +3681,7 @@ def mha_single_batch_pipelined[
     group: Int = 1,
     sink: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -4389,7 +4389,7 @@ def mha_decoding[
     decoding_warp_split_k: Bool = False,
     q_seq_len: Int = 1,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -4628,7 +4628,7 @@ def mha_decoding[
         ]()
 
         var sink_weights_ptr = OptionalReg[
-            ImmPointer[Scalar[q_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[q_type], ImmAnyOrigin]
         ]()
         comptime if sink:
             sink_weights_ptr = sink_weights.value().ptr
@@ -4817,7 +4817,7 @@ def mha_decoding_single_batch[
     decoding_warp_split_k: Bool = False,
     sink: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -5528,7 +5528,7 @@ def mha_decoding_single_batch_pipelined[
     decoding_warp_split_k: Bool = False,
     sink: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -6035,14 +6035,12 @@ def mha_splitk_reduce[
     num_threads: Int,
     use_exp2: Bool = False,
 ](
-    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmutAnyOrigin],
+    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmAnyOrigin],
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
     exp_sum_ptr: ImmPointer[
-        Scalar[get_accum_type[output_type]()], ImmutAnyOrigin
+        Scalar[get_accum_type[output_type]()], ImmAnyOrigin
     ],
-    qk_max_ptr: ImmPointer[
-        Scalar[get_accum_type[output_type]()], ImmutAnyOrigin
-    ],
+    qk_max_ptr: ImmPointer[Scalar[get_accum_type[output_type]()], ImmAnyOrigin],
     batch_size: Int32,
     num_partitions: Int32,
 ):
@@ -6411,7 +6409,7 @@ def _bmm0_bs[
     _is_cache_length_accurate: Bool = False,
 ](
     p_ptr: MutPointer[Scalar[p_type], MutAnyOrigin],
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     valid_length: OptionalReg[ImmutTileTensor1D[.uint32]],
     scale: Float32,
@@ -6545,7 +6543,7 @@ def _bmm1_bs[
     _is_cache_length_accurate: Bool = False,
 ](
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
-    p_ptr: ImmPointer[Scalar[p_type], ImmutAnyOrigin],
+    p_ptr: ImmPointer[Scalar[p_type], ImmAnyOrigin],
     v: v_t,
     valid_length: OptionalReg[ImmutTileTensor1D[.uint32]],
     max_prompt_len: Int32,

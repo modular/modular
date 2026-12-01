@@ -50,9 +50,9 @@ comptime _BLOCK_THREADS = 128
 def _layer_pointer[
     dtype: DType, N: Int
 ](
-    pointers: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], N],
+    pointers: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], N],
     layer: Int,
-) -> ImmPointer[Scalar[dtype], ImmutAnyOrigin]:
+) -> ImmPointer[Scalar[dtype], ImmAnyOrigin]:
     """Returns `pointers[layer]` without indexing the tuple at run time.
 
     A run-time index into a kernel-argument tuple copies the whole tuple to
@@ -88,14 +88,10 @@ def mamba2_replay_fold_gpu[
     Engine: TensorEngine,
     dt_softplus: Bool = True,
 ](
-    projected: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], NUM_LAYERS
-    ],
-    convolved: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], NUM_LAYERS
-    ],
-    A: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], NUM_LAYERS],
-    dt_bias: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], NUM_LAYERS],
+    projected: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], NUM_LAYERS],
+    convolved: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], NUM_LAYERS],
+    A: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], NUM_LAYERS],
+    dt_bias: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], NUM_LAYERS],
     projected_stride: Int32,
     convolved_stride: Int32,
     ngroups: Int32,
@@ -326,14 +322,10 @@ def mamba2_replay_fold_launch[
     //,
     dt_softplus: Bool = True,
 ](
-    projected: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], NUM_LAYERS
-    ],
-    convolved: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], NUM_LAYERS
-    ],
-    A: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], NUM_LAYERS],
-    dt_bias: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], NUM_LAYERS],
+    projected: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], NUM_LAYERS],
+    convolved: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], NUM_LAYERS],
+    A: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], NUM_LAYERS],
+    dt_bias: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], NUM_LAYERS],
     projected_stride: Int,
     convolved_stride: Int,
     ngroups: Int,

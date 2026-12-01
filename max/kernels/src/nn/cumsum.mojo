@@ -278,8 +278,8 @@ def _row_scan_body[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len: Int,
 ):
     """Scans one `chunk_len`-long chunk of a row of a `[num_rows, axis_len]`
@@ -405,8 +405,8 @@ def _cumsum_row_scan_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans a chunk of a long row with the wide one-trip geometry."""
@@ -443,8 +443,8 @@ def _cumsum_row_scan_long_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans a chunk of a long row: 1024 threads x 16 elements, one trip to
@@ -479,7 +479,7 @@ def _row_chain_body[
     MaskLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     totals: TileTensor[accum_type, TotalsLayoutType, MutAnyOrigin],
     masks: TileTensor[DType.uint64, MaskLayoutType, MutAnyOrigin],
     chunk_len: Int,
@@ -637,7 +637,7 @@ def _cumsum_row_chain_kernel[
     MaskLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     totals: TileTensor[accum_type, TotalsLayoutType, MutAnyOrigin],
     masks: TileTensor[DType.uint64, MaskLayoutType, MutAnyOrigin],
     chunk_len_arg: Int32,
@@ -676,7 +676,7 @@ def _cumsum_row_chain64_kernel[
     MaskLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     totals: TileTensor[accum_type, TotalsLayoutType, MutAnyOrigin],
     masks: TileTensor[DType.uint64, MaskLayoutType, MutAnyOrigin],
     chunk_len_arg: Int32,
@@ -715,7 +715,7 @@ def _cumsum_row_chain_long_kernel[
     MaskLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     totals: TileTensor[accum_type, TotalsLayoutType, MutAnyOrigin],
     masks: TileTensor[DType.uint64, MaskLayoutType, MutAnyOrigin],
     chunk_len_arg: Int32,
@@ -754,8 +754,8 @@ def _cumsum_row_scan64_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans a chunk of an 8-byte row: 1024 threads x 8 elements, one trip to
@@ -794,8 +794,8 @@ def _cumsum_row_scan_narrow_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans a chunk of a short row, one element per thread at a time."""
@@ -829,7 +829,7 @@ def _cumsum_row_total_kernel[
     TotalLayoutType: TensorLayout,
 ](
     totals: TileTensor[accum_type, TotalLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Writes the sum of each `chunk_len`-long chunk of a `[num_rows,
@@ -875,8 +875,8 @@ def _cumsum_serial_kernel[
     CarryLayoutType: TensorLayout,
 ](
     output: TileTensor[dtype, OutLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
-    carry: TileTensor[accum_type, CarryLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
+    carry: TileTensor[accum_type, CarryLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Scans one `chunk_len`-long chunk of one `[row, :, col]` line of a
@@ -934,7 +934,7 @@ def _cumsum_serial_total_kernel[
     TotalLayoutType: TensorLayout,
 ](
     totals: TileTensor[accum_type, TotalLayoutType, MutAnyOrigin],
-    input: TileTensor[dtype, InLayoutType, ImmutAnyOrigin],
+    input: TileTensor[dtype, InLayoutType, ImmAnyOrigin],
     chunk_len_arg: Int32,
 ):
     """Writes the sum of each `chunk_len`-long chunk of each line of a

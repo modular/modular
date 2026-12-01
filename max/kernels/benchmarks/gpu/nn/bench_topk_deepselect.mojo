@@ -271,7 +271,7 @@ def bench_bitonic(
     def launch(c: DeviceContext[]) raises {imm}:
         persistent_topk_block_split[ordered=False, deterministic=False](
             c,
-            rebind[ImmPointer[Float32, ImmutAnyOrigin]](in_buf.unsafe_ptr()),
+            rebind[ImmPointer[Float32, ImmAnyOrigin]](in_buf.unsafe_ptr()),
             rebind[MutPointer[Int32, MutAnyOrigin]](idxs_buf.unsafe_ptr()),
             N,
             K,

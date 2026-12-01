@@ -137,7 +137,7 @@ comptime _1d_row_major_tt_layout = InternalLayout[
 ]
 comptime ImmutTileTensor1D[
     dtype: DType, *, Engine: TensorEngine = DefaultEngine[element_width=1]
-] = TileTensor[dtype, _1d_row_major_tt_layout, ImmutAnyOrigin, Engine=Engine]
+] = TileTensor[dtype, _1d_row_major_tt_layout, ImmAnyOrigin, Engine=Engine]
 
 
 def immut_tile_tensor_1d[
@@ -158,7 +158,7 @@ def immut_tile_tensor_1d[
         An immutable, untracked-origin 1-D view over the elements.
     """
     return ImmutTileTensor1D[dtype](
-        ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+        ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
         _1d_row_major_tt_layout(Coord(Int64(size)), Coord(ComptimeInt[1]())),
     )
 

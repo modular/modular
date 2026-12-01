@@ -224,8 +224,8 @@ def execute_test[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var fused_kv_collection = Collection(
@@ -631,8 +631,8 @@ def execute_test_with_position_ids[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var fused_kv_collection = Collection(
@@ -750,7 +750,7 @@ def execute_test_with_position_ids[
     )
 
     var pos_ids_immut = rebind[
-        TileTensor[.uint32, type_of(pos_ids_tile).LayoutType, ImmutAnyOrigin]
+        TileTensor[.uint32, type_of(pos_ids_tile).LayoutType, ImmAnyOrigin]
     ](pos_ids_tile.reshape(pos_ids_tile.layout))
     fused_qk_rope_ragged[
         unfused_kv_collection.CacheType,
@@ -1001,8 +1001,8 @@ def execute_test_fp8[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime FP8Collection = PagedKVCacheCollection[
@@ -1010,8 +1010,8 @@ def execute_test_fp8[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var bf16_kv_collection = BF16Collection(

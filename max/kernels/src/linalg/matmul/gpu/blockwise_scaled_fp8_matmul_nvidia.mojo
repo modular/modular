@@ -258,10 +258,10 @@ def blockwise_scaled_fp8_matmul_nvidia_kernel[
     b_scale_layout: TensorLayout,
 ](
     dst: TileTensor[mut=True, dst_type, dst_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
     k_blocks_per_split: Int32,
 ):
     """Multiplies one `_BM`-row by `BN`-column output block of the
@@ -475,10 +475,10 @@ def blockwise_scaled_fp8_gemv_nvidia_kernel[
     b_scale_layout: TensorLayout,
 ](
     dst: TileTensor[mut=True, dst_type, dst_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
 ):
     """Multiplies up to `ROWS` rows of `a` into `_GV_COLS` columns per CTA.
 
@@ -606,10 +606,10 @@ def blockwise_scaled_fp8_matmul_nvidia_tc_kernel[
     b_scale_layout: TensorLayout,
 ](
     dst: TileTensor[mut=True, dst_type, dst_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
 ):
     """Multiplies one `_TC_BM`-row by `_TC_BN`-column output block of the
     blockwise-scaled FP8 matmul, on the tensor cores.
@@ -888,7 +888,7 @@ def blockwise_scaled_fp8_nvidia_reduce_kernel[
     p_layout: TensorLayout,
 ](
     c: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin],
-    partials: TileTensor[.float32, p_layout, ImmutAnyOrigin],
+    partials: TileTensor[.float32, p_layout, ImmAnyOrigin],
     num_splits: Int32,
 ):
     """Adds the split-K partial sums and writes them out at `c_type`.

@@ -90,9 +90,7 @@ def _enqueue_copy[
                     t" queue device {queue_device_id})"
                 ),
             )
-        var src_ptr = src._context[].memory_get_host_address[ImmutAnyOrigin](
-            src
-        )
+        var src_ptr = src._context[].memory_get_host_address[ImmAnyOrigin](src)
         raw[].copy_to_device(
             queue, dst.view(byte_offset=0, byte_size=n)._view, src_ptr
         )
@@ -175,9 +173,7 @@ def _sync_copy[
     if n == 0:
         return
     if src.is_host_pinned:
-        var src_ptr = src._context[].memory_get_host_address[ImmutAnyOrigin](
-            src
-        )
+        var src_ptr = src._context[].memory_get_host_address[ImmAnyOrigin](src)
         raw[].copy_to_device_sync(
             dst._context[]._handle,
             dst.view(byte_offset=0, byte_size=n)._view,
@@ -242,9 +238,7 @@ def copy[
         if n == 0:
             return
         var dst_ptr = dst._context[].memory_get_host_address[MutAnyOrigin](dst)
-        var src_ptr = src._context[].memory_get_host_address[ImmutAnyOrigin](
-            src
-        )
+        var src_ptr = src._context[].memory_get_host_address[ImmAnyOrigin](src)
         unsafe_memcpy(dest=dst_ptr, src=src_ptr, count=Int(n))
         return
 

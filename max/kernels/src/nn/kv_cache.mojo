@@ -3908,8 +3908,8 @@ def paged_cache_rows[
         ),
         blocks.static_shape[3],
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutUntrackedOrigin,
     ],
 ):

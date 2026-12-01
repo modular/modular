@@ -1474,7 +1474,7 @@ def gated_delta_conv_replay_gpu[
     batch_size: Int32,
     conv_dim: Int32,
     windows: StaticTuple[
-        ImmPointer[Scalar[work_dtype], ImmutAnyOrigin], NUM_LAYERS
+        ImmPointer[Scalar[work_dtype], ImmAnyOrigin], NUM_LAYERS
     ],
     conv_pool: TileTensor[
         state_dtype, conv_pool_LT, MutUntrackedOrigin, Engine=Engine

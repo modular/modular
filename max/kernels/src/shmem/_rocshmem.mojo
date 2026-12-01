@@ -574,7 +574,7 @@ def rocshmem_get[
     //,
 ](
     dest: MutPointer[Scalar[dtype], MutAnyOrigin],
-    source: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    source: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     nelems: c_size_t,
     pe: c_int,
 ):

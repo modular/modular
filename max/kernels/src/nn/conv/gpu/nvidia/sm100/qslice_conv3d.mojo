@@ -108,7 +108,7 @@ def _accum_bf16_to_fp32_kernel[
     first_slice: Bool,
 ](
     accum_fp32_ptr: MutPointer[Float32, MutAnyOrigin],
-    src_bf16_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_bf16_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     per_batch_elems: Int32,
 ):
     """Elementwise `accum_fp32[i] (+)= src_bf16[i].cast[fp32]()`.
@@ -153,7 +153,7 @@ def _fp32_to_dtype_plain_kernel[
     output_simd_width: Int,
 ](
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src_fp32_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+    src_fp32_ptr: ImmPointer[Float32, ImmAnyOrigin],
     output_elems: Int32,
 ):
     """Elementwise cast fp32 → `dtype` with no epilogue."""
@@ -181,7 +181,7 @@ def _fp32_to_dtype_epilogue_kernel[
     EpilogueFnType: ConvSimdEpilogueFn,
     output_simd_width: Int,
 ](
-    src_fp32_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+    src_fp32_ptr: ImmPointer[Float32, ImmAnyOrigin],
     batch: Int32,
     D_out: Int32,
     H_out: Int32,
@@ -228,7 +228,7 @@ def _fp32_to_dtype_compute_kernel[
     output_simd_width: Int,
 ](
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src_fp32_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+    src_fp32_ptr: ImmPointer[Float32, ImmAnyOrigin],
     batch: Int32,
     D_out: Int32,
     H_out: Int32,

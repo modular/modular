@@ -1299,8 +1299,8 @@ def _fp8_index_score_prefill_kernel_sm100[
     qsf_tma: QSTMATileT[N_TOKENS, num_heads],
     k_operand: KOperand,
     ks_operand: KSOperand,
-    valid_length: TileTensor[.uint32, VLLT, ImmutAnyOrigin, Engine=VLEngine],
-    q_s: TileTensor[.float32, QSLT, ImmutAnyOrigin, Engine=QSEngine],
+    valid_length: TileTensor[.uint32, VLLT, ImmAnyOrigin, Engine=VLEngine],
+    q_s: TileTensor[.float32, QSLT, ImmAnyOrigin, Engine=QSEngine],
     output: TileTensor[out_dtype, OutLT, MutAnyOrigin, Engine=OutEngine],
     max_num_keys_dev: Int32,
     causal_dev: Int32,
@@ -2775,7 +2775,7 @@ def _create_prefill_q_tma[
     dtype: DType, //, num_heads: Int, depth: Int, N_TOKENS: Int
 ](
     ctx: DeviceContext,
-    q_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_q_tokens: Int,
     out res: QTMATileT[dtype, N_TOKENS * num_heads, depth],
 ) raises:
@@ -2832,7 +2832,7 @@ def fp8_index_score_sm100_prefill[
     cp_size: Int = 1,
     cp_interleave: Int = 1,
 ](
-    q_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_q_tokens: Int,
     k_tma: KTMATileT[dtype, k_box_rows, depth],
     k_operand: KOperand,
@@ -2846,7 +2846,7 @@ def fp8_index_score_sm100_prefill[
     causal: Int,
     ctx: DeviceContext,
     out_row_begin: Int = 0,
-    q_sf: Optional[Pointer[UInt32, ImmutAnyOrigin]] = None,
+    q_sf: Optional[Pointer[UInt32, ImmAnyOrigin]] = None,
     cp_rank: CPRankPtr = CPRankPtr.unsafe_dangling(),
 ) raises:
     """Enqueue the warp-specialized K-streaming prefill scorer into `output`.
@@ -2938,7 +2938,7 @@ def fp8_index_score_sm100_prefill[
     cp_size: Int = 1,
     cp_interleave: Int = 1,
 ](
-    q_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_q_tokens: Int,
     k_tma: KTMATileT[dtype, k_box_rows, depth],
     k_operand: KOperand,
@@ -2952,7 +2952,7 @@ def fp8_index_score_sm100_prefill[
     causal: Int,
     ctx: DeviceContext,
     out_row_begin: Int,
-    q_sf: Optional[Pointer[UInt32, ImmutAnyOrigin]],
+    q_sf: Optional[Pointer[UInt32, ImmAnyOrigin]],
     score_hook: H,
     cp_rank: CPRankPtr = CPRankPtr.unsafe_dangling(),
 ) raises:

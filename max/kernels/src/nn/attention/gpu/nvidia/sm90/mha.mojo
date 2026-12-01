@@ -1297,12 +1297,10 @@ def _mha_sm90[
     comptime mma_thread_shape = coord[8, 4]
 
     # Handle sink_weights
-    var sink_weights_ptr = Optional[
-        ImmPointer[Scalar[kv_type], ImmutAnyOrigin]
-    ]()
+    var sink_weights_ptr = Optional[ImmPointer[Scalar[kv_type], ImmAnyOrigin]]()
 
     comptime if not SinkType.is_null:
-        sink_weights_ptr = rebind[ImmPointer[Scalar[kv_type], ImmutAnyOrigin]](
+        sink_weights_ptr = rebind[ImmPointer[Scalar[kv_type], ImmAnyOrigin]](
             sink_weights.value()
         )
 

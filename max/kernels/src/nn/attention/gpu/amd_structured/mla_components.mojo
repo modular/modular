@@ -430,7 +430,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
         kv_head_idx: UInt32,
         t: Int,
     ) -> TileTensor[
-        Self.config.dtype, Self._KFullPerTileLayoutT, ImmutAnyOrigin
+        Self.config.dtype, Self._KFullPerTileLayoutT, ImmAnyOrigin
     ]:
         """Builds a single per-tile gmem TileTensor spanning the full
         CACHE_DEPTH columns at `head_dim_idx=0`.
@@ -454,7 +454,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
         ), "MlaPrefillV2Core: k op dtype must equal `config.dtype`"
         return rebind[
             TileTensor[
-                Self.config.dtype, Self._KFullPerTileLayoutT, ImmutAnyOrigin
+                Self.config.dtype, Self._KFullPerTileLayoutT, ImmAnyOrigin
             ]
         ](
             k_op.block_paged_tile[Self.KV_BLOCK](
@@ -480,7 +480,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
         kv_head_idx: UInt32,
         t: Int,
     ) -> TileTensor[
-        Self.config.dtype, Self._VPerTileLayoutT, ImmutAnyOrigin
+        Self.config.dtype, Self._VPerTileLayoutT, ImmAnyOrigin
     ]:
         """Builds the per-tile V gmem TileTensor. V at MLA is the nope
         segment of the latent cache row (columns `[0, D_NOPE)`): same
@@ -492,7 +492,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             v_t.dtype == Self.config.dtype
         ), "MlaPrefillV2Core: V dtype must equal `config.dtype`"
         return rebind[
-            TileTensor[Self.config.dtype, Self._VPerTileLayoutT, ImmutAnyOrigin]
+            TileTensor[Self.config.dtype, Self._VPerTileLayoutT, ImmAnyOrigin]
         ](
             v_op.block_paged_tile[Self.KV_BLOCK](
                 batch_idx,
@@ -933,7 +933,7 @@ struct _MlaKDmaPair[
 
     @__allow_legacy_any_origin_fields
     var k_full_gmem_tile: TileTensor[
-        Self.config.dtype, Self._P._KFullPerTileLayoutT, ImmutAnyOrigin
+        Self.config.dtype, Self._P._KFullPerTileLayoutT, ImmAnyOrigin
     ]
     """Full `(KV_BLOCK, CACHE_DEPTH)` gmem tile anchored at
     head_dim_idx=0. Holds the per-tile ptr + layout consumed by

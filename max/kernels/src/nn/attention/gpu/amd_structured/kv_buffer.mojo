@@ -110,7 +110,7 @@ struct KVCacheIterator[
     comptime GmemTileType = TileTensor[
         Self.cache_t.dtype,
         Self.GmemTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=Self.cache_t.Engine,
     ]
 
@@ -1825,7 +1825,7 @@ struct DecodeKVBuffer[
 
     # DRAM tile and loader.
     comptime GmemTileType = TileTensor[
-        Self.dtype, Self.kv_tile_layout, ImmutAnyOrigin
+        Self.dtype, Self.kv_tile_layout, ImmAnyOrigin
     ]
     # num_threads overridden: block has more threads than the load layout.
     comptime RegLoaderType = RegTileLoader[

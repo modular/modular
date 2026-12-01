@@ -444,7 +444,7 @@ def bench_combine[
     # fmt: on
 
     comptime get_topk_ids_tensor_result_type = TileTensor[
-        .int32, type_of(topk_ids_layout), ImmutAnyOrigin
+        .int32, type_of(topk_ids_layout), ImmAnyOrigin
     ]
 
     @inline(.always)
@@ -463,7 +463,7 @@ def bench_combine[
         )
 
     comptime get_input_tokens_tensor_result_type = TileTensor[
-        input_type, type_of(input_tokens_layout), ImmutAnyOrigin
+        input_type, type_of(input_tokens_layout), ImmAnyOrigin
     ]
 
     @inline(.always)
@@ -683,17 +683,17 @@ def bench_combine[
 
     var c_ptrs_layout = row_major[n_ranks]()
 
-    comptime get_c_send_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin]
+    comptime get_c_send_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin]
     @inline(.always)
     def get_c_send_ptrs(slot_idx: Int, out result: get_c_send_ptrs_result_type) raises {imm}:
         return type_of(result)(ptr=c_send_ptrs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=c_ptrs_layout)
 
-    comptime get_c_recv_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin]
+    comptime get_c_recv_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin]
     @inline(.always)
     def get_c_recv_ptrs(slot_idx: Int, out result: get_c_recv_ptrs_result_type) raises {imm}:
         return type_of(result)(ptr=c_recv_ptrs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=c_ptrs_layout)
 
-    comptime get_c_recv_count_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin]
+    comptime get_c_recv_count_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin]
     @inline(.always)
     def get_c_recv_count_ptrs(slot_idx: Int, out result: get_c_recv_count_ptrs_result_type) raises {imm}:
         return type_of(result)(ptr=c_recv_count_ptrs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=c_ptrs_layout)

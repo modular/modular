@@ -1949,7 +1949,7 @@ struct OffsetPosition[
         out self,
         k: Self.KVLUTType,
         valid_length: ImmPointer[
-            Scalar[Self.ValidLengthType.dtype], origin=ImmutAnyOrigin
+            Scalar[Self.ValidLengthType.dtype], origin=ImmAnyOrigin
         ],
         max_seq_len: Int,
         num_partitions: Int,

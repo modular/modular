@@ -308,7 +308,7 @@ def _bench_silu_mul_kernel[
     N: Int, h_layout: TensorLayout, gate_up_layout: TensorLayout
 ](
     h: TileTensor[.bfloat16, h_layout, MutAnyOrigin],
-    gate_up: TileTensor[.bfloat16, gate_up_layout, ImmutAnyOrigin],
+    gate_up: TileTensor[.bfloat16, gate_up_layout, ImmAnyOrigin],
     num_rows: Int32,
 ):
     """Elementwise `h = swiglu(gate_up)`, bfloat16 rounded: the arm the

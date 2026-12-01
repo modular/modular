@@ -53,7 +53,7 @@ def _im2col_nhwc_kernel[
     dtype: DType,
 ](
     output_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    input_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    input_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     batch_size: Int32,
     H: Int32,
     W: Int32,
@@ -108,7 +108,7 @@ def _im2col_nhwc_kernel[
 def _transpose_rscf_to_nk[
     dtype: DType,
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
     R: Int32,
     S: Int32,
@@ -134,7 +134,7 @@ def _transpose_rscf_to_nk[
 def _transpose_fcrs_to_nk[
     dtype: DType,
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
     F: Int32,
     C: Int32,

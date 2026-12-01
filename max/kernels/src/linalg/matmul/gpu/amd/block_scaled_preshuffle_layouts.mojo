@@ -372,7 +372,7 @@ struct Shuffler[E: Int]:
         RawEngine: TensorEngine,
         DstEngine: TensorEngine,
     ](
-        raw: TileTensor[.uint8, RawLayout, ImmutAnyOrigin, Engine=RawEngine],
+        raw: TileTensor[.uint8, RawLayout, ImmAnyOrigin, Engine=RawEngine],
         dst: TileTensor[.uint8, DstLayout, MutAnyOrigin, Engine=DstEngine],
     ):
         """LDS-staged per-tile B 5D preshuffle on AMD GPU.
@@ -475,7 +475,7 @@ struct Shuffler[E: Int]:
         K_BYTES: Int,
         lane_bytes: Int,
     ](
-        raw: ImmPointer[UInt8, ImmutAnyOrigin],
+        raw: ImmPointer[UInt8, ImmAnyOrigin],
         dst: MutPointer[UInt8, MutAnyOrigin],
         num_frags: Int32,
     ):
@@ -551,7 +551,7 @@ struct Shuffler[E: Int]:
                 N=N, K_BYTES=K_BYTES, lane_bytes=lane_bytes
             ]
         ](
-            raw.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+            raw.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
             dst.ptr.unsafe_origin_cast[MutAnyOrigin](),
             Int32(num_frags),
             execution_config=GridBlockLaunchConfig(
@@ -691,16 +691,14 @@ struct Shuffler[E: Int]:
         DstEngine: TensorEngine,
         AOffsetsEngine: TensorEngine,
     ](
-        sfa_raw: TileTensor[
-            .uint8, SrcLayout, ImmutAnyOrigin, Engine=SrcEngine
-        ],
+        sfa_raw: TileTensor[.uint8, SrcLayout, ImmAnyOrigin, Engine=SrcEngine],
         sfa_pre: TileTensor[
             mut=True, .uint8, DstLayout, MutAnyOrigin, Engine=DstEngine
         ],
         a_offsets: TileTensor[
             .uint32,
             AOffsetsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=AOffsetsEngine,
         ],
         num_active_experts: Int32,

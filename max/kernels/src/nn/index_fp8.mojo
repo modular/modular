@@ -104,14 +104,14 @@ def fp8_index_kernel[
 ](
     output: TileTensor[.float32, OutputLT, MutAnyOrigin, Engine=OutputEngine],
     # [total_seq_len, num_heads, depth]
-    q: TileTensor[dtype, QLT, ImmutAnyOrigin, Engine=QEngine],
+    q: TileTensor[dtype, QLT, ImmAnyOrigin, Engine=QEngine],
     # [total_seq_len, num_heads]
-    q_s: TileTensor[.float32, QSLT, ImmutAnyOrigin, Engine=QSEngine],
+    q_s: TileTensor[.float32, QSLT, ImmAnyOrigin, Engine=QSEngine],
     # MHAOperand for K values
     k_operand: k_operand_type,
     # MHAOperand for K scales
     ks_operand: ks_operand_type,
-    valid_length: TileTensor[.uint32, VLLT, ImmutAnyOrigin, Engine=VLEngine],
+    valid_length: TileTensor[.uint32, VLLT, ImmAnyOrigin, Engine=VLEngine],
 ):
     """Computes the scalar FP8 index/gather score kernel as a Blackwell tensor-core fallback.
 
@@ -385,11 +385,11 @@ def _fp8_index_score_amd_kernel[
     output_tt: TileTensor[
         .float32, OutputLT, MutAnyOrigin, Engine=OutputEngine
     ],
-    q_tt: TileTensor[dtype, QLT, ImmutAnyOrigin, Engine=QEngine],
-    q_s_tt: TileTensor[.float32, QSLT, ImmutAnyOrigin, Engine=QSEngine],
+    q_tt: TileTensor[dtype, QLT, ImmAnyOrigin, Engine=QEngine],
+    q_s_tt: TileTensor[.float32, QSLT, ImmAnyOrigin, Engine=QSEngine],
     k_operand: k_operand_type,
     ks_operand: ks_operand_type,
-    valid_length_tt: TileTensor[.uint32, VLLT, ImmutAnyOrigin, Engine=VLEngine],
+    valid_length_tt: TileTensor[.uint32, VLLT, ImmAnyOrigin, Engine=VLEngine],
     batch_size: Int32,
     chunk_begin: Int32,
     chunk_rows: Int32,
@@ -1137,11 +1137,11 @@ def _index_matmul_max[
     cro_layout: TensorLayout,
 ](
     output: TileTensor[.float32, output_layout, MutAnyOrigin],
-    q: TileTensor[dtype, q_layout, ImmutAnyOrigin],
-    q_s: TileTensor[.float32, qs_layout, ImmutAnyOrigin],
-    k: TileTensor[dtype, k_layout, ImmutAnyOrigin],
-    valid_length: TileTensor[.uint32, vl_layout, ImmutAnyOrigin],
-    cache_row_offsets: TileTensor[.uint32, cro_layout, ImmutAnyOrigin],
+    q: TileTensor[dtype, q_layout, ImmAnyOrigin],
+    q_s: TileTensor[.float32, qs_layout, ImmAnyOrigin],
+    k: TileTensor[dtype, k_layout, ImmAnyOrigin],
+    valid_length: TileTensor[.uint32, vl_layout, ImmAnyOrigin],
+    cache_row_offsets: TileTensor[.uint32, cro_layout, ImmAnyOrigin],
 ):
     comptime assert q.flat_rank == 3
     comptime assert k.flat_rank == 3
@@ -1195,9 +1195,9 @@ def _reduce_logits[
 ](
     logits: TileTensor[.float32, logits_layout, MutAnyOrigin],
     output: TileTensor[.float32, output_layout, MutAnyOrigin],
-    k_s: TileTensor[.float32, ks_layout, ImmutAnyOrigin],
-    valid_length: TileTensor[.uint32, vl_layout, ImmutAnyOrigin],
-    cache_row_offsets: TileTensor[.uint32, cro_layout, ImmutAnyOrigin],
+    k_s: TileTensor[.float32, ks_layout, ImmAnyOrigin],
+    valid_length: TileTensor[.uint32, vl_layout, ImmAnyOrigin],
+    cache_row_offsets: TileTensor[.uint32, cro_layout, ImmAnyOrigin],
 ):
     comptime num_heads = logits_layout.static_shape[2]
     var batch_idx = block_idx.z

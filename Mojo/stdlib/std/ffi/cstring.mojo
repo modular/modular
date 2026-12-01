@@ -250,7 +250,7 @@ struct CStringSpan[origin: ImmOrigin](
         )
 
     @doc_hidden
-    def as_unsafe_any_origin(self) -> CStringSpan[ImmutAnyOrigin]:
+    def as_unsafe_any_origin(self) -> CStringSpan[ImmAnyOrigin]:
         return {unsafe_from_ptr = self._data.as_unsafe_any_origin()}
 
     @staticmethod

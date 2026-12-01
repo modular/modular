@@ -142,9 +142,9 @@ def _run[
         for b in range(B):
             buf[b] = Int32(bounds[b])
     var rb = RowBoundsPtr(
-        rebind[ImmPointer[Int32, ImmutAnyOrigin]](bounds_dev.unsafe_ptr())
+        rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
     )
-    var in_ptr = rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+    var in_ptr = rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
         scores_dev.unsafe_ptr()
     )
     var out_ptr = rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr())
@@ -324,13 +324,13 @@ def test_largest_and_empty(ctx: DeviceContext) raises:
     idxs.enqueue_fill(Int32(-7))
     filtered_topk_block_split(
         ctx,
-        rebind[ImmPointer[BFloat16, ImmutAnyOrigin]](dummy.unsafe_ptr()),
+        rebind[ImmPointer[BFloat16, ImmAnyOrigin]](dummy.unsafe_ptr()),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs.unsafe_ptr()),
         N,
         K,
         0,
         RowBoundsPtr(
-            rebind[ImmPointer[Int32, ImmutAnyOrigin]](rows.unsafe_ptr())
+            rebind[ImmPointer[Int32, ImmAnyOrigin]](rows.unsafe_ptr())
         ),
     )
     with idxs.map_to_host() as h:

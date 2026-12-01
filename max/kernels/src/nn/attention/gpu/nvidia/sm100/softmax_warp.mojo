@@ -4057,7 +4057,7 @@ def fa4_softmax[
             ).cast[accum_dtype]()
         else:
             var sink_weights_ptr = rebind[
-                ImmPointer[Scalar[qkv_type], ImmutAnyOrigin]
+                ImmPointer[Scalar[qkv_type], ImmAnyOrigin]
             ](sink_weights.value())
             sink_logit = sink_weights_ptr[q_head_idx].cast[accum_dtype]()
 

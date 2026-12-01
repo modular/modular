@@ -156,7 +156,7 @@ def mla_sparse_attention_flat[
     indices: MutPointer[Int32, MutAnyOrigin],
     indices_stride: Int,
     topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
-    attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     scale: Float32,
     ctx: DeviceContext,
     scales_ptr_override: Optional[MutPointer[Float32, MutAnyOrigin]] = None,

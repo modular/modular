@@ -178,11 +178,11 @@ def lamport_allreduce_test[
     )
 
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
     var in_tensors = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
             row_major(length),
@@ -396,14 +396,14 @@ def lamport_mixed_size_test[
                 list_of_ctx[i].enqueue_copy(in_dev[i], host[i])
 
             comptime InType = TileTensor[
-                dtype, type_of(row_major(length)), ImmutAnyOrigin
+                dtype, type_of(row_major(length)), ImmAnyOrigin
             ]
             comptime OutType = TileTensor[
                 dtype, type_of(row_major(length)), MutAnyOrigin
             ]
             var in_tensors = Array[_, ngpus](
                 fill_with=lambda (i: Int) -> InType: TileTensor(
-                    rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                         in_dev[i].unsafe_ptr()
                     ),
                     row_major(length),
@@ -547,14 +547,14 @@ def _lamport_random_call[
         ).cast[dtype]()
 
     comptime InType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
     comptime OutType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
     var in_tensors = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InType: InType(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
             row_major(length),
@@ -711,13 +711,13 @@ def _lamport_rmsnorm_random_call[
     comptime for i in range(ngpus):
         lamport_allreduce_rmsnorm[dtype, ngpus](
             i,
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                 out_dev[i].unsafe_ptr()
             ),
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             rank_sigs,
@@ -860,14 +860,14 @@ def lamport_coexist_test[
     )
 
     comptime LType = TileTensor[
-        dtype, type_of(row_major(large_len)), ImmutAnyOrigin
+        dtype, type_of(row_major(large_len)), ImmAnyOrigin
     ]
     comptime LOutType = TileTensor[
         dtype, type_of(row_major(large_len)), MutAnyOrigin
     ]
     var lin_tensors = Array[_, ngpus](
         fill_with=lambda (i: Int) -> LType: LType(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 lin_dev[i].unsafe_ptr()
             ),
             row_major(large_len),
@@ -880,14 +880,14 @@ def lamport_coexist_test[
     )
 
     comptime SInType = TileTensor[
-        dtype, type_of(row_major(small_len)), ImmutAnyOrigin
+        dtype, type_of(row_major(small_len)), ImmAnyOrigin
     ]
     comptime SOutType = TileTensor[
         dtype, type_of(row_major(small_len)), MutAnyOrigin
     ]
     var sin_tensors = Array[_, ngpus](
         fill_with=lambda (i: Int) -> SInType: SInType(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 sin_dev[i].unsafe_ptr()
             ),
             row_major(small_len),
@@ -1068,14 +1068,14 @@ def lamport_unsynced_skew_test[
     for it in range(NUM_UNSYNCED_ITERS):
         var base = it * length
         comptime InType = TileTensor[
-            dtype, type_of(row_major(length)), ImmutAnyOrigin
+            dtype, type_of(row_major(length)), ImmAnyOrigin
         ]
         comptime OutType = TileTensor[
             dtype, type_of(row_major(length)), MutAnyOrigin
         ]
         var in_tensors = Array[_, ngpus](
             fill_with=lambda (i: Int) -> InType: InType(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr().unsafe_offset(base)
                 ),
                 row_major(length),
@@ -1232,11 +1232,11 @@ def lamport_wrap_test[
             list_of_ctx[i].synchronize()
 
         comptime InType = TileTensor[
-            dtype, type_of(row_major(length)), ImmutAnyOrigin
+            dtype, type_of(row_major(length)), ImmAnyOrigin
         ]
         var in_tensors = Array[_, ngpus](
             fill_with=lambda (i: Int) -> InType: InType(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr()
                 ),
                 row_major(length),

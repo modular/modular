@@ -770,14 +770,14 @@ def multistage_gemm_kernel[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -832,14 +832,14 @@ def multistage_gemm_kernel_epilogue_fn[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -924,14 +924,14 @@ def multistage_gemm_kernel_compute_fn[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -1016,14 +1016,14 @@ def _multistage_gemm_kernel_impl[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -1458,12 +1458,8 @@ def multistage_gemm_split_k_kernel[
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
 ](
     c: TileTensor[c_type, CLT, MutAnyOrigin, linear_idx_type=c_linear_idx_type],
-    a: TileTensor[
-        a_type, ALT, ImmutAnyOrigin, linear_idx_type=a_linear_idx_type
-    ],
-    b: TileTensor[
-        b_type, BLT, ImmutAnyOrigin, linear_idx_type=b_linear_idx_type
-    ],
+    a: TileTensor[a_type, ALT, ImmAnyOrigin, linear_idx_type=a_linear_idx_type],
+    b: TileTensor[b_type, BLT, ImmAnyOrigin, linear_idx_type=b_linear_idx_type],
     work_space: TileTensor[
         work_space_type,
         WLT,

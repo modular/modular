@@ -154,11 +154,9 @@ def gemv_partial_norm_kernel[
     unnormed_output: TileTensor[
         c_type, unnormed_layout, MutAnyOrigin, Engine=unnormed_engine
     ],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
-    gamma: TileTensor[
-        a_type, gamma_layout, ImmutAnyOrigin, Engine=gamma_engine
-    ],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
+    gamma: TileTensor[a_type, gamma_layout, ImmAnyOrigin, Engine=gamma_engine],
     finish_counter: MutPointer[Int32, MutAnyOrigin],
     trace_buf: TraceBufT,
     eps: Float32,

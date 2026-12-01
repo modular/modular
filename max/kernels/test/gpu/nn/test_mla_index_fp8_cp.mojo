@@ -73,8 +73,8 @@ comptime Collection = PagedKVCacheCollection[
     KV_PARAMS,
     PAGE,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
     scale_dtype_=DType.float32,
     quantization_granularity_=128,
@@ -328,7 +328,7 @@ def _run_rank_indexer_body[
             rank_dev.unsafe_ptr().as_imm(),
             record_host.unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             ctx,
         )
     else:
@@ -360,7 +360,7 @@ def _run_rank_indexer_body[
             rank_dev.unsafe_ptr().as_imm(),
             record_host.unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             ctx,
         )
 

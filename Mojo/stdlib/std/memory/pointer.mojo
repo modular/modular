@@ -1139,13 +1139,13 @@ struct Pointer[
                 Self,
                 Self._OriginCastType[MutAnyOrigin],
                 Self._OriginCastType[MutUntrackedOrigin],
-                Self._OriginCastType[ImmutAnyOrigin],
+                Self._OriginCastType[ImmAnyOrigin],
                 Self._OriginCastType[ImmUntrackedOrigin],
             ]().contains[U]()
         else:
             return TypeList.of[
                 Self,
-                Self._OriginCastType[ImmutAnyOrigin],
+                Self._OriginCastType[ImmAnyOrigin],
                 Self._OriginCastType[ImmUntrackedOrigin],
             ]().contains[U]()
 

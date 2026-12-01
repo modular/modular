@@ -150,7 +150,7 @@ def paged_record[
 def load_frequencies[
     pairs: Int
 ](
-    frequencies: ImmPointer[Float32, ImmutAnyOrigin],
+    frequencies: ImmPointer[Float32, ImmAnyOrigin],
     row: Int,
     first_pair: Int,
 ) -> Tuple[SIMD[.float32, pairs], SIMD[.float32, pairs]]:

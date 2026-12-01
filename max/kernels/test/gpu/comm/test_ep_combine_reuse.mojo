@@ -274,14 +274,14 @@ def main() raises:
         c_recv_ptrs[i] = UInt64(Int(c_recv[i].unsafe_ptr()))
         c_recv_count_ptrs[i] = UInt64(Int(c_recv_count[i].unsafe_ptr()))
     var c_ptrs_layout = row_major[N_RANKS]()
-    var c_send_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin](
+    var c_send_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin](
         ptr=c_send_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout
     )
-    var c_recv_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin](
+    var c_recv_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin](
         ptr=c_recv_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout
     )
     var c_recv_count_tt = TileTensor[
-        .uint64, type_of(c_ptrs_layout), ImmutAnyOrigin
+        .uint64, type_of(c_ptrs_layout), ImmAnyOrigin
     ](ptr=c_recv_count_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout)
     var counters_layout = row_major[counters_size]()
     var out_tt_layout = row_major((Idx[MAX_RECV], Idx[HIDDEN]))
@@ -333,14 +333,14 @@ def main() raises:
         var tok_layout = row_major((rows, Idx[HIDDEN]))
         var topk_layout = row_major(rows, Idx[TOP_K])
         ctxs[d].enqueue_function[dispatch_async](
-            TileTensor[input_type, type_of(tok_layout), ImmutAnyOrigin](
+            TileTensor[input_type, type_of(tok_layout), ImmAnyOrigin](
                 ptr=r_tok[d]
                 .unsafe_ptr()
                 .unsafe_offset(rnd * MAX_TOK * HIDDEN)
                 .as_unsafe_any_origin(),
                 layout=tok_layout,
             ),
-            TileTensor[.int32, type_of(topk_layout), ImmutAnyOrigin](
+            TileTensor[.int32, type_of(topk_layout), ImmAnyOrigin](
                 ptr=r_topk[d]
                 .unsafe_ptr()
                 .unsafe_offset(rnd * MAX_TOK * TOP_K)
@@ -408,7 +408,7 @@ def main() raises:
     ) raises {mut r_w, mut r_out, mut counters, mut d_out, mut src_info, imm}:
         var w_layout = row_major((rows, Idx[TOP_K]))
         var o_layout = row_major((rows, Idx[HIDDEN]))
-        var w_tt = TileTensor[.float32, type_of(w_layout), ImmutAnyOrigin](
+        var w_tt = TileTensor[.float32, type_of(w_layout), ImmAnyOrigin](
             ptr=r_w[d]
             .unsafe_ptr()
             .unsafe_offset(rnd * MAX_TOK * TOP_K)

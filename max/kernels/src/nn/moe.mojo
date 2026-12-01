@@ -174,7 +174,7 @@ def moe_create_indices_kernel[
         Engine=ExpertUsageStatsEngine,
     ],
     topk_ids: TileTensor[
-        input_type, TopkIdsLayoutType, ImmutAnyOrigin, Engine=TopkIdsEngine
+        input_type, TopkIdsLayoutType, ImmAnyOrigin, Engine=TopkIdsEngine
     ],
     scales_offset_p: Optional[MutPointer[UInt32, MutAnyOrigin]],
     expert_offset: Int32,
@@ -1529,7 +1529,7 @@ def group_limited_router_kernel[
         Engine=ExpertWeightsEngine,
     ],
     expert_bias: TileTensor[
-        bias_type, ExpertBiasLayoutType, ImmutAnyOrigin, Engine=ExpertBiasEngine
+        bias_type, ExpertBiasLayoutType, ImmAnyOrigin, Engine=ExpertBiasEngine
     ],
     routed_scaling_factor: Float32,
     packed_p: Optional[MutPointer[Scalar[scores_type], MutUntrackedOrigin]],
@@ -2327,10 +2327,10 @@ def single_group_router_eplb_kernel[
     expert_weights: TileTensor[
         mut=True, scores_type, ExpertWeightsLayoutType, MutAnyOrigin
     ],
-    expert_bias: TileTensor[bias_type, ExpertBiasLayoutType, ImmutAnyOrigin],
-    logcnt: TileTensor[.int32, LogcntLayoutType, ImmutAnyOrigin],
-    log2phy: TileTensor[.int32, Log2phyLayoutType, ImmutAnyOrigin],
-    layer_idx: TileTensor[.int32, LayerIdxLayoutType, ImmutAnyOrigin],
+    expert_bias: TileTensor[bias_type, ExpertBiasLayoutType, ImmAnyOrigin],
+    logcnt: TileTensor[.int32, LogcntLayoutType, ImmAnyOrigin],
+    log2phy: TileTensor[.int32, Log2phyLayoutType, ImmAnyOrigin],
+    layer_idx: TileTensor[.int32, LayerIdxLayoutType, ImmAnyOrigin],
     routed_scaling_factor: Float32,
     scores_input_fn: ScoresInputFnType,
 ):
@@ -2823,8 +2823,8 @@ def router_gemv_partials_kernel[
     partials: TileTensor[
         mut=True, accum_type, PartialsLayoutType, MutAnyOrigin
     ],
-    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmutAnyOrigin],
-    gate_weight: TileTensor[weight_type, GateWeightLayoutType, ImmutAnyOrigin],
+    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmAnyOrigin],
+    gate_weight: TileTensor[weight_type, GateWeightLayoutType, ImmAnyOrigin],
 ):
     """Writes `partials[s, t, e] = hidden[t, slice s] . gate_weight[e, slice s]`.
 
@@ -2918,8 +2918,8 @@ def router_gemv_mma_kernel[
     pdl_level: PDLLevel,
 ](
     logits: TileTensor[mut=True, logits_type, LogitsLayoutType, MutAnyOrigin],
-    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmutAnyOrigin],
-    gate_weight: TileTensor[weight_type, GateWeightLayoutType, ImmutAnyOrigin],
+    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmAnyOrigin],
+    gate_weight: TileTensor[weight_type, GateWeightLayoutType, ImmAnyOrigin],
 ):
     """Writes `logits = hidden @ gate_weight.T` on tensor cores, in float32.
 
@@ -3535,9 +3535,9 @@ def sink_gate_router_kernel[
     sink_weights: TileTensor[
         mut=True, dtype, SinkWeightsLayoutType, MutAnyOrigin
     ],
-    logits: TileTensor[dtype, LogitsLayoutType, ImmutAnyOrigin],
-    expert_bias: TileTensor[bias_type, ExpertBiasLayoutType, ImmutAnyOrigin],
-    global_scale: TileTensor[.float32, GlobalScaleLayoutType, ImmutAnyOrigin],
+    logits: TileTensor[dtype, LogitsLayoutType, ImmAnyOrigin],
+    expert_bias: TileTensor[bias_type, ExpertBiasLayoutType, ImmAnyOrigin],
+    global_scale: TileTensor[.float32, GlobalScaleLayoutType, ImmAnyOrigin],
     route_scale: Float32,
 ):
     """Fused sigmoid-gate MoE router with always-on sink (shared-expert) lanes.
@@ -4034,10 +4034,10 @@ def eplb_remap_kernel[
     hash_decorrelate: Bool,
 ](
     phy_idx: TileTensor[mut=True, .int32, PhyIdxLayoutType, MutAnyOrigin],
-    router_idx: TileTensor[.int32, RouterIdxLayoutType, ImmutAnyOrigin],
-    logcnt: TileTensor[.int32, LogcntLayoutType, ImmutAnyOrigin],
-    log2phy: TileTensor[.int32, Log2phyLayoutType, ImmutAnyOrigin],
-    layer_idx: TileTensor[.int32, LayerIdxLayoutType, ImmutAnyOrigin],
+    router_idx: TileTensor[.int32, RouterIdxLayoutType, ImmAnyOrigin],
+    logcnt: TileTensor[.int32, LogcntLayoutType, ImmAnyOrigin],
+    log2phy: TileTensor[.int32, Log2phyLayoutType, ImmAnyOrigin],
+    layer_idx: TileTensor[.int32, LayerIdxLayoutType, ImmAnyOrigin],
 ):
     """Fused EPLB per tile_token rows of router idx; one thread per (n,k) element.
     Each block cooperatively caces the current layer's logcnt and log2phy slices in

@@ -152,7 +152,7 @@ def rope_ragged[
         TileTensor[
             .uint32,
             PositionIdsLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=PositionIdsEngine,
         ]
     ] = None,

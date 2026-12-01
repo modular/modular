@@ -140,7 +140,7 @@ def kpool_compress_kernel[
         mut=False,
         .uint32,
         CacheLenLayoutType,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=CacheLenEngine,
     ],
 ):
@@ -450,7 +450,7 @@ def kpool_seed_tail_kernel[
         mut=False,
         .uint32,
         CacheLenLayoutType,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=CacheLenEngine,
     ],
     slot_idx: TileTensor[
@@ -590,7 +590,7 @@ def kpool_ring_close_kernel[
         mut=False,
         .uint32,
         CacheLenLayoutType,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=CacheLenEngine,
     ],
     slot_idx: TileTensor[
@@ -770,7 +770,7 @@ def kpool_expand_topk_kernel[
         mut=False,
         .uint32,
         CacheLenLayoutType,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=CacheLenEngine,
     ],
     total_seq_len: Int32,

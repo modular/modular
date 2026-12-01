@@ -325,7 +325,7 @@ def fused_qk_rope_ragged[
         TileTensor[
             .uint32,
             PositionIdsLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=PositionIdsEngine,
         ]
     ],

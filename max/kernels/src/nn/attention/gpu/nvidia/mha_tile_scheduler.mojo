@@ -114,7 +114,7 @@ struct SeqInfo(TrivialRegisterPassable):
 
         comptime if not ValidLengthType.is_null:
             # treat valid_lengths as a input_row_offsets
-            var ptr = rebind[ImmPointer[UInt32, ImmutAnyOrigin]](
+            var ptr = rebind[ImmPointer[UInt32, ImmAnyOrigin]](
                 valid_length.value()
             )
             var seq = ptr.unsafe_load[width=2](batch_idx)
