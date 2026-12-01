@@ -54,10 +54,12 @@ from extensibility import (
     TensorTuple,
     TileTensorable,
     UnsafeFusedView,
+    Workspace,
     _LegacyComputable,
     _LegacyComputeOutput,
     get_kernel_simd_width,
     unsafe_fused_view,
+    workspace_to_tile_tensor,
 )
 
 from std.utils import IndexList, StaticTuple
@@ -4191,3 +4193,33 @@ struct TraitUnfusedExecute:
                 wt.store((i,), SIMD[type_of(wt).dtype, 1](0))
         else:
             raise Error("trait_unfused_execute is CPU-only")
+
+
+# Copies `x` to `z` through the workspace buffer and adds the size of the buffer
+# to each element, so the result shows both the size and the contents.
+@extensibility.register("workspace_add_size")
+struct WorkspaceAddSize:
+    @staticmethod
+    def workspace_size[factor: Int](x: Some[Tensor]) -> Int:
+        return factor * Int(x.shape().product())
+
+    @staticmethod
+    def execute[
+        factor: Int
+    ](
+        z: Some[Output & TileTensorable],
+        x: Some[Input & TileTensorable],
+        workspace: Some[Workspace],
+        ctx: DeviceContext,
+    ) raises:
+        var n = Int(x.shape().product())
+        var size = workspace.size()
+        var zf = z.to_tile_tensor[.float32]().reshape(row_major(n))
+        var xf = x.to_tile_tensor[.float32]().reshape(row_major(n))
+        var bytes = workspace_to_tile_tensor[DType.uint8](workspace, n)
+        for i in range(n):
+            bytes.store((i,), xf.load((i,)).cast[DType.uint8]())
+        for i in range(n):
+            zf.store(
+                (i,), bytes.load((i,)).cast[DType.float32]() + Float32(size)
+            )

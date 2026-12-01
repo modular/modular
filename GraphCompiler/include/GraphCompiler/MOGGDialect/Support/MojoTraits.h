@@ -668,6 +668,68 @@ comptime _MoggStableTensorArg = _MoggTensorArg[
 ]
 )mojo";
 
+// The `Workspace` argument of a kernel, defined once per module. It crosses to
+// the device as a `TileTensor` over its bytes, as a dense tensor argument does.
+static constexpr llvm::StringLiteral kWorkspaceDefinitions = R"mojo(
+from layout import DefaultEngine, TensorLayout, TileTensor
+from extensibility import Workspace
+from std.builtin.device_passable import DeviceTypeEncoder
+from std.memory import AddressSpace
+
+
+struct _MoggWorkspace[_LayoutType: TensorLayout](Copyable, Movable, Workspace):
+    comptime Engine = DefaultEngine[element_width=1]
+    comptime TileTensorType = TileTensor[
+        dtype = DType.uint8,
+        LayoutType = Self._LayoutType,
+        origin = MutUntrackedOrigin,
+        Engine = Self.Engine,
+    ]
+    var _storage: Self.Engine.StorageType[
+        DType.uint8, MutUntrackedOrigin, AddressSpace.GENERIC
+    ]
+    var _layout: Self._LayoutType
+
+    @inline(.always)
+    def __init__(
+        out self,
+        ptr: Pointer[NoneType, MutAnyOrigin],
+        layout: Self._LayoutType,
+    ):
+        self._storage = rebind[type_of(self._storage)](
+            ptr.unsafe_bitcast[Scalar[DType.uint8]]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+        )
+        self._layout = layout
+
+    # A declarative launch passes the argument to the device as its projection,
+    # and the device rebuilds it here.
+    @inline(.always)
+    def __init__(out self, tile: Self.TileTensorType):
+        self._storage = tile._storage
+        self._layout = tile.layout
+
+    comptime device_type: AnyType = Self.TileTensorType
+
+    @inline(.always)
+    def _to_device_type(
+        self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
+    ):
+        encoder.encode(Self.TileTensorType(self._storage, self._layout), target)
+
+    @staticmethod
+    def get_type_name() -> String:
+        return "_MoggWorkspace"
+
+    @inline(.always)
+    def storage(self) -> type_of(self._storage):
+        return self._storage
+
+    @inline(.always)
+    def size(self) -> Int:
+        return self._layout.size()
+)mojo";
+
 // The host-only `_MoggShapeTensorArg`, which backs every shape-function
 // trait tensor argument (see `kShapeTensorArgStructName` in
 // MOGGOpsEmitters.cpp).

@@ -1209,6 +1209,7 @@ def MOGG_TensorCreateOp : MOGG_Op<"tensor.create", [
 
 def MOGG_WorkspaceCreateOp : MOGG_Op<"workspace.create", [
   Pure,
+  DeclareOpInterfaceMethods<EmitsMojoInterface>,
   DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
 ]> {
   let summary = "Build a kernel's workspace buffer from a pointer and a size.";
@@ -1442,6 +1443,22 @@ def MOGG_CallOpaqueOp : MOGG_Op<"call.opaque", [
     (`hasEpilogueFusion` `=` $hasEpilogueFusion^)?
     (`hasSameVariadicOperandSize` `=` $hasSameVariadicOperandSize^)?
     attr-dict (`->` type($opaqueResult)^)?
+  }];
+  let extraClassDeclaration = [{
+    /// Returns the `!mogg.workspace` input, which a kernel's `Workspace`
+    /// argument takes, or null. The workspace is the last input.
+    ::mlir::Value getWorkspace() {
+      ::mlir::OperandRange inputs = getInputs();
+      if (inputs.empty() || !::mlir::isa<WorkspaceType>(inputs.back().getType()))
+        return {};
+      return inputs.back();
+    }
+
+    /// Returns the inputs other than the workspace, which bind the kernel's
+    /// operands.
+    ::mlir::OperandRange getInputsWithoutWorkspace() {
+      return getWorkspace() ? getInputs().drop_back() : getInputs();
+    }
   }];
 }
 
@@ -2259,6 +2276,7 @@ def MOGG_CallShapeOp : MOGG_Op<"call.shape", [
 
 def MOGG_CallWorkspaceSizeOp : MOGG_Op<"call.workspace_size", [
   MOGG_CallLike,
+  DeclareOpInterfaceMethods<EmitsMojoInterface>,
   DeclareOpInterfaceMethods<SymbolUserOpInterface>,
   InferTypeOpAdaptor,
   Pure,
