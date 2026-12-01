@@ -67,21 +67,33 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
         target: The compilation target of this device.
     """
 
+    # ===-------------------------------------------------------------------===#
+    # Comptime members
+    # ===-------------------------------------------------------------------===#
+
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
+
+    comptime Extensions = Self.MaxPlugin.HalHooks.extensions
+
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     var _handle: DeviceHandle
     var _driver: ArcPointer[Driver]
     var _raw: ArcPointer[RawDriver]
     var _self_ref: WeakPointer[Self]
     var id: Int64
 
-    comptime MaxPlugin = MaxPluginForTarget[Self.target]
-
-    comptime Extensions = Self.MaxPlugin.HalHooks.extensions
-
     # SAFETY: this field is immutably shared across the HAL
     # object graph, and must not be mutated without
     # universal synchronization over an internally mutable
     # member or member set.
     var _extensions: Self.Extensions
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def _create(
@@ -131,6 +143,10 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
             )
 
         self._handle = device_handle.unsafe_assume_init()
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def extensions(
         imm self,

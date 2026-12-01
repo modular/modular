@@ -66,15 +66,26 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         target: The compilation target this queue is set up for.
     """
 
-    var _handle: QueueHandle
-    var _raw: ArcPointer[RawDriver]
-    var _context: ArcPointer[Context[Self.target]]
+    # ===-------------------------------------------------------------------===#
+    # Comptime members
+    # ===-------------------------------------------------------------------===#
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
+    var _handle: QueueHandle
+    var _raw: ArcPointer[RawDriver]
+    var _context: ArcPointer[Context[Self.target]]
     var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def _create(
@@ -112,6 +123,10 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             self._raw[].destroy_queue(self._context[].handle(), self._handle)
         except e:
             print("warning: destroy_queue failed:", e)
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def extensions(
         imm self,

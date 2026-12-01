@@ -50,15 +50,26 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         target: The compilation target this stream is set up for.
     """
 
-    var _queue: ArcPointer[Queue[Self.target]]
-    var _chain_event: Optional[Event[EVENT_FLAG_NONE]]
-    var _queue_is_stream: Bool
+    # ===-------------------------------------------------------------------===#
+    # Comptime members
+    # ===-------------------------------------------------------------------===#
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
+    var _queue: ArcPointer[Queue[Self.target]]
+    var _chain_event: Optional[Event[EVENT_FLAG_NONE]]
+    var _queue_is_stream: Bool
     var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def _create(
@@ -88,6 +99,10 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             )
         self._queue_is_stream = is_stream.unsafe_assume_init()
         self._chain_event = None
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def extensions(
         imm self,

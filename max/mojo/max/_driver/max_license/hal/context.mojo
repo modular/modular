@@ -117,15 +117,22 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         target: The compilation target this context is set up for.
     """
 
-    var _handle: ContextHandle
-    var _device: ArcPointer[Device[Self.target]]
-    var _raw: ArcPointer[RawDriver]
-    var _self_ref: WeakPointer[Self]
+    # ===-------------------------------------------------------------------===#
+    # Comptime members
+    # ===-------------------------------------------------------------------===#
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
+    var _handle: ContextHandle
+    var _device: ArcPointer[Device[Self.target]]
+    var _raw: ArcPointer[RawDriver]
+    var _self_ref: WeakPointer[Self]
     var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
 
     # Loaded functions keyed by code content, so byte-identical code dedupes
@@ -138,6 +145,10 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
     # so an address cannot come to name another function.
     var _function_alias: Dict[_FunctionAlias, FunctionHandle]
     var _function_cache_lock: Pointer[Int64, MutUntrackedOrigin]
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def _create(
@@ -206,6 +217,10 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             self._raw[].destroy_context(self._handle)
         except e:
             print("warning: destroy_context failed:", e)
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def extensions(
         imm self,

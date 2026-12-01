@@ -41,9 +41,17 @@ struct Driver(Deinitable, Movable):
     The driver handle is destroyed when the Driver is destroyed.
     """
 
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     var _raw: ArcPointer[RawDriver]
     var _self_ref: WeakPointer[Self]
     var _device_count: Int64
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def create(plugin_spec: String) raises HALError -> ArcPointer[Self]:

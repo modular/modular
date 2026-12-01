@@ -93,6 +93,18 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
         target: The compilation target whose memory this buffer lives on.
     """
 
+    # ===-------------------------------------------------------------------===#
+    # Comptime members
+    # ===-------------------------------------------------------------------===#
+
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
+
+    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
+
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     # TODO(Sawyer): decide Buffer ownership. Currently leaks unless the user
     # calls `Context.free_sync`; `_context` is carried for residency only, not
     # to drive an auto-freeing destructor. Either give Buffer a destructor or
@@ -101,12 +113,11 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     var byte_size: UInt64
     var is_host_pinned: Bool
     var _context: ArcPointer[Context[Self.target]]
-
-    comptime MaxPlugin = MaxPluginForTarget[Self.target]
-
-    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
-
     var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def extensions(
         imm self,

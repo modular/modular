@@ -25,7 +25,15 @@ from .plugin_spec import parse_driver_plugins
 
 
 struct Host(not Copyable, Movable):
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     var drivers: List[ArcPointer[Driver]]
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     def __init__(out self) raises HALError:
         var plugins_spec = getenv("MODULAR_DRIVER_PLUGINS")
@@ -45,6 +53,10 @@ struct Host(not Copyable, Movable):
             STATUS_INVALID_ARG,
             message="No accelerator plugin in MODULAR_DRIVER_PLUGINS",
         )
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def driver_count(self) -> Int64:
         return Int64(len(self.drivers))
