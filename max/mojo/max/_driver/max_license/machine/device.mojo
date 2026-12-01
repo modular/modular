@@ -12,38 +12,11 @@
 # ===----------------------------------------------------------------------=== #
 """Static Device Information.
 
-Provides types and helpers for describing individual computational
-devices to be used within the Mojo metaprogramm.
+Provides the type that describes an individual computational device to be
+used within the Mojo metaprogram.
 """
 
 from std.sys.info import CompilationTarget
 
-from max.gpu.host.info import GPUInfo
-
-
-@fieldwise_init
-struct DeviceSpec[device_target: CompilationTarget](
-    Copyable,
-    Movable,
-):
-    """
-    A DeviceSpec represents a single model/sku of device.
-    It enumerates identifying information and provides sufficiently
-    detailed information to compile for a device and to set up a
-    control plane for it at runtime.
-
-    Fields within this should be considered const,
-    with DeviceSpec being a _static_ description
-    of the device as it exists.
-
-    Parameters:
-        device_target: The compilation target of the device.
-    """
-
-    var info: Optional[GPUInfo]
-    """
-    Extended device information that has not yet been inlined into DeviceSpec.
-    This is not expected to be optional "forever", but is necessary to allow the Python
-    HAL bindings to not require a non-CPU-device be connected to the system to import them.
-    See DRIV-208.
-    """
+comptime DeviceSpec = CompilationTarget
+"""Describes a device by the compilation target that code for it is built for."""

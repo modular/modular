@@ -16,7 +16,7 @@ from .plugin import RawDriver
 from .plugin_spec import DriverPluginEntry
 from .device import Device, get_device_spec
 from .status import HALError
-from ..machine import machine_definition_spec
+from max.gpu.host.info import default_accelerator
 
 from std.memory import ArcPointer
 from std.memory.arc_pointer import WeakPointer
@@ -24,7 +24,7 @@ from std.os import abort
 
 
 def _first_accelerator() -> Int64:
-    comptime if machine_definition_spec.info:
+    comptime if default_accelerator().is_accelerator():
         # Currently, only accelerators have corresponding GPUInfo.
         # Once this turns into broader DeviceInfo, this should
         # instead check if `info.is_accelerator()`

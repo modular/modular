@@ -10,11 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Machine Definition and Static Device Information.
+"""Static Device Information.
 
-Provides structures for defining, specifying, and deriving
-compilation info for computational resources on the current
-(native) or another (cross-compile) machine."""
+Provides the `DeviceSpec` that describes a device for the compiler."""
 
 from .device import DeviceSpec
-from .machine import machine_definition_spec

@@ -31,7 +31,9 @@ from std.memory import (
 )
 from std.memory.arc_pointer import WeakPointer
 
-from ..machine import machine_definition_spec, DeviceSpec
+from max.gpu.host.info import default_accelerator
+
+from ..machine import DeviceSpec
 
 # Buffer size for string-valued device properties; must match
 # M_DRIVER_DEVICE_PROPERTY_MAX_LEN in SDK/include/HAL/M_driver_device.h.
@@ -42,7 +44,7 @@ comptime _DEVICE_PROPERTY_MAX_LEN = 256
 # Does not currently handle multiple accelerator architectures, but stubbed
 # in anyway. This should pull from machine topo and actually use the `device_id`.
 @doc_hidden
-def get_device_spec[device_id: Int64]() -> type_of(machine_definition_spec):
+def get_device_spec[device_id: Int64]() -> type_of(default_accelerator()):
     # There isn't currently a way of telling the Mojo compiler
     # that multiple devices exist on the target machine.
     # To enable building out the stdlib constructs,
@@ -51,7 +53,7 @@ def get_device_spec[device_id: Int64]() -> type_of(machine_definition_spec):
     # to --target-accelerator.
     comptime assert device_id >= 0, "Negative device indices are not supported"
 
-    return materialize[machine_definition_spec]()
+    return default_accelerator()
 
 
 @fieldwise_init
@@ -72,7 +74,7 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
     var _self_ref: WeakPointer[Self]
     var id: Int64
 
-    comptime MaxPlugin = MaxPluginForTarget[Self.spec.device_target]
+    comptime MaxPlugin = MaxPluginForTarget[Self.spec]
 
     comptime Extensions = Self.MaxPlugin.HalHooks.extensions
 

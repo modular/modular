@@ -148,7 +148,7 @@ struct _HALDeviceFunction[
 ](ImplicitlyCopyable, Movable):
     """The state of a `DeviceFunction` on the HAL backend."""
 
-    comptime _target = get_device_spec[0]().device_target
+    comptime _target = get_device_spec[0]()
     comptime _wrapped_func = Self.Wrapper.wrap[Self.func]
 
     # ===-------------------------------------------------------------------===#

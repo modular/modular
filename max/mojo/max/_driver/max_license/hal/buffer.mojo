@@ -100,7 +100,7 @@ struct Buffer[device_spec: DeviceSpec](DeviceMemoryHandle, Movable):
     var is_host_pinned: Bool
     var _context: ArcPointer[Context[Self.device_spec]]
 
-    comptime MaxPlugin = MaxPluginForTarget[Self.device_spec.device_target]
+    comptime MaxPlugin = MaxPluginForTarget[Self.device_spec]
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
