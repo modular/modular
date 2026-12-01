@@ -466,15 +466,24 @@ class ReplicaAcceptInputs:
     """
 
     merged_offsets: TensorValue
-    """``[batch_dim + 1]`` offsets of the replica's verified rows, from 0."""
+    """The ``int64`` verify offsets of the replica's requests, one more
+    entry than :attr:`batch_dim`, rebased so the first entry is 0."""
+
     num_accepted: TensorValue
-    """``[batch_dim]`` accepted draft tokens of the replica's requests."""
+    """The accepted draft-token count of each of the replica's requests,
+    shape ``[batch_dim]``, in batch order."""
+
     num_draft_tokens: TensorValue
-    """Scalar ``K`` on :attr:`device`."""
+    """The verify's draft width ``K``, an ``int64`` scalar on
+    :attr:`device`."""
+
     batch_dim: Dim
-    """The replica's request count, named per replica."""
+    """The symbolic dimension of the replica's request count, named
+    ``{prefix}_batch_{i}`` for replica ``i``."""
+
     device: DeviceRef
-    """The replica's device, which every value lives on."""
+    """The device of the replica's ``merged_offsets_per_dev`` entry, which
+    is also where :attr:`num_draft_tokens` is placed."""
 
 
 def replica_accept_inputs(
@@ -486,26 +495,30 @@ def replica_accept_inputs(
 ) -> list[ReplicaAcceptInputs]:
     """Cuts a verify's batch-wide accept into each replica's.
 
-    Device ``i`` is replica ``i``: one attention replica per device, as every
-    data-parallel rollback runs today. The bounds are host values and each
-    device cuts its own copies, so the cut costs no device sync and moves no
-    data between devices: a peer copy would merge the devices' capture
-    sequences under device graph capture.
+    Device ``i`` is replica ``i``, one attention replica per device. Each
+    device slices its own copy of the batch-wide tensors at bounds read from
+    the host ``data_parallel_splits``, so the cut adds no device sync and
+    no device-to-device copy.
 
     Args:
-        merged_offsets_per_dev: The batch's ``[batch + 1]`` verify offsets on
-            each device.
-        num_accepted_per_dev: ``[batch]`` accepted draft tokens, in batch
-            order, on each device (broadcast, as the driver broadcasts its
-            per-device inputs).
+        merged_offsets_per_dev: The batch's ``[batch + 1]`` verify offsets,
+            one copy per device.
+        num_accepted_per_dev: The batch's ``[batch]`` accepted draft-token
+            counts, in batch order, one copy per device.
         num_draft_tokens: The verify's draft width ``K``.
-        data_parallel_splits: ``[replicas + 1]`` int64 first request of each
-            replica, then the batch size, on the host.
-        prefix: Prepended to the per-replica dimensions' names. Every rollback
-            in one graph that cuts the batch needs its own.
+        data_parallel_splits: An ``int64`` host tensor of shape
+            ``[replicas + 1]``: the first request of each replica, then the
+            batch size.
+        prefix: The prefix of the per-replica dimension names. Every
+            rollback in one graph that cuts the batch needs its own.
+            Defaults to ``"rollback"``.
+
+    Returns:
+        One :class:`ReplicaAcceptInputs` per device, in device order.
 
     Raises:
-        ValueError: If the offsets and counts don't both come one per device.
+        ValueError: If ``merged_offsets_per_dev`` and
+            ``num_accepted_per_dev`` have different lengths.
     """
     if len(merged_offsets_per_dev) != len(num_accepted_per_dev):
         raise ValueError(

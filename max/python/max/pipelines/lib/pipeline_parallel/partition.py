@@ -51,13 +51,24 @@ class PartitionSpec:
 
 @runtime_checkable
 class ArchConfigWithPartitionSpec(Protocol):
-    """An architecture config whose decoder may be cut into pipeline stages."""
+    """An architecture config whose decoder may be cut into pipeline stages.
+
+    :func:`partition_spec` checks an architecture's config class against
+    this protocol with :func:`issubclass`, which passes for any class that
+    defines :meth:`construct_partition_spec`.
+    """
 
     @classmethod
     def construct_partition_spec(
         cls, huggingface_config: AutoConfig
     ) -> PartitionSpec:
         """Returns where the checkpoint's decoder may be cut.
+
+        Args:
+            huggingface_config: The checkpoint's Hugging Face config.
+
+        Returns:
+            The decoder's layer count and the layers no stage may start at.
 
         Raises:
             ValueError: If the checkpoint cannot be split into pipeline

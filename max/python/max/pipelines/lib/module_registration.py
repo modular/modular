@@ -346,11 +346,28 @@ def token_position_type(
 ) -> TensorType | None:
     """Returns a registered decoder's ``token_positions`` input type.
 
-    A decoder that sets ``token_position_dtype`` takes each ragged token's
-    absolute position, ``[total_seq_len]``. One with a
-    ``token_position_type(config, device_ref)`` classmethod declares its
-    own, such as M-RoPE's ``[3, total_seq_len]`` positions, or ``None`` for
-    a config that takes none. Its batch processor fills them.
+    The type describes
+    :attr:`~max.pipelines.lib.role_contracts.DecoderInputs.token_positions`,
+    which the decoder's batch processor fills. A
+    ``token_position_type(config, device_ref)`` classmethod on the decoder
+    takes precedence and returns the type itself, such as M-RoPE's
+    ``[3, total_seq_len]`` positions, or ``None`` for a config that takes
+    none. Otherwise a ``token_position_dtype`` attribute declares each
+    ragged token's absolute position, a ``[total_seq_len]`` tensor of that
+    dtype on ``device_ref``.
+
+    Args:
+        module_cls: The registered decoder class.
+        config: The decoder's config, passed to its ``token_position_type``
+            classmethod.
+        device_ref: The device of a ``token_position_dtype`` declaration.
+            The ``token_position_type`` classmethod receives it too and can
+            declare another device.
+
+    Returns:
+        The tensor type of the ``token_positions`` input, or ``None`` when
+        the decoder declares neither attribute or its classmethod returns
+        ``None``.
     """
     declared = getattr(module_cls, "token_position_type", None)
     if declared is not None:

@@ -52,22 +52,42 @@ _DEFAULT_BATCH_SIZE = 512
 
 @dataclass(frozen=True)
 class FreeMemory:
-    """Bounds on free device memory, in bytes.
+    """Lower and upper bounds on free device memory, in bytes.
 
-    ``lo`` is the memory known to be free and ``hi`` the most that could be.
-    They are equal when the driver measures free memory; when it can't,
-    ``lo`` is 0 and ``hi`` is the device's capacity.
+    :meth:`from_stats` reads both bounds from one device's
+    :attr:`~max.driver.Device.stats`. When the driver reports
+    ``free_memory``, both bounds equal it. When the driver reports
+    ``free_memory`` as ``None``, ``lo`` is 0 and ``hi`` is the device's
+    ``total_memory``. Adding two instances adds their bounds field by field.
     """
 
     lo: int
+    """The bytes known to be free: the driver's ``free_memory``, or 0 when
+    the driver doesn't measure it."""
+
     hi: int
+    """The most bytes that could be free: the driver's ``free_memory``, or
+    the device's ``total_memory`` when the driver doesn't measure free
+    memory."""
 
     def __add__(self, other: FreeMemory) -> FreeMemory:
         return FreeMemory(self.lo + other.lo, self.hi + other.hi)
 
     @classmethod
     def from_stats(cls, device: Device) -> FreeMemory:
-        """Reads the free-memory range from ``device.stats``."""
+        """Reads one device's free-memory bounds from its ``stats``.
+
+        Args:
+            device: The device to read.
+
+        Returns:
+            Both bounds set to the driver's ``free_memory``, or ``lo`` of 0
+            and ``hi`` of ``total_memory`` when ``free_memory`` is ``None``.
+
+        Raises:
+            RuntimeError: If the driver cannot read the device's memory
+                info.
+        """
         stats = device.stats
         free = stats["free_memory"]
         if free is None:
@@ -76,12 +96,31 @@ class FreeMemory:
 
     @classmethod
     def summed(cls, devices: Iterable[Device]) -> FreeMemory:
-        """Returns the free memory summed across ``devices``."""
+        """Returns the bounds summed across devices.
+
+        Args:
+            devices: The devices to read with :meth:`from_stats`.
+
+        Returns:
+            The sum of each device's ``lo`` and the sum of each device's
+            ``hi``, or ``FreeMemory(0, 0)`` for no devices.
+        """
         return sum((cls.from_stats(d) for d in devices), cls(0, 0))
 
     @classmethod
     def smallest(cls, devices: Iterable[Device]) -> FreeMemory:
-        """Returns the least free memory on any one of ``devices``."""
+        """Returns the smallest bounds across devices.
+
+        Takes the minimum ``lo`` and the minimum ``hi`` separately, so the
+        two bounds can come from different devices.
+
+        Args:
+            devices: The devices to read with :meth:`from_stats`.
+
+        Returns:
+            The smallest ``lo`` and the smallest ``hi`` across ``devices``,
+            or ``FreeMemory(0, 0)`` for no devices.
+        """
         ranges = [cls.from_stats(d) for d in devices]
         return cls(
             min((r.lo for r in ranges), default=0),

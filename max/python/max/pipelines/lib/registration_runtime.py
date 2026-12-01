@@ -132,9 +132,31 @@ class ConstantInputs:
 def allocate_static_buffers(
     input_types: tree.Tree[TensorType | BufferType], devices: Sequence[Device]
 ) -> tree.Tree[Buffer]:
-    """Allocates statically shaped CPU deployment buffers pinned to the GPU.
+    """Allocates a pinned host buffer for each static CPU input declaration.
 
-    A virtual export records the declarations without allocating the buffers.
+    Each buffer is a :attr:`~max.driver.Usage.STAGING` allocation for the
+    first device in ``devices``, with the declaration's shape and dtype. In
+    virtual device mode, the function allocates nothing and returns an
+    empty dict, so a virtual export records the declarations alone.
+
+    Args:
+        input_types: The tree of declarations, each a
+            :class:`~max.graph.TensorType` or :class:`~max.graph.BufferType`
+            on the CPU with positive static dimensions.
+        devices: The devices of the deployment. The first must be an
+            accelerator.
+
+    Returns:
+        A tree of the same structure as ``input_types``, with one
+        :class:`~max.driver.Buffer` per declaration, or an empty dict in
+        virtual device mode.
+
+    Raises:
+        ValueError: This includes when ``devices`` is empty or its first
+            device is the host, a declaration is not a CPU
+            :class:`~max.graph.TensorType` or :class:`~max.graph.BufferType`,
+            a dimension is not static or not positive, and the driver
+            returns an allocation that is not pinned.
     """
     if is_virtual_device_mode():
         return {}
