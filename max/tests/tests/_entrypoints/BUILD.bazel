@@ -18,6 +18,14 @@ modular_py_test(
         "MAX_SERVE_DISABLE_TELEMETRY": "True",
         "MAX_SERVE_TESTDATA": "max/tests/tests/serve/testdata",
     },
+    per_test_target_compatible_with = {
+        # Under ASan the preload library needs the sanitizer runtime, and
+        # allocator.py never preloads jemalloc when a sanitizer owns malloc.
+        "test_allocator.py": select({
+            "//:asan": ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
+    },
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//max/python/max/_entrypoints:allocator",
