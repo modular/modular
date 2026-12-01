@@ -16,7 +16,7 @@ Examples:
 
 ```mojo
 from std.net import SocketAddrV4
-from std.net.tcp import TCPListener
+from std.net.blocking import TCPListener
 
 def main() raises:
     var listener = TCPListener(bind=.v4(SocketAddrV4(.localhost, 0)))
@@ -26,9 +26,9 @@ def main() raises:
 
 from std.io import IOError
 
-from ..addr import SocketAddr
-from .._socket import Socket as _Socket
-from ..option import GettableSocketOption, ReuseAddress, SettableSocketOption
+from ...addr import SocketAddr
+from ..._socket import Socket as _Socket
+from ...option import GettableSocketOption, ReuseAddress, SettableSocketOption
 from .socket import TCPSocket
 from .stream import TCPStream
 
@@ -40,7 +40,7 @@ struct TCPListener(Movable):
 
     ```mojo
     from std.net import SocketAddrV4
-    from std.net.tcp import TCPListener
+    from std.net.blocking import TCPListener
 
     def main() raises:
         var listener = TCPListener(bind=.v4(SocketAddrV4(.localhost, 8080)))

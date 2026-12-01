@@ -17,7 +17,7 @@ Examples:
 
 ```mojo
 from std.net import SocketAddrV4
-from std.net.tcp import TCPSocket
+from std.net.blocking import TCPSocket
 from std.net.tcp.option import NoDelay
 
 def main() raises:
@@ -31,14 +31,14 @@ def main() raises:
 from std.ffi import c_int
 from std.io import IOError
 
-from ..addr import SocketAddr
-from .._socket import Socket as _Socket
-from .._sys.unix import (
+from ...addr import SocketAddr
+from ..._socket import Socket as _Socket
+from ..._sys.unix import (
     AF_INET as _AF_INET,
     AF_INET6 as _AF_INET6,
     SOCK_STREAM as _SOCK_STREAM,
 )
-from ..option import GettableSocketOption, SettableSocketOption
+from ...option import GettableSocketOption, SettableSocketOption
 from .listener import TCPListener
 from .stream import TCPStream
 
@@ -55,7 +55,7 @@ struct TCPSocket(Movable):
 
     ```mojo
     from std.net import SocketAddrV4
-    from std.net.tcp import TCPSocket
+    from std.net.blocking import TCPSocket
     from std.net.tcp.option import ReusePort
 
     def main() raises:

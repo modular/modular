@@ -14,7 +14,7 @@
 from std.ffi import c_int
 from std.io import IOError
 from std.net import IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6
-from std.net.tcp import TCPListener, TCPSocket, TCPStream
+from std.net.blocking import TCPListener, TCPSocket, TCPStream
 from std.net.tcp.option import KeepAlive, NoDelay, ReuseAddress, ReusePort
 from std.testing import (
     TestSuite,
