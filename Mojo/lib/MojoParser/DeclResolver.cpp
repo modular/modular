@@ -1733,8 +1733,19 @@ LogicalResult DeclResolver::resolve(ASTDecl &decl, DeclResolvedness howResolved,
       completeModuleScope(decl);
   }
 
-  // If decl is busted, then return failure.
   declsCurrentlyProcessing.pop();
+  // A check can resolve more structs, which can hold back more checks, so each
+  // check leaves the queue before it runs.
+  while (!checksWaitingForStructs.empty() &&
+         llvm::none_of(declsCurrentlyProcessing.stack,
+                       llvm::IsaPred<StructASTDecl>)) {
+    llvm::unique_function<void()> check =
+        std::move(checksWaitingForStructs.front());
+    checksWaitingForStructs.pop_front();
+    check();
+  }
+
+  // If decl is busted, then return failure.
   return success(!decl.isErroneous());
 }
 

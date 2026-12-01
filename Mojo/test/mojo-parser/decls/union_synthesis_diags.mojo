@@ -32,7 +32,7 @@ __union Copies(ImplicitlyCopyable):
     case list(List[Int])
 
 
-__union Generic[T: AnyType]:
+__union Generic[T: Movable]:
     # expected-error @+1 {{case 'value' has non-'Deinitable' payload type 'T'}}
     case value(Self.T)
 

@@ -4522,6 +4522,77 @@ LogicalResult EnumCaseASTDecl::resolveAndCheckRedefinition(
   return shared.getDeclResolver().resolveSignature(*this, getLoc());
 }
 
+/// Returns the traits each payload type of a non-trivial union must conform to
+/// when the union does: Deinitable, Movable, Copyable and ImplicitlyCopyable,
+/// as for a struct's field. A hand-written deinitializer, move constructor or
+/// copy constructor removes the requirement for the traits it implements, so
+/// call it before the union's special members are synthesized.
+static SmallVector<StringRef, 4>
+getTraitsRequiredOfUnionPayloads(StructASTDecl &unionDecl) {
+  SmallVector<StringRef, 4> traits;
+  StructDeclOp unionOp = unionDecl.getOp();
+  if (!unionOp.isUnion() || unionOp.isRegisterPassableTrivial())
+    return traits;
+  SharedState &shared = unionDecl.getShared();
+  if (!shared.typeHasMember(unionDecl, "__deinit__", unionDecl.getLoc()))
+    traits.push_back("Deinitable");
+  if (!lookupSpecialInit(unionDecl, SpecialFunctionKind::kMoveCtor))
+    traits.push_back("Movable");
+  if (!lookupSpecialInit(unionDecl, SpecialFunctionKind::kCopyCtor))
+    traits.append({"Copyable", "ImplicitlyCopyable"});
+  return traits;
+}
+
+/// Checks that each payload type of a union conforms to each of
+/// `traitsRequiredOfPayloads` that the union conforms to. Call it after the
+/// union's conformance tables exist: a payload type can contain the union, as
+/// `ArcPointer[Self]` does, and its conformance then depends on the union's.
+static LogicalResult
+checkUnionPayloadConformances(StructASTDecl &unionDecl,
+                              ArrayRef<EnumCaseASTDecl *> caseDecls,
+                              ArrayRef<StringRef> traitsRequiredOfPayloads) {
+  SharedState &shared = unionDecl.getShared();
+  StructDeclOp unionOp = unionDecl.getOp();
+  SmallVector<std::pair<StringRef, TypedAttr>, 4> payloadRequirements;
+  for (StringRef traitName : traitsRequiredOfPayloads) {
+    std::optional<ConstraintAttr> whereClauseForTrait =
+        unionOp.getConformanceCondition(traitName);
+    if (!whereClauseForTrait)
+      continue;
+    TypedAttr assumptions = unionDecl.getScopeAssumptions();
+    if (!isTriviallyTrueConstraint(*whereClauseForTrait))
+      assumptions = conjoinAssumptions(
+          assumptions, buildAssumptions(ArrayRef(*whereClauseForTrait),
+                                        unionDecl.getContext()));
+    payloadRequirements.push_back({traitName, assumptions});
+  }
+
+  bool hasBadPayload = false;
+  for (EnumCaseASTDecl *caseDecl : caseDecls) {
+    if (caseDecl->isErroneous())
+      continue;
+    EnumCaseOp caseOp = caseDecl->getOp();
+    ArrayAttr payloadTypes = caseOp.getPayloadTypesAttr();
+    if (!payloadTypes)
+      continue;
+    for (Type payloadType : payloadTypes.getAsValueRange<TypeAttr>()) {
+      ASTType type(payloadType);
+      for (auto &[traitName, assumptions] : payloadRequirements) {
+        if (type.conformsToBuiltinTrait(traitName, caseDecl->getLoc(), shared,
+                                        assumptions)
+                .first.isTrue())
+          continue;
+        shared.emitError(caseDecl->getLoc())
+            << "case '" << caseOp.getName() << "' has non-'" << traitName
+            << "' payload type " << type;
+        hasBadPayload = true;
+        break;
+      }
+    }
+  }
+  return failure(hasBadPayload);
+}
+
 LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   auto &resolver = shared.getDeclResolver();
   StructDeclOp structOp = getOp();
@@ -4588,6 +4659,8 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
             inserted ? nullptr : previous->second)))
       hasBadMember = true;
   }
+  SmallVector<StringRef, 4> traitsRequiredOfPayloads =
+      getTraitsRequiredOfUnionPayloads(*this);
   if (structOp.isEnumOrUnion() &&
       failed(StructEmitter(*this).synthesizeEnumMembers()))
     hasBadMember = true;
@@ -4657,10 +4730,6 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
       }
     }
   }
-
-  if (synthesizedDtorDecl)
-    StructEmitter(*this).diagnoseNonDeinitableFields(*synthesizedDtorDecl,
-                                                     *deinitableConstraint);
 
   // If the struct is RegisterPassable, check invariants imposed by it before
   // checking other decorators.  This ensures that we reject invalid
@@ -4830,6 +4899,26 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
       }
     }
   }
+
+  // Check the fields and payloads after the conformance tables exist: a field
+  // or payload type can contain this struct, as `List[Self]` does, or another
+  // struct being resolved, and its conformances then depend on theirs.
+  resolver.runOnceNoStructIsResolving(
+      [this, caseDecls = std::move(caseDecls),
+       traitsRequiredOfPayloads = std::move(traitsRequiredOfPayloads),
+       synthesizedDtorDecl, deinitableConstraint] {
+        if (isErroneous())
+          return;
+        // A bad payload leaves the union's synthesized members unusable. The
+        // union is not marked erroneous: its conformance tables exist by now,
+        // and checks against an erroneous union report more errors.
+        if (failed(checkUnionPayloadConformances(*this, caseDecls,
+                                                 traitsRequiredOfPayloads)))
+          return;
+        if (synthesizedDtorDecl)
+          StructEmitter(*this).diagnoseNonDeinitableFields(
+              *synthesizedDtorDecl, *deinitableConstraint);
+      });
 
   return success();
 }
@@ -5057,39 +5146,24 @@ LogicalResult EnumCaseASTDecl::resolveSignature(Lexer &lexer) {
   }
 
   // A trivial union is copied bit for bit and never destroyed, so each payload
-  // type must be TrivialRegisterPassable instead of meeting the requirements
-  // below.
+  // type must be TrivialRegisterPassable. A non-trivial union's payload types
+  // are checked against its lifecycle traits by
+  // `checkUnionPayloadConformances`, once the union's conformance tables exist.
   bool isTrivial = enumDecl.getOp().isRegisterPassableTrivial();
 
-  // A payload type must conform to each of Deinitable, Movable, Copyable and
-  // ImplicitlyCopyable that the union conforms to, as a struct's field must. A
-  // hand-written deinitializer, move constructor or copy constructor removes
-  // the requirement for the traits it implements. A RegisterPassable union is
-  // passed in registers, payload included, so each payload type must be
-  // RegisterPassable too.
-  SmallVector<std::pair<StringRef, TypedAttr>, 5> payloadRequirements;
-  if (!isTrivial) {
-    SmallVector<StringRef, 5> traitsRequiredOfPayloads;
-    if (!shared.typeHasMember(enumDecl, "__deinit__", enumDecl.getLoc()))
-      traitsRequiredOfPayloads.push_back("Deinitable");
-    if (!lookupSpecialInit(enumDecl, SpecialFunctionKind::kMoveCtor))
-      traitsRequiredOfPayloads.push_back("Movable");
-    if (!lookupSpecialInit(enumDecl, SpecialFunctionKind::kCopyCtor))
-      traitsRequiredOfPayloads.append({"Copyable", "ImplicitlyCopyable"});
-    traitsRequiredOfPayloads.push_back("RegisterPassable");
-    for (StringRef traitName : traitsRequiredOfPayloads) {
-      std::optional<ConstraintAttr> whereClauseForTrait =
-          enumDecl.getOp().getConformanceCondition(traitName);
-      if (!whereClauseForTrait)
-        continue;
+  // A RegisterPassable union is passed in registers, payload included, so each
+  // payload type must be RegisterPassable too.
+  std::optional<TypedAttr> registerPassableAssumptions;
+  if (!isTrivial)
+    if (std::optional<ConstraintAttr> whereClause =
+            enumDecl.getOp().getConformanceCondition("RegisterPassable")) {
       TypedAttr assumptions = enumDecl.getScopeAssumptions();
-      if (!isTriviallyTrueConstraint(*whereClauseForTrait))
+      if (!isTriviallyTrueConstraint(*whereClause))
         assumptions = conjoinAssumptions(
-            assumptions, buildAssumptions(ArrayRef(*whereClauseForTrait),
-                                          enumDecl.getContext()));
-      payloadRequirements.push_back({traitName, assumptions});
+            assumptions,
+            buildAssumptions(ArrayRef(*whereClause), enumDecl.getContext()));
+      registerPassableAssumptions = assumptions;
     }
-  }
 
   TraitType movableTrait =
       shared.lookupBuiltinTraitType("Movable", enumDecl.getLoc());
@@ -5150,17 +5224,16 @@ LogicalResult EnumCaseASTDecl::resolveSignature(Lexer &lexer) {
       if (failed(checkBinding(typeExpr, type, type, trivialTrait,
                               "TrivialRegisterPassable")))
         return failure();
-    } else {
-      for (auto &[traitName, assumptions] : payloadRequirements) {
-        if (type.conformsToBuiltinTrait(traitName, typeExpr->getLoc(), shared,
-                                        assumptions)
-                .first.isTrue())
-          continue;
-        shared.emitError(typeExpr->getLoc())
-            << "case '" << caseName << "' has non-'" << traitName
-            << "' payload type " << type << typeExpr->getRange();
-        return failure();
-      }
+    } else if (registerPassableAssumptions &&
+               !type.conformsToBuiltinTrait("RegisterPassable",
+                                            typeExpr->getLoc(), shared,
+                                            *registerPassableAssumptions)
+                    .first.isTrue()) {
+      shared.emitError(typeExpr->getLoc())
+          << "case '" << caseName
+          << "' has non-'RegisterPassable' payload type " << type
+          << typeExpr->getRange();
+      return failure();
     }
     // The case's constructor moves the payload into the union, so a payload
     // type must be Movable even in a union that is not. The constructor passes
