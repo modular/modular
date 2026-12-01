@@ -76,14 +76,14 @@ static TraitDeclOp fieldConditionallyConformsToBuiltin(ASTType fieldType,
 // FunctionEmitter
 //===----------------------------------------------------------------------===//
 
-static FnOp
-createFunction(ASTDecl &parent, StringRef name, ArrayRef<ParamDeclAttr> params,
-               PogListAttr paramListAttrs, ArrayRef<Type> argTypes,
-               ArrayRef<ArgConvention> argConventions, PogListAttr argListAttrs,
-               Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
-               ImplicitLocOpBuilder &builder, FnEffects fnEffects,
-               StringRef suffix, bool synthetic, InlineLevel inlineLevel,
-               bool isUnsafeNestedOriginsReadOnly = false) {
+static FnOp createFunction(
+    ASTDecl &parent, StringRef name, ArrayRef<ParamDeclAttr> params,
+    PogListAttr paramListAttrs, ArrayRef<Type> argTypes,
+    ArrayRef<ArgConvention> argConventions, PogListAttr argListAttrs,
+    Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
+    ImplicitLocOpBuilder &builder, FnEffects fnEffects, StringRef suffix,
+    bool synthetic, InlineLevel inlineLevel,
+    NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted) {
   MLIRContext *ctx = parent.getContext();
   SharedState &shared = parent.getShared();
 
@@ -142,7 +142,7 @@ createFunction(ASTDecl &parent, StringRef name, ArrayRef<ParamDeclAttr> params,
       argListAttrs.getContext(), numImplicitOriginDecls,
       getOriginsAccessibleByParams(paramListAttrs, params, shared,
                                    /*captureOrigins=*/nullptr),
-      /*definesInteriorOrigins=*/false, isUnsafeNestedOriginsReadOnly);
+      /*definesInteriorOrigins=*/false, nestedOriginAccess);
   FunctionType functionType =
       builder.getFunctionType(adjustedArgTypes, {adjustedResultType});
   Location location = shared.translateLocation(loc);
@@ -208,11 +208,11 @@ std::pair<FnOp, DefASTDecl *> FunctionEmitter::synthesizeFunction(
     Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
     ImplicitLocOpBuilder &builder, FnEffects fnEffects, StringRef suffix,
     bool synthetic, InlineLevel inlineLevel,
-    bool isUnsafeNestedOriginsReadOnly) {
-  FnOp funcOp = createFunction(
-      parent, name, params, paramListAttrs, argTypes, argConventions,
-      argListAttrs, resultType, specialFnID, loc, builder, fnEffects, suffix,
-      synthetic, inlineLevel, isUnsafeNestedOriginsReadOnly);
+    NestedOriginAccess nestedOriginAccess) {
+  FnOp funcOp = createFunction(parent, name, params, paramListAttrs, argTypes,
+                               argConventions, argListAttrs, resultType,
+                               specialFnID, loc, builder, fnEffects, suffix,
+                               synthetic, inlineLevel, nestedOriginAccess);
 
   // Return null if the function already exists with the same signature.
   if (!funcOp)

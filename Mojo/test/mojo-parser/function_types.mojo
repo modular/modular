@@ -274,10 +274,22 @@ def decorated_nested_origins_read_only(x: Int):
     pass
 
 
+@__unsafe_nested_origins_read_none
+def decorated_nested_origins_read_none(x: Int):
+    pass
+
+
 # CHECK-LABEL: lit.fn @"explicit_nested_origins_read_only
 # CHECK-SAME: no_nested_origin_exclusivity
 def explicit_nested_origins_read_only(x: Int)
     __accesses("__unsafe_nested_origins_read_only"):
+    pass
+
+
+# CHECK-LABEL: lit.fn @"explicit_nested_origins_read_none
+# CHECK-SAME: no_nested_origin_access
+def explicit_nested_origins_read_none(x: Int)
+    __accesses("__unsafe_nested_origins_read_none"):
     pass
 
 
@@ -444,6 +456,7 @@ comptime ConstrainedNestedOriginsReadOnly = def[N: Int](
 def test_nested_origins_read_only_function_conversions():
     # A function with the read-only promise converts to an unrestricted type.
     comptime unrestricted: def(Int) thin = decorated_nested_origins_read_only
+    comptime unrestricted_none: def(Int) thin = decorated_nested_origins_read_none
     # The decorator and signature clause carry the same function-type promise.
     comptime decorated: def(Int) thin __accesses(
         "__unsafe_nested_origins_read_only"
@@ -451,6 +464,16 @@ def test_nested_origins_read_only_function_conversions():
     comptime explicit: def(Int) thin __accesses(
         "__unsafe_nested_origins_read_only"
     ) = explicit_nested_origins_read_only
+    # No nested access is narrower than read-only access.
+    comptime none_as_read_only: def(Int) thin __accesses(
+        "__unsafe_nested_origins_read_only"
+    ) = decorated_nested_origins_read_none
+    comptime decorated_none: def(Int) thin __accesses(
+        "__unsafe_nested_origins_read_none"
+    ) = decorated_nested_origins_read_none
+    comptime explicit_none: def(Int) thin __accesses(
+        "__unsafe_nested_origins_read_none"
+    ) = explicit_nested_origins_read_none
 
 
 # // -----

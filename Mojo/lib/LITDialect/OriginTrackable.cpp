@@ -282,8 +282,8 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
           {formalOrigin, origin, isArgumentOrigin, argumentIndex, value});
   };
 
-  bool nestedOriginsReadOnly =
-      signature.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly();
+  NestedOriginAccess nestedOriginAccess =
+      signature.getFnOriginMetadata().getNestedOriginAccess();
   // Derive the default storage and embedded-origin accesses for one operand
   // from its convention and value type.
   auto addValueAccesses = [&](Value value, size_t argumentIndex,
@@ -328,10 +328,12 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
                           ? refType.getElementType()
                           : value.getType();
     for (TypedAttr origin : originFinder.findOriginsIn(nestedType)) {
+      if (nestedOriginAccess == NestedOriginAccess::ReadNone)
+        continue;
       TypedAttr formalOrigin = getFormalOrigin(origin);
       if ((isa<RefPackType>(value.getType()) &&
            convention != ArgConvention::Mut) ||
-          nestedOriginsReadOnly)
+          nestedOriginAccess == NestedOriginAccess::ReadOnly)
         origin = OriginMutCastAttr::get(origin, false);
       addAccess(formalOrigin, origin, argumentIndex, value,
                 /*isArgumentOrigin=*/false);
@@ -630,8 +632,8 @@ void OperationEffects::analyzeCallOp(Operation &op) {
   // EffectiveCallAccesses applies this decorator to argument accesses below.
   // Apply it separately to captures when adding them at the end.
   auto originMetadata = cast<FnOriginMetadataAttr>(signature.getMetadata());
-  bool originsAccessesAreReadOnly =
-      originMetadata.getIsUnsafeNestedOriginsReadOnly();
+  NestedOriginAccess nestedOriginAccess =
+      originMetadata.getNestedOriginAccess();
   auto accessSets = originMetadata.getAccessSets();
   bool hasAccessRefinements = !accessSets.empty();
 
@@ -693,7 +695,9 @@ void OperationEffects::analyzeCallOp(Operation &op) {
     // embedded in the argument type.
     Type argType = RefType::stripRefConvention(arg.getType(), conv);
     for (TypedAttr origin : originFinder.findOriginsIn({argType})) {
-      if (originsAccessesAreReadOnly)
+      if (nestedOriginAccess == NestedOriginAccess::ReadNone)
+        continue;
+      if (nestedOriginAccess == NestedOriginAccess::ReadOnly)
         origin = OriginMutCastAttr::get(origin, false);
       origins.push_back({origin, arg});
     }
@@ -749,9 +753,10 @@ void OperationEffects::analyzeCallOp(Operation &op) {
         // in its type. The element convention of the callee decides if they
         // are mutated. A `mut` pack of the caller can go into a `read` pack.
         operands.push_back({elt, OperandEffect::regUse});
-        if (!hasAccessRefinements) {
+        if (!hasAccessRefinements &&
+            nestedOriginAccess != NestedOriginAccess::ReadNone) {
           for (TypedAttr origin : originFinder.findOriginsIn({refPackType})) {
-            if (originsAccessesAreReadOnly ||
+            if (nestedOriginAccess == NestedOriginAccess::ReadOnly ||
                 argConvention != ArgConvention::Mut)
               origin = OriginMutCastAttr::get(origin, false);
             origins.push_back({origin, elt});
@@ -840,7 +845,9 @@ void OperationEffects::analyzeCallOp(Operation &op) {
   // The callee may also access origins from its capture set.
   for (TypedAttr origin :
        originFinder.findOriginsIn({}, signature.getCaptureOrigins())) {
-    if (originsAccessesAreReadOnly)
+    if (nestedOriginAccess == NestedOriginAccess::ReadNone)
+      continue;
+    if (nestedOriginAccess == NestedOriginAccess::ReadOnly)
       origin = OriginMutCastAttr::get(origin, false);
     origins.push_back({origin, Value()});
   }

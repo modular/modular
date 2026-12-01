@@ -322,8 +322,8 @@ public:
   /// absence of any abi annotation.
   bool hasExplicitABI = false;
   ExprNode *thrownTypeExpr = nullptr;
-  /// Whether the legacy unchecked nested-origin access promise was specified.
-  bool isUnsafeNestedOriginsReadOnly = false;
+  /// The unchecked access promise for origins nested in argument values.
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
   /// Explicit origin accesses that replace an argument's default access set.
   SmallVector<ParsedOriginAccess> refinedAccesses;
 
@@ -412,8 +412,8 @@ public:
   /// This is an optional origin set parameter, representing the origins of
   /// the function captures.
   TypedAttr captureOrigins;
-  /// Whether `@__unsafe_nested_origins_read_only` was specified.
-  bool isUnsafeNestedOriginsReadOnly = false;
+  /// The unchecked access promise for origins nested in argument values.
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
   /// Whether the function has an explicitly declared return type containing an
   /// interior origin, so calls establish those interior origins.
   bool definesInteriorOrigins = false;

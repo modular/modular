@@ -223,6 +223,20 @@ def nested_mutability_disabled2(mut a: String, b: String):
     pass
 
 
+@__unsafe_nested_origins_read_only
+def read_pointer_and_mutate_value[origin: MutOrigin](
+    ptr: Pointer[Int, origin], mut value: Int
+):
+    pass
+
+
+@__unsafe_nested_origins_read_none
+def ignore_pointer_and_mutate_value[origin: MutOrigin](
+    ptr: Pointer[Int, origin], mut value: Int
+):
+    pass
+
+
 def test_nested_mutability_disabled():
     var value: String
     nested_mutability_disabled1(value, value)
@@ -230,6 +244,13 @@ def test_nested_mutability_disabled():
     # expected-error @below {{aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'nested_mutability_disabled2' call}}
     # expected-note @below {{'origin_of(value)' value is passed through aliasing 'imm' argument}}
     nested_mutability_disabled2(value, value)
+
+    var pointee = 0
+    var ptr = Pointer(to=pointee)
+    # expected-error @below {{aliasing values passed immutably to 'ptr' argument and passed mutably to 'value' argument in 'read_pointer_and_mutate_value' call}}
+    # expected-note @below {{'origin_of(pointee)' value is passed through aliasing 'mut' argument 'value'}}
+    read_pointer_and_mutate_value(ptr, pointee)
+    ignore_pointer_and_mutate_value(ptr, pointee)
 
 
 @__unsafe_nested_origins_read_only

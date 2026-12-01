@@ -118,16 +118,14 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     "size_t":$numImplicitOriginDecls,
     "TypedAttr":$captureOrigins,
     OptionalParameter<"bool">:$definesInteriorOrigins,
-    // TODO: Generalize this to a set of origin parameters that are guaranteed
-    // to not be dereferenced.
-    OptionalParameter<"bool">:$isUnsafeNestedOriginsReadOnly,
+    OptionalParameter<"NestedOriginAccess">:$nestedOriginAccess,
     OptionalArrayRefParameter<"OriginAccessSetAttr">:$accessSets
   );
   let assemblyFormat = [{
     `<` $numImplicitOriginDecls
     `` custom<CaptureOrigins>($captureOrigins)
     (`,` $definesInteriorOrigins^
-      (`,` $isUnsafeNestedOriginsReadOnly^)? )?
+      (`,` $nestedOriginAccess^)? )?
     (`:` `accesses` `=` `[` $accessSets^ `]`)?
     `>`
   }];
@@ -138,7 +136,7 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     AttrBuilder<(ins "size_t":$numImplicitOriginDecls,
                      "TypedAttr":$captureOrigins,
                      "bool":$definesInteriorOrigins,
-                     "bool":$isUnsafeNestedOriginsReadOnly,
+                     "NestedOriginAccess":$nestedOriginAccess,
                      CArg<"ArrayRef<OriginAccessSetAttr>", "{}">:$accessSets)>,
   ];
 

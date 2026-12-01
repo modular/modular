@@ -611,10 +611,12 @@ void LIT::printFnType(AsmPrinter &p, FuncType signature) {
   }
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  if (metadata.getIsUnsafeNestedOriginsReadOnly()) {
+  if (metadata.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
     if (signature.getDefinesInteriorOrigins())
       p << ' ';
-    p << "no_nested_origin_exclusivity";
+    p << (metadata.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
+              ? "no_nested_origin_exclusivity"
+              : "no_nested_origin_access");
   }
 
   PogListAttr argListAttr = signature.getArgListAttrs();

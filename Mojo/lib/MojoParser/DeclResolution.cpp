@@ -856,8 +856,9 @@ private:
                        IREmitter &emitter);
   void applyAlwaysInline(SMLoc decoratorLoc, const CallNode *node);
   void applyInline(SMLoc decoratorLoc, const CallNode *node);
-  void applyUnsafeNestedOriginsReadOnly(ExprNode *decorator,
-                                        const CallNode *callNode);
+  void applyUnsafeNestedOriginAccess(NestedOriginAccess access,
+                                     ExprNode *decorator,
+                                     const CallNode *callNode);
 
   /// Set the function's inline spec, diagnosing a second inline decorator that
   /// disagrees with the one already applied.
@@ -991,7 +992,11 @@ LogicalResult FnSigDecorators::applyOne(ExprNode *decorator) {
         << "' closures are no longer supported; remove the decorator and "
            "declare the captures in a capture list like '{var}' or '{mut x}'";
   } else if (spelling == "__unsafe_nested_origins_read_only") {
-    applyUnsafeNestedOriginsReadOnly(decorator, callNode);
+    applyUnsafeNestedOriginAccess(NestedOriginAccess::ReadOnly, decorator,
+                                  callNode);
+  } else if (spelling == "__unsafe_nested_origins_read_none") {
+    applyUnsafeNestedOriginAccess(NestedOriginAccess::ReadNone, decorator,
+                                  callNode);
   } else if (spelling == "__allow_legacy_custom_self_type") {
     applyArgumentless(spelling, callNode,
                       [&]() { tcSignature.allowCustomSelfType = true; });
@@ -1411,11 +1416,19 @@ void FnSigDecorators::applyArgumentless(StringRef spelling,
                                 << FixIt::remove(callNode->getRange());
 }
 
-// Handle the @__unsafe_nested_origins_read_only decorator.
-void FnSigDecorators::applyUnsafeNestedOriginsReadOnly(
-    ExprNode *decorator, const CallNode *callNode) {
-  applyArgumentless("__unsafe_nested_origins_read_only", callNode, [&]() {
-    tcSignature.isUnsafeNestedOriginsReadOnly = true;
+// Handle the unsafe nested-origin access decorators.
+void FnSigDecorators::applyUnsafeNestedOriginAccess(NestedOriginAccess access,
+                                                    ExprNode *decorator,
+                                                    const CallNode *callNode) {
+  assert(access != NestedOriginAccess::Unrestricted &&
+         "expected a nested-origin access promise");
+  StringRef spelling = access == NestedOriginAccess::ReadOnly
+                           ? "__unsafe_nested_origins_read_only"
+                           : "__unsafe_nested_origins_read_none";
+  applyArgumentless(spelling, callNode, [&]() {
+    if (static_cast<unsigned>(access) >
+        static_cast<unsigned>(tcSignature.nestedOriginAccess))
+      tcSignature.nestedOriginAccess = access;
 
     // Traits do not expose a concrete Self layout, so a conforming type may
     // have nested origins even when the trait signature does not show any.
@@ -1455,8 +1468,11 @@ void FnSigDecorators::applyUnsafeNestedOriginsReadOnly(
       return;
 
     auto diag = emitWarning(decorator->getLoc())
-                << "nested-origins read-only decorator has no effect because "
-                   "this method has no nested origins; remove the decorator";
+                << (access == NestedOriginAccess::ReadOnly
+                        ? "nested-origins read-only decorator"
+                        : "nested-origins no-access decorator")
+                << " has no effect because this method has no nested origins; "
+                   "remove the decorator";
     diag.addFixIt(getFixItToRemoveDecorator(decorator));
   });
 }
@@ -1966,15 +1982,15 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   SmallVector<PogMetadataAttr> argPogs(
       functionType.getNumInputs(),
       PogMetadataAttr::get(StringAttr::get(ctx), PassingKind::PosOnly));
-  auto provisionalSig = GeneratorType::get(
-      {},
-      FuncType::get(
-          functionType,
-          FnOriginMetadataAttr::get(ctx, 0, OriginSetAttr::get(ctx, {}),
-                                    /*definesInteriorOrigins=*/false,
-                                    /*isUnsafeNestedOriginsReadOnly=*/false),
-          PogListAttr::get(ctx, argPogs)),
-      PogListAttr::get(ctx));
+  auto provisionalSig =
+      GeneratorType::get({},
+                         FuncType::get(functionType,
+                                       FnOriginMetadataAttr::get(
+                                           ctx, 0, OriginSetAttr::get(ctx, {}),
+                                           /*definesInteriorOrigins=*/false,
+                                           NestedOriginAccess::Unrestricted),
+                                       PogListAttr::get(ctx, argPogs)),
+                         PogListAttr::get(ctx));
   StringAttr emptyStr = StringAttr::get(ctx, "");
   StringAttr baseName = StringAttr::get(
       ctx, ("`lambda_" + Twine(anonymousClosureCounter++)).str());

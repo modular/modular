@@ -38,6 +38,9 @@ def consume(var a: MemExample): pass
 
 def no_access(a: MemExample) __accesses(none a): pass
 
+@__unsafe_nested_origins_read_none
+def no_nested_access[origin: Origin](ptr: Pointer[MemExample, origin]): pass
+
 struct MemPair(Movable where False):
   var a: MemExample
   var b: MemExample
@@ -83,6 +86,17 @@ def no_access_is_not_a_lifetime_use():
   # CHECK-NEXT: [[IMM:%.*]] = lit.ref.immut %value
   # CHECK-NEXT: lit.call {{.*}}no_access{{.*}}([[IMM]])
   no_access(value)
+
+# CHECK-LABEL: lit.fn @"nested_no_access_is_not_a_lifetime_use
+def nested_no_access_is_not_a_lifetime_use():
+  var value = MemExample()
+  # CHECK: %value = lit.var.decl
+  # CHECK: lit.call {{.*}}MemExample::@"__init__{{.*}}(%value)
+  var ptr = Pointer(to=value)
+  # CHECK: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%value)
+  # CHECK-NEXT: lit.var.lifetime.end %value
+  # CHECK: lit.call {{.*}}no_nested_access{{.*}}({{.*}})
+  no_nested_access(ptr)
 
 # CHECK-LABEL: lit.fn @"destructors
 # CHECK-SAME: (%arg0: !lit.ref<!MemExample, mut {{.*}}> owned_in_mem)

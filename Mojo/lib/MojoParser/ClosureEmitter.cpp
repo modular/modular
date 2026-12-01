@@ -472,8 +472,7 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
       ctx, oldFnMetadata.getNumImplicitOriginDecls(),
       oldFnMetadata.getCaptureOrigins(),
       oldFnMetadata.getDefinesInteriorOrigins(),
-      oldFnMetadata.getIsUnsafeNestedOriginsReadOnly(),
-      oldFnMetadata.getAccessSets());
+      oldFnMetadata.getNestedOriginAccess(), oldFnMetadata.getAccessSets());
   return FuncTypeGeneratorType::get(
       sig.getInputParamTypes(),
       FunctionType::get(ctx, signatureInputs, sig.getResults()), argConventions,
@@ -925,7 +924,7 @@ static FnTypeGeneratorType prependImplicitOriginDecl(FnTypeGeneratorType sig) {
   FnOriginMetadataAttr newMeta = FnOriginMetadataAttr::get(
       sig.getContext(), oldMeta.getNumImplicitOriginDecls() + 1,
       oldMeta.getCaptureOrigins(), oldMeta.getDefinesInteriorOrigins(),
-      oldMeta.getIsUnsafeNestedOriginsReadOnly(), oldMeta.getAccessSets());
+      oldMeta.getNestedOriginAccess(), oldMeta.getAccessSets());
   return FnTypeGeneratorType::get(sig.getInputParamTypes(), sig.getValues(),
                                   sig.getArgConventions(), sig.getFnEffects(),
                                   newMeta, sig.getParamListAttrs(),
@@ -1849,16 +1848,15 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
   argNames.push_back(StringAttr::get(ctx, "self"));
   argPassingKinds.push_back(PassingKind::Implicit);
 
-  // The initializer only stores the captures; it never accesses memory through
-  // them. Mark it `@__unsafe_nested_origins_read_only` so that closure can
-  // capture the same origin multiple times.
+  // The initializer does not mutate memory through its captures. Mark it
+  // read-only so that a closure can capture the same origin multiple times.
   builder.setInsertionPointToEnd(&structOp.getFields().front());
   auto [initFnOp, initDecl] = synthesizeFunction(
       structDecl, initName, {}, PogListAttr::get(ctx), initArgumentTypes,
       argConventions, PogListAttr::get(ctx, argNames, argPassingKinds),
       NoneType::get(ctx), SpecialFunctionKind::kInit, smLoc, builder,
       /*fnEffects=*/{}, /*suffix=*/"", /*synthetic=*/true,
-      InlineLevel::Automatic, /*isUnsafeNestedOriginsReadOnly=*/true);
+      InlineLevel::Automatic, NestedOriginAccess::ReadOnly);
 
   // Generate the constructor body.
   if (initFnOp) {

@@ -125,12 +125,14 @@ return from the current function?).
 This is used in Coroutines (presumably to store capture origins), but it looks
 like it may be useful for storing collections of references.
 
-### Nested-origin read-only decorator
+### Nested-origin access decorators
 
 `@__unsafe_nested_origins_read_only` promises that a function does not mutate
-origins nested inside its arguments or captured values. For example, a
-`Pointer[Int, origin]` passed by value contains `origin`; the pointer value is
-the argument, while its pointee is reached through a nested origin.
+origins nested inside its arguments or captured values.
+`@__unsafe_nested_origins_read_none` promises that the function does not even
+read through those origins. For example, a `Pointer[Int, origin]` passed by
+value contains `origin`; the pointer value is the argument, while its pointee
+is reached through a nested origin.
 
 The promise is part of the function type. At a call, the compiler treats these
 nested origins as read-only for exclusivity checking and does not invalidate
@@ -147,8 +149,17 @@ The compiler does not verify the function body. The decorator exists for
 compiler builtins and implementation patterns that cannot yet express their
 effects with precise `__accesses` clauses.
 
+The no-access form is useful when a function only manipulates a pointer or
+other reference-carrying value:
+
+```mojo
+@__unsafe_nested_origins_read_none
+def address[origin: Origin](ptr: Pointer[Int, origin]) -> Int:
+    return Int(ptr)
+```
+
 > [!WARNING]
-> The unsafe decorator is a contract, not an escape from origin checking.
+> The unsafe decorators are contracts, not an escape from origin checking.
 > Breaking the promise can let the caller retain aliases or interior
 > references across a mutation that should have invalidated them.
 
@@ -161,11 +172,11 @@ def invalid_promise[origin: MutOrigin](ptr: Pointer[Int, origin]):
     ptr[] = 0  # The compiler trusts the false read-only promise.
 ```
 
-The decorator does not mean that the function is pure, that it performs no
-writes, or that every value reachable by unsafe or untracked means becomes
-immutable. It refines only the modeled accesses to nested origins and
-parametric `ref` arguments. It does not narrow direct `mut` access, direct
-mutable captures, result slots, owned arguments, or local storage.
+The decorators do not mean that a function is pure, that it performs no writes,
+or that every value reachable by unsafe or untracked means becomes immutable.
+They refine only the modeled accesses to nested origins and parametric `ref`
+arguments. They do not narrow direct `mut` access, direct mutable captures,
+result slots, owned arguments, or local storage.
 
 ### The backing allocator(s) for `pop.aligned_alloc` and `pop.global_alloc`
 

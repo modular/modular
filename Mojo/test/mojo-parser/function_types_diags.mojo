@@ -56,6 +56,26 @@ def legacy_nested_origins_read_only(x: Int):
     pass
 
 
+@__unsafe_nested_origins_read_none
+def nested_origins_read_none(x: Int):
+    pass
+
+
+# expected-note @below {{function declared here}}
+def requires_nested_origins_read_none(
+    f: def(Int) thin __accesses("__unsafe_nested_origins_read_none"),
+):
+    pass
+
+
+def test_nested_origins_read_none_conversion():
+    # expected-error @below {{function may access nested origins}}
+    requires_nested_origins_read_none(may_mutate_nested_origins)
+    # expected-error @below {{function may access nested origins}}
+    requires_nested_origins_read_none(legacy_nested_origins_read_only)
+    requires_nested_origins_read_none(nested_origins_read_none)
+
+
 struct AccessSubtypePoint:
     var x: Int
     var y: Int
@@ -159,6 +179,11 @@ struct NoNestedOrigins:
     # expected-warning @below {{nested-origins read-only decorator has no effect because this method has no nested origins; remove the decorator}}
     @__unsafe_nested_origins_read_only
     def example3[o: Origin](ref self, ref [o] arg: Int):
+        pass
+
+    # expected-warning @below {{nested-origins no-access decorator has no effect because this method has no nested origins; remove the decorator}}
+    @__unsafe_nested_origins_read_none
+    def example_none(self):
         pass
 
     # No warning, there is a nested origin in the pointer.

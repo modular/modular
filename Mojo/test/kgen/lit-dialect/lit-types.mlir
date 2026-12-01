@@ -69,6 +69,16 @@ kgen.generator @return_sig() -> !lit.generator<<index, index = *(0,0)>() -> ()> 
   hlcf.unreachable
 }
 
+// CHECK-LABEL: @nested_origin_access
+// CHECK-SAME: !lit.generator<no_nested_origin_exclusivity() -> ()>
+// CHECK-SAME: !lit.generator<no_nested_origin_access() -> ()>
+kgen.generator @nested_origin_access(
+  %read_only: !lit.generator<no_nested_origin_exclusivity() -> ()>,
+  %none: !lit.generator<no_nested_origin_access() -> ()>
+) {
+  hlcf.return
+}
+
 // CHECK-LABEL: @return_specialized_access_sig
 // CHECK-SAME: accesses[(imm #lit.origin.field<
 kgen.generator @return_specialized_access_sig() -> !lit.generator<

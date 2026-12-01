@@ -5552,8 +5552,7 @@ ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
   auto pogList = PogListAttr::get(ctx, argPogs);
   auto metadata = FnOriginMetadataAttr::get(
       ctx, /*numImplicitOriginDecls=*/0, OriginSetAttr::get(ctx, {}),
-      /*definesInteriorOrigins=*/false,
-      /*isUnsafeNestedOriginsReadOnly=*/false);
+      /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
   auto funcSig = FuncType::get(valueTypes, metadata, pogList);
   FnTypeGeneratorType signatureType = GeneratorType::get(
       /*inputParamTypes=*/{}, funcSig, PogListAttr::get(ctx));

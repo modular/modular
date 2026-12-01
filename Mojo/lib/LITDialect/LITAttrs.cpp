@@ -114,20 +114,19 @@ FnOriginMetadataAttr FnOriginMetadataAttr::get(MLIRContext *context) {
       context, /*numImplicitOriginDecls=*/0,
       /*captureOrigins=*/OriginSetAttr::get(context, {}),
       /*definesInteriorOrigins=*/false,
-      /*isUnsafeNestedOriginsReadOnly=*/false,
+      /*nestedOriginAccess=*/NestedOriginAccess::Unrestricted,
       /*accessSets=*/{});
 }
 
 FnOriginMetadataAttr
 FnOriginMetadataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
                           TypedAttr captureOrigins, bool definesInteriorOrigins,
-                          bool isUnsafeNestedOriginsReadOnly,
+                          NestedOriginAccess nestedOriginAccess,
                           ArrayRef<OriginAccessSetAttr> accessSets) {
   if (!captureOrigins)
     captureOrigins = OriginSetAttr::get(ctx, {});
   return Base::get(ctx, numImplicitOriginDecls, captureOrigins,
-                   definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-                   accessSets);
+                   definesInteriorOrigins, nestedOriginAccess, accessSets);
 }
 
 SmallVector<VariadicKind>
@@ -210,7 +209,7 @@ FnOriginMetadataAttr::addCaptureOrigins(TypedAttr origins) {
       OriginSetUnionAttr::get(origins, type)};
   return get(getContext(), getNumImplicitOriginDecls(),
              OriginSetAttr::get(getContext(), originUnion),
-             getDefinesInteriorOrigins(), getIsUnsafeNestedOriginsReadOnly(),
+             getDefinesInteriorOrigins(), getNestedOriginAccess(),
              getAccessSets());
 }
 
@@ -239,8 +238,7 @@ bool FnOriginMetadataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
 
   return getNumImplicitOriginDecls() == other.getNumImplicitOriginDecls() &&
          getCaptureOrigins() == other.getCaptureOrigins() &&
-         getIsUnsafeNestedOriginsReadOnly() ==
-             other.getIsUnsafeNestedOriginsReadOnly() &&
+         getNestedOriginAccess() == other.getNestedOriginAccess() &&
          getDefinesInteriorOrigins() == other.getDefinesInteriorOrigins() &&
          getAccessSets() == other.getAccessSets();
 }

@@ -1297,8 +1297,11 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
   }
   bool definesInteriorOrigins =
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
-  bool isUnsafeNestedOriginsReadOnly =
-      succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity"));
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
+  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
+    nestedOriginAccess = NestedOriginAccess::ReadOnly;
+  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
+    nestedOriginAccess = NestedOriginAccess::ReadNone;
 
   SmallVector<StringAttr> argNames;
   SmallVector<TypedAttr> defaultValues;
@@ -1356,9 +1359,9 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
   auto pogList = PogListAttr::get(ctx, argNames, argPassingKinds, argVariadics,
                                   defaultValues, origVariadicConvention,
                                   /*bodyConstraints=*/{});
-  auto metadata = FnOriginMetadataAttr::get(
-      ctx, numOriginDecls, captureOrigins, definesInteriorOrigins,
-      isUnsafeNestedOriginsReadOnly, accessSets);
+  auto metadata = FnOriginMetadataAttr::get(ctx, numOriginDecls, captureOrigins,
+                                            definesInteriorOrigins,
+                                            nestedOriginAccess, accessSets);
   signature =
       FuncType::getChecked([&] { return p.emitError(startLoc); }, functionType,
                            argConventions, effects, metadata, pogList);
@@ -1508,7 +1511,7 @@ FuncType FuncType::getWithCaptureOrigins(TypedAttr origins) {
   return getWithMetadata(
       FnOriginMetadataAttr::get(getContext(), getNumImplicitOriginDecls(),
                                 origins, getDefinesInteriorOrigins(),
-                                metadata.getIsUnsafeNestedOriginsReadOnly(),
+                                metadata.getNestedOriginAccess(),
                                 metadata.getAccessSets()),
       getArgListAttrs());
 }

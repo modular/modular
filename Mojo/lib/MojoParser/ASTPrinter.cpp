@@ -1720,8 +1720,12 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
       }
     }
     os << ')';
-  } else if (originMetadata.getIsUnsafeNestedOriginsReadOnly()) {
+  } else if (originMetadata.getNestedOriginAccess() ==
+             NestedOriginAccess::ReadOnly) {
     os << " __accesses(\"__unsafe_nested_origins_read_only\")";
+  } else if (originMetadata.getNestedOriginAccess() ==
+             NestedOriginAccess::ReadNone) {
+    os << " __accesses(\"__unsafe_nested_origins_read_none\")";
   }
 }
 

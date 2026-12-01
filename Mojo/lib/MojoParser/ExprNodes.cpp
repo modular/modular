@@ -5087,7 +5087,7 @@ AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   argList.resultArg = resultArg;
   argList.effects = effects;
   argList.isThin = isThin;
-  argList.isUnsafeNestedOriginsReadOnly = isUnsafeNestedOriginsReadOnly;
+  argList.nestedOriginAccess = nestedOriginAccess;
   argList.refinedAccesses = llvm::to_vector(refinedAccesses);
   argList.isParsingClosure = !isThin;
   argList.thrownTypeExpr = const_cast<ExprNode *>(thrownTypeExpr);

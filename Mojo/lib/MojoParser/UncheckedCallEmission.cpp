@@ -1454,9 +1454,8 @@ private:
   ASTDecl &declScope;
   FnTypeGeneratorType calleeType;
 
-  /// True if the callee has either nested-origin read-only promise. Nested
-  /// type-embedded origins are treated as read-only.
-  bool originsAccessesAreReadOnly = false;
+  /// The callee's promised access through origins nested in values.
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
   /// True if the call accesses AnyOriginAttr.
   bool hasAnyOriginAccess = false;
 
@@ -1655,15 +1654,16 @@ void ExclusivityChecker::checkOriginAccess(Value val,
 /// violations.
 void ExclusivityChecker::checkCall(Operation &call) {
   calleeType = LIT::getCalleeType(&call);
-  originsAccessesAreReadOnly =
-      calleeType.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly();
+  nestedOriginAccess = calleeType.getFnOriginMetadata().getNestedOriginAccess();
 
   // For `closure(arg)` where `closure` captures `x`, account for the implicit
   // access to `x` before processing accesses through `arg`. Captures have no
   // argument index and are considered one source.
   for (TypedAttr origin : shared.cachedOriginFinder.findOriginsIn(
            /*types=*/{}, calleeType.getCaptureOrigins())) {
-    if (originsAccessesAreReadOnly)
+    if (nestedOriginAccess == NestedOriginAccess::ReadNone)
+      continue;
+    if (nestedOriginAccess == NestedOriginAccess::ReadOnly)
       origin = OriginMutCastAttr::get(origin, false);
     checkOriginAccess(Value(), /*argIdx=*/{}, origin);
   }

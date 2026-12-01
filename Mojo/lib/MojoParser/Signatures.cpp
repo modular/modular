@@ -1895,7 +1895,8 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
       return failure();
 
     bool alreadySpecified =
-        isUnsafeNestedOriginsReadOnly || !refinedAccesses.empty();
+        nestedOriginAccess != NestedOriginAccess::Unrestricted ||
+        !refinedAccesses.empty();
 
     // Preserve the temporary string form used by the nested-origin promise.
     if (p.getToken().is(Token::string)) {
@@ -1905,14 +1906,17 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
         return failure();
 
       std::string access = Lexer::getStringLiteralValue(spelling);
-      if (access != "__unsafe_nested_origins_read_only") {
+      if (access != "__unsafe_nested_origins_read_only" &&
+          access != "__unsafe_nested_origins_read_none") {
         p.emitError(loc, "unsupported experimental access set ") << spelling;
         continue;
       }
 
       if (alreadySpecified)
         p.emitError(loc, "'__accesses' clause was already specified");
-      isUnsafeNestedOriginsReadOnly = true;
+      nestedOriginAccess = access == "__unsafe_nested_origins_read_only"
+                               ? NestedOriginAccess::ReadOnly
+                               : NestedOriginAccess::ReadNone;
       continue;
     }
 
@@ -3010,7 +3014,7 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
                                                StringAttr baseName,
                                                bool partial)
     : partial(partial), paramList(paramList), argList(argList),
-      isUnsafeNestedOriginsReadOnly(argList.isUnsafeNestedOriginsReadOnly) {
+      nestedOriginAccess(argList.nestedOriginAccess) {
 
   if (baseName) { // Function pointer types don't have a name.
     fnInfo =
@@ -3542,7 +3546,7 @@ FnTypeGeneratorType TypeCheckedFnSignature::getFnTypeGeneratorType() const {
       ctx, implicitOriginDecls.size(),
       getOriginsAccessibleByParams(paramListAttr, paramList.paramDeclAttrs,
                                    paramList.shared, captureOrigins),
-      definesInteriorOrigins, isUnsafeNestedOriginsReadOnly, accessSets);
+      definesInteriorOrigins, nestedOriginAccess, accessSets);
 
   /// We shouldn't have internal verifier errors here, but if we do, try to
   /// emit them at some location of merit because something snuck through
