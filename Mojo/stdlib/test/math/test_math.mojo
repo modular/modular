@@ -84,7 +84,7 @@ from std.utils.numerics import (
     nextafter,
 )
 
-from test_utils.math import SplitMix64
+from test_utils.math import SplitMix64, libm_call, ulp_diff
 
 
 def test_sin() raises:
@@ -1452,6 +1452,48 @@ def test_cosh() raises:
             _call_libm["cosh"](val),
             msg=String("mismatch for the value = ", val),
         )
+
+
+def _test_sinh_cosh_16bit[
+    dtype: DType
+]() raises where dtype.is_floating_point():
+    comptime assert bit_width_of[dtype]() == 16
+    for bits in range(1 << 16):
+        var x = bitcast[dtype](UInt16(bits))
+        # Larger inputs reach the float32 overflow limits (#7100, #7098).
+        if not (abs(x) <= 88):
+            continue
+        var x64 = x.cast[.float64]()
+        var want_sinh = libm_call["sinhf", "sinh"](x64).cast[dtype]()
+        var want_cosh = libm_call["coshf", "cosh"](x64).cast[dtype]()
+        # Rounding to float32 and then to 16 bits can land on a tie, so a
+        # few results are one ULP off (e.g. cosh(Float16(0.03125)) is 1.0).
+        assert_true(ulp_diff(sinh(x), want_sinh) <= 1, String(t"sinh({x})"))
+        assert_true(ulp_diff(cosh(x), want_cosh) <= 1, String(t"cosh({x})"))
+
+
+def test_sinh_cosh_f16() raises:
+    _test_sinh_cosh_16bit[.float16]()
+
+
+def test_sinh_cosh_bf16() raises:
+    _test_sinh_cosh_16bit[.bfloat16]()
+
+
+def test_sinh_cosh_f16_no_intermediate_overflow() raises:
+    # e^11.5 overflows float16, but sinh(11.5) and cosh(11.5) do not.
+    var x = Float16(11.5)
+    assert_equal(sinh(x), 49344)
+    assert_equal(sinh(-x), -49344)
+    assert_equal(cosh(x), 49344)
+    assert_equal(cosh(-x), 49344)
+
+
+def test_sinh_cosh_16bit_comptime() raises:
+    comptime f16 = sinh(Float16(11.5))
+    comptime bf16 = cosh(BFloat16(11.5))
+    assert_equal(f16, 49344)
+    assert_equal(bf16, 49408)
 
 
 def test_expm1() raises:

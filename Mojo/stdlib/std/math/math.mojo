@@ -2008,6 +2008,10 @@ def cosh[
         The `cosh` of the input.
     """
 
+    # In 16 bits, e^|x| overflows before cosh(x) does, and every step rounds.
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](cosh(x.cast[.float32]()))
+
     # Compute exponential of absolute value: e^|x|
     # Using |x| exploits the even symmetry of cosh
     var e = exp(abs(x))
@@ -2041,6 +2045,10 @@ def sinh[
     Returns:
         The `sinh` of the input.
     """
+
+    # In 16 bits, e^|x| overflows before sinh(x) does, and every step rounds.
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](sinh(x.cast[.float32]()))
 
     # Compute e = expm1(|x|) = e^|x| - 1
     # Using |x| since we'll apply sign later (sinh is odd)
