@@ -53,7 +53,6 @@ from max.pipelines.architectures.deepseekV41_modulev3.deepseekV41 import (
 )
 from max.pipelines.architectures.deepseekV41_modulev3.dspark_drafter import (
     DSparkDrafter,
-    _lowest_argmax,
 )
 from max.pipelines.architectures.deepseekV41_modulev3.interface import (
     PAGE_SIZE,
@@ -82,7 +81,10 @@ from max.pipelines.speculative.block_driver import (
     ArgmaxDraftSampler,
     BlockBatch,
 )
-from max.pipelines.speculative.draft_scores import top_token_logit
+from max.pipelines.speculative.draft_scores import (
+    lowest_argmax,
+    top_token_logit,
+)
 from max.tensor import Tensor, default_device
 from max.tensor.realization_context import (
     EagerRealizationContext,
@@ -1961,7 +1963,7 @@ def test_vocab_parallel_scores_match_the_unfused_pieces() -> None:
                 tensor_axis=0,
             )
             joined = gathered.local_shards[0]
-            top, _ = _lowest_argmax(joined, config.vocab_size)
+            top, _ = lowest_argmax(joined, config.vocab_size)
             want_drafts.append(top)
             want_scores.append(
                 _combine_shard_logit(
@@ -1972,7 +1974,7 @@ def test_vocab_parallel_scores_match_the_unfused_pieces() -> None:
                 )
             )
             current = [
-                _lowest_argmax(shard, config.vocab_size)[0]
+                lowest_argmax(shard, config.vocab_size)[0]
                 for shard in gathered.local_shards
             ]
 

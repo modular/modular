@@ -43,6 +43,7 @@ from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.draft_scores import shard_argmax
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -286,12 +287,19 @@ def sequential_proposer(
     speculative: SpeculativeConfig,
 ) -> SequentialProposer[Any, Any, Any, Any]:
     """Returns the proposer of the MTP layer, beside the verify's state."""
-    del draft_config, speculative
+    del draft_config
     assert isinstance(verify, DistributedVerify)
     (state,) = verify.args
     assert isinstance(state, Glm5NextSpecState)
     assert isinstance(draft, Glm5NextMTP)
-    return Glm5NextMTPProposer(draft, state)
+    # Only an argmax draft can hand the driver ids: a sampled draft and a
+    # per-row verify read the logits themselves.
+    return Glm5NextMTPProposer(
+        draft,
+        state,
+        argmax_ids=speculative.draft_proposal == "argmax"
+        and not speculative.per_row_verify,
+    )
 
 
 class Glm5NextMTPProposer(TensorAdapter):
@@ -317,9 +325,15 @@ class Glm5NextMTPProposer(TensorAdapter):
     supports_zero_draft_rows = False
     takes_distributed_inputs = True
 
-    def __init__(self, draft: Glm5NextMTP, state: Glm5NextSpecState) -> None:
+    def __init__(
+        self,
+        draft: Glm5NextMTP,
+        state: Glm5NextSpecState,
+        argmax_ids: bool = False,
+    ) -> None:
         self.draft = draft
         self.state = state
+        self.argmax_ids = argmax_ids
         self.language_model = state.language_model
         mesh = self.language_model.mesh
         assert mesh is not None
@@ -368,10 +382,12 @@ class Glm5NextMTPProposer(TensorAdapter):
             self.mesh,
             data_parallel_degree=batch.data_parallel_degree,
         )
+        logits, ids = self._head(batch, rows)
         return Proposed(
-            logits=self._project(rows),
+            logits=logits,
             hidden=list(h.local_shards),
             reuse=list(selection.local_shards),
+            row_tokens=ids,
         )
 
     def step(
@@ -401,9 +417,25 @@ class Glm5NextMTPProposer(TensorAdapter):
             # LAST_PER_DEVICE hands the driver the whole batch on every
             # device, which it slices back to each replica's rows.
             last = F.allgather(last, tensor_axis=0)
+        logits, ids = self._head(batch, last)
         return Proposed(
-            logits=self._project(last), hidden=list(last.local_shards)
+            logits=logits, hidden=list(last.local_shards), token=ids
         )
+
+    def _head(
+        self, batch: _Batch, h: Tensor
+    ) -> tuple[Tensor | None, Tensor | None]:
+        """Returns the logits of ``h``'s rows, or their ids.
+
+        An argmax draft under data parallelism gets ids: the head's
+        vocabulary is sharded over the replicas, so the logits would gather
+        a vocabulary-wide row per draft row onto every device, while the ids
+        move one pair per row and shard.
+        """
+        if self.argmax_ids and batch.data_parallel_degree > 1:
+            logits = self.language_model.lm_head(self.draft.shared_head_norm(h))
+            return None, shard_argmax(logits, self.draft.config.vocab_size)
+        return self._project(h), None
 
     def _project(self, h: Tensor) -> Tensor:
         return project_to_logits(

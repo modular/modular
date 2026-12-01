@@ -45,6 +45,7 @@ from .verify_budget import unverified_draft_placeholders
 __all__ = [
     "TOPK_CANDIDATES_MAX",
     "accept_and_pick_next_tokens",
+    "accepted_index_per_device",
     "apply_overlap_bitmask",
     "broadcast_per_device",
     "gather_accepted_hidden_states",
@@ -252,14 +253,53 @@ def gather_accepted_hidden_states(
     device: DeviceRef,
     split_prefix: str,
     verify_lengths: TensorValue | None = None,
+    last_accepted_idx_per_dev: Sequence[TensorValue] | None = None,
 ) -> list[TensorValue]:
-    """Gather each request's hidden state at its last accepted position."""
+    """Gather each request's hidden state at its last accepted position.
+
+    ``last_accepted_idx_per_dev``, from an earlier call's
+    :func:`accepted_index_per_device`, spares a second broadcast of the same
+    indices.
+    """
     n_devs = len(all_hs)
+    if last_accepted_idx_per_dev is None:
+        last_accepted_idx_per_dev = accepted_index_per_device(
+            merged_offsets=merged_offsets,
+            num_accepted=num_accepted,
+            num_draft_tokens=num_draft_tokens,
+            batch_size=batch_size,
+            signal_buffers=signal_buffers,
+            n_devs=n_devs,
+            device=device,
+            verify_lengths=verify_lengths,
+        )
+
+    return _gather_at_accepted(
+        all_hs,
+        last_accepted_idx_per_dev,
+        merged_offsets_per_dev=merged_offsets_per_dev,
+        data_parallel_degree=data_parallel_degree,
+        data_parallel_splits=data_parallel_splits,
+        split_prefix=split_prefix,
+    )
+
+
+def accepted_index_per_device(
+    *,
+    merged_offsets: TensorValue,
+    num_accepted: TensorValue,
+    num_draft_tokens: Dim,
+    batch_size: Dim,
+    signal_buffers: Sequence[BufferValue],
+    n_devs: int,
+    device: DeviceRef,
+    verify_lengths: TensorValue | None = None,
+) -> list[TensorValue]:
+    """Each request's last accepted row in the merged window, per device."""
     last_idx = merged_offsets[1:] - 1
     if verify_lengths is not None:
         # A per-row step verifies k_r drafts, so the window's end backs off
         # by each row's own length, not the static draft count.
-        idx_dtype = DType.int64
         last_accepted_idx = (
             ops.rebind(last_idx, [batch_size])
             - ops.cast(verify_lengths, DType.int64)
@@ -286,13 +326,23 @@ def gather_accepted_hidden_states(
             - num_draft_sentinel.broadcast_to([batch_size])
             + num_accepted.cast(idx_dtype)
         ).to(device)
-    # Per-device gather at accepted positions. Broadcast indices once, then
-    # either slice by DP splits (DP mode, each device holds its local batch
-    # shard) or gather directly (TP mode, each device holds a full replica).
-    last_accepted_idx_per_dev = broadcast_per_device(
-        last_accepted_idx, signal_buffers, n_devs
-    )
+    # Broadcast once; the caller slices by DP splits (DP mode, each device
+    # holds its local batch shard) or gathers directly (TP mode, each device
+    # holds a full replica).
+    return broadcast_per_device(last_accepted_idx, signal_buffers, n_devs)
 
+
+def _gather_at_accepted(
+    all_hs: Sequence[TensorValue],
+    last_accepted_idx_per_dev: Sequence[TensorValue],
+    *,
+    merged_offsets_per_dev: Sequence[TensorValue],
+    data_parallel_degree: int,
+    data_parallel_splits: TensorValue | None,
+    split_prefix: str,
+) -> list[TensorValue]:
+    n_devs = len(all_hs)
+    idx_dtype = last_accepted_idx_per_dev[0].dtype
     draft_hs: list[TensorValue] = []
     if data_parallel_degree > 1:
         assert data_parallel_splits is not None

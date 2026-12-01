@@ -45,6 +45,7 @@ from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.sequential import ModuleList
 from max.pipelines.speculative.draft_scores import (
     combine_shard_scores,
+    lowest_argmax,
     top_token_pieces,
 )
 from max.tensor import Tensor
@@ -676,7 +677,7 @@ class DSparkDrafter(Module[..., Tensor]):
                 Tensor.from_shard_values(pairs, pairs_mapping), tensor_axis=0
             )
             picked = [
-                _lowest_argmax(shard, self.config.vocab_size)
+                lowest_argmax(shard, self.config.vocab_size)
                 for shard in gathered.local_shards
             ]
             current = [ids for ids, _ in picked]
@@ -697,25 +698,6 @@ class DSparkDrafter(Module[..., Tensor]):
             F.stack(drafted, axis=1),
             F.stack(step_maxima, axis=1),
         )
-
-
-def _lowest_argmax(pairs: Tensor, vocab_size: int) -> tuple[Tensor, Tensor]:
-    """The global argmax from every vocabulary shard's ``(max, index)`` pair.
-
-    Args:
-        pairs: ``[shards, b, 2+]`` float32, each shard's row maxima and
-            their global indices in the first two columns.
-        vocab_size: An index no shard can return, for the shards that lose.
-
-    Returns:
-        The lowest index among the shards holding the row's maximum,
-        ``[b]`` int32, beside the maximum itself, ``[1, b]`` float32.
-    """
-    values = pairs[:, :, 0]
-    indices = pairs[:, :, 1]
-    best = F.max(values, axis=0)
-    candidates = F.where(F.equal(values, best), indices, float(vocab_size))
-    return F.squeeze(F.min(candidates, axis=0), 0).cast(DType.int32), best
 
 
 def block_ids_for(

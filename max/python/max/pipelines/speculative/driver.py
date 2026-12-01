@@ -33,6 +33,7 @@ model never reaches for the graph API.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -101,6 +102,7 @@ from .spec_target import Verified
 from .spec_width_policy import declares_skippable_draft
 from .unified_graph_ops import (
     accept_and_pick_next_tokens,
+    accepted_index_per_device,
     apply_overlap_bitmask,
     broadcast_per_device,
     gather_accepted_hidden_states,
@@ -406,7 +408,8 @@ class Proposed(Generic[_T]):
     """
 
     logits: _T | None
-    """Logits over this call's query, ``None`` only alongside :attr:`token`."""
+    """Logits over this call's query, ``None`` only alongside :attr:`token`
+    or :attr:`row_tokens`."""
     hidden: list[_T]
     reuse: list[_T] = field(default_factory=list)
     """Per-device work step 0 did that every later step reuses unchanged.
@@ -424,6 +427,15 @@ class Proposed(Generic[_T]):
     """The proposed token: step 0's for a draft that produced :attr:`carry`,
     or a later step's for a draft that picks its own argmax, in place of
     :attr:`logits`."""
+
+    row_tokens: _T | None = None
+    """A prefill's argmax id for every row of its window, in place of
+    :attr:`logits`.
+
+    Set by an argmax draft whose head is sharded over the vocabulary, so the
+    driver reads ids instead of gathering the full logits onto one device; its
+    later steps return their ids as :attr:`token`. A sampled draft and a
+    per-row verify read the logits, and never get this."""
 
 
 class DecodeKVSwap(Enum):
@@ -1741,6 +1753,22 @@ class SequentialDriver(
             all_draft_scores: list[TensorValue] | None = (
                 [] if self._head_free_scores else None
             )
+
+            # The hidden carry and the reused selection gather at the same
+            # rows: broadcast the indices once, for whichever reads first.
+            @functools.cache
+            def accepted_idx() -> list[TensorValue]:
+                return accepted_index_per_device(
+                    merged_offsets=batch.merged_offsets,
+                    num_accepted=num_accepted,
+                    num_draft_tokens=batch.num_draft_tokens,
+                    batch_size=batch.batch_size,
+                    signal_buffers=batch.signal_buffers,
+                    n_devs=len(self.devices),
+                    device=batch.device0,
+                    verify_lengths=batch.verify_lengths,
+                )
+
             if prefill.token is not None:
                 if sampled:
                     raise ValueError(
@@ -1759,11 +1787,44 @@ class SequentialDriver(
                     )
                 next_draft_tokens = prefill.token
                 carry_hidden = prefill.carry
-            else:
-                assert prefill.logits is not None, (
-                    "a prefill must return either logits over its window or a"
-                    " gathered carry plus the token read off it"
+            elif prefill.logits is None:
+                assert prefill.row_tokens is not None, (
+                    "a prefill must return logits over its window, their"
+                    " per-row ids, or a gathered carry plus the token read"
+                    " off it"
                 )
+                assert not sampled and all_draft_scores is None, (
+                    "a sampled draft and a per-row verify read the prefill's"
+                    " logits, not its ids"
+                )
+                draft_argmax = ops.reshape(
+                    ops.rebind(
+                        prefill.row_tokens,
+                        [batch.batch_size * (batch.num_draft_tokens + 1)],
+                    ),
+                    [batch.batch_size, batch.num_draft_tokens + 1],
+                )
+                next_draft_tokens = ops.gather_nd(
+                    draft_argmax,
+                    ops.unsqueeze(num_accepted, axis=-1),
+                    batch_dims=1,
+                ).reshape([-1])
+                carry_hidden = gather_accepted_hidden_states(
+                    prefill.hidden,
+                    merged_offsets=batch.merged_offsets,
+                    merged_offsets_per_dev=batch.merged_offsets_per_dev,
+                    num_accepted=num_accepted,
+                    num_draft_tokens=batch.num_draft_tokens,
+                    batch_size=batch.batch_size,
+                    data_parallel_degree=self.data_parallel_degree,
+                    data_parallel_splits=splits,
+                    signal_buffers=batch.signal_buffers,
+                    device=batch.device0,
+                    split_prefix=self._proposer.split_prefix,
+                    verify_lengths=batch.verify_lengths,
+                    last_accepted_idx_per_dev=accepted_idx(),
+                )
+            else:
                 draft_logits_3d = _reshape_target_logits(
                     prefill.logits,
                     batch.batch_size,
@@ -1836,6 +1897,7 @@ class SequentialDriver(
                     device=batch.device0,
                     split_prefix=self._proposer.split_prefix,
                     verify_lengths=batch.verify_lengths,
+                    last_accepted_idx_per_dev=accepted_idx(),
                 )
 
             # Gathered at the same accepted positions as the hidden carry.
@@ -1854,6 +1916,7 @@ class SequentialDriver(
                     device=batch.device0,
                     split_prefix=reuse_spec.split_prefix,
                     verify_lengths=batch.verify_lengths,
+                    last_accepted_idx_per_dev=accepted_idx(),
                 )
 
         # Counts kept on the host are summed there, at the cache lengths'
