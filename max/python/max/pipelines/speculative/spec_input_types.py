@@ -163,6 +163,9 @@ class SpecDecodeInputTypeSpec:
     group, which counts the drafts the step verifies, in place of the
     page-aligned ``int32`` ``length``. For a target whose sparse-attention
     prefill plan sizes its buffers from it, such as MiniMax-M3."""
+    draft_query_len: int = 1
+    """Query rows per request in a draft forward, unused block slots
+    included."""
 
 
 def draft_probs_rows_name(replica: int) -> str:

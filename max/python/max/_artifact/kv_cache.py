@@ -165,6 +165,11 @@ class MHAKVCache:
         dtype: The dtype the cache stores its values in.
         num_layers: The layers the cache holds.
         n_kv_heads: The key-value heads, across every device.
+        num_q_heads: The global query heads of the attention that reads the
+            cache, or ``None`` when the model does not record them.
+        attention_mask_window: The causal mask window in tokens of the
+            attention that reads the cache, which can differ from
+            ``window_size``, or ``None`` when the model does not record it.
         head_dim: The width of one key head.
         v_head_dim: The width of one value head when it differs from
             ``head_dim``, else ``None``.
@@ -212,6 +217,8 @@ class MHAKVCache:
     leaves: tuple[KVPoolLeaf, ...]
     context_parallel: ContextParallel | None = None
     dispatch: CacheDispatch | None = None
+    num_q_heads: int | None = None
+    attention_mask_window: int | None = None
 
 
 @dataclass(frozen=True)
@@ -388,6 +395,13 @@ class KVCacheLayout:
         )
 
 
+def _check_mha_geometry(kind: str, fields: Mapping[str, ArtifactType]) -> None:
+    if kind != MHAKVCache.kind:
+        for field in ("num_q_heads", "attention_mask_window"):
+            if field in fields:
+                raise ArtifactError(f"unexpected field {field} on {kind} cache")
+
+
 def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
     common: dict[str, ArtifactType] = {
         "name": cache.name,
@@ -434,6 +448,11 @@ def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
                 "sparse_kv_form": cache.sparse_kv_form,
             }
         )
+    if cache.num_q_heads is not None:
+        attention["num_q_heads"] = cache.num_q_heads
+    if cache.attention_mask_window is not None:
+        attention["attention_mask_window"] = cache.attention_mask_window
+    _check_mha_geometry(cache.kind, attention)
     return (
         common
         | attention
@@ -541,12 +560,17 @@ def _cache(value: ArtifactType) -> KVCache:
 
 
 def _mha(value: dict[str, ArtifactType], cls: type[MHAKVCache]) -> MHAKVCache:
+    _check_mha_geometry(cls.kind, value)
     obj = decode_object(value, cls)
     return cls(
         name=_str(obj["name"]),
         dtype=_dtype(obj["dtype"]),
         num_layers=_int(obj["num_layers"]),
         n_kv_heads=_int(obj["n_kv_heads"]),
+        num_q_heads=decode_optional(_int)(obj.get("num_q_heads")),
+        attention_mask_window=decode_optional(_int)(
+            obj.get("attention_mask_window")
+        ),
         head_dim=_int(obj["head_dim"]),
         v_head_dim=decode_optional(_int)(obj["v_head_dim"]),
         window_size=decode_optional(_int)(obj["window_size"]),

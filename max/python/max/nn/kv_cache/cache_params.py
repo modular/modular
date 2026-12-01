@@ -2542,6 +2542,16 @@ class MHAKVCacheParams(KVCacheParams):
     n_kv_heads: int
     """Total number of key-value attention heads across all devices."""
 
+    num_q_heads: int | None = None
+    """The global query-head count of the attention that reads this cache,
+    or ``None`` when the model does not record it."""
+
+    attention_mask_window: int | None = None
+    """The causal mask window, in tokens, of the attention that reads this
+    cache, which can differ from the storage window, or ``None`` when the
+    model does not record it. MAX records it for a serving engine and does
+    not read it."""
+
     allow_kv_head_replication: bool = False
     """Allows TP wider than ``n_kv_heads``. When set and ``n_devices`` is a
     multiple of ``n_kv_heads``, each KV head is replicated across a group of

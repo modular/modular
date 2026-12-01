@@ -916,6 +916,7 @@ class BlockDriver(
         self.num_speculative_tokens = num_speculative_tokens
         self._input_spec = replace(
             input_spec,
+            draft_query_len=self.block_size,
             enable_structured_output=enable_structured_output,
             include_skippable_draft=declares_skippable_draft(
                 speculative_config

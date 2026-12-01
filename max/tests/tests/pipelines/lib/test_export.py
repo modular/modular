@@ -71,6 +71,7 @@ from max._artifact.kv_cache import (
     MHAKVCache,
     MLAKVCache,
     MSAIndexKVCache,
+    MSAKVCache,
     RecurrentStateCache,
     StateRegion,
 )
@@ -1577,6 +1578,54 @@ def _mha(num_layers: int, window_size: int | None = None) -> MHAKVCacheParams:
         devices=[DeviceRef.CPU()],
         window_size=window_size,
     )
+
+
+def test_mha_graph_geometry_survives_export(tmp_path: Path) -> None:
+    legacy = _mha(1)
+    draft = replace(legacy, num_q_heads=128, attention_mask_window=2048)
+    layout = pipeline_kv_cache(
+        MultiKVCacheParams.from_params({"draft": draft, "legacy": legacy})
+    )
+    dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
+    opted, old = json.loads((dest / "artifact.json").read_text())["kv_cache"][
+        "caches"
+    ]
+    assert (opted["num_q_heads"], opted["attention_mask_window"]) == (128, 2048)
+    assert opted["window_size"] is None
+    assert "num_q_heads" not in old and "attention_mask_window" not in old
+    decoded = deserialize(dest).kv_cache
+    assert decoded is not None
+    masked, plain = decoded.caches
+    assert isinstance(masked, MHAKVCache) and isinstance(plain, MHAKVCache)
+    assert (masked.num_q_heads, masked.attention_mask_window) == (128, 2048)
+    assert masked.window_size is None
+    assert plain.num_q_heads is None and plain.attention_mask_window is None
+
+
+@pytest.mark.parametrize(
+    "kind,field,value",
+    [("msa", "num_q_heads", 128), ("msa_index", "attention_mask_window", None)],
+)
+def test_sparse_records_reject_mha_fields(
+    kind: str, field: str, value: int | None
+) -> None:
+    layout = pipeline_kv_cache(_mha(1))
+    raw = json.loads(json.dumps(layout.__serialize__()))
+    record = raw["caches"][0]
+    record["kind"] = kind
+    assert KVCacheLayout.__deserialize__(raw).caches[0].kind == kind
+    record[field] = value
+    with pytest.raises(ArtifactError, match=field):
+        KVCacheLayout.__deserialize__(raw)
+
+
+@pytest.mark.parametrize("cls", [MSAKVCache, MSAIndexKVCache])
+def test_sparse_writer_rejects_mha_geometry(cls: type[MHAKVCache]) -> None:
+    leaf = pipeline_kv_cache(_mha(1)).caches[0]
+    assert isinstance(leaf, MHAKVCache)
+    sparse = cls(**(vars(leaf) | {"num_q_heads": 128}))
+    with pytest.raises(ArtifactError, match="num_q_heads"):
+        KVCacheLayout(page_size=128, caches=(sparse,)).__serialize__()
 
 
 def test_kv_cache_records_every_cache_in_graph_order() -> None:

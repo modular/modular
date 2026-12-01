@@ -469,6 +469,9 @@ class KVCacheConfig(ConfigModel):
         stride_alignment: int | None = None,
         scratch: bool = False,
         v_head_dim: int | None = None,
+        *,
+        mha_num_q_heads: int | None = None,
+        mha_attention_mask_window: int | None = None,
     ) -> KVCacheParams:
         """Returns :class:`~max.nn.kv_cache.cache_params.KVCacheParams` built from this config.
 
@@ -487,6 +490,13 @@ class KVCacheConfig(ConfigModel):
             is_mla: Whether the model uses Multi-Latent Attention.
             num_q_heads: Number of query attention heads. Required when
                 ``is_mla`` is True.
+            mha_num_q_heads: The global query heads of the attention that
+                reads an MHA cache, recorded on its params. Ignored when
+                ``is_mla`` is set.
+            mha_attention_mask_window: The causal mask window in tokens of
+                the attention that reads an MHA cache, which can differ
+                from ``window_size``, recorded on its params. Ignored when
+                ``is_mla`` is set.
             kvcache_quant_config: KV cache quantization configuration.
             speculative_method: Speculative decoding method propagated from
                 :class:`~max.pipelines.speculative.SpeculativeConfig`.
@@ -553,6 +563,8 @@ class KVCacheConfig(ConfigModel):
                 raise ValueError("num_q_heads is required when is_mla=True.")
             return MLAKVCacheParams(num_q_heads=num_q_heads, **shared_kwargs)
         return MHAKVCacheParams(
+            num_q_heads=mha_num_q_heads,
+            attention_mask_window=mha_attention_mask_window,
             n_kv_heads=n_kv_heads,
             allow_kv_head_replication=allow_kv_head_replication,
             **shared_kwargs,

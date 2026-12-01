@@ -10,36 +10,30 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The Muse Spark DSpark drafter's weight names."""
+"""Rules that map the Muse Spark DSpark draft checkpoint onto its module."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Sequence
 
-from max.graph.weights import WeightData, Weights
+from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
+from transformers import PretrainedConfig
+
+__all__ = ["muse_spark_dspark_weight_rules"]
 
 
-def convert_draft_state_dict(
-    state_dict: Mapping[str, Weights],
-) -> dict[str, WeightData]:
-    """Maps the drafter's checkpoint onto the drafter's module tree.
+def muse_spark_dspark_weight_rules(
+    huggingface_config: PretrainedConfig,
+) -> Sequence[WeightRule]:
+    """Returns the rules that map the drafter's checkpoint onto its module.
 
-    The drafter scores the target's whole vocabulary, so its ``d2t`` maps
-    every id to itself and is dropped once that is checked.
-
-    Raises:
-        ValueError: If ``d2t`` maps any id elsewhere.
+    Args:
+        huggingface_config: The drafter's config, which no rule reads.
     """
-    out: dict[str, WeightData] = {}
-    for name, weight in state_dict.items():
-        data = weight.data()
-        if name == "d2t":
-            if data.to_buffer().to_numpy().any():
-                raise ValueError(
-                    "The DSpark draft's d2t maps draft ids to other target"
-                    " ids, which a full-vocabulary draft never does."
-                )
-            continue
-        name = name.replace(".self_attn.o_gate_proj.", ".self_attn.gate_proj.")
-        out[name] = data
-    return out
+    del huggingface_config
+    return (
+        WeightRenaming(r"\.self_attn\.o_gate_proj\.", ".self_attn.gate_proj."),
+        # A full-vocabulary drafter's identity map; a pruned-vocabulary
+        # drafter is refused when its config parses.
+        Ignore(r"^d2t$", "a full-vocabulary drafter maps every id to itself"),
+    )
