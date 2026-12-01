@@ -572,7 +572,7 @@ struct DeviceFunction[
         ):
             self._check_pdl_wait(execution_config.get_launch_attributes())
         try:
-            stream[]._launch[
+            stream[]._pack_and_launch_chained[
                 Hooks,
                 Self.Wrapper,
                 Self.declared_arg_types,

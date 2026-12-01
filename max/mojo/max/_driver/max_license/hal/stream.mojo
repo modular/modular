@@ -126,12 +126,12 @@ struct Stream[device_spec: DeviceSpec](Deinitable, Movable):
         self._chain_event = Optional(self._queue[].record_event())
 
     @inline(.always)
-    def _launch[
+    def _pack_and_launch_chained[
         ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
         # TODO(DRIV-4): Get the hooks from `Self.device_spec`, as
-        # `Queue._launch` explains.
+        # `Queue._pack_and_launch` explains.
         Hooks: HalPluginHooks,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
@@ -145,10 +145,12 @@ struct Stream[device_spec: DeviceSpec](Deinitable, Movable):
         host_args: Tuple[*HostArgs] = (),
         var attributes: List[LaunchAttribute] = [],
     ) raises HALError:
-        """Packs and launches as `Queue._launch` does, after all previous
-        Stream ops."""
+        """Packs and launches as `Queue._pack_and_launch` does, after all
+        previous Stream ops."""
         self._chain_wait()
-        self._queue[]._launch[Hooks, Wrapper, declared_arg_types, api_name](
+        self._queue[]._pack_and_launch[
+            Hooks, Wrapper, declared_arg_types, api_name
+        ](
             func,
             execution_config,
             *args,

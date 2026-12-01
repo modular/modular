@@ -222,7 +222,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             )
 
         try:
-            self._launch[
+            self._pack_and_launch[
                 Self._HALHooks,
                 Self._FunctionWrapper,
                 declared_arg_types,
@@ -236,7 +236,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
 
     @doc_hidden
     @inline(.always)
-    def _launch[
+    def _pack_and_launch[
         ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
