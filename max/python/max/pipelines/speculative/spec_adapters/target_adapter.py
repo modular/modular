@@ -323,6 +323,11 @@ class TargetAdapter:
     """Whether the target's own batch processor prepares every batch of the
     pairing, as it does a distributed one."""
 
+    host_token_domain: bool = False
+    """Whether the fused graph takes its tokens, drafts and sampling
+    parameters on the host, for a target whose backend has no kernels for
+    the token bookkeeping between the verify and the draft."""
+
     verify_commits_long_rows: bool = False
     """Whether the target's verify commits a row longer than one token and
     its drafts, at the row's last real token, in every recurrent leaf it

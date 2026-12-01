@@ -22,6 +22,7 @@ from max.graph import (
     DeviceRef,
     Dim,
     DimLike,
+    StaticDim,
     TensorType,
     TensorValue,
     ops,
@@ -121,6 +122,7 @@ def gather_accepted_hidden_states(
     merged_offsets_per_dev: Sequence[TensorValue],
     num_accepted: TensorValue,
     num_draft_tokens: Dim,
+    batch_size: Dim,
     data_parallel_degree: int,
     data_parallel_splits: TensorValue | None,
     signal_buffers: Sequence[BufferValue],
@@ -131,27 +133,41 @@ def gather_accepted_hidden_states(
     """Gather each request's hidden state at its last accepted position."""
     n_devs = len(all_hs)
     last_idx = merged_offsets[1:] - 1
-    if verify_lengths is None:
-        num_draft_sentinel_gpu = _shape_to_scalar(num_draft_tokens, device)
-        last_accepted_idx = (
-            ops.rebind(last_idx, ["batch_size"])
-            - num_draft_sentinel_gpu.broadcast_to(["batch_size"])
-            + num_accepted
-        )
-    else:
+    if verify_lengths is not None:
         # A per-row step verifies k_r drafts, so the window's end backs off
         # by each row's own length, not the static draft count.
+        idx_dtype = DType.int64
         last_accepted_idx = (
-            ops.rebind(last_idx, ["batch_size"])
+            ops.rebind(last_idx, [batch_size])
             - ops.cast(verify_lengths, DType.int64)
             + ops.cast(num_accepted, DType.int64)
         )
+    elif num_accepted.device == device:
+        idx_dtype = DType.int64
+        num_draft_sentinel_gpu = _shape_to_scalar(num_draft_tokens, device)
+        last_accepted_idx = (
+            ops.rebind(last_idx, [batch_size])
+            - num_draft_sentinel_gpu.broadcast_to([batch_size])
+            + num_accepted
+        ).cast(idx_dtype)
+    else:
+        # Counts kept on the host give the device a finished int32 index and
+        # leave it no elementwise work.
+        idx_dtype = DType.int32
+        host = num_accepted.device
+        num_draft_sentinel = _shape_to_scalar(
+            num_draft_tokens, host, dtype=idx_dtype
+        )
+        last_accepted_idx = (
+            ops.rebind(last_idx.to(host).cast(idx_dtype), [batch_size])
+            - num_draft_sentinel.broadcast_to([batch_size])
+            + num_accepted.cast(idx_dtype)
+        ).to(device)
     # Per-device gather at accepted positions. Broadcast indices once, then
     # either slice by DP splits (DP mode, each device holds its local batch
     # shard) or gather directly (TP mode, each device holds a full replica).
-    last_accepted_idx_i64 = last_accepted_idx.cast(DType.int64)
     last_accepted_idx_per_dev = broadcast_per_device(
-        last_accepted_idx_i64, signal_buffers, n_devs
+        last_accepted_idx, signal_buffers, n_devs
     )
 
     draft_hs: list[TensorValue] = []
@@ -167,7 +183,7 @@ def gather_accepted_hidden_states(
                 [(slice(start, end), f"{split_prefix}_batch_split_{i}")],
             )
             local_seq_offset_i = merged_offsets_per_dev[i][start].cast(
-                DType.int64
+                idx_dtype
             )
             local_idx_dev_i = global_idx_dev_i - local_seq_offset_i
             draft_hs.append(ops.gather(all_hs[i], local_idx_dev_i, axis=0))
@@ -245,6 +261,33 @@ def apply_overlap_bitmask(
     return bitmask
 
 
+def _offsets_beside(
+    tokens: TensorValue,
+    input_row_offsets: TensorValue,
+    host_input_row_offsets: TensorValue | None = None,
+) -> TensorValue:
+    """Returns the row offsets on the tokens' device."""
+    if input_row_offsets.device == tokens.device:
+        return input_row_offsets
+    if (
+        host_input_row_offsets is not None
+        and host_input_row_offsets.device == tokens.device
+    ):
+        return host_input_row_offsets
+    return input_row_offsets.to(tokens.device)
+
+
+def _rebind_if_dynamic(x: TensorValue, name: str) -> TensorValue:
+    """Names the leading dim of ``x`` unless it is already static.
+
+    A pinned trace keeps its static extent, so its graph names no merged
+    length.
+    """
+    if isinstance(x.shape[0], StaticDim):
+        return x
+    return ops.rebind(x, [name])
+
+
 def merge_tokens_and_host_offsets(
     merger: RaggedTokenMerger,
     tokens: TensorValue,
@@ -258,10 +301,14 @@ def merge_tokens_and_host_offsets(
     declares no host offsets to mirror.
     """
     merged_tokens, merged_offsets = merger(
-        tokens, input_row_offsets, draft_tokens
+        tokens,
+        _offsets_beside(tokens, input_row_offsets, host_input_row_offsets),
+        draft_tokens,
     )
-    merged_tokens = ops.rebind(merged_tokens, ["merged_seq_len"])
-    merged_offsets = ops.rebind(merged_offsets, ["input_row_offsets_len"])
+    # The KV cache and the broadcast read the merged offsets on the device.
+    merged_offsets = merged_offsets.to(input_row_offsets.device)
+    merged_tokens = _rebind_if_dynamic(merged_tokens, "merged_seq_len")
+    merged_offsets = ops.rebind(merged_offsets, [input_row_offsets.shape[0]])
     host_merged_offsets = (
         compute_host_merged_offsets(
             host_input_row_offsets, draft_tokens.shape[1]
@@ -331,6 +378,7 @@ def shift_corrected_tokens(
     bonus: TensorValue,
     verify_lengths: TensorValue | None = None,
     packed: Dim | None = None,
+    host_input_row_offsets: TensorValue | None = None,
 ) -> TensorValue:
     """Re-merge with target-corrected tokens and shift for the draft input.
 
@@ -340,11 +388,15 @@ def shift_corrected_tokens(
     """
     if verify_lengths is None or packed is None:
         corrected_merged, corrected_offsets = merger(
-            tokens, input_row_offsets, recovered
+            tokens,
+            _offsets_beside(tokens, input_row_offsets, host_input_row_offsets),
+            recovered,
         )
-        corrected_merged = ops.rebind(corrected_merged, ["merged_seq_len"])
+        corrected_merged = _rebind_if_dynamic(
+            corrected_merged, "merged_seq_len"
+        )
         corrected_offsets = ops.rebind(
-            corrected_offsets, ["input_row_offsets_len"]
+            corrected_offsets, [input_row_offsets.shape[0]]
         )
         return eagle_prefill_shift_tokens(
             corrected_merged, corrected_offsets, bonus.reshape((-1,))

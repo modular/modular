@@ -595,6 +595,14 @@ class _Pairing:
         return cls(target_arch, target, draft)
 
     @property
+    def host_token_domain(self) -> bool:
+        """Whether the fused graph takes its tokens on the host.
+
+        The target's adapter declares it. Sampling parameters go with them.
+        """
+        return spec_adapters.host_token_domain(self.adapter_arch)
+
+    @property
     def adapter_arch(self) -> str:
         """The name spec decoding finds the target's call under."""
         return _adapter_arch(self.target_arch, self.target)
@@ -2541,6 +2549,7 @@ def _input_type_spec(
         trace_owns_signal_buffers=trace_owns_signal_buffers,
         signal_buffer_index=signal_buffer_index,
         include_in_thinking_phase=thinking,
+        host_token_domain=spec_adapters.host_token_domain(target_arch),
         enable_vision=vision,
         vision_hidden_size=(
             pipeline_config.model.huggingface_config.get_text_config().hidden_size

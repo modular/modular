@@ -260,7 +260,9 @@ class DFlash2BeamProposer(TensorAdapter):
                 row, step, token_ids=ids
             ),
         )
-        return Tensor.from_graph_value(tokens.rebind(["batch_size", drafts]))
+        return Tensor.from_graph_value(
+            tokens.rebind([anchors.shape[0], drafts])
+        )
 
 
 def verify(

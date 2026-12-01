@@ -73,6 +73,7 @@ __all__ = [
     "fold_index_glue",
     "has_adapter",
     "hisparse_input_types",
+    "host_token_domain",
     "per_row_verify_layout_error",
     "per_row_verify_route_error",
     "prepares_every_batch",
@@ -316,6 +317,14 @@ def fold_index_glue(target_arch: str) -> bool:
     whole-tensor op chains.
     """
     return _adapter(target_arch).fold_index_glue
+
+
+def host_token_domain(target_arch: str) -> bool:
+    """Returns whether the target's fused graph takes its tokens on the host.
+
+    Its drafts and sampling parameters go with them.
+    """
+    return _adapter(target_arch).host_token_domain
 
 
 def prepares_every_batch(target_arch: str) -> bool:

@@ -334,8 +334,13 @@ class SequentialBatch(Generic[_T, _B, _V]):
         step-0 rows seed the loop.
         """
         if self.draft_block_offsets is None:
-            return Dim("batch_size")
+            return self.batch_size
         return self.draft_block_offsets.shape[0] - 1
+
+    @property
+    def batch_size(self) -> Dim:
+        """The batch's row count, read off the draft tokens' leading dim."""
+        return self.draft_tokens.shape[0]
 
     @property
     def dist(self) -> DistributedInputs[_T]:
@@ -416,7 +421,9 @@ class Proposed(Generic[_T]):
     driver do the gather"""
 
     token: _T | None = None
-    """Step 0's proposed token, for a draft that produced :attr:`carry`."""
+    """The proposed token: step 0's for a draft that produced :attr:`carry`,
+    or a later step's for a draft that picks its own argmax, in place of
+    :attr:`logits`."""
 
 
 class DecodeKVSwap(Enum):
@@ -1039,6 +1046,10 @@ class SequentialDriver(
                     "per_row_verify cannot be combined with a"
                     " skippable-draft graph"
                 )
+            if self._input_spec.host_token_domain:
+                raise ValueError(
+                    "per_row_verify cannot be combined with a host token domain"
+                )
             self._input_spec = replace(
                 self._input_spec,
                 include_per_row_verify=True,
@@ -1505,24 +1516,34 @@ class SequentialDriver(
             # every position; the sampled verdict keys its accept coin per
             # request and draft position. Slicing to row 0 here would put the
             # batch back on one request's key.
-            num_accepted, recovered, bonus, next_tokens = (
-                accept_and_pick_next_tokens(
-                    self.acceptance_sampler,
-                    draft_tokens,
-                    verified.logits,
-                    seed=seed,
-                    temperature=temperature,
-                    top_k=top_k,
-                    max_k=max_k,
-                    top_p=top_p,
-                    min_top_p=min_top_p,
-                    in_thinking_phase=in_thinking_phase,
-                    token_bitmasks=effective_bitmasks,
-                    draft_probs_full=draft_probs_full,
-                    penalties=penalties,
-                    verify_lengths=verify_lengths,
+            if verified.verdict is not None:
+                num_accepted, recovered, bonus, next_tokens = (
+                    self._take_target_verdict(
+                        verified.verdict,
+                        constrained=effective_bitmasks is not None
+                        or penalties is not None
+                        or verify_lengths is not None,
+                    )
                 )
-            )
+            else:
+                num_accepted, recovered, bonus, next_tokens = (
+                    accept_and_pick_next_tokens(
+                        self.acceptance_sampler,
+                        draft_tokens,
+                        verified.logits,
+                        seed=seed,
+                        temperature=temperature,
+                        top_k=top_k,
+                        max_k=max_k,
+                        top_p=top_p,
+                        min_top_p=min_top_p,
+                        in_thinking_phase=in_thinking_phase,
+                        token_bitmasks=effective_bitmasks,
+                        draft_probs_full=draft_probs_full,
+                        penalties=penalties,
+                        verify_lengths=verify_lengths,
+                    )
+                )
 
             num_accepted, next_tokens = self._discard_absent_proposals(
                 batch, num_accepted, recovered, bonus, next_tokens
@@ -1543,6 +1564,7 @@ class SequentialDriver(
                 bonus,
                 verify_lengths=verify_lengths,
                 packed=packed,
+                host_input_row_offsets=host_input_row_offsets,
             )
 
             all_draft_tokens, all_draft_dists, all_draft_scores = self._propose(
@@ -1572,6 +1594,33 @@ class SequentialDriver(
             outputs.append(ops.stack(all_draft_dists, axis=1))
         return tuple(outputs)
 
+    def _take_target_verdict(
+        self,
+        verdict: tuple[TensorValue, TensorValue, TensorValue],
+        *,
+        constrained: bool,
+    ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+        """Takes the target's own greedy verdict in place of the sampler's.
+
+        Raises:
+            ValueError: If the drafts are judged by any rule but greedy, or
+                under a grammar, penalties or per-row verify lengths, which
+                the verdict ignores.
+        """
+        if self.acceptance_sampler.acceptance_rule != "greedy" or constrained:
+            raise ValueError(
+                "the target judges all its drafts greedily, with no grammar,"
+                " penalties or per-row verify lengths, so the graph needs"
+                " greedy acceptance without any of them"
+            )
+        num_accepted, recovered, bonus = verdict
+        next_tokens = ops.gather_nd(
+            ops.concat([recovered, bonus], axis=1),
+            ops.unsqueeze(num_accepted, axis=-1),
+            batch_dims=1,
+        )
+        return num_accepted, recovered, bonus, next_tokens
+
     def _discard_absent_proposals(
         self,
         batch: SequentialBatch,
@@ -1590,11 +1639,13 @@ class SequentialDriver(
         iteration actually produced, so the count is forced to zero and the
         committed token re-picked at that index.
         """
-        device = batch.device0
+        # The bookkeeping runs where the drafts and the verdict live.
+        device = batch.draft_tokens.device
         num_steps = batch.num_draft_tokens
+        batch_size = batch.batch_size
         is_prefill = (
             _shape_to_scalar(num_steps, device, dtype=DType.uint32) == 0
-        ).broadcast_to(["batch_size"])
+        ).broadcast_to([batch_size])
 
         # The per-row branch computed the flag once; the plain path has
         # no selection to share it with, so it counts here.
@@ -1607,7 +1658,7 @@ class SequentialDriver(
 
         zero_accepted = ops.constant(
             0, num_accepted.dtype, device=device
-        ).broadcast_to(["batch_size"])
+        ).broadcast_to([batch_size])
         num_accepted = ops.where(
             is_prefill | is_dummy_draft, zero_accepted, num_accepted
         )
@@ -1713,7 +1764,11 @@ class SequentialDriver(
                     "a prefill must return either logits over its window or a"
                     " gathered carry plus the token read off it"
                 )
-                draft_logits_3d = _reshape_target_logits(prefill.logits)
+                draft_logits_3d = _reshape_target_logits(
+                    prefill.logits,
+                    batch.batch_size,
+                    batch.num_draft_tokens,
+                )
                 gather_idx = ops.unsqueeze(num_accepted, axis=-1)
                 if sampled:
                     assert self._vocab_size is not None
@@ -1723,7 +1778,7 @@ class SequentialDriver(
                     # they cannot disagree.
                     accepted_logits = ops.gather_nd(
                         draft_logits_3d, gather_idx, batch_dims=1
-                    ).rebind(["batch_size", self._vocab_size])
+                    ).rebind([batch.batch_size, self._vocab_size])
                     next_draft_tokens, next_draft_dist = (
                         topk_fused_sampling_with_dist(
                             accepted_logits,
@@ -1737,7 +1792,7 @@ class SequentialDriver(
                     all_draft_dists = [
                         ops.rebind(
                             next_draft_dist,
-                            ["batch_size", self._vocab_size],
+                            [batch.batch_size, self._vocab_size],
                         )
                     ]
                 else:
@@ -1774,6 +1829,7 @@ class SequentialDriver(
                     merged_offsets_per_dev=batch.merged_offsets_per_dev,
                     num_accepted=num_accepted,
                     num_draft_tokens=batch.num_draft_tokens,
+                    batch_size=batch.batch_size,
                     data_parallel_degree=self.data_parallel_degree,
                     data_parallel_splits=splits,
                     signal_buffers=batch.signal_buffers,
@@ -1791,6 +1847,7 @@ class SequentialDriver(
                     merged_offsets_per_dev=batch.merged_offsets_per_dev,
                     num_accepted=num_accepted,
                     num_draft_tokens=batch.num_draft_tokens,
+                    batch_size=batch.batch_size,
                     data_parallel_degree=self.data_parallel_degree,
                     data_parallel_splits=splits,
                     signal_buffers=batch.signal_buffers,
@@ -1799,15 +1856,26 @@ class SequentialDriver(
                     verify_lengths=batch.verify_lengths,
                 )
 
+        # Counts kept on the host are summed there, at the cache lengths'
+        # dtype, and the device gets only the finished lengths.
+        offsets = batch.input_row_offsets
+        count_dtype = DType.int64
+        if num_accepted.device != batch.device0:
+            offsets = (
+                batch.distributed.host_input_row_offsets
+                if batch.distributed is not None
+                else offsets.to(num_accepted.device)
+            )
+            count_dtype = batch.draft_kv_collections[0].cache_lengths.dtype
         input_lengths = ops.rebind(
-            (batch.input_row_offsets[1:] - batch.input_row_offsets[:-1]).cast(
-                DType.int64
-            ),
-            ["batch_size"],
+            (offsets[1:] - offsets[:-1]).cast(count_dtype),
+            [batch.batch_size],
         )
         accepted_lengths = (
-            input_lengths + num_accepted.cast(DType.int64)
-        ).rebind(["batch_size"])
+            input_lengths + num_accepted.cast(count_dtype)
+        ).rebind([batch.batch_size])
+        if accepted_lengths.device != batch.device0:
+            accepted_lengths = accepted_lengths.to(batch.device0)
 
         if splits is not None:
             use_comm = len(self.devices) > 1
@@ -1845,7 +1913,7 @@ class SequentialDriver(
             else ops.range(
                 start=0,
                 stop=batch.input_row_offsets.shape[0],
-                out_dim="input_row_offsets_len",
+                out_dim=batch.input_row_offsets.shape[0],
                 device=batch.device0,
                 dtype=DType.uint32,
             )
@@ -1902,7 +1970,7 @@ class SequentialDriver(
             for name, leaf in batch.passthrough_kv.items()
         }
 
-        next_draft_tokens = next_draft_tokens.rebind(["batch_size"])
+        next_draft_tokens = next_draft_tokens.rebind([batch.batch_size])
         all_draft_tokens = [next_draft_tokens]
 
         # Step 0 is fused with the verify pass and writes the draft KV for the
@@ -2056,13 +2124,14 @@ class SequentialDriver(
             ),
         )
 
-        assert proposed.logits is not None, (
-            "a draft step must return logits; only the prefill may hand"
-            " back a token instead"
-        )
         step_dist: TensorValue | None = None
         step_score: TensorValue | None = None
-        if sampled:
+        if proposed.token is not None and not sampled:
+            step_token_ids = proposed.token.reshape([-1])
+        elif sampled:
+            assert proposed.logits is not None, (
+                "a sampled draft step must return logits"
+            )
             assert self._vocab_size is not None
             # A step's logits carry a different symbolic row identity
             # than the loop's row count. Rebind to line up with the
@@ -2084,8 +2153,14 @@ class SequentialDriver(
                 fill=0,
             )
         else:
+            assert proposed.logits is not None, (
+                "a draft step must return logits or its token"
+            )
             step_token_ids = ops.argmax(proposed.logits, axis=-1).reshape([-1])
         if all_draft_scores is not None:
+            assert proposed.logits is not None, (
+                "a draft step that scores its drafts must return logits"
+            )
             # A skipped row carries no score: a float output must
             # never see the int fill.
             step_score = self._pad_skipped_rows(
@@ -2170,11 +2245,12 @@ class SequentialDriver(
         if batch.drafts_all_rows:
             return step_values
         trailing = list(step_values.shape[1:])
+        batch_size = batch.batch_size
         skipped = ops.constant(
             fill, step_values.dtype, device=batch.device0
-        ).broadcast_to([Dim("batch_size") - batch.num_draft_seqs, *trailing])
+        ).broadcast_to([batch_size - batch.num_draft_seqs, *trailing])
         return ops.concat([step_values, skipped], axis=0).rebind(
-            ["batch_size", *trailing]
+            [batch_size, *trailing]
         )
 
     def _rebind_draft_input(
