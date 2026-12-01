@@ -35,6 +35,7 @@
 
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <deque>
 
@@ -1626,6 +1627,11 @@ LogicalResult DeclResolver::resolve(ASTDecl &decl, DeclResolvedness howResolved,
     decl.setErroneous();
     return failure();
   }
+
+  // Lazily resolved declarations, such as stdlib methods, need a fresh budget.
+  // Otherwise an expression just under the limit makes them report the error.
+  llvm::SaveAndRestore depth(shared.exprNestingDepth, 0u);
+  llvm::SaveAndRestore diagnosed(shared.exprTooDeepDiagnosed, false);
 
   // Handle decls that are loaded from bytecode. These decls are not parsed like
   // decls originating from source files.

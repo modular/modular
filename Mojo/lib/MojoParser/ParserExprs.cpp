@@ -300,6 +300,11 @@ struct InfixInfo {
 /// no terminators.
 ParseResult ExprParser::parseExpression(ExprNode *&result, Precedence minPrec,
                                         ArrayRef<Token::Kind> terminators) {
+  llvm::SaveAndRestore depth(shared.exprNestingDepth,
+                             shared.exprNestingDepth + 1);
+  if (shared.checkExprTooDeep(getToken().getLoc()))
+    return failure();
+
   // Parse any prefix expression like -1.
   if (parsePrimaryExpr(result))
     return failure();

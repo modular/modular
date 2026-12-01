@@ -242,6 +242,17 @@ public:
   /// parsed.
   BumpAllocator stmtAllocator;
 
+  /// The nesting depth of the expressions being parsed or emitted, checked
+  /// against FrontendOptions::maxExprNestingDepth. Each declaration resolution
+  /// starts again from zero.
+  unsigned exprNestingDepth = 0;
+  bool exprTooDeepDiagnosed = false;
+
+  /// Return true if exprNestingDepth is past the limit. Only the first such
+  /// expression in a declaration gets an error, because emission continues
+  /// into sibling operands after a failure.
+  bool checkExprTooDeep(llvm::SMLoc loc);
+
   /// Lookup an operation inside the symbol table of the container decl.
   Operation *lookupSymbolIn(ASTDecl *container, StringAttr name);
   template <typename OpT>

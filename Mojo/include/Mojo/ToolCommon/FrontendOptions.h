@@ -62,6 +62,11 @@ struct FrontendOptions {
   /// Maximum number of notes to print per compiler error or warning.
   int maxNotesPerDiagnostic = 10;
 
+  /// Maximum nesting depth of an expression. The parser and the IR emitter
+  /// recurse once per level, so a deeper expression is an error instead of a
+  /// stack overflow.
+  unsigned maxExprNestingDepth = 1000;
+
   /// Base library path prefix for generated documentation links.
   std::string docsBasePath;
 

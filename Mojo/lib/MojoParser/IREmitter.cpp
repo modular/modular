@@ -1056,8 +1056,12 @@ LogicalResult IREmitter::emitDestructuringPValue(PValue value,
 /// Emit the specified expression into the specified destination.
 AnyValue IREmitter::emitExpr(const ExprNode *expr, ExprDest &dest) {
   assert(expr && "cannot emit a null node");
-  if (auto result = expr->emitIR(dest, *this))
-    return result;
+  llvm::SaveAndRestore depth(shared.exprNestingDepth,
+                             shared.exprNestingDepth + 1);
+  if (!shared.checkExprTooDeep(expr->getLoc())) {
+    if (auto result = expr->emitIR(dest, *this))
+      return result;
+  }
   dest.resetForError(*this);
   return {};
 }
