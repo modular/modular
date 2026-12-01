@@ -646,38 +646,6 @@ TensorType TensorType::cloneWithNewDim(uint64_t dim, uint64_t size) {
 }
 
 //===----------------------------------------------------------------------===//
-// ListType
-//===----------------------------------------------------------------------===//
-
-LogicalResult ListType::verify(function_ref<InFlightDiagnostic()> emitError,
-                               Type elementType) {
-  // check against things like `!mo.list<f32>`
-  auto tensorTy = llvm::dyn_cast<TensorType>(elementType);
-  if (!tensorTy) {
-    return emitError() << "list can only contain tensor elements, but got "
-                       << elementType;
-  }
-
-  // check against things like `!mo.list<!mo.tensor<[20, D0], f32>>`
-  for (TypedAttr dimAttr : tensorTy.getShape().getValues()) {
-    if (llvm::isa<KGEN::ParamDeclRefAttr>(dimAttr))
-      return emitError() << "tensor element dimensions cannot have parameter";
-  }
-
-  return success();
-}
-
-DeviceRefAttr ListType::getDeviceRef() const {
-  auto tensorType = llvm::cast<TensorType>(getElementType());
-  return tensorType.getDeviceRef();
-}
-
-Type ListType::cloneWithNewDevice(DeviceRefAttr device) const {
-  auto tensorType = llvm::cast<TensorType>(getElementType());
-  return ListType::get(getContext(), tensorType.cloneWithNewDevice(device));
-}
-
-//===----------------------------------------------------------------------===//
 // BundleType
 //===----------------------------------------------------------------------===//
 

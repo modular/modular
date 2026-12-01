@@ -103,21 +103,6 @@ def MGP_DTypeType : MGP_Type<"DType", "dtype"> {
 }
 
 //===----------------------------------------------------------------------===//
-// ListType
-//===----------------------------------------------------------------------===//
-
-def MGP_List : MGP_Type<"List", "list",
-  [DeclareTypeInterfaceMethods<MEF_AnyTypeInterface>]> {
-  let summary = "Type of immutable list container.";
-  let description = [{
-    This type represents an immutable list of elements.
-  }];
-
-  let parameters = (ins "Type":$elementType);
-  let assemblyFormat = "`<` $elementType `>`";
-}
-
-//===----------------------------------------------------------------------===//
 // Opaque
 //===----------------------------------------------------------------------===//
 
