@@ -2521,10 +2521,16 @@ def chr(c: Int) -> String:
     print(chr(97), chr(8364)) # "a €"
     ```
     """
-    if c <= _LARGEST_UNICODE_ASCII_BYTE:
+    if 0 <= c <= _LARGEST_UNICODE_ASCII_BYTE:
         return _unsafe_chr_ascii(UInt8(c))
 
-    __guard case .Some(char) = Codepoint.from_u32(UInt32(c)) else:
+    # Check the range before narrowing: `UInt32(c)` keeps only the low 32
+    # bits, so `chr(Int.MIN)` would become `chr(0)`.
+    var codepoint: Optional[Codepoint] = None
+    if 0 <= c <= 0x10FFFF:
+        codepoint = Codepoint.from_u32(UInt32(c))
+
+    __guard case .Some(char) = codepoint else:
         # TODO: Raise ValueError instead.
         abort(t"chr({c}) is not a valid Unicode codepoint")
     return String(char)

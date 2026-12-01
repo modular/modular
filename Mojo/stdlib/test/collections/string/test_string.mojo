@@ -356,6 +356,11 @@ def test_chr() raises:
     assert_equal("➿", chr(10175))
     assert_equal("🔥", chr(128293))
 
+    # The edges of the ASCII fast path and of the valid range.
+    assert_equal("\x7f", chr(127))
+    assert_equal("\u0080", chr(128))
+    assert_equal("\U0010ffff", chr(0x10FFFF))
+
 
 def test_string_indexing() raises:
     var str = "Hello Mojo!!"
