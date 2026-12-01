@@ -279,6 +279,8 @@ struct Welford[
 
     comptime Single = Welford[Self.dtype, 1]
     comptime width = Self.W
+    # Three fields per lane, 12 bytes in f32: 96 keeps a bf16 row at width 8.
+    comptime _simd_budget_hint = 96
 
     var count: SIMD[Self.dtype, Self.W]
     """Per-lane running sample count (uniform across lanes during

@@ -231,17 +231,10 @@ def layer_norm[
 ) raises:
     comptime accum = get_accum_type[dtype]()
     comptime assert accum.is_floating_point(), "layer_norm requires fp accum"
-    # Welford's triple-field state is 12B at W=1, so the default 64B
-    # per-thread budget halves the SIMD width to 4 for a bf16/fp16 input
-    # (natural width 8), giving layer_norm 2x the tiles/ALU of rms_norm
-    # (4B `ReduceSum` state keeps W=8). Bump the budget to 96B here so
-    # Welford keeps W=8 (12B * 8 = 96); scoped to this call site rather
-    # than raising the global default. fp32/fp64 inputs are unaffected
-    # (natural width already <= 4).
     comptime simd_width = rowwise.pick_simd_width[
         Welford[accum, 1],
         context.T.target,
-        96,
+        Welford[accum, 1]._simd_budget_hint,
         dtype,
         accum,
     ]()
@@ -437,7 +430,7 @@ def layer_norm_rope_ragged[
     comptime simd_width_cand = rowwise.pick_simd_width[
         Welford[accum, 1],
         context.T.target,
-        96,
+        Welford[accum, 1]._simd_budget_hint,
         input_dtype,
         accum,
     ]()
@@ -925,12 +918,16 @@ def layer_norm_quantize_dynamic_scaled_fp8[
     comptime assert accum.is_floating_point(), "layer_norm requires fp accum"
     comptime assert rank == 2, "the fused quantize writes rank-2 block scales"
     comptime assert reduce_dim == rank - 1, "the reduced axis must be the row"
-    # `layer_norm`'s own width selection, including the 96-byte budget that
-    # keeps Welford's 12-byte state at the natural width. The tier picks the
-    # block size and the reduction tree from this width, so matching it is what
+    # The width a layer_norm's `Welford` fold takes, whose `_simd_budget_hint`
+    # keeps its 12-byte state at the natural width. The tier picks the block
+    # size and the reduction tree from this width, so matching it is what
     # makes the fused statistics the unfused ones.
     comptime simd_width = rowwise.pick_simd_width[
-        Welford[accum, 1], context.T.target, 96, dtype, accum
+        Welford[accum, 1],
+        context.T.target,
+        Welford[accum, 1]._simd_budget_hint,
+        dtype,
+        accum,
     ]()
     comptime gw = _LNQ_GROUP_LANE_WIDTH
     comptime lanes_per_group = group_size // gw

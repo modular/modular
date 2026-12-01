@@ -2668,7 +2668,8 @@ def _rowwise[
 
     Parameters:
         Body: The body's concrete type.
-        SimdMonoid: The fold monoid that picks the SIMD width, at width 1.
+        SimdMonoid: The fold monoid whose state, at width 1, and
+            `_simd_budget_hint` pick the SIMD width.
         dtype: The element type of the input the folds walk.
         accum: The type the folds' contributions are computed in.
         axis: The reduced axis.
@@ -2693,7 +2694,7 @@ def _rowwise[
             allows any width.
     """
     comptime simd_width = pick_simd_width[
-        SimdMonoid, ctx.target, 64, dtype, accum
+        SimdMonoid, ctx.target, SimdMonoid._simd_budget_hint, dtype, accum
     ]()
     comptime if MaxSimdWidth.is_static_value:
         comptime limit = MaxSimdWidth.static_value
