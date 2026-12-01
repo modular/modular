@@ -27,4 +27,3 @@ def test_construction_opens_no_accelerator(
     monkeypatch.setattr(allreduce, "Accelerator", no_accelerator)
     layer = allreduce.Allreduce(num_accelerators=2)
     assert layer.num_accelerators == 2
-
