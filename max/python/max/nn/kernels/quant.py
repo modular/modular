@@ -502,11 +502,43 @@ def _silu_quantize_fp8(
     block_k: int,
     activation: GatedActivation,
 ) -> tuple[TensorValue, TensorValue]:
-    """Gated activation of a grouped ``[gate | up]``, FP8 block-quantized.
+    """Applies a gated activation to MoE rows and quantizes them to FP8.
 
-    The graph compiler fuses the activation into the row-bounded quantize, so
-    the rows past ``row_offsets[-1]`` of the EP receive buffer are neither
-    activated nor quantized.
+    Each row of ``x`` holds a gate half followed by an up half. The op
+    applies ``activation`` to the two halves, then quantizes the result as
+    :func:`quantize_dynamic_scaled_float8` does with ``row_offsets``,
+    ``float8_e4m3fn`` output, and float32 scales. Rows at or past
+    ``row_offsets[-1]`` are neither activated nor quantized. The op runs on
+    GPU only.
+
+    Args:
+        x: The gate-up projection, ``[rows, 2 * moe_dim]``, gate half first,
+            with a static width.
+        row_offsets: The rank-1 ``uint32`` grouped-matmul row offsets. The
+            last entry is the number of rows that hold data. The op leaves
+            the output and scale rows at or past that count unwritten.
+        input_spec: The activation scale spec. When it or ``weight_spec`` is
+            blockwise, both must be.
+        weight_spec: The scale spec of the down projection's weight.
+        block_k: The number of columns per scale, a divisor of ``moe_dim``.
+        activation: The ``GatedActivation`` to apply. The op supports the
+            ``"silu"``, ``"silu_post_clamp"``, ``"swigluoai"``, and
+            ``"gelu_tanh"`` activations, and reads their ``limit`` and
+            ``alpha``.
+
+    Returns:
+        A tuple of the ``float8_e4m3fn`` activation, ``[rows, moe_dim]``, and
+        its float32 scales, ``[moe_dim // block_k, rows_padded]``. With
+        blockwise specs, ``rows_padded`` is ``rows`` rounded up to a multiple
+        of 4. Otherwise it is ``rows``.
+
+    Raises:
+        ValueError: If ``activation.gated_activation_fn`` is set.
+        ValueError: If only one of the scale specs is blockwise.
+        ValueError: If ``row_offsets`` is not a rank-1 ``uint32`` tensor.
+        NotImplementedError: If ``activation.fused_activation`` is not
+            ``"silu"``, ``"silu_post_clamp"``, ``"swigluoai"``, or
+            ``"gelu_tanh"``.
     """
     activated = _gated_activation_ops(x, activation)
     return _quantize_dynamic_scaled_float8(
@@ -548,42 +580,60 @@ def _grouped_ffn_blockwise_fp8_amd_graph(
     activation_fp32: bool,
     swiglu_limit: float,
 ) -> TensorValue:
-    """Runs a blockwise-FP8 MoE FFN on AMD gfx950 as one MegaFFN launch.
+    """Computes a blockwise FP8 MoE feed-forward block on AMD gfx950 GPUs.
 
-    The launch computes :func:`grouped_dynamic_scaled_fp8_matmul` into bf16,
-    the SwiGLU fused into the row-bounded ``(1, 128)`` dynamic quantize, and
-    a second :func:`grouped_dynamic_scaled_fp8_matmul`. Up to
-    ``mega_band_m`` estimated rows it runs the decode MegaFFN, above it the
-    prefill MegaFFN. Each call site creates its own zero-initialized
-    counter workspace, which persists across executions.
+    For each expert's rows of ``x``, the op computes the gate/up projection,
+    a SwiGLU, and the down projection, and returns the bf16 output. The
+    gate/up projection writes bf16. The op quantizes the SwiGLU output to
+    FP8, with one scale per 1x128 block, before the down projection.
+
+    The op supports at most 256 experts. ``H`` and ``I`` must be multiples
+    of 512, and ``I`` must be at most 2048.
 
     Args:
-        x: E4M3 rows grouped by expert, ``[total_tokens, H]``.
-        x_scales: The rows' fp32 scales, token-minor
-            ``[H / 128, max_rows]``.
-        gate_up: Gate/up weight split ``[gate | up]``,
-            ``[num_experts, 2 * I, H]``, in the order
+        x: The ``float8_e4m3fn`` rows grouped by expert,
+            ``[total_tokens, H]``, where ``H`` is the hidden size.
+        x_scales: The ``float32`` scales of ``x``, token-minor,
+            ``[H / 128, max_rows]``, where ``max_rows`` is the row stride.
+        gate_up: The ``float8_e4m3fn`` gate and up weights, ``[gate | up]``,
+            ``[num_experts, 2 * I, H]``, where ``I`` is the expert
+            intermediate size. Pass them in the layout
             :func:`preshuffle_blockwise_fp8_b` writes.
-        gate_up_scales: Gate/up fp32 weight scales,
+        gate_up_scales: The ``float32`` gate/up weight scales,
             ``[num_experts, 2 * I / 128, H / 128]``.
-        down: Down weight ``[num_experts, H, I]``, preshuffled as
-            ``gate_up``.
-        down_scales: Down fp32 weight scales,
+        down: The ``float8_e4m3fn`` down weight, ``[num_experts, H, I]``,
+            preshuffled like ``gate_up``.
+        down_scales: The ``float32`` down weight scales,
             ``[num_experts, H / 128, I / 128]``.
-        expert_start_indices: Where each expert's rows start.
-        expert_ids: The expert ID for each slot.
-        usage_stats: ``[max_tokens_per_expert, num_active_experts]``.
-        estimated_total_m: Row-count estimate that picks the regime.
-        mega_band_m: The decode MegaFFN runs when ``estimated_total_m`` is
-            at most this.
-        mega_max_rows: The most rows this GPU can receive inside that band.
-        activation_fp32: Runs the SwiGLU in fp32 when true, in bf16
-            otherwise.
-        swiglu_limit: A non-zero value clamps the SwiGLU's inputs,
+        expert_start_indices: The rank-1 ``uint32`` row offset where each
+            expert slot starts in ``x``.
+        expert_ids: The rank-1 ``int32`` expert ID of each slot, ``-1`` for
+            an empty slot.
+        usage_stats: The host tensor holding
+            ``[max_tokens_per_expert, num_active_experts]``. The op reads
+            ``num_active_experts``.
+        estimated_total_m: The host scalar estimate of the rows on this GPU.
+            When ``mega_max_rows`` is positive, an estimate at most
+            ``mega_band_m`` selects the decode path.
+        mega_band_m: The largest ``estimated_total_m`` that runs the decode
+            path.
+        mega_max_rows: The most rows this GPU can receive on the decode
+            path. ``0`` disables the decode path. A decode-path call that
+            receives more rows traps on the GPU.
+        activation_fp32: Whether the SwiGLU runs in float32 on the bf16
+            gate/up output. ``False`` runs it in bf16.
+        swiglu_limit: The SwiGLU input clamp. A nonzero value computes
             ``silu(min(gate, limit)) * clamp(up, -limit, limit)``.
 
     Returns:
-        The bf16 FFN output, ``[total_tokens, H]``.
+        The bf16 output, ``[total_tokens, H]``, on the device of ``x``.
+
+    Raises:
+        TypeError: If ``x``, ``gate_up``, or ``down`` is not
+            ``float8_e4m3fn``.
+        TypeError: If a scale tensor is not ``float32``.
+        ValueError: If an operand's rank or shape does not match the
+            ``num_experts``, ``I``, and ``H`` that ``gate_up`` sets.
     """
     # The counters persist across executions: one buffer per call site,
     # zeroed once at load and never again.
@@ -627,22 +677,24 @@ grouped_ffn_blockwise_fp8_amd = F.functional(
 
 
 def _preshuffle_blockwise_fp8_b(weight: TensorValue) -> TensorValue:
-    """Permutes blockwise-FP8 expert weights into the AMD MegaFFN's B layout.
+    """Reorders blockwise-FP8 expert weights for the AMD grouped FFN op.
 
-    Each MFMA lane reads a 32-byte K fragment, which the permutation stores
-    as two 16-byte planes. This is the weight layout
-    :func:`grouped_ffn_blockwise_fp8_amd` reads.
+    Returns the weights in the layout :func:`grouped_ffn_blockwise_fp8_amd`
+    reads as its weight operand. :func:`stack_blockwise_mega_ffn_b` builds
+    the same layout from per-projection checkpoint tensors.
 
     Args:
-        weight: Row-major expert weights ``[E, N, K]`` as the checkpoint
-            stores them.
+        weight: The row-major expert weights as the checkpoint stores them,
+            ``[E, N, K]``, with one-byte elements. ``N`` must be a multiple of
+            16, and each row of ``K`` elements a multiple of 128 bytes.
 
     Returns:
-        The permuted weights, same shape and dtype.
+        The reordered weights, with the shape and dtype of ``weight``.
 
     Raises:
-        ValueError: If the weight is not rank 3, ``N`` is not a multiple of
-            16, or a row is not a whole number of MFMA K tiles.
+        ValueError: If ``weight`` is not rank 3.
+        ValueError: If ``N`` is not a multiple of 16, or a row of ``K``
+            elements is not a multiple of 128 bytes.
     """
     return preshuffle_block_scaled_b(weight, BLOCKWISE_FP8_LANE_BYTES)
 
