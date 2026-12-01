@@ -3021,7 +3021,7 @@ def pack_filter_shape[
     dilations: Coord,
     paddings: Coord,
     num_groups: Int,
-](filter: TileTensor) -> DynamicCoord[DType.int, filter.flat_rank + 1]:
+](filter: TileTensor) -> DynamicCoord[DType.int, filter.rank + 1]:
     """
     Compute the shape of packed filter. The packed layout is FRSCf.
     shape_ref should be allocated with size 5 outside this kernel.
@@ -3048,6 +3048,7 @@ def pack_filter_shape[
     Returns:
         The output shape.
     """
+    comptime assert filter.rank == filter.flat_rank, "filter must be flat"
     comptime simd_size = simd_width_of[filter_type]()
 
     var F = Int(filter.dim[filter.flat_rank - 1]())  # RSCF layout
@@ -3084,7 +3085,7 @@ def pack_filter_shape[
     comptime micro_kernel_f_size = micro_kernel_width * simd_size
 
     # FSCf/FRSCf/FQRSCf layout.
-    var packed_shape = DynamicCoord[DType.int, filter.flat_rank + 1]()
+    var packed_shape = DynamicCoord[DType.int, filter.rank + 1]()
     packed_shape.replace_dynamic[0](
         num_groups * ceildiv(F_per_group, micro_kernel_f_size)
     )

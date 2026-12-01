@@ -1438,7 +1438,7 @@ def pack_conv_filter_shape_fn[
     paddings: Coord,
     num_groups: Int,
 ](filter_buf: Some[TileTensorable]) -> DynamicCoord[
-    .int, type_of(filter_buf).rank + 1
+    .int, type_of(filter_buf).LayoutType.rank + 1
 ]:
     """
     Compute the output shape of convolution filter packing.
@@ -1459,18 +1459,16 @@ def pack_conv_filter_shape_fn[
         The output shape.
     """
 
-    return rebind[DynamicCoord[.int, type_of(filter_buf).rank + 1]](
-        pack_filter_shape_conv[
-            type_of(filter_buf).dtype,
-            Coord[*input_shape.element_types](),
-            Coord[*filter_shape.element_types](),
-            Coord[*output_shape.element_types](),
-            Coord[*strides.element_types](),
-            Coord[*dilations.element_types](),
-            Coord[*paddings.element_types](),
-            num_groups,
-        ](filter_buf.to_tile_tensor())
-    )
+    return pack_filter_shape_conv[
+        type_of(filter_buf).dtype,
+        Coord[*input_shape.element_types](),
+        Coord[*filter_shape.element_types](),
+        Coord[*output_shape.element_types](),
+        Coord[*strides.element_types](),
+        Coord[*dilations.element_types](),
+        Coord[*paddings.element_types](),
+        num_groups,
+    ](filter_buf.to_tile_tensor())
 
 
 @extensibility.register("layout_transform_QRSCF_to_FQRSCf")
