@@ -72,7 +72,7 @@ kimi_k3_modulev3_arch = SupportedArchitecture(
     # The fused graph the `Inferact/Kimi-K3-DSpark` drafter builds with this
     # target: the ModuleV3 graph takes the distributed inputs and its traced
     # signal buffers after every declared input
-    # (mach/docs/models/kimi-k3-inferact-dspark.md). The exporter selects the
+    # (mach/docs/models/kimi-k3-dspark.md). The exporter selects the
     # fused submodel by this name.
     spec_decode_graph_names={"dspark": "unified_dspark_kimi_k3_modulev3"},
 )

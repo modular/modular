@@ -111,7 +111,7 @@ numerics and parity tests."""
 PRODUCTION_KDA = KdaWidths(heads=96, head_dim=128)
 """The production KDA widths, 96 heads of width 128: the shared K3 shape
 the Inferact export contract pins
-(mach/docs/models/kimi-k3-inferact-dspark.md), whose validator refuses a
+(mach/docs/models/kimi-k3-dspark.md), whose validator refuses a
 sidecar recorded from any other state geometry. Heads and conv width both
 divide at TP2 (48 heads, 18,432 conv channels per device)."""
 

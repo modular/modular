@@ -339,7 +339,7 @@ def export_contract(
 
     The record carries what Mach's engine checks the export's inputs
     against, independently of the graph
-    (mach/docs/models/kimi-k3-inferact-dspark.md).
+    (mach/docs/models/kimi-k3-dspark.md).
 
     Called from ``_driver_call`` on every fused build of this pairing,
     serving included -- so a build MAX legitimately serves must never raise
