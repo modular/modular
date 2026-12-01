@@ -316,3 +316,17 @@ LaunchPlacement TensorCreatePrologueOp::getLaunchPlacement() {
 LaunchPlacement BufferConstantOp::getLaunchPlacement() {
   return LaunchPlacement::Argument;
 }
+
+void InvokeWorkspaceSizeOp::walkDefinitions(
+    function_ref<void(KGEN::ParamDeclAttr, const KGEN::ParamDefValue &)>
+        walkDef) {
+  KGEN::ParamDefValue deps;
+  mlir::AttrTypeWalker walker;
+  walker.addWalk(
+      [&](KGEN::ParamDeclRefAttr ref) { deps.exprs.emplace_back(ref); });
+  walker.walk(getInputTypes());
+  if (DictionaryAttr params = getKernelParamAttr())
+    walker.walk(params);
+  for (KGEN::ParamDeclAttr decl : getOutputParamDecls())
+    walkDef(decl, deps);
+}

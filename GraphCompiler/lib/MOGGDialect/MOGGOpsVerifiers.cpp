@@ -88,6 +88,37 @@ LogicalResult CallForeachOp::verify() { return verifyMaxSimdWidth(*this); }
 
 LogicalResult GraphBlobForeachOp::verify() { return verifyMaxSimdWidth(*this); }
 
+//===----------------------------------------------------------------------===//
+// InvokeWorkspaceSizeOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult
+InvokeWorkspaceSizeOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  auto decl =
+      symbolTable.lookupNearestSymbolFrom<KernelDeclOp>(*this, getKernelAttr());
+  if (!decl)
+    return emitOpError("'")
+           << getKernel() << "' does not refer to a kernel.decl op";
+  if (!decl.getWorkspaceSize())
+    return emitOpError("kernel '")
+           << getKernel() << "' has no '"
+           << stringifyKernelFunctionKind(KernelFunctionKind::WorkspaceSize)
+           << "' function";
+  return success();
+}
+
+LogicalResult InvokeWorkspaceSizeOp::verify() {
+  ArrayRef<KGEN::ParamDeclAttr> decls = getOutputParamDecls();
+  if (decls.size() != 1 || !MOSH::ShapeAttr::isDimType(decls.front().getType()))
+    return emitOpError("expected one output dimension parameter, the size of "
+                       "the workspace buffer");
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// RoutineOp
+//===----------------------------------------------------------------------===//
+
 LogicalResult RoutineOp::verify() {
   // A chain result, if present, is last (mirrors `IterElementwiseOp::verify()`
   // / `RoutineOp::maybeGetOutChain()`) and never gets a body block argument.

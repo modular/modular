@@ -1029,6 +1029,58 @@ def MOGG_ShapeFunctionDeclOp
 }
 
 //===----------------------------------------------------------------------===//
+// Workspace size function invocation
+//===----------------------------------------------------------------------===//
+
+def MOGG_InvokeWorkspaceSizeOp : MOGG_Op<"invoke_workspace_size", [
+  DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+  DeclareOpInterfaceMethods<MO_ParamDeclaration>,
+  MO_ExecutesOnHost,
+  MO_HasDeviceInterface,
+]> {
+  let summary = "Workspace size function call operation";
+  let description = [{
+    Invokes the `workspace_size` function of the kernel `kernel`, a
+    `mogg.kernel.decl` symbol, and binds the size of the kernel's workspace
+    buffer, in bytes, to the output parameter.
+
+    The function gets one tensor per type in `inputTypes`, and the kernel
+    parameters in `kernel_param`. The op takes types and not values because the
+    size depends on the layout of the kernel's tensor inputs and not on their
+    data.
+
+    Example:
+
+    ```mlir
+      mogg.invoke_workspace_size[@my_kernels.MyMatmul[tile = 64]]<S> [
+        !mo.tensor<[D1, D2], f32, gpu:0>, !mo.tensor<[D2, D3], f32, gpu:0>]
+    ```
+  }];
+
+  let arguments = (ins
+    FlatSymbolRefAttr:$kernel,
+    MO_ParamDecls:$outputParamDecls,
+    TypedArrayAttrBase<TypeAttrOf<MO_Tensor>,
+                       "MO tensor type array attribute">:$inputTypes,
+    OptionalAttr<DictionaryAttr>:$kernel_param
+  );
+
+  let assemblyFormat = [{
+    `[` $kernel `` custom<OptionalKernelParams>($kernel_param) `]` ``
+    custom<OutputParamDecls>($outputParamDecls) $inputTypes attr-dict
+  }];
+
+  let extraClassDeclaration = [{
+    /// Walks the parameter uses in `inputTypes` and `kernel_param`; the default
+    /// scans operand types, and this op has none.
+    void walkDefinitions(function_ref<void(KGEN::ParamDeclAttr,
+        const KGEN::ParamDefValue &)> walkDef);
+  }];
+
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
 // Advanced-fusion codegen ops
 //
 // `MAPToMOGG` lowers the `map` dialect into the ops below. Values are opaque
