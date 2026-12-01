@@ -644,11 +644,6 @@ def get_server_cmd(
     else:
         cmd += ["--trust-remote-code", "--model", model]
 
-    # GPT-OSS uses repetition_penalty in lm_eval to prevent reasoning loops,
-    # so we need to enable penalties on the server
-    if "gpt-oss" in model.casefold() and framework in ["max-ci", "max"]:
-        cmd += ["--enable-penalties"]
-
     if serve_extra_args:
         if framework in ["max-ci", "max"]:
             cmd += shlex.split(serve_extra_args)
