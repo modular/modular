@@ -565,9 +565,10 @@ struct ApplyQKRMSNorm:
         )
 
 
-@extensibility.register("mo.reduce.layer_norm")
+@extensibility.register("mo.composite.reduce.layer_norm")
 struct LayerNorm:
-    """Registers the `mo.reduce.layer_norm` graph op with the graph compiler."""
+    """Registers the `mo.composite.reduce.layer_norm` graph op with the graph compiler.
+    """
 
     @staticmethod
     def execute(
@@ -578,7 +579,7 @@ struct LayerNorm:
         epsilon: Float32,
         ctx: DeviceContext,
     ) raises:
-        """Executes the `mo.reduce.layer_norm` graph op.
+        """Executes the `mo.composite.reduce.layer_norm` graph op.
 
         Args:
             output: Output tensor receiving the result.

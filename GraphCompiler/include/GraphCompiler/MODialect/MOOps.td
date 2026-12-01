@@ -4394,34 +4394,6 @@ def MO_LayoutTransformOp : MO_TensorOp<"layout.transform", [MO_HostOnly]> {
 
 
 //===----------------------------------------------------------------------===//
-// Temp layer norm ops
-//===----------------------------------------------------------------------===//
-
-def MO_LayerNormOp : MO_TensorOp<"reduce.layer_norm", [
-  MO_SingleDeviceWithHostOperands<["epsilon"]>,
-]> {
-  let summary = "Layer normalization operation";
-  let description = [{
-    Normalizes over the last dimension of `input`; `gamma` and `beta` have
-    shape [channels], the size of that dimension:
-
-      result = (input - mean(input)) / sqrt(var(input) + epsilon) * gamma + beta
-  }];
-
-  let arguments = (ins
-    MO_Tensor:$input,
-    MO_Tensor:$gamma,
-    MO_Tensor:$beta,
-    MO_Tensor:$epsilon
-  );
-  let results = (outs MO_Tensor:$result);
-  let assemblyFormat = [{
-    `(` operands `)` attr-dict `:`
-    functional-type(operands, results)
-  }];
-}
-
-//===----------------------------------------------------------------------===//
 // DebugPrintOp
 //===----------------------------------------------------------------------===//
 

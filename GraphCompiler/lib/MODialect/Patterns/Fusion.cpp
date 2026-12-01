@@ -1142,13 +1142,14 @@ struct LayerNormPattern
           beta);
     }
 
-    MO::LayerNormOp::Properties properties;
-    MO::LayerNormOp::populateDefaultProperties(
-        mlir::OperationName(MO::LayerNormOp::getOperationName(),
-                            op.getContext()),
+    MO::Composite::ReduceLayerNormOp::Properties properties;
+    MO::Composite::ReduceLayerNormOp::populateDefaultProperties(
+        mlir::OperationName(
+            MO::Composite::ReduceLayerNormOp::getOperationName(),
+            op.getContext()),
         properties);
 
-    rewriter.replaceOpWithNewOp<MO::LayerNormOp>(
+    rewriter.replaceOpWithNewOp<MO::Composite::ReduceLayerNormOp>(
         op,
         /*outputTypes=*/op->getResultTypes(),
         /*inputOperands=*/
@@ -2371,12 +2372,13 @@ static std::optional<int64_t> getConstantIndexElement(Value v, int64_t index) {
 }
 
 struct ReduceLayerNormRopeRaggedPattern
-    : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::LayerNormOp> {
+    : public MO::DeviceAwareRewritePattern<OpRewritePattern,
+                                           MO::Composite::ReduceLayerNormOp> {
   ReduceLayerNormRopeRaggedPattern(MLIRContext *ctx)
       : DeviceAwareRewritePattern(ctx, 2) {}
 
   LogicalResult
-  deviceAwareMatchAndRewrite(MO::LayerNormOp layerNormOp,
+  deviceAwareMatchAndRewrite(MO::Composite::ReduceLayerNormOp layerNormOp,
                              MO::DeviceAwareRewriter &rewriter) const override {
     Value normed = layerNormOp.getResult();
     auto normedTy = cast<MO::TensorType>(normed.getType());

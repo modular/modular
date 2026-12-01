@@ -89,3 +89,51 @@ mo.graph @mean_var_bf16(%input: !mo.tensor<[4, 8], bf16>) -> (!mo.tensor<[4, 1],
   %count, %mean, %m2 = mo.reduce.mean_var(%input) : (!mo.tensor<[4, 8], bf16>) -> (!mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>)
   mo.output %count, %mean, %m2 : !mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>
 }
+
+// -----
+
+mo.graph @layer_norm_gamma_rank(%x: !mo.tensor<[4, 8], f32>, %g: !mo.tensor<[1, 8], f32>, %b: !mo.tensor<[8], f32>, %eps: !mo.tensor<[], f32>) -> !mo.tensor<[4, 8], f32> {
+  // expected-error @below {{'mo.composite.reduce.layer_norm' op gamma must be rank 1}}
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[4, 8], f32>, !mo.tensor<[1, 8], f32>, !mo.tensor<[8], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[4, 8], f32>
+  mo.output %y : !mo.tensor<[4, 8], f32>
+}
+
+// -----
+
+mo.graph @layer_norm_beta_rank(%x: !mo.tensor<[4, 8], f32>, %g: !mo.tensor<[8], f32>, %b: !mo.tensor<[], f32>, %eps: !mo.tensor<[], f32>) -> !mo.tensor<[4, 8], f32> {
+  // expected-error @below {{'mo.composite.reduce.layer_norm' op beta must be rank 1}}
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[4, 8], f32>, !mo.tensor<[8], f32>, !mo.tensor<[], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[4, 8], f32>
+  mo.output %y : !mo.tensor<[4, 8], f32>
+}
+
+// -----
+
+mo.graph @layer_norm_result_shape(%x: !mo.tensor<[4, 8], f32>, %g: !mo.tensor<[8], f32>, %b: !mo.tensor<[8], f32>, %eps: !mo.tensor<[], f32>) -> !mo.tensor<[8, 4], f32> {
+  // expected-error @below {{'mo.composite.reduce.layer_norm' op failed to verify that all of {input, result} have same shape}}
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[4, 8], f32>, !mo.tensor<[8], f32>, !mo.tensor<[8], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[8, 4], f32>
+  mo.output %y : !mo.tensor<[8, 4], f32>
+}
+
+// -----
+
+mo.graph @layer_norm_scalar(%x: !mo.tensor<[], f32>, %g: !mo.tensor<[1], f32>, %b: !mo.tensor<[1], f32>, %eps: !mo.tensor<[], f32>) -> !mo.tensor<[], f32> {
+  // expected-error @below {{'mo.composite.reduce.layer_norm' op input must have a row to normalize}}
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[], f32>, !mo.tensor<[1], f32>, !mo.tensor<[1], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[], f32>
+  mo.output %y : !mo.tensor<[], f32>
+}
+
+// -----
+
+mo.graph @layer_norm_int(%x: !mo.tensor<[4, 8], si32>, %g: !mo.tensor<[8], si32>, %b: !mo.tensor<[8], si32>, %eps: !mo.tensor<[], f32>) -> !mo.tensor<[4, 8], si32> {
+  // expected-error @below {{'mo.composite.reduce.layer_norm' op input must be a float tensor}}
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[4, 8], si32>, !mo.tensor<[8], si32>, !mo.tensor<[8], si32>, !mo.tensor<[], f32>) -> !mo.tensor<[4, 8], si32>
+  mo.output %y : !mo.tensor<[4, 8], si32>
+}
+
+// -----
+
+mo.graph @layer_norm_gamma_width<M, N, C>(%x: !mo.tensor<[M, N], f32>, %g: !mo.tensor<[C], f32>, %b: !mo.tensor<[N], f32>, %eps: !mo.tensor<[], f32>) -> !mo.tensor<[M, N], f32> {
+  // expected-error @below {{'mo.composite.reduce.layer_norm' op gamma must have the input's last dimension}}
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[M, N], f32>, !mo.tensor<[C], f32>, !mo.tensor<[N], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[M, N], f32>
+  mo.output %y : !mo.tensor<[M, N], f32>
+}

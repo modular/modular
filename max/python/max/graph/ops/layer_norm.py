@@ -76,8 +76,9 @@ def layer_norm(
         A ``TensorValue`` with the same shape and dtype as ``input``.
 
     Raises:
-        ValueError: If ``gamma`` or ``beta`` does not match the last
-            dimension of ``input``, or if ``epsilon`` is not positive.
+        ValueError: If ``gamma`` or ``beta`` is not 1-D or does not match
+            the last dimension of ``input``, or if ``epsilon`` is not
+            positive.
     """
     if isinstance(gamma, TensorValue) and isinstance(
         input.shape[-1], StaticDim
@@ -108,8 +109,21 @@ def layer_norm(
     input, gamma = dtype_promotion._promote_weak_dtypes(input, gamma)
     input, beta = dtype_promotion._promote_weak_dtypes(input, beta)
     assert_same_device(input=input, gamma=gamma, beta=beta)
+    if gamma.rank != 1 or beta.rank != 1:
+        raise ValueError("gamma and beta must be 1-D")
+    # A symbolic width is checked when the graph runs.
+    if gamma.shape != input.shape[-1:]:
+        gamma = gamma.rebind(
+            input.shape[-1:],
+            "Gamma size does not match dimension of reduction.",
+        )
+    if beta.shape != input.shape[-1:]:
+        beta = beta.rebind(
+            input.shape[-1:],
+            "Beta size does not match dimension of reduction.",
+        )
     return Graph.current._add_op_generated(
-        mo.ReduceLayerNormOp,
+        mo.CompositeReduceLayerNormOp,
         input._mlir_value.type,
         input,
         gamma,

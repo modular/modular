@@ -85,6 +85,49 @@ def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
 }
 
 //===----------------------------------------------------------------------===//
+// ReduceLayerNormOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_ReduceLayerNormOp : MO_CompositeOp<"reduce.layer_norm", [
+  AllDTypesMatch<["input", "result"]>,
+  AllShapeAttrsMatch<["input", "result"]>,
+  MO_SingleDeviceWithHostOperands<["epsilon"]>,
+  Pure,
+]> {
+  let summary = "Layer normalization operation";
+  let description = [{
+    Normalizes over the last dimension of `input`; `gamma` and `beta` have
+    shape [channels], the size of that dimension:
+
+      result = (input - mean(input)) / sqrt(var(input) + epsilon) * gamma + beta
+
+    A composite: MO patterns fuse it with its neighbors (RoPE). A target that
+    registers a kernel for it runs that kernel.
+
+    Example:
+
+    ```mlir
+      %res = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+        (!mo.tensor<[2, 3], f32>, !mo.tensor<[3], f32>, !mo.tensor<[3], f32>,
+         !mo.tensor<[], f32>) -> !mo.tensor<[2, 3], f32>
+    ```
+  }];
+
+  let arguments = (ins
+    MO_Tensor:$input,
+    MO_Tensor:$gamma,
+    MO_Tensor:$beta,
+    MO_Tensor:$epsilon
+  );
+  let results = (outs MO_Tensor:$result);
+  let hasVerifier = 1;
+  let assemblyFormat = [{
+    `(` operands `)` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // ReduceSoftmaxOp
 //===----------------------------------------------------------------------===//
 

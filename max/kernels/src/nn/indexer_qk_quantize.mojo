@@ -30,7 +30,7 @@ as `quantize_dynamic_scaled_fp8` does. Each row is computed on its own, so a
 row's result does not depend on how many rows the launch holds.
 
 The key's LayerNorm statistics are the bar's sharpest edge.
-`mo.reduce.layer_norm` dispatches to the extensibility kernel
+`mo.composite.reduce.layer_norm` dispatches to the extensibility kernel
 `builtin_kernels.reductions.LayerNorm`, which runs
 `builtin_kernels.rowwise_normalization.layer_norm`; there
 `rowwise.pick_simd_width[Welford[float32, 1], target, 96, ...]` picks the width.

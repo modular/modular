@@ -5,7 +5,7 @@ mo.graph @tf_layer_norm(%arg0 : !mo.tensor<[4, 3, 2], f32>) -> (!mo.tensor<[4, 3
   // CHECK-IR: %[[EPS:.*]] = mo.constant {{.*}} : !mo.tensor<[], f32>
   // CHECK-IR: %[[GAM:.*]] = mo.constant <#M.dense_array<1.100{{.*}}> : !mo.tensor<[2], f32>
   // CHECK-IR: %[[BET:.*]] = mo.constant <#M.dense_array<-1.000{{.*}}> : !mo.tensor<[2], f32>
-  // CHECK-IR: %[[VAL1:.*]] = mo.reduce.layer_norm(%[[ARG0]], %[[GAM]], %[[BET]], %[[EPS]])
+  // CHECK-IR: %[[VAL1:.*]] = mo.composite.reduce.layer_norm(%[[ARG0]], %[[GAM]], %[[BET]], %[[EPS]])
   // CHECK-IR: mo.output %[[VAL1]]
   %sh = "mo.constant"() {value = #M.dense_array<4, 3, 2> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
   %sh2 = "mo.constant"() {value = #M.dense_array<4, 3, 1> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
@@ -43,7 +43,7 @@ mo.graph @tf_layer_norm_skip(%arg0 : !mo.tensor<[4, 3, 2], f32>, %arg1 : !mo.ten
   // CHECK-IR: %[[GAM:.*]] = mo.constant <#M.dense_array<1.100{{.*}}> : !mo.tensor<[2], f32>
   // CHECK-IR: %[[BET:.*]] = mo.constant <#M.dense_array<-1.000{{.*}}> : !mo.tensor<[2], f32>
   // CHECK-IR: %[[VAL:.*]] = mo.add(%[[ARG0]], %[[ARG1]]) : !mo.tensor<[4, 3, 2], f32>
-  // CHECK-IR: %[[VAL1:.*]] = mo.reduce.layer_norm(%[[VAL]], %[[GAM]], %[[BET]], %[[EPS]])
+  // CHECK-IR: %[[VAL1:.*]] = mo.composite.reduce.layer_norm(%[[VAL]], %[[GAM]], %[[BET]], %[[EPS]])
   // CHECK-IR: mo.output %[[VAL1]]
   %sh = "mo.constant"() {value = #M.dense_array<4, 3, 2> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
   %sh2 = "mo.constant"() {value = #M.dense_array<4, 3, 1> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
@@ -81,7 +81,7 @@ mo.graph @pt_layer_norm(%arg0 : !mo.tensor<[4, 3, 2], f32>) -> (!mo.tensor<[4, 3
   // CHECK-IR: %[[EPS:.*]] = mo.constant {{.*}} : !mo.tensor<[], f32>
   // CHECK-IR: %[[GAM:.*]] = mo.constant <#M.dense_array<1.100{{.*}}> : !mo.tensor<[2], f32>
   // CHECK-IR: %[[BET:.*]] = mo.constant <#M.dense_array<-1.000{{.*}}> : !mo.tensor<[2], f32>
-  // CHECK-IR: %[[VAL1:.*]] = mo.reduce.layer_norm(%[[ARG0]], %[[GAM]], %[[BET]], %[[EPS]])
+  // CHECK-IR: %[[VAL1:.*]] = mo.composite.reduce.layer_norm(%[[ARG0]], %[[GAM]], %[[BET]], %[[EPS]])
   // CHECK-IR: mo.output %[[VAL1]]
   %sh = "mo.constant"() {value = #M.dense_array<4, 3, 2> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
   %sh2 = "mo.constant"() {value = #M.dense_array<4, 3, 1> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
@@ -118,7 +118,7 @@ mo.graph @pt_layer_norm_wide<B>(%arg0 : !mo.tensor<[B, 3, 16], f32>) -> (!mo.ten
   // CHECK-IR: %[[EPS:.*]] = mo.constant {{.*}} : !mo.tensor<[], f32>
   // CHECK-IR: %[[GAM:.*]] = mo.constant <#M.dense_array<1.100{{.*}}> : !mo.tensor<[16], f32>
   // CHECK-IR: %[[BET:.*]] = mo.constant <#M.dense_array<-1.000{{.*}}> : !mo.tensor<[16], f32>
-  // CHECK-IR: %[[VAL1:.*]] = mo.reduce.layer_norm(%[[ARG0]], %[[GAM]], %[[BET]], %[[EPS]])
+  // CHECK-IR: %[[VAL1:.*]] = mo.composite.reduce.layer_norm(%[[ARG0]], %[[GAM]], %[[BET]], %[[EPS]])
   // CHECK-IR: mo.output %[[VAL1]]
   %eps = "mo.constant"() {value = #M.dense_array<0.00001> : tensor<f32>} : () -> !mo.tensor<[], f32>
   %gamma = "mo.constant"() {value = #M.dense_array<1.1, 2.1, 1.1, 2.1, 1.1, 2.1, 1.1, 2.1, 1.1, 2.1, 1.1, 2.1, 1.1, 2.1, 1.1, 2.1> : tensor<16xf32>} : () -> !mo.tensor<[16], f32>
@@ -149,7 +149,7 @@ mo.graph @pt_layer_norm_wide<B>(%arg0 : !mo.tensor<[B, 3, 16], f32>) -> (!mo.ten
 // A mean that divides by something other than the axis length isn't a layer
 // norm: nothing fuses.
 // CHECK-IR-LABEL: mo.graph @pt_layer_norm_wrong_divisor
-// CHECK-IR-NOT:   mo.reduce.layer_norm
+// CHECK-IR-NOT:   mo.composite.reduce.layer_norm
 // CHECK-IR:       mo.output
 mo.graph @pt_layer_norm_wrong_divisor(%arg0 : !mo.tensor<[4, 3, 2], f32>) -> (!mo.tensor<[4, 3, 2], f32>) {
   %sh = "mo.constant"() {value = #M.dense_array<4, 3, 2> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
@@ -182,7 +182,7 @@ mo.graph @pt_layer_norm_wrong_divisor(%arg0 : !mo.tensor<[4, 3, 2], f32>) -> (!m
 
 // Means that multiply by an already folded reciprocal of the axis length.
 // CHECK-IR-LABEL: mo.graph @pt_layer_norm_folded_reciprocal
-// CHECK-IR:       mo.reduce.layer_norm
+// CHECK-IR:       mo.composite.reduce.layer_norm
 mo.graph @pt_layer_norm_folded_reciprocal(%arg0 : !mo.tensor<[4, 3, 2], f32>) -> (!mo.tensor<[4, 3, 2], f32>) {
   %sh = "mo.constant"() {value = #M.dense_array<4, 3, 2> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
   %sh2 = "mo.constant"() {value = #M.dense_array<4, 3, 1> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
@@ -214,7 +214,7 @@ mo.graph @pt_layer_norm_folded_reciprocal(%arg0 : !mo.tensor<[4, 3, 2], f32>) ->
 
 // The same in f16, where the folded reciprocal of 3 is 1/3 rounded to f16.
 // CHECK-IR-LABEL: mo.graph @pt_layer_norm_folded_reciprocal_f16
-// CHECK-IR:       mo.reduce.layer_norm
+// CHECK-IR:       mo.composite.reduce.layer_norm
 mo.graph @pt_layer_norm_folded_reciprocal_f16(%arg0 : !mo.tensor<[4, 2, 3], f16>) -> (!mo.tensor<[4, 2, 3], f16>) {
   %sh = "mo.constant"() {value = #M.dense_array<4, 2, 3> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>
   %sh2 = "mo.constant"() {value = #M.dense_array<4, 2, 1> : tensor<3xsi64>} : () -> !mo.tensor<[3], si64>

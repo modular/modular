@@ -513,8 +513,9 @@ def _kpool_normed_key_lane[
     """Returns the calling lane's channels of key `row`, layer-normed.
 
     Lane `l` of the calling warp gets channels `[KPOOL_KNORM_LANE * l,
-    KPOOL_KNORM_LANE * (l + 1))`, with the bits `mo.reduce.layer_norm` stores
-    for them (`layer_norm_warp_lane`). Every lane of the warp must call it.
+    KPOOL_KNORM_LANE * (l + 1))`, with the bits
+    `mo.composite.reduce.layer_norm` stores for them (`layer_norm_warp_lane`).
+    Every lane of the warp must call it.
 
     Parameters:
         dtype: The keys' dtype (inferred).

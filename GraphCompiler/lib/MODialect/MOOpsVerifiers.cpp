@@ -2567,6 +2567,28 @@ LogicalResult Composite::ReduceRMSNormOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// ReduceLayerNormOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult Composite::ReduceLayerNormOp::verify() {
+  auto inputTy = cast<TensorType>(getInput().getType());
+  if (inputTy.getRank() < 1)
+    return emitOpError("input must have a row to normalize");
+  if (!inputTy.getDtype().isFloat())
+    return emitOpError("input must be a float tensor");
+  TypedAttr cols = inputTy.getDim(inputTy.getRank() - 1);
+  for (auto [name, weight] :
+       {std::pair{"gamma", getGamma()}, std::pair{"beta", getBeta()}}) {
+    auto weightTy = cast<TensorType>(weight.getType());
+    if (weightTy.getRank() != 1)
+      return emitOpError() << name << " must be rank 1";
+    if (weightTy.getDim(0) != cols)
+      return emitOpError() << name << " must have the input's last dimension";
+  }
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // QuantizeDynamicScaledFP8Op
 //===----------------------------------------------------------------------===//
 

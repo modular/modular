@@ -112,6 +112,7 @@ MOComposite_FusedMatmulAddOp                         # CompositeMatmulAddOp; dec
 MOComposite_GroupedMatmulBlockScaledOp               # CompositeGroupedMatmulBlockScaledOp
 MOComposite_GroupedMatmulSwigluNvfp4Op               # CompositeGroupedMatmulSwigluNvfp4Op
 MOComposite_QuantizeDynamicScaledFP8Op               # CompositeQuantizeDynamicScaledFp8Op
+MOComposite_ReduceLayerNormOp                        # CompositeReduceLayerNormOp
 MOComposite_ReduceRMSNormOp                          # CompositeReduceRmsNormOp
 MOComposite_ReduceSoftmaxOp                          # CompositeReduceSoftmaxOp
 MOComposite_RopeRaggedOp                             # CompositeRopeRaggedOp
@@ -188,7 +189,6 @@ MO_GreaterOp                                         # GreaterOp
 MO_IndexToTensorOp                                   # IndexToTensorOp
 MO_IsInfOp                                           # IsInfOp
 MO_IsNaNOp                                           # IsNanOp
-MO_LayerNormOp                                       # ReduceLayerNormOp
 MO_LayoutAttr                                        # LayoutAttr
 MO_Log1pOp                                           # Log1pOp
 MO_LogOp                                             # LogOp
