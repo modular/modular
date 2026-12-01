@@ -138,7 +138,6 @@ Utilities
    :toctree: generated
    :template: autosummary/class.rst
 
-   CompilationTimer
    HuggingFaceRepo
    MemoryPlan
    ModelManifest
