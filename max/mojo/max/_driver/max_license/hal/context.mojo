@@ -123,9 +123,7 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
     var _raw: ArcPointer[RawDriver]
     var _self_ref: WeakPointer[Self]
 
-    comptime MaxPlugin = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ]
+    comptime MaxPlugin = MaxPluginForTarget[Self.device_spec.device_target]
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
@@ -142,7 +140,7 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
     var _function_alias: Dict[_FunctionAlias, FunctionHandle]
     var _function_cache_lock: Pointer[Int64, MutUntrackedOrigin]
 
-    comptime _device_spec_target = DeviceSpec.target[Self.device_spec]()
+    comptime _device_spec_target = Self.device_spec.device_target
 
     @staticmethod
     def _create(

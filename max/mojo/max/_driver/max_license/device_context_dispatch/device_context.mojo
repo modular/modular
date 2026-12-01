@@ -75,7 +75,6 @@ from max._driver.max_license.hal.plugin_spec import (
     parse_driver_plugins,
 )
 from max._plugin import MaxPluginForTarget
-from max._driver.max_license.machine import DeviceSpec
 from max._driver.max_license.hal._plugin.cuda.cuda_plugin import (
     _supports_cluster_launch,
 )
@@ -547,7 +546,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     """`GPUInfo` object for the default accelerator."""
 
     comptime _PluginExecutionConfigType: ExecutionConfig = MaxPluginForTarget[
-        DeviceSpec.target[Self._HAL.device_spec]()
+        Self._HAL.device_spec.device_target
     ].HalHooks.ExecutionConfigType
     comptime _plugin_has_clusters = conforms_to(
         Self._PluginExecutionConfigType, ClusterExecutionConfig

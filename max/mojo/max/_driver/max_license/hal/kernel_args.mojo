@@ -110,7 +110,7 @@ def encode_target[spec: DeviceSpec]() -> _TargetType:
         The device's target, or the host's for a device without one.
     """
     comptime if spec.info:
-        return DeviceSpec.target[spec]()._mlir_value
+        return spec.device_target._mlir_value
     else:
         return _current_target()
 

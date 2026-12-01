@@ -47,18 +47,3 @@ struct DeviceSpec[device_target: CompilationTarget](
     HAL bindings to not require a non-CPU-device be connected to the system to import them.
     See DRIV-208.
     """
-
-    @staticmethod
-    def target[
-        comptime_self: Self
-    ]() -> CompilationTarget[_mlir_value=Self.device_target._mlir_value]:
-        """Returns the compilation target for this spec, to be used when setting
-        up offload compilation for the device.
-
-        Parameters:
-            comptime_self: The `DeviceSpec` instance, available at compile time.
-
-        Returns:
-            The `CompilationTarget` instance for this device.
-        """
-        return {}

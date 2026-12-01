@@ -32,7 +32,6 @@ from std.reflection import SourceLocation, reflect
 from std.sys import get_defined_bool, size_of
 from std.sys.info import CompilationTarget
 
-from max._driver.max_license.machine import DeviceSpec
 from max._driver.max_license.hal.execution_config import (
     GPUExecutionConfiguration,
     check_config_fields_launchable,
@@ -149,7 +148,7 @@ struct _HALDeviceFunction[
 ](ImplicitlyCopyable, Movable):
     """The state of a `DeviceFunction` on the HAL backend."""
 
-    comptime _target = DeviceSpec.target[get_device_spec[0]()]()
+    comptime _target = get_device_spec[0]().device_target
     comptime _wrapped_func = Self.Wrapper.wrap[Self.func]
 
     # ===-------------------------------------------------------------------===#

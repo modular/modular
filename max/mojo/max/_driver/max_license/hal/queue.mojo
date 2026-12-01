@@ -72,9 +72,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
     var _context: ArcPointer[Context[Self.device_spec]]
     var _self_ref: WeakPointer[Self]
 
-    comptime MaxPlugin = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ]
+    comptime MaxPlugin = MaxPluginForTarget[Self.device_spec.device_target]
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 

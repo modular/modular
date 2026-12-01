@@ -72,7 +72,7 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
     var _self_ref: WeakPointer[Self]
     var id: Int64
 
-    comptime MaxPlugin = MaxPluginForTarget[DeviceSpec.target[Self.spec]()]
+    comptime MaxPlugin = MaxPluginForTarget[Self.spec.device_target]
 
     comptime Extensions = Self.MaxPlugin.HalHooks.extensions
 
