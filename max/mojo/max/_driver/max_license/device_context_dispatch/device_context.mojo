@@ -104,7 +104,7 @@ from max.gpu.host._legacy.device_context import (
     _LegacyDeviceContextScope,
 )
 from max.gpu.host._driver_common import _DumpPath
-from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
+from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host._driver_common import (
     StreamPriorityRange as _OverlayStreamPriorityRange,
     _check_dim_in_range,
@@ -491,7 +491,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     comptime _HAL = _HALDeviceContext[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
 
-    comptime _HALHooks = MaxPluginForTarget[Self.target].HalHooks
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
+    """The MAX plugin selected for this context's target."""
 
     # ===-------------------------------------------------------------------===#
     # Aliases
@@ -546,11 +547,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
     comptime default_device_info = get_gpu_info[Self.target._arch()]()
     """`GPUInfo` object for the default accelerator."""
-
-    comptime FunctionWrapper: DeviceFunctionWrapper = MaxPluginForTarget[
-        Self.target
-    ].FunctionWrapper
-    """Selects the function `compile_function` compiles for a user kernel."""
 
     comptime _PluginExecutionConfigType: ExecutionConfig = MaxPluginForTarget[
         DeviceSpec.target[Self._HAL.device_spec]()
@@ -2271,7 +2267,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         func_attribute: OptionalReg[FuncAttribute] = None,
         out result: DeviceFunction[
             func,
-            Self.FunctionWrapper,
+            Self.MaxPlugin.FunctionWrapper,
             target=Self.target,
             compile_options=compile_options,
             link_options=link_options,
@@ -2319,7 +2315,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     )
                 ), "Requested more than available shared memory."
 
-            comptime if Self.FunctionWrapper != _IdentityWrapper:
+            comptime if Self.MaxPlugin.FunctionWrapper != _IdentityWrapper:
                 # Surface the user kernel's name (not the wrapper name) as the
                 # dispatch printName for device-level profiling.
                 comptime user_name = get_linkage_name[
@@ -2351,9 +2347,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
     def compile_closure[
         ClosureType: RegisterPassable & def() -> None,
-    ](self) raises -> MaxPluginForTarget[Self.target].ClosureKernel[
-        ClosureType, Self.target
-    ]:
+    ](self) raises -> Self.MaxPlugin.ClosureKernel[ClosureType, Self.target]:
         """Compiles a closure as a kernel that takes no arguments.
 
         Launch the result with `enqueue_closure(kernel, closure, ...)`, which
@@ -2376,11 +2370,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If compilation or loading fails.
         """
-        comptime plugin = MaxPluginForTarget[Self.target]
         comptime assert (
-            plugin._handles_closure_kernels
+            Self.MaxPlugin._handles_closure_kernels
         ), "compile_closure is not supported on this target"
-        return plugin.compile_closure_fn[ClosureType](self)
+        return Self.MaxPlugin.compile_closure_fn[ClosureType](self)
 
     def load_function[
         ret_type: AnyType,
@@ -2585,9 +2578,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the launch fails.
         """
         comptime guard not use_legacy_backend() else:
-            comptime plugin = MaxPluginForTarget[Self.target]
-            comptime if plugin._handles_enqueue_function:
-                plugin.enqueue_function_fn(
+            comptime if Self.MaxPlugin._handles_enqueue_function:
+                Self.MaxPlugin.enqueue_function_fn(
                     self,
                     f,
                     *args,
@@ -2771,7 +2763,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
                 block_dim, location=call_location()
             )
-            comptime plugin = MaxPluginForTarget[Self.target]
             var gpu_kernel = self.compile_function[
                 func,
                 dump_asm=dump_asm,
@@ -2780,11 +2771,11 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 _dump_sass=_dump_sass,
                 _ptxas_info_verbose=_ptxas_info_verbose,
             ](func_attribute=func_attribute)
-            comptime if plugin._handles_enqueue_function:
+            comptime if Self.MaxPlugin._handles_enqueue_function:
                 comptime assert (
                     HostArgs.length == 0
                 ), "host_args is not supported on this target"
-                plugin.enqueue_function_fn(
+                Self.MaxPlugin.enqueue_function_fn(
                     self,
                     gpu_kernel,
                     *encoded_args,
@@ -2956,9 +2947,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         ClosureType: RegisterPassable & def() -> None,
     ](
         self,
-        f: MaxPluginForTarget[Self.target].ClosureKernel[
-            ClosureType, Self.target
-        ],
+        f: Self.MaxPlugin.ClosureKernel[ClosureType, Self.target],
         closure: ClosureType,
         *,
         grid_dim: Dim,
@@ -2987,7 +2976,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the launch fails.
         """
-        MaxPluginForTarget[Self.target].enqueue_closure_fn[ClosureType](
+        Self.MaxPlugin.enqueue_closure_fn[ClosureType](
             self,
             f,
             closure,

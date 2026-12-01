@@ -73,19 +73,13 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
     var _context: ArcPointer[Context[Self.device_spec]]
     var _self_ref: WeakPointer[Self]
 
-    comptime HALExtensions = MaxPluginForTarget[
+    comptime MaxPlugin = MaxPluginForTarget[
         DeviceSpec.target[Self.device_spec]()
-    ].HalHooks.extensions
+    ]
+
+    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
     var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
-
-    comptime _HALHooks = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ].HalHooks
-
-    comptime _FunctionWrapper = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ].FunctionWrapper
 
     @staticmethod
     def _create(
@@ -223,8 +217,8 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
 
         try:
             self._pack_and_launch[
-                Self._HALHooks,
-                Self._FunctionWrapper,
+                Self.MaxPlugin.HalHooks,
+                Self.MaxPlugin.FunctionWrapper,
                 declared_arg_types,
                 "HAL `Queue.execute`",
             ](function, execution_config, *args)
@@ -381,7 +375,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         var func: FunctionHandle
         try:
             func = self._context[].compile_function_inline[
-                Self._FunctionWrapper.wrap[kernel]
+                Self.MaxPlugin.FunctionWrapper.wrap[kernel]
             ]()
         except e:
             raise HALError(e.status, message=loc.prefix(e.message))

@@ -232,6 +232,7 @@ struct DeviceFunction[
     comptime _HAL = _HALDeviceFunction[
         Self.func, Self.Wrapper, target=Self.target
     ]
+    comptime _MaxPlugin = MaxPluginForTarget[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
 
     # ===-------------------------------------------------------------------===#
@@ -564,7 +565,6 @@ struct DeviceFunction[
         # Every launch, from a DeviceContext or a DeviceStream, ends up here
         # and goes to the stream's queue, where the packer and launcher of the
         # context's own target take it.
-        comptime Hooks = MaxPluginForTarget[Self.target].HalHooks
         _check_exec_config_launch_support[ExecutionConfigType, Self.target]()
         self._check_pdl_wait(Span(attributes))
         comptime if conforms_to(
@@ -573,7 +573,7 @@ struct DeviceFunction[
             self._check_pdl_wait(execution_config.get_launch_attributes())
         try:
             stream[]._pack_and_launch_chained[
-                Hooks,
+                Self._MaxPlugin.HalHooks,
                 Self.Wrapper,
                 Self.declared_arg_types,
                 "HAL DeviceContext.enqueue_function",

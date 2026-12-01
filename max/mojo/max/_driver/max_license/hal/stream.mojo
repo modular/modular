@@ -56,9 +56,11 @@ struct Stream[device_spec: DeviceSpec](Deinitable, Movable):
     var _queue_is_stream: Bool
     var _self_ref: WeakPointer[Self]
 
-    comptime HALExtensions = MaxPluginForTarget[
+    comptime MaxPlugin = MaxPluginForTarget[
         DeviceSpec.target[Self.device_spec]()
-    ].HalHooks.extensions
+    ]
+
+    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
     var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
 

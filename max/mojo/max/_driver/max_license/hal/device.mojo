@@ -86,9 +86,9 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
     var _self_ref: WeakPointer[Self]
     var id: Int64
 
-    comptime Extensions = MaxPluginForTarget[
-        DeviceSpec.target[Self.spec]()
-    ].HalHooks.extensions
+    comptime MaxPlugin = MaxPluginForTarget[DeviceSpec.target[Self.spec]()]
+
+    comptime Extensions = Self.MaxPlugin.HalHooks.extensions
 
     # SAFETY: this field is immutably shared across the HAL
     # object graph, and must not be mutated without

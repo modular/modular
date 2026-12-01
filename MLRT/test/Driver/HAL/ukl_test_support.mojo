@@ -71,7 +71,7 @@ def item_stride() -> Int:
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _Hooks[spec: DeviceSpec] = Queue[spec]._HALHooks
+comptime _Hooks[spec: DeviceSpec] = Queue[spec].MaxPlugin.HalHooks
 comptime _PluginConfig[spec: DeviceSpec]: ExecutionConfig = _Hooks[
     spec
 ].ExecutionConfigType[DeviceRef(spec, 0, private=())]

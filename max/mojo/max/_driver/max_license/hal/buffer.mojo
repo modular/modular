@@ -100,9 +100,11 @@ struct Buffer[device_spec: DeviceSpec](DeviceMemoryHandle, Movable):
     var is_host_pinned: Bool
     var _context: ArcPointer[Context[Self.device_spec]]
 
-    comptime HALExtensions = MaxPluginForTarget[
+    comptime MaxPlugin = MaxPluginForTarget[
         DeviceSpec.target[Self.device_spec]()
-    ].HalHooks.extensions
+    ]
+
+    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
     var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
 

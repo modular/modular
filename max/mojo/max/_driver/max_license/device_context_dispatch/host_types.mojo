@@ -37,7 +37,6 @@ from max._driver.max_license.hal.extensions.traits import (
     SupportsPeerAccessV1,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
-from max._plugin import MaxPluginForTarget
 from .device_context import use_legacy_backend
 from max.gpu.host._legacy.device_context import (
     LegacyCompletionFlag,
@@ -139,8 +138,6 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
     comptime _Legacy = LegacyDeviceStream
     comptime _HAL = _HALDeviceStream[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
-
-    comptime _HALHooks = MaxPluginForTarget[Self.target].HalHooks
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -512,7 +509,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         )
         var gpu_f = DeviceFunction[
             func,
-            DeviceContext[Self.target].FunctionWrapper,
+            DeviceContext[Self.target].MaxPlugin.FunctionWrapper,
             target=Self.target,
         ](self._impl._ctx)
         gpu_f._do_call_with_pack_checked(
