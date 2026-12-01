@@ -819,7 +819,7 @@ struct Span[
     # TODO: We require these first two overload of `__eq/ne__` to conform to the
     # `Equatable` trait as the `__eq/ne__` signature must match exactly. Ideally
     # we don't need overloads to have origins work correctly.
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __eq__(
         self, rhs_same: Self
@@ -836,7 +836,7 @@ struct Span[
         comptime Generic = Span[Self.T, Self.origin]
         return rebind[Generic](self).__eq__(rhs=rebind[Generic](rhs_same))
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __ne__(
         self, rhs_same: Self
@@ -857,7 +857,7 @@ struct Span[
     # can compare `Span`s with different origins. Ideally we'd only need a
     # single eq/ne method that handles origins and conforms to the `Equatable`
     # trait properly.
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @__allow_legacy_custom_self_type
     def __eq__(
         self: Span[Self.T, _], rhs: Span[Self.T, _]
@@ -885,7 +885,7 @@ struct Span[
 
     @inline(.always)
     @__allow_legacy_custom_self_type
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def __ne__(
         self: Span[Self.T, _], rhs: Span[Self.T, _]
     ) -> Bool where conforms_to(Self.T, Equatable):

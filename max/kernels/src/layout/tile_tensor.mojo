@@ -2509,7 +2509,7 @@ struct TileTensor[
                     dst_ptr.unsafe_offset(swizzled_idx),
                 )
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def _distance(
         self,
         other: TileTensor[
