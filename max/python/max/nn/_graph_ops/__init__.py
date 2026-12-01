@@ -356,37 +356,51 @@ def fused_chunked_qkv_rope_store_ragged(
     v_head_dim: int,
     chunk_padding: int = 0,
 ) -> TensorValue:
-    """Prepares chunked QKV projections and appends to a paged KV cache.
+    """Rotates chunked Q/K projections and appends K/V to a paged KV cache.
 
-    Applies partial NeoX RoPE to Q/K, scales V in FP32 before BF16 rounding,
-    and zero-pads each head to the cache width. Each contiguous input chunk
-    contains its query, key, and value head regions in that order.
-    Query rows at or past ``input_row_offsets[-1]`` are left unwritten.
+    Applies partial NeoX RoPE to Q and K, scales V in FP32 before BF16
+    rounding, and zero-pads each head to the cache row width. Each contiguous
+    input chunk contains its query, key, and value head regions in that
+    order. Query rows at or past ``input_row_offsets[-1]`` are left
+    unwritten.
 
     A cache whose rows pack a key and a narrower value
-    (:attr:`~max.nn.legacy.kv_cache.KVCacheParams.v_head_dim`) is not padded: its
+    (:attr:`~max.nn.kv_cache.KVCacheParams.v_head_dim`) is not padded: its
     rows must be ``qk_head_dim + v_head_dim`` wide, keys go to the first
     ``qk_head_dim`` columns, values after them, and the queries are
     ``qk_head_dim`` wide.
 
     Args:
-        qkv: BF16 projection with shape ``[tokens, chunks, chunk_width]``.
-        input_row_offsets: Ragged uint32 offsets, ``[batch_size + 1]``.
-        freqs_cis: BF16 interleaved RoPE coefficients, ``[positions, rotary_width]``.
-        kv_collection: Unquantized, non-MLA BF16 paged cache on the same GPU.
-        layer_idx: CPU uint32 scalar selecting the cache layer.
-        value_scale: Finite FP32 scale applied to unpadded values.
-        num_q_heads: Total query heads across all input chunks.
-        qk_head_dim: Unpadded query/key head width.
-        v_head_dim: Unpadded value head width.
-        chunk_padding: Trailing projection rows to ignore per chunk, aligned to 8.
+        qkv: The BF16 projection, ``[tokens, chunks, chunk_width]``, where
+            ``chunk_width`` is ``(num_q_heads * qk_head_dim + kv_heads *
+            (qk_head_dim + v_head_dim)) // chunks + chunk_padding`` and
+            ``kv_heads`` is the cache's KV head count. ``chunks`` must divide
+            both head counts.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        freqs_cis: The BF16 interleaved RoPE coefficients,
+            ``[positions, rotary_width]``, where ``rotary_width`` is at most
+            ``qk_head_dim``.
+        kv_collection: An unquantized, non-MLA, rank-6 BF16 paged cache on
+            the same GPU as ``qkv``.
+        layer_idx: The uint32 scalar on the CPU that selects the cache layer.
+        value_scale: The finite FP32 scale applied to unpadded values.
+        num_q_heads: The total query heads across all input chunks.
+        qk_head_dim: The unpadded query and key head width.
+        v_head_dim: The unpadded value head width.
+        chunk_padding: The trailing projection columns to ignore per chunk,
+            a multiple of 8. Defaults to ``0``.
 
     Returns:
-        Rotated queries, ``[tokens, num_q_heads, cache_head_width]``, or
-        ``[tokens, num_q_heads, qk_head_dim]`` for a split cache.
+        The rotated BF16 queries, ``[tokens, num_q_heads, row_width]``, where
+        ``row_width`` is the cache row width, or ``[tokens, num_q_heads,
+        qk_head_dim]`` for a split cache.
 
     Raises:
-        ValueError: If shapes, dtypes, devices, or cache layout are unsupported.
+        ValueError: If a rank, dtype, or device is unsupported. This includes
+            when ``qkv`` is not on a GPU, the cache is quantized or MLA, a
+            chunk, frequency, or cache extent is not static, a head or rotary
+            width is not a multiple of 8, ``chunk_width`` does not match the
+            head counts, or ``value_scale`` is not a finite float32.
     """
     _check_rank(3, qkv=qkv)
     _check_rank(2, freqs_cis=freqs_cis)
@@ -527,21 +541,23 @@ def fused_rope_qkv_store_ragged(
     ``input_row_offsets[-1]`` are left unwritten.
 
     Args:
-        q: BF16 queries, ``[tokens, query_heads, head_size]``.
-        k: BF16 unrotated keys, ``[tokens, kv_heads, head_size]``. The
-            rotated keys reach the cache, so an unrotated store first is
-            unnecessary.
-        v: BF16 unscaled values, ``[tokens, kv_heads, head_size]``.
-        input_row_offsets: Ragged uint32 offsets, ``[batch_size + 1]``.
-        freqs_cis: RoPE coefficients, ``[positions, rotary_width]``, in
-            either dtype; the rotation runs in the coefficients' own dtype,
-            as ``rope_k_cache`` does.
-        kv_collection: Unquantized, non-MLA BF16 paged cache on the same GPU.
-        layer_idx: CPU uint32 scalar selecting the cache layer.
-        value_scale: Finite FP32 scale applied to V before rounding.
+        q: The BF16 queries, ``[tokens, query_heads, head_size]``, where
+            ``head_size`` is the cache row width.
+        k: The BF16 unrotated keys, ``[tokens, kv_heads, head_size]``, where
+            ``kv_heads`` is the cache's KV head count. The op stores the
+            rotated keys, so the caller stores no unrotated keys first.
+        v: The BF16 unscaled values, ``[tokens, kv_heads, head_size]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        freqs_cis: The RoPE coefficients, ``[positions, rotary_width]``,
+            where ``rotary_width`` is at most ``head_size``. The rotation runs
+            in the coefficients' dtype.
+        kv_collection: An unquantized, non-MLA, rank-6 BF16 paged cache on
+            the same GPU as ``k``, whose key and value head dims match.
+        layer_idx: The uint32 scalar on the CPU that selects the cache layer.
+        value_scale: The finite FP32 scale applied to V before rounding.
 
     Returns:
-        Rotated queries, ``[tokens, query_heads, head_size]``.
+        The rotated BF16 queries, ``[tokens, query_heads, head_size]``.
 
     Raises:
         ValueError: If shapes, dtypes, devices, or cache layout are
@@ -704,23 +720,25 @@ def fused_k_rope_v_store_ragged(
 ) -> None:
     """Rotates head-major K and appends scaled K/V to a paged cache.
 
-    :func:`fused_rope_qkv_store_ragged` without the queries, for a call that
-    only fills a cache: each token covers its key and value heads alone, and
-    the op returns no tensor, so a context write neither rotates its keys a
-    second time into a discarded buffer nor allocates one.
+    Runs :func:`fused_rope_qkv_store_ragged` without the queries, for a call
+    that only fills a cache: each token covers its key and value heads alone,
+    and the op returns no tensor, so a context write neither rotates its keys
+    a second time into a discarded buffer nor allocates one.
 
     Args:
-        k: BF16 unrotated keys, ``[tokens, kv_heads, head_size]``. The
-            rotated keys reach the cache, so an unrotated store first is
-            unnecessary.
-        v: BF16 unscaled values, ``[tokens, kv_heads, head_size]``.
-        input_row_offsets: Ragged uint32 offsets, ``[batch_size + 1]``.
-        freqs_cis: RoPE coefficients, ``[positions, rotary_width]``, in
-            either dtype; the rotation runs in the coefficients' own dtype,
-            as ``rope_k_cache`` does.
-        kv_collection: Unquantized, non-MLA BF16 paged cache on the same GPU.
-        layer_idx: CPU uint32 scalar selecting the cache layer.
-        value_scale: Finite FP32 scale applied to V before rounding.
+        k: The BF16 unrotated keys, ``[tokens, kv_heads, head_size]``, where
+            ``kv_heads`` and ``head_size`` are the cache's KV head count and
+            row width. The op stores the rotated keys, so the caller stores
+            no unrotated keys first.
+        v: The BF16 unscaled values, ``[tokens, kv_heads, head_size]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        freqs_cis: The RoPE coefficients, ``[positions, rotary_width]``,
+            where ``rotary_width`` is at most ``head_size``. The rotation runs
+            in the coefficients' dtype.
+        kv_collection: An unquantized, non-MLA, rank-6 BF16 paged cache on
+            the same GPU as ``k``, whose key and value head dims match.
+        layer_idx: The uint32 scalar on the CPU that selects the cache layer.
+        value_scale: The finite FP32 scale applied to V before rounding.
 
     Raises:
         ValueError: If shapes, dtypes, devices, or cache layout are
@@ -786,25 +804,30 @@ def rope_split_store_ragged(
     the output.
 
     Args:
-        kv_params: The KV cache parameters.
+        kv_params: The KV cache parameters. ``head_dim`` sets each head's
+            width.
         qkv: The flat QKV matmul output,
             ``[total_seq_len, q_dim + k_dim + v_dim]``.
-        input_row_offsets: The ragged offsets, ``[batch_size + 1]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
         freqs_cis: The RoPE frequencies, ``[max_seq_len, head_dim]``.
         kv_collection: The paged KV cache.
-        layer_idx: The layer index.
+        layer_idx: The uint32 layer index.
         n_heads: The number of query attention heads.
         interleaved: Whether ``freqs_cis`` uses interleaved (re, im) format.
-        position_ids: The optional ragged 2D array of position IDs. If
-            ``None``, defaults to ``cache_length + token_idx`` for each
-            token. When ``num_sections > 1``, ``mrope_section`` must be
-            provided. Shape: ``[num_sections, total_seq_len]``.
+            Defaults to ``True``.
+        position_ids: The optional ragged 2D uint32 array of position IDs,
+            ``[num_sections, total_seq_len]``. If ``None``, each token's
+            position is ``cache_length + token_idx``. When
+            ``num_sections > 1``, ``mrope_section`` must be provided.
         mrope_section: The optional list of ints indicating the section of
-            the ``head_dim`` to apply RoPE to. Must be used with
-            ``position_ids``.
+            the ``head_dim`` to apply RoPE to, one entry per row of
+            ``position_ids``. Must be used with ``position_ids``.
         fuse: If ``True`` (the default), emits a single fused custom op. If
             ``False``, emits separate split, rope, and store ops for
-            testing graph compiler fusion.
+            testing graph compiler fusion; that path reads only
+            ``kv_params``, ``qkv``, ``input_row_offsets``, ``freqs_cis``,
+            ``kv_collection``, ``layer_idx``, ``n_heads``, and
+            ``interleaved``.
         q_out_dtype: The dtype for the roped Q output. Defaults to
             ``qkv.dtype``.
         q_norm_weight: The optional per-head RMSNorm gamma ``[head_dim]``
@@ -816,14 +839,23 @@ def rope_split_store_ragged(
             ``q_norm_weight``).
         rms_norm_eps: The epsilon for the fused qk-norm; required when
             ``q_norm_weight`` is set.
-        k_eq_v: When ``True`` (only valid with ``q_norm_weight``), V has no
-            own projection and reuses K's: ``qkv`` is ``[q|k]`` (no V
-            region) and the kernel reads the K head for both the K and V
-            stores, sharing the norm reduction. When ``False`` (the
-            default), ``qkv`` is ``[q|k|v]``.
+        k_eq_v: Whether V reuses K's projection. When ``True``, ``qkv`` is
+            ``[q|k]`` (no V region) and the kernel reads the K head for both
+            the K and V stores, sharing the norm reduction. The op reads it
+            only with ``q_norm_weight``. When ``False`` (the default),
+            ``qkv`` is ``[q|k|v]``.
 
     Returns:
         The roped Q output, ``[total_seq_len, n_heads * head_dim]``.
+
+    Raises:
+        ValueError: If a rank or dtype is unsupported. This includes when
+            the KV cache is a scaled quantized cache, ``mrope_section`` comes
+            without ``position_ids`` or its length differs from
+            ``position_ids.shape[0]``, only one of ``q_norm_weight`` and
+            ``k_norm_weight`` is given, ``q_norm_weight`` comes with
+            ``position_ids``, or ``rms_norm_eps`` is missing with
+            ``q_norm_weight``.
     """
     _check_rank(2, qkv=qkv)
 
@@ -1025,11 +1057,37 @@ def store_k_scale_cache_ragged(
     dcp_interleave: int = 1,
     dcp_rank: TensorValue | int = 0,
 ) -> None:
-    """Store key scale tensor into the paged KV cache.
+    """Stores key scales into the scale pages of a paged KV cache.
 
     With ``dcp_size > 1`` this device is rank ``dcp_rank`` of a decode
     context-parallel group and stores only the positions it owns; see
     :func:`store_k_cache_ragged`.
+
+    Args:
+        kv_collection: The paged KV cache collection to write into. Its
+            ``kv_scales``, ``scales_page_stride``, and
+            ``scales_lookup_table`` must be set.
+        x_k_scale: The rank-3 key scales to store, in the dtype of the
+            cache's scale pages.
+        input_row_offsets: The ragged row offsets, ``[batch + 1]``.
+        layer_idx: The scalar layer index identifying which layer's cache to
+            update.
+        quantization_granularity: The number of key elements along the head
+            dimension that one scale covers.
+        dcp_size: The ranks in the decode context-parallel group. Defaults
+            to ``1``.
+        dcp_interleave: The consecutive positions a rank owns before the
+            next rank's turn. Defaults to ``1``.
+        dcp_rank: This device's rank in the group, as a Python int or an
+            ``int32`` scalar on the host. Defaults to ``0``.
+
+    Raises:
+        ValueError: If ``kv_collection`` lacks its scale buffer, scale page
+            stride, or scale lookup table, or the decode context-parallel
+            arguments are invalid. This includes when ``dcp_size`` or
+            ``dcp_interleave`` is less than 1, ``dcp_rank`` is outside the
+            group, or ``dcp_size`` is 1 and ``dcp_rank`` is not the int
+            ``0``.
     """
     if kv_collection.kv_scales is None:
         raise ValueError(
@@ -2655,36 +2713,57 @@ def fused_qk_ragged_rope(
     position_ids: TensorValue | None = None,
     mrope_section: list[int] | None = None,
 ) -> TensorValue:
-    """Computes fused query-key attention with rotary positional encodings and ragged inputs.
+    """Applies RoPE to ragged queries and to the keys in the paged KV cache.
+
+    Rotates ``input`` and returns the result, and rotates the layer's keys
+    for the new tokens in place in ``kv_collection``. ``input`` and
+    ``input_row_offsets`` together form the ragged tensor:
+    ``input_row_offsets`` indicates where each sequence starts and ends in
+    ``input``. If ``input`` has a dtype other than ``freqs_cis``'s, it is cast
+    to the dtype of ``freqs_cis`` for the computation and cast back after.
+
+    When ``freqs_cis`` is narrower than the head, only the last
+    ``rope_dim`` columns of each head are rotated.
+
+    With ``position_ids``, the op uses those explicit positions in place of
+    ``cache_length + token_idx``, as 3D RoPE in models like Qwen2.5-VL does.
+
+    For a cache whose key and value head dims differ, ``input`` is
+    ``head_dim`` wide and the keys rotated in the cache are the rows' first
+    ``head_dim`` columns.
 
     Args:
-        kv_params: KV cache parameters
-        input: [batch_size * seq_len, n_heads, head_dim]
-        input_row_offsets: Ragged tensor offsets indicating where each batch starts and ends
-        kv_collection: KV cache collection
-        freqs_cis: tensor of shape (max_seq_len * 2, head_dim)
-        layer_idx: Layer index for KV cache
-        interleaved: Whether to use interleaved RoPE pattern
-        position_ids: Optional ragged 2D array of position IDs. If None, defaults to
-                     cache_length + token_idx for each token. When `num_sections` > 1,
-                     `mrope_section` must be provided to indicate each section of the head_dim
-                     to apply RoPE to. Shape: [num_sections, total_seq_len]
-        mrope_section: Optional list of integers indicating the section of the head_dim to
-        apply RoPE to. Must be used in conjunction with `position_ids`.
+        kv_params: The KV cache parameters.
+        input: The queries, ``[total_seq_len, n_heads, head_dim]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        kv_collection: The paged KV cache collection whose keys the op
+            rotates.
+        freqs_cis: The RoPE frequencies, ``[max_seq_len, rope_dim]``, where
+            ``rope_dim`` is at most ``head_dim``.
+        layer_idx: The uint32 layer index of the cache to rotate.
+        interleaved: Whether ``freqs_cis`` uses the interleaved RoPE
+            pattern. Defaults to ``True``.
+        position_ids: The optional ragged 2D uint32 array of position IDs,
+            ``[num_sections, total_seq_len]``. If ``None``, each token's
+            position is ``cache_length + token_idx``. When
+            ``num_sections > 1``, ``mrope_section`` must be provided to
+            indicate each section of the ``head_dim`` to apply RoPE to.
+        mrope_section: The optional list of integers indicating the section
+            of the ``head_dim`` to apply RoPE to, one entry per row of
+            ``position_ids``. Must be used with ``position_ids``.
 
-    `input` and `input_row_offsets` are used together to implement the ragged tensor.
-    `input_row_offsets` indicates where each batch starts and ends in `input`. If `input`
-    is not of the same dtype as `freqs_cis`, it will be cast to the dtype of `freqs_cis`
-    for the computation, and cast back to the original dtype after the computation is
-    finished.
+    Returns:
+        The rotated queries, with the shape and dtype of ``input``.
 
-    When `position_ids` and `mrope_section` are provided, it replaces the default position
-    calculation (cache_length + token_idx) with explicit position values. This is useful for
-    3D RoPE in models like Qwen2.5-VL that need custom position encoding.
-
-    For a cache whose key and value head dims differ, `input` is `head_dim`
-    wide and the keys rotated in the cache are the rows' first `head_dim`
-    columns.
+    Raises:
+        ValueError: If ``kv_params`` and ``kv_collection`` disagree on whether
+            the key and value head dims differ, or an argument is
+            unsupported. This includes when ``input_row_offsets``,
+            ``layer_idx``, or ``position_ids`` is not uint32,
+            ``position_ids`` is not rank 2, ``position_ids`` comes with a
+            split cache, ``input`` is not ``kv_params.head_dim`` wide for a
+            split cache, or ``mrope_section``'s length differs from
+            ``position_ids.shape[0]``.
     """
     split = kv_collection.split_head_dims is not None
     if split != kv_params.has_split_head_dims:
@@ -3456,6 +3535,11 @@ def store_k_cache_ragged(
 ) -> None:
     """Stores the key tensor into the paged KV cache for ragged inputs.
 
+    Under decode context parallelism (``dcp_size > 1``) every rank of the
+    group receives the same lookup table and global ``cache_lengths``, and
+    stores a token only on the rank that owns its position, rank
+    ``(pos // dcp_interleave) % dcp_size``, at that rank's local slot.
+
     Args:
         kv_collection: The paged KV cache collection to write into.
         x_k: The key tensor of rank 3 containing the new key projections.
@@ -3464,12 +3548,24 @@ def store_k_cache_ragged(
             ``uint32``.
         layer_idx: The scalar layer index (dtype ``uint32``) identifying which
             transformer layer's cache to update.
-        v_head_dim: The value width of a split cache; see
-            :func:`kv_cache_store_paged_ragged`.
-        dcp_size: Ranks in the decode context-parallel group; see
-            :func:`kv_cache_store_paged_ragged`.
-        dcp_interleave: Consecutive positions a rank owns in turn.
-        dcp_rank: This device's rank in the group.
+        v_head_dim: The value width of a cache whose rows pack a key and a
+            value of different widths
+            (:attr:`~max.nn.kv_cache.KVCacheParams.v_head_dim`). Required for
+            those caches and only for them; ``x_k`` is then
+            ``row_width - v_head_dim`` wide.
+        dcp_size: The ranks in the decode context-parallel group. Defaults
+            to ``1``.
+        dcp_interleave: The consecutive positions a rank owns before the
+            next rank's turn: ``1`` stripes tokens, the page size stripes
+            pages. Defaults to ``1``.
+        dcp_rank: This device's rank in the group, as a Python int or an
+            ``int32`` scalar on the host. Defaults to ``0``.
+
+    Raises:
+        ValueError: If a rank, dtype, or width does not match the cache. This
+            includes when ``v_head_dim`` is given for an unsplit cache or
+            omitted for a split one, ``dcp_size`` or ``dcp_interleave`` is
+            less than 1, or ``dcp_rank`` is outside the group.
     """
     kv_cache_store_paged_ragged(
         kv_collection,
@@ -3502,8 +3598,16 @@ def store_v_cache_ragged(
             ``uint32``.
         layer_idx: The scalar layer index (dtype ``uint32``) identifying which
             transformer layer's cache to update.
-        v_head_dim: The value width of a split cache; see
-            :func:`kv_cache_store_paged_ragged`.
+        v_head_dim: The value width of a cache whose rows pack a key and a
+            value of different widths
+            (:attr:`~max.nn.kv_cache.KVCacheParams.v_head_dim`). Required for
+            those caches and only for them; ``x_v`` is then ``v_head_dim``
+            wide.
+
+    Raises:
+        ValueError: If a rank, dtype, or width does not match the cache. This
+            includes when ``v_head_dim`` is given for an unsplit cache or
+            omitted for a split one.
     """
     kv_cache_store_paged_ragged(
         kv_collection,
@@ -3851,12 +3955,34 @@ def rope_ragged(
     rope_first: bool = False,
     output_dtype: DType | None = None,
 ) -> TensorValue:
-    """Applies RoPE to ragged input using the standard rope kernel.
+    """Applies RoPE to a ragged tensor of attention heads.
 
     When ``freqs_cis`` is narrower than ``input``'s head dimension, only that
     many columns of each head are rotated and the rest pass through. Those
     rotated columns are the trailing ones by default; set ``rope_first`` to
-    rotate the leading ones instead.
+    rotate the leading ones instead. A ``freqs_cis`` on another device than
+    ``input`` is transferred to ``input``'s device first.
+
+    Args:
+        input: The heads to rotate, ``[total_seq_len, num_heads, head_dim]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``,
+            indicating where each sequence starts and ends in ``input``.
+        start_pos: The uint32 starting position of each sequence,
+            ``[batch_size]``.
+        freqs_cis: The RoPE frequencies, ``[max_seq_len, rope_dim]``.
+        interleaved: Whether ``freqs_cis`` uses interleaved (re, im) format.
+            Defaults to ``True``.
+        rope_first: Whether the rotated columns lead each head. Defaults to
+            ``False``.
+        output_dtype: The dtype of the result. Defaults to ``input.dtype``.
+
+    Returns:
+        The rotated heads, with the shape of ``input``.
+
+    Raises:
+        ValueError: If ``input`` is not rank 3, ``freqs_cis`` is not rank 2,
+            or ``input_row_offsets`` or ``start_pos`` is not a rank-1 uint32
+            tensor.
     """
     _check_dtype(
         DType.uint32, input_row_offsets=input_row_offsets, start_pos=start_pos
@@ -6002,20 +6128,24 @@ def flash_attention_gpu(
         q: The query tensor, of shape ``[batch, seq_len, num_heads,
             head_dim]``.
         k: The key tensor, of shape ``[batch, seq_len, num_heads,
-            head_dim]``.
+            head_dim]``, in the dtype of ``q``.
         v: The value tensor, of shape ``[batch, seq_len, num_heads,
-            head_dim]``.
+            head_dim]``, in the dtype of ``q``.
         mask_variant: The mask variant to use for attention.
         scale: The scaling factor for attention scores.
         local_window_size: The local window size for sliding window
-            attention.
+            attention. Defaults to ``-1``.
         valid_length: The optional tensor of shape ``[batch]`` with dtype
             uint32. When provided, uses the padded kernel variant that
             respects the valid sequence lengths for each batch element.
 
     Returns:
-        The output tensor, of shape ``[batch, seq_len, num_heads,
-        head_dim]``.
+        The output tensor, with the shape and dtype of ``q``.
+
+    Raises:
+        ValueError: If ``q``, ``k``, and ``v`` differ in dtype or head
+            dimension or are not rank 4, or ``valid_length`` is not a rank-1
+            uint32 tensor with one entry per batch element.
 
     The following example applies causal attention to a batch of
     queries on a GPU:
@@ -6201,22 +6331,32 @@ def flash_attention(
 ) -> TensorValue:
     """Computes flash attention over dense tensors on the device of ``q``.
 
-    Picks the CPU or GPU kernel for the device. The mask, when given, is cast
-    to the dtype of ``q``. On GPU, a head dim other than 64 or 128 runs as
-    separate matmul and softmax ops, unless the heads are grouped.
+    Runs the attention kernel for the device of ``q``. The mask, when given,
+    is cast to the dtype of ``q``. On GPU, a head dim other than 64 or 128
+    runs as separate matmul and softmax ops, unless the heads are grouped.
 
     Args:
-        q: Query tensor of shape [batch, q_seq_len, num_heads, head_dim]
-        k: Key tensor of shape [batch, kv_seq_len, num_heads, head_dim]
-        v: Value tensor of shape [batch, kv_seq_len, num_heads, head_dim]
-        scale: Scaling factor for attention scores.
-        mask: Optional additive mask tensor. Rank 3 of shape
-            [batch, q_seq_len, kv_seq_len] broadcasts across attention
-            heads. Rank 4 of shape [batch, num_heads, q_seq_len,
-            kv_seq_len] applies a per-head bias.
+        q: The query tensor, ``[batch, q_seq_len, num_heads, head_dim]``.
+        k: The key tensor, ``[batch, kv_seq_len, num_kv_heads, head_dim]``,
+            in the dtype of ``q``. ``num_kv_heads`` is ``num_heads`` or, for
+            grouped heads, a smaller head count.
+        v: The value tensor, ``[batch, kv_seq_len, num_kv_heads,
+            head_dim]``, in the dtype of ``q``.
+        scale: The scaling factor for attention scores.
+        mask: The optional additive mask tensor. Rank 3 of shape
+            ``[batch, q_seq_len, kv_seq_len]`` broadcasts across attention
+            heads. Rank 4 of shape ``[batch, num_heads, q_seq_len,
+            kv_seq_len]`` applies a per-head bias.
 
     Returns:
-        Output tensor of shape [batch, q_seq_len, num_heads, head_dim]
+        The output tensor, with the shape and dtype of ``q``.
+
+    Raises:
+        ValueError: If ``q``, ``k``, and ``v`` differ in dtype, batch size,
+            or head dimension, or are not rank 4. This includes when a
+            tensor is on another device than ``q``, or ``mask`` is not rank 3
+            or 4 or its batch, head, or sequence extents differ from the
+            inputs'.
     """
     if mask is not None:
         mask = TensorValue(mask).cast(q.dtype)
@@ -6371,63 +6511,80 @@ def flash_attention_ragged(
     output_dtype: DType | None = None,
     token_sink: TensorValue | None = None,
 ) -> TensorValue:
-    """Computes flash (self) attention provided the ``!mo.opaque`` KV Cache.
+    """Computes flash self-attention over ragged inputs and a paged KV cache.
 
-    Notably, this materializes the attention mask (dependent on
-    :class:`MHAMaskVariant`) within the kernel. ``input`` and
-    ``input_row_offsets`` are used together to implement the ragged tensor.
-    ``input_row_offsets`` indicates where each batch starts and ends in
-    ``input``.
+    The kernel materializes the attention mask, which ``mask_variant``
+    selects. ``input`` and ``input_row_offsets`` together form the ragged
+    tensor: ``input_row_offsets`` indicates where each sequence starts and
+    ends in ``input``.
 
-    Note that this is self attention and the KV sequence length is assumed to
-    be equal to the Q sequence length. For KV sequence length != Q sequence
-    length, use :func:`cross_attention_ragged`.
+    This is self-attention: the KV sequence length equals the Q sequence
+    length.
 
     When ``rel_logits`` is set, the kernel gathers an additive
     relative-position bias by ``rel_dist = q_pos - k_pos`` from a
     ``(total_q_tokens, heads, extent)`` table and adds it on every visible
-    position, with ``mask_str = "relative_logits"``. This path only
-    supports ``mask_variant`` values ``CAUSAL_MASK`` (with
-    ``local_window_size == -1``) and ``SLIDING_WINDOW_CAUSAL_MASK`` (with a
-    positive ``local_window_size``); ``sink_weights`` and ``rel_logits`` are
-    mutually exclusive. ``token_sink`` adds a per-token, per-head sink logit
-    to the ``rel_logits`` path instead.
+    position. This path supports only the ``mask_variant`` values
+    ``CAUSAL_MASK`` (with ``local_window_size == -1``) and
+    ``SLIDING_WINDOW_CAUSAL_MASK`` (with a positive ``local_window_size``);
+    ``sink_weights`` and ``rel_logits`` are mutually exclusive.
+    ``token_sink`` adds a per-token, per-head sink logit to the
+    ``rel_logits`` path.
 
     For a cache whose key and value head dims differ, ``input`` is
     ``head_dim`` wide and the output is ``v_head_dim`` wide.
 
-    ``attention.mha.ragged.paged`` and its sink variant take the KV collection's
-    mixed-step split record (zeros when it has none) as their last own operand
-    and split a mixed batch with it; the relative-logit calls do not split.
+    On NVIDIA GPUs, the op splits a mixed batch at the KV collection's
+    mixed-step split record and runs its decode rows and prefill rows on
+    separate routes into one output. A call with ``rel_logits`` runs as one
+    launch.
 
     Args:
-        kv_params: KVCacheParams object containing key-value cache parameters.
-        input: TensorValue representing the input tensor with shape
-            ``[total_seq_len, num_heads, head_dim]``.
-        input_row_offsets: TensorValue indicating the start and end of each
-            batch in the input tensor with shape ``[batch_size + 1]``.
-        kv_collection: PagedCacheValues object for managing key-value cache.
-        layer_idx: TensorValue representing the layer index, expected to have
-            dtype uint32.
-        mask_variant: MHAMaskVariant specifying the type of attention mask to
-            use. With ``rel_logits``, only ``CAUSAL_MASK`` and
+        kv_params: The KV cache parameters.
+        input: The queries, ``[total_seq_len, num_heads, head_dim]``, in the
+            cache's dtype.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        kv_collection: The paged KV cache. Its
+            ``attention_dispatch_metadata`` must be set.
+        layer_idx: The uint32 layer index.
+        mask_variant: The type of attention mask to use. With
+            ``rel_logits``, only ``CAUSAL_MASK`` and
             ``SLIDING_WINDOW_CAUSAL_MASK`` are supported.
-        scale: float value used to scale the attention scores.
-        local_window_size: int specifying the size of the local attention
-            window, default is -1 for no local window.
-        sink_weights: Optional tensor of shape ``[num_heads]`` containing
-            learnable sink weights for each attention head.
-        rel_logits: Optional relative-position bias table with shape
-            ``[total_seq_len, num_heads, extent]``; row ``r`` matches
-            ``input``'s own ragged-flat row convention.
-        output_dtype: Dtype for the attention output. Defaults to
+        scale: The value that scales the attention scores.
+        local_window_size: The size of the local attention window. Defaults
+            to ``-1``, for no local window.
+        sink_weights: The optional learnable sink weight of each attention
+            head, ``[num_heads]``.
+        rel_logits: The optional relative-position bias table,
+            ``[total_seq_len, num_heads, extent]``, in the dtype of
+            ``input``; row ``r`` matches ``input``'s own ragged-flat row
+            convention.
+        output_dtype: The dtype of the attention output. Defaults to
             ``input.dtype``.
-        token_sink: Optional attention sink logits with shape
+        token_sink: The optional attention sink logits,
             ``[total_seq_len, num_heads]``, in ``input``'s ragged-flat row
-            convention and dtype. Requires ``rel_logits`` and the SM100
-            kernel. Each logit is an extra softmax key, scaled by neither
-            ``scale`` nor ``rel_logits``, with a zero value, so the output is
-            ``softmax([scores, sink]) @ [V, 0]``.
+            convention and dtype. Requires ``rel_logits`` and either the
+            NVIDIA FlashAttention 4 (FA4) route at a head width other than
+            256 or 512, or the FlashAttention 2 (FA2) route. AMD and SM90
+            routes are unsupported. Each logit is an extra softmax key,
+            scaled by neither ``scale`` nor ``rel_logits``, with a zero
+            value, so the
+            output is ``softmax([scores, sink]) @ [V, 0]``.
+
+    Returns:
+        The attention output, ``[total_seq_len, num_heads, out_dim]``, where
+        ``out_dim`` is ``head_dim``, or ``v_head_dim`` for a cache whose key
+        and value head dims differ.
+
+    Raises:
+        ValueError: If an argument's rank, dtype, or shape is unsupported.
+            This includes when ``input`` is not rank 3 or not the cache's
+            dtype, ``layer_idx`` or ``input_row_offsets`` is not uint32,
+            ``kv_params`` and ``kv_collection`` disagree on split head dims,
+            ``kv_collection`` has no attention dispatch metadata,
+            ``sink_weights`` and ``rel_logits`` are both given, ``token_sink``
+            comes without ``rel_logits`` or on a CPU, or ``rel_logits`` comes
+            with an unsupported mask, window, or split cache.
     """
     input_rank_expected = 3
     if input.rank != input_rank_expected:
@@ -6602,7 +6759,7 @@ def flash_attention_ragged_gpu(
 ) -> TensorValue:
     """Computes flash attention for ragged inputs without a KV cache.
 
-    Uses a GPU-optimized kernel.
+    Runs a GPU-optimized kernel.
 
     Args:
         q: The query tensor, of shape ``[total_seq_len, num_heads,
@@ -6621,17 +6778,16 @@ def flash_attention_ragged_gpu(
         mask_variant: The mask variant to use for attention.
         scale: The scaling factor for attention scores.
         local_window_size: The local window size for sliding window
-            attention.
-        segment_ids: Each token's int32 segment id, of shape
-            ``[total_seq_len]``, to attend under a segment mask instead of
-            ``mask_variant``, which must be ``NULL_MASK``. A query sees a
-            key iff either token's id is -1 or the ids are equal. Within
-            each sequence the ids must be nondecreasing, with -1 the only
-            negative id.
+            attention. Defaults to ``-1``.
+        segment_ids: The optional int32 segment id of each token, of shape
+            ``[total_seq_len]``. With it, a segment mask applies, and
+            ``mask_variant`` must be ``NULL_MASK`` with no window. A query
+            sees a key if and only if either token's id is -1 or the ids are
+            equal. Within each sequence the ids must be nondecreasing, with
+            -1 the only negative id.
 
     Returns:
-        The output tensor, of shape ``[total_seq_len, num_heads,
-        head_dim]``.
+        The output tensor, with the shape and dtype of ``q``.
 
     Raises:
         ValueError: If the inputs' dtypes, ranks or shapes disagree, or if
@@ -8966,18 +9122,14 @@ def rms_norm_key_cache(
     When ``per_head_norm`` is ``True`` (the default), RMSNorm is applied
     separately to each head. In this mode, ``gamma`` should have size
     ``[head_dim]`` and normalization occurs across the ``head_dim``
-    dimensions within each head.
+    dimensions within each head. The size of ``gamma`` sets how many
+    dimensions are normalized, so a ``gamma`` of another size requires
+    ``rms_norm_cols`` equal to that size to confirm the subset.
 
     When ``per_head_norm`` is ``False``, RMSNorm is applied per token
     across all heads. In this mode, ``gamma`` should have size
     ``[n_kv_heads * head_dim]`` and normalization occurs across all
     dimensions for each token.
-
-    The size of the ``gamma`` tensor determines how many dimensions will
-    be normalized. If ``gamma``'s size doesn't match the expected size
-    based on the ``per_head_norm`` setting, ``rms_norm_cols`` must be
-    explicitly specified to confirm the intention to normalize only a
-    subset of dimensions.
 
     The KV cache collection itself isn't aware of the new cache entries
     until the cache length increment, which happens after the model
@@ -8987,19 +9139,27 @@ def rms_norm_key_cache(
         kv_params: The KV cache parameters.
         kv_collection: The paged KV cache holding the entries to
             normalize.
-        gamma: The RMSNorm weight.
+        gamma: The rank-1 RMSNorm weight, in the cache's dtype.
         epsilon: The epsilon added inside the normalization.
         layer_idx: The index of the layer being normalized.
         total_seq_len: The total sequence length of the ragged batch.
-        input_row_offsets: The ragged offsets delimiting the new entries.
+        input_row_offsets: The uint32 ragged offsets delimiting the new
+            entries.
         weight_offset: The offset added to ``gamma`` before the multiply.
-        rms_norm_cols: The number of columns to normalize. Required when
-            ``gamma``'s size doesn't match the expected size, to confirm
-            the intention to normalize only a subset of dimensions.
+        rms_norm_cols: The number of columns to normalize. With
+            ``per_head_norm``, required when ``gamma``'s size differs from
+            ``head_dim``, and must equal that size.
         multiply_before_cast: Whether to multiply by ``gamma`` before
-            casting back to the cache dtype.
+            casting back to the cache dtype. Defaults to ``True``.
         per_head_norm: Whether to normalize each head separately. Defaults
             to ``True``.
+
+    Raises:
+        ValueError: If ``gamma`` is not rank 1 or ``input_row_offsets`` is
+            not uint32. This includes when, with ``per_head_norm``,
+            ``gamma``'s size differs from ``head_dim`` and ``rms_norm_cols``
+            is omitted or differs from that size.
+        TypeError: If ``gamma``'s dtype differs from the cache's dtype.
     """
     gamma_rank_expected = 1
     if gamma.rank != gamma_rank_expected:
@@ -17746,12 +17906,14 @@ def mtp_eh_norm(
     Do not use this with the Gemma-style configuration.
 
     Args:
-        embed: Token embeddings ``[num_tokens, hidden_size]``.
-        prev_hidden: Target hidden states, same shape and dtype as ``embed``.
-        enorm_weight: Embedding norm weight ``[hidden_size]``.
-        hnorm_weight: Hidden-state norm weight ``[hidden_size]``.
-        epsilon: Added inside the square root.
-        block_threads: Threads per block; must be a whole number of warps.
+        embed: The token embeddings, ``[num_tokens, hidden_size]``.
+        prev_hidden: The target hidden states, with the shape, dtype, and
+            device of ``embed``.
+        enorm_weight: The embedding norm weight, ``[hidden_size]``.
+        hnorm_weight: The hidden-state norm weight, ``[hidden_size]``.
+        epsilon: The constant added inside the square root.
+        block_threads: The threads per block; must be a whole number of
+            warps.
             ``None`` picks ``hidden_size // 16``, at which each thread holds
             its 16 columns of the row in registers, when ``hidden_size`` is a
             multiple of 1024 (whole 64-lane warps, so whole warps on 32- and
@@ -17759,8 +17921,9 @@ def mtp_eh_norm(
             picks 256.
 
     Returns:
-        ``[num_tokens, 2 * hidden_size]`` with the normalized embedding in the
-        leading columns and the normalized hidden state in the trailing ones.
+        The projection input, ``[num_tokens, 2 * hidden_size]`` in the dtype
+        of ``embed``, with the normalized embedding in the leading columns and
+        the normalized hidden state in the trailing ones.
 
     Raises:
         ValueError: If the inputs disagree in shape, dtype or device, if the
@@ -18222,21 +18385,29 @@ def scatter_nd_skip_oob_indices(
     updates: TensorValueLike,
     indices: TensorValueLike,
 ) -> TensorValue:
-    """Creates a new symbolic tensor where the updates are scattered into input at specified indices.
+    """Scatters updates into a copy of the input, skipping out-of-bounds indices.
 
-    This differs from scatter_nd in that it handles oob indices by skipping
-    the update for that index. Oob indices are those which fall outside of
-    the range [-dim, dim).
+    Matches :func:`~max.graph.ops.scatter_nd` except for out-of-bounds
+    indices: the op skips the update for an index outside the range
+    ``[-dim, dim)`` of the axis it indexes.
 
     Args:
-        input: The input symbolic tensor to write elements to.
-        updates: A symbolic tensor of elements to write to input.
-        indices: A tensor of indices specifying where to write updates.
-            Shape should be [num_updates, rank] for full indexing or
-            [num_updates, k] for partial indexing where k < rank.
+        input: The tensor to write elements to.
+        updates: The elements to write to ``input``, in the dtype of
+            ``input``.
+        indices: The int32 or int64 indices specifying where to write
+            updates. The shape should be ``[num_updates, rank]`` for full
+            indexing or ``[num_updates, k]`` for partial indexing where
+            ``k < rank``.
 
     Returns:
-        A new symbolic tensor representing the result of the scatter_nd operation.
+        A tensor with the shape and dtype of ``input``, holding the scattered
+        result.
+
+    Raises:
+        ValueError: If ``input`` and ``updates`` differ in dtype,
+            ``indices`` is neither int32 nor int64, or the tensors are on
+            different devices.
     """
     input = TensorValue(input)
     updates = TensorValue(updates)
@@ -19478,34 +19649,38 @@ def spatial_merge(
     *,
     out_rows: DimLike,
 ) -> TensorValue:
-    """Performs spatial merge operation on ragged input tensors.
+    """Merges the spatial patches of ragged vision inputs.
 
     This operation merges spatial dimensions of input patches according to
-    the grid dimensions specified in grid_thw, replicating each grid item's
-    spatial rows across its ``t`` temporal slices.
+    the grid dimensions specified in ``grid_thw``, replicating each grid
+    item's spatial rows across its ``t`` temporal slices.
 
-    Input and output row counts differ whenever any ``t > 1``: the kernel
-    consumes ``sum(h * w)`` rows and emits ``sum(t * h * w)``, so ``out_rows``
-    cannot be derived from ``input.shape``. They coincide only at ``t == 1``,
-    which is why the two are separate arguments.
+    The kernel consumes ``sum(h * w)`` rows and emits ``sum(t * h * w)``, so
+    the caller passes the output row count as ``out_rows``. The two counts
+    coincide only when every ``t`` is 1.
 
     Args:
-        input: Input tensor of shape [sum(h * w), hidden_size]
-        grid_thw: Grid dimensions tensor of shape [batch_size, 3] containing
-            [t, h, w] for each batch item, where:
-            - t: temporal/frame dimension
-            - h: height dimension
-            - w: width dimension
-        hidden_size: Hidden dimension size
-        merge_size: Size of spatial merge blocks (typically 2)
-        out_rows: Row count of the output, ``sum(t * h * w)``. Usually the
-            patch-row dimension of the caller's ``pixel_values``.
+        input: The input tensor, ``[sum(h * w), hidden_size]``.
+        grid_thw: The int64 grid dimensions, ``[batch_size, 3]``, holding
+            ``[t, h, w]`` for each batch item, where:
+
+            - ``t`` is the temporal (frame) dimension.
+            - ``h`` is the height dimension.
+            - ``w`` is the width dimension.
+
+        hidden_size: The hidden dimension size.
+        merge_size: The size of the spatial merge blocks, typically 2.
+        out_rows: The row count of the output, ``sum(t * h * w)``. Usually
+            the patch-row dimension of the caller's ``pixel_values``.
 
     Returns:
-        Output tensor of shape [out_rows, hidden_size]
+        The output tensor, ``[out_rows, hidden_size]``, in the dtype of
+        ``input``.
 
     Raises:
-        ValueError: on input shapes/dtypes that are invalid for the kernel.
+        ValueError: If ``input`` is not rank 2 or its last dimension differs
+            from ``hidden_size``, or ``grid_thw`` is not a rank-2 int64
+            tensor with three columns.
     """
     _check_rank(2, input=input)
 
@@ -20578,14 +20753,15 @@ def hyper_connection_gates(
     Args:
         hc_proj: The projected residual streams. Shape:
             ``[total_seq_len, 2 * hc_mult + hc_mult ** 2]``.
-        pre_post_comb_b: Per-output bias, concatenated in ``pre``, ``post``,
-            ``comb`` order. Shape: ``[2 * hc_mult + hc_mult ** 2]``.
-        pre_post_comb_scale: Per-output scale, in ``pre``, ``post``, ``comb``
-            order. Shape: ``[3]``.
+        pre_post_comb_b: The per-output bias, concatenated in ``pre``,
+            ``post``, ``comb`` order. Shape: ``[2 * hc_mult + hc_mult ** 2]``.
+        pre_post_comb_scale: The per-band scale, in ``pre``, ``post``,
+            ``comb`` order. Shape: ``[3]``.
         hc_mult: The number of parallel residual streams. Must be a power of
             two whose square fits in one warp.
-        hc_eps: Epsilon guarding the Sinkhorn divisions.
-        hc_sinkhorn_iters: Number of Sinkhorn-Knopp iterations.
+        hc_eps: The epsilon guarding the Sinkhorn divisions.
+        hc_sinkhorn_iters: The number of Sinkhorn-Knopp iterations, at
+            least 1.
 
     Returns:
         A tuple of three tensors:
@@ -20751,8 +20927,9 @@ def mhc_pre(
     ``gamma``, as the sublayer's input norm would.
 
     The projection runs on bf16 MFMA with float32 accumulation; a float32
-    ``hc_fn`` is split into three bf16 terms whose products are exact. Check
-    :func:`mhc_pre_supports` first: the op runs on gfx950 only.
+    ``hc_fn`` is split into three bf16 terms whose products are exact. The
+    kernel runs on AMD gfx950 GPUs only, with four streams (``hc_mult`` of
+    4) and a ``hidden_size`` that is a multiple of 1024 from 1024 to 8192.
 
     Args:
         streams: The residual streams, bfloat16. Shape: ``[total_seq_len,
@@ -20763,12 +20940,13 @@ def mhc_pre(
             Shape: ``[2 * hc_mult + hc_mult ** 2]``.
         scale: Per-output scale in ``pre``, ``post``, ``comb`` order,
             float32. Shape: ``[3]``.
-        hc_sinkhorn_iters: Number of Sinkhorn-Knopp iterations.
-        rms_eps: Epsilon of the unweighted RMS scale on the projection.
-        hc_eps: Epsilon guarding the gates and the Sinkhorn divisions.
+        hc_sinkhorn_iters: The number of Sinkhorn-Knopp iterations, at
+            least 1.
+        rms_eps: The epsilon of the unweighted RMS scale on the projection.
+        hc_eps: The epsilon guarding the gates and the Sinkhorn divisions.
         gamma: The weight of an RMSNorm on the collapsed row, in the streams'
             dtype, or ``None`` to skip the norm. Shape: ``[hidden_size]``.
-        norm_eps: Epsilon of that RMSNorm; required with ``gamma``.
+        norm_eps: The epsilon of that RMSNorm; required with ``gamma``.
 
     Returns:
         A tuple of four tensors:
@@ -20783,10 +20961,11 @@ def mhc_pre(
           ``[total_seq_len, hc_mult]``.
 
     Raises:
-        ValueError: If a dtype, rank, shape or device does not match,
-            ``hc_mult`` or ``hidden_size`` is not static or outside what the
-            kernel supports, or ``gamma`` and ``norm_eps`` are not given
-            together.
+        ValueError: If a dtype, rank, shape or device does not match. This
+            includes when ``streams`` is not on a GPU, ``hc_mult`` or
+            ``hidden_size`` is not static or outside what the kernel
+            supports, ``hc_sinkhorn_iters`` is less than 1, or ``gamma`` and
+            ``norm_eps`` are not given together.
     """
     _check_rank(3, streams=streams)
     _check_rank(2, hc_fn=hc_fn)
@@ -20977,8 +21156,7 @@ def ihc_pre(
 
     Two kernels each read the streams once in bfloat16. The projection runs
     on tensor cores with float32 accumulation, with ``fn`` split into two
-    bfloat16 terms. Check :func:`ihc_pre_supports` first: the op runs on
-    CUDA devices only.
+    bfloat16 terms. The kernels run on NVIDIA GPUs only.
 
     Args:
         streams: The residual streams, bfloat16. Shape: ``[total_seq_len,
@@ -20989,9 +21167,9 @@ def ihc_pre(
         scale: Per-band scale, float32. Shape: ``[num_mix // hc_mult]``.
         gamma: The RMSNorm weight, bfloat16. Shape: ``[hidden_size]``.
         hc_magnitude: The upper bound of ``post``.
-        hc_eps: Added to every gate.
-        rms_eps: Epsilon of the unweighted RMS scale on the projection.
-        norm_eps: Epsilon of the RMSNorm.
+        hc_eps: The constant added to every gate.
+        rms_eps: The epsilon of the unweighted RMS scale on the projection.
+        norm_eps: The epsilon of the RMSNorm.
 
     Returns:
         A tuple of two tensors:
@@ -21002,9 +21180,13 @@ def ihc_pre(
           rows, float32. Shape: ``[total_seq_len, num_mix]``.
 
     Raises:
-        ValueError: If a dtype, rank, shape or device does not match, or
-            ``hc_mult`` or ``hidden_size`` is not static or outside what the
-            kernels support.
+        ValueError: If a dtype, rank, shape or device does not match. This
+            includes when ``streams`` is not on a GPU, or ``hc_mult`` or
+            ``hidden_size`` is not static or outside what the kernels
+            support: ``hc_mult`` must be a power of two, ``num_mix`` even and
+            at most 8, and ``hidden_size`` a multiple of 8 whose
+            ``hc_mult * hidden_size`` flattened columns split evenly into
+            128-column warp tiles.
     """
     _check_rank(3, streams=streams)
     _check_rank(2, fn=fn)
@@ -21128,10 +21310,10 @@ def mhc_post(
     r"""Writes a sublayer output back into the mHC residual streams.
 
     Computes ``streams'[t, k] = post[t, k] * y[t] + sum_j comb[t, j, k] *
-    streams[t, j]``, i.e. ``post * y + comb^T @ streams`` per token, in float32
-    with one rounding to the streams' dtype. ``post`` and ``comb`` are the
-    float32 outputs of :func:`hyper_connection_gates`, with ``comb`` reshaped
-    to ``[total_seq_len, hc_mult, hc_mult]``.
+    streams[t, j]``, that is ``post * y + comb^T @ streams`` per token, in
+    float32 with one rounding to the streams' dtype. ``post`` and ``comb``
+    are the float32 outputs of :func:`hyper_connection_gates`, with ``comb``
+    reshaped to ``[total_seq_len, hc_mult, hc_mult]``.
 
     The kernel moves 16-byte vectors along the hidden axis and rejects inputs
     that are not laid out for that at execution time, as it does a token count
@@ -21152,10 +21334,12 @@ def mhc_post(
         The updated streams, same shape and dtype as ``streams``.
 
     Raises:
-        ValueError: If a dtype, rank or device does not match, ``hc_mult`` or
-            ``hidden_size`` is not static or disagrees between inputs,
-            ``hc_mult`` is not a power of two, or ``hidden_size`` is not a
-            multiple of the kernel's block width.
+        ValueError: If a dtype, rank or device does not match. This includes
+            when ``streams`` is not on a GPU, ``hc_mult`` or ``hidden_size``
+            is not static or disagrees between inputs, ``hc_mult`` is not a
+            power of two, or ``hidden_size`` is not a multiple of
+            ``2048 // streams.dtype.size_in_bytes``, the kernel's block
+            width.
     """
     _check_rank(3, streams=streams, comb=comb)
     _check_rank(2, y=y, post=post)
