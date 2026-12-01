@@ -52,17 +52,17 @@ SmallVector<IndexTransformOpInterface> collectIndexTransformChain(Value index) {
   return chain;
 }
 
-// Whether `op`'s result reaches a `map.store` index, directly or through
-// further index transforms. Such an op maps an INDEX, not a tensor, so it
-// cannot become a `.stride` view and stays in the closure. A load-side view
-// composed on a store-index transform still hoists (e.g. a broadcast on a
-// reshaped store index hoists; the reshape stays). The walk stays in index
-// space, so a store consuming a loaded VALUE does not count.
-bool transitivelyFeedsStore(IndexTransformOpInterface op) {
+// Whether `op`'s result reaches a `map.store` index or a concat select's
+// index, directly or through further index transforms. Such an op maps an
+// INDEX, not a tensor, so it cannot become a `.stride` view and stays in the
+// closure. A load-side view composed on such a transform still hoists (e.g. a
+// broadcast on a reshaped store index hoists; the reshape stays). The walk
+// stays in index space, so a store consuming a loaded VALUE does not count.
+bool transitivelyFeedsIndex(IndexTransformOpInterface op) {
   return walkDataflowGraph<WalkDirection::Consumers>(
              op.getOperation(),
              [](Operation *user) -> WalkResult {
-               if (isa<StoreOp>(user))
+               if (isa<StoreOp, ConcatSelectOp>(user))
                  return WalkResult::interrupt();
                if (isa<IndexTransformOpInterface>(user))
                  return WalkResult::advance();
@@ -86,10 +86,10 @@ bool readsNonContiguousSource(IndexTransformOpInterface op,
          });
 }
 
-// Length of the leading run of `chain` that hoists into views. Feeding a store
-// is monotonic toward the loop index, so the run stops at the first op that
-// does. It also stops at an op whose view needs a contiguous source over a
-// view that isn't one, such as a reshape over a broadcast. That op and the
+// Length of the leading run of `chain` that hoists into views. Feeding an
+// index is monotonic toward the loop index, so the run stops at the first op
+// that does. It also stops at an op whose view needs a contiguous source over
+// a view that isn't one, such as a reshape over a broadcast. That op and the
 // ops below it, toward the loop index, stay in the closure, which works when
 // they all lower there:
 //
@@ -102,7 +102,7 @@ bool readsNonContiguousSource(IndexTransformOpInterface op,
 // view, or lower the other index ops in the closure.
 size_t hoistablePrefixLen(ArrayRef<IndexTransformOpInterface> chain) {
   size_t n = 0;
-  while (n < chain.size() && !transitivelyFeedsStore(chain[n])) {
+  while (n < chain.size() && !transitivelyFeedsIndex(chain[n])) {
     if (readsNonContiguousSource(chain[n], chain.take_front(n)) &&
         llvm::all_of(chain.drop_front(n), lowersInClosure))
       break;
@@ -150,7 +150,7 @@ LogicalResult rewireElementwiseIndices(Region &body) {
                           "view; input fusion should prevent this";
       return WalkResult::interrupt();
     }
-    // The loop index, or the result of the first store-index transform.
+    // The loop index, or the result of the first index-feeding transform.
     call.getIndexMutable().assign(chain[prefix - 1].getIndex());
     return WalkResult::advance();
   });
@@ -211,10 +211,10 @@ struct LoopInvariantViewMotionPass
     if (liftResult.wasInterrupted())
       return signalPassFailure();
 
-    // Invariant: only index-transform ops that feed a store or lower inside
+    // Invariant: only index-transform ops that feed an index or lower inside
     // the closure remain.
     WalkResult invariant = graphOp.walk([&](IndexTransformOpInterface op) {
-      if (transitivelyFeedsStore(op) || lowersInClosure(op))
+      if (transitivelyFeedsIndex(op) || lowersInClosure(op))
         return WalkResult::advance();
       op.emitError(
           "LoopInvariantViewMotion: an index-transform op survived hoisting "

@@ -340,7 +340,8 @@ void M::MO::buildMapPipeline(mlir::OpPassManager &pm,
   pm.addNestedPass<GraphOp>(MAP::createReductionLoopInvariantCodeMotion());
   // Map phases may hoist the same row value, and map-rcse needs one copy.
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
-  pm.addNestedPass<GraphOp>(MAP::createReductionCSE());
+  pm.addNestedPass<GraphOp>(
+      MAP::createReductionCommonSubexpressionElimination());
 
   // After fusion settles, give every fused-output epilogue a real store pointer
   // (plus a pre-cast accumulation buffer for mixed-precision accumulation).

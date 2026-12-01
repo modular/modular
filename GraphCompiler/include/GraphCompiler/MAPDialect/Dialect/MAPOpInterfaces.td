@@ -261,6 +261,20 @@ def MAP_RowwisePhaseOpInterface : OpInterface<"RowwisePhaseOpInterface"> {
   let extraClassDeclaration = [{
     /// The cache the phase reads in place of the row's tile, or null.
     IterCacheOp getReadCache();
+
+    /// The operations of this phase that compute `value`: its definition and,
+    /// transitively, the definitions of its operands, up to `stopAt` and to
+    /// values from outside the phase.
+    ::llvm::SetVector<::mlir::Operation *>
+    collectOperationsComputing(::mlir::Value value,
+                               ::mlir::Value stopAt = nullptr);
+
+    /// Clones the operations computing `value` at `builder`, with `index` in
+    /// place of `from`, and returns the clone of `value`.
+    ::mlir::Value cloneComputationAtIndex(::mlir::OpBuilder &builder,
+                                          ::mlir::Value value,
+                                          ::mlir::Value from,
+                                          ::mlir::Value index);
   }];
 }
 
@@ -276,6 +290,12 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
     InterfaceMethod<
       "Returns the index operand this op transforms.",
       "::mlir::Value", "getIndex", (ins)
+    >,
+    InterfaceMethod<
+      "Returns the shape the index this op produces addresses: its view's "
+      "input shape.",
+      "::M::MOSH::ShapeAttr", "getInShape", (ins), [{}],
+      "return $_op.getSpec().getSignature().getIn();"
     >,
     InterfaceMethod<
       "Materializes this transform's hoisted strided view: a tensor of this "
@@ -435,7 +455,8 @@ def MAP_MaxSimdWidthInterface : OpInterface<"MaxSimdWidthInterface"> {
     implementing the interface vouches for
     its regions' index arguments: it translates what its regions require into
     its own index. The default is right for an op whose regions see the same
-    innermost coordinate as its own index, and that limits nothing itself.
+    innermost coordinate as its own index, and that limits nothing itself. An
+    index op implementing it vouches for its result the same way.
 
     Every other index in a kernel body, an op's index result or the index
     argument of a region of an op without the interface, is index computation

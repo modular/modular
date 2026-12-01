@@ -184,7 +184,7 @@ def ReductionLoopInvariantCodeMotion : Pass<"map-rlicm", "MO::GraphOp"> {
   ];
 }
 
-def ReductionCSE : Pass<"map-rcse", "MO::GraphOp"> {
+def ReductionCommonSubexpressionElimination : Pass<"map-rcse", "MO::GraphOp"> {
   let summary = "Compute once what every phase of a rowwise kernel computes.";
   let description = [{
     Runs after fusion. Common subexpression elimination across the phases
@@ -269,8 +269,9 @@ def LoopInvariantViewMotion : Pass<"map-livm", "MO::GraphOp"> {
     a view that isn't contiguous (a broadcast, slice or transpose), with the
     ops between it and the loop index, when they all lower in the loop.
 
-    Invariant: only index-transform ops that feed a store index, or that
-    lower inside the closure, survive.
+    Invariant: only index-transform ops that feed a store index or a
+    `map.index.concat.select` index, or that lower inside the closure,
+    survive.
   }];
 
   let dependentDialects = [

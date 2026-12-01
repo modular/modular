@@ -387,6 +387,20 @@ Value BroadcastIndexOp::createStridedView(OpBuilder &builder, Value tensor,
 // map.index.reshape
 //===----------------------------------------------------------------------===//
 
+// A reshape that adds or drops unit dims and keeps the innermost coordinate
+// in place leaves what its readers need as it is; any other is an index the
+// width inference can't follow.
+TypedAttr ReshapeIndexOp::getMaxSimdWidth() {
+  ViewSignatureAttr signature = getSpec().getSignature();
+  int64_t rank = signature.getOut().getRank();
+  std::optional<SmallVector<int64_t>> dims =
+      mapLoopDimsThroughUnitDims(signature.getIn(), signature.getOut(),
+                                 llvm::to_vector(llvm::seq<int64_t>(0, rank)));
+  if (dims && !dims->empty() && dims->back() == rank - 1)
+    return nullptr;
+  return MOSH::ShapeAttr::getDim(getContext(), 1);
+}
+
 SmallVector<MOSH::ShapeAttr> ReshapeIndexOp::getDynamicShapes() {
   MAP::ViewSignatureAttr sig = getSpec().getSignature();
   if (sig.getIn().isStatic() && sig.getOut().isStatic())

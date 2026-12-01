@@ -152,6 +152,75 @@ mo.graph @rotateHalfShares(%x: !mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 16], 
   mo.output %o : !mo.tensor<[4, 16], f32>
 }
 
+// RoPE's sub form, x1 * cos - x2 * sin, reads x * sum only in the select's
+// regions: at the element and at its partner in each half. The first copy
+// becomes the shared cache, and every copy reads it, at its offset.
+// CHECK-LABEL: mo.graph @subFormShares
+// CHECK:         map.iter.reduce
+// CHECK:         %[[C:.*]] = map.iter.cache index (%[[K:.*]]: !map.index<2>) -> f32 {
+// CHECK:           map.call.elementwise @builtin_kernels.elementwise.Mul(%[[K]],
+// CHECK:         } {shared = true}
+// CHECK:         map.iter.map index (%[[J:.*]]: !map.index<2>) {
+// CHECK:           map.index.concat.select
+// CHECK-DAG:         map.iter.cache.load %[[C]][%[[J]]] : !map.index<2>, f32
+// CHECK-DAG:         map.iter.cache.load %[[C]][%[[J]]] offset(8) : !map.index<2>, f32
+// CHECK:           }, (%{{.*}}: !map.index<2>) {
+// CHECK-DAG:         map.iter.cache.load %[[C]][%[[J]]] offset(-8) : !map.index<2>, f32
+// CHECK-DAG:         map.iter.cache.load %[[C]][%[[J]]] : !map.index<2>, f32
+// CHECK-NOT:     map.load %arg0
+// CHECK:       mo.output
+mo.graph @subFormShares(%x: !mo.tensor<[4, 16], f32>, %cos: !mo.tensor<[4, 8], f32>, %sin: !mo.tensor<[4, 8], f32>) -> !mo.tensor<[4, 16], f32> {
+  %s = mo.reduce.add(%x) : (!mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 1], f32>
+  %sb = mo.static.broadcast_to(%s) : !mo.tensor<[4, 1], f32> -> !mo.tensor<[4, 16], f32>
+  %y = mo.mul(%x, %sb) : !mo.tensor<[4, 16], f32>
+  %start1 = mo.constant <#M.dense_array<0, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %start2 = mo.constant <#M.dense_array<0, 8> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop1 = mo.constant <#M.dense_array<4, 8> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop2 = mo.constant <#M.dense_array<4, 16> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %y1 = mo.slice(%y, %start1, %stop1, %step) : (!mo.tensor<[4, 16], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 8], f32>
+  %y2 = mo.slice(%y, %start2, %stop2, %step) : (!mo.tensor<[4, 16], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 8], f32>
+  %a = mo.mul(%y1, %cos) : !mo.tensor<[4, 8], f32>
+  %b = mo.mul(%y2, %sin) : !mo.tensor<[4, 8], f32>
+  %lo = mo.sub(%a, %b) : !mo.tensor<[4, 8], f32>
+  %c = mo.mul(%y2, %cos) : !mo.tensor<[4, 8], f32>
+  %d = mo.mul(%y1, %sin) : !mo.tensor<[4, 8], f32>
+  %hi = mo.add(%c, %d) : !mo.tensor<[4, 8], f32>
+  %r = mo.concat[1] (%lo, %hi) : (!mo.tensor<[4, 8], f32>, !mo.tensor<[4, 8], f32>) -> !mo.tensor<[4, 16], f32>
+  mo.output %r : !mo.tensor<[4, 16], f32>
+}
+
+// Rotate-half of transpose(exp(x)): the regions read exp(x) at another row,
+// so they don't share the phase's exp(x). They share a cache of the
+// transposed row instead.
+// CHECK-LABEL: mo.graph @rotateHalfOfTransposedCachesItsRow
+// CHECK:         map.iter.cache index (%[[C:.*]]: !map.index<3>) -> f32 {
+// CHECK-NEXT:      %[[T:.*]] = map.index.transpose<{{.*}}perm = [1, 0, 2]>> (%[[C]])
+// CHECK-NEXT:      map.load %{{.*}}[%[[T]]]
+// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Exp
+// CHECK:         } {shared = true}
+// CHECK-NOT:     map.iter.cache index
+// CHECK:       mo.output
+mo.graph @rotateHalfOfTransposedCachesItsRow(%x: !mo.tensor<[4, 4, 16], f32>) -> !mo.tensor<[4, 4, 16], f32> {
+  %s = mo.reduce.add(%x) : (!mo.tensor<[4, 4, 16], f32>) -> !mo.tensor<[4, 4, 1], f32>
+  %sb = mo.static.broadcast_to(%s) : !mo.tensor<[4, 4, 1], f32> -> !mo.tensor<[4, 4, 16], f32>
+  %e = mo.exp(%x) : !mo.tensor<[4, 4, 16], f32>
+  %y = mo.mul(%e, %sb) : !mo.tensor<[4, 4, 16], f32>
+  %perm = mo.constant <#M.dense_array<1, 0, 2> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %t = mo.transpose(%e, %perm) : (!mo.tensor<[4, 4, 16], f32>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, 4, 16], f32>
+  %start1 = mo.constant <#M.dense_array<0, 0, 0> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %start2 = mo.constant <#M.dense_array<0, 0, 8> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %stop1 = mo.constant <#M.dense_array<4, 4, 8> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %stop2 = mo.constant <#M.dense_array<4, 4, 16> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %step = mo.constant <#M.dense_array<1, 1, 1> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %t1 = mo.slice(%t, %start1, %stop1, %step) : (!mo.tensor<[4, 4, 16], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, 4, 8], f32>
+  %t2 = mo.slice(%t, %start2, %stop2, %step) : (!mo.tensor<[4, 4, 16], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, 4, 8], f32>
+  %nt2 = mo.negative(%t2) : !mo.tensor<[4, 4, 8], f32>
+  %r = mo.concat[2] (%nt2, %t1) : (!mo.tensor<[4, 4, 8], f32>, !mo.tensor<[4, 4, 8], f32>) -> !mo.tensor<[4, 4, 16], f32>
+  %o = mo.add(%y, %r) : !mo.tensor<[4, 4, 16], f32>
+  mo.output %o : !mo.tensor<[4, 4, 16], f32>
+}
+
 // A value the regions compute with no load is cheaper to compute again than
 // to share: the row gets no cache.
 // CHECK-LABEL: mo.graph @rotateHalfOfRowValue

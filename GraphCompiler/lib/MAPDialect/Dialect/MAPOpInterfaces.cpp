@@ -15,6 +15,7 @@
 #include "GraphCompiler/MAPDialect/Dialect/MAPOps.h"
 
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 
 //===----------------------------------------------------------------------===//
@@ -53,4 +54,35 @@ M::MAP::IndexTransformOpInterface::traceLoopDims(
   if (!outer)
     return std::nullopt;
   return transform.mapLoopDims(*outer, rowAxis);
+}
+
+llvm::SetVector<mlir::Operation *>
+M::MAP::RowwisePhaseOpInterface::collectOperationsComputing(
+    mlir::Value value, mlir::Value stopAt) {
+  llvm::SetVector<mlir::Operation *> operations;
+  llvm::SmallVector<mlir::Value> worklist = {value};
+  while (!worklist.empty()) {
+    mlir::Value next = worklist.pop_back_val();
+    mlir::Operation *definition = next.getDefiningOp();
+    if (next != stopAt && definition &&
+        getOperation()->isProperAncestor(definition) &&
+        operations.insert(definition))
+      llvm::append_range(worklist, definition->getOperands());
+  }
+  return operations;
+}
+
+mlir::Value M::MAP::RowwisePhaseOpInterface::cloneComputationAtIndex(
+    mlir::OpBuilder &builder, mlir::Value value, mlir::Value from,
+    mlir::Value index) {
+  mlir::IRMapping mapping;
+  mapping.map(from, index);
+  llvm::SmallVector<mlir::Operation *> operations =
+      collectOperationsComputing(value, from).takeVector();
+  llvm::sort(operations, [](mlir::Operation *a, mlir::Operation *b) {
+    return a->isBeforeInBlock(b);
+  });
+  for (mlir::Operation *operation : operations)
+    builder.clone(*operation, mapping);
+  return mapping.lookupOrDefault(value);
 }
