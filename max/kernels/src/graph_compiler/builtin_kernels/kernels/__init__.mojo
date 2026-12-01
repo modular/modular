@@ -5036,6 +5036,14 @@ def gated_delta_recurrence_fwd_shape(
     return IndexList[2](total_seq_len, value_dim)
 
 
+def _gated_delta_ring_lengths(static_len: Int) -> List[Int]:
+    var lengths = List[Int]()
+    comptime for ring_len in [2, 4, 8, 16]:
+        if static_len < 0 or ring_len == static_len:
+            lengths.append(ring_len)
+    return lengths^
+
+
 @extensibility.register("gated_delta_recurrence_verify_ring_fwd")
 struct GatedDeltaRecurrenceVerifyRingFwd:
     """Gated DeltaNet recurrence over a speculative verify window.
@@ -5186,9 +5194,10 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
                 Int(ring.shape()[3].value()),
                 shape.num_value_heads // shape.num_key_heads,
             )
-            comptime for shift in range(1, 4):
-                comptime kRING_LEN = 1 << shift
-                # The three named variants; (False, False) is the plain
+            comptime for kRING_LEN in _gated_delta_ring_lengths(
+                type_of(ring_tt).static_shape[2]
+            ):
+                # The three flag variants; (False, False) is the plain
                 # verify, which a mixed batch with skip off still takes.
                 comptime for kRECORDS_ONLY, kSKIP in [
                     (True, False),
@@ -5254,7 +5263,7 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
                 shape.value_head_dim,
                 ", ",
                 ring_len,
-                "). Only (128, 128) at ring_len in {2, 4, 8} is compiled.",
+                "). Only (128, 128) at ring_len in {2, 4, 8, 16} is compiled.",
             )
 
 
@@ -5401,8 +5410,9 @@ struct GatedDeltaStateFold:
                 Int(ring.shape()[3].value()),
                 num_value_heads // num_key_heads,
             )
-            comptime for shift in range(1, 4):
-                comptime kRING_LEN = 1 << shift
+            comptime for kRING_LEN in _gated_delta_ring_lengths(
+                type_of(ring_tt).static_shape[2]
+            ):
                 if ring_len == kRING_LEN:
                     dispatched = True
                     ctx.enqueue_function[
@@ -5442,7 +5452,7 @@ struct GatedDeltaStateFold:
                 value_head_dim,
                 ", ",
                 ring_len,
-                "). Only (128, 128) at ring_len in {2, 4, 8} is compiled.",
+                "). Only (128, 128) at ring_len in {2, 4, 8, 16} is compiled.",
             )
 
 

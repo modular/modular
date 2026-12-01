@@ -1240,10 +1240,18 @@ def test_production_head_dims_shortest_ring() raises:
         run_ring_case[128, 128, 2](RingCase(2, 12, 4, [2, 2], [1, 2], 1), ctx)
 
 
-def test_production_head_dims_longest_ring() raises:
+def test_production_head_dims_ring_len_eight() raises:
     with DeviceContext() as ctx:
         run_ring_case[128, 128, 8](
             RingCase(2, 12, 4, [8, 8, 5], [8, 3, 5], 7), ctx
+        )
+
+
+def test_production_head_dims_longest_ring() raises:
+    """Folds records beyond the shorter ring's capacity."""
+    with DeviceContext() as ctx:
+        run_ring_case[128, 128, 16](
+            RingCase(2, 12, 4, [16, 16, 11], [16, 9, 11], 15), ctx
         )
 
 
@@ -1299,7 +1307,7 @@ def test_long_and_short_rows_share_a_launch() raises:
         )
 
 
-def test_a_long_row_just_past_the_longest_ring() raises:
+def test_a_long_row_just_past_the_ring() raises:
     """A row whose accepted count fits the ring still folds nothing.
 
     At `RING_LEN` 8 with three drafts, the nine-token row commits at its
@@ -1657,6 +1665,7 @@ def test_skip_long_rows_leaves_them_to_the_caller() raises:
         run_skip_long_rows_case[128, 128, 4]([4, 10, 3], ctx)
         run_skip_long_rows_case[128, 128, 4]([9, 3, 2, 17], ctx)
         run_skip_long_rows_case[128, 128, 8]([7, 7, 30], ctx)
+        run_skip_long_rows_case[128, 128, 16]([15, 40, 15], ctx)
 
 
 def main() raises:

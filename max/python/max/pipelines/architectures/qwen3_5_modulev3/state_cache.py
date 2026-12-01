@@ -62,7 +62,7 @@ RING_DTYPE = DType.float32
 """Dtype of the ring pool. Float32 keeps the fold bit-exact against a
 forward over the accepted prefix alone."""
 
-COMPILED_RING_LENS = (2, 4, 8)
+COMPILED_RING_LENS = (2, 4, 8, 16)
 """Ring lengths the ring kernels are compiled for."""
 
 _RING_RECORD_ALIGN = 32
