@@ -1055,7 +1055,7 @@ def _find_dylib[name: StaticString = ""](*paths: Path) -> OwnedDLHandle:
 # NOTE: This is vending shared mutable pointers to the client without locking.
 # This is not guaranteeing any sort of thread safety.
 struct _Global[
-    StorageType: Movable,
+    StorageType: AnyType,
     //,
     name: StaticString,
     init_fn: def() thin -> StorageType,
@@ -1070,11 +1070,11 @@ struct _Global[
     def _init_wrapper() -> (
         Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
     ):
-        # Heap allocate space to store this "global"
-        # TODO:
-        #   Any way to avoid the move, e.g. by calling this function
-        #   with the ABI destination result pointer already set to `ptr`?
-        var ptr = OwnedPointer(Self.init_fn())
+        # `init_with` constructs the value directly in the heap slot, so the
+        # storage type does not need to be `Movable`.
+        var ptr = OwnedPointer(
+            init_with=lambda () -> Self.StorageType: Self.init_fn()
+        )
 
         var storage = ptr^.unsafe_take_allocation().unsafe_leak()
         var opaque = storage.unsafe_bitcast[NoneType]()
