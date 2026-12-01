@@ -59,3 +59,70 @@ def test():
     use(1 and 0)
     # expected-warning @+1 {{constant value on left side of 'True and ...'}}
     use(1 and 1)
+
+
+def raising_int() raises -> Int:
+    return 1
+
+
+def raising_bool() raises -> Bool:
+    return True
+
+
+# Dead code inside a try body may contain raises. Erasing it must also drop
+# those raises from the try, so the except clause does not refer to them.
+def only_dead_raise_in_try() -> Int:
+    try:
+        # expected-warning @+1 {{'if' condition always evaluates to 'False'; 'if' branch is unreachable}}
+        if 0:
+            _ = raising_int()
+    except e:
+        pass
+    return 0
+
+
+# A raising function's error slot must survive erasing dead code before a
+# raise.
+def raise_after_dead_code() raises:
+    # expected-warning @+1 {{'if' condition always evaluates to 'False'; 'if' branch is unreachable}}
+    if 0:
+        pass
+    raise Error()
+
+
+@fieldwise_init
+struct FlagError:
+    var flag: Bool
+
+
+# The raise statement's error slot exists before its operand erases the dead
+# raise inside it.
+def dead_raise_in_raise_operand():
+    try:
+        # expected-warning @+1 {{unreachable code on right side of 'False and ...'}}
+        raise FlagError(0 and raising_bool())
+    except e:
+        pass
+
+
+def dead_raise_in_try(x: Int) -> Int:
+    try:
+        # expected-warning @+1 {{'if' condition always evaluates to 'False'; 'if' branch is unreachable}}
+        if 0:
+            _ = raising_int()
+        # expected-warning @+1 {{'if' condition always evaluates to 'False'; 'if' branch is unreachable}}
+        elif 0:
+            _ = raising_int()
+        else:
+            _ = raising_int()
+        # expected-warning @+1 {{unreachable code on right side of 'False and ...'}}
+        _ = 0 and raising_bool()
+        match x:
+            case _:
+                pass
+            # expected-warning @+1 {{case is unreachable; previous cases cover every value of the match subject}}
+            case 1:
+                _ = raising_int()
+    except e:
+        pass
+    return 0

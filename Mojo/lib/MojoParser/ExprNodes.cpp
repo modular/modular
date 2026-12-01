@@ -4373,11 +4373,13 @@ AnyValue BinOpNode::emitAndOr(ExprDest &dest, IREmitter &emitter) const {
     if (kind == kBoolOr && !isZero) {
       emitter.emitWarning(this->getLoc())
           << "unreachable code on right side of 'True or ...'";
-      markRegionUnreachable(&ifOp.getElseRegion(), ifOp.getLoc());
+      markRegionUnreachable(&ifOp.getElseRegion(), ifOp.getLoc(),
+                            emitter.getRaiseContext());
     } else if (kind == kBoolAnd && isZero) {
       emitter.emitWarning(this->getLoc())
           << "unreachable code on right side of 'False and ...'";
-      markRegionUnreachable(&ifOp.getThenRegion(), ifOp.getLoc());
+      markRegionUnreachable(&ifOp.getThenRegion(), ifOp.getLoc(),
+                            emitter.getRaiseContext());
     } else {
       // This has no dead code, but let's still warn about a constant branch
       // condition.

@@ -2450,6 +2450,27 @@ void RaiseContext::selectCatchAllHandler(size_t handlerIndex) {
   errorSlots.clear();
 }
 
+void RaiseContext::forgetRaiseSitesIn(Region &region) {
+  SmallVector<MLValue> erasedSlots;
+  llvm::erase_if(raiseSites, [&](const RaiseSite &site) {
+    if (!region.isAncestor(site.terminator->getParentRegion()))
+      return false;
+    // Potential error slot to be cleaned up
+    erasedSlots.push_back(site.errorSlot);
+    return true;
+  });
+
+  // Drop only the slots that erased raises wrote and no live raise writes.
+  // Other slots can have no raise site: an eager context records none, and a
+  // `raise` statement creates its slot before it records its site.
+  llvm::erase_if(errorSlots, [&](MLValue errorSlot) {
+    return llvm::is_contained(erasedSlots, errorSlot) &&
+           llvm::none_of(raiseSites, [&](const RaiseSite &site) {
+             return site.errorSlot == errorSlot;
+           });
+  });
+}
+
 /// Returns the distinct types that have not been routed to a handler.
 SmallVector<ASTType> RaiseContext::getPendingErrorTypes() const {
   SmallVector<ASTType> result;

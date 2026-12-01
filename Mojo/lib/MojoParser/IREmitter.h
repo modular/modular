@@ -92,6 +92,9 @@ struct RaiseContext {
   /// Returns the distinct error types that no handler has consumed.
   SmallVector<ASTType> getPendingErrorTypes() const;
 
+  /// Drops the raise sites inside `region`, which is about to be erased.
+  void forgetRaiseSitesIn(Region &region);
+
   /// Returns whether this context writes directly to a fixed error slot or
   /// collects all the raised temporaries and processes them at finalization
   /// time.

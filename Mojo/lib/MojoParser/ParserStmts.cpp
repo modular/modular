@@ -3204,13 +3204,10 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
 
     // Prior cases cover every subject value: drop the IR we just built (kept
     // only long enough to diagnose the body) and terminate with unreachable.
-    if (caseEntry.isUnreachable) {
-      auto caseLoc = translateLocation(caseEntry.patternExpr->getLoc());
-      Block &block = caseRegion->front();
-      block.clear();
-      builder.setInsertionPointToStart(&block);
-      HLCF::UnreachableOp::create(builder, caseLoc);
-    }
+    if (caseEntry.isUnreachable)
+      LIT::markRegionUnreachable(
+          caseRegion, translateLocation(caseEntry.patternExpr->getLoc()),
+          getRaiseContext());
   };
 
   // Or-patterns materialize aggregate bindings while emitting commands, before
@@ -4992,20 +4989,23 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
       if (elifCondIndex == ~0u) {
         // First (operand) condition.
         if (condition) {
-          markRegionUnreachable(&ifOp.getElseRegion(), ifLoc);
+          markRegionUnreachable(&ifOp.getElseRegion(), ifLoc,
+                                getRaiseContext());
           for (auto &region : ifOp.getElifRegions())
-            markRegionUnreachable(&region, ifLoc);
+            markRegionUnreachable(&region, ifLoc, getRaiseContext());
         } else {
-          markRegionUnreachable(&ifOp.getThenRegion(), ifLoc);
+          markRegionUnreachable(&ifOp.getThenRegion(), ifLoc,
+                                getRaiseContext());
         }
       } else if (condition) {
         // Additional arm is true: else and later pairs are unreachable.
-        markRegionUnreachable(&ifOp.getElseRegion(), ifLoc);
+        markRegionUnreachable(&ifOp.getElseRegion(), ifLoc, getRaiseContext());
         for (auto &region : ifOp.getElifRegions().slice(elifCondIndex + 2))
-          markRegionUnreachable(&region, ifLoc);
+          markRegionUnreachable(&region, ifLoc, getRaiseContext());
       } else {
         // Additional arm is false: its then is unreachable.
-        markRegionUnreachable(&ifOp.getElifRegions()[elifCondIndex + 1], ifLoc);
+        markRegionUnreachable(&ifOp.getElifRegions()[elifCondIndex + 1], ifLoc,
+                              getRaiseContext());
       }
     }
   }
