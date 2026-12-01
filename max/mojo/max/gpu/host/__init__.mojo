@@ -42,9 +42,9 @@ from max._driver.max_license.device_context_dispatch.host_types import (
     DeviceStream,
 )
 from max._driver.max_license.device_context_dispatch.backend_names import (
-    DefaultDeviceTypeEncoder,
     CUDA_get_current_context,
 )
+from max.gpu.host._legacy.device_context import DefaultDeviceTypeEncoder
 from max.gpu.host._driver_handles import (
     _CString,
     _DeviceBufferCpp,

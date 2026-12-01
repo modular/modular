@@ -76,7 +76,7 @@ from std.utils import Variant
 from std.utils._serialize import _serialize_elements
 from std.utils.static_tuple import StaticTuple
 
-from ..info import _device_type_encoder_target
+from ..info import _encoder_target_for
 from max._plugin import MaxPluginForTarget
 
 from ..info import get_gpu_info, default_accelerator
@@ -782,10 +782,18 @@ struct _LegacyBufferArg[dtype: DType](DevicePointerLike, Movable):
 
 
 @fieldwise_init
-struct DefaultDeviceTypeEncoder(DeviceTypeEncoder):
-    """Provides a default implementation of the `DeviceTypeEncoder` trait."""
+struct DefaultDeviceTypeEncoder[device_target: CompilationTarget](
+    DeviceTypeEncoder
+):
+    """Provides a default implementation of the `DeviceTypeEncoder` trait.
 
-    comptime _raw_mlir_target = _device_type_encoder_target()
+    Parameters:
+        device_target: The target of the device the arguments are encoded for.
+            The encoder's layout follows it, unless the target's plugin asks
+            for the host layout.
+    """
+
+    comptime _raw_mlir_target = _encoder_target_for[Self.device_target]()
 
     def encode_device_ptr[
         DevicePointerType: DevicePointerLike
@@ -3038,7 +3046,7 @@ struct LegacyDeviceFunction[
             # The device type encoder is passed into
             # `DevicePassable._to_device_type()` to enable target specific
             # encoding of device types.
-            var device_type_encoder = DefaultDeviceTypeEncoder()
+            var device_type_encoder = DefaultDeviceTypeEncoder[Self.target]()
 
             comptime for i in range(num_encoded):
                 # If the arg offset is negative then the corresponding declared
