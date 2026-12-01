@@ -80,7 +80,6 @@ Parameters:
 """
 
 
-@fieldwise_init
 struct _SpanIter[
     mut: Bool,
     //,
@@ -116,13 +115,21 @@ struct _SpanIter[
     var src: Span[Self.T, Self.origin]
 
     @inline(.always)
+    def __init__(
+        out self, index: Int, src: Span[Self.T, Self.origin]
+    ) __accesses(none Self.origin):
+        self.index = index
+        self.src = src
+
+    @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
 
-    @__nested_origins_read_only
     @inline(.always)
-    def __iter__(var self) -> Self.IteratorOwnedType:
-        return self^
+    def __iter__(
+        var self,
+    ) -> Self.IteratorOwnedType __accesses(none Self.origin):
+        return {index = self.index, src = self.src}
 
     @inline(.always)
     def __next__(
@@ -131,6 +138,7 @@ struct _SpanIter[
         none Self.origin
     ):
         comptime if Self.forward:
+            # FIXME(accesses): Use len() once it preserves no-access contracts.
             if self.index >= self.src._len:
                 raise StopIteration()
 
@@ -151,6 +159,7 @@ struct _SpanIter[
             The number of elements remaining in this iterator.
         """
         comptime if Self.forward:
+            # FIXME(accesses): Use len() once it preserves no-access contracts.
             return self.src._len - self.index
         else:
             return self.index
@@ -163,6 +172,7 @@ struct _SpanIter[
             The lower and upper bound of this iterator. For `_SpanIter` both
             bounds are exact and equal to `len(self)`.
         """
+        # FIXME(accesses): Use len() once it preserves no-access contracts.
         var n = self.src._len - self.index if Self.forward else self.index
         return (n, {n})
 
@@ -295,7 +305,7 @@ struct Span[
             Self.T, Self.origin, address_space=Self.address_space
         ],
         length: Int,
-    ):
+    ) __accesses(none Self.origin):
         """Unsafe construction from a pointer and length.
 
         Args:
@@ -355,10 +365,10 @@ struct Span[
         *,
         start: Int,
         end: Optional[Int] = None,
-    ) -> Self:
+    ) -> Self __accesses(none Self.origin):
         return Self(
             unsafe_ptr=self._data.unsafe_offset(start),
-            length=end.or_else(len(self)) - start,
+            length=end.or_else(self._len) - start,
         )
 
     # ===------------------------------------------------------------------===#
@@ -380,6 +390,7 @@ struct Span[
         Returns:
             A reference to the element at the given index.
         """
+        # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds(idx, length=self._len)
         return self._data[unsafe_offset=idx]
 
@@ -397,6 +408,7 @@ struct Span[
         Returns:
             A reference to the element at the given index.
         """
+        # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds(index(idx), length=self._len)
         return self._data[unsafe_offset=idx]
 
@@ -418,13 +430,15 @@ struct Span[
             "negative indexing is not supported, use e.g. `x[len(x) - 1]`"
             " instead"
         )
+        # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds(idx, length=self._len)
         return self._data[unsafe_offset=idx]
 
-    @__nested_origins_read_only
     @inline(.always)
     @stable(since="1.3")
-    def __getitem__(self, slice: ContiguousSlice) -> Self:
+    def __getitem__(
+        self, slice: ContiguousSlice
+    ) -> Self __accesses(none Self.origin):
         """Get a new span from a slice of the current span.
 
         Aborts if `slice`'s start or end index is out of bounds (valid range is
@@ -437,12 +451,15 @@ struct Span[
         Returns:
             A new span that points to the same data as the current span.
         """
-        var start, end = check_slice_bounds(slice, len(self))
+        var start, end = check_slice_bounds(slice, self._len)
         return self._unchecked_subspan(start=start, end=end)
 
-    @__nested_origins_read_only
     @inline(.always)
-    def __iter__(var self) -> Self.IteratorOwnedType where Self._is_generic_as:
+    def __iter__(
+        var self,
+    ) -> Self.IteratorOwnedType where Self._is_generic_as __accesses(
+        none Self.origin
+    ):
         """Consume the span and return an iterator over its elements.
 
         Returns:
@@ -451,9 +468,14 @@ struct Span[
         comptime assert conforms_to(
             Self.T, Copyable
         ), "Span iteration requires the element to be `Copyable`"
-        return _SpanIter(
-            0, rebind[Span[downcast[Self.T, Copyable], Self.origin]](self)
-        )
+        return {
+            index = 0,
+            # FIXME(accesses): rebind's read effect conflicts with this
+            # no-access contract.
+            src = __mlir_op.`kgen.rebind`[
+                _type=Span[downcast[Self.T, Copyable], Self.origin]
+            ](self),
+        }
 
     @inline(.always)
     def __iter__(
@@ -471,13 +493,12 @@ struct Span[
             0, rebind[Span[downcast[Self.T, Copyable], Self.origin]](self)
         )
 
-    @__nested_origins_read_only
     @inline(.always)
     def __reversed__(
         self,
     ) -> _SpanIter[
         downcast[Self.T, Copyable], Self.origin, forward=False
-    ] where Self._is_generic_as:
+    ] where Self._is_generic_as __accesses(none Self.origin):
         """Iterate backwards over the `Span`.
 
         Returns:
@@ -486,10 +507,14 @@ struct Span[
         comptime assert conforms_to(
             Self.T, Copyable
         ), "Span iteration requires the element to be `Copyable`"
-        return _SpanIter[forward=False](
-            len(self),
-            rebind[Span[downcast[Self.T, Copyable], Self.origin]](self),
-        )
+        return {
+            index = self._len,
+            # FIXME(accesses): rebind's read effect conflicts with this
+            # no-access contract.
+            src = __mlir_op.`kgen.rebind`[
+                _type=Span[downcast[Self.T, Copyable], Self.origin]
+            ](self),
+        }
 
     # ===------------------------------------------------------------------===#
     # Trait implementations
@@ -505,14 +530,14 @@ struct Span[
         """
         return self._len
 
-    @__nested_origins_read_only
     @__allow_legacy_custom_self_type
     @stable(since="1.0")
     def __contains__[
         dtype: DType, //
     ](
-        self: Span[Scalar[dtype], _, address_space=_], value: Scalar[dtype]
-    ) -> Bool:
+        self: Span[Scalar[dtype], _, address_space=_],
+        value: Scalar[dtype],
+    ) -> Bool __accesses(imm self.origin):
         """Verify if a given value is present in the Span.
 
         Parameters:
@@ -527,7 +552,7 @@ struct Span[
 
         comptime widths: Array[Int, 6] = [256, 128, 64, 32, 16, 8]
         var ptr = self.unsafe_ptr()
-        var length = len(self)
+        var length = self._len
         var processed = 0
 
         comptime for i in range(len(widths)):
@@ -657,25 +682,25 @@ struct Span[
     # Methods
     # ===------------------------------------------------------------------===#
 
-    @__nested_origins_read_only
     @inline(.always)
-    def as_imm(self) -> Self.Immutable:
+    def as_imm(self) -> Self.Immutable __accesses(none Self.origin):
         """Return an immutable version of this `Span`.
 
         Returns:
             An immutable version of the same `Span`.
         """
-        return rebind[Self.Immutable](self)
+        # FIXME(accesses): rebind's read effect conflicts with this no-access
+        # contract.
+        return __mlir_op.`kgen.rebind`[_type=Self.Immutable](self)
 
     comptime _OriginCastType[target_origin: Origin[mut=Self.mut]] = Span[
         Self.T, target_origin, address_space=Self.address_space
     ]
 
-    @__nested_origins_read_only
     @always_inline("builtin")
     def unsafe_origin_cast[
         target_origin: Origin[mut=Self.mut]
-    ](self) -> Self._OriginCastType[target_origin]:
+    ](self) -> Self._OriginCastType[target_origin] __accesses(none Self.origin):
         """Changes the origin of a span.
 
         Parameters:
@@ -716,6 +741,7 @@ struct Span[
             in undefined behavior.
             - This function does not support wraparound for negative indices.
         """
+        # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds[cpu_default=False](index(idx), length=self._len)
         return self._data[unsafe_offset=idx]
 
@@ -736,11 +762,12 @@ struct Span[
         """
         return self._data
 
-    @__nested_origins_read_only
     @inline(.always)
     def as_ref(
         self,
-    ) -> Pointer[Self.T, Self.origin, address_space=Self.address_space]:
+    ) -> Pointer[
+        Self.T, Self.origin, address_space=Self.address_space
+    ] __accesses(none Self.origin):
         """
         Gets a `Pointer` to the first element of this span.
 
@@ -748,7 +775,7 @@ struct Span[
             A `Pointer` pointing at the first element of this span.
         """
 
-        return Self._PointerType(to=self._data[unsafe_offset=0])
+        return self._data
 
     @inline(.always)
     @__allow_legacy_custom_self_type
@@ -784,11 +811,11 @@ struct Span[
         Returns:
            True if a span is non-empty, False otherwise.
         """
+        # FIXME(accesses): Use len() once it preserves no-access contracts.
         return self._len > 0
 
-    # TODO: This decorator informs the compiler that indirect origins are
-    # not dereferenced by the method. replace with a safe model that checks the
-    # body of the method for accesses to the origin.
+    # These methods also promise read-only access to origins nested in `T`.
+    # Explicit access sets cannot name those origins through `Equatable` yet.
     # TODO: We require these first two overload of `__eq/ne__` to conform to the
     # `Equatable` trait as the `__eq/ne__` signature must match exactly. Ideally
     # we don't need overloads to have origins work correctly.
@@ -1194,9 +1221,10 @@ struct Span[
             func, lambda (mask: SIMD[.bool, _]) -> Int: mask.reduce_bit_count()
         )
 
-    @__nested_origins_read_only
     @inline(.always)
-    def unsafe_subspan(self, *, offset: Int, length: Int) -> Self:
+    def unsafe_subspan(
+        self, *, offset: Int, length: Int
+    ) -> Self __accesses(none Self.origin):
         """Returns a subspan of the current span.
 
         Args:
@@ -1211,7 +1239,7 @@ struct Span[
             span contains the specified subspan.
         """
         assert (
-            0 <= offset and 0 <= length and offset + length <= len(self)
+            0 <= offset and 0 <= length and offset + length <= self._len
         ), "subspan out of bounds."
         return Self(unsafe_ptr=self._data.unsafe_offset(offset), length=length)
 

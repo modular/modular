@@ -830,12 +830,11 @@ struct Pointer[
         return self.unsafe_offset(offset)
 
     @doc_hidden
-    @__nested_origins_read_only
     @inline(.always)
     def __sub__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Int:
+    ) -> Int __accesses(none Self.origin, none rhs.origin):
         """Returns the signed distance from `rhs` to `self` in elements of
         `T` (not bytes), such that `rhs.unsafe_offset(result)` produces a
         pointer equal to `self`.
@@ -877,13 +876,12 @@ struct Pointer[
         """
         return self.offset_from(rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
     def __eq__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if the two pointer addresses are equal.
 
         Args:
@@ -892,7 +890,7 @@ struct Pointer[
         Returns:
             True if the two pointer addresses are equal and False otherwise.
         """
-        return Int(self) == Int(rhs)
+        return self.__int__() == rhs.__int__()
 
     @inline(.nodebug)
     @stable(since="1.3")
@@ -905,15 +903,15 @@ struct Pointer[
         Returns:
             True if the two pointers are equal and False otherwise.
         """
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
         return self.__int__() == rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
     def __ne__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if the two pointers are not equal.
 
         Args:
@@ -937,12 +935,11 @@ struct Pointer[
         """
         return not (self == rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __lt__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a lower address than rhs.
 
         Args:
@@ -951,7 +948,7 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) < Int(rhs)
+        return self.__int__() < rhs.__int__()
 
     @inline(.nodebug)
     def __lt__(self, rhs: Self) -> Bool __accesses(none Self.origin):
@@ -963,14 +960,14 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
         return self.__int__() < rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __le__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a lower than or equal
            address than rhs.
 
@@ -980,7 +977,7 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) <= Int(rhs)
+        return self.__int__() <= rhs.__int__()
 
     @inline(.nodebug)
     def __le__(self, rhs: Self) -> Bool __accesses(none Self.origin):
@@ -993,14 +990,14 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
         return self.__int__() <= rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __gt__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a higher address than rhs.
 
         Args:
@@ -1010,7 +1007,7 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) > Int(rhs)
+        return self.__int__() > rhs.__int__()
 
     @inline(.nodebug)
     def __gt__(self, rhs: Self) -> Bool __accesses(none Self.origin):
@@ -1023,14 +1020,14 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
         return self.__int__() > rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __ge__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a higher than or equal
            address than rhs.
 
@@ -1041,7 +1038,7 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) >= Int(rhs)
+        return self.__int__() >= rhs.__int__()
 
     @inline(.nodebug)
     def __ge__(self, rhs: Self) -> Bool __accesses(none Self.origin):
@@ -1055,6 +1052,7 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
         return self.__int__() >= rhs.__int__()
 
     @always_inline("builtin")
@@ -1215,12 +1213,11 @@ struct Pointer[
     # NOTE: `__sub__` duplicates this docstring so LSP hover on the `-`
     # operator shows the same documentation. Sync any docstring change here
     # over to `__sub__`.
-    @__nested_origins_read_only
     @inline(.always)
     def offset_from(
         self,
         other: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Int:
+    ) -> Int __accesses(none Self.origin, none other.origin):
         """Returns the signed distance from `other` to `self` in elements of
         `T` (not bytes), such that `other.unsafe_offset(result)` produces a
         pointer equal to `self`.
@@ -1259,7 +1256,7 @@ struct Pointer[
         comptime assert (
             size_of[Self.T]() > 0
         ), "offset_from() requires a non-zero-sized pointee type"
-        var byte_diff = Int(self) - Int(other)
+        var byte_diff = self.__int__() - other.__int__()
         debug_assert(
             byte_diff % size_of[Self.T]() == 0,
             "pointer difference is not a multiple of the element size",
@@ -1416,7 +1413,9 @@ struct Pointer[
         volatile: Bool = False,
         invariant: Bool = _default_invariant[Self.mut](),
         non_temporal: Bool = False,
-    ](self: Pointer[Scalar[dtype], ...]) -> SIMD[dtype, width]:
+    ](self: Pointer[Scalar[dtype], ...]) -> SIMD[dtype, width] __accesses(
+        imm self.origin
+    ):
         """Loads `width` elements from the value the pointer points to.
 
         Use `alignment` to specify minimal known alignment in bytes; pass a
@@ -1528,7 +1527,9 @@ struct Pointer[
         volatile: Bool = False,
         invariant: Bool = _default_invariant[Self.mut](),
         non_temporal: Bool = False,
-    ](self: Pointer[Scalar[dtype], ...], offset: Scalar) -> SIMD[dtype, width]:
+    ](self: Pointer[Scalar[dtype], ...], offset: Scalar) -> SIMD[
+        dtype, width
+    ] __accesses(imm self.origin):
         """Loads the value the pointer points to with the given offset.
 
         Constraints:
@@ -1578,7 +1579,9 @@ struct Pointer[
         volatile: Bool = False,
         invariant: Bool = _default_invariant[Self.mut](),
         non_temporal: Bool = False,
-    ](self: Pointer[Scalar[dtype], ...], offset: I) -> SIMD[dtype, width]:
+    ](self: Pointer[Scalar[dtype], ...], offset: I) -> SIMD[
+        dtype, width
+    ] __accesses(imm self.origin):
         """Loads the value the pointer points to with the given offset.
 
         Constraints:
@@ -2025,7 +2028,9 @@ struct Pointer[
     @stable(since="1.3")
     def unsafe_bitcast[
         U: AnyType, /
-    ](self) -> Pointer[U, Self.origin, address_space=Self.address_space]:
+    ](self) -> Pointer[
+        U, Self.origin, address_space=Self.address_space
+    ] __accesses(none Self.origin):
         """Bitcasts a Pointer to a different type.
 
         Parameters:
@@ -2090,7 +2095,7 @@ struct Pointer[
     @always_inline("builtin")
     def unsafe_origin_cast[
         target_origin: Origin[mut=Self.mut]
-    ](self) -> Self._OriginCastType[target_origin]:
+    ](self) -> Self._OriginCastType[target_origin] __accesses(none Self.origin):
         """Changes the origin of a pointer.
 
         Parameters:

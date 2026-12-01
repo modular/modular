@@ -360,8 +360,9 @@ def test_unsafepointer_alloc_origin() raises:
 
     var obj_1 = ObservableDel(Pointer(to=did_del_1))
 
-    # Object has not been deleted, because MutAnyOrigin is keeping it alive.
+    # The pointee access keeps all mutable origins alive through this point.
     assert_false(did_del_1)
+    ptr_1[unsafe_offset=0] = 0
 
     dealloc(
         Allocation(
@@ -370,7 +371,7 @@ def test_unsafepointer_alloc_origin() raises:
         )
     )
 
-    # Now that `ptr` is out of scope, `obj_1` was destroyed as well.
+    # The origin cast and deallocation do not access the original origin.
     assert_true(did_del_1)
 
     # ----------------------------------------
