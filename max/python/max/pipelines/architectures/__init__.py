@@ -197,6 +197,11 @@ def register_all_models() -> None:
         ),
         _LazyArch("LlamaForCausalLMEagle", ".eagle_llama3", "eagle_llama_arch"),
         _LazyArch("FlintForCausalLM_ModuleV3", ".flint", "flint_arch"),
+        _LazyArch(
+            "RicursiveForCausalLM",
+            ".ricursiveforcausallm",
+            "ricursiveforcausallm_arch",
+        ),
         _LazyArch("Flux2Pipeline", ".flux2", "flux2_arch"),
         _LazyArch("Flux2KleinPipeline", ".flux2", "flux2_klein_arch"),
         _LazyArch(

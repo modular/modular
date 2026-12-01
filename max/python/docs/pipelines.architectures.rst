@@ -89,6 +89,7 @@ family.
    pipelines.architectures.qwen3vl_moe
    pipelines.architectures.qwen_image
    pipelines.architectures.qwen_image_edit
+   pipelines.architectures.ricursiveforcausallm
    pipelines.architectures.step3p5
    pipelines.architectures.unified_mtp_glm5_2
    pipelines.architectures.wan
@@ -162,6 +163,7 @@ Text generation
    ~max.pipelines.architectures.qwen3
    ~max.pipelines.architectures.qwen3_5
    ~max.pipelines.architectures.qwen3vl_moe
+   ~max.pipelines.architectures.ricursiveforcausallm
    ~max.pipelines.architectures.step3p5
    ~max.pipelines.architectures.unified_mtp_glm5_2
 

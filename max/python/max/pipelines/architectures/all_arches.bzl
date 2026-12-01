@@ -124,4 +124,5 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/wan",
     "//max/python/max/pipelines/architectures/whisper",
     "//max/python/max/pipelines/architectures/z_image_modulev3",
+    "//max/python/max/pipelines/architectures/ricursiveforcausallm",
 ]
