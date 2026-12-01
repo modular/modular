@@ -146,10 +146,7 @@ createWorkspaceBuffer(OpBuilder &builder, Operation *op,
                       const MOGG::KernelDeclAdaptor &adaptor,
                       const MOGG::KernelDeclOperandMapping &mapping,
                       DeviceRefAttr device, DictionaryAttr params) {
-  if (llvm::none_of(adaptor.executeFunction->inputArguments,
-                    [](const MOGG::KernelDeclOperandAdaptor &arg) {
-                      return arg.isWorkspaceType();
-                    }))
+  if (!adaptor.executeFunction->hasWorkspaceArgument())
     return Value();
 
   auto graph = op->getParentOfType<MO::GraphOp>();

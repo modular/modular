@@ -213,6 +213,17 @@ LogicalResult AsyncUnpackOp::inferReturnTypes(
 }
 
 //===----------------------------------------------------------------------===//
+// CallWorkspaceSizeOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult CallWorkspaceSizeOp::inferReturnTypes(
+    MLIRContext *context, std::optional<Location> location, Adaptor adaptor,
+    SmallVectorImpl<Type> &inferredReturnTypes) {
+  inferredReturnTypes.push_back(ShapeFuncResultType::get(context, /*rank=*/1));
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // CallOp
 //===----------------------------------------------------------------------===//
 
@@ -269,6 +280,10 @@ LaunchPlacement TensorCreateOp::getLaunchPlacement() {
   return LaunchPlacement::Kernel;
 }
 
+LaunchPlacement WorkspaceCreateOp::getLaunchPlacement() {
+  return LaunchPlacement::Kernel;
+}
+
 LaunchPlacement TraitCreateOp::getLaunchPlacement() {
   return LaunchPlacement::Kernel;
 }
@@ -315,6 +330,25 @@ LaunchPlacement TensorCreatePrologueOp::getLaunchPlacement() {
 // host and its pointer crosses.
 LaunchPlacement BufferConstantOp::getLaunchPlacement() {
   return LaunchPlacement::Argument;
+}
+
+void RoutineOp::walkDefinitions(
+    function_ref<void(KGEN::ParamDeclAttr, const KGEN::ParamDefValue &)>
+        walkDef) {
+  llvm::SmallSetVector<Attribute, 4> refs;
+  mlir::AttrTypeWalker walker;
+  walker.addWalk([&](KGEN::ParamDeclRefAttr ref) { refs.insert(ref); });
+  for (Type type : getInputs().getTypes())
+    walker.walk(type);
+  // A routine with no inputs, such as the one that sizes a workspace buffer,
+  // names its dependencies on the dims alone.
+  for (BlockArgument dim : getBodyArgs().dims)
+    walker.walk(dim.getType());
+
+  KGEN::ParamDefValue deps;
+  deps.exprs.assign(refs.begin(), refs.end());
+  for (KGEN::ParamDeclAttr decl : getOutputParamDecls())
+    walkDef(decl, deps);
 }
 
 void InvokeWorkspaceSizeOp::walkDefinitions(

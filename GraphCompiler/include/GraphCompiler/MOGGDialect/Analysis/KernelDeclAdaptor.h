@@ -28,6 +28,8 @@
 #include "Mojo/LITDialect/LITUtils.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -521,6 +523,27 @@ struct KernelDeclFunctionAdaptor {
     return !inputArguments.empty() &&
            inputArguments.back().isOpaqueWithTypeName(
                kMojoInternalDpsCoordTypeQualifiedName);
+  }
+
+  /// Whether the function takes a `Workspace` argument, the last input the
+  /// graph compiler passes it.
+  bool hasWorkspaceArgument() const {
+    return llvm::any_of(inputArguments, [](const KernelDeclOperandAdaptor &a) {
+      return a.isWorkspaceType();
+    });
+  }
+
+  /// Returns the input of a call to this function that its `Workspace`
+  /// argument takes, or null if it takes none.
+  mlir::Value getWorkspaceInput(mlir::ValueRange callInputs) const {
+    return hasWorkspaceArgument() ? callInputs.back() : mlir::Value();
+  }
+
+  /// Returns the inputs of a call to this function other than the workspace,
+  /// which binds no operand of the kernel.
+  template <typename RangeT>
+  RangeT dropWorkspaceInput(RangeT callInputs) const {
+    return hasWorkspaceArgument() ? callInputs.drop_back() : callInputs;
   }
 
   template <typename StreamType>

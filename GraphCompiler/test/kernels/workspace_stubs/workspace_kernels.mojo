@@ -19,7 +19,9 @@ from max.gpu.host import DeviceContext
 
 import extensibility
 from extensibility import (
+    Fused,
     Input,
+    Loadable,
     MutableInput,
     Output,
     Tensor,
@@ -145,6 +147,23 @@ struct WorkspaceParam:
     ](
         res: Some[Output & TileTensorable],
         x: Some[Input & TileTensorable],
+        workspace: Some[Workspace],
+        ctx: DeviceContext,
+    ) raises:
+        pass
+
+
+# A fused input, which the kernel reads through a prologue.
+@extensibility.register("workspace_fused_input")
+struct WorkspaceFusedInput:
+    @staticmethod
+    def workspace_size(x: Some[Tensor]) -> Int:
+        return 0
+
+    @staticmethod
+    def execute(
+        res: Some[Output & TileTensorable],
+        x: Some[Input & Fused & Loadable],
         workspace: Some[Workspace],
         ctx: DeviceContext,
     ) raises:

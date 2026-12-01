@@ -1144,6 +1144,11 @@ def MOGG_RoutineOp : MOGG_LowerableOp<"routine", [
     };
     BodyArgs getBodyArgs();
 
+    /// The output parameters depend on the parameters in the input types and
+    /// on the dims the body takes.
+    void walkDefinitions(function_ref<void(KGEN::ParamDeclAttr,
+        const KGEN::ParamDefValue &)> walkDef);
+
     /// Lowers to a `mogg.routine.async` and registers its outputs;
     /// returns null on error. `mo.parallel` calls it per launch to collect
     /// regions it fuses into one async region.
@@ -1200,6 +1205,27 @@ def MOGG_TensorCreateOp : MOGG_Op<"tensor.create", [
         `shapeAttr` `=` qualified($shapeAttr) `>`
     attr-dict `:` qualified(type($tensor))
   }];
+}
+
+def MOGG_WorkspaceCreateOp : MOGG_Op<"workspace.create", [
+  Pure,
+  DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
+]> {
+  let summary = "Build a kernel's workspace buffer from a pointer and a size.";
+  let description = [{
+    Builds the `Workspace` argument of a kernel from the buffer at `$ptr`.
+    `$size` is a shape of rank 1, the size of the buffer in bytes.
+
+    Example:
+
+    ```mlir
+    %size = mogg.shape.create(%n) <shape = #mosh<ape[dyn]> : !mosh.ape> : !mogg.dim<N>
+    %workspace = mogg.workspace.create(%ptr, %size)
+    ```
+  }];
+  let arguments = (ins MOGG_Pointer:$ptr, MOGG_Shape:$size);
+  let results = (outs MOGG_Workspace:$workspace);
+  let assemblyFormat = "`(` $ptr `,` $size `)` attr-dict";
 }
 
 def MOGG_TensorCreateEpilogueOp : MOGG_Op<"tensor.create.epilogue", [
@@ -1394,7 +1420,7 @@ def MOGG_CallOpaqueOp : MOGG_Op<"call.opaque", [
   let arguments = (ins
     FlatSymbolRefAttr:$callee,
     Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar, MOGG_Tuple,
-                        MO_Opaque]>>:$inputs,
+                        MOGG_Workspace, MO_Opaque]>>:$inputs,
     Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar, MOGG_Tuple,
                         MO_Opaque]>>:$outputs,
     Variadic<AnyTypeOf<[MOGG_Context, MOGG_Tuple]>>:$device_contexts,
@@ -1442,7 +1468,8 @@ def MOGG_CallExecuteDeviceOp : MOGG_Op<"call.execute_device", [
   }];
   let arguments = (ins
     FlatSymbolRefAttr:$callee,
-    Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar]>>:$inputs,
+    Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar,
+                        MOGG_Workspace]>>:$inputs,
     Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Scalar]>>:$outputs,
     OptionalAttr<DictionaryAttr>:$kernel_param
   );
@@ -2228,6 +2255,43 @@ def MOGG_CallShapeOp : MOGG_Op<"call.shape", [
     `(` $operands `:` type($operands) `)` `->` type($result)
     (`isThrows` $isThrows^)? attr-dict
   }];
+}
+
+def MOGG_CallWorkspaceSizeOp : MOGG_Op<"call.workspace_size", [
+  MOGG_CallLike,
+  DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+  InferTypeOpAdaptor,
+  Pure,
+]> {
+  let summary = "Call a kernel's workspace_size function, returning the size by value.";
+  let description = [{
+    Calls the `workspace_size` function of the kernel `$callee` and returns the
+    size of the kernel's workspace buffer, in bytes, as a shape of rank 1.
+
+    The function gets one tensor per type in `$inputTypes`, which has no
+    data, and the kernel parameters in `$kernel_param`. `$shapes` gives the
+    runtime shape of each tensor.
+
+    Example:
+    ```mlir
+    %size = mogg.call.workspace_size @my_kernels.MyMatmul[tile = 64]
+        (%a_shape, %b_shape)
+        [!mo.tensor<[D1, D2], f32, gpu:0>, !mo.tensor<[D2, D3], f32, gpu:0>]
+    ```
+  }];
+  let arguments = (ins
+    FlatSymbolRefAttr:$callee,
+    Variadic<MOGG_Shape>:$shapes,
+    TypedArrayAttrBase<TypeAttrOf<MO_Tensor>,
+                       "MO tensor type array attribute">:$inputTypes,
+    OptionalAttr<DictionaryAttr>:$kernel_param
+  );
+  let results = (outs MOGG_ShapeFuncResult:$result);
+  let assemblyFormat = [{
+    $callee `` custom<OptionalKernelParams>($kernel_param)
+    `(` $shapes `)` $inputTypes attr-dict
+  }];
+  let hasVerifier = 1;
 }
 
 def MOGG_CallElementwiseOp : MOGG_Op<"call.elementwise", [

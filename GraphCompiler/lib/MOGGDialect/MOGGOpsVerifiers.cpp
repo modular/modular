@@ -89,21 +89,40 @@ LogicalResult CallForeachOp::verify() { return verifyMaxSimdWidth(*this); }
 LogicalResult GraphBlobForeachOp::verify() { return verifyMaxSimdWidth(*this); }
 
 //===----------------------------------------------------------------------===//
-// InvokeWorkspaceSizeOp
+// InvokeWorkspaceSizeOp and CallWorkspaceSizeOp
 //===----------------------------------------------------------------------===//
+
+// `kernel` names a `mogg.kernel.decl` that has a `workspace_size` function.
+static LogicalResult
+verifyWorkspaceSizeKernel(Operation *op, FlatSymbolRefAttr kernel,
+                          SymbolTableCollection &symbolTable) {
+  auto decl = symbolTable.lookupNearestSymbolFrom<KernelDeclOp>(op, kernel);
+  if (!decl)
+    return op->emitOpError("'")
+           << kernel.getValue() << "' does not refer to a kernel.decl op";
+  if (!decl.getWorkspaceSize())
+    return op->emitOpError("kernel '")
+           << kernel.getValue() << "' has no '"
+           << stringifyKernelFunctionKind(KernelFunctionKind::WorkspaceSize)
+           << "' function";
+  return success();
+}
 
 LogicalResult
 InvokeWorkspaceSizeOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
-  auto decl =
-      symbolTable.lookupNearestSymbolFrom<KernelDeclOp>(*this, getKernelAttr());
-  if (!decl)
-    return emitOpError("'")
-           << getKernel() << "' does not refer to a kernel.decl op";
-  if (!decl.getWorkspaceSize())
-    return emitOpError("kernel '")
-           << getKernel() << "' has no '"
-           << stringifyKernelFunctionKind(KernelFunctionKind::WorkspaceSize)
-           << "' function";
+  return verifyWorkspaceSizeKernel(*this, getKernelAttr(), symbolTable);
+}
+
+LogicalResult
+CallWorkspaceSizeOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyWorkspaceSizeKernel(*this, getCalleeAttr(), symbolTable);
+}
+
+LogicalResult CallWorkspaceSizeOp::verify() {
+  if (getShapes().size() != getInputTypes().size())
+    return emitOpError("expected one shape per input type, got ")
+           << getShapes().size() << " shape(s) for " << getInputTypes().size()
+           << " type(s)";
   return success();
 }
 

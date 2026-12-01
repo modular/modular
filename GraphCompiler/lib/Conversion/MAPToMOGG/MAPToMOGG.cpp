@@ -69,13 +69,16 @@ struct MAPToMOGGPass : public MAP::impl::MAPToMOGGBase<MAPToMOGGPass> {
         return signalPassFailure();
     }
 
-    // Post-order: the lowering erases the op.
-    WalkResult result = getOperation()->walk([&](MO::InvokeShapeFuncOp op) {
+    // Post-order: the lowerings erase the op.
+    WalkResult result = getOperation()->walk([&](Operation *op) {
+      if (!isa<MO::InvokeShapeFuncOp, MOGG::InvokeWorkspaceSizeOp>(op))
+        return WalkResult::advance();
       MAPToMOGGState state(registry, op);
       state.enableComputeLambdas = enableComputeLambdas;
-      return failed(lowerInvokeShapeFuncToMOGG(op, state))
-                 ? WalkResult::interrupt()
-                 : WalkResult::advance();
+      if (auto shapeFuncOp = dyn_cast<MO::InvokeShapeFuncOp>(op))
+        return WalkResult(lowerInvokeShapeFuncToMOGG(shapeFuncOp, state));
+      return WalkResult(lowerInvokeWorkspaceSize(
+          cast<MOGG::InvokeWorkspaceSizeOp>(op), state));
     });
     if (result.wasInterrupted())
       return signalPassFailure();

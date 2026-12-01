@@ -120,6 +120,16 @@ Value buildTensor(Location loc, Value ptr, Type tensorType, MO::IOKind io,
       state.builder.getBoolAttr(isMut), MO::IOKindAttr::get(ctx, io));
 }
 
+// Reconstructs a workspace of `bufferType` from the `!mogg.pointer` `ptr`.
+Value buildWorkspace(Location loc, Value ptr, Type bufferType,
+                     MAPToMOGGState &state) {
+  Value size =
+      buildShape(loc, MO::castFromTensorLike(bufferType).getShape(), state);
+  Type workspaceType = MOGG::WorkspaceType::get(state.builder.getContext());
+  return MOGG::WorkspaceCreateOp::create(state.builder, loc, workspaceType, ptr,
+                                         size);
+}
+
 } // namespace
 
 // mo.invoke_shape_func -> mogg.routine wrapping a mogg.call.shape. Not
@@ -193,6 +203,53 @@ LogicalResult lowerInvokeShapeFuncToMOGG(MO::InvokeShapeFuncOp shapeFuncOp,
       isThrows ? builder.getUnitAttr() : nullptr, callOperands,
       builder.getDictionaryAttr(shapeParams));
 
+  MOGG::OutputOp::create(builder, loc, call.getResult());
+
+  op->erase();
+  return success();
+}
+
+// mogg.invoke_workspace_size -> mogg.routine wrapping a
+// mogg.call.workspace_size. The routine has no inputs: the call gets the shape
+// of each tensor, and the size it defines rides in `outputParamDecls`.
+LogicalResult lowerInvokeWorkspaceSize(MOGG::InvokeWorkspaceSizeOp sizeOp,
+                                       MAPToMOGGState &state) {
+  Operation *op = sizeOp.getOperation();
+  MLIRContext *ctx = op->getContext();
+  Location loc = op->getLoc();
+  OpBuilder &builder = state.builder;
+  builder.setInsertionPoint(op);
+
+  Type sizeResultType = MOGG::ShapeFuncResultType::get(ctx, /*rank=*/1);
+
+  state.device = MO::getDeviceOrDefaultAny(op);
+
+  auto kernel = MOGG::RoutineOp::create(
+      builder, loc, /*resultTypes=*/TypeRange{sizeResultType},
+      /*inputs=*/ValueRange(), /*chain=*/Value(),
+      MOGG::FusionInfoAttr::get(ctx, MOGG::createFusionLeaf(op)),
+      sizeOp.getOutputParamDeclsAttr());
+  kernel.setDeviceRef(state.device);
+
+  ArrayAttr inputTypes = sizeOp.getInputTypes();
+  dynamicDimWalker(state).walk(inputTypes);
+
+  Block *body = builder.createBlock(&kernel.getBody());
+  for (auto &[dim, blockArg] : state.dimArgs)
+    blockArg = body->addArgument(
+        MOGG::DimType::get(ctx, dyn_cast<KGEN::ParamDeclRefAttr>(dim)), loc);
+  state.contextArgs.assign(
+      {body->addArgument(MOGG::ContextType::get(ctx), loc)});
+
+  builder.setInsertionPointToEnd(body);
+  SmallVector<Value> shapes;
+  for (auto type : inputTypes.getAsValueRange<TypeAttr>())
+    shapes.push_back(
+        buildShape(loc, cast<MO::TensorType>(type).getShape(), state));
+
+  auto call = MOGG::CallWorkspaceSizeOp::create(
+      builder, loc, sizeOp.getKernelAttr(), shapes, inputTypes,
+      sizeOp.getKernelParamAttr());
   MOGG::OutputOp::create(builder, loc, call.getResult());
 
   op->erase();
@@ -431,9 +488,11 @@ consumingKernelArg(Value mapResult, bool isOutput, MAPToMOGGState &state) {
   // widening, as ConformCallOperands applies: an input fed by a fused
   // `mo.mutable.load` arrives as a buffer for a read-only argument, and only
   // positions are read here.
+  ValueRange callInputs =
+      adaptor.executeFunction->dropWorkspaceInput(callOp.getInputs());
   ErrorOr<MOGG::KernelDeclOperandMapping> mapping =
       MOGG::mapToKernelImplementation(
-          callOp.getInputs(), callOp.getOutputs(), *adaptor.executeFunction,
+          callInputs, callOp.getOutputs(), *adaptor.executeFunction,
           callOp.getCallee(), callOp.getHasSameVariadicOperandSize(),
           /*hasExtraOutputShapeArgument=*/false,
           /*resultLeavesByValue=*/callOp.getOpaqueResult() != nullptr,
@@ -1407,20 +1466,22 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   // re-derives -- any reordering of `getUniqueDevicesFromKernel` would silently
   // misassign devices.
   bool variadicContext = false;
+  // The inputs that kernels take as their `Workspace`.
+  SmallPtrSet<Value, 1> workspaces;
   getBody().walk([&](CallOpaqueOp call) {
     MOGG::KernelDeclOp decl =
         state.registry.lookupKernelBySymName(call.getCallee());
     if (!decl)
-      return WalkResult::advance();
+      return;
     MOGG::KernelDeclAdaptor adaptor(decl);
     if (!adaptor.executeFunction)
-      return WalkResult::advance();
-    for (const auto &arg : adaptor.executeFunction->inputArguments)
-      if (arg.isVariadicContextType()) {
-        variadicContext = true;
-        return WalkResult::interrupt();
-      }
-    return WalkResult::advance();
+      return;
+    variadicContext |= llvm::any_of(
+        adaptor.executeFunction->inputArguments,
+        [](const auto &arg) { return arg.isVariadicContextType(); });
+    if (Value workspace =
+            adaptor.executeFunction->getWorkspaceInput(call.getInputs()))
+      workspaces.insert(workspace);
   });
   size_t numContexts =
       variadicContext
@@ -1438,6 +1499,11 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   for (auto [i, in] : llvm::enumerate(inputs)) {
     if (isa<MO::OpaqueType>(in.getType())) {
       state.mapping.map(inputBlockArgs[i], inputArgs[i]);
+      continue;
+    }
+    if (workspaces.contains(inputBlockArgs[i])) {
+      state.mapping.map(inputBlockArgs[i],
+                        buildWorkspace(loc, inputArgs[i], in.getType(), state));
       continue;
     }
     // A `!mo.buffer` input (e.g. a collective's signal buffers) is mutable.
