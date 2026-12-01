@@ -14,7 +14,10 @@ For example, start a server for a Gemma 3 model on the first GPU:
       --device-memory-utilization 0.9
 
 The endpoints exposed depend on the value of the ``MAX_SERVE_API_TYPES``
-environment variable (default: ``openai,sagemaker``):
+environment variable, a JSON array of API type names (default:
+``["openai","sagemaker"]``). For example,
+``MAX_SERVE_API_TYPES='["openai","responses"]'`` serves the OpenAI and
+Responses routes. The API types are:
 
 - ``openai``: ``/v1/completions``, ``/v1/chat/completions``,
   ``/v1/embeddings``, ``/v1/models``, ``/v1/health``
@@ -50,22 +53,25 @@ Pass a comma-separated list of GPU IDs to ``--devices``:
 Use ``--devices=gpu:all`` to target every visible GPU. Omit ``--devices`` to
 use the model or config default.
 
-``--devices`` is the first-class device selector for ``max serve``.
-Avoid combining it with the shell-level ``CUDA_VISIBLE_DEVICES``
-environment variable — the two are translated independently and
-stacking them can produce wrong device routing under multi-process
-workspaces.
+Prefer ``--devices`` over the ``CUDA_VISIBLE_DEVICES`` environment variable.
+That variable renumbers the GPUs the runtime sees, so ``gpu:0`` then means the
+first visible GPU rather than the first physical one, and setting both makes
+device routing hard to follow.
 
 You can extend MAX with your own model implementations by loading custom
-architectures through the ``--custom-architectures`` flag. Each value takes
-the form ``path/to/module:module_name``:
+architectures through the ``--custom-architectures`` flag. Each value is
+either a path to your architecture package, such as ``my_arch_package``, or a
+directory and a package name joined by a colon, such as
+``folder/path/to/import:my_arch_package``. MAX adds the directory (for a bare
+path, the path's parent directory) to ``sys.path`` and imports the package by
+name:
 
 .. code-block:: bash
 
     max serve \
       --model google/gemma-3-12b-it \
-      --custom-architectures path/to/module1:module1 \
-      --custom-architectures path/to/module2:module2
+      --custom-architectures my_arch_package \
+      --custom-architectures folder/path/to/import:other_arch_package
 
 
 .. raw:: markdown
