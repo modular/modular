@@ -766,10 +766,11 @@ static LogicalResult checkEnumCaseTypeBase(IREmitter &emitter, CValue subject,
 /// Look up `caseName` in `SubjectType._enum_case_names`. Returns nullopt after
 /// emitting an error when the name is not a case or the names are not a
 /// concrete list, and nullopt without one when reading the names failed (the
-/// failed emission already reported an error).
+/// failed emission already reported an error). The error for an unknown name
+/// suggests a case that differs from it only in letter case.
 static std::optional<size_t> lookupEnumCaseIndex(IREmitter &emitter,
                                                  ASTType subjectType,
-                                                 StringRef caseName,
+                                                 const Identifier &caseName,
                                                  const ExprNode *expr) {
   FailureOr<std::optional<ArrayRef<TypedAttr>>> caseNames =
       getEnumCaseNames(emitter, subjectType, expr->getLoc());
@@ -781,13 +782,25 @@ static std::optional<size_t> lookupEnumCaseIndex(IREmitter &emitter,
     return std::nullopt;
   }
 
+  StringRef spelling = caseName.spelling;
+  StringAttr caseInsensitiveMatch;
   for (auto [idx, nameAttr] : llvm::enumerate(**caseNames)) {
     auto nameStr = dyn_cast<StringAttr>(nameAttr);
-    if (nameStr && nameStr.getValue() == caseName)
+    if (!nameStr)
+      continue;
+    if (nameStr.getValue() == spelling)
       return idx;
+    if (!caseInsensitiveMatch &&
+        nameStr.getValue().equals_insensitive(spelling))
+      caseInsensitiveMatch = nameStr;
   }
-  emitter.emitError(expr->getLoc(), "'")
-      << caseName << "' is not a case of " << subjectType << expr->getRange();
+  auto diag = emitter.emitError(expr->getLoc(), "'")
+              << spelling << "' is not a case of " << subjectType
+              << expr->getRange();
+  if (caseInsensitiveMatch)
+    diag << "; did you mean '" << caseInsensitiveMatch.getValue() << "'?"
+         << FixIt::replaceToken(caseName.getIdentifierLoc(),
+                                caseInsensitiveMatch.getValue());
   return std::nullopt;
 }
 
@@ -924,14 +937,14 @@ LogicalResult CallNode::buildEnumCheckList(
     PatternMatchBuilder &builder, CValue subject, const PatternPath *path,
     SmallVectorImpl<const PatternCommand *> &out) const {
   IREmitter emitter = builder.getParamEmitter();
-  StringRef caseName;
+  const Identifier *caseIdentifier;
   if (auto *attr = dyn_cast<AttributeRefNode>(callee)) {
-    caseName = attr->spelling;
+    caseIdentifier = attr;
     if (subject &&
         failed(checkEnumCaseTypeBase(emitter, subject, attr->base, this)))
       return failure();
   } else if (auto *inferred = dyn_cast<InferredAttributeRefNode>(callee)) {
-    caseName = inferred->spelling;
+    caseIdentifier = inferred;
   } else {
     builder.emitError(getLoc(),
                       "enum case pattern must be written as 'Type.Case(...)' "
@@ -940,8 +953,10 @@ LogicalResult CallNode::buildEnumCheckList(
     return failure();
   }
 
+  StringRef caseName = caseIdentifier->spelling;
   ASTType subjectType = path->type;
-  auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, caseName, this);
+  auto caseIndex =
+      lookupEnumCaseIndex(emitter, subjectType, *caseIdentifier, this);
   if (!caseIndex)
     return failure();
   ASTType payloadType =
@@ -1027,7 +1042,7 @@ LogicalResult AttributeRefNode::buildCheckList(
     IREmitter emitter = builder.getParamEmitter();
     if (subject && failed(checkEnumCaseTypeBase(emitter, subject, base, this)))
       return failure();
-    auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, spelling, this);
+    auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, *this, this);
     if (!caseIndex)
       return failure();
     // The pattern still tests the case, as the fix-it's spelling does.
@@ -1048,7 +1063,7 @@ LogicalResult InferredAttributeRefNode::buildCheckList(
   if (subjectType.provenConformsToBuiltinTrait(
           "EnumLike", getLoc(), builder.shared, builder.shared.noAssumptions)) {
     IREmitter emitter = builder.getParamEmitter();
-    auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, spelling, this);
+    auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, *this, this);
     if (!caseIndex)
       return failure();
     // The pattern still tests the case, as the fix-it's spelling does.

@@ -421,6 +421,29 @@ def subpattern_forms(t: Tok):
         pass
 
 
+# A case name that differs from a case only in letter case gets a suggestion.
+def case_name_letter_case(t: Tok, c: OpenColor):
+    match t:
+    # expected-error @+1 {{'Word' is not a case of 'Tok'; did you mean 'word'?}}
+    case .Word(w):
+        pass
+    # expected-error @+1 {{'EOF' is not a case of 'Tok'; did you mean 'eof'?}}
+    case Tok.EOF():
+        pass
+    case _:
+        pass
+
+    match c:
+    # expected-error @+1 {{'RED' is not a case of 'OpenColor'; did you mean 'red'?}}
+    case .RED:
+        pass
+    # expected-error @+1 {{'Green' is not a case of 'OpenColor'; did you mean 'green'?}}
+    case OpenColor.Green:
+        pass
+    case _:
+        pass
+
+
 # An enum case of a hand-written `EnumLike` conformer has one subpattern per
 # element of its payload.
 def enum_subpattern_count(opt: Optional[Int]):
