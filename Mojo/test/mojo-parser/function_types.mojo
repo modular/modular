@@ -362,6 +362,20 @@ def shared_explicit_origin_access[origin: Origin](
     pass
 
 
+def duplicate_refined_origins[lhs_origin: Origin, rhs_origin: Origin](
+    lhs: Pointer[Int, lhs_origin], rhs: Pointer[Int, rhs_origin]
+) __accesses(none lhs_origin, none rhs_origin):
+    pass
+
+
+def specialize_duplicate_refined_origins[origin: Origin](
+    lhs: Pointer[Int, origin], rhs: Pointer[Int, origin]
+):
+    # Identical access sets remain valid when distinct parameters alias after
+    # specialization.
+    duplicate_refined_origins(lhs, rhs)
+
+
 struct RefinedAccessPoint:
     var x: Int
     var y: Int

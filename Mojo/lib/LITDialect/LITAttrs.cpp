@@ -193,9 +193,12 @@ LogicalResult FnOriginMetadataAttr::verifyFuncType(
     }
   }
 
+  // Distinct generic origins can specialize to the same origin. Accept
+  // duplicate promises in that case, but reject conflicting refinements.
   for (auto [index, accessSet] : llvm::enumerate(getAccessSets()))
     for (OriginAccessSetAttr previous : getAccessSets().take_front(index))
-      if (isEqualCanon(accessSet.getRoot(), previous.getRoot()))
+      if (isEqualCanon(accessSet.getRoot(), previous.getRoot()) &&
+          accessSet.getAccesses() != previous.getAccesses())
         return emitError() << "origin has multiple refined access sets";
 
   return success();
