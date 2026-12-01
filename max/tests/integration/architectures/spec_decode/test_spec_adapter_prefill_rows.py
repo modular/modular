@@ -146,17 +146,6 @@ def _registered_pairs() -> set[tuple[str, str]]:
     return pairs
 
 
-@pytest.mark.parametrize("dcp", [2, 8])
-def test_decode_context_parallel_refuses_prefill_rows(dcp: int) -> None:
-    """A decode-context-parallel target never declares a prefill row."""
-    config = SimpleNamespace(
-        decode_context_parallel_degree=dcp, data_parallel_degree=4
-    )
-    assert not spec_adapters.verify_takes_prefill_rows(
-        "GlmMoeDsaForCausalLM_ModuleV3", "mtp", config
-    )
-
-
 @pytest.mark.parametrize("dp", [1, 4])
 def test_the_data_parallel_degree_decides_prefill_rows(dp: int) -> None:
     """Only the data-parallel (DEP) layout declares a prefill row."""
@@ -166,3 +155,15 @@ def test_the_data_parallel_degree_decides_prefill_rows(dp: int) -> None:
     assert spec_adapters.verify_takes_prefill_rows(
         "DeepseekV41ForCausalLM_ModuleV3", "dspark", config
     ) is (dp > 1)
+
+
+@pytest.mark.parametrize("dp", [1, 4])
+@pytest.mark.parametrize("dcp", [1, 2, 4, 8])
+def test_a_glm_dcp_target_takes_prefill_rows(dcp: int, dp: int) -> None:
+    """GLM's `.cp` ops commit a prompt row on either route, at every degree."""
+    config = SimpleNamespace(
+        decode_context_parallel_degree=dcp, data_parallel_degree=dp
+    )
+    assert spec_adapters.verify_takes_prefill_rows(
+        "GlmMoeDsaForCausalLM_ModuleV3", "mtp", config
+    )

@@ -138,7 +138,7 @@ from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
 )
 from max.pipelines.sampling import SamplingConfig
-from max.pipelines.speculative import SpeculativeConfig
+from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.config import VerifyWidthRange
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding.types import as_layout
@@ -1197,6 +1197,49 @@ def test_engine_config_records_the_verify_widths_of_the_width_policy(
     assert speculative is not None
     assert speculative.verify_widths == widths
     assert speculative.mixed_verify_width == mixed
+
+
+@pytest.mark.parametrize("dcp", [2, 4, 8])
+def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
+    """A GLM DCP export records the prefill row its adapter declares.
+
+    The engine config builder reads the verify facts off the GLM adapter,
+    as the spec-decode pipeline model does, so a GLM MTP export at any
+    decode context degree records the prefill row the DCP `.cp` MLA ops
+    commit, with the mixed verify width a mixed step serves.
+    """
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method="mtp",
+            num_speculative_tokens=3,
+        ),
+        data_parallel_degree=1,
+        decode_context_parallel_degree=dcp,
+    )
+    facts = SpecGraphFacts(
+        verify_takes_prefill_rows=spec_adapters.verify_takes_prefill_rows(
+            "GlmMoeDsaForCausalLM_ModuleV3", "mtp", config.model
+        ),
+        verify_commits_long_rows=spec_adapters.verify_commits_long_rows(
+            "GlmMoeDsaForCausalLM_ModuleV3", "mtp"
+        ),
+        successor_replay=spec_adapters.successor_replay(
+            "GlmMoeDsaForCausalLM_ModuleV3", "mtp"
+        ),
+    )
+    engine = pipeline_engine_config(
+        config,
+        _plan(dcp),
+        context_parallel=ContextParallel(degree=dcp, interleave=1),
+        verify_facts=facts,
+    )
+    assert engine.parallel.dcp == dcp
+    speculative = engine.speculative
+    assert speculative is not None
+    assert speculative.verify_takes_prefill_rows is True
+    assert speculative.mixed_verify_width is not None
+    assert speculative.mixed_verify_width > 0
 
 
 @pytest.mark.parametrize(
