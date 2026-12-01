@@ -728,8 +728,6 @@ static ParseResult parseLITFunctionSignature(
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
   bool isUnsafeNestedOriginsReadOnly =
       succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity"));
-  bool isEnforcedNestedOriginsReadOnly =
-      succeeded(p.parseOptionalKeyword("nested_origins_read_only"));
 
   SmallVector<ParamDeclAttr> originDecls;
   auto parseOriginDecl = [&]() -> ParseResult {
@@ -820,8 +818,7 @@ static ParseResult parseLITFunctionSignature(
                        /*bodyConstraints=*/{});
   auto metadata = FnOriginMetadataAttr::get(
       p.getContext(), originDecls.size(), captureOrigins,
-      definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-      isEnforcedNestedOriginsReadOnly, accessSets);
+      definesInteriorOrigins, isUnsafeNestedOriginsReadOnly, accessSets);
   signature = FuncTypeGeneratorType::remapToFuncTypeGenerator(
       params, functionType, argConventions, effects, metadata, paramListAttr,
       [&] { return p.emitError(startLoc); }, pogList);
@@ -860,12 +857,6 @@ static void printLITFunctionSignature(OpAsmPrinter &p, Region *region,
     if (signature.getDefinesInteriorOrigins())
       p << ' ';
     p << "no_nested_origin_exclusivity";
-  }
-  if (originData.getIsEnforcedNestedOriginsReadOnly()) {
-    if (signature.getDefinesInteriorOrigins() ||
-        originData.getIsUnsafeNestedOriginsReadOnly())
-      p << ' ';
-    p << "nested_origins_read_only";
   }
 
   ParameterEvaluator evaluator;

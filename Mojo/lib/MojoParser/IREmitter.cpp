@@ -2889,9 +2889,7 @@ IREmitter::bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig) {
       ctx, sig.getFnOriginMetadata().getNumImplicitOriginDecls() + 1,
       sig.getFnOriginMetadata().getCaptureOrigins(),
       sig.getFnOriginMetadata().getDefinesInteriorOrigins(),
-      sig.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly(),
-      sig.getFnOriginMetadata().getIsEnforcedNestedOriginsReadOnly(),
-      accessSets);
+      sig.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly(), accessSets);
   SmallVector<ArgConvention> argConventions;
   // FIXME:(MOCO-4812): this should not be an ImmMem unconditionally.
   argConventions.push_back(ArgConvention::ImmMem);
@@ -2955,7 +2953,6 @@ IREmitter::stripSelfFromClosureSig(FnTypeGeneratorType sigWithSelf) {
                                 originData.getCaptureOrigins(),
                                 originData.getDefinesInteriorOrigins(),
                                 originData.getIsUnsafeNestedOriginsReadOnly(),
-                                originData.getIsEnforcedNestedOriginsReadOnly(),
                                 accessSets),
       dropFrontPog(sigWithSelf.getParamListAttrs()),
       dropFrontPog(sigWithSelf.getArgListAttrs()));

@@ -121,15 +121,13 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     // TODO: Generalize this to a set of origin parameters that are guaranteed
     // to not be dereferenced.
     OptionalParameter<"bool">:$isUnsafeNestedOriginsReadOnly,
-    OptionalParameter<"bool">:$isEnforcedNestedOriginsReadOnly,
     OptionalArrayRefParameter<"OriginAccessSetAttr">:$accessSets
   );
   let assemblyFormat = [{
     `<` $numImplicitOriginDecls
     `` custom<CaptureOrigins>($captureOrigins)
     (`,` $definesInteriorOrigins^
-      (`,` $isUnsafeNestedOriginsReadOnly^
-        (`,` $isEnforcedNestedOriginsReadOnly^)? )? )?
+      (`,` $isUnsafeNestedOriginsReadOnly^)? )?
     (`:` `accesses` `=` `[` $accessSets^ `]`)?
     `>`
   }];
@@ -141,18 +139,10 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
                      "TypedAttr":$captureOrigins,
                      "bool":$definesInteriorOrigins,
                      "bool":$isUnsafeNestedOriginsReadOnly,
-                     CArg<"bool", "false">:$isEnforcedNestedOriginsReadOnly,
                      CArg<"ArrayRef<OriginAccessSetAttr>", "{}">:$accessSets)>,
   ];
 
   let extraClassDeclaration = [{
-    /// Return whether either the checked or legacy promise makes nested-origin
-    /// accesses read-only for call-site semantics.
-    bool getIsNestedOriginsReadOnly() const {
-      return getIsUnsafeNestedOriginsReadOnly() ||
-             getIsEnforcedNestedOriginsReadOnly();
-    }
-
     /// Reconstruct the metadata with the union of the current capture origins
     /// with the new capture origins.
     FnOriginMetadataAttr addCaptureOrigins(TypedAttr origins);

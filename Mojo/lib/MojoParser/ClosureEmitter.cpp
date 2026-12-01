@@ -473,7 +473,6 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
       oldFnMetadata.getCaptureOrigins(),
       oldFnMetadata.getDefinesInteriorOrigins(),
       oldFnMetadata.getIsUnsafeNestedOriginsReadOnly(),
-      oldFnMetadata.getIsEnforcedNestedOriginsReadOnly(),
       oldFnMetadata.getAccessSets());
   return FuncTypeGeneratorType::get(
       sig.getInputParamTypes(),
@@ -926,8 +925,7 @@ static FnTypeGeneratorType prependImplicitOriginDecl(FnTypeGeneratorType sig) {
   FnOriginMetadataAttr newMeta = FnOriginMetadataAttr::get(
       sig.getContext(), oldMeta.getNumImplicitOriginDecls() + 1,
       oldMeta.getCaptureOrigins(), oldMeta.getDefinesInteriorOrigins(),
-      oldMeta.getIsUnsafeNestedOriginsReadOnly(),
-      oldMeta.getIsEnforcedNestedOriginsReadOnly(), oldMeta.getAccessSets());
+      oldMeta.getIsUnsafeNestedOriginsReadOnly(), oldMeta.getAccessSets());
   return FnTypeGeneratorType::get(sig.getInputParamTypes(), sig.getValues(),
                                   sig.getArgConventions(), sig.getFnEffects(),
                                   newMeta, sig.getParamListAttrs(),

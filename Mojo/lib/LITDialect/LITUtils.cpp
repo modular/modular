@@ -616,12 +616,6 @@ void LIT::printFnType(AsmPrinter &p, FuncType signature) {
       p << ' ';
     p << "no_nested_origin_exclusivity";
   }
-  if (metadata.getIsEnforcedNestedOriginsReadOnly()) {
-    if (signature.getDefinesInteriorOrigins() ||
-        metadata.getIsUnsafeNestedOriginsReadOnly())
-      p << ' ';
-    p << "nested_origins_read_only";
-  }
 
   PogListAttr argListAttr = signature.getArgListAttrs();
   PassingKindPrinter passingKindPrinter(p, argListAttr, '|');

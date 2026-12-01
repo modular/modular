@@ -324,8 +324,6 @@ public:
   ExprNode *thrownTypeExpr = nullptr;
   /// Whether the legacy unchecked nested-origin access promise was specified.
   bool isUnsafeNestedOriginsReadOnly = false;
-  /// Whether the checked nested-origin access promise was specified.
-  bool isNestedOriginsReadOnly = false;
   /// Explicit origin accesses that replace an argument's default access set.
   SmallVector<ParsedOriginAccess> refinedAccesses;
 
@@ -416,9 +414,6 @@ public:
   TypedAttr captureOrigins;
   /// Whether `@__unsafe_nested_origins_read_only` was specified.
   bool isUnsafeNestedOriginsReadOnly = false;
-  /// Whether `@__nested_origins_read_only` was specified.
-  /// TODO: Generalize this to mutation sets.
-  bool isNestedOriginsReadOnly = false;
   /// Whether the function has an explicitly declared return type containing an
   /// interior origin, so calls establish those interior origins.
   bool definesInteriorOrigins = false;

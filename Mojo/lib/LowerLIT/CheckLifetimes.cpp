@@ -1132,10 +1132,6 @@ struct ValueSet {
   /// Return the function/closure we're analyzing.
   FnOp getFunc() const { return func; }
 
-  /// Diagnose a disallowed mutable access to an origin. Returns true if it
-  /// emitted a diagnostic.
-  void checkDisallowedOriginAccess(TypedAttr origin, Operation &op);
-
   /// Diagnose an operation that exceeds this function's explicit access
   /// contract.
   void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
@@ -1270,9 +1266,6 @@ private:
   /// This is a mapping of origin attrs to the value index that defines them,
   /// these origins have sugar canonicalized away.
   DenseMap<TypedAttr, unsigned> originToValueIndex;
-  /// Origins reachable through arguments and captures when this function
-  /// promises to access nested origins read-only.
-  SmallPtrSet<Attribute, 8> readOnlyInputOrigins;
   /// Explicit replacement access sets specialized into the function body.
   SmallVector<FunctionAccessContract> functionAccessContracts;
   /// Avoid redundant diagnostics when one operation exposes the same forbidden
@@ -1309,45 +1302,6 @@ struct FunctionOriginSubstitutor
   SmallVector<TypedAttr> parameterValues;
 };
 } // namespace
-
-/// Return argument types after removing ABI conventions and closure capture
-/// reference wrappers. This ignores return and error slots.
-static SmallVector<Type> getUserArgTypes(FnOp func,
-                                         TypeDeclInfo &typeDeclInfo) {
-  SmallVector<Type> argTypes;
-  auto signature = func.getFuncTypeGenerator();
-  for (auto [argument, convention] :
-       llvm::zip(func.getArguments(), signature.getArgConventions())) {
-    if (isResultSlot(convention))
-      continue;
-
-    Type argumentType =
-        RefType::stripRefConvention(argument.getType(), convention);
-
-    // A closure's synthetic self stores reference captures in ref-typed
-    // fields. Their direct origins retain the capture convention, while
-    // origins nested in the captured values are read-only.
-    if (func.isSynthetic() && argument.getArgNumber() == 0) {
-      if (auto structType = sugarDynCast<LIT::StructType>(argumentType)) {
-        StructInfo structInfo = typeDeclInfo.getStructInfoForType(structType);
-        if (structInfo.decl.isSynthetic()) {
-          ParameterEvaluator evaluator = typeDeclInfo.getParameterEvaluator(
-              structInfo.decl.getInputParams(), structType.getParamValues());
-          for (StructFieldOp field : structInfo.decl.getFieldDecls()) {
-            Type fieldType = evaluator.getReboundType(field.getType());
-            if (auto refType = sugarDynCast<RefType>(fieldType))
-              fieldType = refType.getElementType();
-            argTypes.push_back(fieldType);
-          }
-          continue;
-        }
-      }
-    }
-
-    argTypes.push_back(argumentType);
-  }
-  return argTypes;
-}
 
 /// Initialize the value set with one entry, so index #0 is always invalid and
 /// can be used as a sentinel, and so a null Value is always treated as
@@ -1438,68 +1392,6 @@ ValueSet::ValueSet(PerThreadCache &perThreadCache, FnOp func,
         contract.accesses.push_back(specializeAccess(access));
       functionAccessContracts.push_back(std::move(contract));
     }
-  }
-
-  // If this functions has the @__nested_origins_read_only decorator, we collect
-  // any nested origins that we need to disable mutable accesses to.
-  if (!func.getFuncTypeGenerator().getIsEnforcedNestedOriginsReadOnly())
-    return;
-
-  SmallVector<Type> argTypes =
-      getUserArgTypes(func, perThreadCache.typeDeclInfo);
-  for (TypedAttr origin : getOriginFinder().findOriginsIn(
-           argTypes, signature.getCaptureOrigins())) {
-    SmallVector<TypedAttr> worklist{origin};
-    while (!worklist.empty()) {
-      origin = getCanonicalAttr(worklist.pop_back_val());
-      if (auto unionAttr = dyn_cast<OriginUnionAttr>(origin)) {
-        llvm::append_range(worklist, unionAttr.getOperands());
-        continue;
-      }
-
-      origin = OriginMutCastAttr::strip(origin);
-      readOnlyInputOrigins.insert(origin);
-      if (auto field = dyn_cast<OriginFieldAttr>(origin))
-        worklist.push_back(field.getBase());
-      else if (auto interior = dyn_cast<InteriorOriginAttr>(origin))
-        worklist.push_back(interior.getBase());
-      else if (auto subtree = dyn_cast<OriginSubtreeAttr>(origin))
-        worklist.push_back(subtree.getBase());
-    }
-  }
-}
-
-/// Diagnose a disallowed mutable access to an origin.
-void ValueSet::checkDisallowedOriginAccess(TypedAttr origin, Operation &op) {
-  // If we have no origins with customized access, we can exit early.
-  if (readOnlyInputOrigins.empty() ||
-      // Read-only accesses or accesses to parametrically mutable origins are
-      // fine because the callee could not mutate them.
-      !OriginType::isMutableKnown(origin, /*value=*/true))
-    return;
-
-  SmallVector<TypedAttr> worklist{origin};
-  while (!worklist.empty()) {
-    TypedAttr candidate = getCanonicalAttr(worklist.pop_back_val());
-    if (auto unionAttr = dyn_cast<OriginUnionAttr>(candidate)) {
-      llvm::append_range(worklist, unionAttr.getOperands());
-      continue;
-    }
-    candidate = OriginMutCastAttr::strip(candidate);
-    if (readOnlyInputOrigins.contains(candidate)) {
-      emitError(op.getLoc())
-          << "function marked '__nested_origins_read_only' may not mutably "
-             "access origin '"
-          << getOriginStr(origin) << "'";
-      markErrorEmitted();
-      return;
-    }
-    if (auto field = dyn_cast<OriginFieldAttr>(candidate))
-      worklist.push_back(field.getBase());
-    else if (auto interior = dyn_cast<InteriorOriginAttr>(candidate))
-      worklist.push_back(interior.getBase());
-    else if (auto subtree = dyn_cast<OriginSubtreeAttr>(candidate))
-      worklist.push_back(subtree.getBase());
   }
 }
 
@@ -2745,7 +2637,6 @@ void UninitializedValueScan::checkDirectAccess(Value value, Operation &op,
     return;
 
   auto refType = cast<RefType>(value.getType());
-  valueSet.checkDisallowedOriginAccess(refType.getOrigin(), op);
   if (value.getDefiningOp() == &op)
     return;
 
@@ -2924,12 +2815,6 @@ void UninitializedValueScan::checkConsume(Value value, Operation &op,
 /// a value only, but not its fields.  It marks the final aggregate as
 /// uninitialized.
 void UninitializedValueScan::checkMarkDestroyed(Value value, Operation &op) {
-  // Check to see if we're mutating a mutable origin marked read only by a
-  // @__nested_origins_read_only decorator.  If so, generate an error about the
-  // invalid access.
-  valueSet.checkDisallowedOriginAccess(
-      cast<RefType>(value.getType()).getOrigin(), op);
-
   ValueRef access = valueSet.getDirectValueRef(value, /*isDeref=*/true);
   ValueInfo &valueInfo = valueSet.getValueInfo(access.valueId);
   if (!access) {
@@ -3160,9 +3045,6 @@ void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
   for (auto origin : interiorOrigins)
     checkInteriorOriginUsage(origin, operand, op);
 
-  // If this operation is accessing an mutable origin marked read only by a
-  // @__nested_origins_read_only decorator, generate an error.
-  valueSet.checkDisallowedOriginAccess(origin, op);
   valueSet.checkFunctionAccess(origin, op, isMutable);
 }
 

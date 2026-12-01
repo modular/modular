@@ -115,7 +115,6 @@ FnOriginMetadataAttr FnOriginMetadataAttr::get(MLIRContext *context) {
       /*captureOrigins=*/OriginSetAttr::get(context, {}),
       /*definesInteriorOrigins=*/false,
       /*isUnsafeNestedOriginsReadOnly=*/false,
-      /*isEnforcedNestedOriginsReadOnly=*/false,
       /*accessSets=*/{});
 }
 
@@ -123,13 +122,12 @@ FnOriginMetadataAttr
 FnOriginMetadataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
                           TypedAttr captureOrigins, bool definesInteriorOrigins,
                           bool isUnsafeNestedOriginsReadOnly,
-                          bool isEnforcedNestedOriginsReadOnly,
                           ArrayRef<OriginAccessSetAttr> accessSets) {
   if (!captureOrigins)
     captureOrigins = OriginSetAttr::get(ctx, {});
   return Base::get(ctx, numImplicitOriginDecls, captureOrigins,
                    definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-                   isEnforcedNestedOriginsReadOnly, accessSets);
+                   accessSets);
 }
 
 SmallVector<VariadicKind>
@@ -213,7 +211,7 @@ FnOriginMetadataAttr::addCaptureOrigins(TypedAttr origins) {
   return get(getContext(), getNumImplicitOriginDecls(),
              OriginSetAttr::get(getContext(), originUnion),
              getDefinesInteriorOrigins(), getIsUnsafeNestedOriginsReadOnly(),
-             getIsEnforcedNestedOriginsReadOnly(), getAccessSets());
+             getAccessSets());
 }
 
 void FnOriginMetadataAttr::printFuncTypeBody(AsmPrinter &p,
@@ -244,8 +242,6 @@ bool FnOriginMetadataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
          getIsUnsafeNestedOriginsReadOnly() ==
              other.getIsUnsafeNestedOriginsReadOnly() &&
          getDefinesInteriorOrigins() == other.getDefinesInteriorOrigins() &&
-         getIsEnforcedNestedOriginsReadOnly() ==
-             other.getIsEnforcedNestedOriginsReadOnly() &&
          getAccessSets() == other.getAccessSets();
 }
 

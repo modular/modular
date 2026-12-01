@@ -1655,7 +1655,8 @@ void ExclusivityChecker::checkOriginAccess(Value val,
 /// violations.
 void ExclusivityChecker::checkCall(Operation &call) {
   calleeType = LIT::getCalleeType(&call);
-  originsAccessesAreReadOnly = calleeType.getIsNestedOriginsReadOnly();
+  originsAccessesAreReadOnly =
+      calleeType.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly();
 
   // For `closure(arg)` where `closure` captures `x`, account for the implicit
   // access to `x` before processing accesses through `arg`. Captures have no

@@ -1894,10 +1894,10 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
     if (p.parseToken(Token::l_paren, "expected '(' after '__accesses'"))
       return failure();
 
-    bool alreadySpecified = isUnsafeNestedOriginsReadOnly ||
-                            isNestedOriginsReadOnly || !refinedAccesses.empty();
+    bool alreadySpecified =
+        isUnsafeNestedOriginsReadOnly || !refinedAccesses.empty();
 
-    // Preserve the temporary string form used by the nested-origin promises.
+    // Preserve the temporary string form used by the nested-origin promise.
     if (p.getToken().is(Token::string)) {
       StringRef spelling = p.getTokenSpelling();
       p.consumeToken();
@@ -1905,18 +1905,14 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
         return failure();
 
       std::string access = Lexer::getStringLiteralValue(spelling);
-      if (access != "__unsafe_nested_origins_read_only" &&
-          access != "__nested_origins_read_only") {
+      if (access != "__unsafe_nested_origins_read_only") {
         p.emitError(loc, "unsupported experimental access set ") << spelling;
         continue;
       }
 
       if (alreadySpecified)
         p.emitError(loc, "'__accesses' clause was already specified");
-      if (access == "__unsafe_nested_origins_read_only")
-        isUnsafeNestedOriginsReadOnly = true;
-      else
-        isNestedOriginsReadOnly = true;
+      isUnsafeNestedOriginsReadOnly = true;
       continue;
     }
 
@@ -3014,8 +3010,7 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
                                                StringAttr baseName,
                                                bool partial)
     : partial(partial), paramList(paramList), argList(argList),
-      isUnsafeNestedOriginsReadOnly(argList.isUnsafeNestedOriginsReadOnly),
-      isNestedOriginsReadOnly(argList.isNestedOriginsReadOnly) {
+      isUnsafeNestedOriginsReadOnly(argList.isUnsafeNestedOriginsReadOnly) {
 
   if (baseName) { // Function pointer types don't have a name.
     fnInfo =
@@ -3547,8 +3542,7 @@ FnTypeGeneratorType TypeCheckedFnSignature::getFnTypeGeneratorType() const {
       ctx, implicitOriginDecls.size(),
       getOriginsAccessibleByParams(paramListAttr, paramList.paramDeclAttrs,
                                    paramList.shared, captureOrigins),
-      definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-      isNestedOriginsReadOnly, accessSets);
+      definesInteriorOrigins, isUnsafeNestedOriginsReadOnly, accessSets);
 
   /// We shouldn't have internal verifier errors here, but if we do, try to
   /// emit them at some location of merit because something snuck through

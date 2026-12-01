@@ -228,7 +228,6 @@ static FnMetadataAttr withoutCaptureOrigins(FnMetadataAttr metadata) {
       metadata.getContext(), originData.getNumImplicitOriginDecls(),
       /*captureOrigins=*/{}, originData.getDefinesInteriorOrigins(),
       originData.getIsUnsafeNestedOriginsReadOnly(),
-      originData.getIsEnforcedNestedOriginsReadOnly(),
       originData.getAccessSets()));
 }
 
@@ -244,7 +243,6 @@ withoutRepresentationOnlyOriginMetadata(FnMetadataAttr metadata) {
       metadata.getContext(), originData.getNumImplicitOriginDecls(),
       /*captureOrigins=*/{}, originData.getDefinesInteriorOrigins(),
       originData.getIsUnsafeNestedOriginsReadOnly(),
-      originData.getIsEnforcedNestedOriginsReadOnly(),
       /*accessSets=*/{}));
 }
 
@@ -753,7 +751,6 @@ static CValue convertFunctionGeneratorValue(CValue value, const ExprNode *expr,
       reducedExpected.getCaptureOrigins(),
       reducedExpected.getDefinesInteriorOrigins(),
       reducedExpected.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly(),
-      reducedExpected.getIsEnforcedNestedOriginsReadOnly(),
       reducedExpected.getFnOriginMetadata().getAccessSets());
   auto thunkFuncType = sugarCast<FunctionType>(
       paramRefsReplacer.getReboundType(reducedExpected.getValues()));

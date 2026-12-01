@@ -1720,8 +1720,6 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
       }
     }
     os << ')';
-  } else if (fnType.getIsEnforcedNestedOriginsReadOnly()) {
-    os << " __accesses(\"__nested_origins_read_only\")";
   } else if (originMetadata.getIsUnsafeNestedOriginsReadOnly()) {
     os << " __accesses(\"__unsafe_nested_origins_read_only\")";
   }

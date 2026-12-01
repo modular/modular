@@ -63,17 +63,17 @@ struct Pointer[
     origin: Origin[mut=mut],
 ]:
 
-    @__nested_origins_read_only
-    def __eq__(self, rhs: Self) -> Bool:
+    def __eq__(self, rhs: Self) -> Bool
+      __accesses(none Self.origin):
         ...
 ```
 
 Comparing two pointers only requires inspecting the pointers themselves. It does
 not require accessing the memory to which they point.
 
-Without the decorator, comparing two pointers carrying the same mutable origin
-would produce an exclusivity conflict. Both arguments would be considered to
-provide mutable access to the same origin, even though neither pointer is
+Without the access clause, comparing two pointers carrying the same mutable
+origin would produce an exclusivity conflict. Both arguments would be considered
+to provide mutable access to the same origin, even though neither pointer is
 dereferenced.
 
 The `accesses` proposal provides a way to describe this more precisely:
@@ -993,7 +993,8 @@ Returning to the motivating example, `Pointer.__eq__` can now be expressed as:
         ...
 ```
 
-This is stronger than the existing `@__nested_origins_read_only` decorator.
+This is stronger than the legacy
+`@__unsafe_nested_origins_read_only` decorator.
 
 Comparing pointers does not require even immutable access to their pointees.
 Consequently, pointer comparison need not conflict with other accesses to the
@@ -1278,10 +1279,9 @@ We should stage the compiler and standard-library changes together so that
 common generic programming patterns remain practical as the more conservative
 checking rules are introduced.
 
-The existing decorators:
+The existing decorator:
 
 ```mojo
-@__nested_origins_read_only
 @__unsafe_nested_origins_read_only
 ```
 

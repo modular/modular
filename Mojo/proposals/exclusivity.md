@@ -1015,7 +1015,7 @@ with the access contract associated with the function.
 The current implementation works around this problem using a special decorator:
 
 ```mojo
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def __eq__(self, rhs: Self) -> Bool:
         ...
 ```

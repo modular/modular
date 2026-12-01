@@ -282,7 +282,8 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
           {formalOrigin, origin, isArgumentOrigin, argumentIndex, value});
   };
 
-  bool nestedOriginsReadOnly = signature.getIsNestedOriginsReadOnly();
+  bool nestedOriginsReadOnly =
+      signature.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly();
   // Derive the default storage and embedded-origin accesses for one operand
   // from its convention and value type.
   auto addValueAccesses = [&](Value value, size_t argumentIndex,
@@ -628,9 +629,10 @@ void OperationEffects::analyzeCallOp(Operation &op) {
 
   // EffectiveCallAccesses applies this decorator to argument accesses below.
   // Apply it separately to captures when adding them at the end.
-  bool originsAccessesAreReadOnly = signature.getIsNestedOriginsReadOnly();
-  auto accessSets =
-      cast<FnOriginMetadataAttr>(signature.getMetadata()).getAccessSets();
+  auto originMetadata = cast<FnOriginMetadataAttr>(signature.getMetadata());
+  bool originsAccessesAreReadOnly =
+      originMetadata.getIsUnsafeNestedOriginsReadOnly();
+  auto accessSets = originMetadata.getAccessSets();
   bool hasAccessRefinements = !accessSets.empty();
 
   // Translate conventions into their direct value effects. Access contracts

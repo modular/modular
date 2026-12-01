@@ -488,9 +488,11 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     return error(
         FnMismatch{FnMismatch::EffectsDiffer{actualEffects, expectedEffects}});
 
-  // Verify the effective nested-origin read-only promise.
-  if (expectedFnTp.getIsNestedOriginsReadOnly() &&
-      !actualFnTp.getIsNestedOriginsReadOnly())
+  // Verify the nested-origin read-only promise.
+  if (cast<FnOriginMetadataAttr>(expectedFnTp.getMetadata())
+          .getIsUnsafeNestedOriginsReadOnly() &&
+      !cast<FnOriginMetadataAttr>(actualFnTp.getMetadata())
+           .getIsUnsafeNestedOriginsReadOnly())
     return error(FnMismatch{FnMismatch::NestedOriginsReadOnlyRequired{}});
 
   // TODO: how does this affect partial type match?

@@ -856,8 +856,8 @@ private:
                        IREmitter &emitter);
   void applyAlwaysInline(SMLoc decoratorLoc, const CallNode *node);
   void applyInline(SMLoc decoratorLoc, const CallNode *node);
-  void applyNestedOriginsReadOnly(bool isUnsafe, ExprNode *decorator,
-                                  const CallNode *callNode);
+  void applyUnsafeNestedOriginsReadOnly(ExprNode *decorator,
+                                        const CallNode *callNode);
 
   /// Set the function's inline spec, diagnosing a second inline decorator that
   /// disagrees with the one already applied.
@@ -991,9 +991,7 @@ LogicalResult FnSigDecorators::applyOne(ExprNode *decorator) {
         << "' closures are no longer supported; remove the decorator and "
            "declare the captures in a capture list like '{var}' or '{mut x}'";
   } else if (spelling == "__unsafe_nested_origins_read_only") {
-    applyNestedOriginsReadOnly(true, decorator, callNode);
-  } else if (spelling == "__nested_origins_read_only") {
-    applyNestedOriginsReadOnly(false, decorator, callNode);
+    applyUnsafeNestedOriginsReadOnly(decorator, callNode);
   } else if (spelling == "__allow_legacy_custom_self_type") {
     applyArgumentless(spelling, callNode,
                       [&]() { tcSignature.allowCustomSelfType = true; });
@@ -1414,16 +1412,10 @@ void FnSigDecorators::applyArgumentless(StringRef spelling,
 }
 
 // Handle the @__unsafe_nested_origins_read_only decorator.
-void FnSigDecorators::applyNestedOriginsReadOnly(bool isUnsafe,
-                                                 ExprNode *decorator,
-                                                 const CallNode *callNode) {
-  StringRef spelling = isUnsafe ? "__unsafe_nested_origins_read_only"
-                                : "__nested_origins_read_only";
-  applyArgumentless(spelling, callNode, [&]() {
-    if (isUnsafe)
-      tcSignature.isUnsafeNestedOriginsReadOnly = true;
-    else
-      tcSignature.isNestedOriginsReadOnly = true;
+void FnSigDecorators::applyUnsafeNestedOriginsReadOnly(
+    ExprNode *decorator, const CallNode *callNode) {
+  applyArgumentless("__unsafe_nested_origins_read_only", callNode, [&]() {
+    tcSignature.isUnsafeNestedOriginsReadOnly = true;
 
     // Traits do not expose a concrete Self layout, so a conforming type may
     // have nested origins even when the trait signature does not show any.

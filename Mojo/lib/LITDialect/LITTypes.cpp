@@ -1299,8 +1299,6 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
   bool isUnsafeNestedOriginsReadOnly =
       succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity"));
-  bool isEnforcedNestedOriginsReadOnly =
-      succeeded(p.parseOptionalKeyword("nested_origins_read_only"));
 
   SmallVector<StringAttr> argNames;
   SmallVector<TypedAttr> defaultValues;
@@ -1360,8 +1358,7 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
                                   /*bodyConstraints=*/{});
   auto metadata = FnOriginMetadataAttr::get(
       ctx, numOriginDecls, captureOrigins, definesInteriorOrigins,
-      isUnsafeNestedOriginsReadOnly, isEnforcedNestedOriginsReadOnly,
-      accessSets);
+      isUnsafeNestedOriginsReadOnly, accessSets);
   signature =
       FuncType::getChecked([&] { return p.emitError(startLoc); }, functionType,
                            argConventions, effects, metadata, pogList);
@@ -1441,17 +1438,6 @@ TypedAttr FuncType::getCaptureOrigins() {
   return ::cast<FnOriginMetadataAttr>(getMetadata()).getCaptureOrigins();
 }
 
-bool FuncType::getIsNestedOriginsReadOnly() {
-  return ::cast<FnOriginMetadataAttr>(getMetadata())
-      .getIsNestedOriginsReadOnly();
-}
-
-/// Return whether the checked nested-origin read-only promise is present.
-bool FuncType::getIsEnforcedNestedOriginsReadOnly() {
-  return ::cast<FnOriginMetadataAttr>(getMetadata())
-      .getIsEnforcedNestedOriginsReadOnly();
-}
-
 bool FuncType::getDefinesInteriorOrigins() {
   return ::cast<FnOriginMetadataAttr>(getMetadata())
       .getDefinesInteriorOrigins();
@@ -1523,7 +1509,6 @@ FuncType FuncType::getWithCaptureOrigins(TypedAttr origins) {
       FnOriginMetadataAttr::get(getContext(), getNumImplicitOriginDecls(),
                                 origins, getDefinesInteriorOrigins(),
                                 metadata.getIsUnsafeNestedOriginsReadOnly(),
-                                getIsEnforcedNestedOriginsReadOnly(),
                                 metadata.getAccessSets()),
       getArgListAttrs());
 }
