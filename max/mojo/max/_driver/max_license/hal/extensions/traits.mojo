@@ -11,11 +11,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
 from std.ffi import _DLHandle
 
 from ..buffer import Buffer
-from ..device import DeviceSpec
 from ..plugin import RawDriver
 from ..plugins import (
     ContextHandle,
@@ -151,12 +151,12 @@ trait SupportsHostPointerV1(Deinitable, Movable):
     """
 
     def host_reachable[
-        spec: DeviceSpec, //
-    ](self, buffer: Buffer[spec]) raises HALError -> Bool:
+        target: CompilationTarget, //
+    ](self, buffer: Buffer[target]) raises HALError -> Bool:
         """Reports whether the host may dereference `buffer`'s memory.
 
         Parameters:
-            spec: The device the buffer lives on.
+            target: The device the buffer lives on.
 
         Args:
             buffer: The allocation to ask about.
@@ -178,8 +178,8 @@ trait SupportsHostPointerV1(Deinitable, Movable):
         )
 
     def unsafe_host_ptr[
-        spec: DeviceSpec, mut: Bool, //, origin: Origin[mut=mut]
-    ](self, ref[origin] buffer: Buffer[spec]) raises HALError -> Pointer[
+        target: CompilationTarget, mut: Bool, //, origin: Origin[mut=mut]
+    ](self, ref[origin] buffer: Buffer[target]) raises HALError -> Pointer[
         UInt8, origin
     ]:
         """Returns a host pointer to `buffer`'s memory.
@@ -191,7 +191,7 @@ trait SupportsHostPointerV1(Deinitable, Movable):
         a queue copy for bulk transfers.
 
         Parameters:
-            spec: The device the buffer lives on.
+            target: The device the buffer lives on.
             mut: Whether the borrow of `buffer` is mutable.
             origin: The origin of the borrow of `buffer`.
 

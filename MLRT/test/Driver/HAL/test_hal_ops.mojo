@@ -12,17 +12,17 @@
 # ===----------------------------------------------------------------------=== #
 """Mojo HAL operations."""
 
+from std.sys.info import CompilationTarget
 from std.memory import alloc, Pointer
 from std.testing import assert_equal, assert_raises, assert_true
 
 from max._driver import Context, Driver, Host
-from max._driver.max_license.hal.device import DeviceSpec
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 
 
 def do_queue_stream_sync_test[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     comptime n = 4096
     var device_buffer = ctx.alloc_sync(UInt64(n))
     var host = alloc[UInt8]({length = n}).unsafe_leak()
@@ -50,8 +50,8 @@ def do_queue_stream_sync_test[
 
 
 def do_event_ordering_test[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     """Events gate work across queues, and a host-visible event reports ready.
 
     The mock version recorded an event and waited on it with no work in
@@ -130,8 +130,8 @@ def do_event_ordering_test[
 
 
 def do_copy_overflow_test[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     """A copy whose destination cannot hold the source is rejected."""
     var queue = ctx.create_queue()
     var small = ctx.alloc_sync(UInt64(16))

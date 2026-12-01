@@ -11,12 +11,12 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
 from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
 from max.gpu.host._legacy.dim import Dim
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 
-from ..device import DeviceSpec
 from ..kernel_args import DenseArgPacker, HalArgPacker, HalKernelArgs
 from ..plugins import FunctionHandle
 from ..status import STATUS_INVALID_ARG, HALError
@@ -43,13 +43,13 @@ trait HalLauncher:
 
     @staticmethod
     def enqueue[
-        spec: DeviceSpec,
+        target: CompilationTarget,
         ExecutionConfigType: ExecutionConfig,
         Args: HalKernelArgs,
         o: ImmOrigin,
         //,
     ](
-        queue: Queue[spec],
+        queue: Queue[target],
         func: FunctionHandle,
         args: Args,
         execution_config: ExecutionConfigType,
@@ -71,13 +71,13 @@ struct DefaultHalLauncher(HalLauncher):
 
     @staticmethod
     def enqueue[
-        spec: DeviceSpec,
+        target: CompilationTarget,
         ExecutionConfigType: ExecutionConfig,
         Args: HalKernelArgs,
         o: ImmOrigin,
         //,
     ](
-        queue: Queue[spec],
+        queue: Queue[target],
         func: FunctionHandle,
         args: Args,
         execution_config: ExecutionConfigType,

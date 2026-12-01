@@ -18,13 +18,13 @@ This catches FFI signature mismatches, status code drift, and basic error
 handling paths.
 """
 
+from std.sys.info import CompilationTarget
 from std.os import getenv
 from std.memory import alloc
 from max._driver import Driver, copy, fill, set_memory
 from max._driver.max_license.hal.context import Context
 from max._driver.max_license.hal.device import (
     Device,
-    DeviceSpec,
     get_device_spec,
 )
 from max._driver.max_license.hal.queue import Queue
@@ -185,16 +185,16 @@ def _layout_kernel(
 
 
 def _pack[
-    spec: DeviceSpec,
+    target: CompilationTarget,
     declared: TypeList[Trait=AnyType, ...],
     HostArgs: TypeList[Trait=RegisterPassable, ...],
     //,
     kernel: def(*args: *declared) thin -> None,
     *Ts: AnyType,
 ](
-    context: Context[spec], *args: *Ts, host_args: Tuple[*HostArgs] = ()
+    context: Context[target], *args: *Ts, host_args: Tuple[*HostArgs] = ()
 ) raises -> DenseArgPacker.Packed[
-    spec, _IdentityWrapper, declared, Ts, HostArgs
+    target, _IdentityWrapper, declared, Ts, HostArgs
 ]:
     return DenseArgPacker.pack[_IdentityWrapper, declared](
         context, *args, host_args=host_args
@@ -256,9 +256,9 @@ def test_dense_arg_packer_refuses_other_context() raises:
     # was allocated from. The mock gives a device one context, so the other
     # context comes from a second device with the same spec.
     var driver = Driver.create(_get_plugin_spec())
-    comptime spec = get_device_spec[Int64(0)]()
-    var device = Device[spec]._create(driver[], Int64(0))
-    var other_device = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device = Device[target]._create(driver[], Int64(0))
+    var other_device = Device[target]._create(driver[], Int64(1))
     var ctx = device[].get_context()
     var other = other_device[].get_context()
     var buf = ctx[].alloc_sync(64)
@@ -664,11 +664,11 @@ def test_unified_copy_inter_device_on_queue() raises:
     var driver = Driver.create(_get_plugin_spec())
     # Two devices sharing one arch spec but with different runtime ids — the
     # shape of same-arch multi-GPU (one target arch, several physical devices).
-    # The unified `copy` requires both operands to share a comptime device_spec,
+    # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()
@@ -707,11 +707,11 @@ def test_unified_copy_inter_device_free_function() raises:
     var driver = Driver.create(_get_plugin_spec())
     # Two devices sharing one arch spec but with different runtime ids — the
     # shape of same-arch multi-GPU (one target arch, several physical devices).
-    # The unified `copy` requires both operands to share a comptime device_spec,
+    # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()
@@ -749,11 +749,11 @@ def test_unified_copy_inter_device_dst_not_on_queue_raises() raises:
     var driver = Driver.create(_get_plugin_spec())
     # Two devices sharing one arch spec but with different runtime ids — the
     # shape of same-arch multi-GPU (one target arch, several physical devices).
-    # The unified `copy` requires both operands to share a comptime device_spec,
+    # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()  # device 0
@@ -778,9 +778,9 @@ def test_unified_copy_pinned_cross_device() raises:
     device allocated the pinned buffer — no same-device restriction applies.
     """
     var driver = Driver.create(_get_plugin_spec())
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
 
@@ -813,9 +813,9 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
     the pinned host operand may come from any device's context.
     """
     var driver = Driver.create(_get_plugin_spec())
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue1 = ctx1[].create_queue()  # device 1

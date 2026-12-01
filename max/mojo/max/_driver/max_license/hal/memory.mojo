@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Module-level synchronous memory operations: copy, set_memory, fill."""
 
+from std.sys.info import CompilationTarget
 from .buffer import Buffer
-from .device import DeviceSpec
 from .plugin import RawDriver, QueueHandle
 from .status import STATUS_INVALID_ARG, HALError
 from std.memory import ArcPointer, unsafe_memcpy
@@ -25,14 +25,14 @@ from std.memory import ArcPointer, unsafe_memcpy
 
 
 def _enqueue_copy[
-    device_spec: DeviceSpec
+    target: CompilationTarget
 ](
     raw: ArcPointer[RawDriver],
     queue: QueueHandle,
     queue_device_id: Int64,
     *,
-    dst: Buffer[device_spec],
-    src: Buffer[device_spec],
+    dst: Buffer[target],
+    src: Buffer[target],
 ) raises HALError:
     """Validates and enqueues a buffer-to-buffer copy on `queue`.
 
@@ -51,7 +51,7 @@ def _enqueue_copy[
     or overwrite the source until `queue` is synchronized.
 
     Parameters:
-        device_spec: The compilation target the buffers' memory lives on.
+        target: The compilation target the buffers' memory lives on.
 
     Args:
         raw: The loaded driver plugin.
@@ -137,12 +137,12 @@ def _enqueue_copy[
 
 
 def _sync_copy[
-    device_spec: DeviceSpec
+    target: CompilationTarget
 ](
     raw: ArcPointer[RawDriver],
     *,
-    dst: Buffer[device_spec],
-    src: Buffer[device_spec],
+    dst: Buffer[target],
+    src: Buffer[target],
 ) raises HALError:
     """Validates and performs a blocking buffer-to-buffer copy.
 
@@ -156,7 +156,7 @@ def _sync_copy[
     operands is required to share a device.
 
     Parameters:
-        device_spec: The compilation target the buffers' memory lives on.
+        target: The compilation target the buffers' memory lives on.
 
     Args:
         raw: The loaded driver plugin (shared by both operands' contexts).
@@ -209,8 +209,8 @@ def _sync_copy[
 
 
 def copy[
-    device_spec: DeviceSpec
-](*, dst: Buffer[device_spec], src: Buffer[device_spec]) raises HALError:
+    target: CompilationTarget
+](*, dst: Buffer[target], src: Buffer[target]) raises HALError:
     """Synchronously copies buffer `src` into the front of buffer `dst`.
 
     Transfers exactly `src.byte_size` bytes; `dst` must be at least that
@@ -223,7 +223,7 @@ def copy[
     (only a host pointer) may pair with a device buffer on any GPU.
 
     Parameters:
-        device_spec: The compilation target the buffers' memory lives on.
+        target: The compilation target the buffers' memory lives on.
 
     Args:
         dst: Destination buffer.
@@ -257,8 +257,8 @@ def copy[
 
 
 def set_memory[
-    device_spec: DeviceSpec
-](*, dst: Buffer[device_spec], value: UInt8) raises HALError:
+    target: CompilationTarget
+](*, dst: Buffer[target], value: UInt8) raises HALError:
     """Synchronously sets every byte of `dst` to `value`.
 
     Sets `dst.byte_size` bytes and blocks until the fill completes; no queue is
@@ -266,7 +266,7 @@ def set_memory[
     context.
 
     Parameters:
-        device_spec: The compilation target the buffer's memory lives on.
+        target: The compilation target the buffer's memory lives on.
 
     Args:
         dst: Destination buffer.
@@ -278,10 +278,8 @@ def set_memory[
 
 
 def fill[
-    device_spec: DeviceSpec
-](
-    *, dst: Buffer[device_spec], value: UInt64, value_size: UInt64
-) raises HALError:
+    target: CompilationTarget
+](*, dst: Buffer[target], value: UInt64, value_size: UInt64) raises HALError:
     """Synchronously fills `dst` with a repeated `value_size`-byte `value`.
 
     Fills `dst.byte_size` bytes and blocks until the fill completes; no queue is
@@ -290,7 +288,7 @@ def fill[
     Runs on the plugin's synchronous, stream-less op on `dst`'s context.
 
     Parameters:
-        device_spec: The compilation target the buffer's memory lives on.
+        target: The compilation target the buffer's memory lives on.
 
     Args:
         dst: Destination buffer.

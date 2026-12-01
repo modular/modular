@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """HAL Buffer — device allocations and non-owning views into them."""
 
+from std.sys.info import CompilationTarget
 from .plugin import M_driver_memory_view, MemoryHandle
 from max._plugin import MaxPluginForTarget
 from .device import DeviceSpec
@@ -47,12 +48,12 @@ struct BufferView(Copyable, DeviceMemoryHandle, Movable):
         return self._view.size
 
     def memory_view[
-        spec: DeviceSpec
-    ](self, context: Context[spec]) raises HALError -> M_driver_memory_view:
+        target: CompilationTarget
+    ](self, context: Context[target]) raises HALError -> M_driver_memory_view:
         """Returns the allocation and byte range this view covers.
 
         Parameters:
-            spec: The device the launch runs on.
+            target: The device the launch runs on.
 
         Args:
             context: The context of the queue the launch runs on, which must
@@ -149,12 +150,12 @@ struct Buffer[device_spec: DeviceSpec](DeviceMemoryHandle, Movable):
         return self._context[]._device[].id
 
     def memory_view[
-        spec: DeviceSpec
-    ](self, context: Context[spec]) raises HALError -> M_driver_memory_view:
+        target: CompilationTarget
+    ](self, context: Context[target]) raises HALError -> M_driver_memory_view:
         """Returns a view over the whole allocation.
 
         Parameters:
-            spec: The device the launch runs on.
+            target: The device the launch runs on.
 
         Args:
             context: The context of the queue the launch runs on, which must
