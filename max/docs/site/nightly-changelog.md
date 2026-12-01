@@ -165,6 +165,13 @@ This version is still a work in progress.
   workload with neither an inter-turn delay nor `--warmup-delay-estimated-*`
   still pre-warms nothing.
 
+- Added the experimental [`max quantize`](/cli/quantize/) command, which
+  quantizes the linear layers you select with `--targets` to NVFP4, MXFP8, or
+  MXFP4 and writes a new checkpoint.
+
+- Added [`max quantize-report`](/cli/quantize-report/), which prints the
+  per-layer quantization error from a run that set `--error-report-dir`.
+
 ## Python API
 
 - `max.functional.random.gaussian` and `max.graph.ops.random.gaussian` on the
