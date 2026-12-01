@@ -273,6 +273,30 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `assert_raises()` can now check the type of the raised error, and compare
+  the raised error with an expected value. `assert_raises[T]()` passes when
+  the block raises an error of type `T`. `assert_raises(error=...)` passes
+  when the block raises an `Equatable` error equal to the expected one. An
+  error that doesn't match propagates out of the `with` block:
+
+  ```mojo
+  @fieldwise_init
+  struct ParseError(Copyable, Equatable, Writable):
+      var message: String
+
+  # Passes: the error type matches.
+  with assert_raises[ParseError]():
+      raise ParseError("unexpected token")
+
+  # Passes: the error type and value match.
+  with assert_raises(error=ParseError("unexpected token")):
+      raise ParseError("unexpected token")
+
+  # Fails: the error value differs, so the `ParseError` propagates.
+  with assert_raises(error=ParseError("unexpected token")):
+      raise ParseError("unexpected end of input")
+  ```
+
 - The following types now use `snake_case` member names. The uppercase names
   remain as deprecated aliases:
 

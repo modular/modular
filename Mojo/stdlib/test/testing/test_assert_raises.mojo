@@ -15,11 +15,16 @@ from std.testing import assert_equal, assert_raises, assert_true, TestSuite
 
 
 @fieldwise_init
-struct CustomError(Movable, Writable):
+struct CustomError(Copyable, Equatable, Writable):
     var message: String
 
     def write_to(self, mut writer: Some[Writer]):
-        writer.write("CustomError: ", self.message)
+        writer.write(t"CustomError: {self.message}")
+
+
+@fieldwise_init
+struct NonEquatableError(Movable, Writable):
+    var message: String
 
 
 def test_assert_raises_catches_error() raises:
@@ -51,6 +56,16 @@ def test_assert_raises_no_error() raises:
         assert_true(String(e) != "This should not be reachable.")
 
 
+def test_assert_raises_no_error_with_error_types() raises:
+    with assert_raises(contains="AssertionError: Didn't raise"):
+        with assert_raises(error=CustomError("custom error")):
+            pass
+
+    with assert_raises(contains="AssertionError: Didn't raise"):
+        with assert_raises[CustomError]():
+            pass
+
+
 def test_assert_raises_no_match() raises:
     try:
         with assert_raises(contains="Some"):
@@ -58,6 +73,46 @@ def test_assert_raises_no_match() raises:
         raise Error("This should not be reachable.")
     except e:
         assert_equal(String(e), "OtherError")
+
+
+def test_assert_raises_matches_only_error_type() raises:
+    with assert_raises[CustomError]():
+        raise CustomError("something broke")
+
+    try:
+        with assert_raises[CustomError]():
+            raise Error("something broke")
+        raise Error("This should not be reachable.")
+    except e:
+        assert_equal(String(e), "something broke")
+
+
+def test_assert_raises_checks_for_matching_error_content() raises:
+    try:
+        with assert_raises(error=CustomError("something broke")):
+            raise CustomError("another error entirely")
+        raise Error("This should not be reachable.")
+    except e:
+        assert_equal(String(e), "CustomError: another error entirely")
+
+
+def test_assert_raises_error_type_mismatch() raises:
+    try:
+        with assert_raises(error=CustomError("something broke")):
+            raise Error("something broke")
+        raise Error("This should not be reachable.")
+    except e:
+        assert_equal(String(e), "something broke")
+
+
+def test_assert_raises_matches_non_equatable_error_type() raises:
+    with assert_raises[NonEquatableError]():
+        raise NonEquatableError("something broke")
+
+
+def test_assert_raises_catches_typed_custom_error() raises:
+    with assert_raises(error=CustomError("something broke")):
+        raise CustomError("something broke")
 
 
 def test_assert_raises_catches_custom_error() raises:
