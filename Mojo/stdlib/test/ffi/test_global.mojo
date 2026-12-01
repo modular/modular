@@ -13,38 +13,22 @@
 
 from std.ffi import _Global
 from std.testing import assert_equal, TestSuite
+from test_utils import MoveCopyCounter
 
 
-struct MoveCopyTracker(Copyable):
-    var copied: Int
-    var moved: Int
-
-    def __init__(out self):
-        self.copied = 0
-        self.moved = 0
-
-    def __init__(out self, *, copy: Self):
-        self.copied = copy.copied + 1
-        self.moved = copy.moved
-
-    def __init__(out self, *, deinit move: Self):
-        self.copied = move.copied
-        self.moved = move.moved + 1
+def _init_counter() -> MoveCopyCounter:
+    return MoveCopyCounter()
 
 
-def _init_tracker() -> MoveCopyTracker:
-    return MoveCopyTracker()
-
-
-comptime TRACKER_GLOBAL = _Global["_TEST_GLOBAL_TRACKER", _init_tracker]
+comptime COUNTER_GLOBAL = _Global["_TEST_GLOBAL_COUNTER", _init_counter]
 
 
 def test_global_init_does_not_move() raises:
-    var ptr = TRACKER_GLOBAL.get_or_create_ptr()
+    var ptr = COUNTER_GLOBAL.get_or_create_ptr()
     assert_equal(ptr[].moved, 0)
     assert_equal(ptr[].copied, 0)
     # A second lookup returns the same storage.
-    assert_equal(TRACKER_GLOBAL.get_or_create_ptr()[].moved, 0)
+    assert_equal(COUNTER_GLOBAL.get_or_create_ptr()[].moved, 0)
 
 
 struct Pinned(not Movable):

@@ -1070,8 +1070,6 @@ struct _Global[
     def _init_wrapper() -> (
         Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
     ):
-        # `init_with` constructs the value directly in the heap slot, so the
-        # storage type does not need to be `Movable`.
         var ptr = OwnedPointer(
             init_with=lambda () -> Self.StorageType: Self.init_fn()
         )
