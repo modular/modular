@@ -201,7 +201,7 @@ def test_builtin_targets_carry_their_plugin() raises:
         apple._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
         == MetalMaxPlugin
     )
-    comptime assert MaxPluginForTarget[nvidia] == CudaMaxPluginHooks
+    comptime assert MaxPluginForTarget[nvidia] == CudaMaxPluginHooks[nvidia]
     comptime assert MaxPluginForTarget[amd] == HipMaxPluginHooks[amd]
     comptime assert MaxPluginForTarget[apple] == MetalMaxPluginHooks
     var llvm = _compile_barrier_kernel[nvidia]()
@@ -231,7 +231,9 @@ def test_unlisted_stdlib_plugin_gets_default() raises:
 
 
 def test_bare_triple_follows_vendor() raises:
-    comptime assert MaxPluginForTarget[_bare_target] == CudaMaxPluginHooks
+    comptime assert (
+        MaxPluginForTarget[_bare_target] == CudaMaxPluginHooks[_bare_target]
+    )
     assert_true("@llvm.nvvm.barrier" in _compile_barrier_kernel[_bare_target]())
     comptime amd = CompilationTarget[
         _mlir_value=__mlir_attr[

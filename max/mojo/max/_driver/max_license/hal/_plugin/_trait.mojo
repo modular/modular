@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections import OptionalReg
-
 from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
 from max.gpu.host._legacy.dim import Dim
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
@@ -23,7 +22,6 @@ from ..plugins import FunctionHandle
 from ..status import STATUS_INVALID_ARG, HALError
 from ..queue import Queue
 
-from .._machine import DeviceRef
 from std.builtin.rebind import downcast
 from max.gpu.host import ExecutionConfig, GridBlockExecutionConfig
 from ..execution_config.cpu_execution_config import CPUExecutionConfiguration
@@ -148,7 +146,7 @@ trait HalPluginHooks:
     `debug_assert` and deadlock comptime instantiation.
     """
 
-    comptime ExecutionConfigType[device: DeviceRef]: ExecutionConfig
+    comptime ExecutionConfigType: ExecutionConfig
 
     comptime extensions: HALExtensions = DefaultHALExtensions
 
@@ -166,7 +164,7 @@ trait HalPluginHooks:
 
 
 struct DefaultHalPluginHooks(HalPluginHooks):
-    comptime ExecutionConfigType[device: DeviceRef] = CPUExecutionConfiguration
+    comptime ExecutionConfigType = CPUExecutionConfiguration
 
     comptime extensions = DefaultHALExtensions
 
@@ -174,6 +172,6 @@ struct DefaultHalPluginHooks(HalPluginHooks):
 struct CPUHalPluginHooks(HalPluginHooks):
     """The host CPU's HAL hooks: the default ones plus its own extensions."""
 
-    comptime ExecutionConfigType[device: DeviceRef] = CPUExecutionConfiguration
+    comptime ExecutionConfigType = CPUExecutionConfiguration
 
     comptime extensions: HALExtensions = CPUHALExtensions

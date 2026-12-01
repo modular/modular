@@ -24,7 +24,7 @@ from std.testing import assert_almost_equal
 
 from max._driver import Context
 from max._driver.max_license.hal.buffer import Buffer
-from max._driver.max_license.hal._machine import DeviceRef, DeviceSpec
+from max._driver.max_license.hal._machine import DeviceSpec
 from max._driver.max_license.hal.execution_config import CoresExecutionConfig
 from max._driver.max_license.hal.queue import Queue
 from max.gpu import block_dim, global_idx, grid_dim
@@ -71,10 +71,9 @@ def item_stride() -> Int:
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _Hooks[spec: DeviceSpec] = Queue[spec].MaxPlugin.HalHooks
-comptime _PluginConfig[spec: DeviceSpec]: ExecutionConfig = _Hooks[
-    spec
-].ExecutionConfigType[DeviceRef(spec, 0, private=())]
+comptime _PluginConfig[spec: DeviceSpec]: ExecutionConfig = (
+    Queue[spec].MaxPlugin.HalHooks.ExecutionConfigType
+)
 
 comptime LaunchConfig[spec: DeviceSpec]: ExecutionConfig = (
     GridBlockLaunchConfig if conforms_to(

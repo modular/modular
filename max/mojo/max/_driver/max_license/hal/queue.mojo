@@ -20,7 +20,6 @@ from .plugin import (
 )
 from max._plugin import MaxPluginForTarget
 from ._plugin._trait import HalPluginHooks
-from ._machine import DeviceRef
 from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
@@ -285,9 +284,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             check_config_fields_launchable[ExecutionConfigType, api_name]()
         comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
             comptime assert conforms_to(
-                Hooks.ExecutionConfigType[
-                    DeviceRef(Self.device_spec, 0, private=())
-                ],
+                Hooks.ExecutionConfigType,
                 ClusterExecutionConfig,
             ), "cluster launch is not supported on this device"
         # A config that can hold constant memory is refused above.
@@ -297,9 +294,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             ExecutionConfigType, ConstantMemoryMappingExecutionConfig
         ):
             comptime assert conforms_to(
-                Hooks.ExecutionConfigType[
-                    DeviceRef(Self.device_spec, 0, private=())
-                ],
+                Hooks.ExecutionConfigType,
                 LaunchAttributeHolderExecutionConfig,
             ), "this target does not support launch attributes"
 

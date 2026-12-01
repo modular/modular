@@ -75,7 +75,7 @@ from max._driver.max_license.hal.plugin_spec import (
     parse_driver_plugins,
 )
 from max._plugin import MaxPluginForTarget
-from max._driver.max_license.hal._machine import DeviceRef, DeviceSpec
+from max._driver.max_license.hal._machine import DeviceSpec
 from max._driver.max_license.hal._plugin.cuda.cuda_plugin import (
     _supports_cluster_launch,
 )
@@ -550,9 +550,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
     comptime _PluginExecutionConfigType: ExecutionConfig = MaxPluginForTarget[
         DeviceSpec.target[Self._HAL.device_spec]()
-    ].HalHooks.ExecutionConfigType[
-        DeviceRef(Self._HAL.device_spec, 0, private=())
-    ]
+    ].HalHooks.ExecutionConfigType
     comptime _plugin_has_clusters = conforms_to(
         Self._PluginExecutionConfigType, ClusterExecutionConfig
     )
