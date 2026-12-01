@@ -37,7 +37,6 @@ from std.memory import (
     Pointer,
     MaybeUninit,
 )
-from std.memory.arc_pointer import WeakPointer
 from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
     ClusterExecutionConfig,
@@ -70,7 +69,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
     var _handle: QueueHandle
     var _raw: ArcPointer[RawDriver]
     var _context: ArcPointer[Context[Self.target]]
-    var _self_ref: WeakPointer[Self]
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
@@ -83,14 +81,12 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         out _self: ArcPointer[Self], context: Context[Self.target]
     ) raises HALError:
         _self = ArcPointer(Self(context))
-        _self[]._self_ref = WeakPointer(downgrade=_self)
 
     @doc_hidden
     def __init__(
         out self: Queue[Self.target],
         ref context: Context[Self.target],
     ) raises HALError:
-        self._self_ref = WeakPointer[Self]()
         self._context = context._self_ref.try_upgrade().value()
         self._extensions = self._context[]._extensions
         self._raw = context._raw

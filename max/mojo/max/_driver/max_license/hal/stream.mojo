@@ -30,7 +30,6 @@ from std.memory import (
     Pointer,
     MaybeUninit,
 )
-from std.memory.arc_pointer import WeakPointer
 from std.reflection import SourceLocation, call_location
 from max.gpu.host import (
     ExecutionConfig,
@@ -54,7 +53,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     var _queue: ArcPointer[Queue[Self.target]]
     var _chain_event: Optional[Event[EVENT_FLAG_NONE]]
     var _queue_is_stream: Bool
-    var _self_ref: WeakPointer[Self]
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
@@ -67,7 +65,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         out _self: ArcPointer[Self], context: Context[Self.target]
     ) raises HALError:
         _self = ArcPointer(Self(context))
-        _self[]._self_ref = WeakPointer(downgrade=_self)
 
     @doc_hidden
     def __init__(
@@ -91,7 +88,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             )
         self._queue_is_stream = is_stream.unsafe_assume_init()
         self._chain_event = None
-        self._self_ref = WeakPointer[Self]()
 
     def extensions(
         imm self,
