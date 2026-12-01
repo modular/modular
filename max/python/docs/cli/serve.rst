@@ -3,12 +3,12 @@
 Launches a model server with an OpenAI-compatible endpoint. Specify the
 model as a Hugging Face model ID or a local path.
 
-For example, start a server for a Gemma 3 model on the first GPU:
+For example, start a server for a Qwen3.8 model on the first GPU:
 
 .. code-block:: bash
 
     max serve \
-      --model google/gemma-3-12b-it \
+      --model Qwen/Qwen3.8-27B \
       --devices gpu:0 \
       --max-batch-size 8 \
       --device-memory-utilization 0.9
@@ -46,7 +46,7 @@ Pass a comma-separated list of GPU IDs to ``--devices``:
 .. code-block:: bash
 
     max serve \
-      --model google/gemma-3-12b-it \
+      --model Qwen/Qwen3.8-27B \
       --devices=gpu:0,1,2,3 \
       --max-batch-size 16
 
@@ -69,7 +69,7 @@ name:
 .. code-block:: bash
 
     max serve \
-      --model google/gemma-3-12b-it \
+      --model Qwen/Qwen3.8-27B \
       --custom-architectures my_arch_package \
       --custom-architectures folder/path/to/import:other_arch_package
 

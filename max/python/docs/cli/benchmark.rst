@@ -10,12 +10,12 @@
     Before running this command, make sure the model server is running, via [`max
     serve`](/cli/serve).
 
-    For example, here's how to benchmark the `google/gemma-3-27b-it` model
+    For example, here's how to benchmark the `Qwen/Qwen3.8-27B` model
     already running on localhost:
 
     ```sh
     max benchmark \
-      --model google/gemma-3-27b-it \
+      --model Qwen/Qwen3.8-27B \
       --backend modular \
       --endpoint /v1/chat/completions \
       --num-prompts 50 \
@@ -37,7 +37,7 @@
     `--result-filename`:
 
     ```sh
-    max benchmark ... --result-filename gemma-run.json
+    max benchmark ... --result-filename qwen-run.json
     ```
 
     Instead of passing all these benchmark options, you can pass a configuration
@@ -769,7 +769,7 @@
 
     ```sh
     max benchmark \
-      --model google/gemma-3-27b-it \
+      --model Qwen/Qwen3.8-27B \
       --backend modular \
       --endpoint /v1/chat/completions \
       --host localhost \
@@ -782,9 +782,9 @@
 
     Create this configuration file:
 
-    ```yaml title="gemma-benchmark.yaml"
+    ```yaml title="qwen-benchmark.yaml"
     benchmark_config:
-      model: google/gemma-3-27b-it
+      model: Qwen/Qwen3.8-27B
       backend: modular
       endpoint: /v1/chat/completions
       host: localhost
@@ -798,7 +798,7 @@
     Then run the benchmark by passing that file:
 
     ```sh
-    max benchmark --config-file gemma-benchmark.yaml
+    max benchmark --config-file qwen-benchmark.yaml
     ```
 
     For more config file examples, see our [benchmark configs on

@@ -13,7 +13,7 @@ For example, compile and cache a model hosted on Hugging Face:
 .. code-block:: bash
 
     max warm-cache \
-      --model google/gemma-3-12b-it
+      --model Qwen/Qwen3.8-27B
 
 To compile for a target API and architecture without requiring matching
 physical hardware, pass ``--target`` (for example, ``cuda``,
@@ -24,7 +24,7 @@ GPU:
 .. code-block:: bash
 
     max warm-cache \
-      --model google/gemma-3-12b-it \
+      --model Qwen/Qwen3.8-27B \
       --target cuda:sm_90
 
 .. raw:: markdown
