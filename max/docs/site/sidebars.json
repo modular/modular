@@ -1083,17 +1083,6 @@
         },
         {
           "type": "category",
-          "label": "max.serve.media",
-          "link": {
-            "type": "doc",
-            "id": "api/python/serve.media"
-          },
-          "items": [
-            "__AUTOGEN:max.serve.media__"
-          ]
-        },
-        {
-          "type": "category",
           "label": "max.support",
           "link": {
             "type": "doc",
