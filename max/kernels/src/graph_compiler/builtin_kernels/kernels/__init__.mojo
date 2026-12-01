@@ -72,6 +72,9 @@ from nn.argmaxmin import argmax
 from nn.conv.conv_transpose import (
     pack_filter_shape as pack_filter_shape_conv_transpose,
 )
+from nn.dspine_bridge import bridge_codes, bridge_norm
+from nn.dspine_draft_head import batched_dot_fp32
+from nn.topk_per_row import topk_row_ids_gpu
 from nn.fold import fold, fold_shape
 from nn.gather_scatter import apply_packed_bitmask, normalize_neg_index
 from nn.irfft import irfft
@@ -145,8 +148,10 @@ from state_space.gated_delta_conv1d import (
     gated_delta_conv1d_fwd_gpu,
 )
 from state_space.gated_delta import (
+    gated_delta_conv_replay_gpu,
     gated_delta_recurrence_fwd_gpu,
     gated_delta_recurrence_verify_ring_gpu,
+    gated_delta_recurrence_verify_ring_v2_gpu,
     gated_delta_ring_record_elements,
     gated_delta_state_fold_gpu,
 )
@@ -4727,6 +4732,158 @@ struct GatedDeltaConv1dVerifyFwd[rollback: Bool, silu: Bool = False]:
             )
 
 
+@extensibility.register("gated_delta_conv_replay")
+struct GatedDeltaConvReplay:
+    """Lands every layer's conv window at the accepted length, in one launch.
+
+    The verify's forward launch keeps a copy of each layer's conv input,
+    one verify-window slot per row. This op rewrites each request's pool
+    window from the accepted rows of those copies, carrying the stored
+    window when the accepted prefix is shorter, exactly the write the
+    per-layer rollback loop made. A row the verify committed itself
+    replays nothing, and nothing runs at a verify width of zero.
+
+    The row table must hold a distinct pool row per (layer, request):
+    blocks launch in parallel, so two layers sharing a row would race.
+
+    The verify width is read only to skip the launch at zero. The
+    window's row count is the plan's geometry and need not match the
+    width: a rollback left enabled at a width other than the forward's
+    replays the plan the caller built.
+
+    Tensor Shapes:
+        - conv_pool         : [max_slots, conv_dim, kernel_size - 1] (MUT)
+        - conv_rows         : [num_layers, batch_size]              uint32
+        - row_indices       : [plan_rows]                          uint32
+        - replay_offsets    : [batch_size + 1]                     uint32
+        - verify_width      : [K]                                  int64
+        - windows           : num_layers tensors, each
+                              [window_rows, conv_dim]
+    """
+
+    @staticmethod
+    def execute[
+        Windows: TypeList[Trait=Input & Tensor, ...],
+        //,
+    ](
+        conv_pool: Some[MutableInput & Tensor],
+        conv_rows: Some[Input & Tensor],
+        row_indices: Some[Input & Tensor],
+        replay_offsets: Some[Input & Tensor],
+        verify_width: Some[Input & Tensor],
+        windows: TensorTuple[*Windows],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(conv_pool), TileTensorable)
+        comptime assert conforms_to(type_of(conv_rows), TileTensorable)
+        comptime assert conforms_to(type_of(row_indices), TileTensorable)
+        comptime assert conforms_to(type_of(replay_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(verify_width), TileTensorable)
+        comptime assert type_of(conv_pool).rank == 3
+        comptime assert type_of(conv_rows).rank == 2
+        comptime assert type_of(row_indices).rank == 1
+        comptime assert type_of(replay_offsets).rank == 1
+        comptime assert type_of(verify_width).rank == 1
+        comptime assert type_of(verify_width).dtype == DType.int64
+        comptime assert (
+            len(Windows) > 0
+        ), "gated_delta_conv_replay needs one window per layer"
+        comptime work_dtype = Windows[0].dtype
+        comptime state_dtype = type_of(conv_pool).dtype
+        comptime NUM_LAYERS = len(Windows)
+        comptime for i in range(len(Windows)):
+            comptime assert Windows[i].rank == 2
+            comptime assert Windows[i].dtype == work_dtype
+        comptime assert (
+            ctx.target.is_gpu()
+        ), "gated_delta_conv_replay is only supported on GPU."
+        if Int(verify_width.shape()[0].value()) == 0:
+            return
+        var batch_size = Int(conv_rows.shape()[1].value())
+        if batch_size == 0:
+            return
+        var conv_dim = Int(conv_pool.shape()[1].value())
+        var state_len = Int(conv_pool.shape()[2].value())
+        var window_rows = Int(windows[0].shape()[0].value())
+        if (
+            Int(conv_rows.shape()[0].value()) != NUM_LAYERS
+            or window_rows % batch_size != 0
+        ):
+            raise Error(
+                "gated_delta_conv_replay: the conv row table must hold one"
+                " row per layer and every window must hold one slot per"
+                " request"
+            )
+        if state_len != 3:
+            raise Error(
+                t"gated_delta_conv_replay: only kernel_size=4 windows are"
+                t" compiled, got {state_len + 1}"
+            )
+        # The plan carries every row the launch reads, so the window's
+        # row count is the plan's geometry, not the verify width's: a
+        # rollback left enabled at a width the forward did not run at
+        # must replay the plan the caller built, not be refused here.
+        if (
+            Int(replay_offsets.shape()[0].value()) != batch_size + 1
+            or Int(row_indices.shape()[0].value()) != window_rows
+        ):
+            raise Error(
+                "gated_delta_conv_replay: replay_offsets must hold one"
+                " offset per request plus one and row_indices one row per"
+                " window row"
+            )
+
+        comptime Ptr = ImmPointer[Scalar[work_dtype], ImmutAnyOrigin]
+        var window_ptrs = StaticTuple[Ptr, NUM_LAYERS]()
+        comptime for i in range(NUM_LAYERS):
+            comptime assert conforms_to(type_of(windows[i]), TileTensorable)
+            var window_tt = windows[i].to_tile_tensor[work_dtype]().as_imm()
+            if (
+                Int(windows[i].shape()[1].value()) != conv_dim
+                or Int(window_tt.layout.stride[0]().value()) != conv_dim
+                or Int(window_tt.layout.stride[1]().value()) != 1
+            ):
+                raise Error(
+                    "gated_delta_conv_replay: every window must be"
+                    " [rows, conv_dim] with the pool's conv_dim"
+                )
+            window_ptrs[i] = window_tt.unsafe_ptr().as_unsafe_any_origin()
+
+        var conv_pool_tt = conv_pool.to_tile_tensor()
+        var conv_rows_tt = conv_rows.to_tile_tensor[.uint32]()
+        var row_indices_tt = row_indices.to_tile_tensor[.uint32]()
+        var replay_offsets_tt = replay_offsets.to_tile_tensor[.uint32]()
+        comptime CONV_REPLAY_BLOCK_DIM = 128
+        ctx.enqueue_function[
+            gated_delta_conv_replay_gpu[
+                work_dtype,
+                state_dtype,
+                NUM_LAYERS,
+                3,
+                CONV_REPLAY_BLOCK_DIM,
+                conv_pool_tt.LayoutType,
+                conv_rows_tt.LayoutType,
+                row_indices_tt.LayoutType,
+                replay_offsets_tt.LayoutType,
+                conv_pool_tt.Engine,
+            ]
+        ](
+            Int32(batch_size),
+            Int32(conv_dim),
+            window_ptrs,
+            conv_pool_tt,
+            conv_rows_tt,
+            row_indices_tt,
+            replay_offsets_tt,
+            grid_dim=(
+                batch_size * NUM_LAYERS,
+                ceildiv(conv_dim, CONV_REPLAY_BLOCK_DIM),
+            ),
+            block_dim=(CONV_REPLAY_BLOCK_DIM,),
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        )
+
+
 @fieldwise_init
 struct _GatedDeltaRecurrenceShape(TrivialRegisterPassable):
     """The dims a gated-delta recurrence launch reads off its operands."""
@@ -5212,8 +5369,16 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
                         and (skip_long_rows and not records_only) == kSKIP
                     ):
                         dispatched = True
+                        # v2 is bit-identical to v1 on sm_100 only; AMD
+                        # lowers the chains differently. B200 is sm_100a.
+                        comptime RingKernel = (
+                            gated_delta_recurrence_verify_ring_v2_gpu if (
+                                ctx.target.is_nvidia_gpu["sm_100"]()
+                                or ctx.target.is_nvidia_gpu["sm_100a"]()
+                            ) else gated_delta_recurrence_verify_ring_gpu
+                        )
                         ctx.enqueue_function[
-                            gated_delta_recurrence_verify_ring_gpu[
+                            RingKernel[
                                 work_dtype,
                                 state_dtype,
                                 ring_dtype,
@@ -5428,6 +5593,7 @@ struct GatedDeltaStateFold:
                             ring_row_ids_tt.LayoutType,
                             num_accepted_tt.LayoutType,
                             recurrent_state_tt.Engine,
+                            KEY_DIM_TILE=16,
                         ]
                     ](
                         Int32(batch_size),
@@ -7250,5 +7416,251 @@ struct WaitHostValueWithDep:
 
 
 # ===-----------------------------------------------------------------------===#
-# Expert Parallelism Utils
+# DSpine Draft Head (dspine_modulev3)
 # ===-----------------------------------------------------------------------===#
+
+
+@extensibility.register("reduction.top_k.row_ids")
+struct TopkRowIds:
+    """Selects each row's top-k columns over a wide vocabulary in one launch.
+
+    The staged path chunks the row into tie-span stages, one warp kernel
+    per row-chunk. This op runs the block-level histogram select over
+    the whole row: one launch, one block per row, descending score with
+    ties to the lower column. NaN scores must already be mapped to
+    `-inf` by the caller; the select's key transform orders NaN above
+    `+inf`, the opposite of the staged contract.
+
+    Tensor Shapes:
+        - indices : [rows, k] int64                       (OUT)
+        - logits  : [rows, n] float32
+    """
+
+    @staticmethod
+    def execute[
+        k: Int,
+    ](
+        indices: Some[Output & Tensor],
+        logits: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(indices), TileTensorable)
+        comptime assert conforms_to(type_of(logits), TileTensorable)
+        comptime assert type_of(indices).rank == 2
+        comptime assert type_of(logits).rank == 2
+        comptime assert (
+            type_of(indices).dtype == DType.int64
+        ), "reduction.top_k.row_ids indices must be int64"
+        comptime assert (
+            type_of(logits).dtype == DType.float32
+        ), "reduction.top_k.row_ids logits must be float32"
+        comptime assert (
+            ctx.target.is_gpu()
+        ), "reduction.top_k.row_ids is GPU only"
+        var rows = Int(logits.shape()[0].value())
+        var n = Int(logits.shape()[1].value())
+        topk_row_ids_gpu(
+            ctx,
+            logits.to_tile_tensor[DType.float32]()
+            .as_unsafe_any_origin()
+            .ptr.as_imm(),
+            indices.to_tile_tensor[DType.int64]().as_unsafe_any_origin().ptr,
+            rows,
+            n,
+            k,
+        )
+
+
+@extensibility.register("batched_dot_fp32")
+struct BatchedDotFp32:
+    """Computes one fp32 batched product per launch, bit-identically.
+
+    The staged path dispatches the refinement's small-M batched
+    matmuls to a naive 16x16-thread kernel that leaves most threads
+    idle. This op runs one block per batch element, keeping the naive
+    path's serial-K accumulation order. B is taken in its natural
+    `[batch, n, k]` layout, so the transposed operand the caller holds
+    is read in place, never copied to a contiguous `[batch, k, n]`
+    buffer.
+
+    Tensor Shapes:
+        - c : [batch, m, n] float32                     (OUT)
+        - a : [batch, m, k] float32
+        - b : [batch, n, k] float32
+    """
+
+    @staticmethod
+    def execute(
+        c: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(c), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert type_of(c).rank == 3
+        comptime assert type_of(a).rank == 3
+        comptime assert type_of(b).rank == 3
+        comptime assert (
+            type_of(c).dtype == DType.float32
+        ), "batched_dot_fp32 is fp32 only"
+        comptime assert (
+            type_of(a).dtype == DType.float32
+        ), "batched_dot_fp32 is fp32 only"
+        comptime assert (
+            type_of(b).dtype == DType.float32
+        ), "batched_dot_fp32 is fp32 only"
+        comptime assert ctx.target.is_gpu(), "batched_dot_fp32 is GPU only"
+        var batch = Int(c.shape()[0].value())
+        var m = Int(c.shape()[1].value())
+        var n = Int(c.shape()[2].value())
+        var k = Int(a.shape()[2].value())
+        if (
+            Int(b.shape()[0].value()) != batch
+            or Int(b.shape()[1].value()) != n
+            or Int(b.shape()[2].value()) != k
+        ):
+            raise Error(
+                "batched_dot_fp32: b must be [batch, n, k] with c's batch"
+                " and n and a's k"
+            )
+        batched_dot_fp32(
+            ctx,
+            a.to_tile_tensor[DType.float32]()
+            .as_unsafe_any_origin()
+            .ptr.as_imm(),
+            b.to_tile_tensor[DType.float32]()
+            .as_unsafe_any_origin()
+            .ptr.as_imm(),
+            c.to_tile_tensor[DType.float32]().as_unsafe_any_origin().ptr,
+            batch,
+            m,
+            n,
+            k,
+        )
+
+
+@extensibility.register("rms_normalize")
+struct RmsNormalize:
+    """Fuses the bridge read's RMS and normalize into one launch.
+
+    Computes `rms = sqrt(max(mean(f * f), tiny))` and
+    `normalized = (f / (rms + eps)).cast(dtype)` per row, matching the
+    staged write's first two steps bit for bit.
+
+    Tensor Shapes:
+        - normed : [rows, hidden]                     (OUT)
+        - rms    : [rows, 1] float32                  (OUT)
+        - f      : [rows, hidden]
+    """
+
+    @staticmethod
+    def execute(
+        normed: Some[Output & Tensor],
+        rms: Some[Output & Tensor],
+        f: Some[Input & Tensor],
+        eps: Float32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(normed), TileTensorable)
+        comptime assert conforms_to(type_of(rms), TileTensorable)
+        comptime assert conforms_to(type_of(f), TileTensorable)
+        comptime dtype = type_of(normed).dtype
+        comptime assert type_of(normed).rank == 2
+        comptime assert type_of(rms).rank == 2
+        comptime assert type_of(f).rank == 2
+        comptime assert (
+            type_of(rms).dtype == DType.float32
+        ), "rms_normalize rms must be float32"
+        comptime assert (
+            type_of(f).dtype == DType.float32
+        ), "rms_normalize f must be float32"
+        comptime assert ctx.target.is_gpu(), "rms_normalize is GPU only"
+        var f_tt = f.to_tile_tensor[DType.float32]()
+        var normed_tt = normed.to_tile_tensor[dtype]()
+        var rms_tt = rms.to_tile_tensor[DType.float32]()
+        var shape = f_tt.layout.shape_coord()
+
+        @inline(.always)
+        def load[
+            width: Int, alignment: Int
+        ](idx: Coord) {var f_tt} -> SIMD[DType.float32, width]:
+            return f_tt.load[width=width, alignment=alignment](idx)
+
+        @inline(.always)
+        def store_normed[
+            width: SIMDLength, alignment: Int
+        ](idx: Coord, val: SIMD[dtype, width]) {var normed_tt}:
+            normed_tt.store[width=width, alignment=alignment](idx, val)
+
+        @inline(.always)
+        def store_rms[
+            width: SIMDLength
+        ](idx: Coord, val: SIMD[.float32, width]) {var rms_tt}:
+            rms_tt.store[width=width, alignment=4](idx, val)
+
+        bridge_norm[dtype, 2, reduce_dim=1](
+            load,
+            store_normed,
+            store_rms,
+            shape,
+            eps,
+            ctx,
+        )
+
+
+@extensibility.register("scale_normalize")
+struct ScaleNormalize:
+    """Fuses the bridge code length and scale into one launch.
+
+    Computes `codes = (scale * projected / (sqrt(sum(projected^2)) +
+    eps)).cast(dtype)` per row, matching the staged write's code step bit
+    for bit.
+
+    Tensor Shapes:
+        - codes     : [rows, code_size]               (OUT)
+        - projected : [rows, code_size] float32
+    """
+
+    @staticmethod
+    def execute(
+        codes: Some[Output & Tensor],
+        projected: Some[Input & Tensor],
+        eps: Float32,
+        scale: Float32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(codes), TileTensorable)
+        comptime assert conforms_to(type_of(projected), TileTensorable)
+        comptime dtype = type_of(codes).dtype
+        comptime assert type_of(codes).rank == 2
+        comptime assert type_of(projected).rank == 2
+        comptime assert (
+            type_of(projected).dtype == DType.float32
+        ), "scale_normalize projected must be float32"
+        comptime assert ctx.target.is_gpu(), "scale_normalize is GPU only"
+        var projected_tt = projected.to_tile_tensor[DType.float32]()
+        var codes_tt = codes.to_tile_tensor[dtype]()
+        var shape = projected_tt.layout.shape_coord()
+
+        @inline(.always)
+        def load[
+            width: Int, alignment: Int
+        ](idx: Coord) {var projected_tt} -> SIMD[DType.float32, width]:
+            return projected_tt.load[width=width, alignment=alignment](idx)
+
+        @inline(.always)
+        def store_codes[
+            width: SIMDLength, alignment: Int
+        ](idx: Coord, val: SIMD[dtype, width]) {var codes_tt}:
+            codes_tt.store[width=width, alignment=alignment](idx, val)
+
+        bridge_codes[dtype, 2, reduce_dim=1](
+            load,
+            store_codes,
+            shape,
+            eps,
+            scale,
+            ctx,
+        )

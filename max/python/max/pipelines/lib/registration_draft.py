@@ -189,6 +189,9 @@ class DraftRegistration(Generic[_ModuleT, _ConfigT]):
     export_requires_checkpoint_width: bool = False
     """Whether the draft refuses any export width but its checkpoint's."""
 
+    registered_only: bool = False
+    """Whether only this registration serves the draft's method, which then
+    sits in ``REGISTERED_DRAFT_METHODS``."""
     state_pool_dtype: DType | None = None
     """The recurrent-state pool dtype this pairing requires, knob aside.
 

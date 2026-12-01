@@ -16,10 +16,12 @@ import math
 
 from max import functional as F
 from max.dtype import DType
+from max.graph import DeviceRef, Dim
 from max.pipelines.speculative.unified_graph_ops import topk_candidates
 from max.tensor import Tensor
 
 from .dspine import DSpineBridge
+from .ops import batched_dot, topk_row_ids
 
 
 def candidate_ids(logits: Tensor, k: int) -> Tensor:
@@ -32,9 +34,45 @@ def candidate_ids(logits: Tensor, k: int) -> Tensor:
     Returns:
         Int64 token IDs of shape ``[..., k]``.
     """
+    if DeviceRef.from_device(logits.device).is_gpu():
+        # The whole-row op takes any leading shape, with NaN mapped
+        # below finite; the served head passes rank 3.
+        scores = F.where(
+            F.is_nan(logits), F.constant(-math.inf, logits.dtype), logits
+        )
+        vocab = logits.shape[-1]
+        ids = topk_row_ids(scores.reshape([-1, vocab]), k)
+        sorted_ids, _ = F.bottom_k(ids, k, axis=-1)
+        return sorted_ids.reshape([*logits.shape[:-1], Dim(k)])
     _, ids = F.functional(topk_candidates)(logits, k)
     sorted_ids, _ = F.bottom_k(ids, k, axis=-1)
     return sorted_ids
+
+
+def _batched_matmul(a: Tensor, b: Tensor) -> Tensor:
+    """Routes a small fp32 batched product to the DSpine op on GPU.
+
+    The staged batched matmul dispatches these shapes to a naive
+    16x16-thread kernel. The DSpine op keeps the same serial-K
+    accumulation order, so both paths return the same bits. Leading
+    dims beyond the batch fold into one batch axis, as the staged
+    batched matmul does internally.
+
+    Args:
+        a: ``[..., m, k]`` fp32.
+        b: ``[..., n, k]`` fp32, the transposed operand in its natural
+            layout.
+
+    Returns:
+        The ``[..., m, n]`` fp32 product.
+    """
+    if not DeviceRef.from_device(a.device).is_gpu():
+        return a @ b.transpose(-1, -2)
+    lead = a.shape[:-2]
+    m, k = a.shape[-2], a.shape[-1]
+    n = b.shape[-2]
+    out = batched_dot(a.reshape([-1, m, k]), b.reshape([-1, n, k]))
+    return out.reshape([*lead, m, n])
 
 
 def refined_scores(
@@ -97,7 +135,7 @@ def refined_scores(
     value = codes @ bridge.prev.weight.cast(DType.float32).T
     message = gate * value
     rms_row = rms.unsqueeze(2)
-    numerator = base + rms_row * (message @ projected_rows.T)
+    numerator = base + rms_row * _batched_matmul(message, projected_rows)
 
     # Working in rank space avoids materializing a hidden state per sender.
     projected_state = state @ write

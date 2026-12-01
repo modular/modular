@@ -25,12 +25,13 @@ adapter binds them for a ModuleV3 export.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from max import functional as F
 from max.dtype import DType
 from max.graph import TensorValue
 from max.nn.ep import init as ep_init
+from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative._tensor_compat import as_graph_values
 from max.pipelines.speculative.block_driver import (
@@ -112,7 +113,13 @@ class BeamBlockTarget:
         )
         caches = {
             FULL: list(batch.kv_collections),
-            SLIDING: list(batch.passthrough_kv[SLIDING]),
+            # The passthrough field's union is wider than the paged leaves
+            # the sliding cache stores; the cast names the leaf type the
+            # run_layers call below reads.
+            SLIDING: cast(
+                "list[KVCacheInputsPerDevice[Any, Any]]",
+                batch.passthrough_kv[SLIDING],
+            ),
         }
         h, offsets, taps = target.run_layers(
             Tensor.from_graph_value(batch.merged_tokens),

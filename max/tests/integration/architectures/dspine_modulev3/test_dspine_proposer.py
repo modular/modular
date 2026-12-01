@@ -256,9 +256,7 @@ def test_the_factory_refuses_a_quantized_target_head(
                 mlp_quantized_layers={0}, attn_quantized_layers={0}
             ),
         )
-    # A QuantizedLinear is not a Linear subtype, so the deliberate setattr
-    # keeps mypy out of the test's way.
-    setattr(draft, "lm_head", head)  # noqa: B010
+    draft.lm_head = head  # type: ignore[assignment]
     with pytest.raises(
         ValueError, match=r"NVFP4Tensor.*dense bfloat16 target head"
     ):

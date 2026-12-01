@@ -223,6 +223,7 @@ dspine_draft_registration = DraftRegistration[DSpineDraft, DSpineModuleConfig](
     shared_modules=("embed_tokens", "lm_head"),
     drafter_export=_drafter_export,
     export_requires_checkpoint_width=True,
+    registered_only=True,
     state_pool_dtype=DType.float32,
     separate_checkpoint_drafter=True,
 )

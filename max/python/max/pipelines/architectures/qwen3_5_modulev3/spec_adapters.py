@@ -140,7 +140,6 @@ class _ConvReplay:
     """One layer's conv replay inputs on one device, as the rollback reads."""
 
     qkv_window: TensorValue | None
-    conv_weight: TensorValue
 
 
 def _conv_replay(capture: GatedDeltaReplay) -> _ConvReplay:
@@ -150,7 +149,6 @@ def _conv_replay(capture: GatedDeltaReplay) -> _ConvReplay:
             if capture.qkv_window is None
             else TensorValue(capture.qkv_window)
         ),
-        conv_weight=TensorValue(capture.conv_weight),
     )
 
 

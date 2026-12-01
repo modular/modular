@@ -320,8 +320,8 @@ def _compile_kda(
                 Tensor.from_graph_value(offsets_v),
                 Tensor.from_graph_value(verify_width),
             )
-            # The reference arm's conv replay: the per-layer launches, over
-            # the same accepted plan.
+            # The reference arm: one rollback launch per layer over the same
+            # accepted plan, inlined because the shared replay is now batched.
             row_indices, replay_offsets = accepted_row_plan(
                 offsets_v,
                 accepted_v,
@@ -329,15 +329,16 @@ def _compile_kda(
                 window_v.shape[0],
                 gpu,
             )
-            replay_conv_pools(
-                [[_ConvCapture(window_v, conv_weight_v)] * NUM_LAYERS],
-                [conv_reference],
-                [conv_rows_v],
-                row_indices,
-                replay_offsets,
-                [],
-                verify_width,
-            )
+            for layer in range(NUM_LAYERS):
+                gated_delta_conv1d_verify_fwd(
+                    qkv_input_ragged=ops.gather(window_v, row_indices, axis=0),
+                    conv_weight=conv_weight_v,
+                    conv_state=conv_reference,
+                    slot_idx=conv_rows_v[layer],
+                    input_row_offsets=replay_offsets,
+                    verify_width=verify_width,
+                    rollback=True,
+                )
 
         reference_readouts = []
         for layer in range(NUM_LAYERS):

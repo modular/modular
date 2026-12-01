@@ -1,10 +1,18 @@
-load("//bazel:api.bzl", "modular_py_library", "requirement")
+load(
+    "//bazel:api.bzl",
+    "modular_py_library",
+    "requirement",
+)
 
 package(default_visibility = ["//max:consumers"])
 
 modular_py_library(
     name = "speculative",
-    srcs = glob(["**/*.py"]),
+    srcs = glob(
+        ["**/*.py"],
+        # The test runs against the package from its own target.
+        exclude = ["test_*.py"],
+    ),
     # lib imports the speculative package, so it cannot be a dep here without
     # a cycle; drafter_export.py imports it under TYPE_CHECKING and locally.
     ignore_unresolved_imports = [
@@ -31,3 +39,7 @@ modular_py_library(
         requirement("typing-extensions"),
     ],
 )
+
+# test_conv_replay_batched lives under max/tests/integration/graph with
+# the other state-space replay tests; the API surface checker flags
+# test modules inside max/python/max/.

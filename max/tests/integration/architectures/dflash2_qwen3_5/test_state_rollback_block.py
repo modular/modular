@@ -26,6 +26,7 @@ from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 from max.nn._graph_ops.state_space import (
     GatedDeltaReplayInputs,
     gated_delta_conv1d_fwd,
+    gated_delta_conv1d_verify_fwd,
     gated_delta_recurrence_fwd,
     gated_delta_recurrence_verify_ring_fwd,
     verify_width_operand,
@@ -108,7 +109,7 @@ def _model(
         block: Capacity of the verify window.
         replay_full_window: Roll back onto every verified row instead of the
             accepted prefix.
-        verify_writes_conv_window: Let the verify write the conv window.
+        verify_writes_conv_window: Plant a full-length conv window write.
         skip_long_rows: Leave long rows to the chunked forward.
         symbolic_ring: Declare the ring length as a symbolic dimension.
     """
@@ -176,14 +177,25 @@ def _model(
         k_v = ops.constant(num_drafts, DType.int64, device=gpu)
 
         # The recurrence reads the live pool and records into the ring.
-        verify_conv = gated_delta_conv1d_fwd(
+        verify_conv, qkv_window = gated_delta_conv1d_verify_fwd(
             qkv_input_ragged=qkv_v,
             conv_weight=conv_w,
             conv_state=live_conv,
             slot_idx=slots_v,
             input_row_offsets=offsets_v,
-            write_state=verify_writes_conv_window,
+            verify_width=verify_width,
+            rollback=False,
         )
+        if verify_writes_conv_window:
+            # The planted fault: the window written at the full verified
+            # length. The verify op never writes it, so a plain forward does.
+            gated_delta_conv1d_fwd(
+                qkv_input_ragged=qkv_v,
+                conv_weight=conv_w,
+                conv_state=live_conv,
+                slot_idx=slots_v,
+                input_row_offsets=offsets_v,
+            )
         readout = gated_delta_recurrence_verify_ring_fwd(
             qkv_conv_output=ops.silu(verify_conv),
             decay_per_token=decay_v,
@@ -201,7 +213,7 @@ def _model(
             offsets_v,
             accepted_v,
             k_v,
-            total_rows,
+            qkv_window.shape[0],
             gpu,
         )
         # Telling the fold every draft was accepted folds a whole window,
@@ -226,7 +238,7 @@ def _model(
                         decay_v,
                         beta_v,
                         ops.silu(verify_conv),
-                        qkv_window=qkv_v,
+                        qkv_window=qkv_window,
                     )
                 ]
             ],
@@ -289,7 +301,7 @@ def _run(
         row_lengths: Packed row lengths, with full windows before the last row.
         replay_full_window: Roll back onto every verified row instead of the
             accepted prefix.
-        verify_writes_conv_window: Let the verify write the conv window.
+        verify_writes_conv_window: Plant a full-length conv window write.
         skip_long_rows: Leave long rows to the chunked forward.
         symbolic_ring: Declare the ring length as a symbolic dimension.
 
@@ -414,10 +426,11 @@ def test_each_request_rolls_back_to_its_own_length(block: int) -> None:
         pytest.param(DFLASH2_BLOCK - 1, id="every-draft-accepted"),
     ],
 )
-def test_a_verify_that_writes_the_conv_window_is_detectable(
+def test_a_conv_window_written_by_a_plain_forward_is_detectable(
     accepted: int,
 ) -> None:
-    """Checks a verify that writes the conv window breaks the conv rollback.
+    """Checks a plain forward that writes the conv window breaks the conv
+    rollback.
 
     The conv window differs only below ``CARRY_FORWARD_BELOW``, since longer
     lengths rebuild it from input rows. The recurrent pool matches, since

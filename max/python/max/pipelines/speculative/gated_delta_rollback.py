@@ -21,11 +21,12 @@ roll back by different mechanisms:
   Once acceptance is known, :func:`fold_state_pools` applies the accepted
   records to the live pool in one launch per device.
 - **Conv.** The window is the last ``kernel_size - 1`` raw inputs, so the
-  verify leaves it unwritten and :func:`replay_conv_pools` re-runs the conv
-  kernel over the accepted rows of the copy the verify keeps of its input,
-  one verify-window (``K + 1``) slot per row.
-  Every op feeding it is causal or pointwise, so those rows are bit-identical
-  to what a forward over the accepted prefix alone would have produced.
+  verify leaves it unwritten and :func:`replay_conv_pools` rewrites it from
+  the accepted rows of the copy the verify keeps of its input, one
+  verify-window (``K + 1``) slot per row, in one launch per device.
+  Every op feeding the copy is causal or pointwise, so those rows are
+  bit-identical to what a forward over the accepted prefix alone would have
+  produced.
 
 A window with no drafts has nothing to roll back, so at a verify width of zero
 the verify's forward lands both leaves on the live pools and every rollback op
@@ -48,7 +49,6 @@ from typing import Protocol
 from max.dtype import DType
 from max.graph import BufferValue, DeviceRef, Dim, DimLike, TensorValue, ops
 from max.nn._graph_ops.state_space import (
-    gated_delta_conv1d_verify_fwd,
     gated_delta_state_fold,
 )
 
@@ -71,17 +71,13 @@ class ConvReplayInputs(Protocol):
     """What the conv replay reads from one layer's captured verify inputs.
 
     Any linear-attention layer that runs ``gated_delta_conv1d_fwd`` captures
-    these, whatever its recurrence.
+    a window copy, whatever its recurrence; the window write reads nothing
+    else.
     """
 
     @property
     def qkv_window(self) -> TensorValue | None:
         """The verify's copy of its conv input, or ``None`` outside a verify."""
-        ...
-
-    @property
-    def conv_weight(self) -> TensorValue:
-        """``[conv_dim, kernel_size]`` float32 depthwise weights."""
         ...
 
 
@@ -357,9 +353,9 @@ def replay_conv_pools(
 ) -> None:
     """Writes each conv window at the accepted length.
 
-    Re-runs the conv kernel over the accepted rows of the verify pass's copy
-    of its input, carrying forward from the pre-verify window still in the
-    pool.
+    One launch per device covers every layer, reading the verify's copy
+    of its conv input and carrying forward from the pre-verify window
+    still in the pool.
 
     Args:
         captures: Per-device, per-layer inputs captured by the verify pass.
@@ -387,18 +383,53 @@ def replay_conv_pools(
         offsets = offsets_per_dev[device_idx].cast(DType.uint32)
         conv_pool = live_conv_pools[device_idx]
         conv_row_id = conv_row_ids[device_idx].cast(DType.uint32)
-        for layer_idx, capture in enumerate(device_captures):
+        assert device_captures, "a replay needs at least one layer"
+        windows: list[TensorValue] = []
+        for capture in device_captures:
             assert capture.qkv_window is not None, "a replay needs a verify"
-            # No resume row: the live rows still hold the pre-verify window.
-            gated_delta_conv1d_verify_fwd(
-                qkv_input_ragged=ops.gather(capture.qkv_window, rows, axis=0),
-                conv_weight=capture.conv_weight,
-                conv_state=conv_pool,
-                slot_idx=conv_row_id[layer_idx],
-                input_row_offsets=offsets,
-                verify_width=verify_width,
-                rollback=True,
-            )
+            windows.append(capture.qkv_window)
+        _replay_conv_windows(
+            windows,
+            conv_pool,
+            conv_row_id,
+            rows,
+            offsets,
+            verify_width,
+        )
+
+
+def _replay_conv_windows(
+    windows: Sequence[TensorValue],
+    conv_pool: BufferValue,
+    conv_row_id: TensorValue,
+    row_indices: TensorValue,
+    replay_offsets: TensorValue,
+    verify_width: TensorValue,
+) -> None:
+    """Lands every layer's conv window at the accepted length, one launch.
+
+    Args:
+        windows: Each layer's copy of the verify's conv input, one
+            verify-window slot per request.
+        conv_pool: The conv pool, still pre-verify.
+        conv_row_id: ``[num_layers, batch_size]`` conv rows.
+        row_indices: Rows of the window copies the replay consumes.
+        replay_offsets: ``[batch + 1]`` ragged offsets over those rows.
+        verify_width: The verify's width operand, which skips the launch
+            at width zero.
+    """
+    ops.inplace_custom(
+        "gated_delta_conv_replay",
+        conv_pool.device,
+        [
+            conv_pool,
+            conv_row_id,
+            row_indices.cast(DType.uint32),
+            replay_offsets.cast(DType.uint32),
+            verify_width,
+            *windows,
+        ],
+    )
 
 
 def fold_state_pools(
