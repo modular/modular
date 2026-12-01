@@ -23,10 +23,10 @@ across a few small column counts (even + odd), on the inner axis and -- for the
 pure arbitrary-axis reductions -- on a non-inner axis, in bfloat16, float16 and
 float32 where precision makes it meaningful, plus a CPU-only 8-byte-element
 group (see :data:`WIDE_CPU_SPECS`) for what only the widest element can reach.
-``rms_norm``, ``softmax``, ``logsoftmax`` and the residual rms_norm pair
-(``rms_norm(rms_norm(x) + residual)``) also run on edge-case shapes
-(:data:`RMS_NORM_SPECS`, :data:`SOFTMAX_SPECS`,
-:data:`RESIDUAL_RMS_NORM_SPECS`): no rows, odd, many and long
+``rms_norm``, ``layer_norm``, ``softmax``, ``logsoftmax`` and the residual
+rms_norm pair (``rms_norm(rms_norm(x) + residual)``) also run on edge-case
+shapes (:data:`RMS_NORM_SPECS`, :data:`LAYER_NORM_SPECS`,
+:data:`SOFTMAX_SPECS`, :data:`RESIDUAL_RMS_NORM_SPECS`): no rows, odd, many and long
 rows (the GPU split-K and CPU split-axis tiers), and ranks 1 and 5; for
 ``rms_norm``, static row widths and both ``multiply_before_cast`` orders with a
 weight offset.
@@ -60,6 +60,7 @@ from _rowwise_reduction_specs import (
     GPU_SPLITK_SPECS,
     GPU_SUBWORD_SPECS,
     INNER_SPECS,
+    LAYER_NORM_SPECS,
     NONINNER_SPECS,
     RESIDUAL_RMS_NORM_EPS2,
     RESIDUAL_RMS_NORM_SPECS,
@@ -68,11 +69,13 @@ from _rowwise_reduction_specs import (
     RMS_NORM_WEIGHT_OFFSET,
     SOFTMAX_SPECS,
     WIDE_CPU_SPECS,
+    LayerNormSpec,
     ResidualRmsNormSpec,
     RmsNormSpec,
     RowwiseSpec,
     SoftmaxSpec,
     build_graph,
+    build_layer_norm_graph,
     build_residual_rms_norm_graph,
     build_rms_norm_graph,
     build_softmax_graph,
@@ -445,7 +448,9 @@ _EDGE_SHAPES: dict[int, list[tuple[int, ...]]] = {
 _STATIC_OUTER = [(3, 41), (1, 513)]
 
 
-def _rms_norm_shapes(spec: RmsNormSpec) -> list[tuple[int, ...]]:
+def _edge_case_shapes(
+    spec: RmsNormSpec | LayerNormSpec,
+) -> list[tuple[int, ...]]:
     if spec.static_cols:
         return [(*outer, spec.static_cols) for outer in _STATIC_OUTER]
     return _EDGE_SHAPES[spec.rank]
@@ -454,7 +459,7 @@ def _rms_norm_shapes(spec: RmsNormSpec) -> list[tuple[int, ...]]:
 @pytest.mark.parametrize("spec", RMS_NORM_SPECS, ids=lambda s: s.name)
 def test_rms_norm_edges(session: InferenceSession, spec: RmsNormSpec) -> None:
     model = session.load(build_rms_norm_graph(spec))
-    for shape in _rms_norm_shapes(spec):
+    for shape in _edge_case_shapes(spec):
         torch.manual_seed(0)
         x = torch.randn(shape).to(_torch_dtype(spec.dtype))
         weight = _make_weight(1, shape[-1], spec.dtype)
@@ -464,6 +469,27 @@ def test_rms_norm_edges(session: InferenceSession, spec: RmsNormSpec) -> None:
         scale = weight.to(torch.float32) + RMS_NORM_WEIGHT_OFFSET
         ref = (xf * torch.rsqrt(ms + RMS_NORM_EPS) * scale).numpy()
         _assert_close(got, ref, "rms_norm", spec.dtype, f"shape={shape}")
+
+
+@pytest.mark.parametrize("spec", LAYER_NORM_SPECS, ids=lambda s: s.name)
+def test_layer_norm_edges(
+    session: InferenceSession, spec: LayerNormSpec
+) -> None:
+    model = session.load(build_layer_norm_graph(spec))
+    for shape in _edge_case_shapes(spec):
+        torch.manual_seed(0)
+        x = torch.randn(shape).to(_torch_dtype(spec.dtype))
+        gamma = _make_weight(1, shape[-1], spec.dtype)
+        beta = _make_weight(2, shape[-1], spec.dtype)
+        got = _read_f32(_feed(model, [x, gamma, beta])[0])
+        ref = torch.nn.functional.layer_norm(
+            x.to(torch.float32),
+            (shape[-1],),
+            gamma.to(torch.float32),
+            beta.to(torch.float32),
+            eps=LAYER_NORM_EPS,
+        ).numpy()
+        _assert_close(got, ref, "layer_norm", spec.dtype, f"shape={shape}")
 
 
 def _rms_norm_ref(

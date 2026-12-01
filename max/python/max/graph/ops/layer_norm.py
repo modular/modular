@@ -36,9 +36,8 @@ def layer_norm(
     where ``mean`` and ``var`` are reduced over the last axis of ``input``
     and broadcast back across the leading axes.
 
-    Reduction is performed in the dtype of ``input``. For numerically stable
-    normalization on float16 or bfloat16 inputs, cast to float32 before
-    calling this op and cast the result back.
+    For float16 and bfloat16 inputs, the statistics and the normalization
+    are computed in float32 and the result is cast back to the input dtype.
 
     .. code-block:: python
 

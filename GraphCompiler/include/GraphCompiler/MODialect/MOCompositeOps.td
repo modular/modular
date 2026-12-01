@@ -102,7 +102,8 @@ def MOComposite_ReduceLayerNormOp : MO_CompositeOp<"reduce.layer_norm", [
       result = (input - mean(input)) / sqrt(var(input) + epsilon) * gamma + beta
 
     A composite: MO patterns fuse it with its neighbors (RoPE). A target that
-    registers a kernel for it runs that kernel.
+    registers a kernel for it runs that kernel; elsewhere
+    `mo-tmp-decompose-composites` replaces it with the ops it is made of.
 
     Example:
 

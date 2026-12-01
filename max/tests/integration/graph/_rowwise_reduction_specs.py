@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
 from test_common.reduction_graphs import (
+    LAYER_NORM_EPS,
     PURE_REDUCTIONS,
     RMS_NORM_EPS,
     build_reduction,
@@ -292,6 +293,52 @@ RMS_NORM_SPECS = (
 
 
 @dataclass(frozen=True)
+class LayerNormSpec:
+    """One compiled ``ops.layer_norm`` graph for the edge-case shapes."""
+
+    dtype: DType
+    """Element type of the input, gamma and beta."""
+
+    rank: int
+    """Rank of the input."""
+
+    device: str
+    """``"cpu"`` or ``"gpu"``."""
+
+    static_cols: int | None = None
+    """The row width when the graph knows it, symbolic otherwise."""
+
+    @property
+    def name(self) -> str:
+        cols = f"_c{self.static_cols}" if self.static_cols else ""
+        return (
+            f"layer_norm_{_DTYPE_TAGS[self.dtype]}_rank{self.rank}{cols}"
+            f"_{self.device}"
+        )
+
+
+# layer_norm compiles to a generated rowwise kernel over Welford's statistics.
+# Ranks 1, 2 and 5 check the row indexing; on a GPU, a static row width keeps
+# the row in registers (4096) or streams it (2050, 557). A static width of 1
+# reduces nothing: each element is its own row.
+LAYER_NORM_SPECS = (
+    [
+        LayerNormSpec(dtype, 2, device)
+        for device in _BOTH_DEVICES
+        for dtype in (DType.float32, DType.bfloat16)
+    ]
+    + [LayerNormSpec(DType.float32, 1, d) for d in _BOTH_DEVICES]
+    + [LayerNormSpec(DType.bfloat16, 5, d) for d in _BOTH_DEVICES]
+    + [
+        LayerNormSpec(DType.bfloat16, 3, "gpu", static_cols=4096),
+        LayerNormSpec(DType.bfloat16, 3, "gpu", static_cols=2050),
+        LayerNormSpec(DType.float32, 3, "gpu", static_cols=557),
+    ]
+    + [LayerNormSpec(DType.float32, 3, d, static_cols=1) for d in _BOTH_DEVICES]
+)
+
+
+@dataclass(frozen=True)
 class ResidualRmsNormSpec:
     """One compiled ``rms_norm(rms_norm(x) + residual)`` graph, which the
     graph compiler fuses into one rowwise kernel that outputs both the result
@@ -495,6 +542,27 @@ def build_rms_norm_graph(spec: RmsNormSpec) -> Graph:
                 multiply_before_cast=spec.multiply_before_cast,
             )
         )
+    return graph
+
+
+def build_layer_norm_graph(spec: LayerNormSpec) -> Graph:
+    """Builds ``spec``'s ``ops.layer_norm`` graph with symbolic dimensions.
+
+    Args:
+        spec: The parametrization to build.
+
+    Returns:
+        The constructed :class:`~max.graph.Graph`, ready to compile.
+    """
+    dims: list[str | int] = [f"d{i}" for i in range(spec.rank)]
+    if spec.static_cols:
+        dims[-1] = spec.static_cols
+    device = _DEVICE_REFS[spec.device]
+    x_t = TensorType(spec.dtype, dims, device=device)
+    w_t = TensorType(spec.dtype, dims[-1:], device=device)
+    with Graph(spec.name, input_types=[x_t, w_t, w_t]) as graph:
+        x, gamma, beta = (inp.tensor for inp in graph.inputs)
+        graph.output(ops.layer_norm(x, gamma, beta, epsilon=LAYER_NORM_EPS))
     return graph
 
 

@@ -18,7 +18,7 @@
 # `//max/tests/integration/graph:test_rowwise_reductions_fuzz`.
 #
 # Two things distinguish this target from its normalize-shaped neighbours
-# (`fuzz_softmax`, `fuzz_rms_norm`, `fuzz_layer_norm`):
+# (`fuzz_softmax`, `fuzz_rms_norm`):
 #
 # 1. The reduced axis is drawn from `lo=0`, not `lo=1`. A reduction over a
 #    zero-extent axis is IN the contract — it owns `product(shape \ axis)`

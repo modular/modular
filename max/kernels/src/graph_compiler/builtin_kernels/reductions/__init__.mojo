@@ -40,7 +40,6 @@ from nn.argsort import argsort
 from nn.cumsum import cumsum
 from nn.normalization import apply_qk_rms_norm, group_norm
 from builtin_kernels.rowwise_normalization import (
-    layer_norm,
     layer_norm_rope_ragged,
     rms_norm_residual_add,
     row_mean_of_squares_qk,
@@ -563,111 +562,6 @@ struct ApplyQKRMSNorm:
             Int(k_tile.dim[1]()),
             ctx,
         )
-
-
-@extensibility.register("mo.composite.reduce.layer_norm")
-struct LayerNorm:
-    """Registers the `mo.composite.reduce.layer_norm` graph op with the graph compiler.
-    """
-
-    @staticmethod
-    def execute(
-        output: Some[Output & Fused & StoreAccess & Tensor],
-        input: Some[Input & Fused & LoadAccess & Tensor],
-        gamma: Some[Input & Tensor],
-        beta: Some[Input & Tensor],
-        epsilon: Float32,
-        ctx: DeviceContext,
-    ) raises:
-        """Executes the `mo.composite.reduce.layer_norm` graph op.
-
-        Args:
-            output: Output tensor receiving the result.
-            input: Input tensor to reduce.
-            gamma: Per-column scale weights.
-            beta: Per-column shift weights.
-            epsilon: Small constant for numerical stability.
-            ctx: Device context used to enqueue the kernel.
-
-        Raises:
-            Error: If the operation parameters are invalid.
-        """
-        comptime assert conforms_to(type_of(gamma), TileTensorable)
-        comptime assert conforms_to(type_of(beta), TileTensorable)
-        comptime dtype = type_of(input).dtype
-        comptime rank = type_of(input).rank
-        comptime assert type_of(output).dtype == dtype
-        comptime assert type_of(output).rank == rank
-        comptime assert type_of(gamma).rank == 1
-        comptime assert type_of(beta).rank == 1
-
-        # Project the host proxies to their access-enabled views so the
-        # closures can load and store on the GPU lane.
-        comptime assert conforms_to(type_of(input), UnsafeFusedView)
-        var input_view = unsafe_fused_view(input)
-        comptime assert conforms_to(type_of(input_view), Loadable)
-        comptime assert conforms_to(type_of(output), UnsafeFusedView)
-        var output_view = unsafe_fused_view(output)
-        comptime assert conforms_to(type_of(output_view), Storable)
-
-        if output.shape() != input.shape():
-            raise Error("Input and output buffers are not same shape")
-        if Int(gamma.shape()[0].value()) != Int(
-            input.shape()[rank - 1].value()
-        ):
-            raise Error("Gamma size does not match dimension of reduction.")
-        if Int(beta.shape()[0].value()) != Int(input.shape()[rank - 1].value()):
-            raise Error("Beta size does not match dimension of reduction.")
-
-        @inline(.always)
-        def input_fn[
-            width: Int, alignment: Int
-        ](coords: Coord) {var input_view} -> SIMD[dtype, width]:
-            return rebind[SIMD[dtype, width]](
-                input_view.load[width=width, element_alignment=alignment](
-                    coords
-                )
-            )
-
-        @inline(.always)
-        def output_fn[
-            width: SIMDLength, alignment: Int
-        ](coords: Coord, val: SIMD[dtype, width]) {var output_view}:
-            output_view.store[width=width, element_alignment=alignment](
-                coords,
-                rebind[SIMD[type_of(output_view).dtype, width]](val),
-            )
-
-        # gamma / beta are passed as tile tensors (the Row body loads them
-        # via a strided load); gamma's producer fusion, if any, is not used.
-        # Pass the static row width when known so the Row register-caches the
-        # input strip (`keep_tile`), avoiding a second global read of the input in
-        # the map phase; a dynamic width falls back to streaming inside the
-        # kernel.
-        comptime ln_cols = type_of(input)._shape_types[rank - 1].static_value
-
-        comptime if ln_cols != UNKNOWN_VALUE:
-            layer_norm[dtype, rank](
-                input_fn,
-                output_fn,
-                input.shape().flatten(),
-                ComptimeInt[ln_cols](),
-                gamma.to_tile_tensor[dtype](),
-                beta.to_tile_tensor[dtype](),
-                epsilon.cast[dtype](),
-                ctx,
-            )
-        else:
-            layer_norm[dtype, rank](
-                input_fn,
-                output_fn,
-                input.shape().flatten(),
-                Int(input.shape()[rank - 1].value()),
-                gamma.to_tile_tensor[dtype](),
-                beta.to_tile_tensor[dtype](),
-                epsilon.cast[dtype](),
-                ctx,
-            )
 
 
 @extensibility.register("mo.composite.layer_norm_rope_ragged")
