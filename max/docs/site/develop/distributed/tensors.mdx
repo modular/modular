@@ -1,7 +1,5 @@
 ---
 title: Distributed tensors
-sidebar_label: Distributed tensors
-pagination_label: Distributed tensors
 description: Learn what a distributed tensor is in MAX, how its global shape relates to the per-device shards, and what each placement records.
 ---
 
@@ -11,35 +9,34 @@ import {
   UnevenShardsViz,
 } from '../../components/DeviceMeshViz';
 
-A distributed tensor is logically an N-dimensional array whose data can be laid
-out on one or more devices. Use one to split data and computation across devices
-while your code continues to refer to one global array. MAX uses the same
+Use a *distributed tensor* to split data and computation across several
+devices while your code refers to one global array. A distributed tensor is one
+N-dimensional array, and several devices hold its data. MAX uses the same
 [`Tensor`](/api/python/generated/max.tensor.Tensor/) abstraction for
-distributed and non-distributed tensors, so ops and eager layers accept both.
+distributed and single-device tensors, so ops and eager layers accept both.
+After reading this page, you can place a tensor on several devices, read each
+device's part of it, and change how its data is split.
 
-A shard is the local tensor for one device in a distributed tensor. Each device
-holds its shard's data. The placement describes how that shard relates to the
-global tensor, such as a slice, a full copy, or one term of a sum. When you call
-an op, MAX records it in a computation graph. The executor can run a supported
-graph through the interpreter or compile the graph and run the resulting model.
-The runtime launches each kernel on one device with the local buffers for that
-device's shard. A collective such as
-[`allreduce_sum()`](/api/python/functional/#max.functional.allreduce_sum)
-communicates across devices to combine their values.
+A *shard* is the local tensor for one device in a distributed tensor. Each
+device holds its shard's data. The tensor's *placements* describe how each
+shard relates to the global tensor, such as a slice, a full copy, or one term
+of a sum.
 
 ## Global shape
 
-The global shape describes the dimensions of the full array, regardless of how
-its values are distributed across devices. A
-[`DeviceMesh`](/api/python/generated/max.tensor.sharding.DeviceMesh/) describes
-the devices and their axes. A
-[`DeviceMapping`](/api/python/generated/max.tensor.sharding.DeviceMapping/)
-combines a mesh with one placement per mesh axis. It serves as the multi-device
+The *global shape* describes the dimensions of the full array, regardless of
+how its values are distributed across devices.
+
+To place a tensor, you build a *device mesh*
+([`DeviceMesh`](/api/python/generated/max.tensor.sharding.DeviceMesh/)), which
+arranges devices in a grid with a name for each axis. A *device mapping*
+([`DeviceMapping`](/api/python/generated/max.tensor.sharding.DeviceMapping/))
+pairs a mesh with one placement per mesh axis. It serves as the multi-device
 counterpart of a [`Device`](/api/python/generated/max.driver.Device/) in APIs
 that create or move tensors.
 
-This example splits 8 rows across 2 CPU devices on a mesh axis named `tp`
-(tensor parallelism):
+Split 8 rows across 2 CPU devices on a mesh axis named `tp` (tensor
+parallelism):
 
 ```python
 from max.driver import CPU
@@ -58,44 +55,42 @@ distributed: True
 global shape: (8, 4)
 ```
 
-`x.shape` reports the global shape, so `x.shape[0]` equals `8`. This axis is a
+`x.shape` reports the global shape, so `x.shape[0]` equals `8`. That entry is a
 [`PerShardDim`](/api/python/generated/max.tensor.sharding.per_shard_dim.PerShardDim/)
-that records the global size and each device's size. It prints as `8` and
-supports comparisons with integers and other
+that records the global size and each device's size. It prints as `8`, converts
+with `int()`, and compares equal to integers and other
 [`Dim`](/api/python/generated/max.graph.Dim/) values.
+[`x.is_distributed`][tensor-is-distributed] is `True` because the mesh holds
+more than one device, whatever the placement.
 
 ## Local shards
 
-The local shape describes the dimensions of one device's shard.
-[`is_distributed`][tensor-is-distributed] reports whether the tensor's mesh
-holds more than one device, regardless of placement.
+The *local shape* describes the dimensions of one device's shard.
 [`local_shards`][tensor-local-shards] returns one unsharded tensor per device,
 and each tensor reports its local shape:
 
 ```python
-print("shards:", x.num_shards)
 for shard in x.local_shards:
     print(tuple(int(d) for d in shard.shape))
 ```
 
 ```output
-shards: 2
 (4, 4)
 (4, 4)
 ```
 
-In this example, each device holds 4 rows, while `x.shape[0]` reports the global
+Each device holds 4 rows, while `x.shape[0]` reports the global
 total of `8`.
 `Sharded(0)` places rows 0 through 3 in `x.local_shards[0]` and rows 4 through
 7 in `x.local_shards[1]`. A shard is the whole tensor only when every mesh axis
-is replicated or the mesh has one device.
+is replicated or has one device.
 
 <LocalShardsViz />
 
-## What a placement means
+## Placement types
 
-A placement describes the relation between the per-device values on one mesh
-axis and the tensor:
+Each mesh axis has one placement, which describes how the per-device values
+along that axis relate to the tensor:
 
 - [`Replicated`](/api/python/generated/max.tensor.sharding.Replicated/):
   Every device on the axis stores a full copy.
@@ -103,11 +98,14 @@ axis and the tensor:
   axis splits across the devices on the mesh axis.
 - [`Partial`](/api/python/generated/max.tensor.sharding.Partial/): Each device
   stores one term of a sum over the mesh axis.
-- [`Unknown`](/api/python/generated/max.tensor.sharding.Unknown/): Per-device
-  values with no established relation between them; an op without a sharding
-  rule returns this placement, and
+- [`Unknown`](/api/python/generated/max.tensor.sharding.Unknown/): The
+  per-device values have no established relation. An op without a sharding
+  rule returns this placement. Call
   [`rebind_mapping()`](/api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.rebind_mapping)
-  or a collective establishes the relation.
+  to claim a placement without moving data, or a *collective*, an op that
+  communicates across devices, such as
+  [`allreduce_sum()`](/api/python/functional/#max.functional.allreduce_sum), to
+  combine the values.
 
 A mapping can give each mesh axis a different placement. On a mesh with `dp`
 and `tp` axes, an activation can split its batch along `dp` and stay whole
@@ -116,25 +114,19 @@ along `tp`.
 Use [`visualize()`](/api/python/generated/max.tensor.sharding.visualize/) to
 inspect how a placement distributes a tensor across the mesh and check that the
 result matches your intent. Pass a dictionary to compare placements side by
-side. This example uses
+side. Pass
 [`TensorLayout`](/api/python/generated/max.tensor.sharding.TensorLayout/)
-values, so you can inspect the mappings without allocating tensor data:
+values to inspect the mappings without allocating tensor data:
 
 ```python
-from max.driver import CPU
 from max.dtype import DType
 from max.tensor.sharding import (
-    DeviceMapping,
-    DeviceMesh,
     Partial,
     Placement,
-    Sharded,
     TensorLayout,
     Unknown,
     visualize,
 )
-
-mesh = DeviceMesh((CPU(), CPU()), (2,), ("tp",))
 
 
 def layout(placement: Placement) -> TensorLayout:
@@ -153,9 +145,9 @@ visualize(
 )
 ```
 
-A `Partial` cell represents terms of a sum across devices; an `Unknown` cell
-represents values with no established relation across devices. A terminal
-labels these cells `partial` and `unknown`:
+`visualize()` labels the `Partial` and `Unknown` cells `partial` and
+`unknown`, since each of those devices holds a term of a sum or an unrelated
+value. In a notebook, it also fades those cells. In a terminal, it prints:
 
 ```output
 sharded: [8, 4] Sharded(axis=0)   partial: [8, 4] Partial()   unknown: [8, 4] Unknown()
@@ -168,13 +160,15 @@ sharded: [8, 4] Sharded(axis=0)   partial: [8, 4] Partial()   unknown: [8, 4] Un
 └──────────┘
 ```
 
-To compare a sharded result with an unsharded run, gather it first:
-[`materialize()`](/api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.materialize)
-allreduces [`Partial`](/api/python/generated/max.tensor.sharding.Partial/) axes
-and allgathers [`Sharded`](/api/python/generated/max.tensor.sharding.Sharded/)
-ones, and
-[`to_numpy()`](/api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.to_numpy)
-does the same.
+To compare a sharded result with an unsharded run, call
+[`to_numpy()`][tensor-to-numpy]. It allreduces
+[`Partial`](/api/python/generated/max.tensor.sharding.Partial/) axes and
+allgathers [`Sharded`](/api/python/generated/max.tensor.sharding.Sharded/) ones
+before it copies the data to the host. [`materialize()`][tensor-materialize]
+runs the same gather and returns a single-device `Tensor` on the CPU. Each
+raises
+[`ShardingError`](/api/python/generated/max.tensor.sharding.ShardingError/)
+when a mesh axis is `Unknown`.
 
 ## Uneven shards
 
@@ -187,10 +181,6 @@ row-major device order. `Sharded(0)` on both axes of a 2x2 mesh splits 10 rows
 four ways:
 
 ```python
-from max.driver import CPU
-from max.functional import full
-from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
-
 mesh = DeviceMesh((CPU(),) * 4, (2, 2), ("dp", "tp"))
 x = full([10, 4], 1.0, device=DeviceMapping(mesh, (Sharded(0), Sharded(0))))
 
@@ -212,22 +202,100 @@ reports the rows its device holds.
 
 <UnevenShardsViz />
 
-## Resharding
+## Shard a dynamic dimension
+
+A symbolic dimension, such as a batch size that changes from call to call, has
+no size to divide until the model runs. Sharding one gives each device its own
+symbolic name, built from the dimension's name, the mesh axis name, and the
+device's position on that axis:
+
+```python
+from max import functional as F
+from max.graph import Dim
+from max.nn import Module, module_dataclass
+from max.tensor import Tensor
+from max.tensor.sharding import Replicated, ShardingError
+
+mesh = DeviceMesh((CPU(), CPU()), (2,), ("tp",))
+rows = DeviceMapping(mesh, (Sharded(0),))
+layout = TensorLayout(DType.float32, ["batch", 4], rows)
+for local_type in layout.local_types:
+    print(local_type.shape)
+```
+
+```output
+[Dim('batch_tp_0'), Dim(4)]
+[Dim('batch_tp_1'), Dim(4)]
+```
+
+Compiling a module with a sharded input layout gives the graph one input per
+device, typed with these per-device types. The runtime binds each name to that
+device's size, so one compiled module runs with different batch sizes,
+including uneven splits:
+
+```python
+@module_dataclass
+class Project(Module[[Tensor], Tensor]):
+    W: Tensor
+
+    def forward(self, x: Tensor) -> Tensor:
+        return F.matmul(x, self.W)
+
+
+whole = DeviceMapping(mesh, (Replicated(),))
+W = Tensor.zeros([4, 4], dtype=DType.float32, device=CPU()).to(whole)
+compiled = Project(W=W).compile(layout)
+
+for batch in (6, 5):
+    x = Tensor.zeros([batch, 4], dtype=DType.float32, device=CPU()).to(rows)
+    y = compiled(x)
+    print(batch, [tuple(int(d) for d in t.shape) for t in y.local_shards])
+```
+
+```output
+6 [(3, 4), (3, 4)]
+5 [(3, 4), (2, 4)]
+```
+
+A `Sharded` placement splits static and symbolic dimensions, and it raises
+`ShardingError` on an algebraic dimension such as `Dim("batch") * 2`, because it
+mints per-device names only for a plain symbolic dimension. Constructing the
+layout succeeds. The error comes from `local_types`, which computes the
+per-device shapes:
+
+```python
+layout = TensorLayout(DType.float32, [Dim("batch") * 2, 4], rows)
+try:
+    layout.local_types
+except ShardingError as e:
+    print(e)
+```
+
+```output
+Sharded.local_dim cannot split algebraic Dim('batch') * Dim(2): shard the underlying operand instead, or thread a per-shard wrapper (``tensor.shape[k]`` from a sharded input) into the target shape.
+```
+
+To shard a value whose shape is computed from a symbolic dimension, shard the
+input tensor whose shape names the symbolic dimension, and build the computed
+shape from `tensor.shape[k]` on that sharded input. `tensor.shape[k]` returns
+the `PerShardDim` described in [Global shape](#global-shape), which records each
+device's size.
+
+## Reshard a tensor
 
 A reshard changes the placement of a tensor's values on its mesh. For example,
 changing from `Sharded` to `Replicated` gathers the shards onto every device,
-and changing `Partial` to `Replicated` sums their terms. These transitions can
-require communication between devices. Use
+and changing `Partial` to `Replicated` sums their terms. MAX runs a collective
+for each of these reshards: an allgather for the first and an allreduce for the
+second. Use
 [`transfer_to()`](/api/python/functional/#max.functional.transfer_to) to
-request a target `DeviceMapping` explicitly.
+reshard a tensor at a point you choose. Without it, MAX reshards an op's input
+only inside an `auto_reshard()` block whose mode is `"silent"` or `"warn"`.
 
-This example gathers the shards of `x` so every device holds the full
-`(8, 4)` tensor:
+Gather the shards of `x` so every device holds the full `(8, 4)` tensor:
 
 ```python
-from max.driver import CPU
-from max.functional import full, transfer_to
-from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Sharded
+from max.functional import transfer_to
 
 mesh = DeviceMesh((CPU(), CPU()), (2,), ("tp",))
 x = full([8, 4], 1.0, device=DeviceMapping(mesh, (Sharded(0),)))
@@ -248,14 +316,15 @@ y placements: (Replicated(),)
 
 `transfer_to()` returns `y` with the requested placement on the same mesh, and
 `x` keeps its placement. Every entry of `y.local_shards` holds the whole
-tensor, and each device runs the `allgather()` that fills it.
+tensor, which `transfer_to()` assembles with
+[`allgather()`](/api/python/functional/#max.functional.allgather).
 
 <ReshardingViz />
 
-An op's sharding rule describes the input placements it accepts and the output
-placements it produces. MAX chooses a placement plan from that rule. If the
-plan requires an input placement different from the current placement, MAX must
-reshard that input before the op can run.
+An op's sharding rule returns the placement combinations the op may run with.
+Each combination is a *row*: the input placements the op accepts and the output
+placements it produces. MAX picks one row for each mesh axis. If that row needs
+an input in another placement, that input has to be resharded first.
 [`auto_reshard()`](/api/python/generated/max.tensor.sharding.auto_reshard/)
 controls how MAX handles a reshard selected for an op inside its block:
 
@@ -264,18 +333,20 @@ controls how MAX handles a reshard selected for an op inside its block:
   move.
 - `"raise"`: Rejects the reshard and raises `ShardingError` before the op runs.
 
-Outside an `auto_reshard()` block, MAX allows the transitions in
-[`DEFAULT_TRANSITIONS`](/api/python/generated/max.tensor.sharding.DEFAULT_TRANSITIONS/)
-and uses the `"raise"` mode. An op raises
-[`ShardingError`](/api/python/generated/max.tensor.sharding.ShardingError/) in
-every mode when no placement plan uses the allowed transitions.
+Outside an `auto_reshard()` block, the mode is `"raise"`.
+[Steering resharding](/develop/distributed/resharding/) covers each mode, the
+reshard report, and which moves a block allows.
 
 ## Next steps
 
-To use placements in a multi-GPU architecture, continue to
+To place the weights of a model on a mesh, continue to
+[Shard a model](/develop/distributed/shard-a-model/). To use placements in a
+multi-GPU architecture, see
 [Run on multiple GPUs](/develop/model-bringup-workflow/#run-on-multiple-gpus).
 For details about local shards and host-side accessors, see the
 [`Tensor` API reference](/api/python/generated/max.tensor.Tensor/).
 
 [tensor-is-distributed]: /api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.is_distributed
 [tensor-local-shards]: /api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.local_shards
+[tensor-materialize]: /api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.materialize
+[tensor-to-numpy]: /api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.to_numpy
