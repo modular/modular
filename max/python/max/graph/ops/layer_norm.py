@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Op implementation for layer_norm."""
 
-from max._core.dialects import kgen, mo
+from max._core.dialects import mo
 from max.dtype import DType
 
 from .. import dtype_promotion
@@ -115,5 +115,4 @@ def layer_norm(
         gamma,
         beta,
         constant(epsilon, DType.float32, DeviceRef.CPU()),
-        kgen.ParamDeclArrayAttr([]),
     )[0].tensor

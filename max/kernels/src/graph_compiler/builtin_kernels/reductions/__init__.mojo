@@ -38,7 +38,6 @@ from max.gpu.host.info import is_cpu, is_gpu
 from nn import arg_nonzero
 from nn.argsort import argsort
 from nn.cumsum import cumsum
-from nn.gather_scatter import _unsafe_normalize_neg_index
 from nn.normalization import apply_qk_rms_norm, group_norm
 from builtin_kernels.rowwise_normalization import (
     layer_norm,
@@ -670,36 +669,6 @@ struct LayerNorm:
             )
 
 
-@extensibility.register_shape_function("mo.reduce.layer_norm")
-def reduce_layer_norm_shape(
-    input: Some[Tensor],
-    gamma: Some[Tensor],
-    beta: Some[Tensor],
-    epsilon: Float32,
-) -> type_of(input.shape()):
-    """Computes the output shape for the `mo.reduce.layer_norm` graph op.
-
-    Args:
-        input: Input tensor normalized across the last dimension.
-        gamma: Per-column scale weights applied after normalization.
-        beta: Per-column shift weights applied after scaling.
-        epsilon: Small constant added inside the normalization variance
-            for numerical stability.
-
-    Returns:
-        The output shape, which matches the `input` shape.
-    """
-    comptime assert (
-        type_of(gamma).dtype == type_of(input).dtype
-    ), "gamma dtype must match input dtype"
-    comptime assert (
-        type_of(beta).dtype == type_of(input).dtype
-    ), "beta dtype must match input dtype"
-    comptime assert type_of(gamma).rank == 1, "gamma must be rank 1"
-    comptime assert type_of(beta).rank == 1, "beta must be rank 1"
-    return input.shape()
-
-
 @extensibility.register("mo.composite.layer_norm_rope_ragged")
 struct LayerNormRopeRagged:
     """Registers the `mo.composite.layer_norm_rope_ragged` graph op with the graph compiler.
@@ -820,55 +789,6 @@ struct LayerNormRopeRagged:
             )
 
 
-@extensibility.register_shape_function("mo.composite.layer_norm_rope_ragged")
-def composite_layer_norm_rope_ragged_shape(
-    input: Some[Tensor],
-    gamma: Some[Tensor],
-    beta: Some[Tensor],
-    epsilon: Float32,
-    input_row_offsets: Some[Tensor],
-    start_pos: Some[Tensor],
-    freqs_cis: Some[Tensor],
-) -> type_of(input.shape()):
-    """Computes the output shape for the `mo.composite.layer_norm_rope_ragged` graph op.
-
-    Args:
-        input: Activation tensor normalized by LayerNorm then partially
-            rotated by ragged RoPE.
-        gamma: Per-column scale weights applied after normalization.
-        beta: Per-column shift weights applied after scaling.
-        epsilon: Small constant added inside the normalization variance for
-            numerical stability.
-        input_row_offsets: Ragged batch boundaries.
-        start_pos: Per-sequence cache length used for the RoPE position
-            lookup.
-        freqs_cis: RoPE frequency table; its width sets the rotated prefix.
-
-    Returns:
-        The output shape, which matches the `input` shape.
-    """
-    comptime assert (
-        type_of(gamma).dtype == type_of(input).dtype
-    ), "gamma dtype must match input dtype"
-    comptime assert (
-        type_of(beta).dtype == type_of(input).dtype
-    ), "beta dtype must match input dtype"
-    comptime assert type_of(gamma).rank == 1, "gamma must be rank 1"
-    comptime assert type_of(beta).rank == 1, "beta must be rank 1"
-    comptime assert (
-        type_of(input_row_offsets).dtype == .uint32
-    ), "input_row_offsets must be uint32"
-    comptime assert (
-        type_of(input_row_offsets).rank == 1
-    ), "input_row_offsets must be rank 1"
-    comptime assert (
-        type_of(start_pos).dtype == .uint32
-    ), "start_pos must be uint32"
-    comptime assert type_of(start_pos).rank == 1, "start_pos must be rank 1"
-    comptime assert type_of(freqs_cis).rank == 2, "freqs_cis must be rank 2"
-    return input.shape()
-
-
 @extensibility.register("mo.reduce.group_norm")
 struct ReduceGroupNorm:
     """Registers the `mo.reduce.group_norm` graph op with the graph compiler."""
@@ -954,39 +874,6 @@ struct ReduceGroupNorm:
         )
 
 
-@extensibility.register_shape_function("mo.reduce.group_norm")
-def reduce_group_norm_shape(
-    input: Some[Tensor],
-    gamma: Some[Tensor],
-    beta: Some[Tensor],
-    epsilon: Float32,
-    num_groups: Int32,
-) -> type_of(input.shape()):
-    """Computes the output shape for the `mo.reduce.group_norm` graph op.
-
-    Args:
-        input: Input tensor normalized across grouped channels.
-        gamma: Per-channel scale weights applied after normalization.
-        beta: Per-channel shift weights applied after scaling.
-        epsilon: Small constant added inside the normalization variance
-            for numerical stability.
-        num_groups: Number of groups the channel dimension is split
-            into for computing mean and variance.
-
-    Returns:
-        The output shape, which matches the `input` shape.
-    """
-    comptime assert (
-        type_of(gamma).dtype == type_of(input).dtype
-    ), "gamma dtype must match input dtype"
-    comptime assert (
-        type_of(beta).dtype == type_of(input).dtype
-    ), "beta dtype must match input dtype"
-    comptime assert type_of(gamma).rank == 1, "gamma must be rank 1"
-    comptime assert type_of(beta).rank == 1, "beta must be rank 1"
-    return input.shape()
-
-
 @extensibility.register("mo.reduce.reduce_min_and_max")
 struct ReduceMinAndMax:
     """Registers the `mo.reduce.reduce_min_and_max` graph op with the graph compiler.
@@ -1060,29 +947,6 @@ struct ReduceMinAndMax:
             input.shape().flatten(),
             ctx,
         )
-
-
-@extensibility.register_shape_function("mo.reduce.reduce_min_and_max")
-def reduce_reduce_min_and_max_shape[
-    axis: Int,
-](input: Some[Tensor]) -> IndexList[type_of(input).rank]:
-    """Computes the output shape for the `mo.reduce.reduce_min_and_max` graph op.
-
-    Parameters:
-        axis: Dimension along which to compute the min and max reduction.
-
-    Args:
-        input: Input tensor reduced along `axis` by minimum and maximum.
-
-    Returns:
-        The output shape with `axis` replaced by 2 (for min and max).
-    """
-    var new_shape = rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(input.shape())
-    )
-    new_shape[_unsafe_normalize_neg_index(axis, type_of(input).rank)] = 2
-
-    return new_shape
 
 
 @extensibility.register("mo.composite.rms_norm_residual_add")
@@ -1257,25 +1121,6 @@ struct RMSNormResidualAdd:
                 epsilon,
                 weight_offset.cast[dtype](),
             )
-
-
-@extensibility.register_shape_function("mo.composite.rms_norm_residual_add")
-def composite_rms_norm_residual_add_shape(
-    input: Some[Tensor],
-    residual_input: Some[Tensor],
-    gamma: Some[Tensor],
-) -> type_of(input.shape()):
-    comptime assert (
-        type_of(residual_input).dtype == type_of(input).dtype
-    ), "residual_input dtype must match input dtype"
-    comptime assert (
-        type_of(residual_input).rank == type_of(input).rank
-    ), "residual_input rank must match input rank"
-    comptime assert (
-        type_of(gamma).dtype == type_of(input).dtype
-    ), "gamma dtype must match input dtype"
-    comptime assert type_of(gamma).rank == 1, "gamma must be rank 1"
-    return input.shape()
 
 
 @extensibility.register("mo.bottom_k")

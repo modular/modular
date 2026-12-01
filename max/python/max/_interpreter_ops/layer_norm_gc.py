@@ -36,7 +36,7 @@ Two compile modes, selected by ``MAX_EAGER_OP_PRECOMPILE`` (see
 """
 
 from max import engine
-from max._core.dialects import kgen, mo
+from max._core.dialects import mo
 from max._interpreter_ops import gc_compile
 from max.driver import Device
 from max.dtype import DType
@@ -72,7 +72,6 @@ def _layer_norm_graph(module: Module, device: Device, dtype: DType) -> None:
             gamma=gamma,
             beta=beta,
             epsilon=epsilon,
-            output_param_decls=kgen.ParamDeclArrayAttr([]),
         )[0].tensor
         graph.output(result)
 

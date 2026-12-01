@@ -14,7 +14,7 @@
 
 import numpy as np
 from max._core import graph as _graph
-from max._core.dialects import builtin, kgen, m, mo
+from max._core.dialects import builtin, m, mo
 from max.driver import CPU, Buffer
 from max.dtype import DType
 
@@ -149,5 +149,4 @@ def rms_norm(
         epsilon=_float32_attr(epsilon),
         weight_offset=_float32_attr(weight_offset),
         multiply_before_cast=builtin.BoolAttr(multiply_before_cast),
-        output_param_decls=kgen.ParamDeclArrayAttr([]),
     )[0].tensor

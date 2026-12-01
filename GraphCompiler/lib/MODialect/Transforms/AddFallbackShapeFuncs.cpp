@@ -63,8 +63,6 @@ struct Fallback {
   template <>                                                                  \
   struct Fallback<MOOp> {};
 
-HAS_FALLBACK(MO::ArgMaxOp)
-HAS_FALLBACK(MO::ArgMinOp)
 HAS_FALLBACK(MO::AvgPoolOp)
 HAS_FALLBACK(MO::AvgPoolCeilOp)
 HAS_FALLBACK(MO::BatchMatmulOp)
@@ -76,11 +74,6 @@ HAS_FALLBACK(MO::ConvOp)
 HAS_FALLBACK(MO::ConvTransposeOp)
 HAS_FALLBACK(MO::GatherOp)
 HAS_FALLBACK(MO::GatherNdOp)
-HAS_FALLBACK(MO::ReduceGroupNormOp)
-HAS_FALLBACK(MO::LayerNormOp)
-HAS_FALLBACK(MO::ReduceMinAndMaxOp)
-HAS_FALLBACK(MO::Composite::ReduceRMSNormOp)
-HAS_FALLBACK(MO::Composite::RMSNormResidualAddOp)
 HAS_FALLBACK(MO::MaxPoolOp)
 HAS_FALLBACK(MO::MaxPoolCeilOp)
 HAS_FALLBACK(MO::NonMaximumSuppressionOp)
@@ -158,8 +151,6 @@ struct AddFallbackShapeFunctions
         return mlir::WalkResult::advance();
 
       builder.setInsertionPoint(op);
-      CALL_FALLBACK(MO::ArgMaxOp)
-      CALL_FALLBACK(MO::ArgMinOp)
       CALL_FALLBACK(MO::AvgPoolOp)
       CALL_FALLBACK(MO::AvgPoolCeilOp)
       CALL_FALLBACK(MO::BatchMatmulOp)
@@ -171,11 +162,6 @@ struct AddFallbackShapeFunctions
       CALL_FALLBACK(MO::ConvTransposeOp)
       CALL_FALLBACK(MO::GatherOp)
       CALL_FALLBACK(MO::GatherNdOp)
-      CALL_FALLBACK(MO::ReduceGroupNormOp)
-      CALL_FALLBACK(MO::LayerNormOp)
-      CALL_FALLBACK(MO::ReduceMinAndMaxOp)
-      CALL_FALLBACK(MO::Composite::ReduceRMSNormOp)
-      CALL_FALLBACK(MO::Composite::RMSNormResidualAddOp)
       CALL_FALLBACK(MO::MaxPoolOp)
       CALL_FALLBACK(MO::MaxPoolCeilOp)
       CALL_FALLBACK(MO::NonMaximumSuppressionOp)
@@ -303,20 +289,6 @@ getNewParameterMapping(GraphOp &graph, TensorType outTy,
 //===----------------------------------------------------------------------===//
 // Helpers for fallback implementations
 //===----------------------------------------------------------------------===//
-
-static ErrorOrSuccess buildForReductionOp(GraphOp &graph, OpBuilder &builder,
-                                          MO::Reduction op) {
-  KGEN::ParamDeclArrayAttr shapeParams = getNewParameterMapping(
-      graph, op.getResult().getType(), op.getOutputParamDecls());
-
-  MO::InvokeShapeFuncOp::create(
-      builder, op.getLoc(), op->getOperands(), op->getName().getStringRef(),
-      shapeParams,
-      /*kgenAttrs*/ DictionaryAttr{},
-      /*Data dependent input indices*/ builder.getI32ArrayAttr({1}));
-
-  return success();
-}
 
 static ErrorOrSuccess buildForScatterLikeOp(GraphOp &graph, OpBuilder &builder,
                                             MO::ScatterLike op) {
@@ -597,16 +569,6 @@ ErrorOrSuccess Fallback<MO::GatherNdOp>::build(GraphOp &graph,
   return success();
 }
 
-ErrorOrSuccess Fallback<MO::LayerNormOp>::build(GraphOp &graph,
-                                                OpBuilder &builder,
-                                                MO::LayerNormOp op) {
-  buildForOpResult(graph, builder, op, MO::LayerNormOp::getOperationName(),
-                   op.getOperands(), op.getOutputParamDecls(),
-                   /*kgenParams=*/{},
-                   /*dataDepInputIdxs=*/{});
-  return success();
-}
-
 ErrorOrSuccess Fallback<MO::MaxPoolOp>::build(GraphOp &graph,
                                               OpBuilder &builder,
                                               MO::MaxPoolOp op) {
@@ -691,19 +653,6 @@ ErrorOrSuccess Fallback<MO::RangeOp>::build(GraphOp &graph, OpBuilder &builder,
                    /*kgenParams=*/{}, /*dataDepInputIdxs=*/{0, 1, 2});
   return success();
 }
-
-// Reduction ops
-
-#define BUILD_REDUCTION_OP(OP)                                                 \
-  ErrorOrSuccess Fallback<OP>::build(GraphOp &graph, OpBuilder &builder,       \
-                                     OP op) {                                  \
-    return buildForReductionOp(graph, builder, op);                            \
-  }
-
-BUILD_REDUCTION_OP(MO::ArgMaxOp)
-BUILD_REDUCTION_OP(MO::ArgMinOp)
-
-#undef BUILD_REDUCTION_OP
 
 ErrorOrSuccess Fallback<MO::ReshapeOp>::build(GraphOp &graph,
                                               OpBuilder &builder,
@@ -877,52 +826,6 @@ ErrorOrSuccess Fallback<MO::TileOp>::build(GraphOp &graph, OpBuilder &builder,
   buildForOpResult(graph, builder, op, MO::TileOp::getOperationName(),
                    op.getOperands(), op.getOutputParamDecls(),
                    /*kgenParams=*/{}, op.getDataDependentInputIndices());
-  return success();
-}
-
-ErrorOrSuccess Fallback<MO::Composite::ReduceRMSNormOp>::build(
-    GraphOp &graph, OpBuilder &builder, MO::Composite::ReduceRMSNormOp op) {
-  buildForOpResult(graph, builder, op,
-                   MO::Composite::ReduceRMSNormOp::getOperationName(),
-                   op.getOperands(), op.getOutputParamDecls(),
-                   /*kgenParams=*/
-                   {{"multiply_before_cast", op.getMultiplyBeforeCastAttr()}},
-                   /*dataDepInputIdxs=*/{});
-  return success();
-}
-
-ErrorOrSuccess
-Fallback<MO::ReduceGroupNormOp>::build(GraphOp &graph, OpBuilder &builder,
-                                       MO::ReduceGroupNormOp op) {
-  buildForOpResult(graph, builder, op,
-                   MO::ReduceGroupNormOp::getOperationName(), op.getOperands(),
-                   op.getOutputParamDecls(),
-                   /*kgenParams=*/{},
-                   /*dataDepInputIdxs=*/{});
-  return success();
-}
-
-ErrorOrSuccess
-Fallback<MO::ReduceMinAndMaxOp>::build(GraphOp &graph, OpBuilder &builder,
-                                       MO::ReduceMinAndMaxOp op) {
-  // `axis` is a compile-time `index` attribute threaded to the shape function.
-  buildForOpResult(graph, builder, op,
-                   MO::ReduceMinAndMaxOp::getOperationName(), op->getOperands(),
-                   op.getOutputParamDecls(),
-                   /*kgenParams=*/{{"axis", op.getAxisAttr()}},
-                   /*dataDepInputIdxs=*/{});
-  return success();
-}
-
-ErrorOrSuccess Fallback<MO::Composite::RMSNormResidualAddOp>::build(
-    GraphOp &graph, OpBuilder &builder,
-    MO::Composite::RMSNormResidualAddOp op) {
-  // Both output and intermediate have the same shape as input.
-  buildForOpResult(graph, builder, op.getOutput(),
-                   MO::Composite::RMSNormResidualAddOp::getOperationName(),
-                   op.getOperands(), op.getOutputParamDecls(),
-                   /*kgenParams=*/{},
-                   /*dataDepInputIdxs=*/{});
   return success();
 }
 

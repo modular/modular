@@ -2182,7 +2182,6 @@ def MO_ReduceMaxOp : MO_ImplicitAxisReductionOp<"reduce.max"> {
 
 def MO_ReduceGroupNormOp : MO_TensorOp<"reduce.group_norm", [
   AllShapeAttrsMatch<["input", "result"]>,
-  MO_ParamDeclaration,
   MO_SingleDeviceWithHostOperands<["epsilon", "numGroups"]>,
   Pure,
 ]> {
@@ -2205,18 +2204,16 @@ def MO_ReduceGroupNormOp : MO_TensorOp<"reduce.group_norm", [
     MO_Tensor:$gamma,
     MO_Tensor:$beta,
     MO_Tensor:$epsilon,
-    MO_Tensor:$numGroups,
-    MO_ParamDecls:$outputParamDecls
+    MO_Tensor:$numGroups
   );
   let results = (outs MO_Tensor:$result);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)` attr-dict `:`
+    `(` operands `)` attr-dict `:`
     functional-type(operands, results)
   }];
 }
 
 def MO_ReduceMinAndMaxOp : MO_TensorOp<"reduce.reduce_min_and_max", [
-  MO_ParamDeclaration,
   MO_SingleDevice,
   Pure,
 ]> {
@@ -2235,12 +2232,11 @@ def MO_ReduceMinAndMaxOp : MO_TensorOp<"reduce.reduce_min_and_max", [
 
   let arguments = (ins
     MO_Tensor:$input,
-    IndexAttr:$axis,
-    MO_ParamDecls:$outputParamDecls
+    IndexAttr:$axis
   );
   let results = (outs MO_Tensor:$result);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` $input `)`
+    `(` $input `)`
     `[` `axis` `=` $axis `]` attr-dict `:`
     functional-type($input, results)
   }];
@@ -4369,7 +4365,6 @@ def MO_LayoutTransformOp : MO_TensorOp<"layout.transform", [MO_HostOnly]> {
 //===----------------------------------------------------------------------===//
 
 def MO_LayerNormOp : MO_TensorOp<"reduce.layer_norm", [
-  MO_ParamDeclaration,
   MO_SingleDeviceWithHostOperands<["epsilon"]>,
 ]> {
   let summary = "Layer normalization operation";
@@ -4384,12 +4379,11 @@ def MO_LayerNormOp : MO_TensorOp<"reduce.layer_norm", [
     MO_Tensor:$input,
     MO_Tensor:$gamma,
     MO_Tensor:$beta,
-    MO_Tensor:$epsilon,
-    MO_ParamDecls:$outputParamDecls
+    MO_Tensor:$epsilon
   );
   let results = (outs MO_Tensor:$result);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)` attr-dict `:`
+    `(` operands `)` attr-dict `:`
     functional-type(operands, results)
   }];
 }

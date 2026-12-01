@@ -1209,8 +1209,7 @@ struct RMSNormResidualAddPattern
     //   output       = rms_norm(intermediate, gamma, eps, weight_offset)
     auto fusedOp = rewriter.create<MO::Composite::RMSNormResidualAddOp>(
         op.getLoc(), op.getResult().getType(), addOp.getResult().getType(), lhs,
-        rhs, gamma, eps, weightOffset, multiplyBeforeCast.getValue(),
-        op.getOutputParamDecls());
+        rhs, gamma, eps, weightOffset, multiplyBeforeCast.getValue());
 
     // The add's other consumers (the carried residual) take the intermediate.
     rewriter.replaceOp(op, fusedOp.getOutput());
@@ -2554,7 +2553,7 @@ struct ReduceLayerNormRopeRaggedPattern
         layerNormOp.getLoc(), outputTy, layerNormOp.getInput(),
         layerNormOp.getGamma(), layerNormOp.getBeta(), layerNormOp.getEpsilon(),
         ropeOp.getInputRowOffsets(), ropeOp.getStartPos(), ropeOp.getFreqsCis(),
-        ropeOp.getInterleaved(), layerNormOp.getOutputParamDecls());
+        ropeOp.getInterleaved());
 
     rewriter.replaceAllUsesWith(concatOp.getResult(), fusedOp.getResult());
 
