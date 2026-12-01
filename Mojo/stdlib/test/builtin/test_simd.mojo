@@ -1708,6 +1708,21 @@ def test_reduce() raises:
     test_dtype[.bfloat16]()
 
 
+def test_reduce_operand_order() raises:
+    # A reduce closure need not commute. Each step passes lane `i` as `lhs`
+    # and lane `i + width / 2` as `rhs`.
+    def combine[
+        width: SIMDLength
+    ](lhs: SIMD[.int32, width], rhs: SIMD[.int32, width]) -> SIMD[
+        .int32, width
+    ]:
+        return lhs * 2 + rhs
+
+    var x = SIMD[.int32, 8](1, 2, 3, 4, 5, 6, 7, 8)
+    assert_equal(x.reduce[2](combine), SIMD[.int32, 2](27, 36))
+    assert_equal(x.reduce(combine), 90)
+
+
 def test_reduce_bit_count() raises:
     var int_0xFFFF = Int32(0xFFFF)
     assert_equal(int_0xFFFF.reduce_bit_count(), 16)
