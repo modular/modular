@@ -41,8 +41,8 @@ struct KernelCallee {
 enum class DeviceArgKind {
   // As is.
   Scalar,
-  // As its `TileTensor` projection, which the kernel rebuilds the tensor or
-  // buffer from.
+  // As its `TileTensor` projection, which the kernel rebuilds the tensor,
+  // buffer, or workspace from.
   Tile,
   // As the access-enabled view on which its fusion runs, which the kernel uses
   // as is.

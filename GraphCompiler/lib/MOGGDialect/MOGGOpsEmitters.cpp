@@ -819,12 +819,11 @@ prepareDeclarativeCall(Operation *op, EmitMojoState &state, ValueRange outputs,
   SmallVector<Value> operandValues(outputs.begin(), outputs.end());
   llvm::append_range(operandValues, inputs);
   for (Value value : operandValues) {
-    if (!isa<MOGG::TensorType, MOGG::BufferType, MOGG::ScalarType>(
-            value.getType())) {
-      op->emitOpError()
-          << "a declarative launch passes only tensors, buffers and scalars "
-             "to the device, but got "
-          << value.getType();
+    if (!isa<MOGG::TensorType, MOGG::BufferType, MOGG::ScalarType,
+             MOGG::WorkspaceType>(value.getType())) {
+      op->emitOpError() << "a declarative launch passes only tensors, buffers, "
+                           "scalars, and a workspace to the device, but got "
+                        << value.getType();
       return failure();
     }
     if (isa<MOGG::ScalarType>(value.getType())) {
@@ -924,8 +923,12 @@ static LogicalResult emitDeclarativeLaunch(CallOpaqueOp op,
 
   MojoBuilder &builder = *state.file;
   MojoValue ctx = state.getMojoValueFor(op.getDeviceContexts().front());
+  // Only `execute_device` takes the workspace.
+  ArrayRef<MojoValue> configOperands =
+      adaptor.executeDeviceFunction->dropWorkspaceInput(
+          ArrayRef<MojoValue>(call->operands));
   MojoValue config =
-      builder.var(call->executeConfiguration(call->operands), /*cache=*/false);
+      builder.var(call->executeConfiguration(configOperands), /*cache=*/false);
   DeviceKernelArgs args;
   SmallVector<unsigned> indices = args.add(builder, *call);
   MojoValue kernel =
