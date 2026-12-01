@@ -27,7 +27,6 @@ scores.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 from max import functional as F
 from max import tree
@@ -48,17 +47,21 @@ from max.nn.kv_cache import (
     RecurrentStateInputsPerDevice,
 )
 from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.data_parallel import (
+    DataParallelBatch,
+    gather_last_tokens,
+    gather_replica_rows,
+    is_data_parallel,
+    replica_mapping,
+    split_replicas,
+)
 from max.pipelines.lib.role_contracts import VisionInputs
-from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
 from max.tensor.sharding import (
     DeviceMapping,
     DeviceMesh,
     NamedMapping,
-    Replicated,
-    Sharded,
-    Unknown,
 )
 
 from .hybrid_layout import SPARSE_ATTENTION
@@ -68,7 +71,7 @@ from .layers.kda import KdaStateAccess, KimiDeltaAttention
 from .layers.mlp import build_mlp
 from .layers.norm import MultiplyBeforeCastRMSNorm
 from .layers.sparse_mla import Glm5NextSparseMLA
-from .logits import gather_last_tokens, project_to_logits
+from .logits import project_to_logits
 from .model_config import Glm5NextConfig
 from .state_cache import (
     CONV_LEAF_ID,
@@ -88,27 +91,6 @@ __all__ = [
     "replicate",
     "state_leaf",
 ]
-
-
-def is_data_parallel(mesh: DeviceMesh) -> bool:
-    """Returns whether ``mesh`` runs one attention replica per device."""
-    return DP in mesh.axis_names
-
-
-def replica_mapping(mesh: DeviceMesh) -> DeviceMapping:
-    """Returns the mapping of per-request device state on ``mesh``.
-
-    Data-parallel replicas serve different requests, so their caches, state
-    pools and row tables vary by device; tensor-parallel devices all hold
-    the same rows.
-    """
-    return DeviceMapping(
-        mesh,
-        tuple(
-            Unknown() if name == DP else Replicated()
-            for name in mesh.axis_names
-        ),
-    )
 
 
 def cast_per_device(value: Tensor, dtype: DType) -> Tensor:
@@ -163,16 +145,6 @@ def state_leaf(
         [device.leaves[index].live_row_ids for device in per_device], mapping
     )
     return pool, rows
-
-
-@dataclass(frozen=True)
-class DataParallelBatch:
-    """The inputs that split a batch into its data-parallel replicas."""
-
-    host_input_row_offsets: Tensor
-    """The batch's row offsets, int64, on the host."""
-    splits: Tensor
-    """The first request of each replica, then the batch size, on the host."""
 
 
 def _check_data_parallel_experts(
@@ -324,7 +296,7 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
         if self.data_parallel:
             # The vocab-sharded head needs every replica's rows on every
             # device.
-            last = F.allgather(last, mesh_axis=DP)
+            last = gather_replica_rows(last)
         return project_to_logits(
             last,
             self.norm,
@@ -361,20 +333,7 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
                 "A data-parallel GLM-5.3-Flash graph needs the batch's "
                 "data_parallel_splits and host row offsets."
             )
-        mesh = h.mesh
-        return split_replicated_batch(
-            h,
-            input_row_offsets,
-            data_parallel.host_input_row_offsets,
-            data_parallel.splits,
-            DeviceMapping(
-                mesh,
-                tuple(
-                    Sharded(0) if name == DP else Replicated()
-                    for name in mesh.axis_names
-                ),
-            ),
-        )
+        return split_replicas(h, input_row_offsets, data_parallel)
 
     def widen(self, h: Tensor) -> Tensor:
         """Returns the embedded rows ``h`` as ``hc_mult`` identical streams."""

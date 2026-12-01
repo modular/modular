@@ -25,18 +25,16 @@ back, the site's gates, the collapse and the input norm in one launch.
 
 from __future__ import annotations
 
-from max import functional as F
 from max.dtype import DType
 from max.nn import HyperConnection, Module, RMSNorm
 from max.nn._graph_ops import _is_sm10x_gpu, mhc_post_supports
+from max.nn.common_layers.moe_exchange import moe_forward
 from max.nn.common_layers.quant_moe import ExpertParallelMoE
 from max.nn.ep import EPBuffers
 from max.nn.kernels import mega_mhc, mhc_post
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated, Sharded
 
 from ..model_config import Glm5NextConfig
-from .mlp import Glm5NextTensorParallelMoE
 
 __all__ = ["Glm5NextDecoderLayer", "Pending", "feed_forward", "write_back"]
 
@@ -69,7 +67,7 @@ def write_back(
 def feed_forward(
     mlp: Module[..., Tensor], h: Tensor, ep: EPBuffers | None
 ) -> Tensor:
-    """Runs a feed-forward block on the normalized ``h``, replicated out.
+    """Runs a feed-forward block on the normalized ``h``.
 
     Args:
         mlp: The feed-forward block, dense or MoE.
@@ -80,39 +78,10 @@ def feed_forward(
         The block's output, placed as ``h`` is: replicated over a
         tensor-parallel mesh, each replica's own rows under data parallelism.
     """
-    if not all(isinstance(p, Replicated) for p in h.mapping.placements):
-        # Data-parallel replicas already hold only their own rows, which
-        # is what the per-token blocks and the P2P dispatch take.
-        # :class:`Glm5NextTextModel` refuses the tensor-parallel MoE and the
-        # all-reduce exchange there: they sum the same rows across devices.
-        if isinstance(mlp, ExpertParallelMoE):
-            return mlp(h, ep=ep)
-        return mlp(h)
-    replicated = DeviceMapping.replicated(h.mesh)
-    if isinstance(mlp, Glm5NextTensorParallelMoE):
-        # Its experts are split by columns, so every device needs every row.
-        # It all-reduces its float32 combine before rounding to bfloat16, so
-        # this transfer moves nothing.
-        return mlp(h).to(replicated)
-    if isinstance(mlp, ExpertParallelMoE) and mlp.ep_config.use_allreduce:
-        # Every device already holds every row, so each one routes all of
-        # them to its own experts and returns their partial sums. One
-        # all-reduce completes them, in place of the P2P exchange and the
-        # gather.
-        return F.allreduce_sum(mlp(h, ep=ep))
-    # The other feed-forward blocks are per token, so each device runs
-    # them over its own share of the rows rather than every device over
-    # all of them. That is also what keeps a device's EP dispatch under
-    # its cap.
-    rows = h.shape[0]
-    h = h.to(DeviceMapping(h.mesh, (Sharded(0),)))
+    # The dense blocks take no exchange buffers.
     if isinstance(mlp, ExpertParallelMoE):
-        y = mlp(h, ep=ep)
-    else:
-        y = mlp(h)
-    # Gathering the shards back gives a row count the compiler cannot
-    # prove equal to the input's; it is, by construction.
-    return F.rebind(y.to(replicated), [rows, y.shape[1]])
+        return moe_forward(mlp, h, ep=ep)
+    return moe_forward(mlp, h)
 
 
 Pending = tuple[Tensor, Tensor, Tensor]
