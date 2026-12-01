@@ -24,9 +24,7 @@ from std.os import abort
 
 
 def _first_accelerator() -> Int64:
-    var machine = machine_definition_spec()
-
-    if machine.info:
+    comptime if machine_definition_spec.info:
         # Currently, only accelerators have corresponding GPUInfo.
         # Once this turns into broader DeviceInfo, this should
         # instead check if `info.is_accelerator()`

@@ -16,15 +16,13 @@ Provides types and helpers for describing individual computational
 devices to be used within the Mojo metaprogramm.
 """
 
-from std.sys.info import _TargetType, CompilationTarget
+from std.sys.info import CompilationTarget
 
-from max.gpu.host.info import GPUInfo, TargetAccelerator
-
-from max._plugin._overlay import TARGETS
+from max.gpu.host.info import GPUInfo
 
 
 @fieldwise_init
-struct DeviceSpec(
+struct DeviceSpec[device_target: CompilationTarget](
     Copyable,
     Movable,
 ):
@@ -37,10 +35,10 @@ struct DeviceSpec(
     Fields within this should be considered const,
     with DeviceSpec being a _static_ description
     of the device as it exists.
-    """
 
-    var name: StaticString
-    """The unique name of this specific model of device, as enumerated by the driver."""
+    Parameters:
+        device_target: The compilation target of the device.
+    """
 
     var info: Optional[GPUInfo]
     """
@@ -53,9 +51,7 @@ struct DeviceSpec(
     @staticmethod
     def target[
         comptime_self: Self
-    ]() -> CompilationTarget[
-        _mlir_value=DeviceSpec._mlir_target[comptime_self]()
-    ]:
+    ]() -> CompilationTarget[_mlir_value=Self.device_target._mlir_value]:
         """Returns the compilation target for this spec, to be used when setting
         up offload compilation for the device.
 
@@ -66,12 +62,3 @@ struct DeviceSpec(
             The `CompilationTarget` instance for this device.
         """
         return {}
-
-    @staticmethod
-    def _mlir_target[comptime_self: Self]() -> _TargetType:
-        comptime if case .Some(info) = comptime_self.info:
-            return comptime (
-                TargetAccelerator.from_gpu_name[info.name, TARGETS].mlir_target
-            )
-        else:
-            return CompilationTarget._unknown()._mlir_value

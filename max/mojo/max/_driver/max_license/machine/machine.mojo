@@ -20,14 +20,14 @@ interconnects, etc), and associated data and metadata.
 
 from . import DeviceSpec
 from std.sys.info import _accelerator_arch
-from max.gpu.host.info import get_gpu_info
+from max.gpu.host.info import default_accelerator, get_gpu_info
 
+comptime _arch = _accelerator_arch()
 
-def machine_definition_spec() -> DeviceSpec:
-    comptime arch = _accelerator_arch()
-    comptime if arch != "":
-        comptime info = get_gpu_info[arch]()
+comptime machine_definition_spec = DeviceSpec[
+    device_target=default_accelerator()
+](Optional(get_gpu_info[_arch]()) if _arch != "" else None)
+"""The spec of the one device this build targets.
 
-        return DeviceSpec(arch, materialize[info]())
-    else:
-        return DeviceSpec(arch, None)
+It is the `--target-accelerator` device, or a device with no `info` and an
+unknown target when the build has no accelerator."""
