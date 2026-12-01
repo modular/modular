@@ -18,6 +18,7 @@ Submodules
    :nosignatures:
 
    max.nn.ep
+   max.nn.kernels
    max.nn.kv_cache
    max.nn.legacy
    max.nn.norm
@@ -28,6 +29,7 @@ Submodules
    :hidden:
 
    nn.ep
+   nn.kernels
    nn.kv_cache
    nn.legacy
    nn.norm

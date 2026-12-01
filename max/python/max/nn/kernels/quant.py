@@ -548,6 +548,43 @@ def _grouped_ffn_blockwise_fp8_amd_graph(
     activation_fp32: bool,
     swiglu_limit: float,
 ) -> TensorValue:
+    """Runs a blockwise-FP8 MoE FFN on AMD gfx950 as one MegaFFN launch.
+
+    The launch computes :func:`grouped_dynamic_scaled_fp8_matmul` into bf16,
+    the SwiGLU fused into the row-bounded ``(1, 128)`` dynamic quantize, and
+    a second :func:`grouped_dynamic_scaled_fp8_matmul`. Up to
+    ``mega_band_m`` estimated rows it runs the decode MegaFFN, above it the
+    prefill MegaFFN. Each call site creates its own zero-initialized
+    counter workspace, which persists across executions.
+
+    Args:
+        x: E4M3 rows grouped by expert, ``[total_tokens, H]``.
+        x_scales: The rows' fp32 scales, token-minor
+            ``[H / 128, max_rows]``.
+        gate_up: Gate/up weight split ``[gate | up]``,
+            ``[num_experts, 2 * I, H]``, in the order
+            :func:`preshuffle_blockwise_fp8_b` writes.
+        gate_up_scales: Gate/up fp32 weight scales,
+            ``[num_experts, 2 * I / 128, H / 128]``.
+        down: Down weight ``[num_experts, H, I]``, preshuffled as
+            ``gate_up``.
+        down_scales: Down fp32 weight scales,
+            ``[num_experts, H / 128, I / 128]``.
+        expert_start_indices: Where each expert's rows start.
+        expert_ids: The expert ID for each slot.
+        usage_stats: ``[max_tokens_per_expert, num_active_experts]``.
+        estimated_total_m: Row-count estimate that picks the regime.
+        mega_band_m: The decode MegaFFN runs when ``estimated_total_m`` is
+            at most this.
+        mega_max_rows: The most rows this GPU can receive inside that band.
+        activation_fp32: Runs the SwiGLU in fp32 when true, in bf16
+            otherwise.
+        swiglu_limit: A non-zero value clamps the SwiGLU's inputs,
+            ``silu(min(gate, limit)) * clamp(up, -limit, limit)``.
+
+    Returns:
+        The bf16 FFN output, ``[total_tokens, H]``.
+    """
     # The counters persist across executions: one buffer per call site,
     # zeroed once at load and never again.
     workspace = ops.buffer_create(
@@ -590,6 +627,23 @@ grouped_ffn_blockwise_fp8_amd = F.functional(
 
 
 def _preshuffle_blockwise_fp8_b(weight: TensorValue) -> TensorValue:
+    """Permutes blockwise-FP8 expert weights into the AMD MegaFFN's B layout.
+
+    Each MFMA lane reads a 32-byte K fragment, which the permutation stores
+    as two 16-byte planes. This is the weight layout
+    :func:`grouped_ffn_blockwise_fp8_amd` reads.
+
+    Args:
+        weight: Row-major expert weights ``[E, N, K]`` as the checkpoint
+            stores them.
+
+    Returns:
+        The permuted weights, same shape and dtype.
+
+    Raises:
+        ValueError: If the weight is not rank 3, ``N`` is not a multiple of
+            16, or a row is not a whole number of MFMA K tiles.
+    """
     return preshuffle_block_scaled_b(weight, BLOCKWISE_FP8_LANE_BYTES)
 
 

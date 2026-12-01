@@ -428,6 +428,17 @@
             },
             {
               "type": "category",
+              "label": "kernels",
+              "link": {
+                "type": "doc",
+                "id": "api/python/nn.kernels"
+              },
+              "items": [
+                "__AUTOGEN:max.nn.kernels__"
+              ]
+            },
+            {
+              "type": "category",
               "label": "kv_cache",
               "link": {
                 "type": "doc",

@@ -10546,11 +10546,6 @@ def _router_gate_mixed_gemv(
     """Computes mixed-input router logits from fixed gate weights.
 
     The graph op it stages is ``moe.router.gate.mixed.gemv``.
-    :func:`max.nn.kernels.router_gate_mixed_gemv` is this builder's public
-    form, so its docstring is that op's doc too. ``max_private``'s legacy
-    Graph API gate (``minimax_m3/layers/moe_gate.py``) calls this builder
-    directly on ``TensorValue``s, without a wrapper, so a rename has to
-    update that caller.
 
     On SM100, ``gate_weight`` must be initialized before graph execution and
     remain unchanged during execution. The kernel prefetches weights before
@@ -10587,6 +10582,12 @@ def _router_gate_mixed_gemv(
     Returns:
         The ``[rows, experts]`` float32 logits.
     """
+    # This docstring is also the public doc of
+    # ``max.nn.kernels.router_gate_mixed_gemv``, which wraps this builder.
+    # ``max_private``'s legacy Graph API gate
+    # (``minimax_m3/layers/moe_gate.py``) calls this builder directly on
+    # ``TensorValue`` arguments, without a wrapper, so a rename has to update
+    # that caller.
     _check_rank(2, hidden_states=hidden_states, gate_weight=gate_weight)
     _check_dtype(DType.bfloat16, hidden_states=hidden_states)
     if gate_weight.dtype not in (DType.float32, DType.bfloat16):
