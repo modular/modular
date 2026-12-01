@@ -18,6 +18,8 @@
 
 #include "Mojo/ToolCommon/KGENPasses.h"
 
+#include "SingletonTypeHelper.h"
+
 #include "Mojo/HLCFDialect/HLCFOps.h"
 #include "Mojo/HLCFDialect/HLCFUtils.h"
 #include "Mojo/KGENDialect/KGENOps.h"
@@ -236,7 +238,8 @@ struct StructLayout {
 /// pass. The declaration maps are immutable after construction; struct layouts
 /// are filled in lazily under `layoutMutex`.
 struct WholeProgramState {
-  WholeProgramState(Operation *module, std::vector<FnOp> &funcList);
+  WholeProgramState(Operation *module, std::vector<FnOp> &funcList,
+                    StructDecls &structDecls);
 
   /// Return the layout for `type`. The first caller runs `compute` to fill it
   /// in; concurrent callers for the same type block until that finishes, so
@@ -287,9 +290,13 @@ private:
 };
 } // namespace
 
-/// Find all the functions and types in the module.
+/// Find all the functions and types in the module. `structDecls` gets the
+/// structs in module order, unlike `structMap`, whose iteration order changes
+/// between runs, so `checkNoByValueStructCycles` reports the same struct each
+/// time.
 WholeProgramState::WholeProgramState(Operation *module,
-                                     std::vector<FnOp> &funcList) {
+                                     std::vector<FnOp> &funcList,
+                                     StructDecls &structDecls) {
   module->walk([&](Operation *op) {
     // Collect functions.
     if (auto funcOp = dyn_cast<FnOp>(op)) {
@@ -321,8 +328,22 @@ WholeProgramState::WholeProgramState(Operation *module,
           break;
         }
       }
-      structMap[getFullyResolvedSymbolRef(structOp)] = {structOp,
-                                                        deinitableConformance};
+      SymbolRefAttr symbol = getFullyResolvedSymbolRef(structOp);
+      structMap[symbol] = {structOp, deinitableConformance};
+
+      StructDecl &decl =
+          structDecls.structDecls[flattenSymbolRefAttr(symbol).getAttr()];
+      decl.sourceName = structOp.getSourceNameAttr();
+      decl.decls = structOp.getParamsAttr();
+      decl.loc = structOp->getLoc();
+      // The check takes every struct that appears in a field type as held by
+      // value: e.g. the `Self` in `Array`'s `var _array: Self.type`, although
+      // `.type` names a member of `Array`, not an `Array`. Canonicalization
+      // replaces `Self.type` with the type it represents, here
+      // `!pop.array<length, T>`.
+      for (StructFieldOp field : structOp.getFieldDecls())
+        decl.fields.emplace_back(field.getNameAttr(),
+                                 getCanonicalType(field.getType()));
     } else if (auto traitOp = dyn_cast<LIT::TraitDeclOp>(op)) {
       traitMap[getFullyResolvedSymbolRef(traitOp)] = traitOp;
     }
@@ -6197,7 +6218,13 @@ struct CheckLifetimes : impl::CheckLifetimesBase<CheckLifetimes> {
   void runOnOperation() override {
     // Build the shared, immutable module-level state.
     std::vector<FnOp> functionVector;
-    WholeProgramState sharedState(getOperation(), functionVector);
+    StructDecls structDecls;
+    WholeProgramState sharedState(getOperation(), functionVector, structDecls);
+
+    // A struct's layout is computed by recursing through its fields, which
+    // never ends on a by-value cycle, so reject those before any layout.
+    if (failed(checkNoByValueStructCycles(structDecls)))
+      return signalPassFailure();
 
     auto &analysis = getAnalysis<mlir::SymbolTableAnalysis>();
     mlir::LockedSymbolTableCollection sharedSymtabs(analysis.getSymbolTables());
