@@ -51,6 +51,7 @@ class RicursiveTransformerBlock(Module[..., Tensor]):
         layer_idx: Tensor,
         x: Tensor,
         kv_collection: PagedCacheValues,
+        freqs_cis: Tensor,
         *,
         value_residual: Tensor | None = None,
         input_row_offsets: Tensor,
@@ -60,6 +61,7 @@ class RicursiveTransformerBlock(Module[..., Tensor]):
             layer_idx,
             self.input_layernorm(x),
             kv_collection,
+            freqs_cis,
             value_residual=value_residual,
             input_row_offsets=input_row_offsets,
         )

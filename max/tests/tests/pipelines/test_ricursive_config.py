@@ -181,7 +181,7 @@ def test_initialize_supports_nvfp4_with_bfloat16_compute(
 def test_attention_loads_and_replicates_checkpoint_kv_heads() -> None:
     with F.lazy():
         attention = RicursiveAttention(
-            rope=NonCallableMock(),
+            interleaved=False,
             num_attention_heads=10,
             num_key_value_heads=2,
             checkpoint_n_kv_heads=1,
@@ -202,7 +202,7 @@ def test_attention_loads_and_replicates_checkpoint_kv_heads() -> None:
 
 
 class _CacheIndexRecorder(RicursiveTransformerBlock):
-    def __init__(self, indices: list[Tensor]) -> None:
+    def __init__(self, indices: list[Tensor], tables: list[Tensor]) -> None:
         super().__init__(
             attention=NonCallableMock(),
             mlp=NonCallableMock(),
@@ -210,17 +210,20 @@ class _CacheIndexRecorder(RicursiveTransformerBlock):
             rms_norm_eps=1e-6,
         )
         self.indices = indices
+        self.tables = tables
 
     def forward(
         self,
         layer_idx: Tensor,
         x: Tensor,
         kv_collection: object,
+        freqs_cis: Tensor,
         *,
         value_residual: Tensor | None = None,
         input_row_offsets: Tensor,
     ) -> Tensor:
         self.indices.append(layer_idx)
+        self.tables.append(freqs_cis)
         return x
 
 
@@ -262,8 +265,9 @@ def test_shared_blocks_receive_their_cache_local_layer_indices(
         model.embed_tokens.weight = Tensor.zeros([8, 4], dtype=DType.bfloat16)
         model.norm.weight = Tensor.ones([4], dtype=DType.bfloat16)
         indices: list[Tensor] = []
+        tables: list[Tensor] = []
         model.layers = type(model.layers)(
-            [_CacheIndexRecorder(indices) for _ in layer_types]
+            [_CacheIndexRecorder(indices, tables) for _ in layer_types]
         )
 
         model(
@@ -279,6 +283,10 @@ def test_shared_blocks_receive_their_cache_local_layer_indices(
     assert len({id(index) for index in indices}) == len(layer_types)
     assert all(index.dtype == DType.uint32 for index in indices)
     assert all(list(index.shape) == [] for index in indices)
+    # Blocks of one attention kind share one device RoPE table.
+    assert tables[0] is tables[2]
+    assert tables[1] is tables[3]
+    assert tables[0] is not tables[1]
 
 
 def test_finalize_applies_the_output_config() -> None:

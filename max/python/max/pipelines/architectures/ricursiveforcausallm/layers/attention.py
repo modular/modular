@@ -21,7 +21,6 @@ from max.dtype import DType
 from max.nn import Linear, Module
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kernels import (
     flash_attention_ragged,
     rope_split_store_ragged,
@@ -38,7 +37,7 @@ class RicursiveAttention(Module[..., Tensor]):
     def __init__(
         self,
         *,
-        rope: RotaryEmbedding,
+        interleaved: bool,
         num_attention_heads: int,
         num_key_value_heads: int,
         checkpoint_n_kv_heads: int,
@@ -52,7 +51,7 @@ class RicursiveAttention(Module[..., Tensor]):
         gate_full_precision: bool,
     ) -> None:
         super().__init__()
-        self.rope = rope
+        self.interleaved = interleaved
         self.n_heads = num_attention_heads
         self.num_key_value_heads = num_key_value_heads
         self.checkpoint_n_kv_heads = checkpoint_n_kv_heads
@@ -96,6 +95,7 @@ class RicursiveAttention(Module[..., Tensor]):
         layer_idx: Tensor,
         x: Tensor,
         kv_collection: PagedCacheValues,
+        freqs_cis: Tensor,
         *,
         value_residual: Tensor | None,
         input_row_offsets: Tensor,
@@ -132,8 +132,6 @@ class RicursiveAttention(Module[..., Tensor]):
         x_v = self._replicate_kv_heads(x_v)
 
         qkv = F.concat([x_q, x_k, x_v], axis=-1)
-        # Native CUDA RoPE keeps its cache and interpolation in FP32.
-        freqs_cis = self.rope.freqs_cis.to(qkv.device)
         xq = rope_split_store_ragged(
             kv_params=self.kv_params,
             qkv=qkv,
@@ -142,7 +140,7 @@ class RicursiveAttention(Module[..., Tensor]):
             kv_collection=kv_collection,
             layer_idx=layer_idx,
             n_heads=self.n_heads,
-            interleaved=self.rope.interleaved,
+            interleaved=self.interleaved,
             # The cache stores K/V in its own dtype; Q must match it.
             q_out_dtype=self.kv_params.dtype,
         ).rebind_mapping(qkv.mapping)

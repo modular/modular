@@ -88,7 +88,7 @@ class RicursiveTextModel(
             layers.append(
                 RicursiveTransformerBlock(
                     attention=RicursiveAttention(
-                        rope=rope_sliding if slot.is_sliding else rope_full,
+                        interleaved=False,
                         num_attention_heads=config.num_attention_heads,
                         num_key_value_heads=config.num_key_value_heads,
                         checkpoint_n_kv_heads=config.checkpoint_n_kv_heads,
@@ -112,6 +112,10 @@ class RicursiveTextModel(
                 )
             )
         self.layers = ModuleList(layers)
+        self._ropes = {
+            "sliding_attention": rope_sliding,
+            "full_attention": rope_full,
+        }
         self._layer_kv_key = list(config.layer_types)
         self._layer_idx_in_cache = [slot.layer_idx_in_cache for slot in slots]
         self.kv_params = config.kv_params
@@ -144,6 +148,14 @@ class RicursiveTextModel(
         # Ripple's kernels apply the BF16 embedding scale in FP32.
         h = (h.cast(DType.float32) * self.embed_scale).cast(h.dtype)
         value_residual = h if self.config.use_valres else None
+        # One device copy of each RoPE table, shared by every block of its
+        # kind: a table is 2 * max_seq_len rows, so a copy per layer
+        # multiplies its footprint by the layer count. Native CUDA RoPE
+        # keeps its cache and interpolation in FP32.
+        freqs_cis = {
+            kind: rope.freqs_cis.to(h.device)
+            for kind, rope in self._ropes.items()
+        }
         for idx, layer in enumerate(self.layers):
             # One subgraph per attention kind: every block of a kind
             # reuses it, bound to its own weights and cache-layer index
@@ -164,6 +176,7 @@ class RicursiveTextModel(
                     layer_idx,
                     h,
                     kv_by_type[self._layer_kv_key[idx]],
+                    freqs_cis[self._layer_kv_key[idx]],
                     input_row_offsets=input_row_offsets,
                 )
             else:
@@ -171,6 +184,7 @@ class RicursiveTextModel(
                     layer_idx,
                     h,
                     kv_by_type[self._layer_kv_key[idx]],
+                    freqs_cis[self._layer_kv_key[idx]],
                     value_residual=value_residual,
                     input_row_offsets=input_row_offsets,
                 )
