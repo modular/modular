@@ -1379,8 +1379,9 @@ struct VariadicPack[
 
     # The pack carries origins, but initialization only stores the pack itself;
     # it does not access any of those origins.
-    @__unsafe_nested_origins_read_only
-    def __init__(out self, value: Self._mlir_pack_type):
+    def __init__(
+        out self, value: Self._mlir_pack_type
+    ) __accesses(none Self.origin):
         self._value = value
 
     def __getitem_param__[

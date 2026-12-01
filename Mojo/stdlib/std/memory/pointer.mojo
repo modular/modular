@@ -894,10 +894,9 @@ struct Pointer[
         """
         return Int(self) == Int(rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
-    def __eq__(self, rhs: Self) -> Bool:
+    def __eq__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if the two pointers are equal.
 
         Args:
@@ -906,7 +905,7 @@ struct Pointer[
         Returns:
             True if the two pointers are equal and False otherwise.
         """
-        return Int(self) == Int(rhs)
+        return self.__int__() == rhs.__int__()
 
     @__nested_origins_read_only
     @inline(.nodebug)
@@ -925,10 +924,9 @@ struct Pointer[
         """
         return not (self == rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
-    def __ne__(self, rhs: Self) -> Bool:
+    def __ne__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if the two pointers are not equal.
 
         Args:
@@ -955,9 +953,8 @@ struct Pointer[
         """
         return Int(self) < Int(rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __lt__(self, rhs: Self) -> Bool:
+    def __lt__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a lower address than rhs.
 
         Args:
@@ -966,7 +963,7 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) < Int(rhs)
+        return self.__int__() < rhs.__int__()
 
     @__nested_origins_read_only
     @inline(.nodebug)
@@ -985,9 +982,8 @@ struct Pointer[
         """
         return Int(self) <= Int(rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __le__(self, rhs: Self) -> Bool:
+    def __le__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a lower than or equal
            address than rhs.
 
@@ -997,7 +993,7 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) <= Int(rhs)
+        return self.__int__() <= rhs.__int__()
 
     @__nested_origins_read_only
     @inline(.nodebug)
@@ -1016,9 +1012,8 @@ struct Pointer[
         """
         return Int(self) > Int(rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __gt__(self, rhs: Self) -> Bool:
+    def __gt__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a higher address than rhs.
 
         Args:
@@ -1028,7 +1023,7 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) > Int(rhs)
+        return self.__int__() > rhs.__int__()
 
     @__nested_origins_read_only
     @inline(.nodebug)
@@ -1048,9 +1043,8 @@ struct Pointer[
         """
         return Int(self) >= Int(rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __ge__(self, rhs: Self) -> Bool:
+    def __ge__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a higher than or equal
            address than rhs.
 
@@ -1061,7 +1055,7 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) >= Int(rhs)
+        return self.__int__() >= rhs.__int__()
 
     @always_inline("builtin")
     def __merge_with__[
@@ -1100,7 +1094,7 @@ struct Pointer[
         ...
 
     @inline(.always)
-    def __int__(self) -> Int:
+    def __int__(self) -> Int __accesses(none Self.origin):
         """Returns the pointer address as an integer.
 
         Returns:

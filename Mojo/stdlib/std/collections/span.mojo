@@ -124,13 +124,14 @@ struct _SpanIter[
     def __iter__(var self) -> Self.IteratorOwnedType:
         return self^
 
-    @__nested_origins_read_only
     @inline(.always)
     def __next__(
         mut self,
-    ) raises StopIteration -> ref[Self.origin] Self.Element:
+    ) raises StopIteration -> ref[Self.origin] Self.Element __accesses(
+        none Self.origin
+    ):
         comptime if Self.forward:
-            if self.index >= len(self.src):
+            if self.index >= self.src._len:
                 raise StopIteration()
 
             var curr = self.index
@@ -142,29 +143,27 @@ struct _SpanIter[
             self.index -= 1
             return self.src._data[unsafe_offset=self.index]
 
-    @__nested_origins_read_only
     @inline(.always)
-    def __len__(self) -> Int:
+    def __len__(self) -> Int __accesses(none Self.origin):
         """Returns the number of elements remaining in this iterator.
 
         Returns:
             The number of elements remaining in this iterator.
         """
         comptime if Self.forward:
-            return len(self.src) - self.index
+            return self.src._len - self.index
         else:
             return self.index
 
-    @__nested_origins_read_only
     @inline(.always)
-    def bounds(self) -> Tuple[Int, Optional[Int]]:
+    def bounds(self) -> Tuple[Int, Optional[Int]] __accesses(none Self.origin):
         """Returns bounds `[lower, upper]` for the remaining iterator length.
 
         Returns:
             The lower and upper bound of this iterator. For `_SpanIter` both
             bounds are exact and equal to `len(self)`.
         """
-        var n = len(self)
+        var n = self.src._len - self.index if Self.forward else self.index
         return (n, {n})
 
 
@@ -366,12 +365,13 @@ struct Span[
     # Operator dunders
     # ===------------------------------------------------------------------===#
 
-    @__nested_origins_read_only
     @stable(since="1.0")
     @inline(.always)
     def __getitem__(
         self, idx: Int, /
-    ) -> ref[Self.origin, Self.address_space] Self.T:
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Gets the span element at the given index.
 
         Args:
@@ -380,14 +380,15 @@ struct Span[
         Returns:
             A reference to the element at the given index.
         """
-        check_bounds(idx, length=len(self))
+        check_bounds(idx, length=self._len)
         return self._data[unsafe_offset=idx]
 
-    @__nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, idx: Some[Indexer]
-    ) -> ref[Self.origin, Self.address_space] Self.T:
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Gets the span element at the given index.
 
         Args:
@@ -396,14 +397,15 @@ struct Span[
         Returns:
             A reference to the element at the given index.
         """
-        check_bounds(index(idx), length=len(self))
+        check_bounds(index(idx), length=self._len)
         return self._data[unsafe_offset=idx]
 
-    @__nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, idx: IntLiteral
-    ) -> ref[Self.origin, Self.address_space] Self.T:
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Gets the span element at the given index.
 
         Args:
@@ -416,7 +418,7 @@ struct Span[
             "negative indexing is not supported, use e.g. `x[len(x) - 1]`"
             " instead"
         )
-        check_bounds(idx, length=len(self))
+        check_bounds(idx, length=self._len)
         return self._data[unsafe_offset=idx]
 
     @__nested_origins_read_only
@@ -493,10 +495,9 @@ struct Span[
     # Trait implementations
     # ===------------------------------------------------------------------===#
 
-    @__nested_origins_read_only
     @always_inline("builtin")
     @stable(since="1.3")
-    def __len__(self) -> Int:
+    def __len__(self) -> Int __accesses(none Self.origin):
         """Returns the length of the span. This is a known constant value.
 
         Returns:
@@ -695,11 +696,12 @@ struct Span[
             length = self._len,
         }
 
-    @__nested_origins_read_only
     @inline(.always)
     def unsafe_get(
         self, idx: Some[Indexer]
-    ) -> ref[Self.origin, Self.address_space] Self.T:
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Get a reference to the element at `index` without bounds checking.
 
         Args:
@@ -714,14 +716,15 @@ struct Span[
             in undefined behavior.
             - This function does not support wraparound for negative indices.
         """
-        check_bounds[cpu_default=False](index(idx), length=len(self))
+        check_bounds[cpu_default=False](index(idx), length=self._len)
         return self._data[unsafe_offset=idx]
 
-    @__nested_origins_read_only
     @always_inline("builtin")
     def unsafe_ptr(
         self,
-    ) -> Pointer[Self.T, Self.origin, address_space=Self.address_space]:
+    ) -> Pointer[
+        Self.T, Self.origin, address_space=Self.address_space
+    ] __accesses(none Self.origin):
         """Retrieves a pointer to the underlying memory, or a dangling
         pointer if the span doesn't point to anything.
 
@@ -775,14 +778,13 @@ struct Span[
             for i in range(len(self)):
                 self[i] = other[i].copy()
 
-    @__nested_origins_read_only
-    def __bool__(self) -> Bool:
+    def __bool__(self) -> Bool __accesses(none Self.origin):
         """Check if a span is non-empty.
 
         Returns:
            True if a span is non-empty, False otherwise.
         """
-        return len(self) > 0
+        return self._len > 0
 
     # TODO: This decorator informs the compiler that indirect origins are
     # not dereferenced by the method. replace with a safe model that checks the

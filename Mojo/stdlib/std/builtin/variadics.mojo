@@ -1421,11 +1421,8 @@ struct VariadicPack[
 
     @doc_hidden
     @inline(.nodebug)
-    # This disables nested origin exclusivity checking because it is taking a
-    # raw variadic pack which can have nested origins in it (which this does not
-    # dereference).
-    @__nested_origins_read_only
-    def __init__(out self, value: Self._mlir_type):
+    # The raw pack carries origins, but initialization does not access them.
+    def __init__(out self, value: Self._mlir_type) __accesses(none Self.origin):
         """Constructs a VariadicPack from the internal representation.
 
         Args:
