@@ -513,6 +513,7 @@ class Qwen3_5MTPProposer(TensorAdapter):
             merged_offsets_per_dev=list(batch.merged_offsets_per_dev),
             num_accepted=batch.num_accepted,
             num_draft_tokens=batch.num_draft_tokens,
+            batch_size=batch.batch_size,
             data_parallel_degree=batch.data_parallel_degree,
             data_parallel_splits=batch.dist.data_parallel_splits,
             signal_buffers=list(batch.signal_buffers),
