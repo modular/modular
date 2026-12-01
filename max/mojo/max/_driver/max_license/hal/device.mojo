@@ -38,18 +38,13 @@ from ..machine import MachineDefinition, DeviceSpec
 comptime _DEVICE_PROPERTY_MAX_LEN = 256
 
 
-def get_machine_definition() -> MachineDefinition:
-    comptime shared_def = MachineDefinition(private=())
-    return materialize[shared_def]()
-
-
 # TODO(Sawyer: Static Device Info, DRIV-4):
 # Does not currently handle multiple accelerator architectures, but stubbed
 # in anyway. This should pull from machine topo and actually use the `device_id`.
 @doc_hidden
 def get_device_spec[
     device_id: Int64,
-    machine: MachineDefinition = get_machine_definition(),
+    machine: MachineDefinition = MachineDefinition(private=()),
 ]() -> DeviceSpec:
     # There isn't currently a way of telling the Mojo compiler
     # that multiple devices exist on the target machine.
@@ -65,7 +60,7 @@ def get_device_spec[
         # clamp the max idx so that for the default constructed
         # case we get a spec for machines with N devices (now)
         comptime idx = min(len(machine.devices()) - 1, Int(device_id))
-        return materialize[machine.devices()[idx].spec]()
+        return materialize[machine.devices()[idx]]()
 
 
 @fieldwise_init

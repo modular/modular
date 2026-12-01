@@ -23,41 +23,6 @@ from max.gpu.host.info import GPUInfo, TargetAccelerator
 from max._plugin._overlay import TARGETS
 
 
-struct DeviceRef(Copyable, Movable):
-    """Uniquely identifies a specific compute device within
-    this system."""
-
-    var driver: StaticString
-    """The unique identifier for the driver that provides access to
-    this device."""
-
-    var driver_device_index: Int
-    """The index of this device within the list of enumerated devices
-    in the context of the providing driver. This will never be negative."""
-
-    var spec: DeviceSpec
-    """The device specification this device conforms to."""
-
-    @doc_hidden
-    def __init__(
-        out self, var spec: DeviceSpec, device_index: Int, *, private: Tuple[]
-    ):
-        """
-        This exists only as support code for enabling machine definition
-        prior to rich target info arguments to compiler.
-
-        IMPORTANT: This constructor should never be used by non-stdlib code.
-        """
-
-        # see DRIV-208, avoiding this requires CPU devices
-        if case .Some(info) = spec.info:
-            self.driver = info.api
-        else:
-            self.driver = "CPU"
-        self.spec = spec^
-        self.driver_device_index = device_index
-
-
 @fieldwise_init
 struct DeviceSpec(
     Copyable,

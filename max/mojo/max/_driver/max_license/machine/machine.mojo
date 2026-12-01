@@ -19,7 +19,6 @@ interconnects, etc), and associated data and metadata.
 """
 
 from . import DeviceSpec
-from .device import DeviceRef
 from std.sys.info import _accelerator_arch
 from max.gpu.host.info import GPUInfo, get_gpu_info
 
@@ -30,14 +29,13 @@ struct MachineDefinition:
     machine that is being compiled for and that the
     application is being run on.
 
-    Fields within this should be considered const,
-    with MachineDefinition being a _static_ description
-    of the machine as it exists.
+    Fields within this should be considered const, with instances being a
+    _static_ description of the machine as it exists.
     """
 
-    var _devices: List[DeviceRef]
+    var _devices: List[DeviceSpec]
 
-    def devices(self) -> ref[self._devices] List[DeviceRef]:
+    def devices(self) -> ref[self._devices] List[DeviceSpec]:
         """Get the set of devices available to the metaprogram
         in compiling for this machine.
 
@@ -49,8 +47,7 @@ struct MachineDefinition:
     @doc_hidden
     def __init__(out self, *, private: Tuple[]):
         """
-        This constructor for MachineDefinition is
-        introduced as a bridge construct that allows
+        This constructor is introduced as a bridge construct that allows
         for temporarily reusing the target configuration
         flags of the Mojo compiler.
 
@@ -60,10 +57,8 @@ struct MachineDefinition:
         comptime if arch != "":
             comptime info = get_gpu_info[arch]()
             comptime spec = DeviceSpec(arch, info)
-            comptime device_ref = DeviceRef(spec, 0, private=())
 
-            self._devices = [materialize[device_ref]()]
+            self._devices = [materialize[spec]()]
         else:
             comptime spec = DeviceSpec(arch, None)
-            comptime device_ref = DeviceRef(spec, 0, private=())
-            self._devices = [materialize[device_ref]()]
+            self._devices = [materialize[spec]()]

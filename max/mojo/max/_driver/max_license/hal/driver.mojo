@@ -14,17 +14,19 @@
 
 from .plugin import RawDriver
 from .plugin_spec import DriverPluginEntry
-from .device import Device, get_device_spec, get_machine_definition
+from .device import Device, get_device_spec
 from .status import HALError
+from ..machine import MachineDefinition
+
 from std.memory import ArcPointer
 from std.memory.arc_pointer import WeakPointer
 
 
 def _first_accelerator() -> Optional[Int64]:
-    var machine = get_machine_definition()
+    var machine = MachineDefinition(private=())
     for i in range(len(machine.devices())):
         ref device = machine.devices()[i]
-        if device.spec.info:
+        if device.info:
             # Currently, only accelerators have corresponding GPUInfo.
             # Once this turns into broader DeviceInfo, this should
             # instead check if `info.is_accelerator()`
