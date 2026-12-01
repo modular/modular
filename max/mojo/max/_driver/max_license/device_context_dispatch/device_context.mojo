@@ -263,9 +263,7 @@ def _accelerator_api_and_arch(device_id: Int) raises -> Tuple[String, String]:
     # either.
     if "/" in api or api.endswith(".so"):
         raise Error("the accelerator plugin has no API name: ", api)
-    var device = driver[].get_device_dynamic[Optional[Int64](0)](
-        Int64(device_id)
-    )
+    var device = driver[].get_device_dynamic[0](Int64(device_id))
     return (api, device[].arch())
 
 
@@ -724,12 +722,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     )
                 # The spec stays id 0 for typing; the runtime id picks the
                 # device.
-                hal_device = rebind[
-                    ArcPointer[_HALDevice[get_device_spec[0]()]]
-                ](
-                    hal_driver[].get_device_dynamic[Optional[Int64](0)](
-                        Int64(device_id)
-                    )
+                hal_device = hal_driver[].get_device_dynamic[0](
+                    Int64(device_id)
                 )
             var hal_context = hal_device[].get_context()
             var hal_stream = hal_context[].create_stream()
@@ -3482,9 +3476,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             var contexts = List[ArcPointer[Context[device_spec]]]()
             for i in range(count):
                 # Matches `__init__`'s lookup, so the contexts are shared.
-                var device = rebind[ArcPointer[_HALDevice[device_spec]]](
-                    driver[].get_device_dynamic[Optional[Int64](0)](Int64(i))
-                )
+                var device = driver[].get_device_dynamic[0](Int64(i))
                 # A non-vendor `.so` may lack the group; stay a no-op.
                 if not device[].extensions().supports_peer_access():
                     return

@@ -31,7 +31,7 @@ from std.memory import (
 )
 from std.memory.arc_pointer import WeakPointer
 
-from ..machine import MachineDefinition, DeviceSpec
+from ..machine import machine_definition_spec, DeviceSpec
 
 # Buffer size for string-valued device properties; must match
 # M_DRIVER_DEVICE_PROPERTY_MAX_LEN in SDK/include/HAL/M_driver_device.h.
@@ -42,25 +42,16 @@ comptime _DEVICE_PROPERTY_MAX_LEN = 256
 # Does not currently handle multiple accelerator architectures, but stubbed
 # in anyway. This should pull from machine topo and actually use the `device_id`.
 @doc_hidden
-def get_device_spec[
-    device_id: Int64,
-    machine: MachineDefinition = MachineDefinition(private=()),
-]() -> DeviceSpec:
+def get_device_spec[device_id: Int64]() -> DeviceSpec:
     # There isn't currently a way of telling the Mojo compiler
     # that multiple devices exist on the target machine.
     # To enable building out the stdlib constructs,
     # we map that down to assuming the device has an unbounded
     # number of accelerators with arch matching the value passed
     # to --target-accelerator.
-    comptime if device_id < 0:
-        comptime assert False, "Negative device indices are not supported"
-    elif len(machine.devices()) == 0:
-        comptime assert False, "Can't get device spec if no devices exist"
-    else:
-        # clamp the max idx so that for the default constructed
-        # case we get a spec for machines with N devices (now)
-        comptime idx = min(len(machine.devices()) - 1, Int(device_id))
-        return materialize[machine.devices()[idx]]()
+    comptime assert device_id >= 0, "Negative device indices are not supported"
+
+    return materialize[machine_definition_spec()]()
 
 
 @fieldwise_init

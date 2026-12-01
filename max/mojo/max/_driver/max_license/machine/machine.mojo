@@ -20,45 +20,14 @@ interconnects, etc), and associated data and metadata.
 
 from . import DeviceSpec
 from std.sys.info import _accelerator_arch
-from max.gpu.host.info import GPUInfo, get_gpu_info
+from max.gpu.host.info import get_gpu_info
 
 
-struct MachineDefinition:
-    """
-    Enumerates the computational capabilities of the
-    machine that is being compiled for and that the
-    application is being run on.
+def machine_definition_spec() -> DeviceSpec:
+    comptime arch = _accelerator_arch()
+    comptime if arch != "":
+        comptime info = get_gpu_info[arch]()
 
-    Fields within this should be considered const, with instances being a
-    _static_ description of the machine as it exists.
-    """
-
-    var _devices: List[DeviceSpec]
-
-    def devices(self) -> ref[self._devices] List[DeviceSpec]:
-        """Get the set of devices available to the metaprogram
-        in compiling for this machine.
-
-        Returns:
-            A reference to the list of devices within this machine.
-        """
-        return self._devices
-
-    @doc_hidden
-    def __init__(out self, *, private: Tuple[]):
-        """
-        This constructor is introduced as a bridge construct that allows
-        for temporarily reusing the target configuration
-        flags of the Mojo compiler.
-
-        IMPORTANT: This constructor should never be used by non-stdlib code.
-        """
-        comptime arch = _accelerator_arch()
-        comptime if arch != "":
-            comptime info = get_gpu_info[arch]()
-            comptime spec = DeviceSpec(arch, info)
-
-            self._devices = [materialize[spec]()]
-        else:
-            comptime spec = DeviceSpec(arch, None)
-            self._devices = [materialize[spec]()]
+        return DeviceSpec(arch, materialize[info]())
+    else:
+        return DeviceSpec(arch, None)

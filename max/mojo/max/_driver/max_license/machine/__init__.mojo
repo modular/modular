@@ -17,4 +17,4 @@ compilation info for computational resources on the current
 (native) or another (cross-compile) machine."""
 
 from .device import DeviceSpec
-from .machine import MachineDefinition
+from .machine import machine_definition_spec

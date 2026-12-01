@@ -151,9 +151,6 @@ trait HalKernelArgs(Deinitable, Movable):
     and hands them to the plugin's launcher, or to the queue's raw `execute`.
     """
 
-    comptime device_spec: DeviceSpec
-    """The device the arguments are encoded for."""
-
     comptime max_slots: Int
     """The capacity of the slot arrays `slots` and `slot_kinds` return."""
 
@@ -266,7 +263,6 @@ struct DenseKernelArgs[
         HostArgs: The types of the host-layout arguments that follow them.
     """
 
-    comptime device_spec = Self.spec
     comptime _Encoder = _SpecDeviceTypeEncoder[Self.spec]
     comptime _encoder_target = Self._Encoder.target()
 
