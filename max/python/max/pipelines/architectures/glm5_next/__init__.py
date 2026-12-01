@@ -17,5 +17,6 @@ DeepSeek V3.2 model.
 """
 
 from .arch import glm5_next_arch
+from .model_config import Glm5NextConfig
 
-__all__ = ["glm5_next_arch"]
+__all__ = ["Glm5NextConfig", "glm5_next_arch"]

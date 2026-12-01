@@ -50,6 +50,9 @@ from max.pipelines.architectures.gemma4.video_processor import (
 from max.pipelines.architectures.gemma4.vision_model.vision_spec import (
     gemma4_vision_metadata,
 )
+from max.pipelines.architectures.glm5_next.vision.artifact import (
+    glm5_next_media_layout,
+)
 from max.pipelines.architectures.hy_v4.image_processor import (
     HYV4VLImageProcessor,
 )
@@ -103,6 +106,40 @@ def _qwen3_5() -> VisionMetadata | None:
             vision_start_token_id=248_053,
             vision_end_token_id=248_054,
         )
+    )
+
+
+# `zai-org/GLM-5.3-Flash`'s `processor_config.json`, the keys MAX reads.
+_GLM5_NEXT_PROCESSOR_CONFIG = {
+    section: {
+        "merge_size": 2,
+        "temporal_patch_size": 2,
+        "patch_size": 14,
+        "min_image_tokens": 16,
+        "max_image_tokens": tokens,
+        "image_mean": [0.48145466, 0.4578275, 0.40821073],
+        "image_std": [0.26862954, 0.26130258, 0.27577711],
+    }
+    for section, tokens in (
+        ("image_processor", 8000),
+        ("video_processor", 240000),
+    )
+}
+
+
+def _glm5_next() -> VisionMetadata:
+    """The ids `zai-org/GLM-5.3-Flash`'s `config.json` states, at the
+    serving default of 8192 batch input tokens."""
+    return glm5_next_media_layout(
+        _config(
+            image_token_id=154_854,
+            image_start_token_id=154_830,
+            image_end_token_id=154_831,
+            video_start_token_id=154_832,
+            video_end_token_id=154_833,
+        ),
+        _GLM5_NEXT_PROCESSOR_CONFIG,
+        8192,
     )
 
 
@@ -169,6 +206,7 @@ def _hy_v4_vl() -> VisionMetadata | None:
 
 _CASES: dict[str, Callable[[], VisionMetadata | None]] = {
     "gemma4": _gemma4_31b,
+    "glm5_next": _glm5_next,
     "muse_glimmer": _muse_glimmer,
     "qwen3_5": _qwen3_5,
     "deepseek_v41": _deepseek_v41,

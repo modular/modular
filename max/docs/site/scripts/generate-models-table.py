@@ -363,6 +363,10 @@ def _derived_arch_row(
     if isinstance(multi_gpu, ast.Constant):
         row["multi_gpu_supported"] = bool(multi_gpu.value)
 
+    mach_only = extract_keyword_value(call, "mach_only")
+    if isinstance(mach_only, ast.Constant):
+        row["mach_only"] = bool(mach_only.value)
+
     return row
 
 
@@ -489,6 +493,11 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
         if isinstance(multi_gpu_node, ast.Constant):
             multi_gpu = bool(multi_gpu_node.value)
 
+        mach_only_node = extract_keyword_value(call, "mach_only")
+        mach_only = isinstance(mach_only_node, ast.Constant) and bool(
+            mach_only_node.value
+        )
+
         if name is None:
             continue
 
@@ -500,6 +509,7 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
             "input_modalities": input_modalities,
             "supported_encodings": supported_encodings,
             "multi_gpu_supported": multi_gpu,
+            "mach_only": mach_only,
         }
         results.append(base)
 
@@ -539,6 +549,11 @@ def filter_architectures(archs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
         # Exclude speculative decoding helpers (Eagle/NextN)
         if "Eagle" in name or "NextN" in name:
+            continue
+
+        # MAX Serve refuses a Mach-only architecture: only Mach serves it,
+        # from its export.
+        if arch.get("mach_only"):
             continue
 
         # Exclude ModuleV3 architectures from the public models table. They
