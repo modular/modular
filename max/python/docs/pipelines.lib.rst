@@ -138,6 +138,7 @@ Utilities
    :toctree: generated
    :template: autosummary/class.rst
 
+   FreeMemory
    HuggingFaceRepo
    MemoryPlan
    ModelManifest
