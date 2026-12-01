@@ -236,7 +236,7 @@ IREmitter::IREmitter(ASTDecl &declScope, OpBuilder builder,
   // valid.  We allow this so callers can construct one from a function without
   // having to worry about its throwability.
   if (raiseContext && raiseContext->isInvalid())
-    raiseContext = nullptr;
+    this->raiseContext = nullptr;
 }
 
 /// Create an IREmitter for a parameter context.
@@ -250,7 +250,7 @@ IREmitter::IREmitter(ASTDecl &declScope, ExprContext paramContext,
   // valid.  We allow this so callers can construct one from a function without
   // having to worry about its throwability.
   if (raiseContext && raiseContext->isInvalid())
-    raiseContext = nullptr;
+    this->raiseContext = nullptr;
 }
 
 /// Emit an error about use of a dynamic value (the expression) in a context
