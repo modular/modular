@@ -1212,11 +1212,18 @@ bool ASTType::containsUnmaterializableOrigins(SharedState &shared) const {
   for (auto o :
        shared.cachedOriginFinder.findOriginsIn(getCanonicalType(mlirType))) {
 
-    o = OriginType::stripMutCastAndRebind(o);
-
-    // Ignore field sensitivity.
-    while (auto field = dyn_cast<OriginFieldAttr>(o))
-      o = field.getBase();
+    // Only the root origin determines if it can exist at runtime
+    while (true) {
+      o = OriginType::stripMutCastAndRebind(o);
+      if (auto field = dyn_cast<OriginFieldAttr>(o))
+        o = field.getBase();
+      else if (auto interior = dyn_cast<InteriorOriginAttr>(o))
+        o = interior.getBase();
+      else if (auto subtree = dyn_cast<OriginSubtreeAttr>(o))
+        o = subtree.getBase();
+      else
+        break;
+    }
 
     // Actually global memory /can/ be materialized, so that it totally fine. We
     // allow AnyOriginAttr because it is the general "disable checking" origin.
@@ -1227,11 +1234,6 @@ bool ASTType::containsUnmaterializableOrigins(SharedState &shared) const {
 
     // We can materialize parametric origins from a caller.
     if (sugarIsa<ParamDeclRefAttr, ImplicitOriginRefAttr>(o))
-      continue;
-
-    // Ignore interior origins.
-    // FIXME: figure out their semantics.
-    if (sugarIsa<InteriorOriginAttr>(o))
       continue;
 
     // Otherwise, it is something we can't track.
