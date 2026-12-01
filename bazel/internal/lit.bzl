@@ -291,11 +291,12 @@ EOF
     )
 
     all_exec_properties = get_default_exec_properties(tags, gpu_constraints) | exec_properties
+    default_test_env = get_default_test_env(name, all_exec_properties)
     default_env = {
         "LIT_PRESERVES_TMP": "1",
         "MODULAR_LIT_TEST": "1",
         "ZERO_AR_DATE": "1",
-    } | GPU_TEST_ENV | runtime_sanitizer_env(preload = False) | get_default_test_env(all_exec_properties)
+    } | GPU_TEST_ENV | runtime_sanitizer_env(preload = False) | default_test_env.env
 
     extra_data = RUNTIME_SANITIZER_DATA
     default_args = ["--config-prefix=" + name]
@@ -306,7 +307,7 @@ EOF
         ],
         "toolchains": mojo_test_deps + [
             "//bazel/internal:current_gpu_toolchain",
-        ],
+        ] + default_test_env.toolchains,
         "data": data + tools + extra_data + mojo_test_deps + [
             litcfg,
             ":{}_lit_site_cfg_py".format(name),
@@ -342,7 +343,7 @@ EOF
         env = default_env | {"RUNS_ON_GPU": str("gpu" in tags)},
         toolchains = [
             "//bazel/internal:current_gpu_toolchain",
-        ],
+        ] + default_test_env.toolchains,
         tags = [
             "no-mypy",
             "validate-lit-features",
