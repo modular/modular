@@ -43,6 +43,7 @@ from std.sys.info import (
     bit_width_of,
     _is_amd_cdna,
     _cdna_4_or_newer,
+    _cdna_5_or_newer,
     _is_amd_rdna1,
     _is_amd_rdna2,
     _is_amd_rdna3,
@@ -876,6 +877,152 @@ struct AMDBufferResource(TrivialRegisterPassable):
             to_i32(vector_offset_bytes),
             to_i32(scalar_offset_bytes),
         )
+
+
+struct AMDBufferResourceAsync(TrivialRegisterPassable):
+    """AMD buffer resource whose LDS DMAs are asynchronous.
+
+    Wraps an `AMDBufferResource`. `load_to_lds` emits the async LDS DMA, whose
+    completion is tracked with `async_mark` and `wait_async_mark` rather than
+    alias scopes and hand-counted `s_waitcnt`. Use `resource` for register
+    loads and stores.
+    """
+
+    var resource: AMDBufferResource
+    """The wrapped buffer resource."""
+
+    @inline(.nodebug)
+    def __init__[
+        dtype: DType
+    ](
+        out self,
+        gds_ptr: Pointer[Scalar[dtype], ...],
+        num_records: Int = Int(UInt32.max),
+    ):
+        """Constructs the descriptor for a buffer in global memory.
+
+        Parameters:
+            dtype: Data type of the buffer elements.
+
+        Args:
+            gds_ptr: Pointer to the buffer in global memory.
+            num_records: Number of records in the buffer.
+        """
+        self.resource = AMDBufferResource(gds_ptr, num_records)
+
+    @inline(.nodebug)
+    def __init__(out self, resource: AMDBufferResource):
+        """Reuses the descriptor of an existing buffer resource.
+
+        Args:
+            resource: The buffer resource to wrap.
+        """
+        self.resource = resource
+
+    @inline(.nodebug)
+    def load_to_lds[
+        dtype: DType,
+        *,
+        width: Int = 1,
+        cache_policy: CacheOperation = CacheOperation.ALWAYS,
+    ](
+        self,
+        vector_offset: Int32,
+        shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...],
+        *,
+        scalar_offset: Int32 = 0,
+    ):
+        """Issues an asynchronous DMA from global memory to shared memory (LDS).
+
+        Lowers to `llvm.amdgcn.raw.buffer.load.async.lds`. LLVM does not track
+        the LDS write, so it inserts no wait before later LDS accesses: the
+        caller closes each group of DMAs with `async_mark()` and waits with
+        `wait_async_mark[n]()` before it reads the data, plus a workgroup
+        barrier when other waves read it. LLVM then computes the `vmcnt`,
+        counting every other VMEM operation issued in between.
+
+        Lane `l`'s data lands at `shared_ptr + l * width`. `shared_ptr` lowers
+        to M0, so it must be wave-uniform.
+
+        Parameters:
+            dtype: The dtype of the data to be loaded.
+            width: The SIMD vector width.
+            cache_policy: Cache operation policy controlling cache behavior at all levels.
+
+        Args:
+            vector_offset: Vector memory offset in elements (per thread).
+            shared_ptr: Shared memory address.
+            scalar_offset: Scalar memory offset in elements (shared across wave).
+        """
+        comptime bytes = size_of[dtype]() * width
+        _check_async_lds_dma[bytes]()
+        comptime aux = _cache_operation_to_amd_aux[cache_policy]()
+
+        var vector_offset_bytes = vector_offset * Int32(size_of[dtype]())
+        var scalar_offset_bytes = scalar_offset * Int32(size_of[dtype]())
+
+        # The `<4 x i32>` form, not `.ptr.`: building the `ptr addrspace(8)`
+        # operand from `desc` needs a stack round trip (addrspace 8 is
+        # non-integral), which LLVM can promote to dead per-thread LDS stores.
+        # TODO(KERN-3893): use a `rocdl` op once one exists, so `aux` is an
+        # attribute and not an SSA value.
+        llvm_intrinsic[
+            "llvm.amdgcn.raw.buffer.load.async.lds",
+            NoneType,
+            has_side_effect=True,
+        ](
+            self.resource.desc,
+            shared_ptr,
+            Int32(bytes),
+            vector_offset_bytes,
+            scalar_offset_bytes,
+            Int32(0),
+            Int32(aux),
+        )
+
+
+@inline(.nodebug)
+def global_load_to_lds_async[
+    dtype: DType, //, width: Int
+](
+    global_ptr: Pointer[Scalar[dtype], address_space=.global, ...],
+    shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...],
+):
+    """Issues an asynchronous DMA of one vector per lane from global memory to
+    shared memory (LDS).
+
+    The per-lane-address counterpart of `AMDBufferResourceAsync.load_to_lds`,
+    lowering to `llvm.amdgcn.global.load.async.lds`. Completion is tracked the
+    same way, with `async_mark` and `wait_async_mark`. Lane `l`'s data lands at
+    `shared_ptr + l * width`; `shared_ptr` lowers to M0 and must be
+    wave-uniform.
+
+    Parameters:
+        dtype: Element type of the source and the LDS destination.
+        width: Number of elements loaded by each lane.
+
+    Args:
+        global_ptr: This lane's source address.
+        shared_ptr: Wave-uniform LDS base; hardware adds the lane stride.
+    """
+    comptime bytes = size_of[dtype]() * width
+    _check_async_lds_dma[bytes]()
+    llvm_intrinsic[
+        "llvm.amdgcn.global.load.async.lds", NoneType, has_side_effect=True
+    ](global_ptr, shared_ptr, Int32(bytes), Int32(0), Int32(0))
+
+
+@inline(.always)
+def _check_async_lds_dma[bytes: Int]():
+    # gfx1250 has no VMEM-to-LDS loads; its async LDS loads are separate
+    # intrinsics.
+    comptime assert _is_amd_cdna() and not _cdna_5_or_newer(), (
+        "async LDS DMA is only supported on gfx9 CDNA GPUs (MI250X, MI300X,"
+        " MI355X)"
+    )
+    comptime assert bytes in (1, 2, 4) or (
+        bytes in (12, 16) and _cdna_4_or_newer()
+    ), "async LDS DMA moves 1, 2 or 4 bytes per lane, or 12 or 16 on gfx950"
 
 
 def _cache_operation_to_amd_aux[cache_policy: CacheOperation]() -> Int:

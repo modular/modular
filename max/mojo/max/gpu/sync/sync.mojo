@@ -427,6 +427,54 @@ def s_waitcnt_barrier[
     llvm_intrinsic["llvm.amdgcn.s.barrier", NoneType]()
 
 
+# LLVM's `SIInsertWaitcnts` tracks this many marks; past it, a wait turns
+# conservative.
+comptime _MAX_ASYNC_MARKS = 16
+
+
+@inline(.always)
+def async_mark[stage_mask: Int32 = 0]():
+    """Closes the group of async LDS DMAs this wave issued since the previous
+    mark.
+
+    Pairs with `wait_async_mark`. Groups complete in issue order.
+    See https://llvm.org/docs/AMDGPUAsyncOperations.html.
+
+    Parameters:
+        stage_mask: Stages the mark belongs to; 0 is every stage, so all
+            marks form one sequence.
+    """
+    comptime assert _is_amd_cdna(), "async_mark is only supported on AMD CDNA"
+    llvm_intrinsic["llvm.amdgcn.asyncmark", NoneType, has_side_effect=True](
+        stage_mask
+    )
+
+
+@inline(.always)
+def wait_async_mark[in_flight: Int, stage_mask: Int32 = 0]():
+    """Waits until at most `in_flight` async DMA groups are outstanding.
+
+    LLVM lowers this to an `s_waitcnt` whose count includes every VMEM
+    operation issued after the awaited group. The wait is per wave: add a
+    workgroup barrier before other waves read the data.
+
+    Parameters:
+        in_flight: Number of most recent `async_mark` groups that may still be
+            in flight.
+        stage_mask: Stages whose marks are counted; must match the masks
+            passed to `async_mark`.
+    """
+    comptime assert (
+        _is_amd_cdna()
+    ), "wait_async_mark is only supported on AMD CDNA"
+    comptime assert (
+        0 <= in_flight < _MAX_ASYNC_MARKS
+    ), "LLVM tracks at most 16 async marks; a larger count waits conservatively"
+    llvm_intrinsic[
+        "llvm.amdgcn.wait.asyncmark", NoneType, has_side_effect=True
+    ](Int16(in_flight), stage_mask)
+
+
 # ===-----------------------------------------------------------------------===#
 # CDNA5 counter waits, split barriers and wave priority
 # ===-----------------------------------------------------------------------===#
