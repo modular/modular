@@ -198,3 +198,19 @@ modular_py_test(
         requirement("numpy"),
     ],
 )
+
+modular_py_test(
+    name = "test_dflash2_fused_graph_cpu",
+    size = "medium",
+    srcs = ["test_dflash2_fused_graph_cpu.py"],
+    # The interpreter imports these ops lazily, so pydeps sees them as unused.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    deps = [
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/dtype",
+        "//max/python/max/pipelines/architectures/dflash2_qwen3_5_modulev3",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
+        requirement("transformers"),
+    ],
+)

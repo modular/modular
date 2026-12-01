@@ -634,6 +634,16 @@ class SupportedArchitecture:
             raise ValueError(
                 "DRAFT modules and draft registration must be declared together"
             )
+        if (
+            self.draft is not None
+            and self.draft.export_requires_checkpoint_width
+            and self.checkpoint_draft_width is None
+        ):
+            raise ValueError(
+                f"{self.name} sets export_requires_checkpoint_width "
+                "without checkpoint_draft_width; set checkpoint_draft_width"
+                " or drop the flag"
+            )
         if draft_cls is not None and not issubclass(
             draft_cls, (Module, GraphApiModule)
         ):

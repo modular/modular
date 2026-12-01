@@ -145,6 +145,7 @@ from ..module_registration import (
 from ..pipeline_parallel import PipelinedModel
 from ..pipeline_stage import PipelineStage
 from ..registration_draft import (
+    DraftRegistration,
     RegisteredDraftBuilder,
     default_target_hidden_states,
 )
@@ -173,6 +174,7 @@ __all__ = [
     "_UnifiedSpecDecodeModelMixin",
     "build_spec_graph",
     "extra_output_count",
+    "pairing_draft_architecture_name",
     "route_per_row_verify_layout_error",
     "route_verifies_per_row",
     "route_wires_head_score",
@@ -373,6 +375,23 @@ _EP_STARTS: dict[
 module (:func:`_builds_modulev3`)."""
 
 
+def pairing_draft_architecture_name(
+    target: SupportedArchitecture, method: str, draft_arch: str | None
+) -> str | None:
+    """Selects the draft architecture name for a target and method.
+
+    Args:
+        target: The selected target variant.
+        method: The speculative decoding method.
+        draft_arch: The architecture named by a separate draft checkpoint, if any.
+
+    Returns:
+        The explicit name, the target's default for the method, or ``None``
+        if neither is available.
+    """
+    return draft_arch or target.checkpoint_drafts.get(method)
+
+
 def _draft_architecture(
     target: SupportedArchitecture, method: str, draft_arch: str
 ) -> SupportedArchitecture | None:
@@ -436,6 +455,32 @@ def _encodes_in_batching(target: SupportedArchitecture) -> bool:
     )
 
 
+def _missing_draft_error(method: SpeculativeMethod, target: str) -> ValueError:
+    # The flag that names the draft differs per surface, so the message
+    # names the checkpoint, not the flag.
+    return ValueError(
+        f"Speculative method {method!r} requires a draft model checkpoint"
+        f" for target {target}."
+    )
+
+
+def _draft_method_mismatch_error(
+    draft_name: str, registered: SpeculativeMethod, requested: SpeculativeMethod
+) -> ValueError:
+    return ValueError(
+        f"Draft {draft_name} is registered for {registered!r},"
+        f" but you requested {requested!r}."
+    )
+
+
+def _unsupported_target_error(
+    method: SpeculativeMethod, target: str
+) -> ValueError:
+    return ValueError(
+        f"Target {target} does not build a fused module for {method!r}."
+    )
+
+
 def spec_decode_architecture(
     target: str,
     method: SpeculativeMethod | None,
@@ -444,20 +489,22 @@ def spec_decode_architecture(
 ) -> SupportedArchitecture | None:
     """Returns the fused architecture for a target and draft, if they pair.
 
-    A target pairs with a draft when a proposer runs the method and both
-    architectures' pipeline models build their modules. Without a draft
-    checkpoint, the draft is the one the target's checkpoint ships for the
-    method, if any. ``None`` otherwise, which leaves the pairing to the
-    legacy override chain.
+    Pairing requires a proposer for the method, compatible module builders
+    and a target the draft registration accepts. With no explicit draft, the
+    target checkpoint's draft for the method is used, if present.
+    Methods in
+    :data:`~max.pipelines.speculative.proposers.REGISTERED_DRAFT_METHODS`
+    require a serving target that can pair and a checkpoint that builds a
+    draft module. Such a checkpoint pairs only under its registered method.
+    Other methods without a draft return ``None`` to the legacy override chain.
 
     The fused architecture is the target's own, changed only where the
     unified graph differs: it takes images only where its target encodes
     them for a pairing, and refuses them otherwise, sizes one KV tree for the
-    target
-    and the draft and counts the draft's weights beside the target's, and
-    drafts at the width the draft checkpoint was trained for. It runs on
-    more than one device only where both architectures do, and is captured
-    as a device graph only where the draft's graph allows it. A target that
+    target and the draft, and uses the draft's width resolver when supplied.
+    It counts both architectures' weights and runs on multiple devices only
+    when both architectures support them. The draft determines whether the
+    fused graph supports device graph capture. A target that
     checkpoints a recurrent state serves with prefix caching off: the state
     checkpoints only at a page boundary, which a step's accepted drafts move
     past. A target that builds a ModuleV3 module pairs with a ModuleV3 draft
@@ -465,33 +512,102 @@ def spec_decode_architecture(
     target builds both, and takes images only through the vision cache. A
     batch's resident context is capped where either architecture requires
     it.
+
+    Raises:
+        ValueError: If a required draft or fused target is unavailable, the
+            draft and target are incompatible, or the requested and registered
+            methods differ while either requires a registered draft.
     """
     if (
         method is None
         or method not in proposers.SEQUENTIAL_METHODS | proposers.BLOCK_METHODS
     ):
         return None
-    # The target first, so a target that can't pair never imports its
-    # draft's architecture.
+    requires_registered_draft = method in proposers.REGISTERED_DRAFT_METHODS
     base = _target_architecture(target, prefer_module_v3, draft_arch)
+    can_build_pair = base is not None
     if base is None:
-        return None
+        # A missing verify adapter must not hide an incompatible draft.
+        selected = ARCH_LOOKUP.find(target, prefer_module_v3=prefer_module_v3)
+        if selected is not None and _registered_decoder(selected):
+            base = selected
     # A registered decoder pairs only as the variant serving selects: its
     # graph-API twin keeps its own speculative architectures until it pairs
     # too.
-    if _registered_decoder(base) and base is not ARCH_LOOKUP.find(
+    elif _registered_decoder(base) and base is not ARCH_LOOKUP.find(
         target, prefer_module_v3=prefer_module_v3
     ):
+        base = None
+    if base is None:
+        if requires_registered_draft:
+            if draft_arch is None:
+                raise _missing_draft_error(method, target)
+            raise _unsupported_target_error(method, target)
+        if draft_arch is not None:
+            draft = ARCH_LOOKUP.find(draft_arch)
+            if (
+                draft is not None
+                and draft.draft is not None
+                and draft.draft.method in proposers.REGISTERED_DRAFT_METHODS
+            ):
+                raise _draft_method_mismatch_error(
+                    draft.name, draft.draft.method, method
+                )
         return None
-    draft_arch = draft_arch or base.checkpoint_drafts.get(method)
+    draft_arch = pairing_draft_architecture_name(base, method, draft_arch)
     if draft_arch is None:
+        if requires_registered_draft:
+            raise _missing_draft_error(method, base.name)
         return None
     draft = _draft_architecture(base, method, draft_arch)
     if draft is None or not _builds_module(draft, GraphRole.DRAFT):
+        if requires_registered_draft:
+            raise ValueError(
+                f"Draft {draft_arch!r} is not a draft model for method"
+                f" {method!r}."
+            )
         return None
+    if requires_registered_draft and draft.draft is None:
+        raise ValueError(
+            f"Draft {draft.name} is not registered for method {method!r}."
+        )
     if draft.draft is not None and draft.draft.method != method:
+        if (
+            requires_registered_draft
+            or draft.draft.method in proposers.REGISTERED_DRAFT_METHODS
+        ):
+            raise _draft_method_mismatch_error(
+                draft.name, draft.draft.method, method
+            )
         return None
     modulev3 = _builds_modulev3(base)
+    if isinstance(draft.draft, DraftRegistration):
+        draft_modulev3 = issubclass(draft.modules[GraphRole.DRAFT], ModuleV3)
+        if draft_modulev3 != modulev3:
+            if not can_build_pair:
+                if requires_registered_draft:
+                    raise _unsupported_target_error(method, target)
+                return None
+            if draft.draft.pairs_with is None:
+                # A registration that names its targets reports the
+                # mismatch; the rest fall back to the legacy chain.
+                return None
+            api = "ModuleV3" if draft_modulev3 else "graph-API"
+            raise ValueError(
+                f"Draft {draft.name} cannot pair with target variant"
+                f" {base.name}. Select a {api} target."
+            )
+        if draft.draft.pairs_with is not None and not draft.draft.pairs_with(
+            base
+        ):
+            raise ValueError(
+                f"Draft {draft.name} does not pair with target {base.name}. "
+                "Select a target the draft registration accepts."
+            )
+    if not can_build_pair:
+        if requires_registered_draft:
+            raise _unsupported_target_error(method, target)
+        return None
     vision = _takes_images(base)
     # A target that encodes its images in its own batching reserves no
     # vision cache.
@@ -574,21 +690,16 @@ class _Pairing:
         assert speculative is not None
         method = speculative.speculative_method
         assert method is not None
-        target = _target_architecture(
-            target_arch,
-            pipeline_config.runtime.prefer_module_v3,
-            (
-                draft_model.huggingface_config.architectures[0]
-                if draft_model is not None
-                else None
-            ),
-        )
-        assert target is not None
         draft_arch = (
             draft_model.huggingface_config.architectures[0]
             if draft_model is not None
-            else target.checkpoint_drafts.get(method)
+            else None
         )
+        target = _target_architecture(
+            target_arch, pipeline_config.runtime.prefer_module_v3, draft_arch
+        )
+        assert target is not None
+        draft_arch = pairing_draft_architecture_name(target, method, draft_arch)
         assert draft_arch is not None
         draft = _draft_architecture(target, method, draft_arch)
         assert draft is not None
@@ -2439,7 +2550,8 @@ def _proposer(
     """Returns what drives the draft, one token a step or a block at a time.
 
     A target adapter's proposer runs the draft on the target's own state, so
-    it outranks a registered draft's ``create_proposer``, which is only a
+    it outranks a registered draft's proposer factory
+    (``create_proposer`` or ``create_config_aware_proposer``), which is only a
     fallback for a target without one. The method's own proposer runs when
     neither does.
     """
@@ -2457,14 +2569,24 @@ def _proposer(
     # its proposer, so a target adapter can't silently replace a registered
     # draft's.
     registration = draft_arch.draft
-    if proposer is None and registration and registration.create_proposer:
-        proposer = registration.create_proposer(
-            draft,
-            draft_config,
-            speculative=speculative,
-            takes_distributed_inputs=distributed,
-            target_text_config=huggingface_config.get_text_config(),
-        )
+    if proposer is None and registration is not None:
+        if registration.create_config_aware_proposer is not None:
+            proposer = registration.create_config_aware_proposer(
+                draft,
+                draft_config,
+                speculative=speculative,
+                takes_distributed_inputs=distributed,
+                target_text_config=huggingface_config.get_text_config(),
+                huggingface_config=huggingface_config,
+            )
+        elif registration.create_proposer is not None:
+            proposer = registration.create_proposer(
+                draft,
+                draft_config,
+                speculative=speculative,
+                takes_distributed_inputs=distributed,
+                target_text_config=huggingface_config.get_text_config(),
+            )
     if proposer is not None:
         return proposer
     if speculative.is_block_draft():

@@ -43,6 +43,7 @@ from .ragged_token_merger import (
 from .verify_budget import unverified_draft_placeholders
 
 __all__ = [
+    "TOPK_CANDIDATES_MAX",
     "accept_and_pick_next_tokens",
     "apply_overlap_bitmask",
     "broadcast_per_device",
@@ -51,12 +52,134 @@ __all__ = [
     "mask_padded_tail",
     "merge_tokens_and_host_offsets",
     "shift_corrected_tokens",
+    "topk_candidates",
 ]
 
 # The stream a side-stream bitmask copy runs on. Its host wait holds every
 # later launch on that stream until the grammar masks are published, so it
 # must not share stream 1, where expert-parallel MoE runs its shared expert.
 _BITMASK_STREAM_ID = 2
+
+# Keep each chunk within the warp kernel's stable tie-order limit.
+_TOPK_TIE_SPAN = 2048
+
+# The largest k the GPU path of ``topk_candidates`` selects.
+TOPK_CANDIDATES_MAX = 64
+
+
+def _stage_width(length: int) -> int:
+    """Prefers large divisors to keep the merge tree shallow."""
+    for width in range(_TOPK_TIE_SPAN, _TOPK_TIE_SPAN // 2, -1):
+        if length % width == 0:
+            return width
+    return 0
+
+
+def _topk_stage(
+    logits: TensorValue, k: int, width: int
+) -> tuple[TensorValue, TensorValue]:
+    """Keeps survivors in chunk order to preserve ties across chunks."""
+    lead = list(logits.shape[:-1])
+    chunks = int(logits.shape[-1]) // width
+    vals, loc = ops.top_k(logits.reshape([*lead, chunks, width]), k, axis=-1)
+    # Exhausted slots carry no score but can still index a merge gather.
+    if not logits.device.is_cpu():
+        loc = ops.max(loc, 0)
+    off = ops.constant(
+        [c * width for c in range(chunks)],
+        DType.int64,
+        device=logits.device,
+    ).reshape([1] * len(lead) + [chunks, 1])
+    flat: list[DimLike] = [*lead, chunks * k]
+    return vals.reshape(flat), (loc + off).reshape(flat)
+
+
+def _pad_to_span(value: TensorValue, fill_value: float) -> TensorValue:
+    """Pads the last axis up to the tie span with ``fill_value``."""
+    pad = (-int(value.shape[-1])) % _TOPK_TIE_SPAN
+    if pad == 0:
+        return value
+    return ops.pad(value, [0] * (2 * value.rank - 1) + [pad], value=fill_value)
+
+
+def _chunked_topk(
+    logits: TensorValue, k: int
+) -> tuple[TensorValue, TensorValue]:
+    """Merges staged top-k so every stage stays within the tie span."""
+    vocab = int(logits.shape[-1])
+    if vocab <= _TOPK_TIE_SPAN:
+        return ops.top_k(logits, k, axis=-1)
+    lead = len(logits.shape) - 1
+    width = _stage_width(vocab)
+    if width == 0:
+        logits = _pad_to_span(logits, float("-inf"))
+        width = _TOPK_TIE_SPAN
+    vals, ids = _topk_stage(logits, k, width)
+    while int(ids.shape[-1]) > _TOPK_TIE_SPAN:
+        length = int(ids.shape[-1])
+        width = _stage_width(length)
+        if width == 0:
+            # Pad scores and indices together so merge gathers stay aligned.
+            vals = _pad_to_span(vals, float("-inf"))
+            ids = _pad_to_span(ids, length)
+            width = _TOPK_TIE_SPAN
+        vals, pos = _topk_stage(vals, k, width)
+        ids = ops.gather_nd(ids, ops.unsqueeze(pos, -1), batch_dims=lead)
+    vals, pos = ops.top_k(vals, k, axis=-1)
+    if not vals.device.is_cpu():
+        pos = ops.max(pos, 0)
+    return vals, ops.gather_nd(ids, ops.unsqueeze(pos, -1), batch_dims=lead)
+
+
+def topk_candidates(
+    logits: TensorValue, k: int
+) -> tuple[TensorValue, TensorValue]:
+    """Selects distinct vocabulary ids by descending score and ascending id.
+
+    Args:
+        logits: Floating-point scores with a static last-axis vocabulary.
+        k: Number of entries to select from each row.
+
+    Returns:
+        Scores and int64 ids in vocabulary range. NaNs rank and return as
+        negative infinity, tied with negative infinities after finite scores.
+
+    Raises:
+        ValueError: If ``k`` falls outside the vocabulary bounds or exceeds
+            ``TOPK_CANDIDATES_MAX`` on a GPU.
+    """
+    vocab = int(logits.shape[-1])
+    if not 0 <= k <= vocab:
+        raise ValueError(f"Expected k between 0 and {vocab}, got {k}")
+    if k == 0:
+        empty = logits[..., :0]
+        return empty, empty.cast(DType.int64)
+
+    dead = float("-inf")
+    if logits.device.is_cpu():
+        scores = ops.where(ops.is_nan(logits), dead, logits)
+        if 2 * k > _TOPK_TIE_SPAN:
+            return ops.top_k(scores, k, axis=-1)
+        return _chunked_topk(scores, k)
+
+    if k > TOPK_CANDIDATES_MAX:
+        raise ValueError(
+            f"GPU top-k supports at most {TOPK_CANDIDATES_MAX} ids, got {k}"
+        )
+    scores = ops.where(ops.is_nan(logits), dead, logits)
+    values, ids = _chunked_topk(scores, k)
+
+    # The first k ids contain enough unused tokens to fill every exhausted slot.
+    slots = ops.range(0, k, dtype=DType.int64, device=logits.device)
+    unused = ~(scores[..., :k] > dead)
+    live_count = ops.sum((values > dead).cast(DType.int64))
+    unused_before = ops.cumsum(unused.cast(DType.int64), exclusive=True)
+    # Opposite ends keep discarded updates from overwriting selected ids.
+    dest = unused_before + ops.where(unused, live_count, 2 * k - 1 - slots)
+    filled = ops.scatter(
+        ops.concat([ids, ids], axis=-1), slots.broadcast_to(ids.shape), dest
+    )
+    return values, filled[..., :k]
 
 
 def broadcast_per_device(

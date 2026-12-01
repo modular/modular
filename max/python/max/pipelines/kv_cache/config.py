@@ -392,7 +392,8 @@ class KVCacheConfig(ConfigModel):
         description=(
             "Override the storage dtype of a hybrid model's recurrent state "
             "pools (SSM/linear-attention conv and recurrent state). The "
-            "architecture determines the default. An architecture that keeps "
+            "architecture, and for some pairings the selected speculative "
+            "method, determines the default. An architecture that keeps "
             "convolution history and recurrence in separate pools applies "
             "the override to recurrence only; one with a shared pool dtype "
             "applies it to both. Float32 storage preserves recurrent "

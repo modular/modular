@@ -32,6 +32,8 @@ from max.nn.kv_cache import KVCacheParams
 from max.pipelines.lib.config import SpeculativeConfig
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 
+from ..speculators_common.draft_config import config_get
+
 __all__ = [
     "DRAFT_SLIDING_WINDOW",
     "DFlash2Qwen3_5Config",
@@ -92,14 +94,8 @@ class Dflash2DraftHFConfig:
         return expected
 
 
-def _get(source: Any, name: str, default: Any = None) -> Any:
-    if isinstance(source, dict):
-        return source.get(name, default)
-    return getattr(source, name, default)
-
-
 def _required_int(dflash_config: Any, name: str) -> int:
-    value = _get(dflash_config, name)
+    value = config_get(dflash_config, name)
     if value is None:
         raise ValueError(
             f"DFlash2 draft HF config is missing ``dflash_config.{name}``."
@@ -117,20 +113,22 @@ def parse_dflash2_draft_hf_config(
             ``block_size``, or if it asks for an embedding/logit rescale this
             graph does not implement.
     """
-    dflash_config = _get(huggingface_config, "dflash_config")
+    dflash_config = config_get(huggingface_config, "dflash_config")
     if dflash_config is None:
         raise ValueError(
             "DFlash2 draft HF config is missing ``dflash_config``."
         )
     mask_token_id = _required_int(dflash_config, "mask_token_id")
-    target_layer_ids = _get(dflash_config, "target_layer_ids")
+    target_layer_ids = config_get(dflash_config, "target_layer_ids")
     if not isinstance(target_layer_ids, (list, tuple)) or not target_layer_ids:
         raise ValueError(
             "DFlash2 dflash_config.target_layer_ids must be a non-empty list"
             f" of ints, got {target_layer_ids!r}."
         )
-    block_size = _get(
-        dflash_config, "block_size", _get(huggingface_config, "block_size")
+    block_size = config_get(
+        dflash_config,
+        "block_size",
+        config_get(huggingface_config, "block_size"),
     )
     if block_size is None:
         raise ValueError(
@@ -139,16 +137,16 @@ def parse_dflash2_draft_hf_config(
             " its t-1 tap at block-local position 0 — so it cannot be supplied"
             " by a flag."
         )
-    num_target_layers = _get(
+    num_target_layers = config_get(
         dflash_config,
         "num_target_layers",
-        _get(huggingface_config, "num_target_layers"),
+        config_get(huggingface_config, "num_target_layers"),
     )
 
     # The reference multiplies the borrowed embedding and the borrowed head's
     # logits by these; this graph applies neither.
     for name in ("input_embedding_scale", "output_multiplier"):
-        scale = _get(dflash_config, name, 1.0)
+        scale = config_get(dflash_config, name, 1.0)
         if float(scale) != 1.0:
             raise ValueError(
                 f"DFlash2 draft declares dflash_config.{name}={scale}; this"

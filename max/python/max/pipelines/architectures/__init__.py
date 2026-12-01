@@ -140,6 +140,11 @@ def register_all_models() -> None:
             "DFlyHYV4VLDraftModel", ".hy_v4.dfly_arch", "hy_v4_dfly_draft_arch"
         ),
         _LazyArch(
+            "DSpineDraftModel_ModuleV3",
+            ".dspine_modulev3",
+            "dspine_modulev3_draft_arch",
+        ),
+        _LazyArch(
             "DFlashKimiK25DraftModel",
             ".dflash_kimi_k25",
             "dflash_kimi_k25_draft_arch",

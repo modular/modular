@@ -14,9 +14,11 @@ modular_py_test(
     name = "test_registered_draft",
     size = "medium",
     srcs = ["test_registered_draft.py"],
+    # The folded registered-only pin registers every architecture, which
+    # the registry imports lazily, by name.
     ignore_extra_deps = [
         "//max/python/max/pipelines",
-    ],
+    ] + ALL_ARCHITECTURES,
     deps = [
         "//max/python/max:tensor",
         "//max/python/max:tree",
@@ -27,12 +29,10 @@ modular_py_test(
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/eagle_llama3",
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
         requirement("numpy"),
-    ],
+    ] + ALL_ARCHITECTURES,
 )
 
 modular_py_test(
@@ -226,6 +226,59 @@ modular_py_test(
         "//max/python/max/pipelines/lib",
         requirement("numpy"),
     ],
+)
+
+_TOPK_TEST_DEPS = [
+    "//max/python/max/driver",
+    "//max/python/max/dtype",
+    "//max/python/max/engine",
+    "//max/python/max/graph",
+    "//max/python/max/pipelines/speculative",
+    requirement("numpy"),
+]
+
+modular_py_test(
+    name = "test_topk_candidates",
+    size = "large",
+    srcs = ["test_topk_candidates.py"],
+    args = [
+        "-k",
+        "'not gpu'",
+    ],
+    deps = _TOPK_TEST_DEPS,
+)
+
+# One served-shape case guards the GPU path in presubmit; the sweep target
+# below runs the rest postsubmit only, one graph compile per case.
+modular_py_test(
+    name = "test_topk_candidates_gpu",
+    size = "small",
+    srcs = ["test_topk_candidates.py"],
+    args = [
+        "-k",
+        "'test_matches_stable_argsort_on_gpu and served_vocab_at_limit'",
+    ],
+    gpu_constraints = ["//:has_gpu"],
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = _TOPK_TEST_DEPS,
+)
+
+modular_py_test(
+    name = "test_topk_candidates_gpu_sweep",
+    size = "small",
+    srcs = ["test_topk_candidates.py"],
+    args = [
+        "-k",
+        "'gpu and not served_vocab_at_limit'",
+    ],
+    gpu_constraints = ["//:has_gpu"],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "postsubmit",
+    ],
+    deps = _TOPK_TEST_DEPS,
 )
 
 modular_py_test(
