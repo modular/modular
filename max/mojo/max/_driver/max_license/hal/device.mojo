@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """HAL Device — a device retrieved from a Driver."""
 
+from std.sys.info import CompilationTarget
 from . import Context, Driver
 from .plugin import (
     RawDriver,
@@ -33,7 +34,6 @@ from std.memory.arc_pointer import WeakPointer
 
 from max.gpu.host.info import default_accelerator
 
-from ..machine import DeviceSpec
 
 # Buffer size for string-valued device properties; must match
 # M_DRIVER_DEVICE_PROPERTY_MAX_LEN in SDK/include/HAL/M_driver_device.h.
@@ -57,15 +57,14 @@ def get_device_spec[device_id: Int64]() -> type_of(default_accelerator()):
 
 
 @fieldwise_init
-struct Device[spec: DeviceSpec](Deinitable, Movable):
+struct Device[target: CompilationTarget](Deinitable, Movable):
     """A device retrieved from a Driver.
 
     Does not own the device handle — the plugin manages device lifetime
     internally. The Device is only valid while the parent Driver is alive.
 
     Parameters:
-        spec: The DeviceSpec that describes the architecture and other characteristics
-                of this device.
+        target: The compilation target of this device.
     """
 
     var _handle: DeviceHandle
@@ -74,7 +73,7 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
     var _self_ref: WeakPointer[Self]
     var id: Int64
 
-    comptime MaxPlugin = MaxPluginForTarget[Self.spec]
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
     comptime Extensions = Self.MaxPlugin.HalHooks.extensions
 
@@ -93,7 +92,7 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
 
     @doc_hidden
     def __init__(
-        out self: Device[Self.spec], driver: Driver, id: Int64
+        out self: Device[Self.target], driver: Driver, id: Int64
     ) raises HALError:
         self.id = id
 
@@ -146,8 +145,8 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
 
     def get_context(
         self,
-    ) raises HALError -> ArcPointer[Context[Self.spec]]:
-        return Context[Self.spec]._create(self)
+    ) raises HALError -> ArcPointer[Context[Self.target]]:
+        return Context[Self.target]._create(self)
 
     def get_attribute(self, attribute: Int32) raises HALError -> Int32:
         """Queries a numeric device attribute by its CUDA-style ID."""

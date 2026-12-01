@@ -50,12 +50,14 @@ trait DeviceMemoryHandle:
     """
 
     def memory_view[
-        target: CompilationTarget
-    ](self, context: Context[target]) raises HALError -> M_driver_memory_view:
+        context_target: CompilationTarget
+    ](
+        self, context: Context[context_target]
+    ) raises HALError -> M_driver_memory_view:
         """Returns the memory handle and byte range this handle refers to.
 
         Parameters:
-            target: The device the launch runs on.
+            context_target: The device the launch runs on.
 
         Args:
             context: The context of the queue the launch runs on.

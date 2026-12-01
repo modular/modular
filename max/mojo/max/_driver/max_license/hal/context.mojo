@@ -27,7 +27,6 @@ from .plugin import (
 from max._plugin import MaxPluginForTarget
 
 from .buffer import Buffer, BufferView
-from .device import DeviceSpec
 from .stream import Stream
 
 from .status import STATUS_SUCCESS, HALError
@@ -103,7 +102,7 @@ measure its free memory; mirrors `M_DRIVER_MEMORY_UNKNOWN`."""
 
 
 @fieldwise_init
-struct Context[device_spec: DeviceSpec](Deinitable, Movable):
+struct Context[target: CompilationTarget](Deinitable, Movable):
     """A context loaded on a specific device.
 
     Represents a runtime handle to an initialized
@@ -115,15 +114,15 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
     a Context.
 
     Parameters:
-        device_spec: The compilation target this context is set up for.
+        target: The compilation target this context is set up for.
     """
 
     var _handle: ContextHandle
-    var _device: ArcPointer[Device[Self.device_spec]]
+    var _device: ArcPointer[Device[Self.target]]
     var _raw: ArcPointer[RawDriver]
     var _self_ref: WeakPointer[Self]
 
-    comptime MaxPlugin = MaxPluginForTarget[Self.device_spec]
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
@@ -140,11 +139,9 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
     var _function_alias: Dict[_FunctionAlias, FunctionHandle]
     var _function_cache_lock: Pointer[Int64, MutUntrackedOrigin]
 
-    comptime _device_spec_target = Self.device_spec
-
     @staticmethod
     def _create(
-        out _self: ArcPointer[Self], device: Device[Self.device_spec]
+        out _self: ArcPointer[Self], device: Device[Self.target]
     ) raises HALError:
         _self = ArcPointer(Self(device))
         _self[]._self_ref = WeakPointer(downgrade=_self)
@@ -152,7 +149,7 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
     @doc_hidden
     def __init__(
         out self: Self,
-        ref device: Device[Self.device_spec],
+        ref device: Device[Self.target],
     ) raises HALError:
         self._device = device._self_ref.try_upgrade().value()
         # Points into the Arc'd `_device`, which keeps the extensions
@@ -323,18 +320,15 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
         fn_type: TrivialRegisterPassable,
         func: fn_type,
         *,
-        compile_options: StaticString = (
-            Self._device_spec_target.default_compile_options()
-        ),
+        compile_options: StaticString = (Self.target.default_compile_options()),
         link_options: StaticString = "",
-    ](self) -> CompiledFunctionInfo[fn_type, func, Self._device_spec_target,]:
-        comptime target = Self._device_spec_target
+    ](self) -> CompiledFunctionInfo[fn_type, func, Self.target,]:
         comptime emission_kind_id = _get_emission_kind_id[
             "object"
         ]().__mlir_index__()
 
         var offload = __mlir_op.`kgen.compile_offload`[
-            target_type=target._mlir_value,
+            target_type=Self.target._mlir_value,
             emission_kind=emission_kind_id,
             emission_option=_get_kgen_string[compile_options](),
             emission_link_option=_get_kgen_string[link_options](),
@@ -342,9 +336,9 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
             _type=_Info,
         ]()
 
-        return CompiledFunctionInfo[fn_type, func, target](
+        return CompiledFunctionInfo[fn_type, func, Self.target](
             asm=StaticString(offload.asm),
-            function_name=get_linkage_name[func, target=target](),
+            function_name=get_linkage_name[func, target=Self.target](),
             module_name=StaticString(offload.module_name),
             emission_kind="object",
         )
@@ -358,7 +352,7 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
         CompiledFunctionInfo[
             fn_type,
             func,
-            Self._device_spec_target,
+            Self.target,
         ],
     ]:
         var compiled_info = self._compile_inner[fn_type, func]()
@@ -373,7 +367,7 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
         """Loads a runtime bundle from pre-compiled binary bytes."""
         # Each plugin expects a specific file_type string. PTX text is
         # accepted by `cuModuleLoadDataEx` even when file_type="cubin".
-        comptime file_type = _bundle_file_type[Self._device_spec_target]()
+        comptime file_type = _bundle_file_type[Self.target]()
 
         var static_bundle = M_driver_static_bundle(
             mapped_data=M_driver_slice(
@@ -419,8 +413,8 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
 
     def create_queue(
         self,
-    ) raises HALError -> ArcPointer[Queue[Self.device_spec]]:
-        return Queue[Self.device_spec]._create(self)
+    ) raises HALError -> ArcPointer[Queue[Self.target]]:
+        return Queue[Self.target]._create(self)
 
     # ===-------------------------------------------------------------------===#
     # Stream operations
@@ -428,8 +422,8 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
 
     def create_stream(
         self,
-    ) raises HALError -> ArcPointer[Stream[Self.device_spec]]:
-        return Stream[Self.device_spec]._create(self)
+    ) raises HALError -> ArcPointer[Stream[Self.target]]:
+        return Stream[Self.target]._create(self)
 
     # ===-------------------------------------------------------------------===#
     # Memory operations
@@ -437,8 +431,8 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
 
     def alloc_sync(
         self, byte_size: UInt64
-    ) raises HALError -> Buffer[Self.device_spec]:
-        return Buffer[Self.device_spec](
+    ) raises HALError -> Buffer[Self.target]:
+        return Buffer[Self.target](
             _handle=self._raw[].alloc_sync(self._handle, byte_size),
             byte_size=byte_size,
             is_host_pinned=False,
@@ -446,13 +440,13 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
             _extensions=self._extensions,
         )
 
-    def free_sync(self, var mem: Buffer[Self.device_spec]) raises HALError:
+    def free_sync(self, var mem: Buffer[Self.target]) raises HALError:
         self._raw[].free_sync(self._handle, mem._handle)
 
     def alloc_host_pinned(
         self, byte_size: UInt64
-    ) raises HALError -> Buffer[Self.device_spec]:
-        return Buffer[Self.device_spec](
+    ) raises HALError -> Buffer[Self.target]:
+        return Buffer[Self.target](
             _handle=self._raw[].alloc_pinned(self._handle, byte_size),
             byte_size=byte_size,
             is_host_pinned=True,
@@ -460,14 +454,12 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
             _extensions=self._extensions,
         )
 
-    def free_host_pinned(
-        self, var mem: Buffer[Self.device_spec]
-    ) raises HALError:
+    def free_host_pinned(self, var mem: Buffer[Self.target]) raises HALError:
         self._raw[].free_pinned(self._handle, mem._handle)
 
     def wrap_memory(
         self, address: UInt64, byte_size: UInt64, owning: Bool = False
-    ) raises HALError -> Buffer[Self.device_spec]:
+    ) raises HALError -> Buffer[Self.target]:
         """Wraps an existing device memory region in a Buffer.
 
         With `owning=False` (the default) the region is externally owned:
@@ -478,7 +470,7 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
         which is only valid for an address that came from this plugin's
         own allocator (e.g. one released with `unwrap_memory`).
         """
-        return Buffer[Self.device_spec](
+        return Buffer[Self.target](
             _handle=self._raw[].wrap_memory(
                 self._handle, address, byte_size, owning
             ),
@@ -488,9 +480,7 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
             _extensions=self._extensions,
         )
 
-    def unwrap_memory(
-        self, mem: Buffer[Self.device_spec]
-    ) raises HALError -> UInt64:
+    def unwrap_memory(self, mem: Buffer[Self.target]) raises HALError -> UInt64:
         """Releases ownership of the region under `mem`, returning its address.
 
         After this call the buffer is non-owning — freeing it releases
@@ -500,16 +490,14 @@ struct Context[device_spec: DeviceSpec](Deinitable, Movable):
         return self._raw[].unwrap_memory(self._handle, mem._handle)
 
     def memory_get_address(
-        self, mem: Buffer[Self.device_spec]
+        self, mem: Buffer[Self.target]
     ) raises HALError -> UInt64:
         """Get the GPU address of a device memory allocation."""
         return self._raw[].get_memory_property["address", UInt64](mem._handle)
 
     def memory_get_host_address[
         mut: Bool, //, origin: Origin[mut=mut]
-    ](self, mem: Buffer[Self.device_spec]) raises HALError -> Pointer[
-        UInt8, origin
-    ]:
+    ](self, mem: Buffer[Self.target]) raises HALError -> Pointer[UInt8, origin]:
         """Get a host-dereferenceable pointer to a host-accessible allocation.
 
         Host-accessible memory is any allocation on a host (CPU) device and

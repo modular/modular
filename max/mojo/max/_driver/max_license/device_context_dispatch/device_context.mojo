@@ -441,7 +441,14 @@ struct _HALDeviceContext[target: CompilationTarget = default_accelerator()](
     """DeviceContext type whose compilation target is not statically known."""
 
     comptime device_spec = get_device_spec[0]()
-    """`DeviceSpec` describing the device this context targets."""
+    """The `CompilationTarget` of the build's accelerator, whatever
+    `Self.target` is.
+
+    This is always the accelerator, so a CPU context also gets the
+    accelerator plugin's hooks through it.
+
+    TODO: Remove this alias and use `Self.target` instead.
+    """
 
     var _driver: ArcPointer[Driver]
     var _device: ArcPointer[_HALDevice[Self.device_spec]]

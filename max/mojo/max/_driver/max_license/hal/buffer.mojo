@@ -15,7 +15,6 @@
 from std.sys.info import CompilationTarget
 from .plugin import M_driver_memory_view, MemoryHandle
 from max._plugin import MaxPluginForTarget
-from .device import DeviceSpec
 from .context import Context
 from .kernel_args import DeviceMemoryHandle
 from .status import STATUS_INVALID_ARG, HALError
@@ -48,12 +47,14 @@ struct BufferView(Copyable, DeviceMemoryHandle, Movable):
         return self._view.size
 
     def memory_view[
-        target: CompilationTarget
-    ](self, context: Context[target]) raises HALError -> M_driver_memory_view:
+        context_target: CompilationTarget
+    ](
+        self, context: Context[context_target]
+    ) raises HALError -> M_driver_memory_view:
         """Returns the allocation and byte range this view covers.
 
         Parameters:
-            target: The device the launch runs on.
+            context_target: The device the launch runs on.
 
         Args:
             context: The context of the queue the launch runs on, which must
@@ -77,7 +78,7 @@ struct BufferView(Copyable, DeviceMemoryHandle, Movable):
 
 
 @fieldwise_init
-struct Buffer[device_spec: DeviceSpec](DeviceMemoryHandle, Movable):
+struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     """A memory allocation tied to the context it was allocated from.
 
     Tracks the allocation handle, its byte size, its residency, and a strong
@@ -89,7 +90,7 @@ struct Buffer[device_spec: DeviceSpec](DeviceMemoryHandle, Movable):
     obtain a queue for synchronous transfers.
 
     Parameters:
-        device_spec: The compilation target whose memory this buffer lives on.
+        target: The compilation target whose memory this buffer lives on.
     """
 
     # TODO(Sawyer): decide Buffer ownership. Currently leaks unless the user
@@ -99,9 +100,9 @@ struct Buffer[device_spec: DeviceSpec](DeviceMemoryHandle, Movable):
     var _handle: MemoryHandle
     var byte_size: UInt64
     var is_host_pinned: Bool
-    var _context: ArcPointer[Context[Self.device_spec]]
+    var _context: ArcPointer[Context[Self.target]]
 
-    comptime MaxPlugin = MaxPluginForTarget[Self.device_spec]
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
@@ -150,12 +151,14 @@ struct Buffer[device_spec: DeviceSpec](DeviceMemoryHandle, Movable):
         return self._context[]._device[].id
 
     def memory_view[
-        target: CompilationTarget
-    ](self, context: Context[target]) raises HALError -> M_driver_memory_view:
+        context_target: CompilationTarget
+    ](
+        self, context: Context[context_target]
+    ) raises HALError -> M_driver_memory_view:
         """Returns a view over the whole allocation.
 
         Parameters:
-            target: The device the launch runs on.
+            context_target: The device the launch runs on.
 
         Args:
             context: The context of the queue the launch runs on, which must

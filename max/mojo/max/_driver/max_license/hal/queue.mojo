@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+from std.sys.info import CompilationTarget
 from .plugin import (
     RawDriver,
     OutParam,
@@ -24,7 +25,6 @@ from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
-from .device import DeviceSpec
 from .status import (
     STATUS_INVALID_ARG,
     STATUS_SUCCESS,
@@ -60,19 +60,19 @@ from .kernel_args import _is_kernel_arg
 
 
 @fieldwise_init
-struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
+struct Queue[target: CompilationTarget](Deinitable, Movable):
     """A command queue bound to a context.
 
     Parameters:
-        device_spec: The compilation target this queue is set up for.
+        target: The compilation target this queue is set up for.
     """
 
     var _handle: QueueHandle
     var _raw: ArcPointer[RawDriver]
-    var _context: ArcPointer[Context[Self.device_spec]]
+    var _context: ArcPointer[Context[Self.target]]
     var _self_ref: WeakPointer[Self]
 
-    comptime MaxPlugin = MaxPluginForTarget[Self.device_spec]
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
@@ -80,15 +80,15 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
 
     @staticmethod
     def _create(
-        out _self: ArcPointer[Self], context: Context[Self.device_spec]
+        out _self: ArcPointer[Self], context: Context[Self.target]
     ) raises HALError:
         _self = ArcPointer(Self(context))
         _self[]._self_ref = WeakPointer(downgrade=_self)
 
     @doc_hidden
     def __init__(
-        out self: Queue[Self.device_spec],
-        ref context: Context[Self.device_spec],
+        out self: Queue[Self.target],
+        ref context: Context[Self.target],
     ) raises HALError:
         self._self_ref = WeakPointer[Self]()
         self._context = context._self_ref.try_upgrade().value()
@@ -231,7 +231,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
-        # TODO(DRIV-4): Get the hooks from `Self.device_spec`. Until each
+        # TODO(DRIV-4): Get the hooks from `Self.target`. Until each
         # device has its own spec, a CPU context's queue has device 0's spec,
         # which names the accelerator's plugin, so the caller passes the hooks
         # of its own target.
@@ -664,8 +664,8 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
     def copy(
         self,
         *,
-        dst: Buffer[Self.device_spec],
-        src: Buffer[Self.device_spec],
+        dst: Buffer[Self.target],
+        src: Buffer[Self.target],
     ) raises HALError:
         """Enqueues a buffer-to-buffer copy of `src` into the front of `dst`.
 
