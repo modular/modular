@@ -14,7 +14,7 @@
 // CHECK: var [[A:var[_0-9]+]] = _MoggShapeTensorArg[DType.float32, type_of([[A_LAYOUT]]), 1, False]({{.*}}unsafe_dangling(){{.*}}, [[A_LAYOUT]])
 // CHECK: var [[B_LAYOUT:var[_0-9]+]] = layout.row_major([[B_SHAPE]])
 // CHECK: var [[B:var[_0-9]+]] = _MoggShapeTensorArg[DType.int32, type_of([[B_LAYOUT]]), 1, False]({{.*}}, [[B_LAYOUT]])
-// CHECK: var [[SIZE:var[_0-9]+]] = {{.*}}shape_func_result(std.utils.IndexList[1]({{.*}}WorkspaceExecute.workspace_size([[A]], [[B]])))
+// CHECK: var [[SIZE:var[_0-9]+]] = {{.*}}shape_func_result(layout.Coord(Scalar[DType.int]({{.*}}WorkspaceExecute.workspace_size([[A]], [[B]]))))
 // CHECK: return [[SIZE]]
 
 mogg.func @workspace_execute private (%d: !mogg.dim, %ctx: !mogg.context) -> !mogg.shape_func_result<1> attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "cpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mogg.invoke_workspace_size">>} {
@@ -53,7 +53,7 @@ mogg.func @workspace_empty_tuple private (%ctx: !mogg.context) -> !mogg.shape_fu
 // `workspace_size` gets the kernel's parameters.
 
 // CHECK-LABEL: def workspace_param(
-// CHECK: shape_func_result(std.utils.IndexList[1]({{.*}}WorkspaceParam.workspace_size[factor = 3](
+// CHECK: shape_func_result(layout.Coord(Scalar[DType.int]({{.*}}WorkspaceParam.workspace_size[factor = 3](
 mogg.func @workspace_param private (%ctx: !mogg.context) -> !mogg.shape_func_result<1> attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "cpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mogg.invoke_workspace_size">>} {
   %x = mogg.shape.create() <shape = #mosh<ape[4]> : !mosh.ape>
   %size = mogg.call.workspace_size @WorkspaceStubs.workspace_kernels.WorkspaceParam[factor = 3 : index](%x) [!mo.tensor<[4], f32>]

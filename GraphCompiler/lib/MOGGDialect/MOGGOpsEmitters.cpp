@@ -3609,7 +3609,8 @@ LogicalResult CallShapeOp::emitMojo(EmitMojoState &state) {
   return success();
 }
 
-//   var size = IndexList[1](Kernel[...].workspace_size[...](tensor0, ...))
+//   var size = Coord(Scalar[DType.int](
+//       Kernel[...].workspace_size[...](tensor0, ...)))
 LogicalResult CallWorkspaceSizeOp::emitMojo(EmitMojoState &state) {
   KernelDeclAdaptor adaptor(state.registry.lookupKernelBySymName(getCallee()));
   ArrayRef<KernelDeclOperandAdaptor> arguments =
@@ -3671,7 +3672,8 @@ LogicalResult CallWorkspaceSizeOp::emitMojo(EmitMojoState &state) {
     return failure();
   // The size is a shape of rank 1, which `mogg.shape_result.__getitem__`
   // indexes.
-  MojoValue shape = kStructIndexList["1"]({(*workspaceSize)(operands)});
+  MojoValue scalarInt = scalarOfDType(kStructDType.get(kEnumDTypeInt));
+  MojoValue shape = kStructCoord({scalarInt({(*workspaceSize)(operands)})});
   state.setMojoValueFor(getResult(),
                         state.file->var(kFnShapeFuncResult({shape})));
   state.genAllKeepAliveStatements();
