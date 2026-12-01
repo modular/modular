@@ -1399,7 +1399,7 @@ def MAP_ReshapeIndexOp : MAP_Op<"index.reshape", [
   DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["flatten", "getOutputLayout"]>,
   Pure,
   DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, [
-    "createStridedView", "mapLoopDims"]>,
+    "createStridedView", "mapLoopDims", "requiresContiguousSource"]>,
   DeclareOpInterfaceMethods<MAP_DynamicShapeIndexOpInterface>,
   DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
 ]> {

@@ -404,6 +404,9 @@ Value ReshapeIndexOp::createStridedView(OpBuilder &builder, Value tensor,
                                  tensor);
 }
 
+// The view assumes row-major storage.
+bool ReshapeIndexOp::requiresContiguousSource() { return true; }
+
 Value TransposeIndexOp::createStridedView(OpBuilder &builder, Value tensor,
                                           const IRMapping &outerValues) {
   auto inputTy = M::MO::castFromTensorLike(tensor.getType());

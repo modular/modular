@@ -71,12 +71,43 @@ bool transitivelyFeedsStore(IndexTransformOpInterface op) {
       .wasInterrupted();
 }
 
-// Length of the leading run of `chain` that does not feed a store. Feeding a
-// store is monotonic toward the loop index, so the hoistable ops are a prefix.
+// Whether `op` lowers to MOGG inside the closure, so it can stay there.
+bool lowersInClosure(IndexTransformOpInterface op) {
+  return isa<LowerableToMOGGInterface>(*op);
+}
+
+// Whether `op`'s strided view would read a source that isn't contiguous: it
+// needs one, and a view hoisted before it (`hoisted`) isn't.
+bool readsNonContiguousSource(IndexTransformOpInterface op,
+                              ArrayRef<IndexTransformOpInterface> hoisted) {
+  return op.requiresContiguousSource() &&
+         !llvm::all_of(hoisted, [](IndexTransformOpInterface view) {
+           return view.requiresContiguousSource();
+         });
+}
+
+// Length of the leading run of `chain` that hoists into views. Feeding a store
+// is monotonic toward the loop index, so the run stops at the first op that
+// does. It also stops at an op whose view needs a contiguous source over a
+// view that isn't one, such as a reshape over a broadcast. That op and the
+// ops below it, toward the loop index, stay in the closure, which works when
+// they all lower there:
+//
+//   load %t[broadcast(reshape(%i))]  =>  %v = broadcast.stride(%t)
+//                                        load %v[reshape(%i)]
+//
+// TODO(GEX-3346): when an op below it can't lower in the closure (a slice under
+// the reshape), the reshape still hoists over the non-contiguous view and
+// reads the wrong elements. Fix it when such a chain shows up: materialize the
+// view, or lower the other index ops in the closure.
 size_t hoistablePrefixLen(ArrayRef<IndexTransformOpInterface> chain) {
   size_t n = 0;
-  while (n < chain.size() && !transitivelyFeedsStore(chain[n]))
+  while (n < chain.size() && !transitivelyFeedsStore(chain[n])) {
+    if (readsNonContiguousSource(chain[n], chain.take_front(n)) &&
+        llvm::all_of(chain.drop_front(n), lowersInClosure))
+      break;
     ++n;
+  }
   return n;
 }
 
@@ -180,9 +211,10 @@ struct LoopInvariantViewMotionPass
     if (liftResult.wasInterrupted())
       return signalPassFailure();
 
-    // Invariant: only store-feeding index-transform ops remain.
+    // Invariant: only index-transform ops that feed a store or lower inside
+    // the closure remain.
     WalkResult invariant = graphOp.walk([&](IndexTransformOpInterface op) {
-      if (transitivelyFeedsStore(op))
+      if (transitivelyFeedsStore(op) || lowersInClosure(op))
         return WalkResult::advance();
       op.emitError(
           "LoopInvariantViewMotion: an index-transform op survived hoisting "

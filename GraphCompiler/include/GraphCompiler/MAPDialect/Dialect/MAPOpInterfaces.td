@@ -297,6 +297,12 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
       "return $_op.getSpec().getSignature();"
     >,
     InterfaceMethod<
+      "Returns whether `createStridedView` needs a contiguous `tensor`. Such a "
+      "view is contiguous itself, so a chain of these views stays valid.",
+      "bool", "requiresContiguousSource", (ins), [{}],
+      "return false;"
+    >,
+    InterfaceMethod<
       [{Tracks which loop dimension each coordinate of an index is.
 
         `dims[k]` is the loop dimension coordinate `k` of `getIndex()` equals,
