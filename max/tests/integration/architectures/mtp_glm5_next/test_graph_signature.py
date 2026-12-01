@@ -260,6 +260,14 @@ def _ring() -> str:
     return "kda_verify_ring"
 
 
+def _fold() -> str:
+    """The rollback's fold op: on NVIDIA it reads each layer's conv input
+    copy in place, so the graph stacks none."""
+    if accelerator_api() == "cuda":
+        return "kda_state_fold_layers"
+    return "kda_state_fold"
+
+
 def _prefill_conv() -> str:
     """The draft-free prefill's conv op: on NVIDIA it also writes the bf16 q,
     k and v ``kda_chunk`` takes."""
@@ -283,7 +291,7 @@ def test_the_verify_records_every_kda_layer_into_the_ring(fused: str) -> None:
     assert _symbol_count(fused, _ring()) == NUM_KDA
     assert _symbol_count(fused, "kda_decode") == 0
     # One launch per device folds every layer.
-    assert _symbol_count(fused, "kda_state_fold") == 1
+    assert _symbol_count(fused, _fold()) == 1
 
 
 @pytest.mark.parametrize("servable", [True, False])
@@ -314,7 +322,7 @@ def test_the_rollback_folds_the_conv_windows_in_the_folds_launch(
     fused: str,
 ) -> None:
     """Checks the rollback holds one fold op and no per-layer conv replay."""
-    assert _symbol_count(fused, "kda_state_fold") == 1
+    assert _symbol_count(fused, _fold()) == 1
     # The forward's conv ops are all the graph holds; a per-layer replay in
     # the roll-forward would add a conv-verify op for every layer. On NVIDIA
     # the forward holds none.

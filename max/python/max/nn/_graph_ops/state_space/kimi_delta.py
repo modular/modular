@@ -2537,12 +2537,13 @@ def kda_state_fold(
 
     Given ``conv_pool``, ``conv_row_ids`` and ``qkv_windows``, the same launch
     also places every request's conv window at its accepted length from
-    ``qkv_windows``, the conv inputs the verify captured. The windows are
-    stacked into one tensor here, one graph op for every layer; at a verify
-    width of zero that stack still runs, copying windows the verify left
-    unwritten, and nothing reads the result. Given none of the three, the
-    launch folds the ring only and leaves the conv pool to the caller, which
-    is what a rollback that replays the conv itself does.
+    ``qkv_windows``, the conv inputs the verify captured. On NVIDIA the launch
+    reads each layer's capture where the verify wrote it. Elsewhere the
+    windows are stacked into one tensor here, one graph op for every layer;
+    at a verify width of zero that stack still runs, copying windows the
+    verify left unwritten, and nothing reads the result. Given none of the
+    three, the launch folds the ring only and leaves the conv pool to the
+    caller, which is what a rollback that replays the conv itself does.
 
     ``num_accepted[b]`` must not exceed the row's length in ``row_offsets``:
     past it the ring holds no record of this verify. The kernel clamps a
@@ -2637,8 +2638,9 @@ def kda_state_fold(
         raise ValueError(
             "kda_state_fold's conv windows must share one shape and device"
         )
+    in_place = accelerator_api() == "cuda"
     ops.inplace_custom(
-        "kda_state_fold",
+        "kda_state_fold_layers" if in_place else "kda_state_fold",
         state_pool.device,
         [
             state_pool,
@@ -2649,7 +2651,7 @@ def kda_state_fold(
             row_offsets.cast(DType.uint32),
             conv_pool,
             conv_row_ids.cast(DType.uint32),
-            ops.stack(windows, axis=0),
+            *(windows if in_place else [ops.stack(windows, axis=0)]),
             (
                 stride
                 if stride is not None
