@@ -784,6 +784,18 @@ static ErrorOrSuccess verifyMatchingSplitShapes(ArrayRef<TensorValue> outputs,
   return success();
 }
 
+// A reduction over no axis would need `count` and `m2` as constants, so it's
+// rejected rather than folded. `count` is exact only in f32 or f64.
+LogicalResult ReduceMeanVarOp::verify() {
+  ErrorOr<int64_t> axis = getReductionAxis(getInput(), getResultTypes());
+  if (axis.isError())
+    return emitOpError() << axis.getError();
+  DType dtype = getInput().getType().getDtype();
+  if (dtype != DType::f32 && dtype != DType::f64)
+    return emitOpError("results must be f32 or f64");
+  return success();
+}
+
 LogicalResult SplitOp::verify() {
   SmallVector<TensorValue> tensors;
   tensors.emplace_back(getInput());

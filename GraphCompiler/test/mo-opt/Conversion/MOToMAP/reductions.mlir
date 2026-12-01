@@ -67,10 +67,14 @@ mo.graph @argMax(%x: !mo.tensor<[4, 16], bf16>) -> (!mo.tensor<[4, 1], bf16>, !m
   mo.output %v, %i : !mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], si64>
 }
 
-// CHECK-LABEL: mo.graph @welford
-// CHECK:       map.iter.reduce @builtin_kernels.monoids.Welford index ({{.*}}: !map.index<2>) -> (f32, f32, f32) {
-// CHECK-COUNT-3: map.store
-mo.graph @welford(%x: !mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>) {
-  %count, %mean, %m2 = mo.custom [symbol = "reduction.mean_var.tmp", device = #M.device_ref<"cpu", 0>](%x) : (!mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>)
+// CHECK-LABEL: mo.graph @meanVar
+// CHECK:       %[[R:.*]]:3 = map.iter.rowwise<[4, 16], axis = 1>
+// CHECK:       %[[COUNT:.*]], %[[MEAN:.*]], %[[M2:.*]] = map.iter.reduce @builtin_kernels.monoids.Welford index ({{.*}}: !map.index<2>) -> (f32, f32, f32) {
+// CHECK:       map.store %{{.*}}[%{{.*}}] = %[[COUNT]]
+// CHECK-NEXT:  map.store %{{.*}}[%{{.*}}] = %[[MEAN]]
+// CHECK-NEXT:  map.store %{{.*}}[%{{.*}}] = %[[M2]]
+// CHECK:       mo.output %[[R]]#0, %[[R]]#1, %[[R]]#2
+mo.graph @meanVar(%x: !mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>) {
+  %count, %mean, %m2 = mo.reduce.mean_var(%x) : (!mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>)
   mo.output %count, %mean, %m2 : !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>
 }

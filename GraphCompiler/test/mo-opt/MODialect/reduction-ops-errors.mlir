@@ -71,3 +71,21 @@ mo.graph @rms_norm_weight_rank(%x: !mo.tensor<[8, 128], f32>, %w: !mo.tensor<[1,
   %y = mo.composite.reduce.rms_norm(%x, %w) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = false} : (!mo.tensor<[8, 128], f32>, !mo.tensor<[1, 128], f32>) -> !mo.tensor<[8, 128], f32>
   mo.output %y : !mo.tensor<[8, 128], f32>
 }
+
+// -----
+
+// COM: A mean_var over no axis isn't folded away as an identity.
+mo.graph @mean_var_no_reduced_dim(%input: !mo.tensor<[4, 1], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>) {
+  // expected-error @below {{'mo.reduce.mean_var' op must turn exactly one input dimension into 1}}
+  %count, %mean, %m2 = mo.reduce.mean_var(%input) : (!mo.tensor<[4, 1], f32>) -> (!mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>)
+  mo.output %count, %mean, %m2 : !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>, !mo.tensor<[4, 1], f32>
+}
+
+// -----
+
+// COM: `count` is exact only in f32 or f64.
+mo.graph @mean_var_bf16(%input: !mo.tensor<[4, 8], bf16>) -> (!mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>) {
+  // expected-error @below {{'mo.reduce.mean_var' op results must be f32 or f64}}
+  %count, %mean, %m2 = mo.reduce.mean_var(%input) : (!mo.tensor<[4, 8], bf16>) -> (!mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>)
+  mo.output %count, %mean, %m2 : !mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>, !mo.tensor<[4, 1], bf16>
+}

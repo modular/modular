@@ -236,7 +236,7 @@ struct OnlineLogSumExp[
 # ===-----------------------------------------------------------------------===#
 
 
-@extensibility.register("reduction.mean_var.tmp")
+@extensibility.register("mo.reduce.mean_var")
 struct Welford[
     dtype: DType,
     W: Int = 1,

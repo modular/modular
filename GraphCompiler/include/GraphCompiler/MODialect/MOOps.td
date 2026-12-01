@@ -2176,6 +2176,39 @@ def MO_ReduceMaxOp : MO_ImplicitAxisReductionOp<"reduce.max"> {
   }];
 }
 
+def MO_ReduceMeanVarOp : MO_TensorOp<"reduce.mean_var", [
+  AllDTypesMatch<["input", "count", "mean", "m2"]>,
+  AllShapeAttrsMatch<["count", "mean", "m2"]>,
+  MO_SingleDevice,
+  Pure,
+]> {
+  let summary = "Running mean and variance reduction operation";
+  let description = [{
+    Reduces `input` along the one dimension that is a static 1 in the
+    results, to Welford's running statistics: the element `count`, the
+    `mean`, and `m2`, the sum of squared deviations from the mean. The
+    variance is `m2 / count`.
+
+    Example:
+
+    ```mlir
+      %arg: !mo.tensor<[2, 3], f32>
+      %count, %mean, %m2 = mo.reduce.mean_var(%arg) : (
+        !mo.tensor<[2, 3], f32>) -> (!mo.tensor<[2, 1], f32>,
+        !mo.tensor<[2, 1], f32>, !mo.tensor<[2, 1], f32>)
+    ```
+  }];
+
+  let arguments = (ins MO_Tensor:$input);
+  let results = (outs MO_Tensor:$count, MO_Tensor:$mean, MO_Tensor:$m2);
+
+  let assemblyFormat = [{
+    `(` operands `)` attr-dict `:` functional-type(operands, results)
+  }];
+
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Normalization ops
 //===----------------------------------------------------------------------===//
