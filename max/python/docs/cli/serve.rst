@@ -11,7 +11,8 @@ For example, start a server for a Qwen3.8 model on the first GPU:
       --model Qwen/Qwen3.8-27B \
       --devices gpu:0 \
       --max-batch-size 8 \
-      --device-memory-utilization 0.9
+      --device-memory-utilization 0.9 \
+      --max-length 16384
 
 The endpoints exposed depend on the value of the ``MAX_SERVE_API_TYPES``
 environment variable, a JSON array of API type names (default:

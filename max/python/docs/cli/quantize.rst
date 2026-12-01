@@ -4,16 +4,16 @@ Quantizes the linear layers you select in a model and writes the result as a
 new checkpoint directory. ``max quantize`` is experimental, and its options
 can change between releases.
 
-For example, quantize every linear layer in each decoder layer of a Llama
+For example, quantize every linear layer in each decoder layer of a Qwen3.8
 model to MXFP8:
 
 .. code-block:: bash
 
     max quantize \
-      --model HuggingFaceTB/SmolLM2-135M-Instruct \
+      --model Qwen/Qwen3.8-27B \
       --quantization-format mxfp8 \
-      --targets '^language_model\.layers\.\d+\.' \
-      --export-path smollm2-mxfp8
+      --targets 'layers\.\d+\.(mlp|self_attn|linear_attn)\.\w*proj\w*$' \
+      --export-path qwen38-mxfp8
 
 ``--quantization-format`` accepts ``nvfp4``, ``mxfp8``, and ``mxfp4``, and
 defaults to ``nvfp4``.
@@ -37,9 +37,9 @@ Select the layers to quantize
 
 Each ``--targets`` value is a Python regular expression that MAX searches for
 in the module path of each linear layer in the MAX model, such as
-``language_model.layers.0.mlp.down_proj``. The module path can differ from the
-tensor name in the checkpoint, which is ``model.layers.0.mlp.down_proj`` for
-the same Llama layer. Pass ``--targets`` more than once to quantize the layers
+``layers.0.mlp.down_proj``. The module path can differ from the tensor name
+in the checkpoint, which is ``model.language_model.layers.0.mlp.down_proj`` for
+the same Qwen3.8 layer. Pass ``--targets`` more than once to quantize the layers
 any pattern matches. To print the model's module tree, add ``--verbose``.
 
 A layer that MAX fuses into one matmul is quantized whole: the patterns must
@@ -52,7 +52,7 @@ with status 0. The log reports the count:
 .. code-block:: text
 
     INFO: Quantizing 0 weight tensors.
-    INFO: Exporting quantized weights to smollm2-mxfp8
+    INFO: Exporting quantized weights to qwen38-mxfp8
     INFO: No quantizers inserted, aborting export.
 
 .. click:: max._entrypoints.pipelines:quantize

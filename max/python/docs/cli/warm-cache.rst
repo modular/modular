@@ -13,7 +13,8 @@ For example, compile and cache a model hosted on Hugging Face:
 .. code-block:: bash
 
     max warm-cache \
-      --model Qwen/Qwen3.8-27B
+      --model Qwen/Qwen3.8-27B \
+      --max-length 8192
 
 To compile for a target API and architecture without requiring matching
 physical hardware, pass ``--target`` (for example, ``cuda``,

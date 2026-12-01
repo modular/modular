@@ -12,10 +12,12 @@ then print the report:
 .. code-block:: bash
 
     max generate \
-      --model HuggingFaceTB/SmolLM2-135M-Instruct \
+      --model Qwen/Qwen3.8-27B \
       --quantization-format nvfp4 \
-      --targets '^language_model\.layers\.\d+\.mlp\.down_proj$' \
+      --targets 'layers\.\d+\.mlp\.down_proj$' \
       --error-report-dir quant-errors \
+      --max-length 1024 \
+      --max-new-tokens 10 \
       --prompt "The capital of France is"
 
     max quantize-report quant-errors
@@ -24,9 +26,9 @@ The table lists each quantized weight, worst relative error first:
 
 .. code-block:: text
 
-    layer                                           rel_error    snr_db     max_abs
-    -------------------------------------------------------------------------------
-    language_model.layers.26.mlp.down_proj.weight  9.5066e-02     20.44  1.6016e-01
+    layer                           rel_error    snr_db     max_abs
+    ---------------------------------------------------------------
+    layers.0.mlp.down_proj.weight  9.4770e-02     20.47  2.8878e-02
 
 ``rel_error`` is the norm of the quantization error divided by the norm of the
 source weight, ``snr_db`` is the signal-to-quantization-noise ratio in
