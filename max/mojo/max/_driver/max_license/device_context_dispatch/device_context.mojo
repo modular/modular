@@ -380,7 +380,7 @@ def _check_device_to_device_copy[
 ) raises:
     # Runs before any cross-stream wait, which would hand this plugin
     # another driver's event.
-    var dst_device = dst_buf._inner[]._context[].device_id()
+    var dst_device = dst_buf._inner[]._buffer._context[].device_id()
     if dst_device != ctx._device[].id:
         raise Error(
             String(
@@ -388,7 +388,7 @@ def _check_device_to_device_copy[
                 t" on this context's device {ctx._device[].id}"
             )
         )
-    var src_context = src_buf._inner[]._context
+    var src_context = src_buf._inner[]._buffer._context
     if src_context[].device_id() != ctx._device[].id and not (
         src_context[]._raw is ctx._context[]._raw
     ):
@@ -405,7 +405,7 @@ def _enqueue_copy_device_to_device[
     dst_buf: _HALDeviceBuffer[dtype],
     src_buf: _HALDeviceBuffer[dtype],
 ) raises:
-    var src_context = src_buf._inner[]._context
+    var src_context = src_buf._inner[]._buffer._context
     var dst_view = dst_buf._inner[]._buffer.view()
     var src_view = src_buf._inner[]._buffer.view()
     if src_context[].device_id() == ctx._device[].id:
