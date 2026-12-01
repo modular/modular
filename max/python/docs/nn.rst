@@ -119,9 +119,17 @@ Mesh axes
    :toctree: generated
    :template: autosummary/data.rst
 
+   ~max.nn.common_layers.mesh_axis.DCP
    ~max.nn.common_layers.mesh_axis.DP
    ~max.nn.common_layers.mesh_axis.EP
    ~max.nn.common_layers.mesh_axis.TP
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   ~max.nn.common_layers.mesh_axis.dcp_axis
 
 KV cache inputs
 ---------------

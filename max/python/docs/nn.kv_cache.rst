@@ -104,6 +104,7 @@ Constants
    :template: autosummary/data.rst
 
    KVHashAlgo
+   MIXED_STEP_SPLIT_SIZE
 
 Functions
 ---------
