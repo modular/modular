@@ -31,7 +31,7 @@ from std.memory import (
 )
 from std.memory.arc_pointer import WeakPointer
 
-from ._machine import MachineDefinition, DeviceSpec
+from ..machine import MachineDefinition, DeviceSpec
 
 # Buffer size for string-valued device properties; must match
 # M_DRIVER_DEVICE_PROPERTY_MAX_LEN in SDK/include/HAL/M_driver_device.h.

@@ -24,7 +24,7 @@ from std.testing import assert_almost_equal
 
 from max._driver import Context
 from max._driver.max_license.hal.buffer import Buffer
-from max._driver.max_license.hal._machine import DeviceSpec
+from max._driver.max_license.machine import DeviceSpec
 from max._driver.max_license.hal.execution_config import CoresExecutionConfig
 from max._driver.max_license.hal.queue import Queue
 from max.gpu import block_dim, global_idx, grid_dim

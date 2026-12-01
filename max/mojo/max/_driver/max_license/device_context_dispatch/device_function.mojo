@@ -32,7 +32,7 @@ from std.reflection import SourceLocation, reflect
 from std.sys import get_defined_bool, size_of
 from std.sys.info import CompilationTarget
 
-from max._driver.max_license.hal._machine import DeviceSpec
+from max._driver.max_license.machine import DeviceSpec
 from max._driver.max_license.hal.execution_config import (
     GPUExecutionConfiguration,
     check_config_fields_launchable,

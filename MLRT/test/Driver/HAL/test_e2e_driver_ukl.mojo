@@ -25,7 +25,7 @@ from std.testing import assert_equal
 from layout import TensorLayout, TileTensor, row_major
 from max._driver import Driver, Context
 from max._driver.max_license.hal.buffer import Buffer
-from max._driver.max_license.hal._machine import DeviceSpec
+from max._driver.max_license.machine import DeviceSpec
 from max._driver.max_license.hal.queue import Queue
 
 from ukl_test_support import (
