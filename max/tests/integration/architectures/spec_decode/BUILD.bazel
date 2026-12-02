@@ -275,6 +275,7 @@ modular_py_test(
     tags = [
         "gpu",
         "postsubmit",
+        "skip-ci-macos",
     ],
     deps = _TOPK_TEST_DEPS,
 )
