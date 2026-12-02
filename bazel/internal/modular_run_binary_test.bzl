@@ -13,6 +13,7 @@ def modular_run_binary_test(
         exec_properties = {},
         tags = [],
         toolchains = [],
+        testonly = True,
         **kwargs):
     """Run a binary as a test, the test result will be the exit code of the binary.
 
@@ -26,6 +27,10 @@ def modular_run_binary_test(
         exec_properties: https://bazel.build/reference/be/common-definitions#common-attributes
         tags: See upstream docs
         toolchains: Extra toolchains
+        testonly: Whether the test target is testonly. Bazel implies this for
+            a native test rule but not for a Starlark one, and the target
+            needs it to depend on the testonly target `get_default_test_env`
+            declares for it.
         **kwargs: Passed through to the test target
     """
     validate_gpu_tags(tags, target_compatible_with + gpu_constraints)
@@ -40,6 +45,7 @@ def modular_run_binary_test(
         tags = tags,
         target_compatible_with = target_compatible_with + gpu_constraints,
         exec_properties = all_exec_properties,
+        testonly = testonly,
         toolchains = toolchains + [
             "//bazel/internal:current_gpu_toolchain",
         ] + default_test_env.toolchains,
