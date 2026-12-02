@@ -23,7 +23,8 @@ every key exactly as it was made.
 
 The flat XML styles write only the top-level keys as markup (a nested
 object's keys are JSON there), so the `root:` cases are the ones that reach
-their key alphabet; the `member:` cases reach M3's nested tags.
+their key alphabet; the `member:` cases reach M3's nested tags and Gemma's
+bare keys (on Mach; MAX Serve's gemma_4 builtin keeps ASCII keys).
 
 Override run count: LLM_FUZZ_NON_ASCII_KEY_RUNS (default 2).
 """
@@ -117,6 +118,7 @@ class ToolCallNonAsciiKeys(BaseScenario):
         "glm-5.1",
         "hy_v4",
         "deepseek_v4",
+        "gemma4",
     )
 
     async def run(

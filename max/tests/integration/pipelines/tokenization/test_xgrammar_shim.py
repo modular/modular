@@ -4385,6 +4385,27 @@ def test_xml_property_names_key_takes_the_styles_alphabet(
 
 
 @pytest.mark.parametrize("style", _KEY_STYLES)
+def test_xml_property_names_pattern_key_holds_no_whitespace(
+    style: _XmlStyle,
+) -> None:
+    # The readers strip a key, and a pattern cannot be held to the edge
+    # rules, so `.` may not spell the leading, trailing or blank whitespace
+    # key the any-key rule refuses.
+    compiled = _compile_xml_arguments(
+        {
+            "type": "object",
+            "propertyNames": {"pattern": "^.+$"},
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    for key in ("y", "備考", "a.b"):
+        assert _accepts(compiled, _key_member(style, key, "x")), key
+    for key in (" lead", "trail ", "\u3000", "\u00a0y", "y\u2003"):
+        assert not _accepts(compiled, _key_member(style, key, "x")), key
+
+
+@pytest.mark.parametrize("style", _KEY_STYLES)
 def test_xml_regex_class_keeps_a_latin1_member_before_a_hex_digit(
     style: _XmlStyle,
 ) -> None:
