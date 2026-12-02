@@ -16,7 +16,7 @@ from std.format import Writer
 from std.memory import ArcPointer, Pointer
 from std.sys import is_gpu, size_of
 
-from max._driver.max_license.hal import Buffer, Context, get_device_spec
+from max._driver.max_license.hal import Buffer, Context
 from max.gpu.host._legacy.device_context import LegacyHostBuffer
 from .device_context import use_legacy_backend
 from max.gpu.host.info import default_accelerator
@@ -39,8 +39,8 @@ struct _HostBufferInner(Movable):
     `unsafe_ptr` / `__getitem__` / `__setitem__` are non-raising.
     """
 
-    var _buffer: Buffer[get_device_spec[0]()]
-    var _context: Context[get_device_spec[0]()]
+    var _buffer: Buffer[default_accelerator()]
+    var _context: Context[default_accelerator()]
     var _host_ptr: Pointer[UInt8, MutUntrackedOrigin]
     # For sub-buffer views: keeps the parent allocation alive for the view's
     # lifetime. A view's `_buffer` is a non-owning wrapper over the parent's

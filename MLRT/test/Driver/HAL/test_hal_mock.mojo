@@ -22,10 +22,10 @@ from std.sys.info import CompilationTarget
 from std.os import getenv
 from std.memory import alloc
 from max._driver import Driver, copy, fill, set_memory
+from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.context import Context
 from max._driver.max_license.hal.device import (
     Device,
-    get_device_spec,
 )
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.stream import Stream
@@ -257,7 +257,7 @@ def test_dense_arg_packer_refuses_other_context() raises:
     # was allocated from. The mock gives a device one context, so the other
     # context comes from a second device with the same spec.
     var driver = Driver.create(_get_plugin_spec())
-    comptime target = get_device_spec[Int64(0)]()
+    comptime target = default_accelerator()
     var device = Device[target](driver[], Int64(0))
     var other_device = Device[target](driver[], Int64(1))
     var ctx = device[].get_context()
@@ -667,7 +667,7 @@ def test_unified_copy_inter_device_on_queue() raises:
     # shape of same-arch multi-GPU (one target arch, several physical devices).
     # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime target = get_device_spec[Int64(0)]()
+    comptime target = default_accelerator()
     var device0 = Device[target](driver[], Int64(0))
     var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
@@ -710,7 +710,7 @@ def test_unified_copy_inter_device_free_function() raises:
     # shape of same-arch multi-GPU (one target arch, several physical devices).
     # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime target = get_device_spec[Int64(0)]()
+    comptime target = default_accelerator()
     var device0 = Device[target](driver[], Int64(0))
     var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
@@ -752,7 +752,7 @@ def test_unified_copy_inter_device_dst_not_on_queue_raises() raises:
     # shape of same-arch multi-GPU (one target arch, several physical devices).
     # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime target = get_device_spec[Int64(0)]()
+    comptime target = default_accelerator()
     var device0 = Device[target](driver[], Int64(0))
     var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
@@ -779,7 +779,7 @@ def test_unified_copy_pinned_cross_device() raises:
     device allocated the pinned buffer — no same-device restriction applies.
     """
     var driver = Driver.create(_get_plugin_spec())
-    comptime target = get_device_spec[Int64(0)]()
+    comptime target = default_accelerator()
     var device0 = Device[target](driver[], Int64(0))
     var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
@@ -814,7 +814,7 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
     the pinned host operand may come from any device's context.
     """
     var driver = Driver.create(_get_plugin_spec())
-    comptime target = get_device_spec[Int64(0)]()
+    comptime target = default_accelerator()
     var device0 = Device[target](driver[], Int64(0))
     var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()

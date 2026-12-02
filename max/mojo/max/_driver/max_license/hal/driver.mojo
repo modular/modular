@@ -115,5 +115,10 @@ struct Driver(Deinitable, Movable):
         Arguments:
             dynamic_id: The ID to assume for runtime execution, regardless of the value of static_id.
         """
+        # Also evaluates the default `_first_accelerator()`, which fails to
+        # compile when there is no accelerator.
+        comptime assert (
+            static_id >= 0
+        ), "Negative device indices are not supported"
 
         return Device[get_device_spec[static_id]()](self, dynamic_id)

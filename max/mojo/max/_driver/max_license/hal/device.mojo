@@ -43,16 +43,16 @@ comptime _DEVICE_PROPERTY_MAX_LEN = 256
 # Does not currently handle multiple accelerator architectures, but stubbed
 # in anyway. This should pull from machine topo and actually use the `device_id`.
 @doc_hidden
-def get_device_spec[device_id: Int64]() -> type_of(default_accelerator()):
-    # There isn't currently a way of telling the Mojo compiler
-    # that multiple devices exist on the target machine.
-    # To enable building out the stdlib constructs,
-    # we map that down to assuming the device has an unbounded
-    # number of accelerators with arch matching the value passed
-    # to --target-accelerator.
-    comptime assert device_id >= 0, "Negative device indices are not supported"
+comptime get_device_spec[device_id: Int64] = default_accelerator
+"""The `CompilationTarget` of a device. Always the default accelerator.
 
-    return default_accelerator()
+There isn't currently a way of telling the Mojo compiler that multiple devices
+exist on the target machine, so every `device_id` maps to the accelerator
+passed to `--target-accelerator`.
+
+An alias rather than a function, so that `get_device_spec[0]()` and
+`default_accelerator()` are the same expression when types are compared.
+"""
 
 
 @fieldwise_init

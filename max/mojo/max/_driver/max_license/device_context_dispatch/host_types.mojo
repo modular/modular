@@ -26,7 +26,7 @@ from std.os import abort
 from std.reflection import SourceLocation, call_location
 from std.sys.info import CompilationTarget
 
-from max._driver.max_license.hal import Event, Stream, get_device_spec
+from max._driver.max_license.hal import Event, Stream
 from max._driver.max_license.hal.extensions.completion_flag import FlagCondition
 from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagResetV1,
@@ -96,7 +96,7 @@ struct _HALDeviceStream[target: CompilationTarget = default_accelerator()](
     the stream, and the HAL stream, which all copies share."""
 
     var _ctx: DeviceContext[Self.target]
-    var _stream: ArcPointer[Stream[get_device_spec[0]()]]
+    var _stream: ArcPointer[Stream[default_accelerator()]]
 
 
 struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
@@ -209,7 +209,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         ), "this stream is not on the legacy backend"
         return self._impl
 
-    def _hal_stream(self) -> ArcPointer[Stream[get_device_spec[0]()]]:
+    def _hal_stream(self) -> ArcPointer[Stream[default_accelerator()]]:
         comptime assert (
             not use_legacy_backend()
         ), "this stream is not on the HAL backend"

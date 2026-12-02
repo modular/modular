@@ -58,7 +58,6 @@ from max._driver.max_license.hal import (
     Event,
     MEMORY_UNKNOWN,
     Stream,
-    get_device_spec,
 )
 from max._driver.max_license.hal.extensions.traits import (
     SupportsPeerAccessV1,
@@ -201,7 +200,7 @@ struct _CPUPlugin(Copyable, Movable):
     """The CPU plugin's driver and its device 0."""
 
     var driver: ArcPointer[Driver]
-    var device: _HALDevice[get_device_spec[0]()]
+    var device: _HALDevice[default_accelerator()]
 
 
 def _open_cpu_plugin() raises -> _CPUPlugin:
@@ -279,7 +278,7 @@ struct _PeerState(Movable):
     var device_count: Int
     var enabled: List[Bool]
     # Releasing the last ref resets the CUDA primary context and its peer grant.
-    var contexts: List[Optional[Context[get_device_spec[0]()]]]
+    var contexts: List[Optional[Context[default_accelerator()]]]
 
     def __init__(out self, device_count: Int):
         self.lock = BlockingSpinLock()
@@ -288,14 +287,14 @@ struct _PeerState(Movable):
         self.enabled = List[Bool](
             length=device_count * device_count, fill=False
         )
-        self.contexts = List[Optional[Context[get_device_spec[0]()]]](
+        self.contexts = List[Optional[Context[default_accelerator()]]](
             length=device_count, fill=None
         )
 
     def retain(
         mut self,
         device_id: Int,
-        context: Context[get_device_spec[0]()],
+        context: Context[default_accelerator()],
     ):
         if not self.contexts[device_id]:
             self.contexts[device_id] = context
@@ -303,9 +302,9 @@ struct _PeerState(Movable):
     def record_enabled(
         mut self,
         src: Int,
-        src_context: Context[get_device_spec[0]()],
+        src_context: Context[default_accelerator()],
         dst: Int,
-        dst_context: Context[get_device_spec[0]()],
+        dst_context: Context[default_accelerator()],
     ):
         """Records a granted `src` -> `dst` pair. Call with `lock` held."""
         self.retain(src, src_context)
@@ -438,7 +437,7 @@ struct _HALDeviceContext[target: CompilationTarget = default_accelerator()](
     comptime Unknown = _HALDeviceContext[CompilationTarget._unknown()]
     """DeviceContext type whose compilation target is not statically known."""
 
-    comptime device_spec = get_device_spec[0]()
+    comptime device_spec = default_accelerator()
     """The `CompilationTarget` of the build's accelerator, whatever
     `Self.target` is.
 
@@ -678,7 +677,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 )
 
             var hal_driver: ArcPointer[Driver]
-            var hal_device: _HALDevice[get_device_spec[0]()]
+            var hal_device: _HALDevice[default_accelerator()]
             # `_api_matches_target` above pairs a CPU target with the "cpu" api,
             # so the branch is known at compile time. Choosing it here keeps
             # the accelerator path out of CPU-only code. The CPU branch also
@@ -939,7 +938,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         ), "this context is not on the legacy backend"
         return self._impl
 
-    def _hal_stream(self) -> ArcPointer[Stream[get_device_spec[0]()]]:
+    def _hal_stream(self) -> ArcPointer[Stream[default_accelerator()]]:
         comptime assert (
             not use_legacy_backend()
         ), "this context is not on the HAL backend"

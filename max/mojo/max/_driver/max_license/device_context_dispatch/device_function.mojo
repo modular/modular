@@ -48,7 +48,6 @@ from max._driver.max_license.hal import (
     Context,
     FunctionHandle,
     Stream,
-    get_device_spec,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
@@ -119,7 +118,7 @@ trait _DispatchEnqueuer:
     def _legacy_enqueuer(self) -> Self._LegacyEnqueuer:
         ...
 
-    def _hal_stream(self) -> ArcPointer[Stream[get_device_spec[0]()]]:
+    def _hal_stream(self) -> ArcPointer[Stream[default_accelerator()]]:
         ...
 
 
@@ -133,7 +132,7 @@ struct _DeviceFunctionInner(Movable):
     """
 
     var _func_handle: FunctionHandle
-    var _context: Context[get_device_spec[0]()]
+    var _context: Context[default_accelerator()]
 
 
 @fieldwise_init
@@ -148,7 +147,7 @@ struct _HALDeviceFunction[
 ](ImplicitlyCopyable, Movable):
     """The state of a `DeviceFunction` on the HAL backend."""
 
-    comptime _target = get_device_spec[0]()
+    comptime _target = default_accelerator()
     comptime _wrapped_func = Self.Wrapper.wrap[Self.func]
 
     # ===-------------------------------------------------------------------===#
@@ -525,7 +524,7 @@ struct DeviceFunction[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
     ](
         self,
-        stream: ArcPointer[Stream[get_device_spec[0]()]],
+        stream: ArcPointer[Stream[default_accelerator()]],
         execution_config: ExecutionConfigType,
         closure: FuncType,
         location: Optional[SourceLocation],
@@ -554,7 +553,7 @@ struct DeviceFunction[
         *Ts: DevicePassable,
     ](
         self,
-        stream: ArcPointer[Stream[get_device_spec[0]()]],
+        stream: ArcPointer[Stream[default_accelerator()]],
         execution_config: ExecutionConfigType,
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
@@ -860,7 +859,7 @@ struct DeviceExternalFunction[
         *Ts: AnyType,
     ](
         self,
-        stream: ArcPointer[Stream[get_device_spec[0]()]],
+        stream: ArcPointer[Stream[default_accelerator()]],
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
@@ -935,7 +934,7 @@ struct DeviceExternalFunction[
         *Ts: AnyType,
     ](
         self,
-        stream: ArcPointer[Stream[get_device_spec[0]()]],
+        stream: ArcPointer[Stream[default_accelerator()]],
         execution_config: ExecutionConfigType,
         *args: *Ts,
         location: Optional[SourceLocation] = None,
