@@ -19,15 +19,23 @@ turn it is about to write inside its reasoning, `</think>` included
 the calls; the model then writes `</think>` again and makes the same calls
 a second time, and the response carries every call twice.
 
+Every model whose format spec drops replayed calls (see
+`FormatSpec::drops_replayed_calls`) has the same failure open to it, so
+the scenario runs under each such profile: Nemotron, MiMo-V2, GLM-5.1,
+Hy4, Gemma 4, MiniMax-M3 and DeepSeek-V4. The request
+turns thinking on the way OpenRouter does, since Gemma 4 does not think by
+default. Each model writes its own reasoning close and call markup, so the
+check looks for any of theirs.
+
 Each case replays a history turn of two or three parallel calls with
 nontrivial arguments and an empty reasoning (which the template renders as
 `<think></think>` before the calls, the shape the model copies), then asks
 for the same calls again. A run fails only on what AGENT-923 is about: an
-expected call made more than once, or call markup or `</think>` left in the
-content of a response that made calls. At temperature 1.0 the model also
+expected call made more than once, or call markup or a reasoning close left
+in the content of a response that made calls. At temperature 1.0 the model also
 drops calls or changes values now and then; those runs are counted in the
 detail but do not fail the scenario, so it can tell main from a fix. A
-response that makes no calls and answers with a second `</think>` plus prose
+response that makes no calls and answers with a second close plus prose
 is counted apart too: the parser streams content before the first call as it
 arrives, so it cannot take that close back. Half the runs stream.
 
@@ -58,14 +66,29 @@ from scenarios._toolcall_replay import SYSTEM, runs_from_env, same_json
 if TYPE_CHECKING:
     from client import FuzzClient, RawResponse, RunConfig
 
-# Markup a served call leaves behind, and the close the replay follows.
+# Markup a served call leaves behind, in each covered model's format:
+# Nemotron and MiMo's function tags, GLM's and Hy4's argument tags, Hy4's
+# section, MiniMax-M3's namespace and invokes, DeepSeek's DSML, Gemma 4's call
+# tokens. DSML's bars are fullwidth (U+FF5C) on the wire, so RUF001 is
+# suppressed on that line: an ASCII `|` would match ordinary text.
 CALL_MARKUP = (
     "<tool_call>",
     "</tool_call>",
     "<function=",
     "</function>",
+    "<arg_key>",
+    "<arg_value>",
+    "<tool_calls:opensource>",
+    "<tool_call:opensource>",
+    "<arg_key:opensource>",
+    "]<]minimax[>[",
+    "<invoke name=",
+    "｜DSML｜",  # noqa: RUF001
+    "<|tool_call>",
+    "<tool_call|>",
 )
-CLOSE = "</think>"
+# The reasoning close the replay follows, in each covered model's format.
+CLOSES = ("</think>", "</think:opensource>", "</mm:think>", "<channel|>")
 
 # How `check` classifies a run. Only `FAILING` kinds fail the scenario.
 OK = "ok"
@@ -258,6 +281,9 @@ def payload(
         "parallel_tool_calls": True,
         "temperature": temperature,
         "max_tokens": 8192,
+        # Thinking on, as OpenRouter asks for it: the replay follows a
+        # reasoning close, and Gemma 4 does not think by default.
+        "chat_template_kwargs": {"thinking": True, "enable_thinking": True},
     }
 
 
@@ -327,13 +353,14 @@ def check(message: dict[str, Any], case: RepeatCase) -> tuple[str, str]:
             f" (repeated: made {made} times)"
         )
     left = [marker for marker in CALL_MARKUP if marker in content]
-    if CLOSE in content and calls:
-        left.append(CLOSE)
+    closes = [close for close in CLOSES if close in content]
+    if calls:
+        left.extend(closes)
     if left:
         return LEFTOVER, f"{left} left in the content: {content[:200]!r}"
-    if CLOSE in content:
+    if closes:
         return CLOSE_WITHOUT_CALLS, (
-            f"no calls; {CLOSE!r} in the content: {content[:200]!r}"
+            f"no calls; {closes} in the content: {content[:200]!r}"
         )
     if len(calls) != len(case.calls):
         return MISMATCH, (
@@ -363,11 +390,21 @@ class ToolCallRepeatAfterThinkClose(BaseScenario):
     name = "tool_call_repeat_after_think_close"
     description = (
         "Repeating the last turn's parallel calls makes each call once, even"
-        " when the reasoning quotes the turn's </think> (AGENT-923)"
+        " when the reasoning quotes the turn's reasoning close (AGENT-923)"
     )
     tags = ["validation", "tools", "function_calling", "reasoning"]
     scenario_type = "validation"
-    model_filter = "nemotron"
+    # The profiles of the models whose format spec drops replayed calls.
+    model_filter = (
+        "nemotron",
+        "mimo_v2",
+        "glm-5.1",
+        "hy_v4",
+        "gemma4",
+        "minimax-m3",
+        "minimax-m3-mach",
+        "deepseek_v4",
+    )
 
     async def run(
         self, client: FuzzClient, config: RunConfig
