@@ -7269,7 +7269,7 @@ def flare_mla_decode_ragged(
     *,
     qk_rope_dim: int = 64,
 ) -> TensorValue:
-    """Computes flash (self) attention provided the `!mo.opaque` KV Cache.
+    """Computes flash (self) attention provided the paged KV cache.
 
     Notably, this materializes the attention mask (dependent on MHAMaskVariant)
     within the kernel.
@@ -9432,7 +9432,7 @@ def cross_attention_ragged(
     local_window_size: int = -1,
     output_dtype: DType | None = None,
 ) -> TensorValue:
-    """Computes cross attention provided the `!mo.opaque` KV Cache.
+    """Computes cross attention provided the paged KV cache.
 
     Notably, this materializes the attention mask (dependent on MHAMaskVariant)
     within the kernel.

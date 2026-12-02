@@ -324,8 +324,8 @@ def test_custom_buffer_error(custom_ops_path: Path) -> None:
         with pytest.raises(
             TypeError,
             match=(
-                r"custom ops that take buffers or opaque values to do in-place "
-                r"updates should use ops.inplace_custom instead"
+                r"custom ops that take buffers to do in-place updates should use "
+                r"ops.inplace_custom instead"
             ),
         ):
             _ = ops.custom(
