@@ -27,18 +27,18 @@ This version is still a work in progress.
   uses `Error`. It emits a compile-time error when the raised types cannot be
   unified.
 
-- Experimental support for multiple typed `except` clauses lets `try` blocks
-  handle errors where recovery differs:
+- `try` blocks now support multiple typed `except` clauses. This allows `try`
+  blocks to handle errors where recovery differs:
 
   ```mojo
   try:
       read_input()
       parse_input()
-  except IOError __as error:
+  except IOError as error:
       recover_io(error)
-  except ParseError __as error:
+  except ParseError as error:
       report_parse_error(error)
-  except __as error:
+  except as error:
       report_other_error(error)
   ```
 
