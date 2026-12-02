@@ -37,7 +37,7 @@ from max._artifact.export import model_artifact
 from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.value_types import ArtifactFile
 from max._artifact.vision import DeepseekV41Letterbox, VisionMetadata
-from max.pipelines.architectures.deepseekV41_modulev3.registration import (
+from max.pipelines.architectures.deepseekV41.registration import (
     DeepseekV41VisionEncoder,
     deepseek_v41_vision_metadata,
 )

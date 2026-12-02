@@ -10,146 +10,120 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Maps DeepSeek-V4.1-Flash checkpoint tensors onto MAX weight names.
+"""Maps text-trunk weights and extracts the pinned host Engram tables.
 
-Rules key on each tensor's on-disk dtype rather than its name, so a
-dequantized checkpoint passes through the quantized-tensor rules unchanged.
-Besides renaming, the trunk adapters drop vision tensors, stack per-expert
-tensors, convert block scales to the layouts the kernels read, dequantize
-projections the model runs in higher precision, and widen weights the model
-keeps in float32. The vision adapter keeps only the vision tensors.
+Every dense FP8 pair retains its compact E8M0 scales, wo_a included: the
+adapter never converts a byte, so the model loads the checkpoint's own
+codes and Mach hands the compiled graph the checkpoint's own tensors.
+Routed NVFP4 projections keep their separate per-expert input and weight
+scales; routed MXFP4 projections keep their packed codes and E8M0 scales,
+relabeled to the tree's ``uint8`` and ``float8_e8m0fnu``.
 """
 
 from __future__ import annotations
 
-import bisect
-import ctypes
-import functools
-import mmap
-import os
 import re
-import sys
-import warnings
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, SupportsInt
+from typing import Any
 
 import numpy as np
 from max.driver import Buffer, DLPackArray
 from max.dtype import DType
 from max.graph.type import Shape
 from max.graph.weights import WeightData, Weights
-from max.pipelines.lib import PipelineConfig
+from max.pipelines.lib.weight_transform import (
+    Bitcast,
+    Ignore,
+    WeightRenaming,
+    WeightRule,
+)
 from max.pipelines.weights import (
     read_modelopt_quantized_layers,
     resolve_hf_quant_config,
 )
 from transformers.configuration_utils import PretrainedConfig
 
+from .interface import has_vision_tower
 from .model_config import (
-    NVFP4_SF_ATOM_COLS,
-    NVFP4_SF_ATOM_ROWS,
+    DeepseekV41Config,
+    EngramTableFormat,
     RoutedExpertFormat,
-    compressor_bf16_enabled,
-    gate_up_rows_interleaved,
-    head_bf16_enabled,
     num_dspark_stages,
-    nvfp4_sf_preinterleaved,
-    q_mxfp8_enabled,
-    woa_mxfp8_enabled,
+    vision_config,
 )
 
-_SCALE_SUFFIX = ".scale"
-_MAX_SCALE_SUFFIX = ".weight_scale"
+# (first, second, stacked, sharded) module-path suffixes: two projections
+# that read the same activation, stacked into one leaf that runs as one
+# GEMM. ``stacked`` holds ``[first; second]`` along N over one device;
+# ``sharded`` marks a pair whose leaf shards along N over the mesh, where
+# the interleave places each rank's slice as ``[first_r; second_r]``.
+# keep in sync with `STACKED_PROJECTIONS` in interface.py
+STACKED_PROJECTIONS = (
+    (".attn.wq_a", ".attn.wkv", ".attn.wqa_wkv", False),
+    (
+        ".ffn.shared_experts.w1",
+        ".ffn.shared_experts.w3",
+        ".ffn.shared_experts.w13",
+        True,
+    ),
+)
+# Only this pair splits at norm widths; add an entry if a new pair does.
+_STACKED_PROJECTION_NORMS = {
+    STACKED_PROJECTIONS[0]: (".attn.q_norm.weight", ".attn.kv_norm.weight"),
+}
 
-# ``<prefix>.ffn.experts.<e>.<w1|w2|w3>.<kind>``: trunk (NVFP4 or MXFP4) and
-# DSpark (MXFP4) expert tensors.
-_EXPERT_TENSOR = re.compile(
-    r"^(?P<prefix>.*\.ffn\.experts)\.(?P<expert>\d+)\.(?P<proj>w[123])\."
-    r"(?P<kind>weight_scale_2|weight_scale|input_scale|weight|scale)$"
+# The one-byte dtypes a safetensors header may spell differently from what
+# the tree declares; `_relabel` only ever relabels within this set.
+_E8M0 = DType.float8_e8m0fnu
+
+# Rename table A, the only checkpoint-name -> tree-name rename: an MXFP4
+# expert's ``scale`` is its projection's ``weight_scale``.
+_EXPERT_SCALE = re.compile(r"^(?P<head>.*\.ffn\.experts\.\d+\.w[123])\.scale$")
+
+# A routed expert's packed weight, which an MXFP4 checkpoint stores as ``I8``.
+_EXPERT_WEIGHT = re.compile(r"^.*\.ffn\.experts\.\d+\.w[123]\.weight$")
+
+# The routed experts' static gate/up scalars a derived leaf reduces: the
+# EP dispatch quantizes with one uniform scale per layer, the max of the
+# layer's experts' ``w1`` and ``w3`` ``input_scale`` values -- both
+# projections read the same dispatched activation, so either one's
+# calibrated range can bind.
+_EXPERT_GATE_INPUT_SCALE = re.compile(
+    r"^(?P<layer>layers\.\d+)\.ffn\.experts\.\d+\.w[13]\.input_scale$"
 )
 
-# ``<block>.hc_<attn|ffn>_<fn|base|scale>``.
-_HC_SITE_TENSOR = re.compile(
-    r"^(?P<prefix>.*)\.hc_(?P<site>attn|ffn)_(?P<part>fn|base|scale)$"
+_GLOBAL_INPUT_SCALE = "ffn.global_input_scale"
+"""The derived leaf's suffix under the layer: ``layers.{L}.ffn.<this>``."""
+
+# The Engram embed tables: graph inputs, never module parameters.
+_ENGRAM_EMBED = re.compile(r"^layers\.\d+\.engram\.embed\.(weight|scale)$")
+# Bytes per pinned Engram weight row: 256 E4M3 codes.
+ENGRAM_WEIGHT_COLS = 256
+
+# The E4M3 code of each E2M1 code (+-0, 0.5, 1, 1.5, 2, 3, 4, 6), all exact.
+_E2M1_TO_E4M3 = np.array(
+    [0x00, 0x30, 0x38, 0x3C, 0x40, 0x44, 0x48, 0x4C]
+    + [0x80, 0xB0, 0xB8, 0xBC, 0xC0, 0xC4, 0xC8, 0xCC],
+    dtype=np.uint8,
+)
+# A packed byte's two E4M3 codes, low nibble first in memory.
+_E2M1_PAIR_TO_E4M3 = _E2M1_TO_E4M3[np.arange(256) & 0x0F].astype("<u2") | (
+    _E2M1_TO_E4M3[np.arange(256) >> 4].astype("<u2") << 8
 )
 
-GATE_UP_PROJ = "gate_up_proj"
-DOWN_PROJ = "down_proj"
+# Checkpoint tensors the tree does not hold, each for a stated reason; the
+# skip lists account for all 2,671 of them (2,401 mtp + 259 vision + 4
+# aligner + 3 image delimiters + 4 engram tables; 188,245 checkpoint
+# tensors - 185,574 tree leaves). An unlisted new ``mtp.*``/``vision.*``/
+# ``aligner.*`` name must fail loudly here, never silently pass.
+_MTP_PREFIX = "mtp."
+_VISION_PREFIXES = ("vision.", "aligner.")
+_IMAGE_DELIMITERS = ("image_start", "image_end", "image_newline")
 
-# FP8 projections the model may run in bf16: ``wo_a`` (trunk and DSpark
-# stages) is dequantized only when ``woa_mxfp8_enabled()`` is false.
-_HOST_DEQUANT_PROJECTIONS = (".attn.wo_a",)
-
-# Checkpoint name prefix of the DSpark draft stages.
-DSPARK_CHECKPOINT_PREFIX = "mtp."
 
 # Rows and columns covered by one e8m0 scale of an MXFP8 dense weight.
 MXFP8_BLOCK_SIZE = 32
-
-# Attention projections host-dequantized to bf16 and concatenated, in this
-# row order, into one ``query_proj.fused_wqa_wkv`` weight.
-FUSED_QUERY_PROJECTIONS = ("wq_a", "wkv")
-
-
-def is_host_dequantized(base: str, *, woa_mxfp8: bool | None = None) -> bool:
-    """Returns whether projection ``base`` is host-dequantized to bf16.
-
-    Args:
-        base: The projection's dotted module name, e.g.
-            ``layers.3.attn.wo_a``.
-        woa_mxfp8: Overrides :func:`~.model_config.woa_mxfp8_enabled`.
-    """
-    if not base.endswith(_HOST_DEQUANT_PROJECTIONS):
-        return False
-    if woa_mxfp8 is None:
-        woa_mxfp8 = woa_mxfp8_enabled()
-    return not woa_mxfp8
-
-
-# bf16 checkpoint weights the model computes with in float32; widened on
-# load.
-FLOAT32_WEIGHT_SUFFIXES = ("norm.weight",)
-# Widened to float32 too unless ``head_bf16_enabled()``.
-HEAD_WEIGHT = "head.weight"
-# Widened to float32 too unless ``compressor_bf16_enabled()``.
-COMPRESSOR_WEIGHT_SUFFIXES = (
-    ".compressor.wkv.weight",
-    ".compressor.wgate.weight",
-)
-
-# Scales kept as raw e8m0 (widening Engram's would quadruple their size).
-_RAW_SCALE_PREFIXES = (".engram.embed",)
-
-# VL checkpoint tensors, which the vision tower loads apart from the trunk.
-_SKIPPED_PREFIXES = ("vision.", "aligner.")
-_SKIPPED_EXACT = ("image_start", "image_end", "image_newline")
-
-# Linux values, for Pythons built without these constants.
-_MADV_PAGEOUT = getattr(mmap, "MADV_PAGEOUT", 21)
-_MADV_WILLNEED = getattr(mmap, "MADV_WILLNEED", 3)
-_MADV_DONTNEED = getattr(mmap, "MADV_DONTNEED", 4)
-_LIBC = ctypes.CDLL(None)
-
-
-def is_skipped_checkpoint_tensor(name: str) -> bool:
-    """Whether ``name`` is a vision tensor, which the trunk adapters drop.
-
-    Args:
-        name: A checkpoint tensor's full dotted path.
-
-    Returns:
-        ``True`` for ``vision.*``, ``aligner.*``, or one of the three
-        delimiter embeddings (``image_start``, ``image_end``,
-        ``image_newline``); ``False`` otherwise.
-    """
-    return name.startswith(_SKIPPED_PREFIXES) or name in _SKIPPED_EXACT
-
-
-def _view_same_width(buffer: Buffer, dtype: DType) -> Buffer:
-    """Views ``buffer`` as same-width ``dtype``, including 0-d scalars."""
-    shape = buffer.shape if buffer.rank == 0 else None
-    return buffer.view(dtype, shape)
 
 
 def as_uint8(data: DLPackArray) -> np.ndarray:
@@ -158,241 +132,12 @@ def as_uint8(data: DLPackArray) -> np.ndarray:
     return np.from_dlpack(_view_same_width(buffer, DType.uint8))
 
 
-def as_float32(data: DLPackArray) -> np.ndarray:
-    """The values of a float32 scalar tensor (e.g. ``input_scale``)."""
-    buffer = data if isinstance(data, Buffer) else Buffer.from_dlpack(data)
-    return np.from_dlpack(_view_same_width(buffer, DType.float32))
-
-
-_READONLY_FILE_MAPPINGS: list[tuple[int, int]] = []
-# Each read-only file mapping's start -> (file offset, path).
-_READONLY_FILE_SOURCES: dict[int, tuple[int, str]] = {}
-
-
-def _refresh_readonly_file_mappings() -> None:
-    """Re-reads this process's read-only, file-backed mappings."""
-    ranges = []
-    try:
-        with open("/proc/self/maps") as maps:
-            for line in maps:
-                fields = line.split(maxsplit=5)
-                if (
-                    len(fields) == 6
-                    and fields[1].startswith("r-")
-                    and fields[5].startswith("/")
-                ):
-                    low, _, high = fields[0].partition("-")
-                    ranges.append((int(low, 16), int(high, 16)))
-                    _READONLY_FILE_SOURCES[int(low, 16)] = (
-                        int(fields[2], 16),
-                        fields[5].rstrip("\n"),
-                    )
-    except OSError:
-        pass
-    ranges.sort()
-    _READONLY_FILE_MAPPINGS[:] = ranges
-
-
-def _in_readonly_file_mapping(start: int, end: int) -> bool:
-    """Whether ``[start, end)`` lies in one read-only file mapping.
-
-    Re-reads ``/proc/self/maps`` only on a miss.
-    """
-    for attempt in range(2):
-        i = bisect.bisect_right(_READONLY_FILE_MAPPINGS, (start, sys.maxsize))
-        if i and _READONLY_FILE_MAPPINGS[i - 1][1] >= end:
-            return True
-        if attempt == 0:
-            _refresh_readonly_file_mappings()
-    return False
-
-
-def page_out(array: np.ndarray) -> None:
-    """Drops an already-copied checkpoint tensor's pages from memory.
-
-    Best effort, Linux only; a later read refaults from disk. Uses
-    ``MADV_PAGEOUT``, then ``MADV_DONTNEED`` and ``POSIX_FADV_DONTNEED``
-    inside read-only file mappings only, so ``array``'s contents never
-    change.
-    """
-    if sys.platform != "linux":
-        return
-    page = mmap.PAGESIZE
-    start = -(-array.ctypes.data // page) * page
-    end = (array.ctypes.data + array.nbytes) // page * page
-    if end > start:
-        _LIBC.madvise(
-            ctypes.c_void_p(start), ctypes.c_size_t(end - start), _MADV_PAGEOUT
-        )
-        if _in_readonly_file_mapping(start, end):
-            _LIBC.madvise(
-                ctypes.c_void_p(start),
-                ctypes.c_size_t(end - start),
-                _MADV_DONTNEED,
-            )
-            _drop_file_pages(start, end)
-
-
-def _drop_file_pages(start: int, end: int) -> None:
-    """Drops ``[start, end)``'s pages from the page cache of its file.
-
-    Covers pages ``MADV_PAGEOUT`` skips (files this process cannot write).
-    """
-    i = bisect.bisect_right(_READONLY_FILE_MAPPINGS, (start, sys.maxsize))
-    if not i:
-        return
-    low, high = _READONLY_FILE_MAPPINGS[i - 1]
-    source = _READONLY_FILE_SOURCES.get(low)
-    if high < end or source is None:
-        return
-    file_offset, path = source
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
-    except OSError:
-        return
-    try:
-        os.posix_fadvise(
-            fd, file_offset + (start - low), end - start, os.POSIX_FADV_DONTNEED
-        )
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
-def drop_page_cache(paths: Iterable[os.PathLike[str] | str]) -> None:
-    """Drops every unmapped page of each file in ``paths`` from page cache.
-
-    Best effort (``POSIX_FADV_DONTNEED``): pages a process still maps stay.
-    """
-    if sys.platform != "linux":
-        return
-    for path in paths:
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
-        except OSError:
-            continue
-        try:
-            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-        except OSError:
-            pass
-        finally:
-            os.close(fd)
-
-
-def _madvise(array: np.ndarray, advice: int) -> None:
-    """``madvise`` over the whole pages ``array`` spans, best effort."""
-    if sys.platform != "linux" or array.nbytes == 0:
-        return
-    page = mmap.PAGESIZE
-    start = array.ctypes.data // page * page
-    end = array.ctypes.data + array.nbytes
-    _LIBC.madvise(ctypes.c_void_p(start), ctypes.c_size_t(end - start), advice)
-
-
-def will_need(array: np.ndarray) -> None:
-    """Starts reading a checkpoint tensor's pages ahead of its copy.
-
-    Best effort (``MADV_WILLNEED``), like :func:`page_out`.
-    """
-    _madvise(array, _MADV_WILLNEED)
-
-
-def e8m0_to_float32(raw: np.ndarray) -> np.ndarray:
-    """``2 ** (e - 127)``; exact for every e8m0 code but NaN (255)."""
-    return np.exp2(raw.astype(np.float32) - 127.0)
-
-
-def _e4m3_table() -> np.ndarray:
-    """The 256 ``float8_e4m3fn`` values, indexed by their byte."""
-    code = np.arange(256, dtype=np.uint8)
-    exponent = ((code >> 3) & 0x0F).astype(np.int32)
-    mantissa = (code & 0x07).astype(np.float32)
-    magnitude = np.where(
-        exponent == 0,
-        mantissa * 2.0**-9,
-        (1.0 + mantissa / 8.0) * np.exp2((exponent - 7).astype(np.float32)),
-    ).astype(np.float32)
-    # e4m3fn has no infinities; the all-ones exponent with a full mantissa is
-    # the only NaN.
-    magnitude[0x7F] = np.nan
-    magnitude[0xFF] = np.nan
-    return np.where(code >> 7 == 1, -magnitude, magnitude).astype(np.float32)
-
-
-_E4M3 = _e4m3_table()
-
-
-def e4m3_to_float32(raw: np.ndarray) -> np.ndarray:
-    """Decodes ``float8_e4m3fn`` byte codes to their float32 values."""
-    return _E4M3[raw]
-
-
 def with_dtype(array: np.ndarray, dtype: DType, name: str) -> WeightData:
     """``WeightData`` whose bytes are ``array`` reinterpreted as ``dtype``."""
     buffer = Buffer.from_numpy(np.ascontiguousarray(array))
     if dtype != DType.from_numpy(array.dtype):
         buffer = buffer.view(dtype)
     return WeightData(buffer, name, dtype, Shape(buffer.shape))
-
-
-def dequantize_fp8_blocks(
-    weight: WeightData, scale: WeightData, name: str
-) -> WeightData:
-    """An fp8 weight times its block-scaled e8m0 scale, bfloat16.
-
-    The block size is inferred per axis from ``weight.shape //
-    scale.shape``. Exact: an e4m3 value times a power of two fits bf16.
-
-    Raises:
-        ValueError: If the weight's shape is not an integer multiple of the
-            scale's on either axis.
-    """
-    values = _E4M3[as_uint8(weight.data)]
-    raw_scale = as_uint8(scale.data)
-    if (
-        values.shape[0] % raw_scale.shape[0]
-        or values.shape[1] % raw_scale.shape[1]
-    ):
-        raise ValueError(
-            f"{name}: weight shape {values.shape} is not an integer "
-            f"multiple of scale shape {raw_scale.shape}"
-        )
-    block_rows = values.shape[0] // raw_scale.shape[0]
-    block_cols = values.shape[1] // raw_scale.shape[1]
-    blocks = e8m0_to_float32(raw_scale)
-    expanded = np.repeat(
-        np.repeat(blocks, block_rows, axis=0), block_cols, axis=1
-    )[: values.shape[0], : values.shape[1]]
-    product = np.ascontiguousarray(values * expanded, dtype=np.float32)
-    bf16_bits = (product.view(np.uint32) >> 16).astype(np.uint16)
-    return with_dtype(bf16_bits, DType.bfloat16, name)
-
-
-def expand_mxfp8_weight_scale(
-    weight: WeightData, scale: WeightData, name: str
-) -> WeightData:
-    """The checkpoint's compact 2D block scale, row-expanded for the kernel.
-
-    Repeats each row of the compact ``[N / 32, K / 32]`` E8M0 scale to the
-    per-row ``[N, K / 32]`` layout the MXFP8 matmul expects. The
-    row-block size is ``weight.shape[0] // scale.shape[0]``; the result
-    stays ``float8_e8m0fnu``.
-
-    Raises:
-        ValueError: If the weight's row count is not an integer multiple of
-            the scale's row count.
-    """
-    raw_scale = as_uint8(scale.data)
-    weight_rows = int(weight.shape[0])
-    if weight_rows % raw_scale.shape[0]:
-        raise ValueError(
-            f"{name}: weight row count {weight_rows} is not an integer "
-            f"multiple of scale row count {raw_scale.shape[0]}"
-        )
-    block_rows = weight_rows // raw_scale.shape[0]
-    expanded = np.repeat(raw_scale, block_rows, axis=0)
-    return with_dtype(expanded, DType.float8_e8m0fnu, name)
 
 
 def bfloat16_to_float32(weight: WeightData, name: str) -> WeightData:
@@ -404,954 +149,6 @@ def bfloat16_to_float32(weight: WeightData, name: str) -> WeightData:
     )
     bits = np.from_dlpack(buffer.view(DType.uint16)).astype(np.uint32) << 16
     return with_dtype(bits, DType.float32, name)
-
-
-def _query_weight(
-    state_dict: Mapping[str, WeightData], base: str, *, mxfp8: bool
-) -> tuple[WeightData, WeightData | None]:
-    """``base``'s weight, and its row-expanded scale if it stays MXFP8.
-
-    An fp8 weight is host-dequantized to bf16 unless ``mxfp8``. An
-    unquantized weight is returned unchanged.
-    """
-    weight = state_dict[f"{base}.weight"]
-    scale = state_dict.get(f"{base}{_MAX_SCALE_SUFFIX}")
-    if weight.dtype != DType.float8_e4m3fn or scale is None:
-        return weight, None
-    if mxfp8:
-        return weight, scale
-    return dequantize_fp8_blocks(weight, scale, f"{base}.weight"), None
-
-
-def _as_same_width_bits(data: WeightData) -> np.ndarray:
-    """``data``'s raw bytes as an unsigned integer array of the same width.
-
-    Lets weights be concatenated by bit pattern, since numpy has no bf16.
-    """
-    buffer = (
-        data.data
-        if isinstance(data.data, Buffer)
-        else Buffer.from_dlpack(data.data)
-    )
-    width_to_dtype = {1: DType.uint8, 2: DType.uint16, 4: DType.uint32}
-    return np.from_dlpack(buffer.view(width_to_dtype[data.dtype.size_in_bytes]))
-
-
-def _rewire_attention_projections(
-    out: dict[str, WeightData], attn: str
-) -> None:
-    """Fuses and renames one attention's projections onto ``query_proj``.
-
-    In place: ``wq_a`` + ``wkv`` -> ``query_proj.fused_wqa_wkv`` and
-    ``wq_b`` -> ``query_proj.wq_b``, ``q_norm`` -> ``query_proj.q_norm``.
-    These and the indexer's ``wq_b`` keep their fp8 weights and scales
-    under :func:`~.model_config.q_mxfp8_enabled`, and are host-dequantized
-    to bf16 otherwise. Used for trunk layers and DSpark stages.
-
-    Raises:
-        ValueError: If only one of ``wq_a`` and ``wkv`` stays MXFP8.
-    """
-    mxfp8 = q_mxfp8_enabled()
-    fused = f"{attn}.query_proj.fused_wqa_wkv"
-    parts = [
-        _query_weight(out, f"{attn}.{projection}", mxfp8=mxfp8)
-        for projection in FUSED_QUERY_PROJECTIONS
-    ]
-    scales = [scale for _, scale in parts if scale is not None]
-    if scales and len(scales) != len(parts):
-        raise ValueError(
-            f"{fused}: {FUSED_QUERY_PROJECTIONS} must all be fp8 or none"
-        )
-    out[f"{fused}.weight"] = with_dtype(
-        np.concatenate(
-            [_as_same_width_bits(weight) for weight, _ in parts], axis=0
-        ),
-        DType.float8_e4m3fn if scales else DType.bfloat16,
-        f"{fused}.weight",
-    )
-    projections = [(f"{attn}.wq_b", f"{attn}.query_proj.wq_b")]
-    # Only index-source layers have an indexer.
-    if f"{attn}.indexer.wq_b.weight" in out:
-        projections.append((f"{attn}.indexer.wq_b", f"{attn}.indexer.wq_b"))
-    for projection in FUSED_QUERY_PROJECTIONS:
-        out.pop(f"{attn}.{projection}.weight")
-        out.pop(f"{attn}.{projection}{_MAX_SCALE_SUFFIX}", None)
-    if scales:
-        out[f"{fused}{_MAX_SCALE_SUFFIX}"] = with_dtype(
-            np.concatenate([_as_same_width_bits(s) for s in scales], axis=0),
-            DType.float8_e8m0fnu,
-            f"{fused}{_MAX_SCALE_SUFFIX}",
-        )
-    for source, target in projections:
-        weight, scale = _query_weight(out, source, mxfp8=mxfp8)
-        out.pop(f"{source}.weight")
-        out.pop(f"{source}{_MAX_SCALE_SUFFIX}", None)
-        out[f"{target}.weight"] = weight
-        if scale is not None:
-            out[f"{target}{_MAX_SCALE_SUFFIX}"] = scale
-    out[f"{attn}.query_proj.q_norm.weight"] = out.pop(f"{attn}.q_norm.weight")
-
-
-def _fill_gate_bias_vl(out: dict[str, WeightData], gate: str) -> None:
-    """Fills a missing ``{gate}.bias_vl`` with zeros, in place.
-
-    Only image tokens use ``bias_vl``, so text-only exports may omit it.
-    """
-    if f"{gate}.bias_vl" not in out and f"{gate}.bias" in out:
-        out[f"{gate}.bias_vl"] = with_dtype(
-            np.zeros(out[f"{gate}.bias"].shape.static_dims, np.float32),
-            DType.float32,
-            f"{gate}.bias_vl",
-        )
-
-
-def fuse_shared_expert_gate_up(out: dict[str, WeightData], shared: str) -> None:
-    """``{shared}.w1`` + ``{shared}.w3`` -> ``{shared}.gate_up_proj``, in place.
-
-    Concatenates rows ``[w1; w3]`` of the weights and, when present, their
-    row-expanded weight scales. A state dict without ``w1`` is untouched.
-
-    Raises:
-        ValueError: If ``w1`` and ``w3`` do not pair up.
-    """
-    if f"{shared}.w1.weight" not in out:
-        return
-    for suffix in (".weight", _MAX_SCALE_SUFFIX):
-        gate = out.pop(f"{shared}.w1{suffix}", None)
-        up = out.pop(f"{shared}.w3{suffix}", None)
-        if gate is None and up is None:
-            continue
-        if gate is None or up is None or gate.dtype != up.dtype:
-            raise ValueError(
-                f"{shared}: w1{suffix} and w3{suffix} do not pair up for the "
-                "fused gate_up_proj"
-            )
-        name = f"{shared}.gate_up_proj{suffix}"
-        out[name] = with_dtype(
-            np.concatenate(
-                [_as_same_width_bits(gate), _as_same_width_bits(up)], axis=0
-            ),
-            gate.dtype,
-            name,
-        )
-
-
-def fuse_compressor_projections(
-    out: dict[str, WeightData], compressor: str
-) -> None:
-    """``{compressor}.wkv`` (+ ``wgate``) -> ``{compressor}.proj``, in place.
-
-    Concatenates rows ``[wkv; wgate]``, the order of the compressor's raw
-    input. A state dict without ``wkv`` is untouched.
-
-    Raises:
-        ValueError: If ``wkv`` and ``wgate`` differ in dtype.
-    """
-    wkv = out.pop(f"{compressor}.wkv.weight", None)
-    if wkv is None:
-        return
-    parts = [wkv]
-    wgate = out.pop(f"{compressor}.wgate.weight", None)
-    if wgate is not None:
-        if wgate.dtype != wkv.dtype:
-            raise ValueError(f"{compressor}: wkv and wgate differ in dtype")
-        parts.append(wgate)
-    name = f"{compressor}.proj.weight"
-    out[name] = with_dtype(
-        np.concatenate([_as_same_width_bits(p) for p in parts], axis=0),
-        wkv.dtype,
-        name,
-    )
-
-
-def rewire_trunk_state_dict(
-    state_dict: dict[str, WeightData],
-) -> dict[str, WeightData]:
-    """Maps :func:`convert_weight_data`'s output onto the ``DeepseekV41`` tree.
-
-    Prefixes ``embed`` and layers with ``trunk.``, renames ``engram`` to
-    ``engram_fn``, and fuses the query projections
-    (:func:`_rewire_attention_projections`), the compressor projections
-    (:func:`fuse_compressor_projections`) and shared-expert ``w1``/``w3``
-    (:func:`fuse_shared_expert_gate_up`). Takes no ``mtp.*`` tensors.
-    """
-    layer_ids = sorted(
-        {
-            int(match.group(1))
-            for name in state_dict
-            if (match := re.match(r"^layers\.(\d+)\.", name))
-        }
-    )
-    out = dict(state_dict)
-    for layer in layer_ids:
-        _rewire_attention_projections(out, f"layers.{layer}.attn")
-        fuse_compressor_projections(out, f"layers.{layer}.attn.compressor")
-        _fill_gate_bias_vl(out, f"layers.{layer}.ffn.gate")
-        fuse_shared_expert_gate_up(out, f"layers.{layer}.ffn.shared_experts")
-
-    final: dict[str, WeightData] = {}
-    for name, data in out.items():
-        renamed = name.replace(".engram.", ".engram_fn.", 1)
-        if renamed == "embed.weight" or renamed.startswith("layers."):
-            renamed = f"trunk.{renamed}"
-        final[renamed] = data
-    return final
-
-
-_DSPARK_STAGE_TENSOR = re.compile(r"^mtp\.(?P<stage>\d+)\.(?P<rest>.+)$")
-# Tensors owned by the drafter as a whole rather than by one stage's block:
-# these prefixes under stage 0, and under the last stage.
-_DSPARK_FIRST_STAGE_OWNED = ("main_proj.", "main_norm.")
-_DSPARK_LAST_STAGE_OWNED = ("norm.", "markov_head.")
-
-
-def rewire_dspark_state_dict(
-    state_dict: dict[str, WeightData], last_stage: int
-) -> dict[str, WeightData]:
-    """Maps ``mtp.{i}.*`` tensors onto the drafter's tree.
-
-    Stages get the trunk's attention, gate and shared-expert rewiring; then
-    ``mtp.0.main_{proj,norm}`` and ``mtp.{last_stage}.{norm,markov_head}``
-    become the drafter's own, and every other ``mtp.{i}.X`` becomes
-    ``stages.{i}.X``.
-
-    Args:
-        state_dict: Only ``mtp.*`` tensors (already through
-            :func:`convert_weight_data`).
-        last_stage: The last stage's index (``num_dspark_layers - 1``).
-
-    Raises:
-        ValueError: On a tensor outside ``mtp.{i}.*``.
-    """
-    stages = set()
-    for name in state_dict:
-        match = _DSPARK_STAGE_TENSOR.match(name)
-        if match is None:
-            raise ValueError(f"{name}: not a DSpark stage (mtp.*) tensor")
-        stages.add(int(match["stage"]))
-    out = dict(state_dict)
-    for stage in sorted(stages):
-        if f"mtp.{stage}.attn.wq_a.weight" in out:
-            _rewire_attention_projections(out, f"mtp.{stage}.attn")
-        _fill_gate_bias_vl(out, f"mtp.{stage}.ffn.gate")
-        fuse_shared_expert_gate_up(out, f"mtp.{stage}.ffn.shared_experts")
-
-    final: dict[str, WeightData] = {}
-    for name, data in out.items():
-        match = _DSPARK_STAGE_TENSOR.match(name)
-        assert match is not None
-        stage, rest = int(match["stage"]), match["rest"]
-        if (stage == 0 and rest.startswith(_DSPARK_FIRST_STAGE_OWNED)) or (
-            stage == last_stage and rest.startswith(_DSPARK_LAST_STAGE_OWNED)
-        ):
-            final[rest] = data
-        else:
-            final[f"stages.{stage}.{rest}"] = data
-    return final
-
-
-def stack_experts(
-    experts: Mapping[int, Mapping[str, np.ndarray]],
-    prefix: str,
-    *,
-    defer: bool = False,
-    sf_interleave: bool = False,
-    interleave_gate_up: bool = False,
-) -> dict[str, WeightData]:
-    """Per-expert packed fp4 tensors -> the two stacked routed-expert weights.
-
-    The MXFP4 W4A8 format: ``experts[e]`` holds ``w1``, ``w2``, ``w3``
-    (uint8 ``[N, K/2]``) and ``w{1,2,3}.scale`` (uint8 e8m0 ``[N, K/32]``).
-    ``gate_up_proj`` stacks ``w1`` rows then ``w3`` rows, or with
-    ``interleave_gate_up`` alternates them (and their scale rows) for the
-    fused SwiGLU kernels. With ``defer``, each tensor is returned as a
-    :class:`DeferredExpertStack`. With ``sf_interleave``, each expert's
-    scales whose shape tiles the scale-factor tile are stored in the grouped
-    matmul's interleaved layout
-    (:func:`~.model_config.nvfp4_sf_preinterleaved`).
-
-    Raises:
-        ValueError: If expert ids are not dense ``0..E-1``.
-    """
-    ids = sorted(experts)
-    if ids != list(range(len(ids))):
-        raise ValueError(f"{prefix}: expert ids are not dense: {ids}")
-
-    def stacked(keys: tuple[str, ...], dtype: DType, name: str) -> WeightData:
-        parts = [tuple(experts[e][key] for key in keys) for e in ids]
-        rows = sum(int(part.shape[0]) for part in parts[0])
-        deferred = DeferredExpertStack(
-            parts,
-            dtype,
-            name,
-            # The expert module decides its scale layout with the same
-            # predicate, so the stored and expected layouts agree.
-            sf_interleave=sf_interleave
-            and dtype == DType.float8_e8m0fnu
-            and nvfp4_sf_preinterleaved(rows, int(parts[0][0].shape[1])),
-            interleave_rows=interleave_gate_up and len(keys) == 2,
-        )
-        if defer:
-            return deferred
-        return with_dtype(deferred.materialize(), dtype, name)
-
-    gate_up_name = f"{prefix}.{GATE_UP_PROJ}"
-    down_name = f"{prefix}.{DOWN_PROJ}"
-    return {
-        f"{gate_up_name}.weight": stacked(
-            ("w1", "w3"), DType.uint8, f"{gate_up_name}.weight"
-        ),
-        f"{gate_up_name}.weight_scale": stacked(
-            ("w1.scale", "w3.scale"),
-            DType.float8_e8m0fnu,
-            f"{gate_up_name}.weight_scale",
-        ),
-        f"{down_name}.weight": stacked(
-            ("w2",), DType.uint8, f"{down_name}.weight"
-        ),
-        f"{down_name}.weight_scale": stacked(
-            ("w2.scale",), DType.float8_e8m0fnu, f"{down_name}.weight_scale"
-        ),
-    }
-
-
-def _scalar(value: np.ndarray) -> float:
-    """A rank-0 or rank-1 per-expert scale as a plain float."""
-    return float(np.asarray(value).reshape(-1)[0])
-
-
-def _shared_scalar(
-    experts: Mapping[int, Mapping[str, np.ndarray]],
-    ids: list[int],
-    kind: str,
-    prefix: str,
-) -> np.ndarray:
-    """``w1``'s per-expert scalar for the fused ``gate_up_proj``.
-
-    Warns if ``w3``'s differs.
-    """
-    w1_values = np.array(
-        [_scalar(experts[e][f"w1.{kind}"]) for e in ids], dtype=np.float32
-    )
-    w3_values = np.array(
-        [_scalar(experts[e][f"w3.{kind}"]) for e in ids], dtype=np.float32
-    )
-    if not np.array_equal(w1_values, w3_values):
-        warnings.warn(
-            f"{prefix}: w1 and w3 {kind} disagree; using w1's value for the "
-            "fused gate_up_proj",
-            stacklevel=3,
-        )
-    return w1_values
-
-
-def _layer_max_input_scale(
-    experts: Mapping[int, Mapping[str, np.ndarray]],
-    ids: list[int],
-    projs: tuple[str, ...],
-) -> np.ndarray:
-    """The max ``input_scale`` of ``projs`` over all experts, once per expert.
-
-    Every expert quantizes its activations against this one scale, as vLLM's
-    FlashInfer NVFP4 MoE does. The checkpoint's per-expert scales spread 80x,
-    and quantizing against them clips the small-scale experts. Reduced here
-    rather than in the graph, where an expert-parallel shard sees only its own
-    experts.
-    """
-    scale = max(
-        _scalar(experts[e][f"{p}.input_scale"]) for e in ids for p in projs
-    )
-    return np.full(len(ids), scale, dtype=np.float32)
-
-
-def interleave_nvfp4_scales(scales: np.ndarray) -> np.ndarray:
-    """Reorders ``[rows, cols]`` block scales into the tiled layout.
-
-    This is the scale layout the block-scaled grouped matmul reads, for
-    NVFP4 and MXFP8 alike (only bytes move): entry ``[r, c]`` lands at
-    ``[r // 128, c // 4, r % 32, (r % 128) // 32, c % 4]`` of ``[rows / 128, cols / 4, 32, 4, 4]``, flattened back to
-    ``[rows, cols]``.
-
-    Raises:
-        ValueError: If ``scales`` does not tile the 128 x 4 scale tile
-            exactly.
-    """
-    rows, cols = scales.shape
-    if rows % NVFP4_SF_ATOM_ROWS or cols % NVFP4_SF_ATOM_COLS:
-        raise ValueError(
-            f"scales {scales.shape} do not tile the "
-            f"{NVFP4_SF_ATOM_ROWS}x{NVFP4_SF_ATOM_COLS} SF atom"
-        )
-    atoms = scales.reshape(
-        rows // NVFP4_SF_ATOM_ROWS,
-        NVFP4_SF_ATOM_ROWS // 32,
-        32,
-        cols // NVFP4_SF_ATOM_COLS,
-        NVFP4_SF_ATOM_COLS,
-    )
-    return np.ascontiguousarray(atoms.transpose(0, 3, 2, 1, 4)).reshape(
-        rows, cols
-    )
-
-
-class DeferredExpertStack(WeightData):
-    """A stacked routed-expert tensor, copied out of the checkpoint on demand.
-
-    Holds each expert's mmap-backed checkpoint views so experts can be
-    streamed to devices without a host copy of the whole stack. ``data`` is
-    a zero-stride placeholder of the stacked shape for strict
-    ``load_state_dict`` checks; it is non-contiguous, so the engine rejects
-    it if it ever reaches a weights registry.
-    """
-
-    parts: list[tuple[np.ndarray, ...]]
-    """Per expert, the checkpoint arrays concatenated into its stacked row.
-
-    Concatenated along axis 0: ``w1``, ``w3`` for ``gate_up_proj``; ``w2``
-    for ``down_proj``.
-    """
-
-    interleave_rows: bool
-    """Whether the parts' rows alternate rather than follow one another.
-
-    Row ``2i`` is the first part's row ``i`` and row ``2i + 1`` the second
-    part's, the (gate, up) pairing the fused SwiGLU kernels read.
-    """
-
-    def __init__(
-        self,
-        parts: Sequence[Sequence[np.ndarray]],
-        dtype: DType,
-        name: str,
-        *,
-        sf_interleave: bool = False,
-        interleave_rows: bool = False,
-    ) -> None:
-        first = parts[0]
-        shape = (
-            len(parts),
-            sum(int(part.shape[0]) for part in first),
-            *first[0].shape[1:],
-        )
-        placeholder = np.lib.stride_tricks.as_strided(
-            np.zeros(1, np.uint8),
-            shape=shape,
-            strides=(0,) * len(shape),
-            writeable=False,
-        )
-        super().__init__(placeholder, name, dtype, Shape(shape))
-        self.parts = [tuple(expert) for expert in parts]
-        self.sf_interleave = sf_interleave
-        """Whether :meth:`materialize` reorders rows into the tiled layout."""
-        if interleave_rows and (
-            len(first) != 2 or first[0].shape != first[1].shape
-        ):
-            raise ValueError(f"{name}: only two equal parts interleave rows")
-        self.interleave_rows = interleave_rows
-
-    def materialize(
-        self, start: int = 0, stop: int | None = None
-    ) -> np.ndarray:
-        """Experts ``[start, stop)`` stacked, as uint8 bytes (a fresh copy)."""
-        stop = len(self.parts) if stop is None else stop
-        out = np.empty(
-            (stop - start, *self.shape.static_dims[1:]), dtype=np.uint8
-        )
-        for row, expert in zip(out, self.parts[start:stop], strict=True):
-            if self.interleave_rows:
-                pairs = row.reshape(-1, 2, *row.shape[1:])
-                pairs[:, 0] = expert[0]
-                pairs[:, 1] = expert[1]
-            else:
-                np.concatenate(expert, axis=0, out=row)
-            if self.sf_interleave:
-                row[...] = interleave_nvfp4_scales(row)
-        return out
-
-    def page_out(self, start: int = 0, stop: int | None = None) -> None:
-        """Drops experts ``[start, stop)``'s checkpoint pages."""
-        for expert in self.parts[start:stop]:
-            for array in expert:
-                page_out(array)
-
-    def will_need(self, start: int = 0, stop: int | None = None) -> None:
-        """Starts reading experts ``[start, stop)`` ahead."""
-        for expert in self.parts[start:stop]:
-            for array in expert:
-                will_need(array)
-
-
-def stack_nvfp4_experts(
-    experts: Mapping[int, Mapping[str, np.ndarray]],
-    prefix: str,
-    *,
-    defer: bool = False,
-    interleave_gate_up: bool = False,
-) -> dict[str, WeightData]:
-    """Per-expert NVFP4 tensors -> the two stacked trunk routed-expert weights.
-
-    ``experts[e]`` holds ``w{1,2,3}`` (uint8 ``[N, K/2]``, packed E2M1),
-    ``w{1,2,3}.weight_scale`` (``float8_e4m3fn`` bytes ``[N, K/16]``) and
-    float32 scalars ``w{1,2,3}.weight_scale_2`` and ``w{1,2,3}.input_scale``.
-    Both projections' ``input_scale`` become the layer max
-    (:func:`_layer_max_input_scale`). With ``defer``, each ``weight`` and
-    ``weight_scale`` is returned as a :class:`DeferredExpertStack`. With
-    ``interleave_gate_up``, the ``gate_up_proj`` rows (and their scale rows)
-    alternate ``w1``, ``w3`` instead of all ``w1`` rows then all ``w3`` rows.
-
-    Raises:
-        ValueError: If expert ids are not dense ``0..E-1``.
-    """
-    ids = sorted(experts)
-    if ids != list(range(len(ids))):
-        raise ValueError(f"{prefix}: expert ids are not dense: {ids}")
-
-    def stacked(keys: tuple[str, ...], dtype: DType, name: str) -> WeightData:
-        parts = [tuple(experts[e][key] for key in keys) for e in ids]
-        rows = sum(int(part.shape[0]) for part in parts[0])
-        deferred = DeferredExpertStack(
-            parts,
-            dtype,
-            name,
-            # The expert module decides its scale layout with the same
-            # predicate, so the stored and expected layouts agree.
-            sf_interleave=dtype == DType.float8_e4m3fn
-            and parts[0][0].ndim == 2
-            and nvfp4_sf_preinterleaved(rows, int(parts[0][0].shape[1])),
-            interleave_rows=interleave_gate_up and len(keys) == 2,
-        )
-        if defer:
-            return deferred
-        return with_dtype(deferred.materialize(), dtype, name)
-
-    gate_up_scale_2 = _shared_scalar(experts, ids, "weight_scale_2", prefix)
-    gate_up_input_scale = _layer_max_input_scale(experts, ids, ("w1", "w3"))
-    down_scale_2 = np.array(
-        [_scalar(experts[e]["w2.weight_scale_2"]) for e in ids],
-        dtype=np.float32,
-    )
-    down_input_scale = _layer_max_input_scale(experts, ids, ("w2",))
-
-    gate_up_name = f"{prefix}.{GATE_UP_PROJ}"
-    down_name = f"{prefix}.{DOWN_PROJ}"
-    return {
-        f"{gate_up_name}.weight": stacked(
-            ("w1", "w3"), DType.uint8, f"{gate_up_name}.weight"
-        ),
-        f"{gate_up_name}.weight_scale": stacked(
-            ("w1.weight_scale", "w3.weight_scale"),
-            DType.float8_e4m3fn,
-            f"{gate_up_name}.weight_scale",
-        ),
-        f"{gate_up_name}.weight_scale_2": with_dtype(
-            gate_up_scale_2, DType.float32, f"{gate_up_name}.weight_scale_2"
-        ),
-        f"{gate_up_name}.input_scale": with_dtype(
-            gate_up_input_scale, DType.float32, f"{gate_up_name}.input_scale"
-        ),
-        f"{down_name}.weight": stacked(
-            ("w2",), DType.uint8, f"{down_name}.weight"
-        ),
-        f"{down_name}.weight_scale": stacked(
-            ("w2.weight_scale",),
-            DType.float8_e4m3fn,
-            f"{down_name}.weight_scale",
-        ),
-        f"{down_name}.weight_scale_2": with_dtype(
-            down_scale_2, DType.float32, f"{down_name}.weight_scale_2"
-        ),
-        f"{down_name}.input_scale": with_dtype(
-            down_input_scale, DType.float32, f"{down_name}.input_scale"
-        ),
-    }
-
-
-# Keys per complete expert, to detect when a layer can be stacked:
-# w{1,2,3} x {weight, scale} for MXFP4 and
-# w{1,2,3} x {weight, weight_scale, weight_scale_2, input_scale} for NVFP4.
-_KEYS_PER_EXPERT = {RoutedExpertFormat.MXFP4: 6, RoutedExpertFormat.NVFP4: 12}
-# The checkpoint dtype of each format's packed E2M1 weights.
-_PACKED_WEIGHT_DTYPE = {
-    RoutedExpertFormat.MXFP4: DType.int8,
-    RoutedExpertFormat.NVFP4: DType.uint8,
-}
-# Per-expert float32 scalars; every other expert tensor is kept as raw bytes.
-_SCALAR_EXPERT_KINDS = ("weight_scale_2", "input_scale")
-
-_StackFn = Callable[
-    [Mapping[int, Mapping[str, np.ndarray]], str], dict[str, WeightData]
-]
-
-
-def _flush_complete_prefix(
-    packed: dict[str, dict[int, dict[str, np.ndarray]]],
-    prefix: str,
-    num_experts: int,
-    keys_per_expert: int,
-    stack: _StackFn,
-    new_state_dict: dict[str, WeightData],
-    *,
-    page_out_inputs: bool = True,
-) -> None:
-    """Stacks and evicts ``prefix`` once every one of its experts is complete.
-
-    Bounds resident expert data to the layers still in flight. Pages out
-    the inputs unless ``page_out_inputs`` is false (deferred stacks have not
-    read them yet).
-    """
-    experts = packed.get(prefix)
-    if experts is None or len(experts) != num_experts:
-        return
-    if not all(len(kinds) == keys_per_expert for kinds in experts.values()):
-        return
-    new_state_dict.update(stack(experts, prefix))
-    if page_out_inputs:
-        for kinds in experts.values():
-            for array in kinds.values():
-                page_out(array)
-    del packed[prefix]
-
-
-def convert_weight_data(
-    state_dict: Mapping[str, WeightData],
-    *,
-    num_routed_experts: int = 384,
-    num_dspark_experts: int = 128,
-    routed_expert_format: RoutedExpertFormat = RoutedExpertFormat.NVFP4,
-    defer_routed_experts: bool = False,
-    woa_mxfp8: bool | None = None,
-    head_bf16: bool | None = None,
-    data_parallel_degree: int = 1,
-) -> dict[str, WeightData]:
-    """Converts checkpoint ``WeightData`` to MAX storage, keeping names.
-
-    Args:
-        state_dict: The checkpoint's weights, keyed by checkpoint tensor
-            name. Vision tensors (see :func:`is_skipped_checkpoint_tensor`)
-            must already be filtered out by the caller.
-        num_routed_experts: Trunk experts per layer; a layer is stacked
-            once all are seen.
-        num_dspark_experts: DSpark experts per stage; likewise.
-        routed_expert_format: How the trunk's routed experts are stored;
-            DSpark's are always MXFP4.
-        defer_routed_experts: Return the trunk's expert
-            ``weight``/``weight_scale`` as :class:`DeferredExpertStack`.
-        woa_mxfp8: Overrides :func:`~.model_config.woa_mxfp8_enabled`
-            (whether the trunk's ``wo_a`` stays MXFP8).
-        head_bf16: Overrides :func:`~.model_config.head_bf16_enabled`
-            (whether ``head.weight`` stays bf16 instead of float32).
-        data_parallel_degree: The serving data-parallel degree. The trunk's
-            routed ``gate_up_proj`` rows interleave when
-            :func:`~.model_config.gate_up_rows_interleaved` holds.
-
-    Returns:
-        The converted state dict, still keyed by checkpoint names.
-
-    Raises:
-        ValueError: If an expert's packed weight dtype is not its format's.
-    """
-    if woa_mxfp8 is None:
-        woa_mxfp8 = woa_mxfp8_enabled()
-    if head_bf16 is None:
-        head_bf16 = head_bf16_enabled()
-    compressor_bf16 = compressor_bf16_enabled()
-    new_state_dict: dict[str, WeightData] = {}
-    interleave_trunk = gate_up_rows_interleaved(
-        num_routed_experts, data_parallel_degree
-    )
-
-    def is_dspark(prefix: str) -> bool:
-        return prefix.startswith(DSPARK_CHECKPOINT_PREFIX)
-
-    def expert_format(prefix: str) -> RoutedExpertFormat:
-        return (
-            RoutedExpertFormat.MXFP4
-            if is_dspark(prefix)
-            else routed_expert_format
-        )
-
-    def stack(
-        experts: Mapping[int, Mapping[str, np.ndarray]], prefix: str
-    ) -> dict[str, WeightData]:
-        if is_dspark(prefix):
-            return stack_experts(experts, prefix)
-        if routed_expert_format is RoutedExpertFormat.MXFP4:
-            return stack_experts(
-                experts,
-                prefix,
-                defer=defer_routed_experts,
-                sf_interleave=True,
-                interleave_gate_up=interleave_trunk,
-            )
-        return stack_nvfp4_experts(
-            experts,
-            prefix,
-            defer=defer_routed_experts,
-            interleave_gate_up=interleave_trunk,
-        )
-
-    host_dequantized = functools.partial(
-        is_host_dequantized, woa_mxfp8=woa_mxfp8
-    )
-    # ``prefix -> expert id -> kind -> tensor``, filled only for packed-fp4
-    # experts.
-    packed_experts: dict[str, dict[int, dict[str, np.ndarray]]] = {}
-
-    for name, data in state_dict.items():
-        hc_site = _HC_SITE_TENSOR.match(name)
-        if hc_site is not None:
-            new_state_dict[
-                f"{hc_site['prefix']}.hc_{hc_site['site']}.hc_{hc_site['part']}"
-            ] = data
-            continue
-
-        expert = _EXPERT_TENSOR.match(name)
-        if expert is not None:
-            prefix = expert["prefix"]
-            base = f"{prefix}.{expert['expert']}.{expert['proj']}"
-            weight = state_dict.get(f"{base}.weight")
-            fmt = expert_format(prefix)
-            if (
-                weight is not None
-                and weight.dtype in _PACKED_WEIGHT_DTYPE.values()
-            ):
-                if weight.dtype != _PACKED_WEIGHT_DTYPE[fmt]:
-                    raise ValueError(
-                        f"{base}: {weight.dtype} packed weights, but the "
-                        f"{fmt.value} experts store "
-                        f"{_PACKED_WEIGHT_DTYPE[fmt]}"
-                    )
-                kind = expert["kind"]
-                key = (
-                    expert["proj"]
-                    if kind == "weight"
-                    else f"{expert['proj']}.{kind}"
-                )
-                experts = packed_experts.setdefault(prefix, {}).setdefault(
-                    int(expert["expert"]), {}
-                )
-                experts[key] = (
-                    as_float32(data.data)
-                    if kind in _SCALAR_EXPERT_KINDS
-                    else as_uint8(data.data)
-                )
-                _flush_complete_prefix(
-                    packed_experts,
-                    prefix,
-                    num_dspark_experts
-                    if is_dspark(prefix)
-                    else num_routed_experts,
-                    _KEYS_PER_EXPERT[fmt],
-                    stack,
-                    new_state_dict,
-                    page_out_inputs=is_dspark(prefix)
-                    or not defer_routed_experts,
-                )
-                continue
-            # Otherwise a dequantized expert copy: passed through below.
-
-        if name.endswith(_SCALE_SUFFIX):
-            base = name[: -len(_SCALE_SUFFIX)]
-            if base.endswith(_RAW_SCALE_PREFIXES):
-                # engram.embed.scale: kept raw.
-                new_state_dict[name] = data
-                continue
-            if host_dequantized(base):
-                # Folded into the weight below; the module has no scale.
-                continue
-            max_name = base + _MAX_SCALE_SUFFIX
-            weight = state_dict.get(f"{base}.weight")
-            if (
-                weight is not None
-                and weight.dtype == DType.float8_e4m3fn
-                and data.dtype == DType.float8_e8m0fnu
-            ):
-                expanded = expand_mxfp8_weight_scale(weight, data, max_name)
-                if base.endswith(_HOST_DEQUANT_PROJECTIONS):
-                    # The MXFP8 ``wo_a`` runs as a grouped block-scaled
-                    # matmul, which reads its scales tile-interleaved.
-                    expanded = with_dtype(
-                        interleave_nvfp4_scales(as_uint8(expanded.data)),
-                        DType.float8_e8m0fnu,
-                        max_name,
-                    )
-                new_state_dict[max_name] = expanded
-                continue
-            new_state_dict[max_name] = data
-            continue
-
-        if name.endswith(".weight") and data.dtype == DType.float8_e4m3fn:
-            base = name[: -len(".weight")]
-            scale = state_dict.get(base + _SCALE_SUFFIX)
-            if host_dequantized(base) and scale is not None:
-                new_state_dict[name] = dequantize_fp8_blocks(data, scale, name)
-                continue
-
-        if (
-            name.endswith(FLOAT32_WEIGHT_SUFFIXES)
-            or (name == HEAD_WEIGHT and not head_bf16)
-            or (
-                name.endswith(COMPRESSOR_WEIGHT_SUFFIXES)
-                and not compressor_bf16
-            )
-        ) and data.dtype == DType.bfloat16:
-            new_state_dict[name] = bfloat16_to_float32(data, name)
-            continue
-
-        new_state_dict[name] = data
-
-    # A partial state dict can leave a prefix incomplete; stack the rest.
-    for prefix, remaining_experts in packed_experts.items():
-        new_state_dict.update(stack(remaining_experts, prefix))
-    return new_state_dict
-
-
-@dataclass(frozen=True)
-class LoudLoadAuditResult:
-    """The result of :func:`audit_loaded_tensors`."""
-
-    missing: frozenset[str]
-    """Checkpoint tensors the converted output does not account for."""
-
-    unexpected: frozenset[str]
-    """Converted tensors that trace back to no checkpoint tensor."""
-
-    @property
-    def ok(self) -> bool:
-        """``True`` if every checkpoint tensor was consumed and nothing else."""
-        return not self.missing and not self.unexpected
-
-
-def audit_loaded_tensors(
-    checkpoint_tensor_names: Iterable[str],
-    converted_tensor_names: Iterable[str],
-    *,
-    woa_mxfp8: bool | None = None,
-) -> LoudLoadAuditResult:
-    """Checks that every checkpoint tensor is consumed, and nothing else is.
-
-    Derives the expected outputs from checkpoint names with the same rules
-    as :func:`convert_weight_data`, honoring
-    :func:`is_skipped_checkpoint_tensor` and :func:`is_unused_dspark_tensor`.
-
-    Args:
-        checkpoint_tensor_names: Every tensor name the checkpoint declares.
-        converted_tensor_names: Every tensor name the conversion produced.
-        woa_mxfp8: Overrides :func:`~.model_config.woa_mxfp8_enabled`, as
-            in :func:`convert_weight_data`.
-
-    Returns:
-        The audit result; ``result.ok`` is ``True`` only when both sets are
-        empty.
-    """
-    converted = set(converted_tensor_names)
-    is_host_dequant = functools.partial(
-        is_host_dequantized, woa_mxfp8=woa_mxfp8
-    )
-    missing: set[str] = set()
-    expected_outputs: set[str] = set()
-    # Stacked prefix -> an example input name, to report a missing group.
-    stacked_prefixes: dict[str, str] = {}
-
-    for name in checkpoint_tensor_names:
-        if is_skipped_checkpoint_tensor(name) or is_unused_dspark_tensor(name):
-            continue
-
-        hc_site = _HC_SITE_TENSOR.match(name)
-        if hc_site is not None:
-            renamed = (
-                f"{hc_site['prefix']}.hc_{hc_site['site']}.hc_{hc_site['part']}"
-            )
-            expected_outputs.add(renamed)
-            if renamed not in converted:
-                missing.add(name)
-            continue
-
-        expert = _EXPERT_TENSOR.match(name)
-        if expert is not None:
-            proj_group = (
-                GATE_UP_PROJ if expert["proj"] in ("w1", "w3") else DOWN_PROJ
-            )
-            stacked_prefixes[f"{expert['prefix']}.{proj_group}"] = name
-            continue
-
-        if name.endswith(_SCALE_SUFFIX):
-            base = name[: -len(_SCALE_SUFFIX)]
-            if base.endswith(_RAW_SCALE_PREFIXES):
-                # Kept raw, under the same name.
-                expected_outputs.add(name)
-                if name not in converted:
-                    missing.add(name)
-                continue
-            if is_host_dequant(base):
-                # Folded into the host-dequantized weight.
-                expected_outputs.add(f"{base}.weight")
-                continue
-            renamed = base + _MAX_SCALE_SUFFIX
-            expected_outputs.add(renamed)
-            if renamed not in converted:
-                missing.add(name)
-            continue
-
-        expected_outputs.add(name)
-        if name not in converted:
-            missing.add(name)
-
-    for stacked, example in stacked_prefixes.items():
-        kinds_present = [
-            out for out in converted if out.startswith(f"{stacked}.")
-        ]
-        expected_outputs.update(kinds_present)
-        if not kinds_present:
-            missing.add(example)
-
-    unexpected = frozenset(converted - expected_outputs)
-    return LoudLoadAuditResult(
-        missing=frozenset(missing), unexpected=unexpected
-    )
-
-
-_SCALE_LIKE_SUFFIXES = (
-    ".weight_scale_2",
-    ".weight_scale",
-    ".input_scale",
-    ".scale",
-)
-
-
-def find_unpaired_scales(
-    checkpoint_tensor_names: Iterable[str],
-) -> frozenset[str]:
-    """Checkpoint scale tensors with no sibling ``<base>.weight`` tensor."""
-    names = set(checkpoint_tensor_names)
-    unpaired: set[str] = set()
-    for name in names:
-        for suffix in _SCALE_LIKE_SUFFIXES:
-            if name.endswith(suffix):
-                base = name[: -len(suffix)]
-                if f"{base}.weight" not in names:
-                    unpaired.add(name)
-                break
-    return frozenset(unpaired)
-
-
-# Used only by adaptive verification, which DSpark drafting does not run.
-_UNUSED_DSPARK = (".confidence_head.",)
-
-
-def is_unused_dspark_tensor(name: str) -> bool:
-    """Whether ``name`` is a DSpark stage tensor no converter ever reads.
-
-    Args:
-        name: A checkpoint tensor's full dotted path.
-
-    Returns:
-        ``True`` for an ``mtp.*`` tensor matching :data:`_UNUSED_DSPARK`;
-        ``False`` otherwise.
-    """
-    return name.startswith(DSPARK_CHECKPOINT_PREFIX) and any(
-        part in name for part in _UNUSED_DSPARK
-    )
 
 
 _NVFP4_ALGO = "NVFP4"
@@ -1488,141 +285,1166 @@ def _check_mxfp4_quant_config(hf_quant_config: Mapping[str, Any]) -> None:
         )
 
 
-def _data_parallel_degree(adapter_kwargs: Mapping[str, object]) -> int:
-    """The data-parallel degree of the adapter's ``pipeline_config``, else 1."""
-    pipeline_config = adapter_kwargs.get("pipeline_config")
-    if pipeline_config is None:
-        return 1
-    assert isinstance(pipeline_config, PipelineConfig)
-    return int(pipeline_config.model.data_parallel_degree)
+def is_skipped_checkpoint_tensor(name: str) -> bool:
+    """Whether the frozen tree deliberately does not hold ``name``.
+
+    One shared predicate for every load-path filter, so the skip lists
+    cannot desync.
+
+    * ``mtp.*`` -- the DSpark drafter (2,401 tensors). The prefix
+      allows every stage tensor by design: the base trunk does not wire
+      the drafter, so the whole subtree is intentionally filtered.
+    * ``vision.*`` (259), ``aligner.*`` (4), and the three image delimiters
+      -- the vision encoder's (:func:`is_vision_tensor`), a module of its
+      own. ``gate.bias_vl`` is NOT here: the router holds it whenever the
+      config has ``vision_config``, and the adapter drops it with the
+      config.
+    * ``layers.{EG}.engram.embed.{weight,scale}`` -- the 4 host tables,
+      ABI graph inputs, returned by :func:`engram_embed_tables` instead.
+    """
+    if name.startswith(_MTP_PREFIX) or is_vision_tensor(name):
+        return True
+    return _ENGRAM_EMBED.match(name) is not None
+
+
+def is_vision_tensor(name: str) -> bool:
+    """Returns whether ``name`` is a weight of the vision encoder.
+
+    Its checkpoint names are the encoder module's own parameter paths, so the
+    adapter passes them through unchanged.
+    """
+    return name.startswith(_VISION_PREFIXES) or name in _IMAGE_DELIMITERS
+
+
+def to_tree_name(name: str) -> str:
+    """Maps a checkpoint tensor name onto its frozen-tree path.
+
+    The identity except rename table A (see the module docstring). Raises
+    for nothing: names the tree does not hold are the caller's business
+    (see :func:`is_skipped_checkpoint_tensor`).
+    """
+    match = _EXPERT_SCALE.match(name)
+    if match is None:
+        return name
+    return f"{match['head']}.weight_scale"
+
+
+def _as_buffer(data: DLPackArray) -> Buffer:
+    """``data`` as a ``Buffer``, without copying when it already is one."""
+    return data if isinstance(data, Buffer) else Buffer.from_dlpack(data)
+
+
+def _view_same_width(buffer: Buffer, dtype: DType) -> Buffer:
+    """Views ``buffer`` as ``dtype``, same byte width, including 0-d scalars.
+
+    ``Buffer.view`` deduces an unspecified shape from the last axis, which a
+    0-d (scalar) buffer like ``weight_scale_2``/``input_scale`` does not
+    have; older drivers raise ``IndexError`` there, so the rank-0
+    shape is passed through explicitly.
+    """
+    shape = buffer.shape if buffer.rank == 0 else None
+    return buffer.view(dtype, shape)
+
+
+def _relabel_e8m0(data: WeightData) -> WeightData:
+    """Relabels a ``uint8`` read of an ``F8_E8M0`` tensor to ``float8_e8m0fnu``.
+
+    A safetensors reader may yield ``uint8`` for the ``F8_E8M0`` header
+    dtype (numpy has no e8m0). The relabel is a view: no byte changes, no
+    value conversion (the scale bytes are consumed raw). Any other
+    dtype is refused loudly -- a ``float32``/``bfloat16`` ``.scale``
+    silently relabeled to e8m0 would keep its real dtype in the buffer
+    while lying about it in ``WeightData.dtype``.
+    """
+    if data.dtype not in (DType.uint8, _E8M0):
+        raise ValueError(
+            f"{data.name}: F8_E8M0 scale read as {data.dtype}, expected "
+            f"uint8 (or {_E8M0}); refusing to relabel"
+        )
+    buffer = _as_buffer(data.data)
+    if data.dtype == DType.uint8:
+        buffer = _view_same_width(buffer, _E8M0)
+    return WeightData(buffer, data.name, _E8M0, data.shape)
+
+
+def _relabel_dense_scale(name: str, data: WeightData) -> WeightData:
+    """The compact E8M0 ``<proj>.scale`` leaf, dtype-relabeled only.
+
+    No expansion here -- the per-row expansion happens in the graph after
+    the TP slice -- and never a value conversion: the bytes are consumed
+    raw as ``float8_e8m0fnu``.
+    """
+    assert name.endswith(".scale"), name
+    return _relabel_e8m0(data)
+
+
+# Rows covered by one E8M0 scale block of a dense MXFP8 weight. A stack's
+# first part must end on a whole block so the second part's scale rows land
+# on its own weight rows, and a sharded stack's per-rank boundary must not
+# split one.
+_SCALE_BLOCK = 32
+
+
+def _check_compact_scale(weight: WeightData, scale: WeightData) -> None:
+    """Check each part's compact scale; aggregate totals can hide mismatches."""
+    if len(weight.shape) != 2 or len(scale.shape) != 2:
+        raise ValueError(f"{weight.name}: weight and scale must be rank-2")
+    rows, cols = (int(d) for d in weight.shape)
+    if rows == 0:
+        return
+    compact = [rows // _SCALE_BLOCK, cols // _SCALE_BLOCK]
+    if (
+        rows % _SCALE_BLOCK
+        or cols % _SCALE_BLOCK
+        or [int(d) for d in scale.shape] != compact
+    ):
+        raise ValueError(
+            f"{scale.name}: must be the compact {compact} scale over weight "
+            f"[{rows}, {cols}] in whole {_SCALE_BLOCK}x{_SCALE_BLOCK} "
+            f"blocks, got {list(scale.shape)}"
+        )
+
+
+def _check_norm_width(
+    weight: WeightData, norm: WeightData | None, label: str
+) -> None:
+    if norm is None:
+        return
+    if len(norm.shape) != 1:
+        raise ValueError(f"{norm.name}: norm weight must be rank-1")
+    if int(weight.shape[0]) != int(norm.shape[0]):
+        raise ValueError(
+            f"{weight.name}: {label} rows {int(weight.shape[0])} do not "
+            f"match {norm.name} width {int(norm.shape[0])}"
+        )
+
+
+def _row_bytes(weight: WeightData) -> np.ndarray:
+    """``weight``'s bytes as ``[N, row_bytes]`` uint8, whatever its dtype."""
+    buffer = _as_buffer(weight.data)
+    rows = int(weight.shape[0])
+    width = buffer.num_elements * buffer.element_size // rows
+    return np.from_dlpack(buffer.view(DType.uint8, [rows, width]))
+
+
+def concat_rows(first: WeightData, second: WeightData, name: str) -> WeightData:
+    """``[first; second]`` along axis 0, bytes copied unchanged.
+
+    Zero-byte stand-ins (shaped headers carrying no data) stack by
+    name and shape alone, as they load.
+    """
+    dims = [[int(d) for d in w.shape] for w in (first, second)]
+    if first.dtype != second.dtype or dims[0][1:] != dims[1][1:]:
+        raise ValueError(
+            f"{name}: cannot stack {first.name} {first.dtype} {dims[0]} "
+            f"with {second.name} {second.dtype} {dims[1]}"
+        )
+    shape = [dims[0][0] + dims[1][0], *dims[0][1:]]
+    if not dims[0][0] or not dims[1][0]:
+        return WeightData(
+            Buffer.from_dlpack(np.zeros((0,), np.uint8)),
+            name,
+            first.dtype,
+            Shape(shape),
+        )
+    joined = np.concatenate([_row_bytes(first), _row_bytes(second)], axis=0)
+    buffer = Buffer.from_numpy(joined).view(first.dtype, shape)
+    return WeightData(buffer, name, first.dtype, Shape(shape))
+
+
+def _slice_rows(weight: WeightData, start: int, count: int) -> WeightData:
+    """Rows ``[start, start + count)`` of ``weight``, bytes copied."""
+    shape = [count, *[int(d) for d in weight.shape[1:]]]
+    rows = _row_bytes(weight)[start : start + count].copy()
+    buffer = Buffer.from_numpy(rows).view(weight.dtype, shape)
+    return WeightData(buffer, weight.name, weight.dtype, Shape(shape))
+
+
+def _stack_sharded(
+    first: WeightData,
+    second: WeightData,
+    name: str,
+    n_devices: int,
+) -> WeightData:
+    """Stacks a sharded pair at per-rank row-block granularity.
+
+    The stacked leaf shards along N over the mesh, and a rank's contiguous
+    slice of a plain ``[first; second]`` concat would hold only one part's
+    rows. Interleaving per rank instead -- ``[first_r; second_r]`` for each
+    rank ``r`` -- makes every rank's slice the rows it needs, and the
+    generic ``Sharded(0)`` host split loads it unchanged. Both parts carry
+    equal rows per rank by construction, and the caller checks the split
+    lands on whole scale blocks (which makes this leaf's row count divide
+    evenly too, at 32 rows per scale row).
+    """
+    rows = int(first.shape[0])
+    if n_devices == 1 or rows == 0:
+        # One rank interleaves with itself, and a zero-byte stand-in (a
+        # shaped header carrying no data) has nothing to interleave:
+        # both are the plain concatenation.
+        return concat_rows(first, second, name)
+    if rows % n_devices:
+        raise ValueError(
+            f"{name}: {rows} rows do not split evenly over {n_devices}"
+        )
+    per_rank = rows // n_devices
+    stacked: WeightData | None = None
+    for r in range(n_devices):
+        block = concat_rows(
+            _slice_rows(first, r * per_rank, per_rank),
+            _slice_rows(second, r * per_rank, per_rank),
+            name,
+        )
+        stacked = (
+            block if stacked is None else concat_rows(stacked, block, name)
+        )
+    assert stacked is not None
+    return stacked
+
+
+def stack_projections(
+    state_dict: dict[str, WeightData], n_devices: int = 1
+) -> None:
+    """Replaces each :data:`STACKED_PROJECTIONS` pair with its stack, in place.
+
+    ``weight`` always, ``scale`` with it: every dense FP8 projection's N is
+    a multiple of the 32-row scale block, so scale block ``i`` of the second
+    part lands at block ``N1 / 32 + i``, as its rows do. Nothing here
+    changes a byte of either part -- the stack is the parts' own rows, so
+    every output column keeps its separate-launch value. A ``sharded`` pair
+    interleaves its parts per rank (:func:`_stack_sharded`) so each rank's
+    contiguous slice holds both of its halves; ``n_devices`` is the TP
+    degree the leaf shards over.
+
+    A pair arrives as its parts or already stacked, never a mix: a prefix
+    that carries any of the pair's four leaves must carry all of them (a
+    half pair would otherwise boot a silently half-stacked projection --
+    the parts are gone from the folded tree, so nothing downstream could
+    catch it), parts beside their own stacked leaf are refused rather than
+    resolved by overwriting one side with the other, and a stacked leaf
+    with no parts passes through untouched (a pre-stacked checkpoint).
+    """
+    for first, second, stacked, sharded in STACKED_PROJECTIONS:
+        first_norm, second_norm = _STACKED_PROJECTION_NORMS.get(
+            (first, second, stacked, sharded), (None, None)
+        )
+        leaves = tuple(
+            f"{side}.{part}"
+            for side in (first, second)
+            for part in ("weight", "scale")
+        )
+        prefixes = sorted(
+            {
+                name[: -len(leaf)]
+                for leaf in leaves
+                for name in state_dict
+                if name.endswith(leaf)
+            }
+        )
+        for prefix in prefixes:
+            present = {
+                leaf for leaf in leaves if f"{prefix}{leaf}" in state_dict
+            }
+            missing = set(leaves) - present
+            if missing:
+                raise ValueError(
+                    f"{prefix}{first} and {prefix}{second} must both be "
+                    f"present (missing {', '.join(sorted(missing))})"
+                )
+            n_first = int(state_dict[f"{prefix}{first}.weight"].shape[0])
+            if sharded and n_first != int(
+                state_dict[f"{prefix}{second}.weight"].shape[0]
+            ):
+                # The interleave slices both parts at one per-rank row
+                # count; unequal parts would clamp or drop rows and build a
+                # wrong-shaped stack (numpy slicing does not raise).
+                raise ValueError(
+                    f"{prefix}{first}.weight and {prefix}{second}.weight "
+                    f"must carry equal rows to interleave per rank over "
+                    f"{n_devices}"
+                )
+            for side in (first, second):
+                _check_compact_scale(
+                    state_dict[f"{prefix}{side}.weight"],
+                    state_dict[f"{prefix}{side}.scale"],
+                )
+            for side, norm_suffix, label in (
+                (first, first_norm, first.rsplit(".", 1)[-1]),
+                (second, second_norm, second.rsplit(".", 1)[-1]),
+            ):
+                norm = (
+                    state_dict.get(f"{prefix}{norm_suffix}")
+                    if norm_suffix is not None
+                    else None
+                )
+                _check_norm_width(
+                    state_dict[f"{prefix}{side}.weight"], norm, label
+                )
+            for part in ("weight", "scale"):
+                a = f"{prefix}{first}.{part}"
+                b = f"{prefix}{second}.{part}"
+                out = f"{prefix}{stacked}.{part}"
+                if out in state_dict:
+                    raise ValueError(
+                        f"{a} and {b} stack onto {out}, which the "
+                        "checkpoint also supplies: a pair arrives as its "
+                        "parts or already stacked, never both"
+                    )
+                if part == "scale" and n_first % _SCALE_BLOCK:
+                    # The second part's scale rows would land on the wrong
+                    # weight rows.
+                    raise ValueError(
+                        f"{a}: {n_first} rows are not whole "
+                        f"{_SCALE_BLOCK}-row scale blocks"
+                    )
+                if sharded and n_first % (n_devices * _SCALE_BLOCK):
+                    # A rank boundary would split a scale block of the
+                    # first part, and the in-graph per-rank gate/up split
+                    # would land mid-block.
+                    raise ValueError(
+                        f"{a}: {n_first} rows do not shard into whole "
+                        f"{_SCALE_BLOCK}-row scale blocks per rank over "
+                        f"{n_devices}"
+                    )
+                pair = (state_dict.pop(a), state_dict.pop(b))
+                state_dict[out] = (
+                    concat_rows(pair[0], pair[1], out)
+                    if not sharded
+                    else _stack_sharded(pair[0], pair[1], out, n_devices)
+                )
+
+
+def _max_input_scale(parts: list[WeightData], name: str) -> WeightData:
+    """The uniform dispatch scale of one MoE layer, as a ``[1]`` f32 leaf.
+
+    The value is the max of ``parts`` (the layer's experts' static
+    ``w1``/``w3`` ``input_scale`` scalars), reusing the winning scalar's
+    own bytes so the derived leaf is bit-identical to the in-graph max
+    the EP forward used to compute. A zero-byte part marks a shape-only
+    stand-in, which carries no values to reduce; the leaf then stands in
+    the same way (``concat_rows``'s rule).
+
+    Raises:
+        ValueError: If a part is not a one-value float32 scalar (real
+            parts) or the stand-ins disagree with real ones.
+    """
+    values: list[WeightData] = []
+    stand_ins = sum(
+        1 for part in parts if _as_buffer(part.data).num_elements == 0
+    )
+    if stand_ins:
+        if stand_ins != len(parts):
+            raise ValueError(
+                f"{name}: zero-byte scale stand-ins beside real ones"
+            )
+        # A shapes-only dict carries no data; the leaf stands in the
+        # same way (``concat_rows``'s rule for zero-byte parts).
+        return WeightData(
+            Buffer.from_dlpack(np.zeros((0,), np.uint8)),
+            name,
+            DType.float32,
+            Shape([1]),
+        )
+    for part in parts:
+        buffer = _as_buffer(part.data)
+        if part.dtype != DType.float32 or buffer.num_elements != 1:
+            raise ValueError(
+                f"{part.name}: the NVFP4 global scale reduces one-value "
+                f"float32 scalars, got {part.dtype} "
+                f"{[int(d) for d in part.shape]}"
+            )
+        values.append(part)
+    if not values:
+        raise ValueError(f"{name}: no expert scales to reduce")
+    best = max(
+        values,
+        key=lambda part: float(
+            np.from_dlpack(_as_buffer(part.data).view(DType.float32, [1]))[0]
+        ),
+    )
+    # Own bytes: the part's buffer is a view into the checkpoint mapping.
+    array = np.array(
+        np.from_dlpack(_as_buffer(best.data).view(DType.float32, [1]))
+    )
+    return WeightData(Buffer.from_numpy(array), name, DType.float32, Shape([1]))
+
+
+def derive_global_input_scales(
+    state_dict: dict[str, WeightData],
+) -> None:
+    """Materializes each MoE layer's uniform NVFP4 dispatch scale, in place.
+
+    The EP dispatch quantizes every rank's activations with one global
+    scale per layer -- the max of the layer's experts' static ``w1`` and
+    ``w3`` ``input_scale`` values (both projections read the same
+    dispatched activation, so either's calibrated range can bind), the
+    exact reduction the
+    EP forward ran in-graph as a cross-device scalar hub (whose
+    per-step gather/scatter lowered to ``mgp.device_wait`` pairs). The
+    graph now reads the derived leaf, replicated at load; the per-expert
+    scales it reduces stay in the dict untouched, so every consumer of
+    the originals is unchanged.
+
+    A layer is derived only when the checkpoint supplies at least one of
+    its expert gate scales (a full checkpoint supplies all of them); the
+    reduction over what is present is exact for the full checkpoint and
+    deterministic for partial fixtures.
+    """
+    per_layer: dict[str, list[WeightData]] = {}
+    for name, data in sorted(state_dict.items()):
+        match = _EXPERT_GATE_INPUT_SCALE.match(name)
+        if match is not None:
+            per_layer.setdefault(match["layer"], []).append(data)
+    for layer, parts in per_layer.items():
+        state_dict[f"{layer}.{_GLOBAL_INPUT_SCALE}"] = _max_input_scale(
+            parts, f"{layer}.{_GLOBAL_INPUT_SCALE}"
+        )
+
+
+# The expert gate/up scalar whose value the fused kernel shares: an EP
+# checkpoint must calibrate ``w1`` and ``w3`` alike, because the fused
+# gate/up weight keeps one ``weight_scale_2`` for both halves.
+_EXPERT_GATE_UP_SCALE_2 = re.compile(
+    r"^(?P<path>.*\.ffn\.experts\.(?P<expert>\d+))\.w(?P<proj>[13])"
+    r"\.weight_scale_2$"
+)
+
+
+def _f32_scalar(data: WeightData) -> float:
+    """The value of a one-element float32 scalar leaf."""
+    buffer = _as_buffer(data.data)
+    if data.dtype != DType.float32 or buffer.num_elements != 1:
+        raise ValueError(
+            f"{data.name}: expected a one-value float32 scalar, got "
+            f"{data.dtype} {[int(d) for d in data.shape]}"
+        )
+    return float(np.from_dlpack(buffer.view(DType.float32, [1]))[0])
+
+
+def check_expert_gate_up_scale_pairs(
+    state_dict: Mapping[str, WeightData],
+) -> None:
+    """Refuses a checkpoint whose expert gate/up scalar scales disagree.
+
+    The EP forward fuses each expert's ``w1``/``w3`` into one grouped
+    kernel, and the NVFP4 concat keeps the first tensor's
+    ``weight_scale_2`` for both halves; a checkpoint calibrating the two
+    projections apart would silently mis-scale the up half (the trunk's
+    tensor-parallel path keeps them separate and stays exact). The check
+    runs
+    only under expert parallelism, where the fusion's assumption is
+    load-bearing; it reads checkpoint names, before rename table A.
+
+    Raises:
+        ValueError: If any expert's ``w1`` and ``w3`` carry a different
+            ``weight_scale_2``, or one arrives without the other.
+    """
+    per_expert: dict[str, dict[str, WeightData]] = {}
+    for name, data in sorted(state_dict.items()):
+        match = _EXPERT_GATE_UP_SCALE_2.match(name)
+        if match is not None:
+            per_expert.setdefault(match["path"], {})[match["proj"]] = data
+    for path, projections in sorted(per_expert.items()):
+        missing = {"1", "3"} - projections.keys()
+        if missing:
+            raise ValueError(
+                f"{path}: the expert's w1 and w3 must both carry "
+                f"weight_scale_2 (missing w{min(missing)})"
+            )
+        w1, w3 = projections["1"], projections["3"]
+        if _f32_scalar(w1) != _f32_scalar(w3):
+            raise ValueError(
+                f"{path}: w1 and w3 weight_scale_2 disagree "
+                f"({_f32_scalar(w1)} vs {_f32_scalar(w3)}); the "
+                "expert-parallel forward fuses the two projections with "
+                "one shared scalar scale, so a checkpoint that calibrates "
+                "them apart cannot serve under --ep-size. Serve with "
+                "--ep-size 1 instead: the tensor-parallel path runs the "
+                "projections separately and stays exact."
+            )
+
+
+class AdapterResult(dict[str, WeightData]):
+    """Module weights with the host Engram tables kept alongside them."""
+
+    def __init__(
+        self,
+        state_dict: dict[str, WeightData],
+        engram_tables: list[EngramTable],
+    ) -> None:
+        super().__init__(state_dict)
+        self.engram_tables = engram_tables
+
+    @property
+    def state_dict(self) -> dict[str, WeightData]:
+        """The state dict the result carries."""
+        return self
+
+
+def unpack_e2m1_to_e4m3(packed: np.ndarray, out: np.ndarray) -> None:
+    """Writes packed E2M1 pairs into ``out`` as E4M3 codes, low nibble first.
+
+    Args:
+        packed: uint8 ``[..., K / 2]``, two E2M1 codes per byte.
+        out: uint8 ``[..., K]``, contiguous along its last axis.
+    """
+    # Every byte indexes the table, and "clip" writes ``out`` unbuffered.
+    np.take(_E2M1_PAIR_TO_E4M3, packed, out=out.view("<u2"), mode="clip")
+
+
+@dataclass(frozen=True)
+class EngramTable:
+    """One Engram embed table, as zero-copy views for the loader.
+
+    ``weight_codes``/``scale_codes`` alias the checkpoint's own mapping
+    (``float8_e4m3fn`` [rows, 256] / ``float8_e8m0fnu`` [rows, 8], viewed
+    as uint8 bytes; widening either would materialize ~12.3 GB per
+    table). An MXFP4 checkpoint packs the weight codes as E2M1 pairs,
+    uint8 [rows, 128] (:attr:`packed`), which the loader unpacks to E4M3
+    as it pins them. The loader copies them into its pinned allocation and
+    then drops the table: at production size a held copy is ~98 GB of host
+    RAM. ``layer`` is the tree layer id that owns it, so the loader can
+    name the ABI inputs by ordinal.
+    """
+
+    layer: int
+    rows: int
+    weight_codes: np.ndarray
+    scale_codes: np.ndarray
+
+    @property
+    def packed(self) -> bool:
+        """Whether ``weight_codes`` are E2M1 pairs, half the pinned width."""
+        return self.weight_codes.shape[-1] != ENGRAM_WEIGHT_COLS
+
+    def table_names(self, ordinal: int) -> tuple[str, str]:
+        """The ABI graph-input names this table feeds.
+
+        :func:`.interface.extra_inputs` declares
+        ``engram_table_{ordinal}_{weight,scale}``.
+        """
+        return (
+            f"engram_table_{ordinal}_weight",
+            f"engram_table_{ordinal}_scale",
+        )
+
+
+def _engram_tables(
+    state_dict: Mapping[str, WeightData], engram_layer_ids: tuple[int, ...]
+) -> list[EngramTable]:
+    """Extracts the Engram embed tables from ``state_dict`` as views.
+
+    Zero-copy uint8 views of the checkpoint mapping, never widened and
+    never read into Python memory, and the tensors are dropped from the
+    returned weight dict because the tables are graph inputs. Dummy
+    loads must never random-fill these: a loader that has no table
+    simply passes nothing, and this function rejects the missing or
+    incomplete table; the model's bind validation checks the rows and
+    columns the tables carry against the ABI.
+    """
+    tables: list[EngramTable] = []
+    by_layer: dict[int, tuple[np.ndarray | None, np.ndarray | None, int]] = {}
+    for name, data in state_dict.items():
+        match = _ENGRAM_EMBED.match(name)
+        if match is None:
+            continue
+        layer = int(name.split(".")[1])
+        codes = as_uint8(data.data)
+        weight, scale, rows = by_layer.get(layer, (None, None, 0))
+        if match[1] == "weight":
+            # FP8 codes, or uint8 MXFP4 pairs at half their width.
+            if codes.ndim != 2 or (
+                codes.shape[1] != ENGRAM_WEIGHT_COLS
+                and (
+                    data.dtype != DType.uint8
+                    or 2 * codes.shape[1] != ENGRAM_WEIGHT_COLS
+                )
+            ):
+                raise ValueError(
+                    f"{name}: expected [rows, {ENGRAM_WEIGHT_COLS}] E4M3 "
+                    f"codes or uint8 [rows, {ENGRAM_WEIGHT_COLS // 2}] "
+                    f"MXFP4 pairs; got {data.dtype} {list(codes.shape)}"
+                )
+            weight = codes
+            rows = int(data.shape[0])
+        else:
+            scale = codes
+        by_layer[layer] = (weight, scale, rows)
+    for layer in engram_layer_ids:
+        if layer not in by_layer:
+            raise ValueError(
+                f"layers.{layer}.engram.embed: missing from the checkpoint"
+            )
+        weight, scale, rows = by_layer[layer]
+        if weight is None or scale is None:
+            raise ValueError(f"layers.{layer}.engram.embed: incomplete table")
+        tables.append(EngramTable(layer, rows, weight, scale))
+    return tables
+
+
+def engram_embed_tables(
+    weights: Weights, engram_layer_ids: Sequence[int]
+) -> list[EngramTable]:
+    """Reads only the checkpoint's Engram embed tables, as zero-copy views.
+
+    For a loader that binds the tables apart from the module's weights.
+    """
+    return _engram_tables(
+        {
+            name: value.data()
+            for name, value in weights.items()
+            if _ENGRAM_EMBED.match(name) is not None
+        },
+        tuple(engram_layer_ids),
+    )
+
+
+def convert_weight_data(
+    state_dict: Mapping[str, WeightData],
+    *,
+    has_vision: bool = True,
+    engram_layer_ids: tuple[int, ...] = (),
+    n_devices: int = 1,
+) -> AdapterResult:
+    """Applies the frozen representation rules to loaded ``WeightData``.
+
+    The transform list, as data:
+
+    1. Rename table A on every MXFP4 expert scale (the only rename).
+    2. Dtype relabel ``uint8`` -> ``float8_e8m0fnu`` on ``F8_E8M0`` scale
+       leaves (dense ``.scale`` and the expert ``.weight_scale`` never
+       needs it -- the expert scale is ``F8_E4M3``, one byte either way).
+    3. Drop ``gate.bias_vl`` when the config has no ``vision_config``;
+       every other gate tensor stays required.
+    4. Extract the Engram embed tables into :class:`EngramTable` views.
+    5. Derive each MoE layer's uniform NVFP4 dispatch scale
+       (:func:`derive_global_input_scales`) -- the max of the layer's
+       experts' static ``w1``/``w3`` ``input_scale`` values, a new tree
+       leaf the EP dispatch reads instead of reducing it in-graph.
+    6. Stack the :data:`STACKED_PROJECTIONS` pairs into their one-GEMM
+       leaves, trunk tensors only.
+
+    Nothing else changes a byte: no dense scale expansion, no norm
+    upcast, no head upcast; ``wo_a`` keeps its checkpoint E4M3 codes
+    and compact E8M0 scales like every other dense FP8 pair, so the
+    graph runs the MXFP8 projection on the checkpoint's own bytes.
+
+    Args:
+        state_dict: The checkpoint's weights, keyed by checkpoint tensor
+            name, allow-list entries already filtered by the caller (or
+            not: they are skipped here either way).
+        has_vision: Whether the config carries ``vision_config``; when it
+            does not, ``gate.bias_vl`` is dropped from the output (the
+            tree declares no such leaf).
+        engram_layer_ids: The tree layers that own an Engram module; the
+            embed tables of exactly these layers are extracted, in order.
+        n_devices: The TP degree the sharded stacked pairs interleave at;
+            the pipeline entry point reads it off the pipeline config's
+            ``device_specs``.
+
+    Raises:
+        ValueError: If an Engram layer's table is missing or incomplete,
+            if two checkpoint tensors rename onto one tree leaf (an
+            adapter rule bug -- never a checkpoint property: the frozen
+            map is injective), if a derived global scale reduces anything
+            but one-value float32 scalars, or if a stacked pair arrives
+            incomplete, beside its own stacked leaf, or off a whole
+            32-row scale-block or per-rank boundary, or if an attention
+            projection's rows disagree with its norm width.
+    """
+    if engram_layer_ids:
+        tables = _engram_tables(state_dict, engram_layer_ids)
+    else:
+        tables = []
+    out = _rename_checkpoint(state_dict, has_vision=has_vision)
+    derive_global_input_scales(out)
+    stack_projections(out, n_devices)
+    return AdapterResult(out, tables)
+
+
+def _rename_checkpoint(
+    state_dict: Mapping[str, WeightData], *, has_vision: bool
+) -> dict[str, WeightData]:
+    """Maps each checkpoint tensor onto its tree leaf.
+
+    Each tensor is renamed, relabeled or dropped onto its leaf, before any
+    derived or stacked leaf materializes. The stage Mach's Rust adapter mirrors
+    this (``WeightLoader::adapt``) and the weight-contract record covers it.
+    """
+    out: dict[str, WeightData] = {}
+    for name in sorted(state_dict):
+        if is_skipped_checkpoint_tensor(name):
+            continue
+        data = state_dict[name]
+        if not has_vision and name.endswith(".ffn.gate.bias_vl"):
+            continue
+        tree_name = to_tree_name(name)
+        if tree_name in out:
+            raise ValueError(
+                f"{name} renames onto {tree_name}, already fed by an "
+                "earlier tensor: the checkpoint-to-tree map must be "
+                "injective"
+            )
+        if name.endswith(".scale") and not name.endswith("weight_scale"):
+            # The ``.scale`` leaves are E8M0: the dense FP8 compact scales
+            # (``wo_a``'s included) and the MXFP4 experts' -- relabel only.
+            data = _relabel_dense_scale(name, data)
+        elif data.dtype == DType.int8 and _EXPERT_WEIGHT.match(tree_name):
+            # MXFP4 experts store their packed E2M1 pairs as ``I8``; the
+            # bytes are the tree's ``uint8`` codes.
+            data = WeightData(
+                _view_same_width(_as_buffer(data.data), DType.uint8),
+                data.name,
+                DType.uint8,
+                data.shape,
+            )
+        out[tree_name] = data
+    return out
 
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: PretrainedConfig,
-    *,
-    defer_routed_experts: bool = False,
+    huggingface_config: object,
+    pipeline_config: Any | None = None,
     **unused_kwargs: object,
-) -> dict[str, WeightData]:
-    """The trunk's weights; the DSpark stages (``mtp.*``) are dropped.
+) -> AdapterResult:
+    """The pipeline-facing entry point: the adapter's full result.
 
-    For the non-speculative graph. Validates ``quantization_config``,
-    drops vision tensors, then applies :func:`convert_weight_data` and
-    :func:`rewire_trunk_state_dict`. ``defer_routed_experts`` is passed to
-    :func:`convert_weight_data`.
+    Validates the checkpoint's quantization config up front (a loud
+    failure before any tensor is converted rather than a silent
+    misroute: ``quantized_layers``, never the ``ignore`` complement).
+    Allow-listed tensors are dropped **before** ``.data()``: reading a
+    skipped tensor would materialize it into host RAM (an unsupported
+    header dtype on a tensor the tree never holds must not fail the
+    load), so only the names the tree actually holds are read -- plus
+    the Engram embeds, the one deliberate allow-listed fetch (they are
+    this loader's own tables, not tree weights, and the adapter keeps
+    only zero-copy views of them).
+
+    With a vision tower (:func:`~.interface.has_vision_tower`) the routers
+    keep ``gate.bias_vl``, which the leaf contract declares for such a
+    checkpoint. The vision encoder's tensors pass through under their
+    checkpoint names, which the encoder module declares, only when the
+    deployment builds the encoder (:func:`~.model_config.vision_config`); the
+    trunk declares none of them. Without ``pipeline_config`` the encoder
+    follows the tower.
+
+    Returns :class:`AdapterResult`: ``state_dict`` feeds the module's
+    parameter tree, and ``engram_tables`` -- the Engram embed tables as
+    zero-copy uint8 views, in ``engram_layer_ids`` order -- feed the ABI
+    graph inputs ``engram_table_{ordinal}_{weight,scale}``: the pipeline
+    model binds them as pinned static inputs
+    (``_bind_engram_static_inputs``), named by
+    :func:`.interface.extra_input_names`; the tables never enter the
+    module weight dict. The interleave degree for the sharded stacked
+    pairs reads off ``pipeline_config`` (the pipeline model builds one
+    mesh over all its devices), so the interleave matches the mesh the
+    module shards over -- except under data parallelism, where the
+    stacked pairs stay whole per rank and the parts concat plainly.
+
+    Raises:
+        ValueError: Under expert parallelism (``ep_size > 1``), if any
+            expert's ``w1`` and ``w3`` ``weight_scale_2`` disagree
+            (:func:`check_expert_gate_up_scale_pairs`); if an Engram
+            table is stored in another format than ``quantization_config``
+            declares (:class:`.model_config.EngramTableFormat`); and
+            everything :func:`convert_weight_data` raises.
     """
-    text_config = getattr(huggingface_config, "text_config", huggingface_config)
-    info = resolve_quantization_info(
-        huggingface_config, state_dict, text_config.num_hidden_layers
-    )
-    return rewire_trunk_state_dict(
-        convert_weight_data(
-            {
-                name: value.data()
-                for name, value in state_dict.items()
-                if not name.startswith(DSPARK_CHECKPOINT_PREFIX)
-                and not is_skipped_checkpoint_tensor(name)
-            },
-            num_routed_experts=text_config.n_routed_experts,
-            num_dspark_experts=text_config.dspark_n_routed_experts,
-            routed_expert_format=(
-                info.routed_expert_format
-                if info is not None
-                else RoutedExpertFormat.NVFP4
-            ),
-            defer_routed_experts=defer_routed_experts,
-            data_parallel_degree=_data_parallel_degree(unused_kwargs),
-        )
-    )
-
-
-def convert_dspark_safetensor_state_dict(
-    state_dict: dict[str, Weights],
-    huggingface_config: PretrainedConfig,
-    **unused_kwargs: object,
-) -> dict[str, WeightData]:
-    """The DSpark stages' weights (``mtp.*``), under the drafter's names.
-
-    For the draft beside the trunk, which loads the same checkpoint through
-    :func:`convert_safetensor_state_dict`. Applies :func:`convert_weight_data`
-    and :func:`rewire_dspark_state_dict`; unused DSpark tensors are dropped.
-    """
-    text_config = getattr(huggingface_config, "text_config", huggingface_config)
+    text = DeepseekV41Config.get_text_config(huggingface_config)
     resolve_quantization_info(
-        huggingface_config, state_dict, text_config.num_hidden_layers
+        huggingface_config,
+        state_dict,
+        int(text.num_hidden_layers),
     )
-    stages = convert_weight_data(
-        {
-            name: value.data()
-            for name, value in state_dict.items()
-            if name.startswith(DSPARK_CHECKPOINT_PREFIX)
-            and not is_unused_dspark_tensor(name)
-        },
-        num_routed_experts=text_config.n_routed_experts,
-        num_dspark_experts=text_config.dspark_n_routed_experts,
+    table_format = EngramTableFormat.of(huggingface_config)
+    has_vision = has_vision_tower(huggingface_config)
+    builds_encoder = has_vision and (
+        pipeline_config is None or vision_config(pipeline_config) is not None
     )
-    return rewire_dspark_state_dict(
-        stages, last_stage=num_dspark_stages(text_config) - 1
+    engram_layer_ids = tuple(
+        int(layer) for layer in getattr(text, "engram_layer_ids", ())
     )
+    if pipeline_config is None:
+        n_devices = 1
+        ep_size = 1
+    else:
+        n_devices = len(pipeline_config.model.device_specs)
+        if pipeline_config.model.data_parallel_degree > 1:
+            # Under data parallelism the stacked pairs stay whole on
+            # every rank (``StackedSharedExpert`` skips the shard), so
+            # the parts concat plainly: the per-rank interleave is the
+            # TP layout the module's half-split pairs with.
+            n_devices = 1
+        ep_size = pipeline_config.runtime.ep_size
+    loaded = {
+        name: value.data()
+        for name, value in sorted(state_dict.items())
+        if (
+            not is_skipped_checkpoint_tensor(name)
+            # The Engram embeds are allow-listed but still read: the
+            # one deliberate allow-listed read (they are the loader's
+            # tables -- dropped from the dict, not from the load).
+            or _ENGRAM_EMBED.match(name) is not None
+        )
+        and (has_vision or not name.endswith(".ffn.gate.bias_vl"))
+    }
+    if ep_size > 1:
+        check_expert_gate_up_scale_pairs(loaded)
+    result = convert_weight_data(
+        loaded,
+        has_vision=has_vision,
+        engram_layer_ids=engram_layer_ids,
+        n_devices=n_devices,
+    )
+    # The memory planner sizes the tables from the declared format.
+    for table in result.engram_tables:
+        if table.packed != (table_format is EngramTableFormat.MXFP4):
+            raise ValueError(
+                f"layers.{table.layer}.engram.embed.weight is "
+                f"{list(table.weight_codes.shape)}, but quantization_config "
+                f"declares {table_format.value} Engram tables"
+            )
+    if builds_encoder:
+        result.update(
+            (name, value.data())
+            for name, value in sorted(state_dict.items())
+            if is_vision_tensor(name)
+        )
+    return result
 
 
-# The checkpoint stores the vision RMSNorm weights in bfloat16; the reference
-# ``inference/vision.py`` applies them in float32.
-VISION_NORM_WEIGHT = re.compile(
-    r"vision\.(?:blocks\.\d+\.norm[12]|norm)\.weight"
+# --------------------------------------------------------------------------- #
+# The DSpark drafter's weights (mtp.* -> the drafter's parameter tree)
+# --------------------------------------------------------------------------- #
+
+# The trunk's allow-list skips ``mtp.*`` because the trunk tree never holds
+# them; the drafter tree this section maps is their consumer. Names, dtypes
+# and shapes follow the checkpoint (2,401 mtp tensors, 27 patterns).
+DSPARK_CHECKPOINT_PREFIX = _MTP_PREFIX
+DSPARK_MODULE_PREFIX = "dspark"
+"""The model attribute holding the drafter, so the prefix of its names."""
+
+_DSPARK_STAGE_TENSOR = re.compile(r"^mtp\.(?P<stage>\d+)\.(?P<rest>.+)$")
+_DSPARK_EXPERT_TENSOR = re.compile(
+    r"^(?P<stage>mtp\.\d+)\.ffn\.experts\.(?P<expert>\d+)\."
+    r"w(?P<proj>[123])\.(?P<kind>weight|scale)$"
 )
 
 
-class _TensorSource(Protocol):
-    def data(self) -> WeightData: ...
-
-
-def convert_safetensor_vision_state_dict(
-    state_dict: Mapping[str, _TensorSource], **unused_kwargs: object
+def _stack_dspark_experts(
+    state_dict: Mapping[str, WeightData], prefix: str
 ) -> dict[str, WeightData]:
-    """The vision tower's, aligner's and span delimiters' weights.
+    """Stacks one stage's per-expert MXFP4 tensors for the grouped kernels.
 
-    Keeps the tensors :func:`is_skipped_checkpoint_tensor` names, whose
-    checkpoint names are already the attribute paths of
-    :class:`~.vision.DeepseekV41VisionModel`, and widens the RMSNorm
-    weights to float32.
+    ``_PackedExpertWeights`` reads ``[E, N, K/2]`` uint8 weights and
+    ``[E, N, K/32]`` e8m0 scales stacked by expert id -- exactly this
+    stacking, with ``gate_up_proj`` holding ``w1``'s rows ahead of
+    ``w3``'s (the SwiGLU's gate is ``w1``'s output).
+
+    Args:
+        state_dict: The stage's whole ``mtp.*`` mapping.
+        prefix: ``mtp.{stage}.ffn.experts``.
+
+    Returns:
+        ``gate_up_proj.weight/.weight_scale`` and ``down_proj.weight/
+        .weight_scale`` keyed by their tree-relative names.
+
+    Raises:
+        ValueError: If expert ids are not dense ``0..E-1`` or an expert is
+            missing one of its six tensors.
     """
-    out: dict[str, WeightData] = {}
-    for name, value in state_dict.items():
-        if not is_skipped_checkpoint_tensor(name):
+    experts: dict[int, dict[str, str]] = {}
+    for name in state_dict:
+        match = _DSPARK_EXPERT_TENSOR.match(name)
+        if match is None or f"{match['stage']}.ffn.experts" != prefix:
             continue
-        data = value.data()
-        out[name] = (
-            bfloat16_to_float32(data, name)
-            if data.dtype == DType.bfloat16
-            and VISION_NORM_WEIGHT.fullmatch(name)
-            else data
+        experts.setdefault(int(match["expert"]), {})[
+            f"w{match['proj']}.{match['kind']}"
+        ] = name
+    ids = sorted(experts)
+    if not ids or ids != list(range(len(ids))):
+        raise ValueError(f"{prefix}: expert ids are not dense: {ids}")
+
+    parts: list[dict[str, np.ndarray]] = []
+    for e in ids:
+        held = experts[e]
+        expected = {
+            f"w{proj}.{kind}"
+            for proj in (1, 2, 3)
+            for kind in ("weight", "scale")
+        }
+        if set(held) != expected:
+            raise ValueError(
+                f"{prefix}.{e}: expected {sorted(expected)}, got {sorted(held)}"
+            )
+        parts.append(
+            {key: as_uint8(state_dict[name].data) for key, name in held.items()}
         )
+    return {
+        "gate_up_proj.weight": with_dtype(
+            np.stack(
+                [
+                    np.concatenate(
+                        [part["w1.weight"], part["w3.weight"]], axis=0
+                    )
+                    for part in parts
+                ]
+            ),
+            DType.uint8,
+            f"{DSPARK_MODULE_PREFIX}.{prefix}.gate_up_proj.weight",
+        ),
+        "gate_up_proj.weight_scale": with_dtype(
+            np.stack(
+                [
+                    np.concatenate([part["w1.scale"], part["w3.scale"]], axis=0)
+                    for part in parts
+                ]
+            ),
+            DType.float8_e8m0fnu,
+            f"{DSPARK_MODULE_PREFIX}.{prefix}.gate_up_proj.weight_scale",
+        ),
+        "down_proj.weight": with_dtype(
+            np.stack([part["w2.weight"] for part in parts]),
+            DType.uint8,
+            f"{DSPARK_MODULE_PREFIX}.{prefix}.down_proj.weight",
+        ),
+        "down_proj.weight_scale": with_dtype(
+            np.stack([part["w2.scale"] for part in parts]),
+            DType.float8_e8m0fnu,
+            f"{DSPARK_MODULE_PREFIX}.{prefix}.down_proj.weight_scale",
+        ),
+    }
+
+
+def rewire_dspark_state_dict(
+    state_dict: Mapping[str, WeightData],
+    *,
+    last_stage: int,
+    load_confidence_head: bool = False,
+) -> dict[str, WeightData]:
+    """Maps ``mtp.{i}.*`` tensors onto the DSpark drafter's parameter tree.
+
+    The drafter's tree keeps the trunk's shapes (no shared-expert
+    ``gate_up`` fusion), so the mapping is renames plus three real
+    transforms: ``wq_a`` and ``wkv`` stack into the one ``wqa_wkv``
+    projection the trunk's attention runs, the per-expert MXFP4
+    tensors are stacked into the grouped kernels' packed layout, and the
+    compact e8m0 scales the tree keeps are relabeled to
+    ``float8_e8m0fnu``. Every attention projection keeps the checkpoint's
+    e4m3 codes and compact scales, as the trunk's do. ``gate.bias_vl``
+    drops (the drafter routes text only); the confidence head's
+    projection drops by default -- the reference never runs adaptive
+    verification -- and ``load_confidence_head`` loads and
+    widens it instead, where a missing tensor fails loud rather than
+    silently skipping the head.
+
+    Args:
+        state_dict: Only ``mtp.*`` tensors, as loaded from the checkpoint.
+        last_stage: The last stage's index (``num_dspark_layers - 1``).
+        load_confidence_head: Load ``confidence_head.proj.weight`` widened
+            to float32 (the module holds it that way) instead of dropping.
+
+    Returns:
+        The drafter's weights keyed by tree path under ``dspark.``.
+
+    Raises:
+        ValueError: On a tensor outside ``mtp.{i}.*``, a missing partner
+            (a projection without its scale, a hoisted tensor under
+            the wrong stage), mismatched projection and norm widths,
+            non-dense expert ids, a requested-but-missing confidence head,
+            or any input name the mapping does not consume.
+    """
+    stages: set[int] = set()
+    for name in state_dict:
+        match = _DSPARK_STAGE_TENSOR.match(name)
+        if match is None:
+            raise ValueError(f"{name}: not a DSpark stage (mtp.*) tensor")
+        stages.add(int(match["stage"]))
+
+    out: dict[str, WeightData] = {}
+    consumed: set[str] = set()
+
+    def take(name: str) -> WeightData:
+        if name not in state_dict:
+            raise ValueError(f"{name}: missing from the DSpark stages")
+        consumed.add(name)
+        return state_dict[name]
+
+    def put(name: str, data: WeightData) -> None:
+        if name in out:
+            raise ValueError(f"{name}: produced twice")
+        out[name] = data
+
+    def keep_scale(prefix: str, target: str) -> None:
+        put(target, _relabel_e8m0(take(prefix)))
+
+    d = DSPARK_MODULE_PREFIX
+    for stage in sorted(stages):
+        s, p = f"{d}.stages.{stage}", f"mtp.{stage}"
+        put(f"{s}.attn.attn_sink", take(f"{p}.attn.attn_sink"))
+        q_norm = take(f"{p}.attn.q_norm.weight")
+        kv_norm = take(f"{p}.attn.kv_norm.weight")
+        put(f"{s}.attn.q_norm.weight", q_norm)
+        put(f"{s}.attn.kv_norm.weight", kv_norm)
+        stacked = f"{s}.attn.wqa_wkv"
+        wq_a = take(f"{p}.attn.wq_a.weight")
+        wq_a_scale = take(f"{p}.attn.wq_a.scale")
+        wkv = take(f"{p}.attn.wkv.weight")
+        wkv_scale = take(f"{p}.attn.wkv.scale")
+        _check_compact_scale(wq_a, wq_a_scale)
+        _check_compact_scale(wkv, wkv_scale)
+        _check_norm_width(wq_a, q_norm, "wq_a")
+        _check_norm_width(wkv, kv_norm, "wkv")
+        put(
+            f"{stacked}.weight",
+            concat_rows(wq_a, wkv, f"{stacked}.weight"),
+        )
+        put(
+            f"{stacked}.scale",
+            concat_rows(
+                _relabel_e8m0(wq_a_scale),
+                _relabel_e8m0(wkv_scale),
+                f"{stacked}.scale",
+            ),
+        )
+        for proj in ("wq_b", "wo_a", "wo_b"):
+            put(f"{s}.attn.{proj}.weight", take(f"{p}.attn.{proj}.weight"))
+            keep_scale(f"{p}.attn.{proj}.scale", f"{s}.attn.{proj}.scale")
+        put(f"{s}.attn_norm.weight", take(f"{p}.attn_norm.weight"))
+        put(f"{s}.ffn_norm.weight", take(f"{p}.ffn_norm.weight"))
+        for site in ("attn", "ffn"):
+            for leaf in ("fn", "base", "scale"):
+                put(f"{s}.hc_{site}_{leaf}", take(f"{p}.hc_{site}_{leaf}"))
+        put(f"{s}.ffn.gate.weight", take(f"{p}.ffn.gate.weight"))
+        put(f"{s}.ffn.gate.bias", take(f"{p}.ffn.gate.bias"))
+        if f"{p}.ffn.gate.bias_vl" in state_dict:
+            consumed.add(f"{p}.ffn.gate.bias_vl")
+        for proj in ("w1", "w2", "w3"):
+            put(
+                f"{s}.ffn.shared_experts.{proj}.weight",
+                take(f"{p}.ffn.shared_experts.{proj}.weight"),
+            )
+            keep_scale(
+                f"{p}.ffn.shared_experts.{proj}.scale",
+                f"{s}.ffn.shared_experts.{proj}.scale",
+            )
+        for name, data in _stack_dspark_experts(
+            state_dict, f"{p}.ffn.experts"
+        ).items():
+            put(f"{s}.ffn.experts.{name}", data)
+        for name in state_dict:
+            match = _DSPARK_EXPERT_TENSOR.match(name)
+            if match is not None and match["stage"] == p:
+                consumed.add(name)
+
+    put(f"{d}.main_proj.weight", take("mtp.0.main_proj.weight"))
+    keep_scale("mtp.0.main_proj.scale", f"{d}.main_proj.scale")
+    put(f"{d}.main_norm.weight", take("mtp.0.main_norm.weight"))
+    put(f"{d}.norm.weight", take(f"mtp.{last_stage}.norm.weight"))
+    put(
+        f"{d}.markov_head.embed.weight",
+        take(f"mtp.{last_stage}.markov_head.embed.weight"),
+    )
+    put(
+        f"{d}.markov_head.head.weight",
+        take(f"mtp.{last_stage}.markov_head.head.weight"),
+    )
+    confidence = f"mtp.{last_stage}.confidence_head.proj.weight"
+    if load_confidence_head:
+        put(
+            f"{d}.confidence_head.proj.weight",
+            bfloat16_to_float32(take(confidence), confidence),
+        )
+    elif confidence in state_dict:
+        consumed.add(confidence)
+
+    leftover = sorted(set(state_dict) - consumed)
+    if leftover:
+        raise ValueError(f"unconsumed DSpark tensors: {leftover}")
     return out
 
 
-def vision_load_mismatches(
-    converted: Mapping[str, WeightData],
-    expected: Mapping[str, tuple[Iterable[SupportsInt], DType]],
-) -> list[str]:
-    """Every way ``converted`` fails a strict load into the vision model.
+def convert_dspark_state_dict(
+    state_dict: Mapping[str, Weights],
+    *,
+    num_stages: int,
+    load_confidence_head: bool = False,
+) -> dict[str, WeightData]:
+    """The drafter-facing entry point: ``mtp.*`` in, drafter tree out.
+
+    The DSpark stages live in the target checkpoint itself (the trunk
+    loader skips the prefix), so the serving wrapper passes the same
+    mapping here and reads out the drafter's half.
 
     Args:
-        converted: :func:`convert_safetensor_vision_state_dict`'s output.
-        expected: Each vision model parameter's shape and dtype, by name.
+        state_dict: The checkpoint's weights (mtp.* picked out here).
+        num_stages: The stage count from the config
+            (``num_dspark_layers``); the last stage owns the final norm
+            and both heads.
+        load_confidence_head: See :func:`rewire_dspark_state_dict`.
 
-    Returns:
-        One line per missing, unexpected or mismatched tensor; empty when
-        the load is exact.
+    Raises:
+        ValueError: If the checkpoint holds no ``mtp.*`` tensors at all.
     """
-    problems = [f"missing {n}" for n in sorted(expected.keys() - converted)]
-    problems += [f"unexpected {n}" for n in sorted(converted.keys() - expected)]
-    for name in sorted(expected.keys() & converted.keys()):
-        shape, dtype = [int(d) for d in expected[name][0]], expected[name][1]
-        got = converted[name]
-        got_shape = [int(d) for d in got.shape]
-        if got_shape != shape or got.dtype != dtype:
-            problems.append(
-                f"{name}: {got.dtype} {got_shape}, expected {dtype} {shape}"
-            )
-    return problems
+    loaded = {
+        name: value.data()
+        for name, value in sorted(state_dict.items())
+        if name.startswith(DSPARK_CHECKPOINT_PREFIX)
+    }
+    if not loaded:
+        raise ValueError("the checkpoint holds no mtp.* DSpark tensors")
+    return rewire_dspark_state_dict(
+        loaded,
+        last_stage=num_stages - 1,
+        load_confidence_head=load_confidence_head,
+    )
+
+
+def deepseek_v41_weight_rules(
+    huggingface_config: object,
+) -> Sequence[WeightRule]:
+    """Returns name and dtype rules for raw target checkpoint tensors."""
+    del huggingface_config
+    return (
+        Ignore(
+            r"^mtp\.", reason="the DSpark stages load through the draft entry"
+        ),
+        # Relabel before the expert-scale rename: a native ``weight_scale``
+        # (NVFP4's E4M3 block scales, which an export may store as ``U8``)
+        # keeps its dtype, as in ``_rename_checkpoint``.
+        Bitcast(r"\.scale$", DType.uint8, DType.float8_e8m0fnu),
+        WeightRenaming(
+            r"(\.ffn\.experts\.\d+\.w[123])\.scale$", r"\1.weight_scale"
+        ),
+        Bitcast(
+            r"\.ffn\.experts\.\d+\.w[123]\.weight$", DType.int8, DType.uint8
+        ),
+    )
+
+
+def dspark_v41_weight_rules(huggingface_config: object) -> Sequence[WeightRule]:
+    """Returns name and dtype rules for raw in-checkpoint DSpark tensors."""
+    text = DeepseekV41Config.get_text_config(huggingface_config)
+    last = num_dspark_stages(text) - 1
+    return (
+        Ignore(
+            r"^(?:layers|embed|norm|head|vision|aligner)\.",
+            reason="target and vision graph weights",
+        ),
+        Ignore(
+            r"^image_(?:start|end|newline)$",
+            reason="vision graph image delimiters",
+        ),
+        Ignore(
+            r"\.confidence_head\.",
+            reason="fixed-width DSpark does not run adaptive confidence",
+        ),
+        Ignore(r"\.ffn\.gate\.bias_vl$", reason="the drafter routes text only"),
+        WeightRenaming(r"^mtp\.0\.(main_proj|main_norm)\.", r"\1."),
+        WeightRenaming(rf"^mtp\.{last}\.(norm|markov_head)\.", r"\1."),
+        WeightRenaming(r"^mtp\.(\d+)\.", r"stages.\1."),
+        Bitcast(r"\.scale$", DType.uint8, DType.float8_e8m0fnu),
+        Bitcast(
+            r"\.ffn\.experts\.\d+\.w[123]\.weight$", DType.int8, DType.uint8
+        ),
+    )

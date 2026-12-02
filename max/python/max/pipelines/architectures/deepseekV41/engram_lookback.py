@@ -15,9 +15,8 @@
 Under the overlap scheduler the host does not yet know a step's accepted
 drafts when it builds the next step's window, so the window a request's
 Engram hash reads comes from a history buffer the previous step recorded
-in-graph. Both V4.1 trunks (V2's serving model and the ModuleV3 export)
-read and record through these two helpers, so the semantics cannot fork.
-The batch state that picks host window or history row per request -- the
+in-graph. The trunk and the DSpark drafter read and record through these
+two helpers, so the semantics cannot fork. The batch state that picks host window or history row per request -- the
 persistent buffer itself, and each request's row in the previous batch --
 is shared here too (:class:`EngramLookbackBatchState`).
 """
@@ -34,8 +33,8 @@ from max.pipelines.context import TextContext
 from max.pipelines.request import RequestID
 from max.tensor import Tensor
 
-# V2's serving model calls these with graph values; the ModuleV3 trunk
-# holds the same values wrapped as Tensors. Both realize into the same ops.
+# Callers pass graph values or the same values wrapped as Tensors; both
+# realize into the same ops.
 _GraphOrTensor = TensorValue | Tensor
 
 

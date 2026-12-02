@@ -621,13 +621,13 @@ def _lfm2_vl() -> tuple[_InputTree, _InputTypes]:
 
 def _deepseek_v41_artifact(replicas: int) -> tuple[_InputTree, _InputTypes]:
     """The V4.1 producer's eager DP/EP inputs, including startup resources."""
-    from max.pipelines.architectures.deepseekV41_modulev3.interface import (
+    from max.pipelines.architectures.deepseekV41.interface import (
         V41Config,
         build_kv_params,
         extra_inputs,
         kv_cache_config,
     )
-    from max.pipelines.architectures.deepseekV41_modulev3.registration import (
+    from max.pipelines.architectures.deepseekV41.registration import (
         DeepseekV41RequestState,
         RegisteredDeepseekV41Decoder,
     )
@@ -960,7 +960,7 @@ def test_every_per_step_dim_has_a_maximum(name: str) -> None:
     dims = per_step_dims(_input_signature(_CASES[name]()[0])[0])
     owners: dict[str, int] = {}
     if name.startswith("deepseekV41_artifact_"):
-        from max.pipelines.architectures.deepseekV41_modulev3.registration import (
+        from max.pipelines.architectures.deepseekV41.registration import (
             DeepseekV41RequestState,
         )
 

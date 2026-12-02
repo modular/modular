@@ -1111,7 +1111,7 @@ def _swiglu_route(
             0.0,
             "NVFP4Activation",
         ),
-        # deepseekV41_modulev3's MXFP4 experts read MXFP8 dispatch rows
+        # deepseekV41's MXFP4 experts read MXFP8 dispatch rows
         # through the fused SwiGLU, which re-quantizes to MXFP8.
         (
             "deepseekV41 EP",

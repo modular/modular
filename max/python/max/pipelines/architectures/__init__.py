@@ -103,11 +103,6 @@ def register_all_models() -> None:
         ),
         _LazyArch("DeepseekV41ForCausalLM", ".deepseekV41", "deepseekV41_arch"),
         _LazyArch(
-            "DeepseekV41ForCausalLM_ModuleV3",
-            ".deepseekV41_modulev3",
-            "deepseekV41_modulev3_arch",
-        ),
-        _LazyArch(
             "DeepseekV32ForCausalLM_ModuleV3",
             ".deepseekV3_2_modulev3",
             "deepseekV3_2_modulev3_arch",
@@ -168,11 +163,6 @@ def register_all_models() -> None:
             "DSparkDeepseekV41DraftModel",
             ".dspark_deepseekV41",
             "dspark_deepseekV41_draft_arch",
-        ),
-        _LazyArch(
-            "DSparkDeepseekV41DraftModel_ModuleV3",
-            ".dspark_deepseekV41_modulev3",
-            "dspark_deepseekV41_modulev3_draft_arch",
         ),
         _LazyArch(
             "DSparkMistralLarge4DraftModel_ModuleV3",

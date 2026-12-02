@@ -42,7 +42,7 @@ PREFILL_ROW_PAIRS = {
     ("Qwen3_5ForCausalLM_ModuleV3", "dflash2"),
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "mtp"),
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "dflash2"),
-    ("DeepseekV41ForCausalLM_ModuleV3", "dspark"),
+    ("DeepseekV41ForCausalLM", "dspark"),
     ("GlmMoeDsaForCausalLM_ModuleV3", "mtp"),
     ("NemotronHForCausalLM_ModuleV3", "dspark"),
     ("MiMoV2ForCausalLM", "dflash"),
@@ -153,7 +153,7 @@ def test_the_data_parallel_degree_decides_prefill_rows(dp: int) -> None:
         decode_context_parallel_degree=1, data_parallel_degree=dp
     )
     assert spec_adapters.verify_takes_prefill_rows(
-        "DeepseekV41ForCausalLM_ModuleV3", "dspark", config
+        "DeepseekV41ForCausalLM", "dspark", config
     ) is (dp > 1)
 
 

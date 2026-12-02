@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from pathlib import Path
+
 import pytest
 import reasoning_parser_selection
 from pytest import MonkeyPatch
@@ -248,14 +250,24 @@ def test_sglang_uses_tp_for_recipe_with_tensor_parallel_attention(
 
 
 def test_sglang_uses_data_parallel_attention_for_recipe_dp(
-    monkeypatch: MonkeyPatch,
+    monkeypatch: MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    recipe = tmp_path / "dp4_ep4.yaml"
+    recipe.write_text(
+        "model:\n"
+        "  model_path: deepseek-ai/DeepSeek-V4.1-Flash-1017\n"
+        "  device_specs: [0, 1, 2, 3]\n"
+        "  data_parallel_degree: 4\n"
+        "runtime:\n"
+        "  ep_size: 4\n"
+    )
 
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "deepseek-ai/DeepSeek-V4.1-Flash-1017",
         serve_image="lmsysorg/sglang:v0.5.18",
+        recipe_path=str(recipe),
         gpu_spec=("NVIDIA B200", 4),
     )
 

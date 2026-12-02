@@ -1,4 +1,7 @@
-# config.json: the real checkpoint's config, copied verbatim. No weights.
+# The V4.1 checkpoint config (config_full.json) and its tensor census by name
+# pattern (census_patterns.tsv, from the headers of nvidia/DeepSeek-V4.1-Flash-NVFP4
+# at 3431dde3), and the ABI contract recorded from the stub graph
+# (abi_contract.json; regenerate with record_abi_contract, never by hand).
 
 package(default_visibility = [
     "//:__pkg__",
@@ -8,11 +11,8 @@ package(default_visibility = [
 
 filegroup(
     name = "testdata",
-    testonly = True,
-    srcs = ["config.json"],
-    visibility = [
-        "//max/tests/integration/architectures/deepseekV41:__pkg__",
-        "//max/tests/integration/architectures/deepseekV41_modulev3:__pkg__",
-        "//max/tests/integration/kv_cache:__pkg__",
-    ],
+    srcs = glob([
+        "*.json",
+        "*.tsv",
+    ]),
 )

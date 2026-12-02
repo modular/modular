@@ -10,258 +10,548 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Engram: adds a gated n-gram memory lookup to the residual stream.
+"""The Engram n-gram module: hash+gather op, signed-sqrt gate.
 
-Rows gathered from a large hashed n-gram embedding table are projected into
-one key per hyper-connection copy and one shared value. A per-copy gate,
-computed from the similarity between the hidden state and its key, decides
-how much of the value to add to each copy.
+The V4.1 Engram mechanism, as one shared ``engram`` subgraph that runs before
+layers ``engram_layer_ids`` (1 and 14 in the real checkpoint):
+
+1. ``engram.hash_gather`` -- driven through
+   :class:`~.engram_lookup.EngramLookup` -- hashes the
+   n-grams over the compressed token map and gathers FP8 rows out of the
+   per-layer pinned host tables, producing this layer's MXFP8 operand
+   (codes ``[T,6144]`` e4m3, scales ``[ceil(T/128),48,32,4,4]`` e8m0);
+2. ``wkv`` (an MXFP8 GEMM) projects the row to per-copy keys plus a
+   shared value;
+3. the signed-sqrt gate (:func:`engram_gate`) folds the value into all
+   ``hc_mult`` hyper-connection stream copies of ``hidden``.
+
+No kernel or wrapper is duplicated here: the hash, gather and operand
+layout all come from ``EngramLookup``, which owns the token map as
+a trace-time constant. The compressed token map therefore arrives as a
+constructor argument rather than a graph input (the loader already holds
+it as a numpy array).
+
+Call contract: the stream handed to :meth:`Engram.forward` is the one
+**after** the previous layer's mHC post write-back (``post(y, stream)``
+with the previous site's ``post``/``comb`` already applied), and the
+result is what the **next** layer's mHC gates (``pre``/``post``/``comb``
+and the collapse) read. Injecting before the write-back would push the
+Engram contribution through the previous ``comb`` and feed the gates a
+pre-write-back stream; the contribution does not commute with ``comb``
+because each copy has its own key and gate.
+
+The tables are **CPU graph inputs**, never Module weights; the only
+parameters this module holds are ``wkv.{weight,scale}`` and
+``{q,k}_weight``, whose tree paths must exactly match the checkpoint's
+weight-adapter names. The tables bind as bit-preserving
+``float8_e4m3fn``/``float8_e8m0fnu`` views of the pinned host rows
+(``Buffer.from_numpy(bytes).view(dtype)``) --
+the op reads raw bytes either way, and a numeric cast would corrupt
+them. The hash constants (multipliers, primes, offsets)
+come from the shared :class:`EngramLayout`, embedded per device inside
+the lookup.
 """
 
 from __future__ import annotations
 
+import numpy as np
+from max import functional as F
+from max.driver import Device
 from max.dtype import DType
-from max.graph import DeviceRef, ShardingStrategy, TensorValue, Weight, ops
+from max.graph import DeviceRef, TensorValue, ops
+from max.nn import Module
 from max.nn._graph_ops import (
+    _is_amd_gpu,
     block_scales_interleave,
     dynamic_block_scaled_matmul,
+    dynamic_block_scaled_matmul_amd,
 )
-from max.nn.legacy.layer import Module
-from max.nn.legacy.linear import Linear
-from max.nn.quant_config import (
-    InputScaleSpec,
-    QuantConfig,
-    QuantFormat,
-    ScaleGranularity,
-    ScaleOrigin,
-    WeightScaleSpec,
+from max.tensor import Tensor
+from max.tensor.sharding import DeviceMesh
+
+from .engram_hash import (
+    EngramLayout,
 )
+from .engram_lookup import (
+    EngramLookup,
+    EngramTokens,
+)
+from .mhc import claim_replicated
 
-from .engram_lookup import EngramOperand
+# Codes are 24 heads x 256 dims of FP8; scales one E8M0 byte per 32-element
+# block, in the kernel's flattened SM100 atom layout per 128-token row group.
+_SF_VECTOR_SIZE = 32
 
-# One E8M0 scale per 32 elements of the gathered rows and of `wkv`.
-_MXFP8_BLOCK_SIZE = 32
 
+def _hash_gather(
+    ids: TensorValue,
+    positions: TensorValue,
+    query_start_loc: TensorValue,
+    dead_mask: TensorValue,
+    lookback: TensorValue,
+    lookback_dead: TensorValue,
+    weight_0: TensorValue,
+    scale_0: TensorValue,
+    weight_1: TensorValue,
+    scale_1: TensorValue,
+    *,
+    lookup: EngramLookup,
+) -> tuple[TensorValue, TensorValue]:
+    """Runs ``engram.hash_gather`` and stacks both layers' operands.
 
-def _wkv_quant_config() -> QuantConfig:
-    """The MXFP8 ``QuantConfig`` for ``engram.wkv``.
+    A free function wrapped in ``F.functional`` so that under TP,
+    ``call_on_mesh`` runs it once per device: each rank embeds its own copy
+    of the hash constants while the one pinned host table per layer is
+    passed whole to every device.
 
-    ``block_size=(1, 32)`` declares ``weight_scale`` as
-    ``[out_dim, in_dim / 32]`` (one scale per row per 32 columns), not the
-    checkpoint's 32x32 block shape.
+    Args:
+        ids: Int32 ``[T]`` token ids on the output device.
+        positions: Int64 ``[T]`` absolute sequence positions.
+        query_start_loc: Int32 ``[B+1]`` ragged offsets.
+        dead_mask: Bool ``[T]``, True for image/dead tokens.
+        lookback: Int32 ``[B,3]`` previous ids, newest first.
+        lookback_dead: Bool ``[B,3]`` dead companion.
+        weight_0: ``[rows_0,256]`` first layer codes on CPU, as a
+            bit-preserving E4M3 view of the pinned host bytes.
+        scale_0: ``[rows_0,8]`` first layer scales on CPU, as a
+            bit-preserving E8M0 view.
+        weight_1: ``[rows_1,256]`` second layer codes, E4M3 view.
+        scale_1: ``[rows_1,8]`` second layer scales, E8M0 view.
+        lookup: The main ``EngramLookup`` holding this model's layout,
+            token map and hash constants.
+
+    Returns:
+        ``(codes, scales)``: e4m3 ``[2,T,6144]`` and e8m0
+        ``[2,ceil(T/128),48,32,4,4]``, stacked in ``layer_ids`` order.
     """
-    return QuantConfig(
-        input_scale=InputScaleSpec(
-            granularity=ScaleGranularity.BLOCK,
-            origin=ScaleOrigin.DYNAMIC,
-            dtype=DType.float32,
-            block_size=(1, _MXFP8_BLOCK_SIZE),
-        ),
-        weight_scale=WeightScaleSpec(
-            granularity=ScaleGranularity.BLOCK,
-            dtype=DType.float8_e8m0fnu,
-            block_size=(1, _MXFP8_BLOCK_SIZE),
-        ),
-        # This Linear is always quantized; there are no per-layer sets.
-        mlp_quantized_layers=set(),
-        attn_quantized_layers=set(),
-        format=QuantFormat.MXFP8,
+    device = DeviceRef.from_device(ids.device)
+    tokens = EngramTokens(
+        ids=ids,
+        positions=positions,
+        query_start_loc=query_start_loc,
+        dead_mask=dead_mask,
+        lookback=lookback,
+        lookback_dead=lookback_dead,
+    )
+    operands = lookup.full(
+        tokens, [weight_0, scale_0, weight_1, scale_1], device
+    )
+    # The lookup splits the op's [2, ...] outputs into a dict keyed by
+    # layer id; stack them back in construction order so the caller can
+    # select its layer by table ordinal at runtime.
+    ordered = [operands[layer_id] for layer_id in lookup.layer_ids]
+    codes = ops.stack([op.codes for op in ordered], axis=0)
+    scales = ops.stack([op.scales for op in ordered], axis=0)
+    return codes, scales
+
+
+_hash_gather_op = F.functional(_hash_gather)
+
+
+def _select_ordinal(
+    codes: TensorValue, scales: TensorValue, ordinal: TensorValue
+) -> tuple[TensorValue, TensorValue]:
+    """Selects one layer's operand by table ordinal.
+
+    The ordinal is a per-call-site scalar, so a one-element axis-0 gather
+    followed by a squeeze drops the layer axis dynamically -- the shared
+    subgraph body cannot bake a static layer index in. (The gather kernel
+    rejects rank-0 indices, hence the ``[1]`` index.)
+
+    Args:
+        codes: E4m3 ``[2,T,6144]`` stacked operands.
+        scales: E8m0 ``[2,S]`` stacked scales.
+        ordinal: Uint32 rank-0 scalar selecting this call site's layer.
+
+    Returns:
+        ``(codes, scales)``: e4m3 ``[T,6144]`` and e8m0 ``[S]``.
+    """
+    device = codes.device
+    index = ops.reshape(ops.cast(ordinal, DType.int32).to(device), [1])
+    return (
+        ops.squeeze(ops.gather(codes, index, axis=0), 0),
+        ops.squeeze(ops.gather(scales, index, axis=0), 0),
     )
 
 
-class Engram(Module):
-    """Projects, gates, and adds one Engram layer's contribution.
+_select_ordinal_op = F.functional(_select_ordinal)
+_interleave_op = F.functional(block_scales_interleave)
+_gemm_op = F.functional(dynamic_block_scaled_matmul)
 
-    Owns the ``wkv`` projection (an MXFP8 linear) and the gate's
-    ``q_weight`` / ``k_weight``. The embedding table itself is not owned
-    here: each call receives the already-gathered rows as an
-    :class:`EngramOperand`, still in MXFP8 so they are never dequantized.
+
+# The gather writes the scale of row ``m``, block ``k`` at
+# ``[m // 128, k // 4, m % 32, (m % 128) // 32, k % 4]``; this permutation
+# brings the row's three factors together, most significant first.
+_ATOM_TO_ROWS = (0, 3, 2, 1, 4)
+
+
+def _atom_scales_to_rows(scales: TensorValue) -> TensorValue:
+    """De-interleaves ``[tiles, k / 4, 32, 4, 4]`` atom scales to rows.
+
+    The result is ``[tiles * 128, k]``; rows past the token count are
+    padding.
     """
+    k_blocks = int(scales.shape[1]) * int(scales.shape[4])
+    return ops.reshape(ops.permute(scales, list(_ATOM_TO_ROWS)), [-1, k_blocks])
+
+
+def _gemm_amd(
+    codes: TensorValue,
+    weight: TensorValue,
+    scales: TensorValue,
+    b_scales: TensorValue,
+) -> TensorValue:
+    """``codes @ weight.T`` on AMD from the gather's atom-layout scales.
+
+    The AMD matmul reads row-major scales on both sides.
+    """
+    return dynamic_block_scaled_matmul_amd(
+        codes,
+        weight,
+        _atom_scales_to_rows(scales),
+        b_scales,
+        out_type=DType.bfloat16,
+    )
+
+
+_gemm_amd_op = F.functional(_gemm_amd)
+
+
+def _gate(
+    hidden: TensorValue,
+    kv: TensorValue,
+    q_weight: TensorValue,
+    k_weight: TensorValue,
+    alive: TensorValue,
+    epsilon: float,
+) -> TensorValue:
+    """Runs the ``engram.gate_masked`` kernel."""
+    return ops.custom(
+        "engram.gate_masked",
+        device=hidden.device,
+        values=[hidden, kv, q_weight, k_weight, alive],
+        out_types=[hidden.type],
+        parameters={"epsilon": epsilon},
+    )[0].tensor
+
+
+_gate_op = F.functional(_gate)
+
+
+def engram_gate(
+    hidden: Tensor,
+    kv: Tensor,
+    q_weight: Tensor,
+    k_weight: Tensor,
+    dead_mask: Tensor,
+    epsilon: float,
+) -> Tensor:
+    """The signed-sqrt gate: folds ``kv`` into every stream copy.
+
+    For copy ``c`` with ``h = hidden[t, c]`` and its key ``key``::
+
+        x = sum(h * q[c] * k[c] * key) * rms(h) * rms(key) / sqrt(hidden)
+        gate = sigmoid(sign(x) * sqrt(max(|x|, 1e-6)))
+        out = h + gate * value
+
+    where ``rms(v) = rsqrt(mean(v * v) + epsilon)``, ``x >= 0`` takes the
+    positive branch at ``x == 0``, and a dead position's gate is forced to
+    zero. One fused kernel computes it in float32 from the bf16 inputs; it
+    supports ``hidden_size`` 5120 and ``hc_mult`` 4.
+
+    Args:
+        hidden: ``[T, hc_mult, hidden_size]``, all mHC stream copies at the
+            injection point (after the previous layer's post write-back,
+            before this layer's gates).
+        kv: ``[T, (hc_mult + 1) * hidden_size]`` bf16: one key per copy,
+            then the shared value.
+        q_weight: ``[hc_mult, hidden_size]`` bf16.
+        k_weight: ``[hc_mult, hidden_size]`` bf16.
+        dead_mask: Uint8 ``[T]``, 1 for dead or image positions (the kernel
+            takes the complement, alive, as a bool).
+        epsilon: The RMS epsilon.
+
+    Returns:
+        ``[T, hc_mult, hidden_size]`` in ``hidden``'s dtype.
+    """
+    alive = F.logical_not(dead_mask.cast(DType.bool))
+    gated = _gate_op(hidden, kv, q_weight, k_weight, alive, epsilon)
+    return claim_replicated(gated, hidden)
+
+
+class _WkvWeight(Module[..., None]):
+    """``wkv``'s MXFP8 weight, held as the checkpoint's two leaves.
+
+    The tree paths ``wkv.weight`` / ``wkv.scale`` are the weight
+    adapter's (``_fp8_linear`` of ``engram.wkv``): ``[25600,6144]`` e4m3
+    and ``[800,192]`` e8m0.
+    """
+
+    weight: Tensor
+    scale: Tensor
+
+
+class Engram(Module[..., list[Tensor]]):
+    """The Engram subgraph body over the operand row.
+
+    The hash and gather run through ``EngramLookup``
+    (``engram.hash_gather``); the token map is a constructor argument,
+    embedded as a trace-time constant like every other hash constant.
+
+    Args:
+        layer_ids: ``config.engram_layer_ids``, in order (the ids seed
+            the multipliers, so any renumbering changes the hash
+            constants on purpose).
+        num_embeddings: ``config.engram_num_embeddings``, per layer.
+        max_ngram_size: The n-gram width (4).
+        n_heads: Hash heads per n-gram order (8).
+        head_dim: Row width of each head's table slice (256).
+        compressed_vocab_size: The 99,092-entry map's size.
+        engram_vocab_size: The prime-search bound, one above where the
+            layout starts drawing bucket primes (``engram_vocab_size - 1 =
+            15,999,999`` real).
+        hidden_size: The stream width (5120).
+        hc_mult: Hyper-connection copies (4); ``wkv`` writes one key per
+            copy plus the shared value, so ``25600 = 5 * 5120``.
+        pad_token_id: Whose compressed id hashes where a source is
+            missing (2).
+        rms_norm_eps: The gate's RMS epsilon (1e-20).
+        device: The compute device, or the TP mesh (the parameters are
+            replicated over it).
+        token_map: ``[vocab]`` int32 compressed-id map; the same array the
+            serving model digest-checks and hands the constructor, owned
+            here as a trace-time constant.
+    """
+
+    wkv: _WkvWeight
+    q_weight: Tensor
+    k_weight: Tensor
 
     def __init__(
         self,
         *,
-        hidden_size: int,
-        hc_mult: int,
-        n_hash_cols: int,
-        head_dim: int,
-        rms_norm_eps: float,
-        device: DeviceRef,
-        dtype: DType = DType.bfloat16,
+        layer_ids: tuple[int, ...],
+        num_embeddings: tuple[int, ...],
+        max_ngram_size: int = 4,
+        n_heads: int = 8,
+        head_dim: int = 256,
+        compressed_vocab_size: int = 99092,
+        engram_vocab_size: int = 16_000_000,
+        hidden_size: int = 5120,
+        hc_mult: int = 4,
+        pad_token_id: int = 2,
+        rms_norm_eps: float = 1e-20,
+        device: Device | DeviceMesh,
+        token_map: np.ndarray,
     ) -> None:
-        """Declares the ``wkv`` and gate weights.
-
-        Args:
-            hidden_size: Width of one hyper-connection copy.
-            hc_mult: Number of hyper-connection copies.
-            n_hash_cols: Table rows gathered per position
-                (``(max_ngram_size - 1) * n_heads``).
-            head_dim: Width of one table row.
-            rms_norm_eps: Floor for the gate's two RMS denominators.
-            device: Device the weights live on.
-            dtype: Compute dtype of ``wkv``'s output and the residual stream.
-
-        Raises:
-            ValueError: If ``head_dim`` is not a multiple of the MXFP8 block
-                size.
-        """
+        """Builds the parameter tree, the lookup and the hash constants."""
         super().__init__()
-        if head_dim % _MXFP8_BLOCK_SIZE != 0:
-            raise ValueError(
-                f"head_dim {head_dim} must be a multiple of the MXFP8 block "
-                f"size {_MXFP8_BLOCK_SIZE}"
-            )
+        self.layout = EngramLayout(
+            layer_ids=layer_ids,
+            num_embeddings=num_embeddings,
+            max_ngram_size=max_ngram_size,
+            n_heads=n_heads,
+            head_dim=head_dim,
+            compressed_vocab_size=compressed_vocab_size,
+            pad_token_id=pad_token_id,
+            vocab_size=engram_vocab_size,
+        )
         self.hidden_size = hidden_size
         self.hc_mult = hc_mult
-        self.n_hash_cols = n_hash_cols
-        self.head_dim = head_dim
         self.rms_norm_eps = rms_norm_eps
-        self.device = device
-        self.dtype = dtype
-        # No `name=`: the attribute already prefixes "wkv.".
-        self.wkv = Linear(
-            in_dim=n_hash_cols * head_dim,
-            out_dim=hidden_size * (hc_mult + 1),
+        self.lookup = EngramLookup(self.layout, token_map)
+
+        self.wkv = _WkvWeight()
+        # The wkv input width is the gathered operand's: n_hash_cols
+        # 256-byte table rows, i.e. ``n_hash_cols * head_dim`` (24*256 =
+        # 6144), matching the weight adapter's spec.
+        code_width = self.layout.n_hash_cols * head_dim
+        self.wkv.weight = Tensor.zeros(
+            [(hc_mult + 1) * hidden_size, code_width],
             dtype=DType.float8_e4m3fn,
             device=device,
-            quant_config=_wkv_quant_config(),
         )
-        self.q_weight = Weight(
-            name="q_weight",
-            dtype=DType.bfloat16,
-            shape=(hc_mult, hidden_size),
+        self.wkv.scale = Tensor.zeros(
+            [
+                ((hc_mult + 1) * hidden_size) // _SF_VECTOR_SIZE,
+                code_width // _SF_VECTOR_SIZE,
+            ],
+            dtype=DType.float8_e8m0fnu,
             device=device,
         )
-        self.k_weight = Weight(
-            name="k_weight",
-            dtype=DType.bfloat16,
-            shape=(hc_mult, hidden_size),
-            device=device,
+        self.q_weight = Tensor.zeros(
+            [hc_mult, hidden_size], dtype=DType.bfloat16, device=device
+        )
+        self.k_weight = Tensor.zeros(
+            [hc_mult, hidden_size], dtype=DType.bfloat16, device=device
         )
 
-    def shard_columns(self, num_devices: int) -> None:
-        """Makes ``wkv`` column-parallel over ``num_devices`` ranks.
-
-        Each rank keeps a contiguous share of the output columns (and their
-        scale rows); :meth:`project` then returns only that share, so the
-        full output must be gathered on the last axis before :meth:`gate`.
-        """
-        out_dim = self.hidden_size * (self.hc_mult + 1)
-        if out_dim % (num_devices * _MXFP8_BLOCK_SIZE):
-            raise ValueError(
-                f"wkv's {out_dim} output columns do not split into "
-                f"{num_devices} shards of whole {_MXFP8_BLOCK_SIZE}-blocks"
-            )
-        self.wkv.sharding_strategy = ShardingStrategy.rowwise(num_devices)
-
-    def project(self, operand: EngramOperand) -> TensorValue:
-        """Applies ``wkv`` to the gathered rows directly from their MXFP8 codes.
-
-        Returns:
-            ``[T, N]`` in this module's dtype, where ``N`` is this rank's
-            share of ``hidden_size * (hc_mult + 1)``.
-        """
-        weight = TensorValue(self.wkv.weight)
-        assert self.wkv.weight_scale is not None
-        weight_scale = block_scales_interleave(
-            TensorValue(self.wkv.weight_scale).to(operand.codes.device),
-            sf_vector_size=_MXFP8_BLOCK_SIZE,
-        )
-        return dynamic_block_scaled_matmul(
-            operand.codes,
-            weight.to(operand.codes.device),
-            operand.scales,
-            weight_scale,
-            sf_vector_size=_MXFP8_BLOCK_SIZE,
-            out_type=self.dtype,
-        )
-
-    def _gate(
+    def _gather_operand(
         self,
-        hidden_states: TensorValue,
-        kv: TensorValue,
-        token_mask: TensorValue | None,
-    ) -> TensorValue:
-        """Gates ``kv`` into ``hidden_states``, per hyper-connection copy.
+        ids: Tensor,
+        positions: Tensor,
+        query_start_loc: Tensor,
+        tables: list[Tensor],
+        ordinal: Tensor,
+        lookback: Tensor,
+        lookback_dead: Tensor,
+        dead_mask: Tensor,
+    ) -> tuple[Tensor, Tensor]:
+        """Hashes and gathers this layer's MXFP8 operand.
 
-        For copy ``c`` with ``h = hidden_states[t, c]``, ``key`` its key and
-        ``rms(v) = rsqrt(mean(v * v) + rms_norm_eps)``::
-
-            x = sum(h * q[c] * k[c] * key) * rms(h) * rms(key) / sqrt(hidden)
-            gate = sigmoid(sign(x) * sqrt(max(|x|, 1e-6)))
-            out = h + gate * value
-
-        One fused kernel computes it in float32 from the bf16 inputs; it
-        supports ``hidden_size`` 5120 and ``hc_mult`` 4.
+        Runs the hash-gather (once per device under TP), claims the
+        rule-less results ``Replicated``, then selects this call site's
+        layer by its table ordinal.
 
         Args:
-            hidden_states: ``[T, hc_mult, hidden_size]``.
-            kv: ``[T, hidden_size * (hc_mult + 1)]``, ``wkv``'s output: one
-                ``hidden_size``-wide key per copy, then one shared
-                ``hidden_size``-wide value.
-            token_mask: ``[T]`` bool, ``False`` forces the gate to 0 at that
-                position. ``None`` if every position is live.
+            ids: Int32 ``[T]`` token ids on the compute device.
+            positions: Int64 ``[T]`` absolute sequence positions.
+            query_start_loc: Int32 ``[B+1]`` ragged request offsets.
+            tables: ``[w0, s0, w1, s1]`` CPU pinned tables in ABI order,
+                as bit-preserving E4M3/E8M0 views of the host rows.
+            ordinal: Uint32 rank-0 scalar: this call site's layer.
+            lookback: Int32 ``[B,3]`` previous ids, newest first.
+            lookback_dead: Uint8 ``[B,3]`` dead companion.
+            dead_mask: Uint8 ``[T]``, 1 for image/dead tokens.
 
         Returns:
-            ``[T, hc_mult, hidden_size]`` in ``hidden_states``'s dtype.
+            ``(codes, scales)``: e4m3 ``[T,6144]`` and e8m0
+            ``[ceil(T/128),48,32,4,4]``, both ``Replicated``.
         """
-        device = hidden_states.device
-        values = [
-            hidden_states,
-            kv,
-            TensorValue(self.q_weight).to(device),
-            TensorValue(self.k_weight).to(device),
-        ]
-        name = "engram.gate"
-        if token_mask is not None:
-            values.append(
-                token_mask.rebind((hidden_states.shape[0],)).to(device)
-            )
-            name = "engram.gate_masked"
-        return ops.custom(
-            name,
-            device=device,
-            values=values,
-            out_types=[hidden_states.type],
-            parameters={"epsilon": self.rms_norm_eps},
-        )[0].tensor
+        weight_0, scale_0, weight_1, scale_1 = tables
+        codes_u8, scales_u8 = _hash_gather_op(
+            ids,
+            positions,
+            query_start_loc,
+            # The ABI carries the masks as u8 (1 = dead); the op wants
+            # a bool.
+            F.not_equal(dead_mask, 0),
+            lookback,
+            F.not_equal(lookback_dead, 0),
+            weight_0,
+            scale_0,
+            weight_1,
+            scale_1,
+            lookup=self.lookup,
+        )
+        # The wrapped op has no sharding rule, so its result placement is
+        # Unknown; claim it before any rule-based F op consumes it. Under
+        # DP the rows are this rank's own (``ids``), so the claim follows
+        # them.
+        codes_u8, scales_u8 = (
+            claim_replicated(codes_u8, ids),
+            claim_replicated(scales_u8, ids),
+        )
+        codes, scales = _select_ordinal_op(codes_u8, scales_u8, ordinal)
+        return (
+            claim_replicated(codes, ids),
+            claim_replicated(scales, ids),
+        )
 
-    def gate(
+    def _project(self, codes: Tensor, scales: Tensor) -> Tensor:
+        """``wkv``: the MXFP8 GEMM from the gathered row to ``[T,25600]``.
+
+        On AMD both operands' scales reach the matmul row-major: the
+        gathered scales are de-interleaved and the weight's stay
+        ``[25600,192]``.
+
+        Args:
+            codes: E4m3 ``[T,6144]``.
+            scales: E8m0 ``[ceil(T/128),48,32,4,4]``, the kernel's atom
+                layout.
+
+        Returns:
+            Bf16 ``[T, (hc_mult+1)*hidden_size]``, ``Replicated``.
+        """
+        # [800,192] -> broadcast each block scale across its 32 output rows
+        # -> [25600,192], which SM100 then interleaves into the
+        # [200,48,32,4,4] atoms.
+        rows, cols = (int(d) for d in self.wkv.scale.shape)
+        b_scales_2d = (
+            self.wkv.scale.reshape([rows, 1, cols])
+            .broadcast_to([rows, _SF_VECTOR_SIZE, cols])
+            .reshape([rows * _SF_VECTOR_SIZE, cols])
+        )
+        if _is_amd_gpu():
+            kv = _gemm_amd_op(codes, self.wkv.weight, scales, b_scales_2d)
+            return claim_replicated(kv, codes)
+        b_scales = _interleave_op(b_scales_2d, sf_vector_size=_SF_VECTOR_SIZE)
+        kv = _gemm_op(
+            codes,
+            self.wkv.weight,
+            scales,
+            b_scales,
+            sf_vector_size=_SF_VECTOR_SIZE,
+            out_type=DType.bfloat16,
+        )
+        # The GEMM wrapper has no sharding rule either.
+        return claim_replicated(kv, codes)
+
+    def forward(
         self,
-        hidden_states: TensorValue,
-        kv: TensorValue,
-        token_mask: TensorValue | None = None,
-    ) -> TensorValue:
-        """Validates shapes, then gates ``kv`` into ``hidden_states``."""
+        carry: list[Tensor],
+        tables: list[Tensor],
+        inputs: list[Tensor],
+        hidden: Tensor | None = None,
+        tokens: Tensor | None = None,
+        positions: Tensor | None = None,
+        query_start_loc: Tensor | None = None,
+    ) -> list[Tensor]:
+        """The Engram body over one forward's production operands.
+
+        Args:
+            carry: Opaque caller state threaded through the shared body;
+                this body does not read it.
+            tables: ``[w0, s0, w1, s1]`` pinned CPU tables in ABI order,
+                as bit-preserving E4M3/E8M0 views of the host rows.
+            inputs: ``[ordinal, lookback, lookback_dead, image_token_mask]``:
+                the operand row, plus the u32 scalar that selects this
+                call site's layer.
+            hidden: ``[T, hc_mult, hidden_size]``, the un-collapsed mHC
+                streams after the previous layer's post write-back; the
+                output feeds this layer's gates (see the module docstring).
+            tokens: Int64 ``[T]`` raw token ids (the op wants i32, so it
+                is cast here).
+            positions: Int64 ``[T]`` absolute sequence positions.
+            query_start_loc: Int32 ``[B+1]`` ragged request offsets.
+
+        Returns:
+            ``[out]``: the gated streams, ``[T, hc_mult, hidden_size]``.
+
+        Raises:
+            ValueError: If any production operand is missing.
+        """
         if (
-            hidden_states.shape[-2] != self.hc_mult
-            or hidden_states.shape[-1] != self.hidden_size
+            hidden is None
+            or tokens is None
+            or positions is None
+            or query_start_loc is None
         ):
             raise ValueError(
-                f"hidden_states must be [T, {self.hc_mult}, "
-                f"{self.hidden_size}], got {hidden_states.shape}"
+                "the Engram body requires the mHC streams and the token "
+                "batch (hidden, tokens, positions, query_start_loc)"
             )
-        kv = kv.rebind(
-            (hidden_states.shape[0], self.hidden_size * (self.hc_mult + 1))
+        ordinal, lookback, lookback_dead, dead_mask = inputs
+        ids = tokens.cast(DType.int32)
+        qsl = query_start_loc.cast(DType.int32)
+        codes, scales = self._gather_operand(
+            ids,
+            positions,
+            qsl,
+            tables,
+            ordinal,
+            lookback,
+            lookback_dead,
+            dead_mask,
         )
-        return self._gate(hidden_states, kv, token_mask)
-
-    def __call__(
-        self,
-        hidden_states: TensorValue,
-        operand: EngramOperand,
-        token_mask: TensorValue | None = None,
-    ) -> TensorValue:
-        """Projects through an unsharded ``wkv`` and gates into the residual.
-
-        Args:
-            hidden_states: ``[T, hc_mult, hidden_size]``, every
-                hyper-connection copy of the residual stream.
-            operand: This layer's gathered table rows.
-            token_mask: ``[T]`` bool, ``False`` forces the gate to 0 at that
-                position. ``None`` if every position is live.
-
-        Returns:
-            ``[T, hc_mult, hidden_size]`` in ``hidden_states``'s dtype.
-        """
-        return self.gate(hidden_states, self.project(operand), token_mask)
+        kv = self._project(codes, scales)
+        return [
+            engram_gate(
+                hidden,
+                kv,
+                self.q_weight,
+                self.k_weight,
+                dead_mask,
+                self.rms_norm_eps,
+            )
+        ]
