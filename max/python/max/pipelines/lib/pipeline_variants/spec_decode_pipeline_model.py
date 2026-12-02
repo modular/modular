@@ -1660,9 +1660,6 @@ class SpecDecodePipelineModel(
     export_input_types: Sequence[TensorType | BufferType] = ()
     """The fused graph's declared inputs. The compiled graph drops their
     devices and symbolic dimensions, which an export's sidecar keeps."""
-    export_contract: Mapping[str, object] | None = None
-    """What the target's engine checks the export's inputs against, if it
-    keeps a record of its own."""
     export_acceptance_mode: str | None = None
     """The rule the fused graph verifies with; an export's sidecar must
     record the same."""
@@ -1995,7 +1992,6 @@ class SpecDecodePipelineModel(
             self._batching.bind_input_tree(spec.input_tree)
         config.input_spec = spec.input_spec
         self.export_input_types = spec.input_types
-        self.export_contract = spec.export_contract
         self.export_acceptance_mode = spec.acceptance_mode
 
         self._maybe_release_host_weights(
@@ -2259,9 +2255,6 @@ class SpecGraph:
     input_types: Sequence[TensorType | BufferType]
     """The declared inputs. The compiled graph drops their devices and
     symbolic dimensions."""
-    export_contract: Mapping[str, object] | None
-    """What the target's engine checks the export's inputs against, if it
-    keeps a record of its own."""
     acceptance_mode: str
     """The acceptance the built driver verifies with, for the export's
     sidecar cross-check."""
@@ -2362,7 +2355,6 @@ def build_spec_graph(
         weights_registry=weights_registry,
         input_spec=nn_model.input_spec,
         input_types=call.input_types,
-        export_contract=call.export_contract,
         acceptance_mode=call.acceptance_mode,
         input_tree=call.input_tree,
     )
@@ -2386,7 +2378,6 @@ class _DriverCall:
     boundary_count: int
     """How many of the trailing inputs are a later pipeline stage's
     boundary, which end the graph's inputs."""
-    export_contract: Mapping[str, object] | None
     acceptance_mode: str = ""
     """The acceptance the built driver verifies with, ``"greedy"`` or
     ``"stochastic"``: what the export's sidecar records, read off the
@@ -2845,15 +2836,6 @@ def _driver_call(
         penalties=penalties,
         input_types=input_types,
         boundary_count=len(boundary_types),
-        export_contract=spec_adapters.export_contract(
-            target_arch,
-            speculative,
-            draft_config,
-            target_config,
-            kv_params,
-            input_types,
-            structured_output,
-        ),
         # Read off the driver's own sampler, not the flag: a builder that
         # pins an acceptance mode the flag disagrees with fails the export's
         # cross-check rather than writing a sidecar that misrecords it.
@@ -3081,7 +3063,6 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
             self._batching.bind_input_tree(call.input_tree)
         config.input_spec = call.driver.input_spec
         self.export_input_types = call.input_types
-        self.export_contract = call.export_contract
         self.export_acceptance_mode = call.acceptance_mode
         self.compiled_modules = {
             **self.compiled_modules,

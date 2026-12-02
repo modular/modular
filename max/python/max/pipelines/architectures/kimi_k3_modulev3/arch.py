@@ -61,18 +61,13 @@ kimi_k3_modulev3_arch = SupportedArchitecture(
     context_type=KimiK3TextAndVisionContext,
     weight_rules=kimi_k3_weight_rules,
     use_weight_rules=True,
-    required_arguments={
-        # The KDA recurrent state is not reconstructible from a page table,
-        # so a prefix hit would resume from the wrong state.
-        "enable_prefix_caching": False,
-    },
+    checkpoints_recurrent_state=True,
     config=KimiK3Config,
     multi_gpu_supported=True,
     requires_max_batch_context_length=True,
     # The fused graph the `Inferact/Kimi-K3-DSpark` drafter builds with this
     # target: the ModuleV3 graph takes the distributed inputs and its traced
     # signal buffers after every declared input
-    # (mach/docs/models/kimi-k3-dspark.md). The exporter selects the
-    # fused submodel by this name.
+    # (mach/docs/models/kimi-k3.md).
     spec_decode_graph_names={"dspark": "unified_dspark_kimi_k3_modulev3"},
 )

@@ -36,7 +36,6 @@ from typing import Any, TypeVar
 from max import tree
 from max.driver import Buffer, Device
 from max.graph import BufferType, TensorType, Value
-from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.legacy.layer import Module
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
@@ -68,7 +67,6 @@ __all__ = [
     "ep_input_tree",
     "ep_input_types",
     "ep_tail",
-    "export_contract",
     "extra",
     "fold_index_glue",
     "has_adapter",
@@ -259,31 +257,6 @@ def batch_distributed_buffers(
     ``None`` context lengths when it prepares none.
     """
     return _adapter(target_arch).batch_distributed_buffers(target_inputs)
-
-
-def export_contract(
-    target_arch: str,
-    speculative: SpeculativeConfig,
-    draft_config: Any,
-    target_config: Any,
-    kv_params: MultiKVCacheParams,
-    input_types: Sequence[TensorType | BufferType],
-    structured_output: bool,
-) -> Mapping[str, object] | None:
-    """Returns the record a fused-graph engine checks its inputs against.
-
-    Only a target whose engine keeps such a record has one.
-
-    An exporter writes it to the graph's sidecar.
-    """
-    return _adapter(target_arch).export_contract(
-        speculative,
-        draft_config,
-        target_config,
-        kv_params,
-        input_types,
-        structured_output,
-    )
 
 
 def speculates_on_last_stage(target_arch: str, method: str) -> bool:
