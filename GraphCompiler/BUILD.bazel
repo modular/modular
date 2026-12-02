@@ -1760,9 +1760,6 @@ modular_shared_library(
     ],
     exports = [
         ":Support",
-        # Registers a gated accelerator backend with the compiler, so it
-        # belongs with the compiler.
-        "//:accel_registration",
         "//AsyncRT:CompilerSupport",
         "//Cache",
         "//Init",

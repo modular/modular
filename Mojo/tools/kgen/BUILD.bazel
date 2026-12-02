@@ -32,7 +32,6 @@ modular_cc_binary(
     }),
     deps = [
         ":KGEN.inc_files",
-        "//:accel_registration",
         "//AsyncRT:Runtime",
         "//AsyncRT:RuntimeGlobals.static",
         "//Config",
