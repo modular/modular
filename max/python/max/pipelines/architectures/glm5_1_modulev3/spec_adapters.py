@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The ModuleV3 GLM-5.x decoder's call, and its NextN layer's proposer.
+"""The GLM-5.x decoder's call, and its NextN layer's proposer.
 
 Both run on ``Tensor`` values: the proposer is a
 :class:`~max.pipelines.speculative.driver.TensorAdapter`, and the verify
@@ -73,14 +73,14 @@ from max.tensor.sharding import (
     Sharded,
 )
 
-from .decoder_config import sparse_selection_width
 from .glm5_1 import Glm5_1Decoder
 from .layers.prefill_context_parallel import (
     PrefillContextParallelStep,
     prefill_predicate,
 )
 from .layers.sparse_mla import Selection
-from .nextn import DeepseekV3_2NextN
+from .model_config import sparse_selection_width
+from .nextn import Glm5_1NextN
 from .text_model import (
     gather_last_tokens,
     hisparse_inputs_from_values,
@@ -257,7 +257,7 @@ class Glm5_1MTPProposer(TensorAdapter):
     reads_verify_lengths = True
     takes_distributed_inputs = True
 
-    def __init__(self, draft: DeepseekV3_2NextN, target: Glm5_1Decoder) -> None:
+    def __init__(self, draft: Glm5_1NextN, target: Glm5_1Decoder) -> None:
         self.draft = draft
         self.language_model = target.language_model
         mesh = self.language_model.mesh
@@ -508,7 +508,7 @@ def verify(
     hidden_states: ReturnHiddenStates,
     draft_config: Any,
 ) -> VerifyFn:
-    """Returns the verify of a ModuleV3 GLM-5.x decoder.
+    """Returns the verify of a GLM-5.x decoder.
 
     Raises:
         ValueError: If the target wasn't built to return the normalized
@@ -518,14 +518,14 @@ def verify(
     del target_config, draft_config
     if hidden_states != ReturnHiddenStates.ALL_NORMALIZED:
         raise ValueError(
-            "A ModuleV3 GLM-5.x target verifies only for a draft that reads"
+            "A GLM-5.x target verifies only for a draft that reads"
             f" its normalized hidden states. Got {hidden_states.value}."
         )
     assert isinstance(target, Glm5_1Decoder)
     config = target.config
     if len(config.devices) > 1 and target.ep_config is None:
         raise ValueError(
-            "MTP with a ModuleV3 GLM-5.x target on several devices requires"
+            "MTP with a GLM-5.x target on several devices requires"
             " expert parallelism over all of them."
         )
     return Glm5_1Target(target)
@@ -557,7 +557,7 @@ def sequential_proposer(
     """Returns the NextN layer's proposer, which reads the verified target."""
     del draft_config, speculative
     assert isinstance(verify, Glm5_1Target)
-    assert isinstance(draft, DeepseekV3_2NextN)
+    assert isinstance(draft, Glm5_1NextN)
     return Glm5_1MTPProposer(draft, verify.target)
 
 
@@ -566,7 +566,7 @@ def check(speculative: SpeculativeConfig, structured_output: bool) -> None:
     del structured_output
     if not speculative.is_mtp():
         raise ValueError(
-            "A ModuleV3 GLM-5.x target speculates only with its NextN layer,"
+            "A GLM-5.x target speculates only with its NextN layer,"
             f" got --speculative-method {speculative.speculative_method!r}."
         )
 

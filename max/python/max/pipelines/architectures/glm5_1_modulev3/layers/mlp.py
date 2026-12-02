@@ -10,8 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/layers/mlp.py at main 501e4d9deb4.
-"""Simplified MLP layer for DeepseekV3.2, in the ModuleV3 API."""
+"""Gated MLP for GLM-5.x, with a float32 activation."""
 
 from __future__ import annotations
 
@@ -21,17 +20,16 @@ from max.nn.common_layers.quant_linear import QuantizedMLP
 from max.tensor import Tensor
 
 
-class DeepseekV3_2MLP(QuantizedMLP):
+class Glm5_1MLP(QuantizedMLP):
     """Gated MLP whose activation is computed in float32.
 
-    Matches V2: gate and up stay separate matmuls and the activation runs in
-    float32.
+    Gate and up run as one fused matmul and the activation runs in float32.
     """
 
     def forward(self, x: Tensor) -> Tensor:
         """Runs the feed-forward layer over ``x``."""
-        # V2 runs gate and up as two matmuls; fusing them is one FP8 matmul
-        # fewer and was measured bit-identical here (the 2048-row split lands
+        # Fusing gate and up is one FP8 matmul fewer and was measured
+        # bit-identical to two matmuls (the 2048-row split lands
         # on the 128-row weight-scale block boundary, so the concatenated
         # weight and its scales are exactly the two originals stacked).
         gate_up_weight = quant_ops.concat_weights(

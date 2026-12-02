@@ -20,15 +20,13 @@ from typing import Any
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.pipelines.architectures.glm5_1_modulev3.decoder_config import (
+from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
+from max.pipelines.architectures.glm5_1_modulev3.model_config import (
+    Glm5_1Config,
     indexer_cache_layer_map,
     nextn_drafts,
     resolve_indexer_types,
     stage_indexer_types,
-)
-from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
-from max.pipelines.architectures.glm5_1_modulev3.model_config import (
-    Glm5_1Config,
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.lib.graph_specs import GraphRole

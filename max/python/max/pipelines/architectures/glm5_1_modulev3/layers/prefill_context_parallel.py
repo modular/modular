@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/layers/prefill_context_parallel.py at main 501e4d9deb4.
 """Prefill context parallelism (PCP) on top of decode context parallelism.
 
 Under decode context parallelism (DCP, :mod:`max.nn.common_layers
@@ -1085,7 +1084,7 @@ def _assert_one_replica(mesh: DeviceMesh) -> None:
     The row split's symbols (the PCP and DCP row counts, each rank's rows)
     come from the first device, so they would hold only the first replica's
     rows. The config refuses PCP above one replica
-    (``DeepseekV3_2Config``); per-replica splits are a follow-up.
+    (``Glm5_1Config``); per-replica splits are a follow-up.
     """
     replicas = 1
     for size, name in zip(mesh.mesh_shape, mesh.axis_names, strict=True):

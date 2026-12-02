@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The GLM-5.x decoder (ModuleV3), registered for the ``DECODER`` role."""
+"""The GLM-5.x decoder, registered for the ``DECODER`` role."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from max.tensor import Tensor, default_dtype
 
 from .model_config import Glm5_1Config
 from .text_model import (
-    DeepseekV3_2TextModel,
+    Glm5_1TextModel,
     hisparse_inputs_from_values,
     replica_context_lengths,
 )
@@ -60,9 +60,7 @@ class Glm5_1Decoder(
             DType.bfloat16 if config.quant_config is not None else config.dtype
         )
         with default_dtype(dtype):
-            self.language_model = DeepseekV3_2TextModel(
-                config, config.ep_config
-            )
+            self.language_model = Glm5_1TextModel(config, config.ep_config)
         self.config = config
         self.kv_params = config.kv_params
 

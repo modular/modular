@@ -10,8 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/layers/rms_norm.py at main 501e4d9deb4.
-"""RMSNorm variant matching DeepseekV3.2's final norm."""
+"""RMSNorm variant that multiplies by the weight before the cast."""
 
 from __future__ import annotations
 
@@ -22,11 +21,8 @@ from max.tensor import Tensor
 class MultiplyBeforeCastRMSNorm(RMSNorm):
     """RMSNorm that applies the weight before casting back to the input dtype.
 
-    ``max.nn.legacy.RMSNorm`` defaults ``multiply_before_cast`` to True and
-    ``ops.rms_norm`` defaults it to False, so the graph-API model's final norm
-    -- the only one that does not pass the flag explicitly -- multiplies before
-    the cast while a plain ModuleV3 ``RMSNorm`` multiplies after. The two round
-    differently in bfloat16, directly on the tensor that feeds ``lm_head``.
+    A plain ``RMSNorm`` multiplies after the cast. The two round differently
+    in bfloat16, directly on the tensor that feeds ``lm_head``.
     """
 
     def forward(self, x: Tensor) -> Tensor:

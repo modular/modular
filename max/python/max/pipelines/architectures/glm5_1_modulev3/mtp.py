@@ -47,7 +47,7 @@ from max.tensor import default_dtype
 from transformers import AutoConfig
 
 from .model_config import Glm5_1Config
-from .nextn import DeepseekV3_2NextN
+from .nextn import Glm5_1NextN
 from .text_model import rotary_embedding
 from .weight_adapters import glm5_1_weight_rules
 
@@ -58,7 +58,7 @@ __all__ = [
 ]
 
 
-class Glm5_1MTP(DeepseekV3_2NextN):
+class Glm5_1MTP(Glm5_1NextN):
     """The NextN layer, constructed from its config alone."""
 
     def __init__(self, config: Glm5_1Config) -> None:

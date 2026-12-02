@@ -10,8 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/layers/indexer.py at main 501e4d9deb4.
-"""Lightning Indexer layer for DeepseekV3.2, in the ModuleV3 API."""
+"""Lightning Indexer layer for GLM-5.x."""
 
 from __future__ import annotations
 
@@ -54,7 +53,7 @@ from max.tensor import Tensor
 from max.tensor.sharding.mappings import DeviceMapping
 from max.tensor.sharding.placements import Sharded
 
-from ..decoder_config import HiSparseInputs
+from ..model_config import HiSparseInputs
 from .prefill_context_parallel import PrefillContextParallel
 
 
@@ -223,8 +222,9 @@ class Indexer(
             bias=False,
             quant_config=linear_quant_config,
         )
-        # V2 runs this norm in float32 and casts back, which ``keep_dtype=False``
-        # reproduces; the default would reduce in the activation dtype.
+        # The reference runs this norm in float32 and casts back, which
+        # ``keep_dtype=False`` reproduces; the default would reduce in the
+        # activation dtype.
         self.k_norm = LayerNorm(dim=self.head_dim, keep_dtype=False)
         self.weights_proj = QuantizedLinear(
             in_dim=self.dim,

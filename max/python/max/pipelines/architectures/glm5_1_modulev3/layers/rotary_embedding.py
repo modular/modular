@@ -10,8 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV2_modulev3/layers/rotary_embedding.py at main 501e4d9deb4.
-"""Deepseek YaRN rotary embedding for the ModuleV3 API."""
+"""Deepseek YaRN rotary embedding."""
 
 from __future__ import annotations
 
@@ -34,14 +33,13 @@ def _yarn_get_mscale(scale: float = 1.0, mscale: float = 1.0) -> float:
 
 
 class DeepseekYarnRotaryEmbedding(RotaryEmbedding):
-    """Deepseek YaRN Rotary Position Embedding for the ModuleV3 API.
+    """Deepseek YaRN Rotary Position Embedding.
 
     Unlike the generic :class:`YarnRotaryEmbedding`, this variant applies an
-    ``mscale / mscale_all_dim`` ratio to the frequency tensor (as used by
-    DeepSeek-V2).
+    ``mscale / mscale_all_dim`` ratio to the frequency tensor.
 
     Args:
-        dim: Rope dimension (``qk_rope_head_dim`` for DeepSeek-V2).
+        dim: Rope dimension (``qk_rope_head_dim``).
         n_heads: Number of attention heads.
         theta: Base for computing RoPE frequencies.
         max_seq_len: Maximum sequence length.

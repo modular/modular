@@ -10,8 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/layers/sparse_mla.py at main 501e4d9deb4.
-"""Sparse Multi-Latent Attention for DeepseekV3.2, in the ModuleV3 API."""
+"""Sparse Multi-Latent Attention for GLM-5.x."""
 
 from __future__ import annotations
 
@@ -58,7 +57,7 @@ from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, NamedMapping, Sharded, Unknown
 
-from ..decoder_config import HiSparseInputs, sparse_selection_width
+from ..model_config import HiSparseInputs, sparse_selection_width
 from .indexer import Indexer
 from .prefill_context_parallel import (
     PrefillContextParallel,
@@ -180,8 +179,7 @@ _sparse_prefill_plan = F.functional(_zero_prefill_plan)
 class QuantizedSparseLatentAttentionWithRope(QuantizedLatentAttention):
     """Latent attention with a lightning indexer selecting the keys to attend.
 
-    Unifies what V2 split across a bf16 and an FP8 class: the quantized path is
-    selected by ``quant_config``, exactly as in the dense base. ``skip_topk``
+    One class serves bf16 and FP8: the quantized path is selected by ``quant_config``, exactly as in the dense base. ``skip_topk``
     layers carry no indexer weights and reuse the previous full layer's
     selection (cross-layer index sharing).
     """

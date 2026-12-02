@@ -10,8 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_modulev3/layers/transformer_block.py at main 501e4d9deb4.
-"""DeepSeek-V3 Transformer block (ModuleV3)."""
+"""Residual collectives of a GLM-5.x decoder layer, per parallelism mode."""
 
 from __future__ import annotations
 
@@ -22,11 +21,11 @@ from max.nn.common_layers.mesh_axis import TP
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Partial
 
-from ..base_config import DeepseekV3Config
+from ..model_config import Glm5_1Config
 
 
 class ParallelismMode(enum.Enum):
-    """Parallelism strategy for a DeepseekV3 decoder layer.
+    """Parallelism strategy for a GLM-5.x decoder layer.
 
     Each mode determines which attention/MoE implementations are used and which
     collective communication ops run after attention and after the MoE/MLP.
@@ -90,7 +89,7 @@ def residual_partial_sum(x: Tensor, attn_out: Tensor) -> Tensor:
 
 def post_attention(
     mode: ParallelismMode,
-    config: DeepseekV3Config,
+    config: Glm5_1Config,
     x: Tensor,
     attn_out: Tensor,
 ) -> Tensor:
@@ -126,7 +125,7 @@ def post_attention(
 
 def post_mlp(
     mode: ParallelismMode,
-    config: DeepseekV3Config,
+    config: Glm5_1Config,
     h: Tensor,
     mlp_out: Tensor,
 ) -> Tensor:
@@ -147,9 +146,8 @@ def post_mlp(
         case ParallelismMode.TP_TP:
             # Both the TP MoE (routed + shared) and the plain TP MLP return
             # each device's partial sum; one all-reduce after the layer
-            # resolves it (matches the V2 ``nn.moe`` single-all-reduce
-            # layout, where the shared expert is summed before this
-            # collective).
+            # resolves it; the shared expert is summed before this
+            # collective.
             mlp_out = F.allreduce_sum(
                 mlp_out, mesh_axis=attention_tp_axis(h.mesh)
             )

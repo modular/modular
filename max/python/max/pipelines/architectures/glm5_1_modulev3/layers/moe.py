@@ -10,19 +10,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/layers/moe.py at main 501e4d9deb4.
-"""Mixture of Experts (MoE) modules for DeepseekV3.2, in the ModuleV3 API.
+"""Mixture of Experts (MoE) modules for GLM-5.x.
 
-DeepSeek changed MoE datatypes in the V3 to V3.2 upgrade: accumulations run in
-float32. The reference implementations differ only in the casts:
+The reference expert accumulates in float32:
+``self.w2((F.silu(self.w1(x).float()) * self.w3(x).float()).type_as(x))``.
 
-- V3:   ``self.w2(F.silu(self.w1(x)) * self.w3(x))``
-- V3.2: ``self.w2((F.silu(self.w1(x).float()) * self.w3(x).float()).type_as(x))``
-
-The float32 classes below are the V3 modules with those accumulation dtypes
-set; see ``QuantizedMoE.gate_up_accum_dtype`` and ``combine_accum_dtype``. The
-expert-parallel and local-experts classes keep the V3 dtypes, as the NVFP4
-deployments that use them do.
+The float32 classes below are the base MoE modules with those accumulation
+dtypes set; see ``QuantizedMoE.gate_up_accum_dtype`` and
+``combine_accum_dtype``. The expert-parallel and local-experts classes keep
+the activation dtype, as the NVFP4 deployments that use them do.
 """
 
 from __future__ import annotations
@@ -49,24 +45,24 @@ from max.nn.kernels import (
 from max.tensor import Tensor
 
 
-class DeepseekV3_2MoE(QuantizedMoE):
-    """Single-device (or replicated) V3.2 MoE."""
+class Glm5_1MoE(QuantizedMoE):
+    """Single-device (or replicated) MoE with float32 accumulation."""
 
     gate_up_accum_dtype: ClassVar[DType | None] = DType.float32
     combine_accum_dtype: ClassVar[DType | None] = DType.float32
 
 
-class DeepseekV3_2TensorParallelMoE(TensorParallelMoE):
-    """Tensor-parallel V3.2 MoE."""
+class Glm5_1TensorParallelMoE(TensorParallelMoE):
+    """Tensor-parallel MoE with float32 accumulation."""
 
     gate_up_accum_dtype: ClassVar[DType | None] = DType.float32
     combine_accum_dtype: ClassVar[DType | None] = DType.float32
 
 
-class DeepseekV3_2ExpertParallelMoE(ExpertParallelMoE):
-    """Expert-parallel V3.2 MoE.
+class Glm5_1ExpertParallelMoE(ExpertParallelMoE):
+    """Expert-parallel MoE.
 
-    Neither upcast applies. V2's EP deployment runs the shared expert-parallel
+    Neither upcast applies. The EP deployment runs the shared expert-parallel
     path, which takes the fused NVFP4 SwiGLU with no float32 cast, and the EP
     combine already accumulates in the dispatch dtype. A float32 gate/up
     accumulation here would rule out the fused SwiGLU and with it the
@@ -74,8 +70,8 @@ class DeepseekV3_2ExpertParallelMoE(ExpertParallelMoE):
     """
 
 
-class DeepseekV3_2LocalExpertsMoE(ExpertParallelMoE):
-    """V3.2 MoE on one device that holds every routed NVFP4 expert.
+class Glm5_1LocalExpertsMoE(ExpertParallelMoE):
+    """MoE on one device that holds every routed NVFP4 expert.
 
     A pipeline stage exchanges no tokens, so this runs the expert-parallel
     path's local expert kernels directly. Like that path it takes neither
@@ -114,7 +110,7 @@ class DeepseekV3_2LocalExpertsMoE(ExpertParallelMoE):
         # `forward` reads the first device's stacks and indexes every expert.
         if self.mesh.num_devices != 1:
             raise ValueError(
-                "DeepseekV3_2LocalExpertsMoE holds every expert on one"
+                "Glm5_1LocalExpertsMoE holds every expert on one"
                 f" device, not on a mesh of {self.mesh.num_devices}"
             )
 

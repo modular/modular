@@ -10,4 +10,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Layers of GLM-5.x's sparse-MLA decoder (ModuleV3)."""
+"""Layers of GLM-5.x's sparse-MLA decoder."""

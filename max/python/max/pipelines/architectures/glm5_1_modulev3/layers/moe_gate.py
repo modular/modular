@@ -10,9 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/layers/moe_gate.py
-# and deepseekV3_modulev3/layers/moe_gate.py at main 501e4d9deb4.
-"""Mixture of Experts gate for DeepSeek V3.2, in the ModuleV3 API."""
+"""Mixture of Experts gates for GLM-5.x."""
 
 from __future__ import annotations
 
@@ -23,8 +21,8 @@ from max.nn.kernels import moe_router_group_limited
 from max.tensor import Tensor
 
 
-class DeepseekV3TopKRouter(MoEGate):
-    """Mixture of Experts Gate Layer for DeepSeek V3 (ModuleV3).
+class Glm5_1TopKRouter(MoEGate):
+    """Mixture of Experts gate layer for GLM-5.x.
 
     Uses sigmoid scoring with a group-limited top-k router and a learned
     expert correction bias (``noaux_tc``).
@@ -67,12 +65,12 @@ class DeepseekV3TopKRouter(MoEGate):
         if topk_method != "noaux_tc":
             raise ValueError(
                 f"Invalid topk_method: {topk_method}. Only 'noaux_tc' is "
-                "supported for DeepSeek-V3."
+                "supported for GLM-5.x."
             )
         if scoring_func != "sigmoid":
             raise ValueError(
                 f"Invalid scoring_func: {scoring_func}. Only 'sigmoid' is "
-                "supported for DeepSeek-V3."
+                "supported for GLM-5.x."
             )
 
         if num_experts % n_group != 0:
@@ -125,8 +123,8 @@ class DeepseekV3TopKRouter(MoEGate):
         )
 
 
-class DeepseekV3_2TopKRouter(DeepseekV3TopKRouter):
-    """V3 router whose gate score and sigmoid are computed in float32."""
+class Float32TopKRouter(Glm5_1TopKRouter):
+    """Router whose gate score and sigmoid are computed in float32."""
 
     def forward(self, hidden_states: Tensor) -> tuple[Tensor, Tensor]:
         """Compute expert routing weights and indices for input hidden states.
@@ -139,7 +137,8 @@ class DeepseekV3_2TopKRouter(DeepseekV3TopKRouter):
             their routing weights, each of shape
             ``(seq_len, num_experts_per_token)``.
         """
-        # V3.2 runs the gate matmul itself in float32, not just the sigmoid.
+        # The reference runs the gate matmul itself in float32, not just the
+        # sigmoid.
         weight = self.gate_score.weight.cast(DType.float32)
         logits = hidden_states.cast(DType.float32) @ weight.T
         scores = F.sigmoid(logits)

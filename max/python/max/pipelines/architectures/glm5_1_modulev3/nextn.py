@@ -10,8 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/nextn.py at main 501e4d9deb4.
-"""The DeepSeek-V3.2 NextN (multi-token prediction) draft layer, on ModuleV3."""
+"""The GLM-5.x NextN (multi-token prediction) draft layer."""
 
 from __future__ import annotations
 
@@ -29,13 +28,13 @@ from max.nn.kernels import mtp_eh_norm
 from max.nn.norm import RMSNorm
 from max.tensor import Tensor
 
-from .decoder_config import DeepseekV3_2Config
 from .layers.prefill_context_parallel import PrefillContextParallelStep
 from .layers.sparse_mla import Selection
-from .layers.transformer_block import DeepseekV3_2TransformerBlock
+from .layers.transformer_block import Glm5_1TransformerBlock
+from .model_config import Glm5_1Config
 
 
-class DeepseekV3_2NextN(Module[..., tuple[Tensor, Selection]]):
+class Glm5_1NextN(Module[..., tuple[Tensor, Selection]]):
     """One sparse decoder layer fed by an embedding and a target hidden state.
 
     The draft shares the target's embedding and ``lm_head``, so it holds
@@ -45,7 +44,7 @@ class DeepseekV3_2NextN(Module[..., tuple[Tensor, Selection]]):
 
     def __init__(
         self,
-        config: DeepseekV3_2Config,
+        config: Glm5_1Config,
         attention_scale: float,
         ep_config: EPConfig | None = None,
     ) -> None:
@@ -63,7 +62,7 @@ class DeepseekV3_2NextN(Module[..., tuple[Tensor, Selection]]):
             config.hidden_size * 2, config.hidden_size, bias=False
         )
         # At or past ``first_k_dense_replace``, so the layer is a MoE layer.
-        self.decoder_layer = DeepseekV3_2TransformerBlock(
+        self.decoder_layer = Glm5_1TransformerBlock(
             config=config,
             layer_idx=max(
                 config.num_hidden_layers, config.first_k_dense_replace

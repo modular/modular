@@ -10,9 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/deepseekV3_2.py
-# and deepseekV3_modulev3/deepseekV3.py (gather_last_tokens) at main 5c257c094d9.
-"""Implements the DeepseekV3.2 model using the ModuleV3 API."""
+"""Implements the GLM-5.x language model."""
 
 from __future__ import annotations
 
@@ -55,13 +53,6 @@ from max.tensor.sharding import (
     Replicated,
 )
 
-from .decoder_config import (
-    DeepseekV3_2Config,
-    HiSparseInputs,
-    hisparse_gather_groups,
-    indexer_cache_layer_map,
-    stage_indexer_types,
-)
 from .layers.prefill_context_parallel import (
     PrefillContextParallelStep,
     prefill_predicate,
@@ -71,7 +62,14 @@ from .layers.rotary_embedding import DeepseekYarnRotaryEmbedding
 from .layers.sparse_mla import CarriedSelection, Selection
 from .layers.transformer_block import (
     BlockOutput,
-    DeepseekV3_2TransformerBlock,
+    Glm5_1TransformerBlock,
+)
+from .model_config import (
+    Glm5_1Config,
+    HiSparseInputs,
+    hisparse_gather_groups,
+    indexer_cache_layer_map,
+    stage_indexer_types,
 )
 
 
@@ -159,7 +157,7 @@ def replica_context_lengths(
     )
 
 
-def rotary_embedding(config: DeepseekV3_2Config) -> RotaryEmbedding:
+def rotary_embedding(config: Glm5_1Config) -> RotaryEmbedding:
     """Returns the rotary embedding the config's layers attend with."""
     if config.rope_scaling is not None:
         scaling_params = DeepseekYarnRopeScalingParams(
@@ -197,16 +195,16 @@ def rotary_embedding(config: DeepseekV3_2Config) -> RotaryEmbedding:
     )
 
 
-class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
-    """The DeepseekV3.2 language model.
+class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
+    """The GLM-5.x language model.
 
-    DeepseekV3 with sparse attention: a lightning indexer selects the keys each
+    An MLA MoE decoder with sparse attention: a lightning indexer selects the keys each
     query attends to, backed by its own FP8 key cache.
     """
 
     def __init__(
         self,
-        config: DeepseekV3_2Config,
+        config: Glm5_1Config,
         ep_config: EPConfig | None = None,
     ) -> None:
         self.ep_config = ep_config
@@ -253,7 +251,7 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
         self.dim = config.hidden_size
         self.n_heads = config.num_attention_heads
         self.layers = {
-            i: DeepseekV3_2TransformerBlock(
+            i: Glm5_1TransformerBlock(
                 config=config,
                 layer_idx=i,
                 attention_scale=scale,
@@ -274,7 +272,7 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
         self.kv_params = config.kv_params
         self.config = config
         self.mesh = config.mesh
-        # A unified spec-decode graph sets these as the graph-API model does:
+        # A unified spec-decode graph sets these itself:
         # it reads VARIABLE logits and every token's normalized hidden state,
         # and skips the last-token projection it never uses.
         self.return_logits = ReturnLogits.LAST_TOKEN
@@ -282,7 +280,7 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
         self.emit_last_token_logits = True
 
     @property
-    def first_layer(self) -> DeepseekV3_2TransformerBlock:
+    def first_layer(self) -> Glm5_1TransformerBlock:
         """The first block this model builds."""
         return next(iter(self.layers.values()))
 
@@ -456,7 +454,7 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
         previous stage's last selection, resolved against this stage's cache.
         Returns the hidden states and the last selection.
         """
-        # MoE blocks share a subgraph, as in V3. ``full`` and ``shared``
+        # MoE blocks share a subgraph. ``full`` and ``shared``
         # layers differ structurally (shared layers carry no indexer weights),
         # so they get one group each: a shared subgraph name is what makes two
         # call sites reuse a body, and the cache key does not otherwise see
@@ -477,7 +475,7 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
         # the full layer and the ``shared`` layers that reuse its top-k.
         gather_groups = hisparse_gather_groups(self.indexer_types, len(layers))
         # Each block hands the next its input norm, fused into its post-MLP
-        # all-gather, as the graph-API model does. Only a stage's input is
+        # all-gather. Only a stage's input is
         # normalized here.
         carry = self.first_layer.carry_next_input_norm
         norm_h = self.first_layer.input_layernorm(h) if carry else None
@@ -572,7 +570,7 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
             raise NotImplementedError(
                 f"return_logits={self.return_logits} with "
                 f"return_hidden_states={self.return_hidden_states} is not "
-                "implemented on ModuleV3."
+                "implemented."
             )
         if not self.emit_last_token_logits and (
             self.return_logits is not ReturnLogits.VARIABLE
@@ -653,7 +651,7 @@ def project_to_logits(
 
 
 def hisparse_inputs_from_values(
-    config: DeepseekV3_2Config,
+    config: Glm5_1Config,
     values: Sequence[TensorValue | BufferValue | Tensor],
 ) -> HiSparseInputs | None:
     """Groups the HiSparse graph inputs into the tables one layer reads.

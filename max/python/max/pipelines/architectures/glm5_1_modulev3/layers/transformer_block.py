@@ -10,8 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from max/python/max/pipelines/architectures/deepseekV3_2_modulev3/layers/transformer_block.py at main 5c257c094d9.
-"""DeepSeek-V3.2 Transformer block (ModuleV3)."""
+"""The GLM-5.x sparse-attention transformer block."""
 
 from __future__ import annotations
 
@@ -37,15 +36,15 @@ from max.nn.norm import RMSNorm
 from max.nn.quant_config import QuantFormat
 from max.tensor import Tensor
 
-from ..decoder_config import DeepseekV3_2Config, HiSparseInputs
-from .mlp import DeepseekV3_2MLP
+from ..model_config import Glm5_1Config, HiSparseInputs
+from .mlp import Glm5_1MLP
 from .moe import (
-    DeepseekV3_2ExpertParallelMoE,
-    DeepseekV3_2LocalExpertsMoE,
-    DeepseekV3_2MoE,
-    DeepseekV3_2TensorParallelMoE,
+    Glm5_1ExpertParallelMoE,
+    Glm5_1LocalExpertsMoE,
+    Glm5_1MoE,
+    Glm5_1TensorParallelMoE,
 )
-from .moe_gate import DeepseekV3_2TopKRouter, DeepseekV3TopKRouter
+from .moe_gate import Float32TopKRouter, Glm5_1TopKRouter
 from .prefill_context_parallel import PrefillContextParallelStep
 from .residual import (
     ParallelismMode,
@@ -66,15 +65,16 @@ next block's input norm."""
 
 
 def _get_mlp(
-    config: DeepseekV3_2Config,
+    config: Glm5_1Config,
     mode: ParallelismMode,
     layer_idx: int,
     ep_config: EPConfig | None = None,
 ) -> Module[[Tensor], Tensor]:
     """Returns either an MoE or MLP module for the given layer index.
 
-    Mirrors the V3 selection, with the V3.2 float32-accumulation variants and
-    V3.2's per-layer ``mlp_quantized_layers`` gate.
+    Picks the float32-accumulation variants unless the deployment runs bf16
+    gate numerics, and gates quantization per layer on
+    ``mlp_quantized_layers``.
     """
     quant_cfg = config.quant_config
     mlp_quantized = (
@@ -100,20 +100,17 @@ def _get_mlp(
         and config.mesh is not None
         and config.mesh.num_devices == 1
     )
-    # The graph-API model shards its router and shared expert into the plain
-    # DeepSeek-V3 ones, so its expert-parallel deployments run the gate GEMM
-    # in bfloat16 (casting the logits to float32) and the shared-expert
-    # SwiGLU in bfloat16. Match that for the NVFP4 checkpoints it serves; the
-    # others keep the float32 variants they were validated with. A device
-    # holding every expert takes them too, to match that path bit for bit.
-    plain_v3_numerics = local_experts or (
+    # NVFP4 expert-parallel deployments run the gate GEMM in bfloat16
+    # (casting the logits to float32) and the shared-expert SwiGLU in
+    # bfloat16, the numerics they were validated with; the others keep the
+    # float32 variants. A device holding every expert takes them too, to
+    # match that path bit for bit.
+    bf16_gate_numerics = local_experts or (
         ep_config is not None
         and quant_cfg is not None
         and quant_cfg.format == QuantFormat.NVFP4
     )
-    router_cls = (
-        DeepseekV3TopKRouter if plain_v3_numerics else DeepseekV3_2TopKRouter
-    )
+    router_cls = Glm5_1TopKRouter if bf16_gate_numerics else Float32TopKRouter
     gate_cls = functools.partial(
         router_cls,
         routed_scaling_factor=config.routed_scaling_factor,
@@ -135,26 +132,24 @@ def _get_mlp(
             shared_experts_dim=config.n_shared_experts
             * config.moe_intermediate_size,
             quant_config=layer_quant_config,
-            # V2 passes the same float32-activation MLP here; the base class
-            # would otherwise give the shared expert a bf16 activation.
-            mlp_cls=QuantizedMLP if plain_v3_numerics else DeepseekV3_2MLP,
+            # The base class would otherwise give the shared expert a bf16
+            # activation.
+            mlp_cls=QuantizedMLP if bf16_gate_numerics else Glm5_1MLP,
         )
         if ep_config is not None:
-            return DeepseekV3_2ExpertParallelMoE(
-                **moe_kwargs, ep_config=ep_config
-            )
+            return Glm5_1ExpertParallelMoE(**moe_kwargs, ep_config=ep_config)
         if local_experts:
-            return DeepseekV3_2LocalExpertsMoE(**moe_kwargs)
+            return Glm5_1LocalExpertsMoE(**moe_kwargs)
         if (
             mode is not ParallelismMode.DP_EP
             and config.mesh is not None
             and config.mesh.num_devices > 1
         ):
-            return DeepseekV3_2TensorParallelMoE(**moe_kwargs)
+            return Glm5_1TensorParallelMoE(**moe_kwargs)
         # Single device or pure data parallelism: replicated expert set.
-        return DeepseekV3_2MoE(**moe_kwargs)
+        return Glm5_1MoE(**moe_kwargs)
 
-    mlp = DeepseekV3_2MLP(
+    mlp = Glm5_1MLP(
         hidden_dim=config.hidden_size,
         feed_forward_length=config.intermediate_size,
         quant_config=layer_quant_config,
@@ -166,21 +161,20 @@ def _get_mlp(
     return mlp
 
 
-class DeepseekV3_2TransformerBlock(Module[..., BlockOutput]):
-    """Sparse MLA, MoE/MLP, and RMSNorm for DeepSeek V3.2.
+class Glm5_1TransformerBlock(Module[..., BlockOutput]):
+    """Sparse MLA, MoE/MLP, and RMSNorm for GLM-5.x.
 
-    Differs from the V3 block in that attention is sparse: a lightning indexer
-    picks the keys to attend, and the selection is threaded between layers so
-    ``shared`` layers can reuse the previous ``full`` layer's top-k. It shares
-    the V3 block's residual collectives but not its class, because ``forward``
-    additionally returns the top-k selection.
+    Attention is sparse: a lightning indexer picks the keys to attend, and the
+    selection is threaded between layers so ``shared`` layers can reuse the
+    previous ``full`` layer's top-k. ``forward`` returns the top-k selection
+    beside the hidden states.
     """
 
     self_attn: QuantizedSparseLatentAttentionWithRope
 
     def __init__(
         self,
-        config: DeepseekV3_2Config,
+        config: Glm5_1Config,
         layer_idx: int,
         attention_scale: float,
         ep_config: EPConfig | None = None,
@@ -208,7 +202,7 @@ class DeepseekV3_2TransformerBlock(Module[..., BlockOutput]):
 
         if config.quant_config is None:
             raise ValueError(
-                "DeepSeekV3.2 sparse attention requires a quantization config."
+                "GLM-5.x sparse attention requires a quantization config."
             )
         attn_quantized = layer_idx in config.quant_config.attn_quantized_layers
         skip_topk = (
@@ -248,9 +242,9 @@ class DeepseekV3_2TransformerBlock(Module[..., BlockOutput]):
             )
 
         self.mlp = _get_mlp(config, self.mode, layer_idx, ep_config)
-        # The graph-API model's opt-in for the fused all-gather + next input
-        # norm. That fused norm multiplies before the cast, so with it opted
-        # in every input norm does too, as there.
+        # The opt-in for the fused all-gather + next input norm. That fused
+        # norm multiplies before the cast, so with it opted in every input
+        # norm does too.
         fuse_allgather_norm = (
             os.environ.get("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM") == "0"
         )
@@ -263,7 +257,7 @@ class DeepseekV3_2TransformerBlock(Module[..., BlockOutput]):
         self.post_attention_layernorm = RMSNorm(
             dim=config.hidden_size, eps=config.rms_norm_eps
         )
-        # As in the graph-API model, TP attention with peer-to-peer EP fuses
+        # TP attention with peer-to-peer EP fuses
         # the post-attention reduce-scatter, residual add and norm into one
         # collective launch. The fused collective spans a whole one-axis
         # mesh, so data-parallel replicas of several devices run it unfused.
@@ -348,7 +342,7 @@ class DeepseekV3_2TransformerBlock(Module[..., BlockOutput]):
             if self.mode is ParallelismMode.DP_EP
             else self.mlp
         )
-        if isinstance(self.mlp, DeepseekV3_2ExpertParallelMoE):
+        if isinstance(self.mlp, Glm5_1ExpertParallelMoE):
             mlp_out = mlp(norm_h, ep=ep)
         else:
             mlp_out = mlp(norm_h)
