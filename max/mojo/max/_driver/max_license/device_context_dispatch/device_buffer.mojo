@@ -23,7 +23,7 @@ from std.os import abort
 from std.sys import is_gpu, size_of
 from std.utils import Variant
 
-from max._driver.max_license.hal import Buffer, get_device_spec
+from max._driver.max_license.hal import Buffer
 from max._driver.max_license.hal.extensions.traits import SupportsHostPointerV1
 from max.gpu.host._driver_handles import (
     _DeviceBufferPtr as _HALDeviceBufferPtr,
@@ -84,7 +84,7 @@ struct _HALBufferInner(Movable):
     `HostBuffer`'s pinned allocation, which the HAL C exports view as a
     `DeviceBuffer` for the C++ `DeviceContext`."""
 
-    var _buffer: Buffer[get_device_spec[0]()]
+    var _buffer: Buffer.Unknown
     var _device_addr: UInt64
     # For sub-buffer views: keeps the parent allocation alive for the view's
     # lifetime (a view's own `_buffer` is a non-owning wrapper).
@@ -181,7 +181,9 @@ struct DeviceBuffer[dtype: DType](
         self._impl = Self._HAL(
             Self._DevicePtr(unsafe_from_address=Int(addr)),
             ctx.into_unknown_target(),
-            ArcPointer(_HALBufferInner(buffer^, addr, None)),
+            ArcPointer(
+                _HALBufferInner(buffer^.into_unknown_target(), addr, None)
+            ),
         )
 
     @doc_hidden
@@ -239,7 +241,9 @@ struct DeviceBuffer[dtype: DType](
             self._impl = Self._HAL(
                 Self._DevicePtr(unsafe_from_address=Int(addr)),
                 ctx.into_unknown_target(),
-                ArcPointer(_HALBufferInner(buffer^, addr, None)),
+                ArcPointer(
+                    _HALBufferInner(buffer^.into_unknown_target(), addr, None)
+                ),
             )
         except e:
             raise Error(t"DeviceBuffer: failed to wrap external memory: {e}")
@@ -487,11 +491,11 @@ struct DeviceBuffer[dtype: DType](
         comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
         # A backend without the extension raises rather than failing to
         # compile, matching the legacy `DeviceContext`.
-        comptime Ext = type_of(
-            self._impl._inner[]._buffer._context[].extensions()
-        )
+        # The buffer's own context has its target erased, so it has no
+        # extensions. The buffer's `DeviceContext` still has them.
+        comptime Ext = type_of(self._impl._ctx._impl._context[].extensions())
         comptime if conforms_to(Ext, SupportsHostPointerV1):
-            ref ext = self._impl._inner[]._buffer._context[].extensions()
+            ref ext = self._impl._ctx._impl._context[].extensions()
             var host_ptr = ext.unsafe_host_ptr(self._impl._inner[]._buffer)
             return (
                 host_ptr.unsafe_bitcast[Scalar[Self.dtype]]()
@@ -536,8 +540,10 @@ struct DeviceBuffer[dtype: DType](
         # wrapper handle (freed when the last reference drops) no longer frees
         # the memory.
         try:
-            _ = self._impl._ctx._impl._context[].unwrap_memory(
-                self._impl._inner[]._buffer
+            _ = (
+                self._impl._inner[]
+                ._buffer._context[]
+                .unwrap_memory(self._impl._inner[]._buffer)
             )
         except e:
             abort("DeviceBuffer.take_ptr: failed to release ownership")

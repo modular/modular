@@ -111,6 +111,9 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
+    comptime Unknown = Buffer[CompilationTarget._unknown()]
+    """`Buffer` type whose static target is erased."""
+
     # ===-------------------------------------------------------------------===#
     # Fields
     # ===-------------------------------------------------------------------===#
@@ -125,6 +128,16 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
+
+    def into_unknown_target(deinit self) -> Self.Unknown:
+        """Returns this buffer with its static target erased.
+
+        Returns:
+            This buffer, with an unknown target.
+        """
+        return Self.Unknown(
+            _core=self._core^, _context=self._context.into_unknown_target()
+        )
 
     def extensions(
         imm self,

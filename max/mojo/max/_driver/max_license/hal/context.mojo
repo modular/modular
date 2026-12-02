@@ -57,6 +57,7 @@ from std.reflection import get_linkage_name
 from std.collections.string.string_span import _get_kgen_string
 
 from std.sys.info import CompilationTarget
+from std.os import abort
 
 
 #
@@ -171,6 +172,9 @@ struct Context[target: CompilationTarget](
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
+    comptime Unknown = Context[CompilationTarget._unknown()]
+    """`Context` type whose static target is erased."""
+
     # ===-------------------------------------------------------------------===#
     # Fields
     # ===-------------------------------------------------------------------===#
@@ -234,6 +238,28 @@ struct Context[target: CompilationTarget](
             A reference to `self`.
         """
         return self
+
+    def into_unknown_target(self) -> Self.Unknown:
+        """Returns this context with its static target erased.
+
+        The erased context shares this context's state, and has an empty
+        extension set.
+
+        Returns:
+            This context, with an unknown target.
+        """
+        ref raw = self._core[]._raw[]
+        try:
+            return Self.Unknown(
+                self._core,
+                ArcPointer(
+                    Self.Unknown.HALExtensions(
+                        raw._raw._lib.borrow(), raw._raw.so_path
+                    )
+                ),
+            )
+        except e:
+            abort(t"Context.into_unknown_target: {e}")
 
     def device(self) -> Device[Self.target]:
         """Returns the device this context was created on.

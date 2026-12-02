@@ -314,8 +314,8 @@ def MojoHAL_DeviceBuffer_relinquishOwnership(
         var boxed = buf
         var hal_buf = boxed[].unwrap_hal()
         _ = (
-            hal_buf._ctx.unwrap_hal()
-            ._context[]
+            hal_buf._inner[]
+            ._buffer._context[]
             .unwrap_memory(hal_buf._inner[]._buffer)
         )
         return None

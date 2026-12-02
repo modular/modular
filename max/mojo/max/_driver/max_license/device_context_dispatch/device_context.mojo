@@ -338,9 +338,7 @@ def _init_peer_state() -> _PeerState:
 comptime _PEER_STATE = _Global["MODULAR_HAL_PEER_STATE", _init_peer_state]
 
 
-def _check_copy_src_size(
-    dst: Buffer[get_device_spec[0]()], src: Buffer[get_device_spec[0]()]
-) raises:
+def _check_copy_src_size(dst: Buffer[_], src: Buffer[_]) raises:
     """Raises if `src` holds fewer bytes than a copy sized by `dst` reads."""
     if src._core.byte_size < dst._core.byte_size:
         raise Error(
