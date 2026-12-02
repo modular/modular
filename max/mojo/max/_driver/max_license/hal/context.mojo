@@ -133,7 +133,6 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
     var _device: ArcPointer[Device[Self.target]]
     var _raw: ArcPointer[RawDriver]
     var _self_ref: WeakPointer[Self]
-    var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
 
     # Loaded functions keyed by code content, so byte-identical code dedupes
     # across the separate buffers it arrives in (one per MEF kernel archive).
@@ -163,13 +162,6 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         ref device: Device[Self.target],
     ) raises HALError:
         self._device = device._self_ref.try_upgrade().value()
-        # Points into the Arc'd `_device`, which keeps the extensions
-        # instance alive, so the erased origin is sound here.
-        self._extensions = (
-            Pointer(to=self._device[].extensions())
-            .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
-        )
         self._raw = device._core._raw
         self._self_ref = WeakPointer[Self]()
         # `{}` would use the dict-literal constructor, which brings in the
@@ -225,7 +217,9 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
 
     def extensions(
         imm self,
-    ) -> ref[origin_of(self)] Self.HALExtensions:
+    ) -> ref[
+        ImmOrigin(origin_of(self._device[]._extensions))
+    ] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
 
@@ -233,11 +227,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             An immutable ref to the extension carrier.
         """
 
-        # SAFETY: this ref is valid up through destruction of `self`,
-        # as it must live on the `Device` that `self` was peripherally
-        # derived from and that `self` keeps alive
-        # through `self._context`.
-        return self._extensions.unsafe_origin_cast[origin_of(self)]()[]
+        return self._device[].extensions()
 
     def handle[
         origin: Origin, //
@@ -453,7 +443,6 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             byte_size=byte_size,
             is_host_pinned=False,
             _context=self._self_ref.try_upgrade().value(),
-            _extensions=self._extensions,
         )
 
     def free_sync(self, var mem: Buffer[Self.target]) raises HALError:
@@ -467,7 +456,6 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             byte_size=byte_size,
             is_host_pinned=True,
             _context=self._self_ref.try_upgrade().value(),
-            _extensions=self._extensions,
         )
 
     def free_host_pinned(self, var mem: Buffer[Self.target]) raises HALError:
@@ -493,7 +481,6 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             byte_size=byte_size,
             is_host_pinned=False,
             _context=self._self_ref.try_upgrade().value(),
-            _extensions=self._extensions,
         )
 
     def unwrap_memory(self, mem: Buffer[Self.target]) raises HALError -> UInt64:

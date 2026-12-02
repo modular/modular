@@ -113,7 +113,6 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     var byte_size: UInt64
     var is_host_pinned: Bool
     var _context: ArcPointer[Context[Self.target]]
-    var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Methods
@@ -121,7 +120,9 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
 
     def extensions(
         imm self,
-    ) -> ref[origin_of(self)] Self.HALExtensions:
+    ) -> ref[
+        ImmOrigin(origin_of(self._context[]._device[]._extensions))
+    ] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
 
@@ -129,11 +130,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
             An immutable ref to the extension carrier.
         """
 
-        # SAFETY: this ref is valid up through destruction of `self`,
-        # as it must live on the `Device` that `self` was peripherally
-        # derived from and that `self` keeps alive
-        # through `self._context`.
-        return self._extensions.unsafe_origin_cast[origin_of(self)]()[]
+        return self._context[].extensions()
 
     def view(self) -> BufferView:
         """Returns a view over the whole allocation."""

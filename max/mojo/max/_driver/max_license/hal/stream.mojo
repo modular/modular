@@ -65,7 +65,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     var _queue: ArcPointer[Queue[Self.target]]
     var _chain_event: Optional[Event[EVENT_FLAG_NONE]]
     var _queue_is_stream: Bool
-    var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -83,7 +82,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         ref context: Context[Self.target],
     ) raises HALError:
         self._queue = context.create_queue()
-        self._extensions = self._queue[]._extensions
 
         var is_stream = MaybeUninit[Bool]()
         var status = context._raw[]._raw.base.queue_is_stream.get()(
@@ -106,7 +104,9 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
 
     def extensions(
         imm self,
-    ) -> ref[origin_of(self)] Self.HALExtensions:
+    ) -> ref[
+        ImmOrigin(origin_of(self._queue[]._context[]._device[]._extensions))
+    ] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
 
@@ -114,11 +114,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             An immutable ref to the extension carrier.
         """
 
-        # SAFETY: this ref is valid up through destruction of `self`,
-        # as it must live on the `Device` that `self` was peripherally
-        # derived from and that `self` keeps alive
-        # through `self._queue`.
-        return self._extensions.unsafe_origin_cast[origin_of(self)]()[]
+        return self._queue[].extensions()
 
     # ===-------------------------------------------------------------------===#
     # Internal helpers
