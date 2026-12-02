@@ -159,7 +159,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
 
     def _device_id(self) -> Int64:
         """Returns the runtime id of the device this buffer resides on."""
-        return self._context[]._device[].id
+        return self._context[]._device[]._core.id
 
     def memory_view[
         context_target: CompilationTarget

@@ -381,15 +381,15 @@ def _check_device_to_device_copy[
     # Runs before any cross-stream wait, which would hand this plugin
     # another driver's event.
     var dst_device = dst_buf._inner[]._buffer._context[].device_id()
-    if dst_device != ctx._device[].id:
+    if dst_device != ctx._device[]._core.id:
         raise Error(
             String(
                 t"enqueue_copy destination is on device {dst_device}, not"
-                t" on this context's device {ctx._device[].id}"
+                t" on this context's device {ctx._device[]._core.id}"
             )
         )
     var src_context = src_buf._inner[]._buffer._context
-    if src_context[].device_id() != ctx._device[].id and not (
+    if src_context[].device_id() != ctx._device[]._core.id and not (
         src_context[]._raw is ctx._context[]._raw
     ):
         raise Error(
@@ -408,7 +408,7 @@ def _enqueue_copy_device_to_device[
     var src_context = src_buf._inner[]._buffer._context
     var dst_view = dst_buf._inner[]._buffer.view()
     var src_view = src_buf._inner[]._buffer.view()
-    if src_context[].device_id() == ctx._device[].id:
+    if src_context[].device_id() == ctx._device[]._core.id:
         ctx._stream[].copy_intra_device(dst_view, src_view)
     else:
         ctx._stream[].copy_inter_device(
@@ -1556,7 +1556,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 Pointer(to=self._impl)
                 .as_imm()
                 .unsafe_origin_cast[ImmOrigin(origin_of(self))](),
-                self._impl._device[].id,
+                self._impl._device[]._core.id,
             )
         )
 
@@ -3443,8 +3443,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 self._impl._context[].handle(),
                 peer._impl._context[].handle(),
             )
-            var src = Int(self._impl._device[].id)
-            var dst = Int(peer._impl._device[].id)
+            var src = Int(self._impl._device[]._core.id)
+            var dst = Int(peer._impl._device[]._core.id)
             var state = _PEER_STATE.get_or_create_ptr()
             with BlockingScopedLock(state[].lock):
                 state[].record_enabled(

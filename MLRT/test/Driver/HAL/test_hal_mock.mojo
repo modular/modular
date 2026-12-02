@@ -117,7 +117,7 @@ def test_driver_device_enumeration() raises:
         device_count = Int(driver[].device_count())
         for i in range(device_count):
             var device = driver[].get_device_dynamic(Int64(i))
-            if Int(device[].id) != i:
+            if Int(device[]._core.id) != i:
                 ok = False
     except e:
         raise Error(String(e))

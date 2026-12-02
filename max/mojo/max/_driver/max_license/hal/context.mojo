@@ -170,7 +170,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             .as_imm()
             .unsafe_origin_cast[ImmUntrackedOrigin]()
         )
-        self._raw = device._raw
+        self._raw = device._core._raw
         self._self_ref = WeakPointer[Self]()
         # `{}` would use the dict-literal constructor, which brings in the
         # insert and resize code for every module that makes a context.
@@ -183,7 +183,8 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
 
         var context_handle_uninit = MaybeUninit[ContextHandle]()
         var status = raw._raw.base.context_create.get()(
-            device._handle, OutParam[ContextHandle](to=context_handle_uninit)
+            device._core._handle,
+            OutParam[ContextHandle](to=context_handle_uninit),
         )
 
         if status != STATUS_SUCCESS:
@@ -272,7 +273,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
 
     def device_id(self) -> Int64:
         """Returns the id of the device this context is bound to."""
-        return self._device[].id
+        return self._device[]._core.id
 
     def raw_driver(self) -> ArcPointer[RawDriver]:
         """Returns the raw driver backing this context, for extension calls."""

@@ -695,7 +695,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         _enqueue_copy(
             self._raw,
             self._handle,
-            self._context[]._device[].id,
+            self._context[]._device[]._core.id,
             dst=dst,
             src=src,
         )

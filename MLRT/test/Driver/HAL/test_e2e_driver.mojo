@@ -292,7 +292,7 @@ def main() raises:
         device = driver[].get_device[0]()
     except e:
         raise Error(e)
-    print("Device", device[].id, "OK")
+    print("Device", device[]._core.id, "OK")
 
     var ctx: ArcPointer[Context[get_device_spec[0]()]]
     try:
