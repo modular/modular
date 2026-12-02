@@ -213,6 +213,16 @@ def check_tuple_element_lifetime():
     print("got tuple element", payload.value)
 
 
+# Regression test for MOCO-5269.
+def match_owned_tuple_across_cases(id: Int, selector: Int):
+    var subject = (LifetimeTrackedPayload(id), selector)
+    match subject^:
+        case (var payload, 0):
+            print("first tuple arm", payload.value)
+        case (var payload, var value):
+            print("second tuple arm", payload.value, value)
+
+
 @no_inline
 def make_register_pair() -> Tuple[Int, Int]:
     return 17, 25
@@ -591,6 +601,19 @@ def test_optional():
     # CHECK: got tuple element 81
     # CHECK-NEXT: lifetime deinit 81
     check_tuple_element_lifetime()
+
+    # CHECK-LABEL: == multi-arm tuple lifetime
+    print("== multi-arm tuple lifetime")
+    # CHECK: lifetime init 91
+    # CHECK-NOT: lifetime deinit 91
+    # CHECK: first tuple arm 91
+    # CHECK-NEXT: lifetime deinit 91
+    match_owned_tuple_across_cases(91, 0)
+    # CHECK: lifetime init 92
+    # CHECK-NOT: lifetime deinit 92
+    # CHECK: second tuple arm 92 7
+    # CHECK-NEXT: lifetime deinit 92
+    match_owned_tuple_across_cases(92, 7)
 
     # CHECK: destructured-tuple-linear: 42
     print("destructured-tuple-linear:", take_destructured_linear_payload_pair())

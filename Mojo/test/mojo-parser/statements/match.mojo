@@ -1018,15 +1018,17 @@ def make_linear_tuple() -> Tuple[SomeLinearType, SomeLinearType]:
 
 
 # CHECK-LABEL: lit.fn @"match_rvalue_tuple_var_binding
-# CHECK:          lit.ref.to_pointer
-# CHECK:          [[X_SOURCE:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK:          [[STORAGE:%.*]] = lit.ref.struct.ger {{.*}}[_mlir_value]
+# CHECK:          [[STORAGE_PTR:%.*]] = lit.ref.to_pointer [[STORAGE]]
+# CHECK:          [[X_PTR:%.*]] = kgen.struct.gep [[STORAGE_PTR]][0]
+# CHECK:          [[X_SOURCE:%.*]] = lit.ref.from_kgen_ptr [[X_PTR]]
 # CHECK:          [[X:%.*]] = lit.var.decl "anonymous*" synth
 # CHECK:          {{.*}}@"__init__(move{{.*}}([[X_SOURCE]], [[X]]
-# CHECK:          lit.ref.to_pointer
-# CHECK:          [[UNBOUND_SOURCE:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK:          [[UNBOUND_PTR:%.*]] = kgen.struct.gep [[STORAGE_PTR]][1]
+# CHECK:          [[UNBOUND_SOURCE:%.*]] = lit.ref.from_kgen_ptr [[UNBOUND_PTR]]
 # CHECK:          [[UNBOUND:%.*]] = lit.var.decl "anonymous*" synth
 # CHECK:          {{.*}}@"__init__(move{{.*}}([[UNBOUND_SOURCE]], [[UNBOUND]]
-# CHECK:          lit.ownership.mark_consumed
+# CHECK:          lit.ownership.mark_destroyed
 # CHECK-NOT:      lit.var.decl "x" var
 # CHECK:          lit.ownership.use [[X]]
 # CHECK:          {{.*}}@"consume{{.*}}([[X]])

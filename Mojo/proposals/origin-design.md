@@ -310,10 +310,9 @@ indexing methods return references with element-specific origins.
   : !lit.origin<mut>
 ```
 
-`CheckLifetimes` does not yet model tuple element bit layouts. It conservatively
-maps an element-origin access to the whole base value for initialization and
-liveness analysis. The distinct origin identity is still preserved for
-function access contracts and parser exclusivity checking.
+`CheckLifetimes` maps constant tuple element origins to distinct liveness bits.
+Other element origins conservatively access the whole base value when their
+inline layout or index is not statically known.
 
 **`#lit.interior.origin<base, userName>`** — an interior sub-origin of a base
 origin. Unlike `#lit.origin.field`, which names a struct member stored inline

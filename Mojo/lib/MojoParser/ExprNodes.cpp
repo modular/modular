@@ -5709,32 +5709,35 @@ TupleNode::getConsumedElements(CValue tuple, const ExprNode *expr,
   Location loc = expr->getLocation(emitter);
   elements.clear();
   elements.reserve(tupleElements.getValues().size());
+
+  // Reach the tuple's inline KGEN storage once, before any element becomes
+  // uninitialized. Calling `__getitem_param__` for each element would model a
+  // read of the whole tuple between element consumes.
+  SyntheticNode tupleNode(expr->getLoc(), tuple);
+  AttributeRefNode storageRef(&tupleNode, expr->getLoc(), "_mlir_value");
+  CValue storage = emitter.emitExprCValue(&storageRef, EC_AttributeRefBase);
+  if (!storage)
+    return failure();
+  Value storagePtr = RefToPointerOp::create(*emitter.builder, loc,
+                                            storage.getMValueReference());
+
+  auto tupleRefType = cast<RefType>(tupleRef.getType());
   for (size_t index = 0, e = tupleElements.getValues().size(); index < e;
        ++index) {
-    CValue intIndex = emitter.emitInt(index, expr->getLoc(), EC_CallParamValue);
-    if (!intIndex)
-      return failure();
+    Value elementPtr =
+        KGEN::StructGEPOp::create(*emitter.builder, loc, storagePtr, index);
+    auto indexAttr =
+        IntegerAttr::get(IndexType::get(emitter.getContext()), index);
+    TypedAttr elementOrigin =
+        OriginElementAttr::get(tupleRefType.getOrigin(), indexAttr);
+    Type elementType = ASTType(tupleElements.getValues()[index]).mlirType;
+    auto ownedSourceType = RefType::get(elementType, elementOrigin,
+                                        tupleRefType.getAddressSpace());
+    Value ownedSource = RefFromKgenPtrOp::create(*emitter.builder, loc,
+                                                 ownedSourceType, elementPtr);
 
-    SyntheticNode baseNode(expr->getLoc(), tuple);
-    SyntheticNode indexNode(expr->getLoc(), intIndex);
-    Operand indexOperand(&indexNode, expr->getLoc(),
-                         ArgUnpackStyle::kPositional);
-    SubscriptNode subscript(&baseNode, expr->getLoc(), indexOperand,
-                            expr->getLoc());
-    CValue child = emitter.emitExprCValue(&subscript, EC_TupleElement);
-    Value childRef = child.getMValueReference();
-    if (!childRef)
-      return failure();
-
-    // The subscript is a borrow derived from the aggregate. Make it a
-    // short-lived owner so the normal RValue materialization path can move it
-    // into independent register or memory storage.
-    Value pointer = RefToPointerOp::create(*emitter.builder, loc, childRef);
-    auto origin = cast<RefType>(tupleRef.getType()).getOrigin();
-    Value ownedSource = RefFromPointerOp::create(
-        *emitter.builder, loc, pointer, origin,
-        StringAttr::get(emitter.getContext(), "(tuple element)"),
-        /*startsUninit=*/false, /*endsUninit=*/true);
+    // Its element-sensitive origin lets the lifetime checker consume just
+    // this element while sibling elements remain live.
     RValue owned = emitter.emitIndependentRValue({MRValue(ownedSource), expr},
                                                  EC_TupleElement);
     if (!owned)
@@ -5742,10 +5745,9 @@ TupleNode::getConsumedElements(CValue tuple, const ExprNode *expr,
     elements.push_back(owned);
   }
 
-  // Every element now has an independent owner, so no part of the tuple
-  // remains live. `mark_destroyed` is insufficient here because it preserves
-  // fields for destruction, which would destroy the elements just moved out.
-  OwnershipMarkConsumedOp::create(*emitter.builder, loc, tupleRef);
+  // Each element has been moved out through its projected origin. Disarm the
+  // aggregate itself while preserving the elements' consumed state.
+  OwnershipMarkDestroyedOp::create(*emitter.builder, loc, tupleRef);
   return success();
 }
 

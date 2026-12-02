@@ -228,8 +228,15 @@ struct StructLayout {
     unsigned startBit;
     unsigned numBits;
   };
+  struct Element {
+    Type type;
+    unsigned startBit;
+    unsigned numBits;
+  };
   /// Stored fields in declaration order.
   SmallVector<Field> fields;
+  /// Logical inline elements, when the struct exposes element origins.
+  SmallVector<Element> elements;
   /// Total bits, including the whole-object bit.
   unsigned numBits = 0;
 };
@@ -410,6 +417,16 @@ struct TypeDeclInfo {
   /// specified type, or nullopt when the type has no such field.
   std::optional<StructLayout::Field> findField(LIT::StructType type,
                                                StringAttr fieldName) const;
+
+  /// Return the flattened bit offset, width, and type of a constant inline
+  /// element, or nullopt when the type has no modeled element layout.
+  std::optional<std::tuple<unsigned, unsigned, Type>>
+  findElement(Type type, unsigned index) const;
+
+  /// Return the modeled inline elements of a struct.
+  ArrayRef<StructLayout::Element> getElements(LIT::StructType type) const {
+    return getStructLayout(type).elements;
+  }
 
   /// Given a subfield bit index that indicates a stored field in the specified
   /// type, return the StructFieldOp of the accessed field, the first bit
@@ -827,8 +844,7 @@ TypedAttr TypeDeclInfo::getMoveInitForType(Type type, Location loc) const {
 
 /// Return the total number of flattened fields in the specified type.
 unsigned TypeDeclInfo::getNumFieldsInType(Type type) const {
-  // We currently treat all non-struct types as being a single element, even
-  // things like kgen.list containing struct types.
+  // We currently treat all non-LIT struct types as a single element.
   auto structType = sugarDynCast<LIT::StructType>(type);
   if (!structType)
     return 1;
@@ -854,10 +870,25 @@ TypeDeclInfo::getStructLayout(LIT::StructType structType) const {
         ParameterEvaluator evaluator = getParameterEvaluator(
             decl.getInputParams(), structType.getParamValues());
 
+        bool isTuple =
+            structType.getSymbol().getLeafReference().getValue() == "Tuple";
         unsigned totalFields = 0;
         for (auto field : decl.getFieldDecls()) {
-          unsigned numBits =
-              getNumFieldsInType(evaluator.getReboundType(field.getType()));
+          Type fieldType = evaluator.getReboundType(field.getType());
+          unsigned numBits = getNumFieldsInType(fieldType);
+          if (isTuple) {
+            if (auto storageType = dyn_cast<KGEN::StructType>(fieldType)) {
+              if (auto elementTypes = storageType.getElementTypes()) {
+                numBits = 0;
+                for (Type elementType : *elementTypes) {
+                  unsigned elementBits = getNumFieldsInType(elementType);
+                  computed.elements.push_back(
+                      {elementType, totalFields + numBits, elementBits});
+                  numBits += elementBits;
+                }
+              }
+            }
+          }
           computed.fields.push_back({field, totalFields, numBits});
           totalFields += numBits;
         }
@@ -886,6 +917,21 @@ TypeDeclInfo::findField(LIT::StructType type, StringAttr fieldName) const {
       return field;
   }
   return std::nullopt;
+}
+
+/// Return the flattened layout of an indexed element in inline aggregate
+/// storage. Tuple currently represents its elements with one KGEN struct field.
+std::optional<std::tuple<unsigned, unsigned, Type>>
+TypeDeclInfo::findElement(Type type, unsigned index) const {
+  auto containerType = sugarDynCast<LIT::StructType>(type);
+  if (!containerType)
+    return std::nullopt;
+
+  const StructLayout &layout = getStructLayout(containerType);
+  if (index >= layout.elements.size())
+    return std::nullopt;
+  const StructLayout::Element &element = layout.elements[index];
+  return std::make_tuple(element.startBit, element.numBits, element.type);
 }
 
 /// Given a subfield bit index that indicates a stored field in the specified
@@ -1649,12 +1695,25 @@ std::pair<ValueRef, Type> ValueSet::getValueRefAndTypeForOrigin(
                 containerType, getTypeDeclInfo().getEvaluationContext())};
   }
 
-  // Element layouts are not modeled yet, so conservatively access the whole
-  // base value.
   if (auto element = sugarDynCast<OriginElementAttr>(origin)) {
-    auto [valueRef, _] =
+    auto [valueRef, type] =
         getValueRefAndTypeForOrigin(element.getBase(), interiorOrigins);
-    return {valueRef, Type()};
+    if (!type)
+      return {valueRef, type};
+
+    TypedAttr reboundIndex =
+        getTypeDeclInfo().getParameterEvaluator().getReboundAttribute(
+            element.getIndex());
+    auto index = sugarDynCast<IntegerAttr>(reboundIndex);
+    if (!index || index.getInt() < 0)
+      return {valueRef, Type()};
+
+    auto layout = getTypeDeclInfo().findElement(type, unsigned(index.getInt()));
+    if (!layout)
+      return {valueRef, Type()};
+
+    auto [startBit, numBits, elementType] = *layout;
+    return {valueRef.getSubfield(startBit, numBits), elementType};
   }
 
   // If this is an interior origin like `a.field["name"]`, then the interior
@@ -1729,6 +1788,20 @@ ValueRef ValueSet::getDirectValueRef(Value value, bool isDeref) const {
   auto it = valueInfoIndex.find(value);
   if (it != valueInfoIndex.end())
     return getFullValueRef(it->second);
+
+  // Pure reference projections do not define new tracked storage. Resolve
+  // their origin back to the corresponding range in the owning value.
+  if (isDeref && value.getDefiningOp<RefFromKgenPtrOp>()) {
+    auto refType = dyn_cast<RefType>(value.getType());
+    if (refType && sugarIsa<OriginElementAttr>(
+                       OriginMutCastAttr::strip(refType.getOrigin()))) {
+      SmallVector<InteriorOriginAttr> interiorOrigins;
+      auto [originRef, _] =
+          getValueRefAndTypeForOrigin(refType.getOrigin(), interiorOrigins);
+      if (originRef)
+        return originRef;
+    }
+  }
 
   // A union cast aliases the whole container, so track the container.
   if (auto unionCast = value.getDefiningOp<RefUnionCastOp>())
@@ -3917,6 +3990,43 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
   // some are missing.  Recursively walk the type and destroy just the fields
   // that are missing.
   auto valueType = sugarCast<LIT::StructType>(valueRef.getValueType(value));
+  ArrayRef<StructLayout::Element> elements =
+      valueSet.getTypeDeclInfo().getElements(valueType);
+  if (!elements.empty()) {
+    auto storage = valueSet.getTypeDeclInfo().findField(
+        valueType, StringAttr::get(value.getContext(), "_mlir_value"));
+    assert(storage && "inline elements require aggregate storage");
+
+    Value storageRef = RefStructGEROp::create(
+        builder, value, storage->field,
+        valueSet.getTypeDeclInfo().getEvaluationContext());
+    Value storagePtr = RefToPointerOp::create(builder, storageRef);
+    auto valueRefType = cast<RefType>(value.getType());
+    unsigned nextBit = 0;
+    for (auto [index, element] : llvm::enumerate(elements)) {
+      Value elementPtr = KGEN::StructGEPOp::create(builder, storagePtr, index);
+      auto indexAttr =
+          IntegerAttr::get(IndexType::get(value.getContext()), index);
+      auto elementOrigin =
+          OriginElementAttr::get(valueRefType.getOrigin(), indexAttr);
+      auto elementRefType = RefType::get(element.type, elementOrigin,
+                                         valueRefType.getAddressSpace());
+      Value elementRef =
+          RefFromKgenPtrOp::create(builder, elementRefType, elementPtr);
+      destroyValueIfNeeded(elementRef,
+                           valueRef.getSubfield(nextBit, element.numBits),
+                           consumedValues, builder);
+      if (elementRef.use_empty())
+        elementRef.getDefiningOp()->erase();
+      nextBit += element.numBits;
+    }
+    if (storageRef.use_empty())
+      storageRef.getDefiningOp()->erase();
+    assert(valueRef.startBit + nextBit + 1 == valueRef.endBit &&
+           "Lost track of element bits");
+    return;
+  }
+
   LIT::StructDeclOp structDecl =
       valueSet.getTypeDeclInfo().getStructInfoForType(valueType).decl;
 
