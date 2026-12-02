@@ -183,7 +183,7 @@ def main() raises:
             )
 
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(max_length)), ImmutAnyOrigin
+        dtype, type_of(row_major(max_length)), ImmAnyOrigin
     ]
     comptime OutTileType = TileTensor[
         dtype, type_of(row_major(max_length)), MutAnyOrigin

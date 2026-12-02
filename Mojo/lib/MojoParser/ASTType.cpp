@@ -31,6 +31,7 @@
 #include "Mojo/KGENDialect/ParameterEvaluator.h"
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/SpecialFunctions.h"
 
 using namespace M;
 using namespace M::KGEN;
@@ -778,21 +779,17 @@ TriBool ASTType::isSpecialFunctionTrivial(llvm::SMLoc loc,
     return TriBool::yes();
 
   StringRef traitName;
-  StringRef isTrivialHook;
   switch (kind) {
   default:
     llvm_unreachable("Invalid special function kind");
   case SpecialFunctionKind::kDeinit:
     traitName = "Deinitable";
-    isTrivialHook = "__del__is_trivial";
     break;
   case SpecialFunctionKind::kCopyCtor:
     traitName = "Copyable";
-    isTrivialHook = "__copy_ctor_is_trivial";
     break;
   case SpecialFunctionKind::kMoveCtor:
     traitName = "Movable";
-    isTrivialHook = "__move_ctor_is_trivial";
     break;
   }
 
@@ -809,7 +806,8 @@ TriBool ASTType::isSpecialFunctionTrivial(llvm::SMLoc loc,
 
   MLIRContext *ctx = shared.getContext();
 
-  auto witnessName = StringAttr::get(ctx, isTrivialHook);
+  auto witnessName =
+      StringAttr::get(ctx, SpecialFunctionInfo::getIsTrivialFlagName(kind));
   auto traitSymbol = TraitSymbolAttr::get(traitDecl->getSymbolRef());
 
   ASTType boolType = shared.lookupBuiltinType("Bool", scope, loc);
@@ -1214,11 +1212,18 @@ bool ASTType::containsUnmaterializableOrigins(SharedState &shared) const {
   for (auto o :
        shared.cachedOriginFinder.findOriginsIn(getCanonicalType(mlirType))) {
 
-    o = OriginType::stripMutCastAndRebind(o);
-
-    // Ignore field sensitivity.
-    while (auto field = dyn_cast<OriginFieldAttr>(o))
-      o = field.getBase();
+    // Only the root origin determines if it can exist at runtime
+    while (true) {
+      o = OriginType::stripMutCastAndRebind(o);
+      if (TypedAttr base = OriginType::getProjectionBase(o))
+        o = base;
+      else if (auto interior = dyn_cast<InteriorOriginAttr>(o))
+        o = interior.getBase();
+      else if (auto subtree = dyn_cast<OriginSubtreeAttr>(o))
+        o = subtree.getBase();
+      else
+        break;
+    }
 
     // Actually global memory /can/ be materialized, so that it totally fine. We
     // allow AnyOriginAttr because it is the general "disable checking" origin.
@@ -1229,11 +1234,6 @@ bool ASTType::containsUnmaterializableOrigins(SharedState &shared) const {
 
     // We can materialize parametric origins from a caller.
     if (sugarIsa<ParamDeclRefAttr, ImplicitOriginRefAttr>(o))
-      continue;
-
-    // Ignore interior origins.
-    // FIXME: figure out their semantics.
-    if (sugarIsa<InteriorOriginAttr>(o))
       continue;
 
     // Otherwise, it is something we can't track.

@@ -173,7 +173,7 @@ def _repeat_offset_map_kernel[
     MapEngine: TensorEngine,
 ](
     repeats: TileTensor[
-        type_repeats, RepeatsLayout, ImmutAnyOrigin, Engine=RepeatsEngine
+        type_repeats, RepeatsLayout, ImmAnyOrigin, Engine=RepeatsEngine
     ],
     offset_map: TileTensor[
         mut=True, DType.int32, MapLayout, MutAnyOrigin, Engine=MapEngine
@@ -239,13 +239,13 @@ def _repeat_interleave_emit_kernel[
     MapEngine: TensorEngine,
 ](
     input_buffer: TileTensor[
-        dtype, InputLayout, ImmutAnyOrigin, Engine=InputEngine
+        dtype, InputLayout, ImmAnyOrigin, Engine=InputEngine
     ],
     output_buffer: TileTensor[
         mut=True, dtype, OutputLayout, MutAnyOrigin, Engine=OutputEngine
     ],
     offset_map: TileTensor[
-        DType.int32, MapLayout, ImmutAnyOrigin, Engine=MapEngine
+        DType.int32, MapLayout, ImmAnyOrigin, Engine=MapEngine
     ],
     in_axis_arg: Int64,
     out_axis_arg: Int64,

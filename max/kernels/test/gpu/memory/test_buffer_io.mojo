@@ -43,7 +43,7 @@ def kernel[
 def kernel_lds[
     dtype: DType, width: Int, a_origin: MutOrigin
 ](a: MutPointer[Scalar[dtype], a_origin]):
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a_shared_storage = Array[Scalar[dtype], size](uninitialized=True)
     var a_shared = a_shared_storage.unsafe_ptr()
 

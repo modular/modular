@@ -463,10 +463,10 @@ struct Attention[
     var p_reg_buffer: Self.PRegisterBufferType
 
     var k_smem_ptr: MutPointer[
-        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.shared
     ]
     var v_smem_ptr: MutPointer[
-        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.shared
     ]
     # Dedicated warp-reduction scratch SMEM. Decoupling from K SMEM
     # avoids races between softmax's scratch ds_writes and other warps'
@@ -474,7 +474,7 @@ struct Attention[
     # `mla_kv_alias` mode (V reads from K's SMEM, so there's no later
     # V DMA to overwrite the corruption).
     var warp_scratch_ptr: MutPointer[
-        Scalar[Self.accum_type], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.accum_type], MutUntrackedOrigin, address_space=.shared
     ]
 
     var q_buffer: Self.QRegisterBufferType
@@ -530,7 +530,7 @@ struct Attention[
         Self.accum_type,
         type_of(Self._warp_scratch_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
     comptime _warp_scratch_size = (2 * Int(Self.num_warps_n) * Int(Self.BM))
 
@@ -567,7 +567,7 @@ struct Attention[
     ) -> TileTensor[
         operand_t.dtype,
         Self.KvTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=operand_t.Engine,
     ]:
         return operand.block_paged_tile[Int(Self.BN)](
@@ -589,12 +589,12 @@ struct Attention[
     def __init__(
         out self,
         output_ptr: MutPointer[Scalar[Self.output_type], MutAnyOrigin],
-        q: ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin],
+        q: ImmPointer[Scalar[Self.q_type], ImmAnyOrigin],
         k: Self.k_t,
         v: Self.v_t,
         mask: Self.mask_t,
         sink_weights: OptionalReg[
-            ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[Self.q_type], ImmAnyOrigin]
         ],
         batch_idx: Int,
         scale: Float32,
@@ -659,7 +659,7 @@ struct Attention[
         self.k_smem_ptr = unsafe_stack_allocation[
             Self._max_kv_smem_size if Self.amd_structured_config.shared_kv else Self._k_smem_size,
             Self.k_t.dtype,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=Self._smem_alignment,
         ]()
         self.v_smem_ptr = self.k_smem_ptr.unsafe_bitcast[
@@ -667,18 +667,18 @@ struct Attention[
         ]() if Self.amd_structured_config.shared_kv else unsafe_stack_allocation[
             Self._v_smem_size,
             Self.v_t.dtype,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=Self._smem_alignment,
         ]()
 
         self.warp_scratch_ptr = unsafe_stack_allocation[
             Self._warp_scratch_size,
             Self.accum_type,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
 
         self.p_reg_buffer = Self.PRegisterBufferType(
-            tt_stack_allocation[Self.q_type, address_space=.SHARED](
+            tt_stack_allocation[Self.q_type, address_space=.shared](
                 Self.PRegisterBufferType._smem_layout
             )
         )
@@ -728,7 +728,7 @@ struct Attention[
             Self.output_depth
         ]()
 
-        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmutAnyOrigin](
+        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmAnyOrigin](
             ptr=q.unsafe_offset(Int(q_offset)),
             layout=Self.QTileLayout(
                 Coord(
@@ -1287,7 +1287,7 @@ struct Attention[
                 output_cols_per_warp,
             ](m_mma, 0)
             var sub_reg = tt_stack_allocation[
-                Self.accum_type, address_space=.LOCAL
+                Self.accum_type, address_space=.local
             ](sub_layout)
             comptime for n_mma in range(Self.num_n_mmas_output):
                 comptime for k in range(Self.output_frag_size):

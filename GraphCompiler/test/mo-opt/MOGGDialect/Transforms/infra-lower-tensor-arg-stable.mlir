@@ -18,7 +18,7 @@
 // CHECK-DAG: struct _MoggTensorArg[
 // CHECK-DAG: Stable where _Engine == StableAddrEngine[element_width=1],
 // CHECK-DAG: ) where Self.Engine == StableAddrEngine[element_width=1]:
-// CHECK-DAG: StableStorage[Self.dtype, Self.Origin, AddressSpace.GENERIC](ptr)
+// CHECK-DAG: StableStorage[Self.dtype, Self.Origin, AddressSpace.generic](ptr)
 // CHECK-DAG: comptime _MoggStableTensorArg = _MoggTensorArg[
 // CHECK-DAG: _Engine=StableAddrEngine[element_width=1],
 //

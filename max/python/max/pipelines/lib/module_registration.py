@@ -122,6 +122,7 @@ from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, TensorType, Type
 from max.graph.weights import WeightsAdapter
 from max.nn import Module
+from max.nn._weight_utils import declaring_parameters
 from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
@@ -298,11 +299,13 @@ def construct_module(
     """Constructs a registered module as ``module_cls(config)`` on ``mesh``.
 
     The caller enters ``F.lazy()``, so the module holds no weights until it
-    compiles.
+    compiles. Its parameters are declared rather than valued for the same
+    reason: this module exists to be compiled, and ``Module.compile``
+    discards whatever value a parameter was built with.
     """
     # A registered module takes its config, which type[Module] can't say.
     constructor: Any = module_cls
-    with default_device(mesh):
+    with default_device(mesh), declaring_parameters():
         module = constructor(config)
     assert isinstance(module, Module)
     return module
@@ -343,11 +346,28 @@ def token_position_type(
 ) -> TensorType | None:
     """Returns a registered decoder's ``token_positions`` input type.
 
-    A decoder that sets ``token_position_dtype`` takes each ragged token's
-    absolute position, ``[total_seq_len]``. One with a
-    ``token_position_type(config, device_ref)`` classmethod declares its
-    own, such as M-RoPE's ``[3, total_seq_len]`` positions, or ``None`` for
-    a config that takes none. Its batch processor fills them.
+    The type describes
+    :attr:`~max.pipelines.lib.role_contracts.DecoderInputs.token_positions`,
+    which the decoder's batch processor fills. A
+    ``token_position_type(config, device_ref)`` classmethod on the decoder
+    takes precedence and returns the type itself, such as M-RoPE's
+    ``[3, total_seq_len]`` positions, or ``None`` for a config that takes
+    none. Otherwise a ``token_position_dtype`` attribute declares each
+    ragged token's absolute position, a ``[total_seq_len]`` tensor of that
+    dtype on ``device_ref``.
+
+    Args:
+        module_cls: The registered decoder class.
+        config: The decoder's config, passed to its ``token_position_type``
+            classmethod.
+        device_ref: The device of a ``token_position_dtype`` declaration.
+            The ``token_position_type`` classmethod receives it too and can
+            declare another device.
+
+    Returns:
+        The tensor type of the ``token_positions`` input, or ``None`` when
+        the decoder declares neither attribute or its classmethod returns
+        ``None``.
     """
     declared = getattr(module_cls, "token_position_type", None)
     if declared is not None:
@@ -1686,6 +1706,8 @@ class ModuleV3DecoderPipelineModel(
             last_stage=stage is None or stage.is_last,
             ep_mesh=self._runtime.mesh,
         )
+        # Compile the decoder's own kernel packages into its graph.
+        custom_extensions = getattr(decoder, "custom_extensions", ())
         if stage is not None:
             # A stage holds only its own layers.
             declared = dict(graph.parameters)
@@ -1699,6 +1721,7 @@ class ModuleV3DecoderPipelineModel(
             graph_name(decoder_cls),
             (decoder_inputs,),
             weights=_cast_to_parameter_dtypes(graph, state_dict),
+            custom_extensions=list(custom_extensions),
             signal_buffer_index=_signal_buffer_index(
                 decoder_inputs, input_layout
             ),

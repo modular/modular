@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cellMappingCode, locateCell } from './steps';
+import { cellMappingCode, locateCell, sideRowStart } from './steps';
 
 describe('DeviceMeshViz coordinate mapping', () => {
   it('maps every global cell to the expected local coordinate', () => {
@@ -41,5 +41,17 @@ describe('DeviceMeshViz coordinate mapping', () => {
     expect(() => locateCell({ row: 10, column: 0 }, [3, 3, 2, 2])).toThrow(
       'Row 10 is outside the global tensor.'
     );
+  });
+});
+
+describe('DeviceMeshViz reshard rows', () => {
+  it('offsets each device when the side splits the rows', () => {
+    expect(sideRowStart(4, 0, 8)).toBe(0);
+    expect(sideRowStart(4, 1, 8)).toBe(4);
+  });
+
+  it('repeats the whole tensor when the side keeps every row', () => {
+    expect(sideRowStart(8, 0, 8)).toBe(0);
+    expect(sideRowStart(8, 1, 8)).toBe(0);
   });
 });

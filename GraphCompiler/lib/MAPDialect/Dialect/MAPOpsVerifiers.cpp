@@ -719,16 +719,29 @@ LogicalResult ConcatSelectOp::verify() {
 
   // The select runs at the loaded vector's first index, so the index must run
   // along the out-shape's innermost dim with the vector: a loop index, a
-  // rowwise phase's index or an enclosing select's argument, never one an
-  // index op computed or an epilogue's.
-  auto arg = dyn_cast<BlockArgument>(getIndex());
+  // rowwise phase's index or an enclosing select's argument, not an
+  // epilogue's, or one index ops compute from those that keeps its innermost
+  // dim innermost, as a reshape adding unit dims does.
+  Value root = getIndex();
+  while (auto transform = root.getDefiningOp<IndexTransformOpInterface>())
+    root = transform.getIndex();
+  auto arg = dyn_cast<BlockArgument>(root);
   MOSH::ShapeAttr indexed;
   if (arg && !isa<IterEpilogueOp>(arg.getOwner()->getParentOp()))
     indexed = getIndexedShape(arg);
+  if (indexed && root != getIndex()) {
+    int64_t rootRank = cast<IndexType>(root.getType()).getRank();
+    std::optional<SmallVector<int64_t>> dims =
+        IndexTransformOpInterface::traceLoopDims(getIndex(), root);
+    indexed =
+        dims && !dims->empty() && dims->back() == rootRank - 1
+            ? getIndex().getDefiningOp<IndexTransformOpInterface>().getInShape()
+            : MOSH::ShapeAttr();
+  }
   if (!indexed)
     return emitOpError() << "index must be its foreach's loop index, a "
                             "rowwise phase's index or an enclosing select's "
-                            "argument";
+                            "argument, or keep its innermost dim";
   if (indexed != spec.getResultShape())
     return emitOpError() << "spec's out-shape " << spec.getResultShape()
                          << " does not match the shape " << indexed

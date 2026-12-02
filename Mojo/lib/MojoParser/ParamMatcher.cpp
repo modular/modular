@@ -110,8 +110,10 @@ static void addFnTypeMismatchReason(MojoInflightDiag &diag,
                                   : "must not return a reference");
             diag << "function " << llvm::join(rules, " and ");
           },
-          [&](const FnMismatch::NestedOriginsReadOnlyRequired &) {
-            diag << "function may mutate nested origins";
+          [&](const FnMismatch::NestedOriginAccessRequired &d) {
+            diag << (d.expected == NestedOriginAccess::ReadOnly
+                         ? "function may mutate nested origins"
+                         : "function may access nested origins");
           },
           [&](const FnMismatch::AccessesNotSubtype &d) {
             diag << "function may exceed the permitted accesses for argument ";
@@ -488,10 +490,17 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     return error(
         FnMismatch{FnMismatch::EffectsDiffer{actualEffects, expectedEffects}});
 
-  // Verify the effective nested-origin read-only promise.
-  if (expectedFnTp.getIsNestedOriginsReadOnly() &&
-      !actualFnTp.getIsNestedOriginsReadOnly())
-    return error(FnMismatch{FnMismatch::NestedOriginsReadOnlyRequired{}});
+  // A narrower nested-origin promise can substitute for a broader one.
+  NestedOriginAccess expectedNestedAccess =
+      cast<FnOriginMetadataAttr>(expectedFnTp.getMetadata())
+          .getNestedOriginAccess();
+  NestedOriginAccess actualNestedAccess =
+      cast<FnOriginMetadataAttr>(actualFnTp.getMetadata())
+          .getNestedOriginAccess();
+  if (static_cast<unsigned>(actualNestedAccess) <
+      static_cast<unsigned>(expectedNestedAccess))
+    return error(FnMismatch{
+        FnMismatch::NestedOriginAccessRequired{expectedNestedAccess}});
 
   // TODO: how does this affect partial type match?
   PROP(matchParams(actualFnTp.getCaptureOrigins(),

@@ -80,8 +80,8 @@ def _default_invariant[mut: Bool, address_space: AddressSpace]() -> Bool:
     return (
         is_gpu()
         and not mut
-        and address_space != AddressSpace.SHARED
-        and address_space != AddressSpace.LOCAL
+        and address_space != AddressSpace.shared
+        and address_space != AddressSpace.local
     )
 
 
@@ -623,7 +623,7 @@ comptime ImmTileTensor[
     origin: ImmOrigin,
     *,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ] = TileTensor[
     dtype,
@@ -660,7 +660,7 @@ comptime MutTileTensor[
     origin: MutOrigin,
     *,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ] = TileTensor[
     dtype,
@@ -720,7 +720,7 @@ struct TileTensor[
     origin: Origin[mut=mut],
     *,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ](
     DevicePassable,
@@ -930,7 +930,7 @@ struct TileTensor[
         Self.LayoutType,
         Self.origin,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     """Type alias for this tensor with GENERIC address space.
@@ -944,7 +944,7 @@ struct TileTensor[
         Self.LayoutType,
         _,
         Engine=DevicePointerEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     """Type alias for this tensor backed by `DevicePointerEngine`.
@@ -1163,7 +1163,7 @@ struct TileTensor[
         from layout.owned_tensor import OwnedGPUTensor
 
         def kernel():
-            var owned = OwnedGPUTensor[.float32, .SHARED](row_major[4, 8]())
+            var owned = OwnedGPUTensor[.float32, .shared](row_major[4, 8]())
             var tile = TileTensor(owned)
             tile[1, 2] = 7.0
         ```
@@ -2325,7 +2325,7 @@ struct TileTensor[
 
             var src = TileTensor(src_ptr, row_major[4, 4]())
             var smem = stack_allocation[
-                dtype = DType.float32, address_space = .SHARED
+                dtype = DType.float32, address_space = .shared
             ](row_major[4, 4]())
 
             # Each of the 4 threads copies its own 2x2 fragment.
@@ -2355,12 +2355,12 @@ struct TileTensor[
         - A synchronization barrier is required before using the copied data.
         """
         comptime assert (
-            Self.address_space == .SHARED
+            Self.address_space == .shared
         ), "Async is only supported for destinations in shared memory"
 
         comptime assert (
-            src.address_space == AddressSpace.GENERIC
-            or src.address_space == AddressSpace.GLOBAL
+            src.address_space == AddressSpace.generic
+            or src.address_space == AddressSpace.global
         ), (
             "Async source must be in the generic or global address space;"
             " cp.async reads from global memory"
@@ -2390,7 +2390,7 @@ struct TileTensor[
         # hand-rolled `Swizzle(bits, base, shift)` with
         # `base < log2_floor(element_size)` would silently produce misaligned
         # offsets and trigger CUDA_ERROR_MISALIGNED_ADDRESS.
-        comptime if case .Some(swizzle_fn) = swizzle:
+        comptime if case .some(swizzle_fn) = swizzle:
             comptime assert swizzle_fn.base >= log2_floor(Self.element_size), (
                 "swizzle.base is too small for the requested element_size:"
                 " cp.async would receive misaligned offsets. Construct the"
@@ -2416,12 +2416,12 @@ struct TileTensor[
         # cleanly; without it the inferred dtype is a comptime expression that
         # fails to unify across the two pointer arguments.
         var dst_ptr = (
-            self.ptr.unsafe_address_space_cast[.SHARED]()
+            self.ptr.unsafe_address_space_cast[.shared]()
             .unsafe_mut_cast[True]()
             .unsafe_bitcast[Scalar[Self.dtype]]()
         )
         var src_ptr = src.ptr.unsafe_address_space_cast[
-            .GLOBAL
+            .global
         ]().unsafe_bitcast[Scalar[Self.dtype]]()
 
         comptime for i in range(num_vecs):
@@ -2433,7 +2433,7 @@ struct TileTensor[
             )
 
             var swizzled_idx: Scalar[Self.linear_idx_type]
-            comptime if case .Some(swizzle_fn) = swizzle:
+            comptime if case .some(swizzle_fn) = swizzle:
                 # The destination address is swizzled in absolute tile
                 # coordinates (`base_offset` + the in-window position), then
                 # rebased back onto the fragment. Only the in-window position
@@ -2509,7 +2509,7 @@ struct TileTensor[
                     dst_ptr.unsafe_offset(swizzled_idx),
                 )
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_none
     def _distance(
         self,
         other: TileTensor[
@@ -3959,7 +3959,7 @@ struct TileTensor[
             " DevicePointerEngine"
         )
         comptime assert (
-            Self.address_space == Self.address_space.GENERIC
+            Self.address_space == Self.address_space.generic
         ), "DeviceBuffer is only used on GENERIC address space"
         return DeviceBuffer[Self.dtype](
             ctx,
@@ -4171,7 +4171,7 @@ struct NullableTileTensor[
     origin: Origin[mut=mut],
     *,
     Engine: TensorEngine,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ](ImplicitlyCopyable, RegisterPassable):
     """A TileTensor variant whose pointer may be absent (null).
@@ -4275,7 +4275,7 @@ struct NullableTileTensor[
         Self.LayoutType,
         Self.origin,
         Engine=Self.Engine,
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     """Type alias for this tensor with GENERIC address space.
@@ -4368,7 +4368,7 @@ struct NullableTileTensor[
         comptime assert (
             name == "ptr"
         ), "NullableTileTensor.__getattr_param__ only support 'ptr'"
-        if case .Some(storage) = self._storage:
+        if case .some(storage) = self._storage:
             result = Self.Engine.unsafe_ptr(storage)
         else:
             result = None
@@ -4383,7 +4383,7 @@ struct NullableTileTensor[
     ](self) -> Optional[
         Self.Engine.StorageType[to_dtype, to_origin, to_address_space]
     ]:
-        if case .Some(storage) = self._storage:
+        if case .some(storage) = self._storage:
             return Self.Engine.unsafe_cast[
                 to_dtype, to_origin, to_address_space
             ](storage)
@@ -4486,7 +4486,7 @@ comptime _ComptimeConditionalTileTensor[
     *,
     engaged: Bool = False,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ] = _ComptimeConditional[
     TileTensor[
@@ -4506,7 +4506,7 @@ def stack_allocation[
     LayoutType: TensorLayout,
     //,
     dtype: DType,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     alignment: Int = align_of[dtype](),
 ](var layout: LayoutType) -> TileTensor[
     dtype, LayoutType, MutUntrackedOrigin, address_space=address_space
@@ -4649,7 +4649,7 @@ def _distribute[
     # widen at that boundary and narrow back after.
     var swizzled_offset = offset
 
-    comptime if case .Some(swizzle_fn) = swizzle:
+    comptime if case .some(swizzle_fn) = swizzle:
         comptime element_size = data_layout_tensor.element_size
         swizzled_offset = Scalar[data_layout_tensor.linear_idx_type](
             swizzle_fn(Int(offset) // element_size) * element_size
@@ -4748,7 +4748,7 @@ def _distribute_with_offset[
     # the former is the unit in distribution.
     var swizzled_offset = offset
 
-    comptime if case .Some(swizzle_fn) = swizzle:
+    comptime if case .some(swizzle_fn) = swizzle:
         comptime element_size = data_layout_tensor.element_size
         swizzled_offset = swizzle_fn(offset // element_size) * element_size
 
@@ -5267,8 +5267,8 @@ def _get_index_type[
         return .int32
 
     if address_space in (
-        AddressSpace.SHARED,
-        AddressSpace.CONSTANT,
+        AddressSpace.shared,
+        AddressSpace.constant,
     ):
         return .int32
     return .int64

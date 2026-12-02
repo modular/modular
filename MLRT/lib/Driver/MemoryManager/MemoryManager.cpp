@@ -1033,7 +1033,9 @@ size_t MemoryManager::vmmAllocatableBytes() const {
   return maxCacheSize_ >= inUse ? maxCacheSize_ - inUse : 0;
 }
 
-bool MemoryManager::isEnabled() const { return maxCacheSize_ > 0; }
+// The configured size, not the budget: a carve-out can lower the budget to 0
+// without turning the manager off.
+bool MemoryManager::isEnabled() const { return options_.maxSize > 0; }
 
 bool MemoryManager::isVmmEnabled() const { return vmmEnabled_; }
 
@@ -1382,7 +1384,9 @@ bool MemoryManager::allocateVmmArena() {
   if (chunks_ != nullptr)
     return false;
   assert(pageSize_ != 0 && "VMM requires a non-zero granule size");
-  const size_t budget = (maxCacheSize_ / pageSize_) * pageSize_;
+  // Sized from the configured size, not the budget: the arena is permanent,
+  // and a carve-out taken before it exists is returned later.
+  const size_t budget = (options_.maxSize / pageSize_) * pageSize_;
   if (budget == 0)
     return false;
   size_t vaSize = budget * options_.vmmVaFactor;
@@ -2097,7 +2101,12 @@ size_t MemoryManager::reclaimMappedGranules(Chunk *c, size_t count) {
   const size_t ps = c->pageSize_;
   char *base = static_cast<char *>(c->base_);
   size_t reclaimed = 0;
-  for (size_t i = 0; i < c->granuleBacked_.size() && reclaimed < count; ++i) {
+  // Highest addresses first. Allocations and pre-backing land low, so the
+  // pages eager work keeps reusing stay mapped; taking them from the bottom
+  // makes the next allocation there unmap another page to map it back.
+  const size_t n = c->granuleBacked_.size();
+  for (size_t k = 0; k < n && reclaimed < count; ++k) {
+    const size_t i = n - 1 - k;
     // Reclaim only granules that are physically mapped AND safe to unmap (not
     // overlapped by an in-use desc or a non-root-owned free desc whose memory
     // may still be referenced by in-flight GPU work).
@@ -2121,6 +2130,103 @@ size_t MemoryManager::reclaimMappedGranules(Chunk *c, size_t count) {
 
 size_t MemoryManager::createdPhysicalBytes() const {
   return cacheSize_ - aliasedBytes_ + freeGranulePool_.size() * pageSize_;
+}
+
+size_t MemoryManager::carvableBytes() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  return carvableBytesLocked();
+}
+
+size_t MemoryManager::carvableBytesLocked() const {
+  if (!vmmEnabled_)
+    return 0;
+  const size_t budget = maxCacheSize_;
+  if (chunks_ == nullptr || !chunks_->vmmBacked_)
+    return budget;
+  // Not vmmAllocatableBytes(): that subtracts only in-use pages, but a free
+  // page a stream's list still owns cannot be handed back either.
+  const Chunk *c = chunks_.get();
+  llvm::BitVector unreclaimable;
+  computeUnreclaimableGranules(c, unreclaimable);
+  size_t held = 0;
+  for (size_t i = 0; i < c->granuleBacked_.size(); ++i)
+    held += (c->granuleBacked_[i] && unreclaimable[i]) ? 1 : 0;
+  const size_t heldBytes = held * c->pageSize_;
+  return budget > heldBytes ? budget - heldBytes : 0;
+}
+
+ErrorOrSuccess MemoryManager::carveOut(size_t bytes) {
+  if (!vmmEnabled_)
+    return Error("carveOut: the memory manager has no VMM arena, so it cannot "
+                 "hand physical memory back");
+  if (bytes == 0)
+    return success();
+  // Memory eager work released reaches the root only once drained, and frees
+  // still behind device work get a bounded wait, as an allocation miss does.
+  static constexpr auto kRetryInterval = std::chrono::milliseconds(5);
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(options_.drainBudgetMs);
+  for (int64_t i = 0; i < std::max<int64_t>(options_.drainRetries, 1); ++i) {
+    if (i != 0) {
+      std::this_thread::sleep_for(kRetryInterval);
+      if (std::chrono::steady_clock::now() >= deadline)
+        break;
+    }
+    if (drainCompletedFrees().isError())
+      break;
+    if (carvableBytes() >= bytes || !pendingFrees_.mayHaveRecords())
+      break;
+  }
+
+  std::lock_guard<std::mutex> lock(mu_);
+  const size_t carvable = carvableBytesLocked();
+  if (bytes > carvable)
+    return Error("carveOut(" + humanMemorySize(bytes) + "): only " +
+                 humanMemorySize(carvable) + " of the " +
+                 humanMemorySize(maxCacheSize_) +
+                 " budget can be handed back; the rest is in use or still "
+                 "owned by a stream's free list");
+  const size_t budget = maxCacheSize_ - bytes;
+  // Unmapping leaves a page's physical memory held, so pooled handles are
+  // released, not just unmapped pages.
+  // A handle whose release fails stays pooled, so the check below still
+  // counts its memory and the budget stays.
+  bool releaseFailed = false;
+  auto releasePooled = [&] {
+    while (!releaseFailed && !freeGranulePool_.empty() &&
+           createdPhysicalBytes() > budget) {
+      const uint64_t handle = freeGranulePool_.back();
+      if (ErrorOrSuccess e = vmmBacking().vmmRelease(handle); e.isError()) {
+        LOG_ERR(llvm::Twine("carveOut vmmRelease failed: ") + e.getError());
+        releaseFailed = true;
+        break;
+      }
+      freeGranulePool_.pop_back();
+    }
+  };
+  releasePooled();
+  if (createdPhysicalBytes() > budget && chunks_ != nullptr &&
+      chunks_->vmmBacked_) {
+    const size_t ps = chunks_->pageSize_;
+    const size_t excess = createdPhysicalBytes() - budget;
+    (void)reclaimMappedGranules(chunks_.get(), (excess + ps - 1) / ps);
+    releasePooled();
+  }
+  // carvableBytesLocked() said this fits, so this is a failed unmap or
+  // release. The budget stays; the pages reclaim did take are usable again
+  // from the pool.
+  if (releaseFailed || createdPhysicalBytes() > budget)
+    return Error("carveOut(" + humanMemorySize(bytes) +
+                 "): could not release enough physical memory");
+  maxCacheSize_ = budget;
+  return success();
+}
+
+void MemoryManager::returnCarveOut(size_t bytes) {
+  std::lock_guard<std::mutex> lock(mu_);
+  const size_t room =
+      options_.maxSize > maxCacheSize_ ? options_.maxSize - maxCacheSize_ : 0;
+  maxCacheSize_ = maxCacheSize_ + std::min(bytes, room);
 }
 
 size_t MemoryManager::createdPhysicalBytesForTesting() const {
@@ -2567,6 +2673,12 @@ ErrorOrSuccess MemoryManager::ensureRegionBacked(Desc *desc) {
 ErrorOrSuccess MemoryManager::preBackForCapture() {
   if (!vmmEnabled_)
     return success();
+  // Frees whose device work has finished sit in per-stream buffers until
+  // something drains them, and an allocation inside the capture window
+  // cannot: it skips the drain while capturing. Drain them now, so memory
+  // that eager work just released is free for the capture. This only polls;
+  // it never waits on work still in flight.
+  (void)drainCompletedFrees();
   std::lock_guard<std::mutex> lock(mu_);
   if (chunks_ == nullptr || !chunks_->vmmBacked_)
     return success();
@@ -2700,7 +2812,7 @@ void MemoryManager::growChunkSizeTo(size_t newChunkSize) {
       newChunkSize, maxCacheSize_ -
                         // Avoid overflowing the subtraction by guarding
                         // against cacheSize_ being larger than maxCacheSize_.
-                        std::min(maxCacheSize_, cacheSize_));
+                        std::min<size_t>(maxCacheSize_, cacheSize_));
 
   // Ensure to not fall below current chunkSize_.
   size_t oldChunkSize = chunkSize_;
@@ -2941,7 +3053,7 @@ MemoryManagerFreeList::allocate(size_t size, AllocatorContext::AllocMode mode) {
           memoryManager_.growChunkSizeTo(memoryManager_.maxCacheSize_);
         } else {
           memoryManager_.growChunkSizeTo(
-              std::min(memoryManager_.maxCacheSize_, wrappedSize));
+              std::min<size_t>(memoryManager_.maxCacheSize_, wrappedSize));
         }
       }
 

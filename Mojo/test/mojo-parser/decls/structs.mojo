@@ -29,14 +29,14 @@ trait RPTTrait(TrivialRegisterPassable):
 
 # CHECK-LABEL: lit.struct.decl @DtorExample1
 # Trivial destructor because it's trivial and not explicit.
-# CHECK: kgen.witness "__del__is_trivial" : !Bool = {:scalar<bool> true}
+# CHECK: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = {:scalar<bool> true}
 struct DtorExample1(AnyType, TrivialRegisterPassable):
     var a: Int
 
 
 # CHECK-LABEL: lit.struct.decl @DtorExample2
 # Non-trivial destructor because it is explicit.
-# CHECK: kgen.witness "__del__is_trivial" : !Bool = {:scalar<bool> false}
+# CHECK: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = {:scalar<bool> false}
 struct DtorExample2(AnyType, RegisterPassable):
     var a: Int
 
@@ -46,15 +46,15 @@ struct DtorExample2(AnyType, RegisterPassable):
 
 # CHECK-LABEL: lit.struct.decl @DtorExample3
 # Trivial destructor RPT is obviously trivial
-# CHECK: kgen.witness "__del__is_trivial" : !Bool = {:scalar<bool> true}
+# CHECK: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = {:scalar<bool> true}
 struct DtorExample3[T: RPTTrait](Movable where False):
     var thing: Self.T
 
 
 # CHECK-LABEL: lit.struct.decl @DtorExample4
 # Dtor is trivial if T's dtor is trivial.
-# CHECK: lit.alias.decl __del__is_trivial:
-# CHECK-SAME: <#kgen.get_witness<:!AnyType_Deinitable T, {{.*}}"__del__is_trivial">>
+# CHECK: lit.alias.decl __unsafe_is_trivially_deinitable:
+# CHECK-SAME: <#kgen.get_witness<:!AnyType_Deinitable T, {{.*}}"__unsafe_is_trivially_deinitable">>
 # expected-warning @below {{redundant trait composition: 'Deinitable' already implies 'AnyType}}
 struct DtorExample4[T: AnyType & Deinitable](Movable where False):
     var thing: Self.T
@@ -105,7 +105,7 @@ def testCopyMoveSynth(var a: IntPair, var b: IntPairWrapper):
 struct IntPairNT(ImplicitlyCopyable):
     var x: Int
     var y: Int
-    comptime __copy_ctor_is_trivial = False
+    comptime __unsafe_is_trivially_copyable = False
 
 
 struct IntPairWrapperNT(ImplicitlyCopyable):

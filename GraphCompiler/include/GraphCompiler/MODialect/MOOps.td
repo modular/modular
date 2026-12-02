@@ -2176,13 +2176,45 @@ def MO_ReduceMaxOp : MO_ImplicitAxisReductionOp<"reduce.max"> {
   }];
 }
 
+def MO_ReduceMeanVarOp : MO_TensorOp<"reduce.mean_var", [
+  AllDTypesMatch<["input", "count", "mean", "m2"]>,
+  AllShapeAttrsMatch<["count", "mean", "m2"]>,
+  MO_SingleDevice,
+  Pure,
+]> {
+  let summary = "Running mean and variance reduction operation";
+  let description = [{
+    Reduces `input` along the one dimension that is a static 1 in the
+    results, to Welford's running statistics: the element `count`, the
+    `mean`, and `m2`, the sum of squared deviations from the mean. The
+    variance is `m2 / count`.
+
+    Example:
+
+    ```mlir
+      %arg: !mo.tensor<[2, 3], f32>
+      %count, %mean, %m2 = mo.reduce.mean_var(%arg) : (
+        !mo.tensor<[2, 3], f32>) -> (!mo.tensor<[2, 1], f32>,
+        !mo.tensor<[2, 1], f32>, !mo.tensor<[2, 1], f32>)
+    ```
+  }];
+
+  let arguments = (ins MO_Tensor:$input);
+  let results = (outs MO_Tensor:$count, MO_Tensor:$mean, MO_Tensor:$m2);
+
+  let assemblyFormat = [{
+    `(` operands `)` attr-dict `:` functional-type(operands, results)
+  }];
+
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Normalization ops
 //===----------------------------------------------------------------------===//
 
 def MO_ReduceGroupNormOp : MO_TensorOp<"reduce.group_norm", [
   AllShapeAttrsMatch<["input", "result"]>,
-  MO_ParamDeclaration,
   MO_SingleDeviceWithHostOperands<["epsilon", "numGroups"]>,
   Pure,
 ]> {
@@ -2205,18 +2237,16 @@ def MO_ReduceGroupNormOp : MO_TensorOp<"reduce.group_norm", [
     MO_Tensor:$gamma,
     MO_Tensor:$beta,
     MO_Tensor:$epsilon,
-    MO_Tensor:$numGroups,
-    MO_ParamDecls:$outputParamDecls
+    MO_Tensor:$numGroups
   );
   let results = (outs MO_Tensor:$result);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)` attr-dict `:`
+    `(` operands `)` attr-dict `:`
     functional-type(operands, results)
   }];
 }
 
 def MO_ReduceMinAndMaxOp : MO_TensorOp<"reduce.reduce_min_and_max", [
-  MO_ParamDeclaration,
   MO_SingleDevice,
   Pure,
 ]> {
@@ -2235,12 +2265,11 @@ def MO_ReduceMinAndMaxOp : MO_TensorOp<"reduce.reduce_min_and_max", [
 
   let arguments = (ins
     MO_Tensor:$input,
-    IndexAttr:$axis,
-    MO_ParamDecls:$outputParamDecls
+    IndexAttr:$axis
   );
   let results = (outs MO_Tensor:$result);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` $input `)`
+    `(` $input `)`
     `[` `axis` `=` $axis `]` attr-dict `:`
     functional-type($input, results)
   }];
@@ -4320,7 +4349,7 @@ def MO_InvokeShapeFuncOp : MO_TensorOp<"invoke_shape_func", [
   }];
 
   let arguments = (ins
-    Variadic<AnyTypeOf<[MO_Tensor, MO_List, MO_Opaque]>>:$inputs,
+    Variadic<AnyTypeOf<[MO_Tensor, MO_Opaque]>>:$inputs,
     StrAttr:$shapeFuncName,
     MO_ParamDecls:$outputParamDecls,
     OptionalAttr<DictionaryAttr>:$kgenParams,
@@ -4363,36 +4392,6 @@ def MO_LayoutTransformOp : MO_TensorOp<"layout.transform", [MO_HostOnly]> {
   let hasVerifier = 1;
 }
 
-
-//===----------------------------------------------------------------------===//
-// Temp layer norm ops
-//===----------------------------------------------------------------------===//
-
-def MO_LayerNormOp : MO_TensorOp<"reduce.layer_norm", [
-  MO_ParamDeclaration,
-  MO_SingleDeviceWithHostOperands<["epsilon"]>,
-]> {
-  let summary = "Layer normalization operation";
-  let description = [{
-    Normalizes over the last dimension of `input`; `gamma` and `beta` have
-    shape [channels], the size of that dimension:
-
-      result = (input - mean(input)) / sqrt(var(input) + epsilon) * gamma + beta
-  }];
-
-  let arguments = (ins
-    MO_Tensor:$input,
-    MO_Tensor:$gamma,
-    MO_Tensor:$beta,
-    MO_Tensor:$epsilon,
-    MO_ParamDecls:$outputParamDecls
-  );
-  let results = (outs MO_Tensor:$result);
-  let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)` attr-dict `:`
-    functional-type(operands, results)
-  }];
-}
 
 //===----------------------------------------------------------------------===//
 // DebugPrintOp

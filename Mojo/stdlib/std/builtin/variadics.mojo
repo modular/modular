@@ -1171,7 +1171,7 @@ struct VariadicList[
         self._value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size))
 
     # The destructor for this type is trivial if not an "owned" list.
-    comptime __del__is_trivial: Bool = not Self.is_owned
+    comptime __unsafe_is_trivially_deinitable: Bool = not Self.is_owned
 
     @inline(.always)
     def __deinit__(deinit self):
@@ -1421,11 +1421,8 @@ struct VariadicPack[
 
     @doc_hidden
     @inline(.nodebug)
-    # This disables nested origin exclusivity checking because it is taking a
-    # raw variadic pack which can have nested origins in it (which this does not
-    # dereference).
-    @__nested_origins_read_only
-    def __init__(out self, value: Self._mlir_type):
+    # The raw pack carries origins, but initialization does not access them.
+    def __init__(out self, value: Self._mlir_type) __accesses(none Self.origin):
         """Constructs a VariadicPack from the internal representation.
 
         Args:
@@ -1449,7 +1446,7 @@ struct VariadicPack[
         self._value = copy._value
 
     # The destructor for this type is trivial if not an "owned" pack.
-    comptime __del__is_trivial: Bool = not Self.is_owned
+    comptime __unsafe_is_trivially_deinitable: Bool = not Self.is_owned
 
     @inline(.nodebug)
     def __deinit__(deinit self):
@@ -1524,7 +1521,9 @@ struct VariadicPack[
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def __getitem_param__[index: Int](self) -> ref[Self.origin] Self.Ts[index]:
+    def __getitem_param__[
+        index: Int
+    ](self) -> ref[Self.origin._get_element[index]] Self.Ts[index]:
         """Return a reference to an element of the pack.
 
         Parameters:

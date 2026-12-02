@@ -49,7 +49,7 @@ from max.gpu.sync import s_waitcnt
 from std.sys import llvm_intrinsic
 
 comptime MbarPtr = MutPointer[
-    SharedMemBarrier, MutUntrackedOrigin, address_space=.SHARED
+    SharedMemBarrier, MutUntrackedOrigin, address_space=.shared
 ]
 
 
@@ -82,7 +82,7 @@ trait PipelineBackend(TrivialRegisterPassable):
     ](
         out self,
         ptr: MutPointer[
-            Self.BarrierStorage, MutUntrackedOrigin, address_space=.SHARED
+            Self.BarrierStorage, MutUntrackedOrigin, address_space=.shared
         ],
     ):
         """Construct from the base pointer of the backing storage array.
@@ -333,7 +333,7 @@ struct NvidiaMbarBackend[num_stages: Int](PipelineBackend):
 # AMD atomic-counter backend
 # ===----------------------------------------------------------------------=== #
 comptime AmdCounterPtr = MutPointer[
-    Int64, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+    Int64, MutUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 

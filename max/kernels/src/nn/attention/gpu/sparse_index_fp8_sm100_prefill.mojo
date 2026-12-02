@@ -358,9 +358,9 @@ struct NoScoreHook(IndexerScoreHook):
         """Returns an unbounded row cap, as the hook keeps no scratch.
 
         Returns:
-            `Int.MAX`.
+            `Int.max`.
         """
-        return Int.MAX
+        return Int.max
 
     def after_window(
         self, ctx: DeviceContext, first_row: Int, rows: Int
@@ -415,7 +415,7 @@ comptime _MXF4_K_BYTES = 32
 
 @inline(.always)
 def _sf_atom_desc(
-    atom: Pointer[UInt32, address_space=.SHARED, ...]
+    atom: Pointer[UInt32, address_space=.shared, ...]
 ) -> MMASmemDescriptor:
     """The `tcgen05.cp.32x128b` source of an atom: 32 rows of 16 bytes."""
     return MMASmemDescriptor.create[8 * 16, 0, TensorMapSwizzle.SWIZZLE_NONE](
@@ -425,7 +425,7 @@ def _sf_atom_desc(
 
 @inline(.always)
 def _store_sf_atom(
-    atom: MutPointer[UInt32, address_space=.SHARED, ...],
+    atom: MutPointer[UInt32, address_space=.shared, ...],
     words: SIMD[DType.uint32, _SF_ATOM_COLS],
 ):
     """Writes a scale atom from a warp's per-row words, in place.
@@ -1299,8 +1299,8 @@ def _fp8_index_score_prefill_kernel_sm100[
     qsf_tma: QSTMATileT[N_TOKENS, num_heads],
     k_operand: KOperand,
     ks_operand: KSOperand,
-    valid_length: TileTensor[.uint32, VLLT, ImmutAnyOrigin, Engine=VLEngine],
-    q_s: TileTensor[.float32, QSLT, ImmutAnyOrigin, Engine=QSEngine],
+    valid_length: TileTensor[.uint32, VLLT, ImmAnyOrigin, Engine=VLEngine],
+    q_s: TileTensor[.float32, QSLT, ImmAnyOrigin, Engine=QSEngine],
     output: TileTensor[out_dtype, OutLT, MutAnyOrigin, Engine=OutEngine],
     max_num_keys_dev: Int32,
     causal_dev: Int32,
@@ -1539,7 +1539,7 @@ def _fp8_index_score_prefill_kernel_sm100[
     comptime q_elems = MMA_N * depth
     var smem = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="fp8_index_sm100_prefill_smem",
     ]()
@@ -2455,7 +2455,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                             UInt32(b), UInt32(key_row * Int32(pool_row_tokens))
                         )
                         var k_dst = TileTensor[
-                            dtype, type_of(k_box_layout), address_space=.SHARED
+                            dtype, type_of(k_box_layout), address_space=.shared
                         ](
                             k_smem.unsafe_offset(
                                 s * UInt32(k_elems)
@@ -2507,7 +2507,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                         var ks_dst = TileTensor[
                             KS_DTYPE,
                             type_of(ks_flat_layout),
-                            address_space=.SHARED,
+                            address_space=.shared,
                         ](
                             ks_smem.unsafe_offset(
                                 s * UInt32(KS_SLOT)
@@ -2572,7 +2572,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                     )
                     q_tma.async_copy_3d_elect(
                         TileTensor[
-                            dtype, type_of(q_flat_layout), address_space=.SHARED
+                            dtype, type_of(q_flat_layout), address_space=.shared
                         ](
                             q_smem.unsafe_offset(qslot * UInt32(q_elems)),
                             q_flat_layout,
@@ -2586,7 +2586,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                             TileTensor[
                                 DType.float32,
                                 type_of(qs_flat_layout),
-                                address_space=.SHARED,
+                                address_space=.shared,
                             ](
                                 (
                                     qsf_smem.unsafe_offset(
@@ -2606,7 +2606,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                         TileTensor[
                             DType.float32,
                             type_of(qs_flat_layout),
-                            address_space=.SHARED,
+                            address_space=.shared,
                         ](
                             qs_smem.unsafe_offset(qslot * UInt32(MMA_N)),
                             qs_flat_layout,
@@ -2775,7 +2775,7 @@ def _create_prefill_q_tma[
     dtype: DType, //, num_heads: Int, depth: Int, N_TOKENS: Int
 ](
     ctx: DeviceContext,
-    q_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_q_tokens: Int,
     out res: QTMATileT[dtype, N_TOKENS * num_heads, depth],
 ) raises:
@@ -2832,7 +2832,7 @@ def fp8_index_score_sm100_prefill[
     cp_size: Int = 1,
     cp_interleave: Int = 1,
 ](
-    q_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_q_tokens: Int,
     k_tma: KTMATileT[dtype, k_box_rows, depth],
     k_operand: KOperand,
@@ -2846,7 +2846,7 @@ def fp8_index_score_sm100_prefill[
     causal: Int,
     ctx: DeviceContext,
     out_row_begin: Int = 0,
-    q_sf: Optional[Pointer[UInt32, ImmutAnyOrigin]] = None,
+    q_sf: Optional[Pointer[UInt32, ImmAnyOrigin]] = None,
     cp_rank: CPRankPtr = CPRankPtr.unsafe_dangling(),
 ) raises:
     """Enqueue the warp-specialized K-streaming prefill scorer into `output`.
@@ -2938,7 +2938,7 @@ def fp8_index_score_sm100_prefill[
     cp_size: Int = 1,
     cp_interleave: Int = 1,
 ](
-    q_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_q_tokens: Int,
     k_tma: KTMATileT[dtype, k_box_rows, depth],
     k_operand: KOperand,
@@ -2952,7 +2952,7 @@ def fp8_index_score_sm100_prefill[
     causal: Int,
     ctx: DeviceContext,
     out_row_begin: Int,
-    q_sf: Optional[Pointer[UInt32, ImmutAnyOrigin]],
+    q_sf: Optional[Pointer[UInt32, ImmAnyOrigin]],
     score_hook: H,
     cp_rank: CPRankPtr = CPRankPtr.unsafe_dangling(),
 ) raises:
@@ -3101,18 +3101,18 @@ def fp8_index_score_sm100_prefill[
     # `max_num_keys` crosses the ABI as `Int32` and the kernel's whole key-index
     # chain is 32-bit signed, so the narrowing here is a silent truncation of a
     # caller-supplied `Int`. One key tile of headroom rather than stopping at
-    # `Int32.MAX`: `key_local` already reaches one tile past `num_keys` on the
-    # last tile of a non-BM-aligned range, and at `Int32.MAX` that wraps negative
+    # `Int32.max`: `key_local` already reaches one tile past `num_keys` on the
+    # last tile of a non-BM-aligned range, and at `Int32.max` that wraps negative
     # and passes the signed `key_local < key_bound` store guard. It used to be
     # two tiles because the consumer speculatively gathered `k_scale` one tile
     # ahead; the k-scale TMA reads only the tile it is staging, so that extra
     # tile is no longer touched.
     comptime KEY_INDEX_HEADROOM = BM_key
     debug_assert[assert_mode="safe"](
-        max_num_keys <= Int(Int32.MAX) - KEY_INDEX_HEADROOM,
+        max_num_keys <= Int(Int32.max) - KEY_INDEX_HEADROOM,
         (
             "fp8 index prefill: max_num_keys must leave one key tile of"
-            " headroom under Int32.MAX; the device-side key"
+            " headroom under Int32.max; the device-side key"
             " arithmetic is 32-bit signed"
         ),
     )
@@ -3135,7 +3135,7 @@ def fp8_index_score_sm100_prefill[
     # The same box over MXFP4's block-scale words; unread otherwise.
     var qsf_tma = qs_tma
     comptime if _is_mxfp4[dtype]():
-        guard case .Some(sf_ptr) = q_sf else:
+        guard case .some(sf_ptr) = q_sf else:
             raise Error("mxfp4 index prefill: q_sf is required")
         qsf_tma = create_tma_tile[N_TOKENS, num_heads](
             ctx,

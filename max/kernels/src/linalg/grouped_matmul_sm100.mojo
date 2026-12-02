@@ -207,8 +207,8 @@ def load_AB[
     b_smem_tiles: SMemTileArray2D[
         b_type, b_dim0, b_dim1, b_num_tiles, b_swizzle_bytes
     ],
-    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
     producer_phase: PipelineState[num_pipeline_stages],
     peer_cta_coord: Tuple[Int, Int, Int],
     work_tile_coord: Tuple[Int, Int],
@@ -388,8 +388,8 @@ def load_AB_cuda_core[
     b_gmem_layout: TensorLayout = type_of(row_major[1, 1]()),
     a_plane_splits: Tuple[Int, Int] = (0, 0),
 ](
-    a_gmem: TileTensor[a_type, a_gmem_layout, ImmutAnyOrigin],
-    b_gmem: TileTensor[b_type, b_gmem_layout, ImmutAnyOrigin],
+    a_gmem: TileTensor[a_type, a_gmem_layout, ImmAnyOrigin],
+    b_gmem: TileTensor[b_type, b_gmem_layout, ImmAnyOrigin],
     expert_ids: ImmPointer[Int32, _],
     a_smem_tiles: SMemTileArray2D[
         a_type, a_dim0, a_dim1, a_num_tiles, a_swizzle_bytes
@@ -397,8 +397,8 @@ def load_AB_cuda_core[
     b_smem_tiles: SMemTileArray2D[
         b_type, b_dim0, b_dim1, b_num_tiles, b_swizzle_bytes
     ],
-    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
     producer_phase: PipelineState[num_pipeline_stages],
     peer_cta_coord: Tuple[Int, Int, Int],
     work_tile_coord: Tuple[Int, Int],
@@ -617,8 +617,8 @@ def consumer_main_loop[
     b_smem_tiles: SMemTileArray2D[
         b_type, b_dim0, b_dim1, b_num_tiles, b_swizzle_bytes
     ],
-    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    mma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    tma_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
     consumer_phase: PipelineState[pipeline_stages],
     mma_op: MmaOpSM100_SS[
         c_type,
@@ -723,7 +723,7 @@ def stsm_helper[
     transpose_c: Bool = False,
 ](
     vec: Array[Scalar[vec_dtype], vec_size],
-    dst: TileTensor[address_space=.SHARED, ...],
+    dst: TileTensor[address_space=.shared, ...],
 ):
     """Stores a register fragment to shared memory using the stmatrix instruction.
 
@@ -844,12 +844,12 @@ def multi_stage_store_C[
     has_compute_fn: Bool = False,
     transpose_c: Bool = False,
 ](
-    c_smem_base: MutPointer[Scalar[c_type], _, address_space=.SHARED],
+    c_smem_base: MutPointer[Scalar[c_type], _, address_space=.shared],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
     c_ptr: MutPointer[Scalar[c_type], _],
     accum_pipeline_consumer_state: PipelineState[num_accum_pipeline_stages],
-    accum_full_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    accum_empty_mbar: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    accum_full_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    accum_empty_mbar: MutPointer[SharedMemBarrier, _, address_space=.shared],
     tmem_addr: UInt32,
     work_tile_coord: Tuple[Int, Int],
     group_end_idx: UInt32,
@@ -1481,16 +1481,16 @@ def blackwell_tma_umma_warp_specialized_kernel[
     b_gmem_layout: TensorLayout = type_of(row_major[1, 1]()),
     pdl_level: PDLLevel = PDLLevel(),
 ](
-    expert_usage_stats: ImmPointer[UInt32, ImmutAnyOrigin],
+    expert_usage_stats: ImmPointer[UInt32, ImmAnyOrigin],
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
-    expert_ids: ImmPointer[Int32, ImmutAnyOrigin],
+    expert_ids: ImmPointer[Int32, ImmAnyOrigin],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    b_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
+    b_offsets: ImmPointer[UInt32, ImmAnyOrigin],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
     c_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
     mnk: StaticTuple[UInt32, 3],
-    a_gmem: TileTensor[a_type, a_gmem_layout, ImmutAnyOrigin],
-    b_gmem: TileTensor[b_type, b_gmem_layout, ImmutAnyOrigin],
+    a_gmem: TileTensor[a_type, a_gmem_layout, ImmAnyOrigin],
+    b_gmem: TileTensor[b_type, b_gmem_layout, ImmAnyOrigin],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
 ):
@@ -1639,7 +1639,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
 
     var base_ptr_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
 
@@ -2128,13 +2128,13 @@ def grouped_matmul_sm100_persistent[
     a_plane_splits: Tuple[Int, Int] = (0, 0),
     pdl_level: PDLLevel = PDLLevel(),
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     expert_usage_stats: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
@@ -2261,11 +2261,11 @@ def _grouped_matmul_sm100_persistent[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
-    a_ptr: ImmPointer[Scalar[a_type], ImmutAnyOrigin],
-    expert_ids: ImmPointer[Int32, ImmutAnyOrigin],
-    b_ptr: ImmPointer[Scalar[b_type], ImmutAnyOrigin],
-    b_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-    expert_usage_stats: ImmPointer[UInt32, ImmutAnyOrigin],
+    a_ptr: ImmPointer[Scalar[a_type], ImmAnyOrigin],
+    expert_ids: ImmPointer[Int32, ImmAnyOrigin],
+    b_ptr: ImmPointer[Scalar[b_type], ImmAnyOrigin],
+    b_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+    expert_usage_stats: ImmPointer[UInt32, ImmAnyOrigin],
     M_runtime: Int,
     b_desc_rows: Int,
     epilogue_fn: EpilogueFnType,
@@ -2441,7 +2441,7 @@ def _grouped_matmul_sm100_persistent[
         max_pipeline_stages >= 1
     ), "Max pipeline stages must be at least 1"
 
-    comptime if case .Some(stages) = num_pipeline_stages:
+    comptime if case .some(stages) = num_pipeline_stages:
         comptime assert (
             stages <= max_pipeline_stages
         ), "Pipeline stage must be less than or equal to max pipeline stages"

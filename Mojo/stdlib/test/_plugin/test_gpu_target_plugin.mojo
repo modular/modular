@@ -187,10 +187,10 @@ def test_gpu_plugin_hooks() raises:
     comptime assert hip.sleep_fn
     comptime assert not _host_target.stdlib_plugin.sleep_fn
 
-    comptime assert cuda.prefetch_fn[.GENERIC, PrefetchOptions()]
-    comptime assert not hip.prefetch_fn[.GENERIC, PrefetchOptions()]
+    comptime assert cuda.prefetch_fn[.generic, PrefetchOptions()]
+    comptime assert not hip.prefetch_fn[.generic, PrefetchOptions()]
     comptime assert _metal_m1_target.stdlib_plugin.prefetch_fn[
-        .GENERIC, PrefetchOptions()
+        .generic, PrefetchOptions()
     ]
 
     comptime assert cuda.atomic_float_minmax_via_int

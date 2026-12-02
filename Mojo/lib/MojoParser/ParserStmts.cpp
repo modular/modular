@@ -2969,15 +2969,15 @@ void StmtParser::emitCaseCluster(ArrayRef<MatchCaseEntry> caseEntries,
   // We have some collection of cases that share a leading test.  We may have
   // multiple entries for the same cluster, and they may not be next to each
   // other, for example:
-  //   case .None, 4: body1
-  //   case .Some(x), 9: body2
-  //   case .None, 5: body3
+  //   case .none, 4: body1
+  //   case .some(x), 9: body2
+  //   case .none, 5: body3
   //
   // If we have exclusive entries, it is safe to reorder to test the tag once:
-  //   case .None, _:
+  //   case .none, _:
   //     case _, 4: body1
   //     case _, 5: body3
-  //   case .Some(x), 9: body2
+  //   case .some(x), 9: body2
   SmallVector<std::pair<SpellingOrEnumCase, MatchCaseEntry>, 8> orderedCases;
   orderedCases.reserve(testedEntries.size());
   for (const MatchCaseEntry &entry : testedEntries)
@@ -3204,13 +3204,10 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
 
     // Prior cases cover every subject value: drop the IR we just built (kept
     // only long enough to diagnose the body) and terminate with unreachable.
-    if (caseEntry.isUnreachable) {
-      auto caseLoc = translateLocation(caseEntry.patternExpr->getLoc());
-      Block &block = caseRegion->front();
-      block.clear();
-      builder.setInsertionPointToStart(&block);
-      HLCF::UnreachableOp::create(builder, caseLoc);
-    }
+    if (caseEntry.isUnreachable)
+      LIT::markRegionUnreachable(
+          caseRegion, translateLocation(caseEntry.patternExpr->getLoc()),
+          getRaiseContext());
   };
 
   // Or-patterns materialize aggregate bindings while emitting commands, before
@@ -4992,20 +4989,23 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
       if (elifCondIndex == ~0u) {
         // First (operand) condition.
         if (condition) {
-          markRegionUnreachable(&ifOp.getElseRegion(), ifLoc);
+          markRegionUnreachable(&ifOp.getElseRegion(), ifLoc,
+                                getRaiseContext());
           for (auto &region : ifOp.getElifRegions())
-            markRegionUnreachable(&region, ifLoc);
+            markRegionUnreachable(&region, ifLoc, getRaiseContext());
         } else {
-          markRegionUnreachable(&ifOp.getThenRegion(), ifLoc);
+          markRegionUnreachable(&ifOp.getThenRegion(), ifLoc,
+                                getRaiseContext());
         }
       } else if (condition) {
         // Additional arm is true: else and later pairs are unreachable.
-        markRegionUnreachable(&ifOp.getElseRegion(), ifLoc);
+        markRegionUnreachable(&ifOp.getElseRegion(), ifLoc, getRaiseContext());
         for (auto &region : ifOp.getElifRegions().slice(elifCondIndex + 2))
-          markRegionUnreachable(&region, ifLoc);
+          markRegionUnreachable(&region, ifLoc, getRaiseContext());
       } else {
         // Additional arm is false: its then is unreachable.
-        markRegionUnreachable(&ifOp.getElifRegions()[elifCondIndex + 1], ifLoc);
+        markRegionUnreachable(&ifOp.getElifRegions()[elifCondIndex + 1], ifLoc,
+                              getRaiseContext());
       }
     }
   }
@@ -5552,8 +5552,7 @@ ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
   auto pogList = PogListAttr::get(ctx, argPogs);
   auto metadata = FnOriginMetadataAttr::get(
       ctx, /*numImplicitOriginDecls=*/0, OriginSetAttr::get(ctx, {}),
-      /*definesInteriorOrigins=*/false,
-      /*isUnsafeNestedOriginsReadOnly=*/false);
+      /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
   auto funcSig = FuncType::get(valueTypes, metadata, pogList);
   FnTypeGeneratorType signatureType = GeneratorType::get(
       /*inputParamTypes=*/{}, funcSig, PogListAttr::get(ctx));

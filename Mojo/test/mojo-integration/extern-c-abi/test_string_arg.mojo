@@ -46,7 +46,7 @@ def test_string_literal_empty():
 
 
 def test_string():
-    # String constructed from a literal has FLAG_HAS_NUL_TERMINATOR set.
+    # String constructed from a literal has _flag_has_nul_terminator set.
     var s = String("hello")
     var n = external_call["strlen", Int](s)
     print("string:", n)

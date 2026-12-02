@@ -26,7 +26,8 @@ import extensibility
 
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu, is_gpu
-from layout import Coord, TileTensor, coord_to_index_list, row_major
+from layout import Coord, TileTensor, row_major
+from layout.coord import DynamicCoord
 from linalg.fp8_quantization import convert_e4m3fn_to_e4m3fnuz
 from nn.conv.conv import ConvInfoStatic, conv_gpu, conv_nhwc_direct, conv_shape
 from nn.conv.conv import pack_filter_shape as pack_filter_shape_conv
@@ -159,7 +160,7 @@ def avg_pool_shape(
     strides: Some[TileTensorable],
     dilations: Some[TileTensorable],
     paddings: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).LayoutType.rank]:
     """Computes the output shape for the `mo.avg_pool` graph op."""
     comptime assert type_of(input).rank == 4, "input must be rank 4"
     comptime assert type_of(filter).rank == 1, "filter must be rank 1"
@@ -175,16 +176,12 @@ def avg_pool_shape(
     comptime assert (
         type_of(filter).dtype == type_of(paddings).dtype
     ), "filter dtype must match paddings dtype"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            pool_shape(
-                input.to_tile_tensor(),
-                filter.to_tile_tensor(),
-                strides.to_tile_tensor(),
-                dilations.to_tile_tensor(),
-                paddings.to_tile_tensor(),
-            )
-        )
+    return pool_shape(
+        input.to_tile_tensor(),
+        filter.to_tile_tensor(),
+        strides.to_tile_tensor(),
+        dilations.to_tile_tensor(),
+        paddings.to_tile_tensor(),
     )
 
 
@@ -234,7 +231,7 @@ def avg_pool_ceil_mode_true_shape(
     strides: Some[TileTensorable],
     dilations: Some[TileTensorable],
     paddings: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).LayoutType.rank]:
     """Computes the output shape for the `mo.avg_pool_ceil_mode_true` graph op.
     """
     comptime assert type_of(input).rank == 4, "input must be rank 4"
@@ -251,16 +248,12 @@ def avg_pool_ceil_mode_true_shape(
     comptime assert (
         type_of(filter).dtype == type_of(paddings).dtype
     ), "filter dtype must match paddings dtype"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            pool_shape_ceil(
-                input.to_tile_tensor(),
-                filter.to_tile_tensor(),
-                strides.to_tile_tensor(),
-                dilations.to_tile_tensor(),
-                paddings.to_tile_tensor(),
-            )
-        )
+    return pool_shape_ceil(
+        input.to_tile_tensor(),
+        filter.to_tile_tensor(),
+        strides.to_tile_tensor(),
+        dilations.to_tile_tensor(),
+        paddings.to_tile_tensor(),
     )
 
 
@@ -328,19 +321,15 @@ def pad_constant_shape[
     # scalar-attribute binding cannot resolve a trait projection like
     # `type_of(input).dtype`. The `comptime assert` below restores the tie.
     constant: Scalar[dtype=constant_dtype],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).LayoutType.rank]:
     """Computes the output shape for the `mo.pad.constant` graph op."""
     comptime assert type_of(padding).rank == 1, "padding must be rank 1"
     comptime assert (
         constant_dtype == type_of(input).dtype
     ), "constant dtype must match input dtype"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            pad_shape(
-                input.to_tile_tensor(),
-                padding.to_tile_tensor(),
-            )
-        )
+    return pad_shape(
+        input.to_tile_tensor(),
+        padding.to_tile_tensor(),
     )
 
 
@@ -386,16 +375,12 @@ struct PadRepeat:
 @extensibility.register_shape_function("mo.pad.repeat")
 def pad_repeat_shape(
     input: Some[TileTensorable], padding: Some[TileTensorable]
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).LayoutType.rank]:
     """Computes the output shape for the `mo.pad.repeat` graph op."""
     comptime assert type_of(padding).rank == 1, "padding must be rank 1"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            pad_shape(
-                input.to_tile_tensor(),
-                padding.to_tile_tensor(),
-            )
-        )
+    return pad_shape(
+        input.to_tile_tensor(),
+        padding.to_tile_tensor(),
     )
 
 
@@ -441,16 +426,12 @@ struct PadReflect:
 @extensibility.register_shape_function("mo.pad.reflect")
 def pad_reflect_shape(
     input: Some[TileTensorable], padding: Some[TileTensorable]
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).LayoutType.rank]:
     """Computes the output shape for the `mo.pad.reflect` graph op."""
     comptime assert type_of(padding).rank == 1, "padding must be rank 1"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            pad_shape(
-                input.to_tile_tensor(),
-                padding.to_tile_tensor(),
-            )
-        )
+    return pad_shape(
+        input.to_tile_tensor(),
+        padding.to_tile_tensor(),
     )
 
 
@@ -689,9 +670,9 @@ def _conv_gpu[
     filter_layout: StaticString,
     has_epilogue_fn: Bool,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    input: TileTensor[address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    input: TileTensor[address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
     strides: TileTensor,
     dilation: TileTensor,
     paddings: TileTensor,
@@ -847,22 +828,18 @@ def mo_conv_shape(
     dilations: Some[TileTensorable],
     paddings: Some[TileTensorable],
     num_groups: Scalar,
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).LayoutType.rank]:
     """Computes the output shape for the `mo.conv` graph op."""
     comptime assert type_of(strides).rank == 1, "strides must be rank 1"
     comptime assert type_of(dilations).rank == 1, "dilations must be rank 1"
     comptime assert type_of(paddings).rank == 1, "paddings must be rank 1"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            conv_shape(
-                input.to_tile_tensor(),
-                filter.to_tile_tensor(),
-                strides.to_tile_tensor(),
-                dilations.to_tile_tensor(),
-                paddings.to_tile_tensor(),
-                num_groups,
-            )
-        )
+    return conv_shape(
+        input.to_tile_tensor(),
+        filter.to_tile_tensor(),
+        strides.to_tile_tensor(),
+        dilations.to_tile_tensor(),
+        paddings.to_tile_tensor(),
+        num_groups,
     )
 
 
@@ -1057,9 +1034,9 @@ def _conv_transpose_cpu[
     filter_layout: StaticString,
     has_epilogue_fusion: Bool,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    input: TileTensor[mut=False, address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
     strides: TileTensor,
     dilation: TileTensor,
     paddings: TileTensor,
@@ -1381,7 +1358,7 @@ def mo_conv_transpose_shape(
     dilations: Some[TileTensorable],
     paddings: Some[TileTensorable],
     output_paddings: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).LayoutType.rank]:
     """Computes the output shape for the `mo.conv_transpose` graph op."""
     comptime assert type_of(strides).rank == 1, "strides must be rank 1"
     comptime assert type_of(dilations).rank == 1, "dilations must be rank 1"
@@ -1392,17 +1369,13 @@ def mo_conv_transpose_shape(
     comptime assert (
         type_of(filter).dtype == type_of(input).dtype
     ), "filter dtype must match input dtype"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            conv_transpose_shape(
-                input.to_tile_tensor(),
-                filter.to_tile_tensor().bitcast[type_of(input).dtype](),
-                strides.to_tile_tensor(),
-                dilations.to_tile_tensor(),
-                paddings.to_tile_tensor(),
-                output_paddings.to_tile_tensor(),
-            )
-        )
+    return conv_transpose_shape(
+        input.to_tile_tensor(),
+        filter.to_tile_tensor().bitcast[type_of(input).dtype](),
+        strides.to_tile_tensor(),
+        dilations.to_tile_tensor(),
+        paddings.to_tile_tensor(),
+        output_paddings.to_tile_tensor(),
     )
 
 
@@ -1464,7 +1437,9 @@ def pack_conv_filter_shape_fn[
     dilations: Coord,
     paddings: Coord,
     num_groups: Int,
-](filter_buf: Some[TileTensorable]) -> IndexList[type_of(filter_buf).rank + 1]:
+](filter_buf: Some[TileTensorable]) -> DynamicCoord[
+    .int, type_of(filter_buf).LayoutType.rank + 1
+]:
     """
     Compute the output shape of convolution filter packing.
 
@@ -1484,20 +1459,16 @@ def pack_conv_filter_shape_fn[
         The output shape.
     """
 
-    return rebind[IndexList[type_of(filter_buf).rank + 1]](
-        coord_to_index_list(
-            pack_filter_shape_conv[
-                type_of(filter_buf).dtype,
-                Coord[*input_shape.element_types](),
-                Coord[*filter_shape.element_types](),
-                Coord[*output_shape.element_types](),
-                Coord[*strides.element_types](),
-                Coord[*dilations.element_types](),
-                Coord[*paddings.element_types](),
-                num_groups,
-            ](filter_buf.to_tile_tensor())
-        )
-    )
+    return pack_filter_shape_conv[
+        type_of(filter_buf).dtype,
+        Coord[*input_shape.element_types](),
+        Coord[*filter_shape.element_types](),
+        Coord[*output_shape.element_types](),
+        Coord[*strides.element_types](),
+        Coord[*dilations.element_types](),
+        Coord[*paddings.element_types](),
+        num_groups,
+    ](filter_buf.to_tile_tensor())
 
 
 @extensibility.register("layout_transform_QRSCF_to_FQRSCf")

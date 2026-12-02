@@ -68,19 +68,6 @@ def _default_batch_distributed_buffers(
     )
 
 
-def _default_export_contract(
-    speculative: SpeculativeConfig,
-    draft_config: Any,
-    target_config: Any,
-    kv_params: Any,
-    input_types: Sequence[TensorType | BufferType],
-    structured_output: bool,
-) -> None:
-    """Returns no engine contract."""
-    del speculative, draft_config, target_config, kv_params
-    del input_types, structured_output
-
-
 def _default_check(
     speculative: SpeculativeConfig, structured_output: bool
 ) -> None:
@@ -302,11 +289,6 @@ class TargetAdapter:
     """Returns the per-device context lengths and the expert-parallel
     buffers the target's batch processor prepared."""
 
-    export_contract: Callable[..., Mapping[str, object] | None] = (
-        _default_export_contract
-    )
-    """Returns the record an engine checks the export's inputs against."""
-
     check: Callable[[SpeculativeConfig, bool], None] = _default_check
     """Raises if the target can't verify under the speculative config."""
 
@@ -322,6 +304,11 @@ class TargetAdapter:
     prepares_every_batch: bool = False
     """Whether the target's own batch processor prepares every batch of the
     pairing, as it does a distributed one."""
+
+    host_token_domain: bool = False
+    """Whether the fused graph takes its tokens, drafts and sampling
+    parameters on the host, for a target whose backend has no kernels for
+    the token bookkeeping between the verify and the draft."""
 
     verify_commits_long_rows: bool = False
     """Whether the target's verify commits a row longer than one token and

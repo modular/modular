@@ -107,11 +107,12 @@ def rows_without_proposals(
             column; the sequential driver does, the block driver does
             not, and each driver's flag must match its own form.
     """
+    batch_size = draft_tokens.shape[0]
     if padded:
         # The extra MAGIC column makes the reduction well-defined at K == 0.
         magic_token = ops.constant(MAGIC_DRAFT_TOKEN_ID, DType.int64, device)
         padded_drafts = ops.concat(
-            [draft_tokens, magic_token.broadcast_to(["batch_size", 1])],
+            [draft_tokens, magic_token.broadcast_to([batch_size, 1])],
             axis=1,
         )
         num_magic_tokens = ops.squeeze(
@@ -121,20 +122,18 @@ def rows_without_proposals(
         num_steps_plus_one = (
             _shape_to_scalar(num_steps, device, DType.int32) + 1
         )
-        return num_magic_tokens == num_steps_plus_one.broadcast_to(
-            ["batch_size"]
-        )
+        return num_magic_tokens == num_steps_plus_one.broadcast_to([batch_size])
     num_magic_tokens = ops.squeeze(
         ops.sum(
             (draft_tokens == MAGIC_DRAFT_TOKEN_ID)
             .cast(DType.int32)
-            .rebind(["batch_size", "num_steps"]),
+            .rebind([batch_size, num_steps]),
             axis=-1,
         ),
         axis=-1,
     )
     num_steps_i32 = _shape_to_scalar(num_steps, device, DType.int32)
-    return num_magic_tokens == num_steps_i32.broadcast_to(["batch_size"])
+    return num_magic_tokens == num_steps_i32.broadcast_to([batch_size])
 
 
 def select_verify_lengths(

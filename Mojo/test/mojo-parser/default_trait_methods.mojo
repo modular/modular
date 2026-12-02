@@ -228,3 +228,28 @@ struct UsingDefaultWithVariadicPack(DefaultWithVariadicPack, Movable where False
     # CHECK: kgen.conformance{{.*}}DefaultWithVariadicPack
     # CHECK-DAG: kgen.witness "variadic_method{{.*}}"
     pass
+
+
+# COM: Test that `Self` in the type of a default trait method's parameter is
+# COM: replaced with the conforming struct type in the synthesized wrapper.
+trait Generator:
+    comptime Output: Movable & Deinitable
+
+    def draw(self) -> Self.Output:
+        ...
+
+    def apply[
+        R: Movable & Deinitable, //, F: def(var Self.Output) -> R
+    ](self, f: F) -> R:
+        return f(self.draw())
+
+
+# CHECK-LABEL: lit.struct.decl @Just
+struct Just(Generator, Movable where False):
+    # CHECK: lit.fn @"apply[
+    # CHECK-SAME: <R: !AnyType_Deinitable_Movable, +, F: trait<@"##__mojo_closure__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!lit.ref<!RP, mut *[0,1]>>, #kgen.quote<!lit.ref<:!AnyType_Deinitable_Movable R, mut *[0,2]>>]
+    # CHECK: lit.call @default_trait_methods::@Generator::@"apply[
+    comptime Output = RP
+
+    def draw(self) -> RP:
+        return RP()

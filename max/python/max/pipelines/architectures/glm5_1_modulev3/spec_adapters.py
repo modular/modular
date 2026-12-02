@@ -35,6 +35,7 @@ from max.nn.common_layers.multi_latent_attention import (
 )
 from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.pipelines.lib.data_parallel import replica_mapping
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
@@ -59,7 +60,10 @@ from max.pipelines.speculative.spec_adapters import (
     HISPARSE_INPUTS,
     STAGE_BOUNDARY,
 )
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
 from max.tensor.sharding import (
@@ -67,7 +71,6 @@ from max.tensor.sharding import (
     DeviceMesh,
     Replicated,
     Sharded,
-    Unknown,
 )
 
 from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
@@ -117,13 +120,7 @@ def _kv_mapping(mesh: DeviceMesh, data_parallel_degree: int) -> DeviceMapping:
     """
     if data_parallel_degree == 1:
         return DeviceMapping.replicated(mesh)
-    return DeviceMapping(
-        mesh,
-        tuple(
-            Unknown() if name == DP else Replicated()
-            for name in mesh.axis_names
-        ),
-    )
+    return replica_mapping(mesh)
 
 
 def _replica_rows(mesh: DeviceMesh) -> DeviceMapping:
@@ -574,14 +571,6 @@ def check(speculative: SpeculativeConfig, structured_output: bool) -> None:
         )
 
 
-def _takes_prefill_rows(target_config: Any) -> bool:
-    """Returns whether the MTP verify commits a prefill row.
-
-    Attention that splits positions across ranks takes no prompt row.
-    """
-    return target_config.decode_context_parallel_degree <= 1
-
-
 def _per_row_layout_error(
     data_parallel_degree: int,
     hisparse: bool,
@@ -608,7 +597,10 @@ ADAPTER = TargetAdapter(
     hisparse_input_types=hisparse_input_types,
     check=check,
     sequential_proposer=sequential_proposer,
-    verify_takes_prefill_rows=_takes_prefill_rows,
+    # The whole-batch `.cp` route already takes a prompt row, and the
+    # split that makes a mixed step fast (K up to 7) commits one too,
+    # so the fused graph takes a prompt row at every degree.
+    verify_takes_prefill_rows=always_takes_prefill_rows,
     # The NextN head reads each position's successor token.
     successor_replay=True,
     # The NextN layer reads the final hidden states, the embedding and head

@@ -473,7 +473,7 @@ struct BlockwiseFP8TileWriter[
             MutAnyOrigin,
             # Shared memory is raw-pointer addressed so pin DefaultEngine.
             Engine=DefaultEngine[element_width=1],
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         c_tensor: TileTensor[
             mut=True, Self.c_type, LayoutType=c_tensor_layout, ...

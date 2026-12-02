@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """HAL Device — a device retrieved from a Driver."""
 
+from std.sys.info import CompilationTarget
 from . import Context, Driver
 from .plugin import (
     RawDriver,
@@ -31,54 +32,52 @@ from std.memory import (
 )
 from std.memory.arc_pointer import WeakPointer
 
-from ._machine import MachineDefinition, DeviceSpec
+from max.gpu.host.info import default_accelerator
+
 
 # Buffer size for string-valued device properties; must match
 # M_DRIVER_DEVICE_PROPERTY_MAX_LEN in SDK/include/HAL/M_driver_device.h.
 comptime _DEVICE_PROPERTY_MAX_LEN = 256
 
 
-def get_machine_definition() -> MachineDefinition:
-    comptime shared_def = MachineDefinition(private=())
-    return materialize[shared_def]()
-
-
 # TODO(Sawyer: Static Device Info, DRIV-4):
 # Does not currently handle multiple accelerator architectures, but stubbed
 # in anyway. This should pull from machine topo and actually use the `device_id`.
 @doc_hidden
-def get_device_spec[
-    device_id: Int64,
-    machine: MachineDefinition = get_machine_definition(),
-]() -> DeviceSpec:
+def get_device_spec[device_id: Int64]() -> type_of(default_accelerator()):
     # There isn't currently a way of telling the Mojo compiler
     # that multiple devices exist on the target machine.
     # To enable building out the stdlib constructs,
     # we map that down to assuming the device has an unbounded
     # number of accelerators with arch matching the value passed
     # to --target-accelerator.
-    comptime if device_id < 0:
-        comptime assert False, "Negative device indices are not supported"
-    elif len(machine.devices()) == 0:
-        comptime assert False, "Can't get device spec if no devices exist"
-    else:
-        # clamp the max idx so that for the default constructed
-        # case we get a spec for machines with N devices (now)
-        comptime idx = min(len(machine.devices()) - 1, Int(device_id))
-        return materialize[machine.devices()[idx].spec]()
+    comptime assert device_id >= 0, "Negative device indices are not supported"
+
+    return default_accelerator()
 
 
 @fieldwise_init
-struct Device[spec: DeviceSpec](Deinitable, Movable):
+struct Device[target: CompilationTarget](Deinitable, Movable):
     """A device retrieved from a Driver.
 
     Does not own the device handle — the plugin manages device lifetime
     internally. The Device is only valid while the parent Driver is alive.
 
     Parameters:
-        spec: The DeviceSpec that describes the architecture and other characteristics
-                of this device.
+        target: The compilation target of this device.
     """
+
+    # ===-------------------------------------------------------------------===#
+    # Comptime members
+    # ===-------------------------------------------------------------------===#
+
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
+
+    comptime Extensions = Self.MaxPlugin.HalHooks.extensions
+
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
 
     var _handle: DeviceHandle
     var _driver: ArcPointer[Driver]
@@ -86,15 +85,15 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
     var _self_ref: WeakPointer[Self]
     var id: Int64
 
-    comptime Extensions = MaxPluginForTarget[
-        DeviceSpec.target[Self.spec]()
-    ].HalHooks.extensions
-
     # SAFETY: this field is immutably shared across the HAL
     # object graph, and must not be mutated without
     # universal synchronization over an internally mutable
     # member or member set.
     var _extensions: Self.Extensions
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def _create(
@@ -105,7 +104,7 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
 
     @doc_hidden
     def __init__(
-        out self: Device[Self.spec], driver: Driver, id: Int64
+        out self: Device[Self.target], driver: Driver, id: Int64
     ) raises HALError:
         self.id = id
 
@@ -145,6 +144,10 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
 
         self._handle = device_handle.unsafe_assume_init()
 
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
+
     def extensions(
         imm self,
     ) -> ref[self._extensions] Self.Extensions:
@@ -158,8 +161,8 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
 
     def get_context(
         self,
-    ) raises HALError -> ArcPointer[Context[Self.spec]]:
-        return Context[Self.spec]._create(self)
+    ) raises HALError -> ArcPointer[Context[Self.target]]:
+        return Context[Self.target]._create(self)
 
     def get_attribute(self, attribute: Int32) raises HALError -> Int32:
         """Queries a numeric device attribute by its CUDA-style ID."""
@@ -214,7 +217,7 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
         var maybe_limit = self._raw[].get_optional_device_property[
             "max_queues_per_context", Int64
         ](self._handle)
-        guard case .Some(limit) = maybe_limit else:
+        guard case .some(limit) = maybe_limit else:
             return None
         return Int(limit)
 
@@ -224,7 +227,7 @@ struct Device[spec: DeviceSpec](Deinitable, Movable):
         var maybe_limit = self._raw[].get_optional_device_property[
             "max_contexts_per_device", Int64
         ](self._handle)
-        guard case .Some(limit) = maybe_limit else:
+        guard case .some(limit) = maybe_limit else:
             return None
         return Int(limit)
 

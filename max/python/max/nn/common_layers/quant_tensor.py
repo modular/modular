@@ -24,6 +24,7 @@ from max.driver import CPU, Device
 from max.dtype import DType
 from max.graph import DimLike, Shape
 from max.nn import Module
+from max.nn._weight_utils import new_parameter
 from max.nn.kernels import (
     mxfp4_dequant,
     mxfp8_dequant,
@@ -134,8 +135,8 @@ class FP8BlockTensor(_QuantizedWeight):
         rows, cols = int(shape[0]), int(shape[1])
         block_m, block_k = block_size
         return cls(
-            weight=Tensor.zeros((rows, cols), dtype=DType.float8_e4m3fn),
-            weight_scale_inv=Tensor.zeros(
+            weight=new_parameter((rows, cols), dtype=DType.float8_e4m3fn),
+            weight_scale_inv=new_parameter(
                 (_ceildiv(rows, block_m), _ceildiv(cols, block_k)),
                 dtype=DType.float32,
             ),
@@ -313,13 +314,13 @@ class NVFP4Tensor(_QuantizedWeight):
         rows, cols = int(shape[0]), int(shape[1])
         block_m, block_k = block_size
         return cls(
-            weight=Tensor.zeros((rows, cols // 2), dtype=DType.uint8),
-            weight_scale=Tensor.zeros(
+            weight=new_parameter((rows, cols // 2), dtype=DType.uint8),
+            weight_scale=new_parameter(
                 (_ceildiv(rows, block_m), _ceildiv(cols, block_k)),
                 dtype=DType.float8_e4m3fn,
             ),
-            weight_scale_2=Tensor.zeros((), dtype=DType.float32, device=CPU()),
-            input_scale=Tensor.zeros((), dtype=DType.float32, device=CPU()),
+            weight_scale_2=new_parameter((), dtype=DType.float32, device=CPU()),
+            input_scale=new_parameter((), dtype=DType.float32, device=CPU()),
             block_size=block_size,
         )
 
@@ -348,10 +349,10 @@ class NVFP4Tensor(_QuantizedWeight):
             else (num_experts,)
         )
         return cls(
-            weight=Tensor.zeros(
+            weight=new_parameter(
                 (num_experts, rows, cols // 2), dtype=DType.uint8, device=device
             ),
-            weight_scale=Tensor.zeros(
+            weight_scale=new_parameter(
                 (
                     num_experts,
                     _ceildiv(rows, block_m),
@@ -360,10 +361,10 @@ class NVFP4Tensor(_QuantizedWeight):
                 dtype=DType.float8_e4m3fn,
                 device=device,
             ),
-            weight_scale_2=Tensor.zeros(
+            weight_scale_2=new_parameter(
                 scalars, dtype=DType.float32, device=CPU()
             ),
-            input_scale=Tensor.zeros(
+            input_scale=new_parameter(
                 scalars, dtype=DType.float32, device=CPU()
             ),
             block_size=block_size,
@@ -641,11 +642,11 @@ class MXFP8Tensor(_QuantizedWeight):
         *lead, rows, cols = (int(d) for d in shape)
         block_m, block_k = block_size
         return cls(
-            weight=Tensor.zeros(
+            weight=new_parameter(
                 (*lead, rows, cols // cls.values_per_byte),
                 dtype=cls.storage_dtype,
             ),
-            weight_scale=Tensor.zeros(
+            weight_scale=new_parameter(
                 (*lead, _ceildiv(rows, block_m), _ceildiv(cols, block_k)),
                 dtype=cls.scale_dtype,
             ),
@@ -753,11 +754,11 @@ class MXFP4Tensor(_QuantizedWeight):
         *lead, rows, cols = (int(d) for d in shape)
         block_m, block_k = block_size
         return cls(
-            weight=Tensor.zeros(
+            weight=new_parameter(
                 (*lead, rows, cols // cls.values_per_byte),
                 dtype=cls.storage_dtype,
             ),
-            weight_scale=Tensor.zeros(
+            weight_scale=new_parameter(
                 (*lead, _ceildiv(rows, block_m), _ceildiv(cols, block_k)),
                 dtype=cls.scale_dtype,
             ),

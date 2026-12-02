@@ -174,7 +174,7 @@ def mkdtemp(
     ```
     """
     var final_dir: Path
-    if case .Some(dir) = dir:
+    if case .some(dir) = dir:
         final_dir = Path(dir)
     else:
         final_dir = Path(_get_default_tempdir())
@@ -228,13 +228,16 @@ def _rmtree(path: String, ignore_errors: Bool = False) raises:
 
     for file_or_dir in std.os.listdir(path):
         var curr_path = std.os.path.join(path, file_or_dir)
-        if std.os.path.isfile(curr_path):
+
+        # unlink path if the current path is a link or file
+        if std.os.path.islink(curr_path) or std.os.path.isfile(curr_path):
             try:
                 std.os.remove(curr_path)
             except e:
                 if not ignore_errors:
                     raise e
-            continue
+                continue
+        # recursively unlink all links or file in this directory
         if std.os.path.isdir(curr_path):
             try:
                 _rmtree(curr_path, ignore_errors)
@@ -404,7 +407,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         """
 
         var final_dir: String
-        if case .Some(dir) = dir:
+        if case .some(dir) = dir:
             final_dir = dir
         else:
             final_dir = _get_default_tempdir()
@@ -412,7 +415,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         self._delete = delete
         self.name = ""
 
-        if case .Some(name) = name:
+        if case .some(name) = name:
             self.name = name
         else:
             for _ in range(TMP_MAX):
@@ -479,7 +482,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         if self._delete:
             std.os.remove(self.name)
 
-    comptime _KgenNichedFieldName = "_file_handle".value
+    comptime _kgen_niched_field_name = "_file_handle".value
 
     def read(self, size: Int = -1) raises -> String:
         """Reads the data from the file.

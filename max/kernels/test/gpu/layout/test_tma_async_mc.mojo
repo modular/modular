@@ -58,7 +58,7 @@ def test_tma_mcast_load_kernel[
     var tma_multicast_mask = (1 << CLUSTER_N) - 1
 
     comptime __tile_layout = row_major[tileM, tileN]()
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         __tile_layout
     ).fill(10)
 
@@ -67,7 +67,7 @@ def test_tma_mcast_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     if thread_idx.x == 0:
@@ -197,7 +197,7 @@ def test_tma_sliced_multicast_load_kernel[
 
     var tma_multicast_mask = (1 << CLUSTER_N) - 1
 
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         row_major[tileM, tileN]()
     ).fill(10)
 
@@ -206,7 +206,7 @@ def test_tma_sliced_multicast_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     if thread_idx.x == 0:

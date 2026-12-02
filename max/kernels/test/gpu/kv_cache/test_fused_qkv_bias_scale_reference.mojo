@@ -78,8 +78,8 @@ def _check_case[
         KVCacheStaticParams(num_heads=1, head_size=H),
         PAGE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var hidden = HostDeviceTileTensor[input_dtype](
@@ -184,7 +184,7 @@ def _check_case[
         )
     else:
         comptime BiasType = TileTensor[
-            output_dtype, RowMajorLayout[Int64], ImmutAnyOrigin
+            output_dtype, RowMajorLayout[Int64], ImmAnyOrigin
         ]
         var maybe_bias: OptionalReg[BiasType] = None
         comptime if with_bias:

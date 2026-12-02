@@ -1396,7 +1396,7 @@ struct PythonObject(
         if opt:
             return opt.unsafe_take()
 
-        if case .Some(func_name) = func:
+        if case .some(func_name) = func:
             raise Error(
                 String.format(
                     (

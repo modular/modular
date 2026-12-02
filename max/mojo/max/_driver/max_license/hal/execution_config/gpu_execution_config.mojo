@@ -13,17 +13,22 @@
 """Placeholder configuration to start to prototype the API with."""
 
 from max.gpu.host import (
-    ExecutionConfig,
     BlockExecutionConfig,
     ClusterExecutionConfig,
     ConstantMemoryMapping,
     Dim,
+    ExecutionConfig,
     GridBlockExecutionConfig,
     LaunchAttribute,
     NearComputeGeneralPurposeScratchpadExecutionConfig,
 )
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 from . import ConstantMemoryMappingExecutionConfig
+
+
+# ===-----------------------------------------------------------------------===#
+# GPUExecutionConfiguration
+# ===-----------------------------------------------------------------------===#
 
 
 struct GPUExecutionConfiguration[
@@ -60,6 +65,10 @@ struct GPUExecutionConfiguration[
             `ConstantMemoryMappingExecutionConfig`.
     """
 
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     var grid_dim: Dim
     var block_dim: Dim
     var cluster_dim: Dim if Self.has_cluster_dim else NoneType
@@ -71,8 +80,13 @@ struct GPUExecutionConfiguration[
         List[ConstantMemoryMapping] if Self.has_constant_memory else NoneType
     )
 
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
+
     def __init__(
         out self,
+        *,
         var grid_dim: Dim,
         var block_dim: Dim,
         var shared_mem_bytes: Int = 0,
@@ -94,17 +108,39 @@ struct GPUExecutionConfiguration[
         else:
             self.constant_memory = None
 
+    def __init__(out self, *, block_dim: Dim):
+        """Initializes the execution config with the given block dimensions.
+
+        Args:
+            block_dim: The block dimensions as a `Dim` value.
+        """
+        self = Self(grid_dim=Dim(1, 1, 1), block_dim=block_dim)
+
     def __init__(
         out self,
         *,
         var grid_dim: Dim,
         var block_dim: Dim,
-        var cluster_dim: Dim,
         var shared_mem_bytes: Int = 0,
-    ) where Self.has_cluster_dim:
-        """The 'all members' constructor with a cluster dimension."""
-        self = Self(grid_dim, block_dim, shared_mem_bytes)
-        self.cluster_dim = cluster_dim
+        var attributes: List[LaunchAttribute],
+    ) where Self.has_launch_attributes:
+        """Creates a configuration with launch attributes.
+
+        Args:
+            grid_dim: The grid dimensions.
+            block_dim: The block dimensions.
+            shared_mem_bytes: The dynamic shared memory per thread block, in
+                bytes.
+            attributes: The launch attributes, for example the result of
+                `pdl_launch_attributes()`. A cluster dimension isn't allowed
+                here; a launch with one raises.
+        """
+        self = Self(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            shared_mem_bytes=shared_mem_bytes,
+        )
+        self.attributes = attributes^
 
     def __init__(out self, *, cluster_dim: Dim) where Self.has_cluster_dim:
         """Initializes the execution config with the given cluster dimensions.
@@ -115,13 +151,70 @@ struct GPUExecutionConfiguration[
         self = Self(grid_dim=Dim(1, 1, 1), block_dim=Dim(1, 1, 1))
         self.cluster_dim = cluster_dim
 
-    def __init__(out self, *, block_dim: Dim):
-        """Initializes the execution config with the given block dimensions.
+    def __init__(
+        out self,
+        *,
+        var grid_dim: Dim,
+        var block_dim: Dim,
+        var cluster_dim: Dim,
+        var shared_mem_bytes: Int = 0,
+    ) where Self.has_cluster_dim:
+        """The 'all members' constructor with a cluster dimension."""
+        self = Self(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            shared_mem_bytes=shared_mem_bytes,
+        )
+        self.cluster_dim = cluster_dim
+
+    def __init__(
+        out self,
+        *,
+        var grid_dim: Dim,
+        var block_dim: Dim,
+        var cluster_dim: Dim,
+        var shared_mem_bytes: Int = 0,
+        var attributes: List[LaunchAttribute],
+    ) where Self.has_cluster_dim and Self.has_launch_attributes:
+        """Creates a cluster configuration with launch attributes.
 
         Args:
-            block_dim: The block dimensions as a `Dim` value.
+            grid_dim: The grid dimensions.
+            block_dim: The block dimensions.
+            cluster_dim: The cluster dimensions.
+            shared_mem_bytes: The dynamic shared memory per thread block, in
+                bytes.
+            attributes: The launch attributes, for example the result of
+                `pdl_launch_attributes()`. A cluster dimension isn't allowed
+                here; a launch with one raises.
         """
-        self = Self(grid_dim=Dim(1, 1, 1), block_dim=block_dim)
+        self = Self(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+        )
+        self.cluster_dim = cluster_dim
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
+
+    def get_grid_dim(self) -> Dim:
+        """Gets the grid dimensions for the kernel launch.
+
+        Returns:
+            The grid dimensions as a `Dim` value.
+        """
+        return self.grid_dim
+
+    def set_grid_dim(mut self, var grid_dim: Dim):
+        """Sets the grid dimensions for the kernel launch.
+
+        Args:
+            grid_dim: The grid dimensions as a `Dim` value.
+        """
+        self.grid_dim = grid_dim
 
     def get_block_dim(self) -> Dim:
         """Gets the block dimensions for the kernel launch.
@@ -139,30 +232,25 @@ struct GPUExecutionConfiguration[
         """
         self.block_dim = block_dim
 
-    def __init__(out self, *, grid_dim: Dim, block_dim: Dim):
-        """Initializes the execution config with the given grid and block dimensions.
-
-        Args:
-            grid_dim: The grid dimensions as a `Dim` value.
-            block_dim: The block dimensions as a `Dim` value.
-        """
-        self = Self(grid_dim=grid_dim, block_dim=block_dim, shared_mem_bytes=0)
-
-    def get_grid_dim(self) -> Dim:
-        """Gets the grid dimensions for the kernel launch.
+    def get_near_compute_scratchpad_usage(self) -> Int:
+        """Gets the near-compute scratchpad usage configuration.
 
         Returns:
-            The grid dimensions as a `Dim` value.
+            The amount of scratchpad used in bytes.
         """
-        return self.grid_dim
+        return self.shared_mem_bytes
 
-    def set_grid_dim(mut self, var grid_dim: Dim):
-        """Sets the grid dimensions for the kernel launch.
+    def set_near_compute_scratchpad_usage(mut self, var usage: Int):
+        """Sets the near-compute scratchpad usage configuration.
 
         Args:
-            grid_dim: The grid dimensions as a `Dim` value.
+            usage: The amount of scratchpad to use in bytes.
         """
-        self.grid_dim = grid_dim
+        self.shared_mem_bytes = usage
+
+    # ===-------------------------------------------------------------------===#
+    # Conditional methods
+    # ===-------------------------------------------------------------------===#
 
     def get_cluster_dim(self) -> Dim where Self.has_cluster_dim:
         """Gets the cluster dimensions for the kernel launch.
@@ -181,22 +269,6 @@ struct GPUExecutionConfiguration[
             cluster_dim: The cluster dimensions as a `Dim` value.
         """
         self.cluster_dim = cluster_dim
-
-    def get_near_compute_scratchpad_usage(self) -> Int:
-        """Gets the near-compute scratchpad usage configuration.
-
-        Returns:
-            The amount of scratchpad used in bytes.
-        """
-        return self.shared_mem_bytes
-
-    def set_near_compute_scratchpad_usage(mut self, var usage: Int):
-        """Sets the near-compute scratchpad usage configuration.
-
-        Args:
-            usage: The amount of scratchpad to use in bytes.
-        """
-        self.shared_mem_bytes = usage
 
     def get_launch_attributes[
         o: ImmOrigin

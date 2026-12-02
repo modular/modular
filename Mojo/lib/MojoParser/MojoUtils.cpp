@@ -145,7 +145,11 @@ CValue LIT::getFunctionArgumentValue(Value bbArg, ArgConvention convention) {
   return CValue::getMValueForRef(bbArg);
 }
 
-void LIT::markRegionUnreachable(Region *deadRegion, Location unreachableLoc) {
+void LIT::markRegionUnreachable(Region *deadRegion, Location unreachableLoc,
+                                RaiseContext *raiseContext) {
+  if (raiseContext)
+    raiseContext->forgetRaiseSitesIn(*deadRegion);
+
   // Erase bottom up to avoid deleting an op while something uses its results.
   for (Operation &op :
        llvm::make_early_inc_range(llvm::reverse(deadRegion->front()))) {

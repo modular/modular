@@ -36,7 +36,6 @@ from typing import Any, TypeVar
 from max import tree
 from max.driver import Buffer, Device
 from max.graph import BufferType, TensorType, Value
-from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.legacy.layer import Module
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
@@ -68,11 +67,11 @@ __all__ = [
     "ep_input_tree",
     "ep_input_types",
     "ep_tail",
-    "export_contract",
     "extra",
     "fold_index_glue",
     "has_adapter",
     "hisparse_input_types",
+    "host_token_domain",
     "per_row_verify_layout_error",
     "per_row_verify_route_error",
     "prepares_every_batch",
@@ -104,7 +103,6 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     "DeepseekV3ForCausalLM": ".deepseekV3.spec_adapters",
     "DeepseekV4ForCausalLM": ".deepseekV4.spec_adapters",
     "DeepseekV41ForCausalLM": ".deepseekV41.spec_adapters",
-    "DeepseekV41ForCausalLM_ModuleV3": ".deepseekV41_modulev3.spec_adapters",
     "Gemma4ForConditionalGeneration": ".gemma4.spec_adapters",
     "Gemma4ForConditionalGeneration_ModuleV3": ".gemma4_modulev3.spec_adapters",
     "Gemma4UnifiedForConditionalGeneration": ".gemma4.spec_adapters",
@@ -118,9 +116,7 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     "HYV4ForCausalLM_ModuleV3": ".hy_v4.spec_adapters",
     "HYV4VLForConditionalGeneration_ModuleV3": ".hy_v4.vl_spec_adapters",
     "Inkling2ForConditionalGeneration_ModuleV3": ".inkling2.spec_adapters",
-    "InklingForConditionalGeneration_ModuleV3": (
-        ".inkling_modulev3.spec_adapters"
-    ),
+    "InklingForConditionalGeneration": ".inkling.spec_adapters",
     "KimiK25ForConditionalGeneration": ".kimik2_5.spec_adapters",
     "KimiK3ForConditionalGeneration_ModuleV3": (
         ".kimi_k3_modulev3.dspark.spec_adapters"
@@ -263,31 +259,6 @@ def batch_distributed_buffers(
     return _adapter(target_arch).batch_distributed_buffers(target_inputs)
 
 
-def export_contract(
-    target_arch: str,
-    speculative: SpeculativeConfig,
-    draft_config: Any,
-    target_config: Any,
-    kv_params: MultiKVCacheParams,
-    input_types: Sequence[TensorType | BufferType],
-    structured_output: bool,
-) -> Mapping[str, object] | None:
-    """Returns the record a fused-graph engine checks its inputs against.
-
-    Only a target whose engine keeps such a record has one.
-
-    An exporter writes it to the graph's sidecar.
-    """
-    return _adapter(target_arch).export_contract(
-        speculative,
-        draft_config,
-        target_config,
-        kv_params,
-        input_types,
-        structured_output,
-    )
-
-
 def speculates_on_last_stage(target_arch: str, method: str) -> bool:
     """Returns whether ``method`` builds as the last pipeline stage.
 
@@ -318,6 +289,14 @@ def fold_index_glue(target_arch: str) -> bool:
     whole-tensor op chains.
     """
     return _adapter(target_arch).fold_index_glue
+
+
+def host_token_domain(target_arch: str) -> bool:
+    """Returns whether the target's fused graph takes its tokens on the host.
+
+    Its drafts and sampling parameters go with them.
+    """
+    return _adapter(target_arch).host_token_domain
 
 
 def prepares_every_batch(target_arch: str) -> bool:

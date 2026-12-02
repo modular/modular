@@ -575,6 +575,29 @@ StringRef SpecialFunctionInfo::getCanonicalSpelling(StringRef name) {
   return name == "__del__" ? "__deinit__" : name;
 }
 
+StringRef SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind kind) {
+  switch (kind) {
+  case SpecialFunctionKind::kDeinit:
+    return "__unsafe_is_trivially_deinitable";
+  case SpecialFunctionKind::kMoveCtor:
+    return "__unsafe_is_trivially_movable";
+  case SpecialFunctionKind::kCopyCtor:
+    return "__unsafe_is_trivially_copyable";
+  default:
+    llvm_unreachable("special function has no triviality flag");
+  }
+}
+
+SpecialFunctionKind
+SpecialFunctionInfo::lookupIsTrivialFlagKind(StringRef name) {
+  for (SpecialFunctionKind kind :
+       {SpecialFunctionKind::kDeinit, SpecialFunctionKind::kMoveCtor,
+        SpecialFunctionKind::kCopyCtor})
+    if (name == getIsTrivialFlagName(kind))
+      return kind;
+  return SpecialFunctionKind::kNormal;
+}
+
 /// If this is a special function like __init__ return the enum that
 /// identifies it, otherwise return kNormal.
 const SpecialFunctionInfo &SpecialFunctionInfo::get(SpecialFunctionKind kind) {
@@ -703,10 +726,11 @@ static ParseResult parseLITFunctionSignature(
   }
   bool definesInteriorOrigins =
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
-  bool isUnsafeNestedOriginsReadOnly =
-      succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity"));
-  bool isEnforcedNestedOriginsReadOnly =
-      succeeded(p.parseOptionalKeyword("nested_origins_read_only"));
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
+  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
+    nestedOriginAccess = NestedOriginAccess::ReadOnly;
+  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
+    nestedOriginAccess = NestedOriginAccess::ReadNone;
 
   SmallVector<ParamDeclAttr> originDecls;
   auto parseOriginDecl = [&]() -> ParseResult {
@@ -797,8 +821,7 @@ static ParseResult parseLITFunctionSignature(
                        /*bodyConstraints=*/{});
   auto metadata = FnOriginMetadataAttr::get(
       p.getContext(), originDecls.size(), captureOrigins,
-      definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-      isEnforcedNestedOriginsReadOnly, accessSets);
+      definesInteriorOrigins, nestedOriginAccess, accessSets);
   signature = FuncTypeGeneratorType::remapToFuncTypeGenerator(
       params, functionType, argConventions, effects, metadata, paramListAttr,
       [&] { return p.emitError(startLoc); }, pogList);
@@ -833,16 +856,12 @@ static void printLITFunctionSignature(OpAsmPrinter &p, Region *region,
   auto originData = signature.getFnOriginMetadata();
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  if (originData.getIsUnsafeNestedOriginsReadOnly()) {
+  if (originData.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
     if (signature.getDefinesInteriorOrigins())
       p << ' ';
-    p << "no_nested_origin_exclusivity";
-  }
-  if (originData.getIsEnforcedNestedOriginsReadOnly()) {
-    if (signature.getDefinesInteriorOrigins() ||
-        originData.getIsUnsafeNestedOriginsReadOnly())
-      p << ' ';
-    p << "nested_origins_read_only";
+    p << (originData.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
+              ? "no_nested_origin_exclusivity"
+              : "no_nested_origin_access");
   }
 
   ParameterEvaluator evaluator;
@@ -2746,7 +2765,9 @@ RefPackExtractOp::inferReturnTypes(MLIRContext *context,
   // type list.  Extract the element from the type list.
   auto typeAttr = ParamListGetAttr::get(refPackTy.getVariadic(), indexAttr);
   Type type = ParamType::get(typeAttr);
-  inferredReturnTypes.push_back(refPackTy.getElementRefTypeFor(type));
+  auto origin = OriginElementAttr::get(refPackTy.getOrigin(), indexAttr);
+  inferredReturnTypes.push_back(
+      RefType::get(type, origin, refPackTy.getAddressSpace()));
   return success();
 }
 

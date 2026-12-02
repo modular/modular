@@ -249,7 +249,7 @@ def fa4_load[
         KVLUTType.dtype,
         type_of(tt_row_major[q_elements]()),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     var kv_head_idx: UInt32
@@ -303,7 +303,7 @@ def fa4_load[
         eviction_policy: CacheEviction = q_default_eviction,
     ](
         smem_dst: QType,
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         depth_idx: UInt32 = 0,
     ) {imm}:
         """Issue Q TMA elect-predicated on `e`. Caller no longer needs

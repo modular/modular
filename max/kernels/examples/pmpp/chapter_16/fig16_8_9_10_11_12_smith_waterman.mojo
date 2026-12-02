@@ -80,7 +80,7 @@ def sw_kernel_square(
     var d = Int(d_dev)
     var tile_width = Int(tile_width_dev)
     # Allocate shared memory for tile
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var swTile_storage = Array[Int32, MAX_TILE_WIDTH * MAX_TILE_WIDTH](
         uninitialized=True
     )

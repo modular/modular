@@ -319,8 +319,8 @@ def update_frequency_data_kernel[
         # Search for the new token in the frequency data. Accumulate match and
         # padding candidates over the whole row, then reduce once, so a wide row
         # pays for two block collectives total instead of two per chunk.
-        var target_token_idx = Int32.MIN_FINITE
-        var padding_token_idx = Int32.MAX_FINITE
+        var target_token_idx = Int32.min_finite
+        var padding_token_idx = Int32.max_finite
         for scan_idx in range(num_scans):
             var tok_idx = tok_start + (
                 (tid + scan_idx * block_size) * simd_width
@@ -332,15 +332,15 @@ def update_frequency_data_kernel[
                 if tok_idx + i < tok_end:
                     val[i] = compressed_frequency_data[tok_idx + i, 0][0]
                 else:
-                    val[i] = Int32.MAX_FINITE
+                    val[i] = Int32.max_finite
 
             var if_found = val.eq(new_token).select(
                 iota[.int32, simd_width](Int32(tok_idx)),
-                SIMD[.int32, simd_width](Int32.MIN_FINITE),
+                SIMD[.int32, simd_width](Int32.min_finite),
             )
             var first_padding_idx = val.eq(PADDING_TOKEN).select(
                 iota[.int32, simd_width](Int32(tok_idx)),
-                SIMD[.int32, simd_width](Int32.MAX_FINITE),
+                SIMD[.int32, simd_width](Int32.max_finite),
             )
 
             target_token_idx = max(target_token_idx, if_found.reduce_max())
@@ -355,12 +355,12 @@ def update_frequency_data_kernel[
             padding_token_idx
         )
 
-        if target_token_idx != Int32.MIN_FINITE:
+        if target_token_idx != Int32.min_finite:
             # we found the target token, update the frequency data
             if tid == 0:
                 compressed_frequency_data[Int(target_token_idx), 1] += 1
             return
-        elif padding_token_idx != Int32.MAX_FINITE:
+        elif padding_token_idx != Int32.max_finite:
             # we don't find the target token, but we found a padding token
             if tid == 0:
                 var tidx = Int(padding_token_idx)
@@ -376,12 +376,12 @@ def update_frequency_data[
     //,
 ](
     compressed_frequency_data: TileTensor[
-        mut=True, .int32, address_space=.GENERIC, ...
+        mut=True, .int32, address_space=.generic, ...
     ],
     frequency_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    new_tokens: TileTensor[mut=False, token_type, address_space=.GENERIC, ...],
+    new_tokens: TileTensor[mut=False, token_type, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """

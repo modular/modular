@@ -198,7 +198,7 @@ def bench_allgather[
 
     # Build TileTensor arrays for allgather.
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(lengths[0])), ImmutAnyOrigin
+        dtype, type_of(row_major(lengths[0])), ImmAnyOrigin
     ]
     var tt_in = Array[InTileType, ngpus](uninitialized=True)
 

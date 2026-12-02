@@ -1288,6 +1288,15 @@ def test_comptime_materialize():
   # expected-note @below {{the type contains an origin referring to a compile-time value}}
   var use_bad = bad
 
+comptime comptime_list: List[Int] = [10, 20, 30]
+
+# MOCO-5061 - An interior origin of comptime memory is comptime memory.
+def test_comptime_materialize_interior():
+  comptime span = comptime_list[0:2]
+  # expected-error @below {{cannot materialize compile-time value of type 'Span[Int, origin_of(ComptimeOrigin["element"])]' to a runtime value}}
+  # expected-note @below {{the type contains an origin referring to a compile-time value}}
+  var use_span = span
+
 struct BoolParam[value: Bool](Movable where False):
   pass
 

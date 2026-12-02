@@ -1,7 +1,6 @@
-# Model bring-up test review
+# Model PR test review
 
 ## Read first
 
-- `.agents/skills/model-bringup/SKILL.md` and its
-  `references/idiomatic-bringup.md`. Flag every violation of their rules,
-  citing the rule.
+- `max/python/max/pipelines/architectures/REVIEW.md`. Apply its rules to
+  these tests.

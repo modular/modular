@@ -505,7 +505,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @doc_hidden
     def __init__(
-        out self: StringSpan[ImmutAnyOrigin],
+        out self: StringSpan[ImmAnyOrigin],
         *,
         unsafe_borrowed_obj: PythonObject,
     ) raises:
@@ -528,7 +528,7 @@ struct StringSpan[origin: ImmOrigin](
         except:
             raise cpython.get_error()
 
-    comptime _KgenNichedFieldName = "_slice".value
+    comptime _kgen_niched_field_name = "_slice".value
 
     comptime ConversionToPythonErrorType = Error
     """The error type raised if conversion to a PythonObject fails."""
@@ -566,12 +566,7 @@ struct StringSpan[origin: ImmOrigin](
     def __len__(self) -> Int:
         ...
 
-    # This decorator informs the compiler that indirect address spaces are not
-    # dereferenced by the method.
-    # TODO: replace with a safe model that checks the body of the method for
-    # accesses to the origin.
-    @__nested_origins_read_only
-    def __eq__(self, rhs_same: Self) -> Bool:
+    def __eq__(self, rhs_same: Self) -> Bool __accesses(imm Self.origin):
         """Verify if a `StringSpan` is equal to another `StringSpan` with the
         same origin.
 
@@ -605,12 +600,7 @@ struct StringSpan[origin: ImmOrigin](
         """
         return self == StaticString(rhs)
 
-    # This decorator informs the compiler that indirect address spaces are not
-    # dereferenced by the method.
-    # TODO: replace with a safe model that checks the body of the method for
-    # accesses to the origin.
-    @__nested_origins_read_only
-    def __eq__(self, rhs: StringSpan) -> Bool:
+    def __eq__(self, rhs: StringSpan) -> Bool __accesses(imm Self.origin):
         """Verify if a `StringSpan` is equal to another `StringSpan`.
 
         Args:
@@ -630,8 +620,7 @@ struct StringSpan[origin: ImmOrigin](
             return True
         return unsafe_memcmp(s_ptr, rhs_ptr, s_len) == 0
 
-    @__nested_origins_read_only
-    def __ne__(self, rhs_same: Self) -> Bool:
+    def __ne__(self, rhs_same: Self) -> Bool __accesses(imm Self.origin):
         """Verify if a `StringSpan` is not equal to another `StringSpan` with
         the same origin.
 
@@ -644,9 +633,8 @@ struct StringSpan[origin: ImmOrigin](
         """
         return Self.__ne__(self, rhs=rhs_same)
 
-    @__nested_origins_read_only
     @inline(.always)
-    def __ne__(self, rhs: StringSpan) -> Bool:
+    def __ne__(self, rhs: StringSpan) -> Bool __accesses(imm Self.origin):
         """Verify if span is not equal to another `StringSpan`.
 
         Args:
@@ -906,7 +894,7 @@ struct StringSpan[origin: ImmOrigin](
         var start_bytes = total_bytes - iter.remaining_byte_length()
 
         var end_bytes = total_bytes
-        if case .Some(end_idx) = end_opt:
+        if case .some(end_idx) = end_opt:
             while i < end_idx:
                 if not iter.next():
                     _ = check_slice_bounds(grapheme, i)
@@ -1096,7 +1084,7 @@ struct StringSpan[origin: ImmOrigin](
         var current_pos = 0
 
         for _ in range(occurrences):
-            guard case .Some(idx) = self.find(old, current_pos) else:
+            guard case .some(idx) = self.find(old, current_pos) else:
                 assert False, "expected to find occurrence during find"
                 break
 
@@ -1497,7 +1485,7 @@ struct StringSpan[origin: ImmOrigin](
         var iter = self.graphemes()
         var split_bytes = 0
         for _ in range(n):
-            if case .Some(g) = iter.next():
+            if case .some(g) = iter.next():
                 split_bytes += g.byte_length()
             else:
                 break
@@ -1854,7 +1842,7 @@ struct StringSpan[origin: ImmOrigin](
         print(text.find("l", start=4))  # 4
         print(text.find("xyz"))  # None
 
-        if case .Some(index) = text.find(","):
+        if case .some(index) = text.find(","):
             print(text[byte=:index])  # héllo
         ```
         """
@@ -1875,7 +1863,7 @@ struct StringSpan[origin: ImmOrigin](
 
         var haystack = self.as_bytes()[start_byte:]
 
-        guard case .Some(loc) = _memmem(
+        guard case .some(loc) = _memmem(
             haystack.as_imm(),
             substr.as_bytes().as_imm(),
         ) else:
@@ -1903,7 +1891,7 @@ struct StringSpan[origin: ImmOrigin](
         print(path.rfind("."))  # 16
         print(path.rfind(":"))  # None
 
-        if case .Some(index) = path.rfind("/"):
+        if case .some(index) = path.rfind("/"):
             print(path[byte=index + 1 :])  # notes.txt
         ```
         """
@@ -1923,7 +1911,7 @@ struct StringSpan[origin: ImmOrigin](
         )
         var haystack = self.as_bytes()[start_byte:]
 
-        guard case .Some(loc) = _memrmem(
+        guard case .some(loc) = _memrmem(
             haystack,
             substr.as_bytes(),
         ) else:
@@ -2252,7 +2240,7 @@ struct StringSpan[origin: ImmOrigin](
         var res = 0
         var offset = 0
 
-        while case .Some(pos) = self.find(substr, offset):
+        while case .some(pos) = self.find(substr, offset):
             res += 1
             offset = pos + substr.byte_length()
 
@@ -2639,7 +2627,7 @@ def _affix_matches[
     var start_byte = _normalize_affix_bound(start, length)
     if end == -1:
         var affix_length = affix.byte_length()
-        # Subtract, don't add: the sum overflows near `Int.MAX`.
+        # Subtract, don't add: the sum overflows near `Int.max`.
         if start_byte > length - affix_length:
             return False
         if affix_length == 0:
@@ -2673,7 +2661,7 @@ def _affix_matches[
 
 
 @inline(.always)
-def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.MAX) -> Int:
+def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.max) -> Int:
     """Get the length of a null-terminated string from a pointer.
 
     Args:

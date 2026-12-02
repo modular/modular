@@ -508,21 +508,21 @@ __extension SM100MLA:
                     max_seq_len.as_uint32(),
                     ragged_tma_store,
                     NullPointer[Self.output_dtype](),
-                    NonNullPointer[config.scale_dtype, AddressSpace.SHARED](
+                    NonNullPointer[config.scale_dtype, AddressSpace.shared](
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
-                                address_space=.SHARED,
+                                ImmAnyOrigin,
+                                address_space=.shared,
                             ]
                         ](q_scale_smem)
                     ),
-                    NonNullPointer[config.scale_dtype, AddressSpace.SHARED](
+                    NonNullPointer[config.scale_dtype, AddressSpace.shared](
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
-                                address_space=.SHARED,
+                                ImmAnyOrigin,
+                                address_space=.shared,
                             ]
                         ](k_scale_smem)
                     ),
@@ -694,13 +694,13 @@ __extension SM100MLA:
             Self.KVLUTType.dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
         comptime RopeMemTensorLT[elems: Int] = TileTensor[
             config.rope_gmem_dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
         comptime q_nope_elems = type_of(q_nope_tma_op).tile_shape.element_types[
             0
@@ -726,7 +726,7 @@ __extension SM100MLA:
             config.scale_dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
         comptime q_scale_elems_tma = type_of(
             q_scale_tma_op
@@ -886,7 +886,7 @@ __extension SM100MLA:
             Self.KRopeType.dtype,
             type_of(tt_row_major[k_rope_sub_elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
 
         # K_rope shared closure. Bytes are accounted by the caller on
@@ -1972,15 +1972,15 @@ def mla_sm100_prefill_per_token_scale[
     _ndbuffer_mha_operand: Bool,
     v_depth: Int = -1,
 ](
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
-    q_nope: TileTensor[q_dtype, address_space=.GENERIC, ...],
-    q_rope: TileTensor[rope_dtype, address_space=.GENERIC, ...],
-    q_scale: TileTensor[scale_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
+    q_nope: TileTensor[q_dtype, address_space=.generic, ...],
+    q_rope: TileTensor[rope_dtype, address_space=.generic, ...],
+    q_scale: TileTensor[scale_dtype, address_space=.generic, ...],
     k_nope: KType,
     k_rope: KRopeType,
     v: VType,
     mask_functor: MaskType,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,

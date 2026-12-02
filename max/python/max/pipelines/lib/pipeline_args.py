@@ -532,8 +532,9 @@ class PipelineArgs(ConfigFileModel):
     targets: list[str] = Field(
         default_factory=list,
         description=(
-            "Tensor-name regexes of the linears to quantize (repeatable). "
-            "Required when ``quantization_format`` is set."
+            "Regexes searched for in each linear layer's module path, such as "
+            "``language_model.layers.0.mlp.down_proj``. Matching layers are "
+            "quantized. Required when ``quantization_format`` is set."
         ),
     )
 

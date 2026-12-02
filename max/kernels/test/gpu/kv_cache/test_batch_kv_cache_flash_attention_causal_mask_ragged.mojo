@@ -203,7 +203,7 @@ def execute_ragged_flash_attention[
     var valid_lengths_tensor = valid_lengths_managed.device_tensor()
 
     comptime Collection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
     var kv_collection_device = Collection(
         kv_block.device_tensor().as_unsafe_any_origin(),

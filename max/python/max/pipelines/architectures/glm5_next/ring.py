@@ -30,7 +30,7 @@ forward over the accepted prefix alone."""
 
 
 COMPILED_RING_LENS = (2, 4, 8)
-"""Ring lengths the ring kernels are compiled for."""
+"""Ring lengths the KDA ring kernels are compiled for."""
 
 
 _RING_RECORD_ALIGN = 32
@@ -55,7 +55,7 @@ def ring_len_for_window(window: int) -> int:
             return compiled
     raise ValueError(
         f"a {window}-token verify window needs a ring longer than any the "
-        f"gated-delta ring kernels are compiled for ({COMPILED_RING_LENS}); "
+        f"KDA ring kernels are compiled for ({COMPILED_RING_LENS}); "
         "add the length to both the kernel dispatch and COMPILED_RING_LENS"
     )
 

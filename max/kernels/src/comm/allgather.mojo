@@ -232,7 +232,7 @@ def _allgather_naive[
         device_buffers.append(
             DeviceBuffer(
                 rctx,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     input_buffers[i].ptr
                 ),
                 input_buffers[i].num_elements(),
@@ -294,7 +294,7 @@ def _allgather_p2p_kernel[
     var _my_rank = Int(my_rank)
     var my_sig = rank_sigs[_my_rank]
 
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var src_ptrs_rr = Array[_, ngpus](
         fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: rebind[SrcPtrType](
             src_tensors[circular_add[ngpus](_my_rank, i)].ptr
@@ -411,7 +411,7 @@ def _allgather_tma_kernel[
     var my_sig = rank_sigs[_my_rank]
 
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var mbar_base = smem_base.unsafe_offset(
         NUM_WARPS * BYTES_PER_COPY
@@ -431,12 +431,12 @@ def _allgather_tma_kernel[
     var src_g = (
         src_tensors[my_src_idx]
         .ptr.unsafe_bitcast[UInt8]()
-        .unsafe_address_space_cast[.GLOBAL]()
+        .unsafe_address_space_cast[.global]()
     )
     var dst_g = (
         outputs[my_src_idx]
         .unsafe_bitcast[UInt8]()
-        .unsafe_address_space_cast[.GLOBAL]()
+        .unsafe_address_space_cast[.global]()
     )
     var nbytes = Int(lengths[my_src_idx]) * size_of[dtype]()
     var smem = smem_base.unsafe_offset(warp * BYTES_PER_COPY)

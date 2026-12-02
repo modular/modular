@@ -226,7 +226,7 @@ struct BufferPlanState[
         comptime if not Self.enable_sharing:
             return
 
-        var best_size = Int.MAX
+        var best_size = Int.max
 
         for block_idx in range(len(self.blocks)):
             if (

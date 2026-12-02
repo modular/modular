@@ -11,11 +11,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
 from std.ffi import _DLHandle
 
 from ..buffer import Buffer
-from ..device import DeviceSpec
 from ..plugin import RawDriver
 from ..plugins import (
     ContextHandle,
@@ -98,7 +98,7 @@ trait SupportsPeerAccessV1(Deinitable, Movable):
         device: Pointer[DeviceHandle.T, device_origin],
         peer: Pointer[DeviceHandle.T, peer_origin],
     ) raises HALError -> Bool:
-        if case .Some(group) = self.peer_group():
+        if case .some(group) = self.peer_group():
             return group.can_access_peer(
                 driver,
                 rebind[DeviceHandle](device),
@@ -114,7 +114,7 @@ trait SupportsPeerAccessV1(Deinitable, Movable):
         context: Pointer[ContextHandle.T, context_origin],
         peer: Pointer[ContextHandle.T, peer_origin],
     ) raises HALError:
-        if case .Some(group) = self.peer_group():
+        if case .some(group) = self.peer_group():
             group.enable_peer_access(
                 driver,
                 rebind[ContextHandle](context),
@@ -151,12 +151,12 @@ trait SupportsHostPointerV1(Deinitable, Movable):
     """
 
     def host_reachable[
-        spec: DeviceSpec, //
-    ](self, buffer: Buffer[spec]) raises HALError -> Bool:
+        target: CompilationTarget, //
+    ](self, buffer: Buffer[target]) raises HALError -> Bool:
         """Reports whether the host may dereference `buffer`'s memory.
 
         Parameters:
-            spec: The device the buffer lives on.
+            target: The device the buffer lives on.
 
         Args:
             buffer: The allocation to ask about.
@@ -178,8 +178,8 @@ trait SupportsHostPointerV1(Deinitable, Movable):
         )
 
     def unsafe_host_ptr[
-        spec: DeviceSpec, mut: Bool, //, origin: Origin[mut=mut]
-    ](self, ref[origin] buffer: Buffer[spec]) raises HALError -> Pointer[
+        target: CompilationTarget, mut: Bool, //, origin: Origin[mut=mut]
+    ](self, ref[origin] buffer: Buffer[target]) raises HALError -> Pointer[
         UInt8, origin
     ]:
         """Returns a host pointer to `buffer`'s memory.
@@ -191,7 +191,7 @@ trait SupportsHostPointerV1(Deinitable, Movable):
         a queue copy for bulk transfers.
 
         Parameters:
-            spec: The device the buffer lives on.
+            target: The device the buffer lives on.
             mut: Whether the borrow of `buffer` is mutable.
             origin: The origin of the borrow of `buffer`.
 
@@ -225,6 +225,72 @@ trait PeerAccessV1(TrivialRegisterPassable):
 
     def enable_peer_access(
         self, driver: RawDriver, context: ContextHandle, peer: ContextHandle
+    ) raises HALError:
+        ...
+
+
+trait SupportsTraceCaptureV1(Deinitable, Movable):
+    """Capability: vendor GPU trace capture (`M_driver_trace_capture.h`).
+
+    The trace format is the vendor's: Metal writes a `.gputrace` document,
+    and a CUDA plugin could map the pair to `cuProfilerStart` and
+    `cuProfilerStop`.
+
+    Vendors set `TraceCaptureGroup` and implement only `trace_capture_group()`,
+    as `MetalHALExtensions` does. It is None for a plugin without the group,
+    in which case starting or stopping a capture raises `STATUS_UNKNOWN_SYMBOL`.
+    """
+
+    comptime TraceCaptureGroup: TraceCaptureV1
+
+    def trace_capture_group(self) -> OptionalReg[Self.TraceCaptureGroup]:
+        """Returns the loaded capture symbols, or None when the plugin has
+        none."""
+        ...
+
+    def supports_trace_capture(self) -> Bool:
+        return Bool(self.trace_capture_group())
+
+    def start_trace_capture[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        var path: String,
+    ) raises HALError:
+        if case .some(group) = self.trace_capture_group():
+            group.start_capture(driver, rebind[ContextHandle](context), path^)
+        else:
+            raise HALError(
+                STATUS_UNKNOWN_SYMBOL,
+                message="plugin does not export trace capture",
+            )
+
+    def stop_trace_capture[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+    ) raises HALError:
+        if case .some(group) = self.trace_capture_group():
+            group.stop_capture(driver, rebind[ContextHandle](context))
+        else:
+            raise HALError(
+                STATUS_UNKNOWN_SYMBOL,
+                message="plugin does not export trace capture",
+            )
+
+
+trait TraceCaptureV1(TrivialRegisterPassable):
+    def start_capture(
+        self, driver: RawDriver, context: ContextHandle, var path: String
+    ) raises HALError:
+        ...
+
+    def stop_capture(
+        self, driver: RawDriver, context: ContextHandle
     ) raises HALError:
         ...
 
@@ -282,7 +348,7 @@ trait SupportsCompletionFlagV1(Deinitable, Movable):
 def _flag_group[
     Ext: SupportsCompletionFlagV1
 ](ext: Ext) raises HALError -> Ext.FlagGroup:
-    if case .Some(group) = ext.completion_flag():
+    if case .some(group) = ext.completion_flag():
         return group
     raise HALError(
         STATUS_UNKNOWN_SYMBOL, message="plugin does not export completion flags"

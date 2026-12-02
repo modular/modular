@@ -143,11 +143,11 @@ def tma_umma_kernel_ss[
     ]()
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.SHARED, MutUntrackedOrigin]
+        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
     ](
         external_memory[
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="tmem_test_dynamic_shared_memory",
         ]()
@@ -400,11 +400,11 @@ def tma_umma_kernel_ts_fp8[
     ]()
 
     var b_smem = rebind[
-        MutPointer[Scalar[b_type], address_space=.SHARED, MutUntrackedOrigin]
+        MutPointer[Scalar[b_type], address_space=.shared, MutUntrackedOrigin]
     ](
         external_memory[
             Scalar[b_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="tmem_test_dynamic_shared_memory",
         ]()

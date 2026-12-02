@@ -906,7 +906,7 @@ struct Dict[
         """
         return self._find_ref(key)
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __setitem__(
         mut self, var key: Self.K, var value: Self.V
@@ -923,7 +923,7 @@ struct Dict[
         """
         self._insert(key^, value^)
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def insert(
         mut self, var key: Self.K, var value: Self.V
     ) -> Optional[DictEntry[Self.K, Self.V, Self.H]]:
@@ -1337,7 +1337,7 @@ struct Dict[
         print(missing_value)  # => -1
 
         from std.testing import assert_true
-        assert_true(my_dict["a"] == my_dict.get("a").or_else(Int.MAX))
+        assert_true(my_dict["a"] == my_dict.get("a").or_else(Int.max))
         ```
         """
         return self.find(key)
@@ -1361,14 +1361,14 @@ struct Dict[
         var my_dict = Dict[String, Int]()
         my_dict["a"] = 1
         my_dict["b"] = 2
-        var value = my_dict.get("a", Int.MAX)
+        var value = my_dict.get("a", Int.max)
         print(value)  # => 1
 
         var missing_value = my_dict.get("c", -1)
         print(missing_value)  # => -1
 
         from std.testing import assert_true
-        assert_true(my_dict["a"] == my_dict.get("a", Int.MAX))
+        assert_true(my_dict["a"] == my_dict.get("a", Int.max))
         ```
         """
         # Probes the table directly instead of going through `find`, which
@@ -1756,17 +1756,17 @@ struct Dict[
         self._table.clear_with(destroy_func)
         self._order.clear()
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
-    def setdefault(
+    def get_or_insert(
         mut self, var key: Self.K, var default: Self.V
     ) -> ref[
         origin_of(self)._get_owned_interior["value"]
     ] Self.V where conforms_to(Self.K, Deinitable) and conforms_to(
         Self.V, Deinitable
     ):
-        """Get a value from the dictionary by key, or set it to a default if it
-        doesn't exist.
+        """Returns the value for a key, inserting a default first if the key is
+        absent.
 
         Args:
             key: The key to search for in the dictionary.
@@ -1782,10 +1782,10 @@ struct Dict[
         ```mojo
         var my_dict = Dict[String, Int]()
         my_dict["a"] = 1
-        var value1 = my_dict.setdefault("a", 99)
+        var value1 = my_dict.get_or_insert("a", 99)
         print(value1)  # => 1
 
-        var value2 = my_dict.setdefault("b", 99)
+        var value2 = my_dict.get_or_insert("b", 99)
         print(value2)  # => 99
         print(my_dict)  # => {"a": 1, "b": 99}
         ```
@@ -1809,6 +1809,28 @@ struct Dict[
         return Pointer(
             to=(self._table._slots.unsafe_offset(slot_idx))[].value
         )._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
+
+    @deprecated(use=get_or_insert)
+    @__unsafe_nested_origins_read_only
+    @inline(.always)
+    def setdefault(
+        mut self, var key: Self.K, var default: Self.V
+    ) -> ref[
+        origin_of(self)._get_owned_interior["value"]
+    ] Self.V where conforms_to(Self.K, Deinitable) and conforms_to(
+        Self.V, Deinitable
+    ):
+        """Deprecated: use `get_or_insert()` instead.
+
+        Args:
+            key: The key to search for in the dictionary.
+            default: The default value to set if the key is not present.
+
+        Returns:
+            The value associated with the key, or the default value if it wasn't
+            present.
+        """
+        return self.get_or_insert(key^, default^)
 
     # ===-------------------------------------------------------------------===#
     # Internal methods
@@ -2106,7 +2128,7 @@ struct StringDict[V: Movable](
             ),
         )
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __setitem__(
         mut self, key: Self.key_type, var value: Self.V
@@ -2202,7 +2224,7 @@ struct StringDict[V: Movable](
         """
         return self._dict.find(key)
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def insert(
         mut self, var key: Self.key_type, var value: Self.V

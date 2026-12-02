@@ -68,13 +68,13 @@ def _im2col_ndhwc_kernel[
 ](
     im2col_ptr: MutPointer[Scalar[input_dtype], MutAnyOrigin],
     input: TileTensor[
-        input_dtype, input_layout_type, ImmutAnyOrigin, Engine=input_engine
+        input_dtype, input_layout_type, ImmAnyOrigin, Engine=input_engine
     ],
     filter: TileTensor[
-        filter_dtype, filter_layout_type, ImmutAnyOrigin, Engine=filter_engine
+        filter_dtype, filter_layout_type, ImmAnyOrigin, Engine=filter_engine
     ],
     output: TileTensor[
-        output_dtype, output_layout_type, ImmutAnyOrigin, Engine=output_engine
+        output_dtype, output_layout_type, ImmAnyOrigin, Engine=output_engine
     ],
     pad_d: Int32,
     pad_h: Int32,
@@ -181,7 +181,7 @@ def _transpose_qrscf_to_nk[
     filter_engine: TensorEngine,
 ](
     filter: TileTensor[
-        dtype, filter_layout_type, ImmutAnyOrigin, Engine=filter_engine
+        dtype, filter_layout_type, ImmAnyOrigin, Engine=filter_engine
     ],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
 ):
@@ -220,7 +220,7 @@ def _transpose_fcqrs_to_nk[
     filter_engine: TensorEngine,
 ](
     filter: TileTensor[
-        dtype, filter_layout_type, ImmutAnyOrigin, Engine=filter_engine
+        dtype, filter_layout_type, ImmAnyOrigin, Engine=filter_engine
     ],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
 ):

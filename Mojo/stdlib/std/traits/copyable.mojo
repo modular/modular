@@ -76,23 +76,30 @@ trait Copyable(Movable):
         """
         return Self(copy=self)
 
-    comptime __copy_ctor_is_trivial: Bool
-    """A flag (often compiler generated) to indicate whether the implementation
-    of the copy constructor is trivial.
+    comptime __unsafe_is_trivially_copyable: Bool
+    """Indicates whether the copy constructor is trivial.
 
-    A copy constructor is considered to be trivial if:
-    - The struct has a compiler-generated trivial copy constructor because all
-      its fields have trivial copy constructors.
+    The compiler generates this flag. It is `True` when the struct uses the
+    compiler-generated copy constructor and all of its fields are trivially
+    copyable. A trivial copy duplicates the value's bits to a new location,
+    with no other side effects. Read it through `IsTriviallyCopyable`.
 
-    In practice, it means the value can be copied by copying the bits from
-    one location to another without side effects.
+    Safety:
+
+    - Overriding this flag is unsafe. When it is `True`, the compiler and the
+      standard library can copy the value's bits instead of calling its copy
+      constructor. A copy constructor with side effects, such as a reference
+      count increment, then does not run.
     """
 
 
 # TODO(MOCO-4525): Remove `downcast`
 comptime IsTriviallyCopyable[T: AnyType]: Bool = conforms_to(
     T, TrivialRegisterPassable
-) or (conforms_to(T, Copyable) and downcast[T, Copyable].__copy_ctor_is_trivial)
+) or (
+    conforms_to(T, Copyable)
+    and downcast[T, Copyable].__unsafe_is_trivially_copyable
+)
 """Indicates whether `T` is `Copyable` with a trivial copy initializer.
 
 A copy initializer is trivial when the compiler generates it and all of

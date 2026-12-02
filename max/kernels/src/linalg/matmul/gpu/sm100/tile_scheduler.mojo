@@ -104,25 +104,25 @@ struct TileScheduler[
     var log_cluster_dim_k: FastDiv[.uint32]
 
     @__allow_legacy_any_origin_fields
-    var clc_response: MutPointer[UInt128, MutAnyOrigin, address_space=.SHARED]
+    var clc_response: MutPointer[UInt128, MutAnyOrigin, address_space=.shared]
 
     @__allow_legacy_any_origin_fields
     var full_mbar: MutPointer[
-        SharedMemBarrier, MutAnyOrigin, address_space=.SHARED
+        SharedMemBarrier, MutAnyOrigin, address_space=.shared
     ]
 
     @__allow_legacy_any_origin_fields
     var empty_mbar: MutPointer[
-        SharedMemBarrier, MutAnyOrigin, address_space=.SHARED
+        SharedMemBarrier, MutAnyOrigin, address_space=.shared
     ]
 
     @inline(.always)
     def __init__(
         out self,
         cluster_dim: StaticTuple[Int32, 3],
-        clc_response_ptr: MutPointer[UInt128, _, address_space=.SHARED],
-        full_mbar_ptr: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        empty_mbar_ptr: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        clc_response_ptr: MutPointer[UInt128, _, address_space=.shared],
+        full_mbar_ptr: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        empty_mbar_ptr: MutPointer[SharedMemBarrier, _, address_space=.shared],
     ):
         comptime assert Self.block_swizzle_size in [
             0,
@@ -143,7 +143,7 @@ struct TileScheduler[
     @inline(.always)
     @staticmethod
     def work_info_from_clc_response(
-        result: MutPointer[UInt128, _, address_space=.SHARED],
+        result: MutPointer[UInt128, _, address_space=.shared],
     ) -> WorkInfo:
         comptime asm = """{
             .reg .pred p1;

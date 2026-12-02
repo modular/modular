@@ -132,13 +132,13 @@ def blockwise_scaled_fp8_matmul_amd_tile[
     num_splits: Int = 1,
 ](
     c: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     a_scales: TileTensor[
-        a_scales_type, a_scale_layout, ImmutAnyOrigin, Engine=a_scale_engine
+        a_scales_type, a_scale_layout, ImmAnyOrigin, Engine=a_scale_engine
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scale_layout, ImmutAnyOrigin, Engine=b_scale_engine
+        b_scales_type, b_scale_layout, ImmAnyOrigin, Engine=b_scale_engine
     ],
     m_block: Int,
     n_block: Int,
@@ -267,17 +267,17 @@ def blockwise_scaled_fp8_matmul_amd_tile[
     var a_gmem = a.bitcast[a_type]()
     var b_gmem = b.bitcast[a_type]()
 
-    var a_smem = stack_allocation[a_type, address_space=.SHARED](
+    var a_smem = stack_allocation[a_type, address_space=.shared](
         row_major[BM, BK]()
     )
-    var b_smem = stack_allocation[a_type, address_space=.SHARED](
+    var b_smem = stack_allocation[a_type, address_space=.shared](
         row_major[BN, BK]()
     )
 
-    var a_load_reg = stack_allocation[a_type, address_space=.LOCAL](
+    var a_load_reg = stack_allocation[a_type, address_space=.local](
         row_major[1, a_reg_elems]()
     )
-    var b_load_reg = stack_allocation[a_type, address_space=.LOCAL](
+    var b_load_reg = stack_allocation[a_type, address_space=.local](
         row_major[1, b_reg_elems]()
     )
 
@@ -312,7 +312,7 @@ def blockwise_scaled_fp8_matmul_amd_tile[
     ]()
 
     # Persistent fp32 accumulator that scale-promotion folds into.
-    var promoted = stack_allocation[accum_type, address_space=.LOCAL](
+    var promoted = stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas, num_n_mmas * c_frag_size]()
     )
     comptime for i in range(num_m_mmas):
@@ -496,13 +496,13 @@ def blockwise_scaled_fp8_matmul_amd_kernel[
     num_splits: Int = 1,
 ](
     c: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     a_scales: TileTensor[
-        a_scales_type, a_scale_layout, ImmutAnyOrigin, Engine=a_scale_engine
+        a_scales_type, a_scale_layout, ImmAnyOrigin, Engine=a_scale_engine
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scale_layout, ImmutAnyOrigin, Engine=b_scale_engine
+        b_scales_type, b_scale_layout, ImmAnyOrigin, Engine=b_scale_engine
     ],
 ):
     """Computes a `BM x BN` output tile of a blockwise-scaled FP8 matmul.
@@ -654,11 +654,11 @@ def _launch_blockwise_split_k[
     K_SCALE: Int,
     num_splits: Int,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[mut=False, a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[mut=False, b_scales_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    a_scales: TileTensor[mut=False, a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[mut=False, b_scales_type, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Single-launch split-K blockwise-FP8 matmul + reduce.
@@ -781,11 +781,11 @@ def blockwise_scaled_fp8_matmul_amd[
     accum_type: DType = get_accum_type[c_type](),
     large_m: Bool = True,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[mut=False, a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[mut=False, b_scales_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    a_scales: TileTensor[mut=False, a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[mut=False, b_scales_type, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Enqueues the tiled blockwise-scaled FP8 dense matmul for gfx950.

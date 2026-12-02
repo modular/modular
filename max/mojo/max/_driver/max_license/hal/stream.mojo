@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.sys.info import CompilationTarget
 from .plugin import OpaquePointer, FunctionHandle, OutParam, ContextHandle
 from max._plugin import MaxPluginForTarget
 from ._plugin._trait import HalPluginHooks
@@ -22,7 +23,6 @@ from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable
 from .extensions.completion_flag import FlagCondition
 from .extensions.traits import SupportsCompletionFlagV1
 from .plugins import FlagHandle
-from .device import DeviceSpec
 from .status import STATUS_SUCCESS, STATUS_UNKNOWN_SYMBOL, HALError
 from std.collections import OptionalReg
 from std.memory import (
@@ -30,7 +30,6 @@ from std.memory import (
     Pointer,
     MaybeUninit,
 )
-from std.memory.arc_pointer import WeakPointer
 from std.reflection import SourceLocation, call_location
 from max.gpu.host import (
     ExecutionConfig,
@@ -41,38 +40,47 @@ from max.gpu.host._launch_args import DeviceFunctionWrapper
 
 
 @fieldwise_init
-struct Stream[device_spec: DeviceSpec](Deinitable, Movable):
+struct Stream[target: CompilationTarget](Deinitable, Movable):
     """An in-order command stream bound to a context.
 
     Operations submitted to a Stream complete in submission order. Each op
     implicitly waits for the previous one to finish.
 
     Parameters:
-        device_spec: The compilation target this stream is set up for.
+        target: The compilation target this stream is set up for.
     """
 
-    var _queue: ArcPointer[Queue[Self.device_spec]]
+    # ===-------------------------------------------------------------------===#
+    # Comptime members
+    # ===-------------------------------------------------------------------===#
+
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
+
+    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
+
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
+    var _queue: ArcPointer[Queue[Self.target]]
     var _chain_event: Optional[Event[EVENT_FLAG_NONE]]
     var _queue_is_stream: Bool
-    var _self_ref: WeakPointer[Self]
-
-    comptime HALExtensions = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ].HalHooks.extensions
-
     var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def _create(
-        out _self: ArcPointer[Self], context: Context[Self.device_spec]
+        out _self: ArcPointer[Self], context: Context[Self.target]
     ) raises HALError:
         _self = ArcPointer(Self(context))
-        _self[]._self_ref = WeakPointer(downgrade=_self)
 
     @doc_hidden
     def __init__(
-        out self: Stream[Self.device_spec],
-        ref context: Context[Self.device_spec],
+        out self: Stream[Self.target],
+        ref context: Context[Self.target],
     ) raises HALError:
         self._queue = context.create_queue()
         self._extensions = self._queue[]._extensions
@@ -91,7 +99,10 @@ struct Stream[device_spec: DeviceSpec](Deinitable, Movable):
             )
         self._queue_is_stream = is_stream.unsafe_assume_init()
         self._chain_event = None
-        self._self_ref = WeakPointer[Self]()
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def extensions(
         imm self,
@@ -126,12 +137,12 @@ struct Stream[device_spec: DeviceSpec](Deinitable, Movable):
         self._chain_event = Optional(self._queue[].record_event())
 
     @inline(.always)
-    def _launch[
+    def _pack_and_launch_chained[
         ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
-        # TODO(DRIV-4): Get the hooks from `Self.device_spec`, as
-        # `Queue._launch` explains.
+        # TODO(DRIV-4): Get the hooks from `Self.target`, as
+        # `Queue._pack_and_launch` explains.
         Hooks: HalPluginHooks,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
@@ -145,10 +156,12 @@ struct Stream[device_spec: DeviceSpec](Deinitable, Movable):
         host_args: Tuple[*HostArgs] = (),
         var attributes: List[LaunchAttribute] = [],
     ) raises HALError:
-        """Packs and launches as `Queue._launch` does, after all previous
-        Stream ops."""
+        """Packs and launches as `Queue._pack_and_launch` does, after all
+        previous Stream ops."""
         self._chain_wait()
-        self._queue[]._launch[Hooks, Wrapper, declared_arg_types, api_name](
+        self._queue[]._pack_and_launch[
+            Hooks, Wrapper, declared_arg_types, api_name
+        ](
             func,
             execution_config,
             *args,
@@ -413,8 +426,8 @@ struct Stream[device_spec: DeviceSpec](Deinitable, Movable):
     def copy(
         mut self,
         *,
-        dst: Buffer[Self.device_spec],
-        src: Buffer[Self.device_spec],
+        dst: Buffer[Self.target],
+        src: Buffer[Self.target],
     ) raises HALError:
         """Buffer-to-buffer copy of `src` into the front of `dst`. Runs after
         all previous Stream ops.
@@ -456,7 +469,7 @@ struct Stream[device_spec: DeviceSpec](Deinitable, Movable):
             flags, or the plugin's error if it refuses the wait.
         """
         comptime if conforms_to(Self.HALExtensions, SupportsCompletionFlagV1):
-            if case .Some(flags) = self.extensions().completion_flag():
+            if case .some(flags) = self.extensions().completion_flag():
                 self._chain_wait()
                 flags.wait(
                     self._queue[]._raw[],

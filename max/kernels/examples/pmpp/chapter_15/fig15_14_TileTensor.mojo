@@ -65,21 +65,21 @@ def mm_tiled_kernel_double_buffer(
     var tRow = tile_x * tM
     var tCol = tile_y * tN
 
-    var dst_reg = stack_allocation[dtype, address_space=.LOCAL](
+    var dst_reg = stack_allocation[dtype, address_space=.local](
         row_major[tM, tN]()
     )
     _ = dst_reg.fill(0)
 
-    var a_smem_0 = stack_allocation[dtype, address_space=.SHARED](
+    var a_smem_0 = stack_allocation[dtype, address_space=.shared](
         row_major[bM, bK]()
     )
-    var a_smem_1 = stack_allocation[dtype, address_space=.SHARED](
+    var a_smem_1 = stack_allocation[dtype, address_space=.shared](
         row_major[bM, bK]()
     )
-    var b_smem_0 = stack_allocation[dtype, address_space=.SHARED](
+    var b_smem_0 = stack_allocation[dtype, address_space=.shared](
         row_major[bK, bN]()
     )
-    var b_smem_1 = stack_allocation[dtype, address_space=.SHARED](
+    var b_smem_1 = stack_allocation[dtype, address_space=.shared](
         row_major[bK, bN]()
     )
 

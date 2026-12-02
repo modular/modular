@@ -13,34 +13,43 @@ For example, compile and cache a model hosted on Hugging Face:
 .. code-block:: bash
 
     max warm-cache \
-      --model google/gemma-3-12b-it
+      --model Qwen/Qwen3.8-27B \
+      --max-length 8192
 
 To compile for a target API and architecture without requiring matching
 physical hardware, pass ``--target`` (for example, ``cuda``,
-``cuda:sm_90``, or ``hip:gfx942``). MAX uses virtual devices for the
-compilation, which is useful when building MEF caches on a CI host that
-doesn't have the deployment hardware attached:
+``cuda:sm_90``, or ``hip:gfx942``). MAX compiles the model on virtual
+devices, so the machine running ``max warm-cache`` doesn't need the target
+GPU:
 
 .. code-block:: bash
 
     max warm-cache \
-      --model google/gemma-3-12b-it \
+      --model Qwen/Qwen3.8-27B \
       --target cuda:sm_90
 
 .. raw:: markdown
 
     :::note
 
-    The Modular Executable Format (MEF) is platform independent, but
-    the serialized cache (MEF files) produced during compilation is
-    platform-dependent. This is because:
+    MAX compiles each of a model's graphs into a Modular Executable Format
+    (MEF) file and caches it on the machine that compiled it, so a later run
+    of the same model with the same devices skips compilation.
 
-    - Platform-dependent optimizations happen during compilation.
-    - Fallback operations assume a particular runtime environment.
+    To compile on one machine and run on another, pass a directory to
+    `--export-mefs` and set `--target` to the architecture of the GPU that
+    runs the model. Then pass the same directory to `max serve` or
+    `max generate` with `--precompiled-mefs`.
 
-    Weight transformations and hashing during MEF caching can impact performance.
-    While efforts to improve this through weight externalization are ongoing,
-    compiled MEF files remain platform-specific and are not generally portable.
+    The run that reuses an artifact checks it against the graph claiming it.
+    A compile under virtual devices records a different memory plan and
+    weight staging than a run on the real hardware, so pass
+    `--no-precompiled-mefs-verify-body` to `max serve` or `max generate` when
+    the two runs are split this way. Without it, the check can reject an
+    artifact that is in fact the right one.
+
+    Weight transformations and hashing during MEF caching can impact
+    performance.
 
     :::
 

@@ -45,8 +45,13 @@ Parameters:
     mut: Whether the origin is mutable.
 """
 
-comptime ImmutAnyOrigin = AnyOrigin[mut=False]
+comptime ImmAnyOrigin = AnyOrigin[mut=False]
 """The immutable origin that might access any memory value."""
+
+
+@doc_hidden
+@deprecated(use=ImmAnyOrigin)
+comptime ImmutAnyOrigin = ImmAnyOrigin
 
 comptime MutAnyOrigin = AnyOrigin[mut=True]
 """The mutable origin that might access any memory value."""
@@ -217,6 +222,25 @@ struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
         element: The origin to check if it is a subset of Self.
     """
 
+    comptime _get_element[index: Int] = Origin[
+        _mlir_origin=__mlir_attr[
+            `#lit.origin.element<`,
+            Self._mlir_origin,
+            `, `,
+            index.__mlir_index__(),
+            `> : `,
+            type_of(Self._mlir_origin),
+        ]
+    ]()
+    """Returns an indexed element sub-origin of this origin.
+
+    Element origins distinguish direct elements of inline aggregates such as
+    tuples and variadic packs.
+
+    Parameters:
+        index: The compile-time element index.
+    """
+
     comptime _get_owned_interior[name: StringLiteral] = Origin[
         _mlir_origin=__mlir_attr[
             `#lit.interior.origin<`,
@@ -252,7 +276,7 @@ struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
     A subtree origin is an experimental feature that does not name one
     specific storage location. Instead, it represents a reference that could
     point to storage governed by this origin itself, or by any origin formed
-    by applying field or interior origin projections beneath it. This lets an
-    API abstract over the precise interior region being referenced while
-    still preserving ownership and invalidation semantics.
+    by applying field, element, or interior origin projections beneath it.
+    This lets an API abstract over the precise interior region being referenced
+    while still preserving ownership and invalidation semantics.
     """

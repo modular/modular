@@ -20,10 +20,10 @@ from max.pipelines.context import TextAndVisionContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
-from . import weight_adapters
 from .batch_processor import MuseSparkBatchProcessor
 from .model_config import MuseSparkConfig
 from .modules import MuseSparkDecoder, MuseSparkVision
+from .weight_adapters import muse_spark_weight_rules
 
 muse_spark_arch = SupportedArchitecture(
     name="MuseSparkForConditionalGeneration_ModuleV3",
@@ -40,9 +40,8 @@ muse_spark_arch = SupportedArchitecture(
     input_modalities={InputModality.TEXT, InputModality.IMAGE},
     default_weights_format=WeightsFormat.safetensors,
     multi_gpu_supported=True,
-    weight_adapters={
-        WeightsFormat.safetensors: weight_adapters.convert_registered_state_dict,
-    },
+    weight_rules=muse_spark_weight_rules,
+    use_weight_rules=True,
     config=MuseSparkConfig,
     batching=MuseSparkBatchProcessor,
     supports_overlap_scheduler=True,

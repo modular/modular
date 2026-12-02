@@ -189,23 +189,6 @@ def MO_Tensor : MO_Type<"Tensor", "tensor", [MO_HasDeviceTypeInterface, MO_Shape
 }
 
 //===----------------------------------------------------------------------===//
-// MO_List
-//===----------------------------------------------------------------------===//
-
-def MO_List : MO_Type<"List", "list", [MO_HasDeviceTypeInterface,
-  DeclareTypeInterfaceMethods<MO_HasDeviceTypeInterface, ["getDeviceRef", "cloneWithNewDevice"]>]>
-{
-  let summary = "Type of immutable list container.";
-  let description = [{
-    Elements are currently restricted to `!mo.tensor`.
-  }];
-
-  let parameters = (ins "Type":$elementType);
-  let assemblyFormat = "`<` $elementType `>`";
-  let genVerifyDecl = 1;
-}
-
-//===----------------------------------------------------------------------===//
 // MO_Bundle
 //===----------------------------------------------------------------------===//
 

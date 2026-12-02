@@ -226,8 +226,8 @@ def _test_memcmp_extensive[
             ptr2[unsafe_offset=i] = nan[dtype]()
             dptr2[unsafe_offset=i] = nan[dtype]()
         elif extremes == "inf":
-            ptr2[unsafe_offset=i] = Scalar[dtype].MAX
-            dptr2[unsafe_offset=i] = Scalar[dtype].MAX
+            ptr2[unsafe_offset=i] = Scalar[dtype].max
+            dptr2[unsafe_offset=i] = Scalar[dtype].max
 
     assert_equal(
         unsafe_memcmp(ptr1, ptr1, count),
@@ -714,7 +714,7 @@ def test_pointer_refitem_pair() raises:
 
 
 def test_address_space_str() raises:
-    assert_equal(String(AddressSpace.GENERIC), "AddressSpace.GENERIC")
+    assert_equal(String(AddressSpace.generic), "AddressSpace.GENERIC")
     assert_equal(String(AddressSpace(17)), "AddressSpace(17)")
 
 

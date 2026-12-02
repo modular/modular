@@ -1487,3 +1487,54 @@ TEST_F(DriverPluginFlagTest, FlagNullArgs) {
   EXPECT_EQ(flags.destroy(contexts[0], nullptr), M_DRIVER_STATUS_INVALID_ARG);
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
 }
+
+namespace {
+// Trace capture is an optional extension, outside the core symbols.
+struct TraceCaptureSymbols {
+  M_driver_trace_capture_start_func_ptr_t trace_capture_start;
+  M_driver_trace_capture_stop_func_ptr_t trace_capture_stop;
+};
+
+TraceCaptureSymbols lookupTraceCapture(void *soHandle) {
+  return {(M_driver_trace_capture_start_func_ptr_t)dlsym(
+              soHandle, "M_driver_trace_capture_start"),
+          (M_driver_trace_capture_stop_func_ptr_t)dlsym(
+              soHandle, "M_driver_trace_capture_stop")};
+}
+
+std::string traceCapturePath() {
+  const char *dir = std::getenv("TEST_TMPDIR");
+  return std::string(dir ? dir : "/tmp") + "/plugin_test.gputrace";
+}
+} // namespace
+
+TEST_F(DriverPluginContextTest, TraceCaptureNullArgs) {
+  auto [trace_capture_start, trace_capture_stop] = lookupTraceCapture(soHandle);
+  if (trace_capture_start == nullptr)
+    GTEST_SKIP() << "plugin does not export trace capture";
+  EXPECT_EQ(trace_capture_start(nullptr, traceCapturePath().c_str()),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(trace_capture_start(contexts[0], nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(trace_capture_stop(nullptr), M_DRIVER_STATUS_BAD_CONTEXT);
+}
+
+TEST_F(DriverPluginContextTest, TraceCaptureStopWithoutStartFails) {
+  auto [trace_capture_start, trace_capture_stop] = lookupTraceCapture(soHandle);
+  if (trace_capture_stop == nullptr)
+    GTEST_SKIP() << "plugin does not export trace capture";
+  EXPECT_NE(trace_capture_stop(contexts[0]), M_DRIVER_STATUS_SUCCESS);
+}
+
+TEST_F(DriverPluginContextTest, TraceCaptureRoundTrip) {
+  auto [trace_capture_start, trace_capture_stop] = lookupTraceCapture(soHandle);
+  if (trace_capture_start == nullptr)
+    GTEST_SKIP() << "plugin does not export trace capture";
+  std::string path = traceCapturePath();
+  M_driver_status_t startStatus =
+      trace_capture_start(contexts[0], path.c_str());
+  if (startStatus == M_DRIVER_STATUS_UNSUPPORTED)
+    GTEST_SKIP() << "the plugin cannot capture in this process";
+  ASSERT_SUCCESS(startStatus);
+  EXPECT_SUCCESS(trace_capture_stop(contexts[0]));
+}

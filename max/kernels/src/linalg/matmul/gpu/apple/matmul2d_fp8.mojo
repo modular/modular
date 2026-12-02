@@ -143,8 +143,8 @@ struct Matmul2dFp8[
         has_epilogue_fn: Bool,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=_],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=_],
-        weight: TileTensor[Self.b_type, w_layout, ImmutAnyOrigin, Engine=_],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=_],
+        weight: TileTensor[Self.b_type, w_layout, ImmAnyOrigin, Engine=_],
         M: Int,
         N: Int,
         K: Int,
@@ -363,8 +363,8 @@ struct Matmul2dFp8[
         has_compute_fn: Bool,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         a_offsets: TileTensor[
             mut=False, .uint32, ao_layout, MutAnyOrigin, Engine=ao_engine
         ],

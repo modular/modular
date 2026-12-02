@@ -177,6 +177,12 @@ PIXEL_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
     "vllm-chat": "/v1/chat/completions",
 }
 
+# Image-only defaults must not make unsupported video requests select an
+# image driver. Video backends can still supply a registered schema.
+IMAGE_ONLY_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
+    "mach": "/v1/responses",
+}
+
 # Override endpoint per backend for video tasks (text-to-video and
 # image-to-video). For vllm-omni use the dedicated /v1/videos/sync endpoint.
 VIDEO_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
@@ -190,6 +196,7 @@ VIDEO_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
 # Valid endpoints for pixel generation tasks (union of all backend defaults).
 PIXEL_GENERATION_ENDPOINTS: frozenset[Endpoint] = frozenset(
     set(PIXEL_GEN_DEFAULT_ENDPOINT.values())
+    | set(IMAGE_ONLY_GEN_DEFAULT_ENDPOINT.values())
     | set(VIDEO_GEN_DEFAULT_ENDPOINT.values())
 )
 
@@ -216,6 +223,8 @@ def get_pixel_gen_endpoint(
             return endpoint
         if backend in VIDEO_GEN_DEFAULT_ENDPOINT:
             return VIDEO_GEN_DEFAULT_ENDPOINT[backend]
+    elif task == "text-to-image" and backend in IMAGE_ONLY_GEN_DEFAULT_ENDPOINT:
+        return IMAGE_ONLY_GEN_DEFAULT_ENDPOINT[backend]
     if backend in PIXEL_GEN_DEFAULT_ENDPOINT:
         return PIXEL_GEN_DEFAULT_ENDPOINT[backend]
     raise ValueError(

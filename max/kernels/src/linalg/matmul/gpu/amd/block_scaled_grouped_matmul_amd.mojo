@@ -242,28 +242,28 @@ struct PreShuffledBGroupedGEMM[
         c_tensor: TileTensor[
             mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=CEngine
         ],
-        a_tensor: TileTensor[.uint8, LayoutA, ImmutAnyOrigin, Engine=AEngine],
+        a_tensor: TileTensor[.uint8, LayoutA, ImmAnyOrigin, Engine=AEngine],
         b_pre_tensor: TileTensor[
-            .uint8, LayoutBPre, ImmutAnyOrigin, Engine=BPreEngine
+            .uint8, LayoutBPre, ImmAnyOrigin, Engine=BPreEngine
         ],
         sfa_tensor: TileTensor[
-            .float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=SFAEngine
+            .float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=SFAEngine
         ],
         sfb_tensor: TileTensor[
-            .float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=SFBEngine
+            .float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=SFBEngine
         ],
         a_offsets: TileTensor[
             mut=False,
             .uint32,
             AOffsetsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=AOffsetsEngine,
         ],
         expert_ids: TileTensor[
             mut=False,
             .int32,
             ExpertIdsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=ExpertIdsEngine,
         ],
         num_active_experts: Int32,
@@ -505,28 +505,28 @@ struct PreShuffledBGroupedGEMM[
         c_tensor: TileTensor[
             mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=CEngine
         ],
-        a_tensor: TileTensor[.uint8, LayoutA, ImmutAnyOrigin, Engine=AEngine],
+        a_tensor: TileTensor[.uint8, LayoutA, ImmAnyOrigin, Engine=AEngine],
         b_pre_tensor: TileTensor[
-            .uint8, LayoutBPre, ImmutAnyOrigin, Engine=BPreEngine
+            .uint8, LayoutBPre, ImmAnyOrigin, Engine=BPreEngine
         ],
         sfa_tensor: TileTensor[
-            .float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=SFAEngine
+            .float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=SFAEngine
         ],
         sfb_tensor: TileTensor[
-            .float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=SFBEngine
+            .float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=SFBEngine
         ],
         a_offsets: TileTensor[
             mut=False,
             .uint32,
             AOffsetsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=AOffsetsEngine,
         ],
         expert_ids: TileTensor[
             mut=False,
             .int32,
             ExpertIdsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=ExpertIdsEngine,
         ],
         num_active_experts: Int32,
@@ -664,8 +664,8 @@ struct PreShuffledBGroupedGEMM[
         b_pre: TileTensor[.uint8, ...],
         a_scales: TileTensor[.float8_e8m0fnu, ...],
         b_scales: TileTensor[.float8_e8m0fnu, ...],
-        a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-        expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+        a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+        expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
         max_num_tokens_per_expert: Int,
         num_active_experts: Int,
         ctx: DeviceContext,
@@ -872,26 +872,26 @@ def block_scaled_grouped_matmul_amd_kernel[
     c_tensor: TileTensor[
         mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=CEngine
     ],
-    a_tensor: TileTensor[.uint8, LayoutA, ImmutAnyOrigin, Engine=AEngine],
-    b_tensor: TileTensor[.uint8, LayoutB, ImmutAnyOrigin, Engine=BEngine],
+    a_tensor: TileTensor[.uint8, LayoutA, ImmAnyOrigin, Engine=AEngine],
+    b_tensor: TileTensor[.uint8, LayoutB, ImmAnyOrigin, Engine=BEngine],
     sfa_tensor: TileTensor[
-        .float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=SFAEngine
+        .float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=SFAEngine
     ],
     sfb_tensor: TileTensor[
-        .float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=SFBEngine
+        .float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=SFBEngine
     ],
     a_offsets: TileTensor[
         mut=False,
         .uint32,
         AOffsetsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=AOffsetsEngine,
     ],
     expert_ids: TileTensor[
         mut=False,
         .int32,
         ExpertIdsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=ExpertIdsEngine,
     ],
     num_active_experts: Int32,
@@ -1033,8 +1033,8 @@ def block_scaled_grouped_matmul_amd[
     b: TileTensor[.uint8, ...],
     a_scales: TileTensor[.float8_e8m0fnu, ...],
     b_scales: TileTensor[.float8_e8m0fnu, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
@@ -1143,8 +1143,8 @@ def _launch_block_scaled_grouped[
     b: TileTensor[.uint8, ...],
     a_scales: TileTensor[.float8_e8m0fnu, ...],
     b_scales: TileTensor[.float8_e8m0fnu, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
@@ -1205,11 +1205,11 @@ def _launch_block_scaled_grouped[
     )
 
     var b_2d = TileTensor(
-        b.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+        b.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
         row_major[num_experts * N, K_BYTES](),
     )
     var sfb_2d = TileTensor(
-        b_scales.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+        b_scales.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
         row_major[num_experts_sf * N_sf, K_SCALES](),
     )
 
@@ -1274,8 +1274,8 @@ def block_scaled_grouped_matmul_amd_preb[
     b_pre: TileTensor[.uint8, ...],
     a_scales: TileTensor[.float8_e8m0fnu, ...],
     b_scales: TileTensor[.float8_e8m0fnu, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,

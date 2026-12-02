@@ -60,13 +60,13 @@ def scale_stream_kernel[
     var global_scales = TileTensor(
         suffix.unsafe_bitcast[BFloat16](), row_major[2 * GROUPS, N]()
     )
-    var storage = stack_allocation[.bfloat16, address_space=.SHARED](
+    var storage = stack_allocation[.bfloat16, address_space=.shared](
         row_major[2, RING, BN]()
     )
     var shared = storage.tile[1, RING, BN]((partition, 0, 0)).reshape(
         row_major[RING, BN]()
     )
-    var registers_storage = stack_allocation[.bfloat16, address_space=.LOCAL](
+    var registers_storage = stack_allocation[.bfloat16, address_space=.local](
         row_major[8, 3]()
     )
     var registers = registers_storage.tile[8, 1]((0, 1))
@@ -80,7 +80,7 @@ def scale_stream_kernel[
             var dst = shared.tile[1, BN]((stage // CADENCE, 0))
             var src = global_scales.tile[1, BN](
                 (partition * GROUPS + producer, 1)
-            ).address_space_cast[.GENERIC]()
+            ).address_space_cast[.generic]()
             _copy_quantized_scale_tile(dst, src)
             producer += 1
     async_copy_commit_group()
@@ -100,7 +100,7 @@ def scale_stream_kernel[
             var dst = shared.tile[1, BN]((next_stage, 0))
             var src = global_scales.tile[1, BN](
                 (partition * GROUPS + producer, 1)
-            ).address_space_cast[.GENERIC]()
+            ).address_space_cast[.generic]()
             _copy_quantized_scale_tile(dst, src)
             producer += 1
         async_copy_commit_group()

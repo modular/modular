@@ -230,7 +230,7 @@ comptime SMemTile[
     ],
     MutAnyOrigin,
     Engine=Engine,
-    address_space=.SHARED,
+    address_space=.shared,
 ]
 """Shared memory tile using TileTensor with a Layout.
 
@@ -596,10 +596,10 @@ struct SMemTileArrayWithLayout[
 
     # Pointer to the array data
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
     ]
 
-    def __init__(ref[AddressSpace.SHARED] storage: Self.Storage) -> Self:
+    def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
         """Initialize from inline storage.
 
         Args:
@@ -613,7 +613,7 @@ struct SMemTileArrayWithLayout[
     def __init__(
         out self,
         # TODO: this should correctly propagate mutability.
-        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.shared],
     ):
         """Initialize with a shared memory pointer.
 
@@ -672,7 +672,7 @@ struct SMemTileArrayWithLayout[
             Self.storage_size,
             Self.dtype,
             alignment=Self.alignment,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         return Self(ptr)
 
@@ -721,7 +721,7 @@ struct SMemTileArray[
         Self.dtype,
         Layout[shape_types=Self.shape_types, stride_types=Self.stride_types],
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     # Flattened shape types (leaf scalars only, handles nested Coords).
@@ -737,10 +737,10 @@ struct SMemTileArray[
 
     # Pointer to the array data
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
     ]
 
-    def __init__(ref[AddressSpace.SHARED] storage: Self.Storage) -> Self:
+    def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
         """Initialize from inline storage.
 
         Args:
@@ -754,7 +754,7 @@ struct SMemTileArray[
     def __init__(
         out self,
         # TODO: This should correctly propagate mutability
-        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.shared],
     ):
         """Initialize with a shared memory pointer.
 
@@ -824,7 +824,7 @@ struct SMemTileArray[
             Self.storage_size,
             Self.dtype,
             alignment=Self.alignment,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         return Self(ptr)
 
@@ -905,10 +905,10 @@ struct SMemTileArray2D[
 
     # Pointer to the array data
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
     ]
 
-    def __init__(ref[AddressSpace.SHARED] storage: Self.Storage) -> Self:
+    def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
         """Initialize from inline storage.
 
         Args:
@@ -922,7 +922,7 @@ struct SMemTileArray2D[
     def __init__(
         out self,
         # TODO: This should correctly propagate mutability
-        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.shared],
     ):
         """Initialize with a shared memory pointer.
 
@@ -1020,7 +1020,7 @@ struct SMemTileArray2D[
             Self.storage_size,
             Self.dtype,
             alignment=Self.alignment,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         return Self(ptr)
 
@@ -1080,10 +1080,10 @@ struct SMemTileArray2DRowMajor[
 
     # Pointer to the array data
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
     ]
 
-    def __init__(ref[AddressSpace.SHARED] storage: Self.Storage) -> Self:
+    def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
         """Initialize from inline storage.
 
         Args:
@@ -1097,7 +1097,7 @@ struct SMemTileArray2DRowMajor[
     def __init__(
         out self,
         # TODO: This should correctly propagate mutability
-        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.shared],
     ):
         """Initialize with a shared memory pointer.
 
@@ -1159,6 +1159,6 @@ struct SMemTileArray2DRowMajor[
             Self.storage_size,
             Self.dtype,
             alignment=Self.alignment,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         return Self(ptr)

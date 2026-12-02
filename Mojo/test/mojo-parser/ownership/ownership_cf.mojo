@@ -796,9 +796,9 @@ def make_optional_movable() -> Optional[MyStringReturningCtx]:
 # the payload and require a copy.
 def extract_temporary_optional_payload() -> MyStringReturningCtx:
     match make_optional_movable():
-        case .Some(var x):
+        case .some(var x):
             return x^
-        case .None:
+        case .none:
             abort()
 
 
@@ -807,7 +807,7 @@ def extract_temporary_optional_payload() -> MyStringReturningCtx:
 def extract_guard_optional_payload[T: Movable](
     var optional: Optional[T],
 ) where conforms_to(T, Deinitable):
-    guard case .Some(var payload) = optional^ else:
+    guard case .some(var payload) = optional^ else:
         return
     _ = payload^
 
@@ -816,15 +816,15 @@ def extract_guard_optional_payload[T: Movable](
 # `make_optional_string()`.
 def match_temporary_optional_payload():
     match make_optional_string():
-    case .Some(payload):
+    case .some(payload):
         use(payload)
-    case .None:
+    case .none:
         pass
 
     match make_optional_string():
-    case .Some(payload):
+    case .some(payload):
         _ = payload
-    case .None:
+    case .none:
         pass
 
 
@@ -838,8 +838,8 @@ struct GuardSearchable:
 
 
 def guard_dependent_bindings(searchable: GuardSearchable):
-    guard case .Some(directive_idx) = searchable.find();
-      case .Some(line_end) = searchable.find(directive_idx) else:
+    guard case .some(directive_idx) = searchable.find();
+      case .some(line_end) = searchable.find(directive_idx) else:
         return
     var line = searchable.slice(directive_idx, line_end)
     _ = line

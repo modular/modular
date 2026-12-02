@@ -89,7 +89,7 @@ def padded_lut_cols(cols: Int) -> Int:
 def _fill_smem_kernel(pattern: UInt16):
     """Fills this CTA's whole dynamic shared memory with `pattern`."""
     var smem = external_memory[
-        UInt16, address_space=.SHARED, alignment=16, name="poison_smem"
+        UInt16, address_space=.shared, alignment=16, name="poison_smem"
     ]()
     for i in range(thread_idx.x, SMEM_FILL_BYTES // 2, block_dim.x):
         smem[i] = pattern
@@ -168,8 +168,8 @@ def execute_tail_row_batch_test[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 

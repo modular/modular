@@ -160,7 +160,7 @@ def bad_indices(dist: Int) raises -> Tuple[Int32, Int32]:
     if dist == SI_SENTINEL:
         return (Int32(-1), Int32(-1))
     if dist == SI_INTMAX:
-        return (Int32.MAX, Int32(0))
+        return (Int32.max, Int32(0))
     # SI_VALID: caller skips corruption.
     return (Int32(0), Int32(0))
 
@@ -186,7 +186,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         max_recv_num_tokens * msg_bytes
     )
     var dispatch_recv_count = ctx.enqueue_create_buffer[.uint64](n_experts)
-    ctx.enqueue_memset(dispatch_recv_count, UInt64.MAX_FINITE)
+    ctx.enqueue_memset(dispatch_recv_count, UInt64.max_finite)
 
     var combine_send = ctx.enqueue_create_buffer[.uint8](
         max_recv_num_tokens * combine_msg_bytes
@@ -197,7 +197,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         n_tokens_per_rank * top_k * combine_msg_bytes
     )
     var combine_recv_count = ctx.enqueue_create_buffer[.uint64](n_experts)
-    ctx.enqueue_memset(combine_recv_count, UInt64.MAX_FINITE)
+    ctx.enqueue_memset(combine_recv_count, UInt64.max_finite)
 
     var atomic_counters = ctx.enqueue_create_buffer[.int32](
         EPLocalSyncCounters[n_experts].total_size()

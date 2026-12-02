@@ -532,7 +532,7 @@ def grouped_reducescatter_test[
         fill_with=lambda (i: Int) -> InputTileType: in_bufs[i]
     )
 
-    comptime ResPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime ResPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var world_res_ptrs = Array[ResPtrType, ngpus](uninitialized=True)
     comptime if with_residual:
         for i in range(ngpus):

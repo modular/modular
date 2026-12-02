@@ -23,7 +23,7 @@ def take[T: ImplicitlyCopyable](value: T):
 
 def copy_out[
     T: ImplicitlyCopyable, AS: AddressSpace
-](ref[AS] x: T) -> T where downcast[T, Copyable].__copy_ctor_is_trivial:
+](ref[AS] x: T) -> T where downcast[T, Copyable].__unsafe_is_trivially_copyable:
     take(x)
     return x
 
@@ -32,7 +32,7 @@ def copy_in[
     T: ImplicitlyCopyable, o: Origin[mut=True], AS: AddressSpace
 ](ref[o, AS] dst: T, src: T) where downcast[
     T, Copyable
-].__copy_ctor_is_trivial:
+].__unsafe_is_trivially_copyable:
     dst = src
 
 
@@ -40,7 +40,7 @@ def copy_out_conjunction[
     T: ImplicitlyCopyable, AS: AddressSpace
 ](ref[AS] x: T) -> T where conforms_to(T, Copyable) and downcast[
     T, Copyable
-].__copy_ctor_is_trivial:
+].__unsafe_is_trivially_copyable:
     return x
 
 
@@ -64,13 +64,13 @@ def copy_out_pair[
     A: Field, B: Field, AS: AddressSpace
 ](ref[AS] x: Pair[A, B]) -> Pair[A, B] where downcast[
     A, Copyable
-].__copy_ctor_is_trivial and downcast[B, Copyable].__copy_ctor_is_trivial:
+].__unsafe_is_trivially_copyable and downcast[B, Copyable].__unsafe_is_trivially_copyable:
     return x
 
 
 def copy_out_pair_unproven[
     A: Field, B: Field, AS: AddressSpace
-](ref[AS] x: Pair[A, B]) where downcast[A, Copyable].__copy_ctor_is_trivial:
+](ref[AS] x: Pair[A, B]) where downcast[A, Copyable].__unsafe_is_trivially_copyable:
     # expected-error @+1 {{non-implicitly trivially copyable value cannot be copied from a non-default address space}}
     take(x)
 
@@ -93,7 +93,7 @@ def copy_out_disjunction[
     T: ImplicitlyCopyable, AS: AddressSpace
 ](ref[AS] x: T) where conforms_to(T, TrivialRegisterPassable) or downcast[
     T, Copyable
-].__copy_ctor_is_trivial:
+].__unsafe_is_trivially_copyable:
     # FIXME: MOCO-5482.
     # expected-error @+1 {{non-implicitly trivially copyable value cannot be copied from a non-default address space}}
     take(x)

@@ -552,15 +552,15 @@ def _moe_sort_broken_rank_kernel[
     var wid = warp_id()
     var nw = block_dim.x // WARP_SIZE
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var hist_storage = Array[UInt32, NUM_EXPERTS](uninitialized=True)
     var hist = hist_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var part_storage = Array[UInt32, MAX_QUERIES * MAX_WARPS](
         uninitialized=True
     )
     var part = part_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var result_storage = Array[UInt32, MAX_QUERIES](uninitialized=True)
     var result = result_storage.unsafe_ptr()
 

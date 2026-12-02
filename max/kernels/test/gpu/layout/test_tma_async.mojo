@@ -58,13 +58,13 @@ def test_tma_load_kernel[
 
     comptime __tile_layout = row_major[tileM, tileN]()
     var tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[__tile_layout.static_shape[0], __tile_layout.static_shape[1]]())
 
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -109,13 +109,13 @@ def test_tma_multiple_loads_kernel[
 
     comptime __tile_layout = row_major[tileM, tileN]()
     var tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[__tile_layout.static_shape[0], __tile_layout.static_shape[1]]())
 
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -248,7 +248,7 @@ def test_tma_async_store_kernel[
     comptime tileN = Int(tile_shape_param[1])
     comptime __tile_layout = row_major[tileM, tileN]()
     var tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[__tile_layout.static_shape[0], __tile_layout.static_shape[1]]())
 
     var src_tile = src.tile[tileM, tileN](Coord(block_idx.y, block_idx.x))
@@ -283,7 +283,7 @@ def test_tma_async_multiple_store_kernel[
     comptime tileN = Int(tile_shape_param[1])
     comptime __tile_layout = row_major[tileM, tileN]()
     var tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[__tile_layout.static_shape[0], __tile_layout.static_shape[1]]())
 
     comptime N = layout.static_shape[1]
@@ -431,7 +431,7 @@ def test_tma_loads_two_buffers_kernel[
 
     comptime __a_tile_layout = row_major[tileM, tileN]()
     var a_tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](
         row_major[
             __a_tile_layout.static_shape[0], __a_tile_layout.static_shape[1]
@@ -442,7 +442,7 @@ def test_tma_loads_two_buffers_kernel[
         Int(b_tile_shape[0]), Int(b_tile_shape[1])
     ]()
     var b_tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](
         row_major[
             __b_tile_layout.static_shape[0], __b_tile_layout.static_shape[1]
@@ -452,7 +452,7 @@ def test_tma_loads_two_buffers_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -619,7 +619,7 @@ def test_tma_loads_and_store_two_buffers_kernel[
 
     comptime __a_tile_layout = row_major[tileM, tileN]()
     var a_tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](
         row_major[
             __a_tile_layout.static_shape[0], __a_tile_layout.static_shape[1]
@@ -630,7 +630,7 @@ def test_tma_loads_and_store_two_buffers_kernel[
         Int(b_tile_shape[0]), Int(b_tile_shape[1])
     ]()
     var b_tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](
         row_major[
             __b_tile_layout.static_shape[0], __b_tile_layout.static_shape[1]
@@ -640,7 +640,7 @@ def test_tma_loads_and_store_two_buffers_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 

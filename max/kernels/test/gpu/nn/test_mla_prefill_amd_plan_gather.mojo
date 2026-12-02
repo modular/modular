@@ -193,8 +193,8 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(

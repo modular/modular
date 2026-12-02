@@ -60,8 +60,8 @@ comptime K_BATCH_SIZE = 512
 def matmul_qint4_pack_b[
     group_size: Int
 ](
-    b: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    b_rot: TileTensor[mut=True, .uint8, address_space=.GENERIC, ...],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    b_rot: TileTensor[mut=True, .uint8, address_space=.generic, ...],
 ) raises:
     """Repacks block-wise quantized int4 weights into the tiled layout
     expected by the `matmul_qint4` kernels.
@@ -152,7 +152,7 @@ def _quantize_a_buffer[
     *,
     aq_interleave: Int = group_size,
 ](
-    a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    a: TileTensor[mut=False, dtype, address_space=.generic, ...],
     a_quant: TileTensor[mut=True, aq_type, ...],
     a_scale: TileTensor[mut=True, .float32, ...],
 ):
@@ -413,7 +413,7 @@ trait _MatmulQInt4Kernel:
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -460,7 +460,7 @@ struct _MatmulQInt4Kernel_x86_vnni(_MatmulQInt4Kernel):
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -596,7 +596,7 @@ struct _MatmulQInt4Kernel_x86_avx(_MatmulQInt4Kernel):
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -757,7 +757,7 @@ struct _MatmulQInt4Kernel_neon_dotprod(_MatmulQInt4Kernel):
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -866,7 +866,7 @@ struct _MatmulQInt4Kernel_neon_i8mm(_MatmulQInt4Kernel):
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -977,16 +977,16 @@ def _matmul_qint4_m_1[
     EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
     has_epilogue_fn: Bool = False,
 ](
-    a_quant: TileTensor[mut=False, aq_type, address_space=.GENERIC, ...],
-    a_scale: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    a_quant: TileTensor[mut=False, aq_type, address_space=.generic, ...],
+    a_scale: TileTensor[mut=False, .float32, address_space=.generic, ...],
     b: TileTensor[
         mut=False,
         .uint8,
         b_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ):
@@ -1061,16 +1061,16 @@ def _matmul_qint4_m_any[
     EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
     has_epilogue_fn: Bool = False,
 ](
-    a_quant: TileTensor[mut=False, aq_type, address_space=.GENERIC, ...],
-    a_scale: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    a_quant: TileTensor[mut=False, aq_type, address_space=.generic, ...],
+    a_scale: TileTensor[mut=False, .float32, address_space=.generic, ...],
     b: TileTensor[
         mut=False,
         .uint8,
         b_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ):
@@ -1224,15 +1224,15 @@ def _matmul_qint4[
     EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
     has_epilogue_fn: Bool = False,
 ](
-    a: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    a: TileTensor[mut=False, .float32, address_space=.generic, ...],
     b: TileTensor[
         mut=False,
         .uint8,
         b_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ):
@@ -1273,9 +1273,9 @@ def _matmul_qint4[
 def matmul_qint4[
     group_size: Int,
 ](
-    a: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    a: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     """Computes a matrix multiply of a float32 A matrix against block-wise
@@ -1301,9 +1301,9 @@ def matmul_qint4[
     //,
     group_size: Int,
 ](
-    a: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    a: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     ctx: Optional[DeviceContext.CPU] = None,
 ):
@@ -1336,9 +1336,9 @@ def _matmul_qint4_dispatch[
     *,
     has_epilogue_fn: Bool = False,
 ](
-    a: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    a: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ):

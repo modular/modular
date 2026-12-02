@@ -97,9 +97,9 @@ comptime LocalTensor[
     ],
     MutUntrackedOrigin,
     Engine=Engine,
-    address_space=.LOCAL,
+    address_space=.local,
 ]
-comptime SharedMemPointer = Pointer[_, MutAnyOrigin, address_space=.SHARED]
+comptime SharedMemPointer = Pointer[_, MutAnyOrigin, address_space=.shared]
 comptime MBarType = SharedMemPointer[SharedMemBarrier]
 
 
@@ -496,7 +496,7 @@ def st_shared_v4_b32[
     dtype: DType,
     //,
 ](
-    dst: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    dst: MutPointer[Scalar[dtype], _, address_space=.shared],
     elem_off: Int,
     packed: SIMD[.uint32, 4],
 ):
@@ -548,7 +548,7 @@ def store_p_quadrant[
     # A-descriptor is built over (`BM` for the shared-key datapath).
     p_tile_rows: Int,
 ](
-    p_smem: MutPointer[Scalar[p_type], _, address_space=AddressSpace.SHARED],
+    p_smem: MutPointer[Scalar[p_type], _, address_space=AddressSpace.shared],
     p: Array[Scalar[DType.float32], cols],
     row: UInt32,
     warp_in_wg: UInt32,
@@ -2910,7 +2910,7 @@ def exp2_emulation[
 @inline(.always)
 def elect_mma_arrive[
     cta_group: Int = 1
-](mbar_ptr: ImmPointer[address_space=.SHARED, ...], elect: Int32,):
+](mbar_ptr: ImmPointer[address_space=.shared, ...], elect: Int32,):
     """Arrive at the mbar pointer for the MMA instruction.
 
     Parameters:
@@ -2943,7 +2943,7 @@ def elect_mma_arrive[
 
 @inline(.always)
 def expect_bytes_pred(
-    mbar_ptr: Pointer[address_space=.SHARED, ...],
+    mbar_ptr: Pointer[address_space=.shared, ...],
     bytes: Int32,
     pred: Int32,
 ):
@@ -3026,7 +3026,7 @@ def store_global_pred[
         pred: Runtime predicate; the store is skipped when this is 0.
     """
     comptime assert (
-        address_space == .GENERIC or address_space == .GLOBAL
+        address_space == .generic or address_space == .global
     ), "store_global_pred emits `st.global`; the pointer must address gmem"
     comptime size = size_of[dtype]()
     comptime assert size in (2, 4, 8), String(
@@ -3346,7 +3346,7 @@ struct TMADestination[dtype: DType, smem_elems: Int](TrivialRegisterPassable):
         Self.dtype,
         type_of(tt_row_major[Self.smem_elems]()),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     @__allow_legacy_any_origin_fields

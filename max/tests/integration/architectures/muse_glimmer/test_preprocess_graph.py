@@ -30,7 +30,7 @@ from max import tree
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import DeviceRef
+from max.graph import DeviceRef, Graph
 from max.nn.legacy.image_preprocess import image_preprocess_input_types
 from max.pipelines.architectures.muse_glimmer.batch_vision_inputs import (
     IMAGE_GRID_THW,
@@ -190,3 +190,44 @@ def test_returns_the_vision_inputs_by_path() -> None:
     for output, want in zip(outputs, inputs, strict=True):
         assert (output.dtype, output.rank) == (want.dtype, want.rank)
         assert output.device == DeviceRef.CPU()
+
+
+def test_each_stage_traces_with_its_dtype_and_rank() -> None:
+    """Each stage method traces with its own output dtype and rank.
+
+    The stages are the split of ``__call__``; this pins each one's output
+    dtype and rank so a subclass can override single stages.
+    ``test_matches_the_served_inputs`` checks what they compute.
+    """
+    preprocess = MuseGlimmerImagePreprocess(_PROCESSOR, _VISION, DType.bfloat16)
+    with Graph(
+        "stage_probe", input_types=image_preprocess_input_types()
+    ) as graph:
+        image, size = graph.inputs
+        pixels, height, width = preprocess.pixels_stage(
+            image.tensor, size.tensor
+        )
+        assert (pixels.dtype, pixels.rank) == (DType.bfloat16, 2)
+        h, w, rows, cols = preprocess._grid_vectors(height, width)
+        interp_idx, interp_w = preprocess.taps_stage(
+            height, width, h, w, rows, cols
+        )
+        assert (interp_idx.dtype, interp_idx.rank) == (DType.int32, 2)
+        assert (interp_w.dtype, interp_w.rank) == (DType.float32, 2)
+        window_index, reverse_index, pixel_shuffle, row, col = (
+            preprocess.window_stage(height, width, h, w, rows, cols)
+        )
+        assert (window_index.dtype, window_index.rank) == (DType.int64, 1)
+        assert (reverse_index.dtype, reverse_index.rank) == (DType.int64, 1)
+        assert (pixel_shuffle.dtype, pixel_shuffle.rank) == (DType.int64, 1)
+        assert (row.dtype, row.rank) == (DType.int64, 1)
+        assert (col.dtype, col.rank) == (DType.int64, 1)
+        _, _, _, _, seq = preprocess._grid_dims(height, width)
+        rot_cos, rot_sin = preprocess.rotary_stage(row, col, seq)
+        assert (rot_cos.dtype, rot_cos.rank) == (DType.float32, 2)
+        assert (rot_sin.dtype, rot_sin.rank) == (DType.float32, 2)
+        segments = preprocess.segments_stage(height, width, h, w)
+        assert (segments[0].dtype, segments[0].rank) == (DType.uint32, 1)
+        assert (segments[1].dtype, segments[1].rank) == (DType.uint32, 1)
+        assert (segments[2].dtype, segments[2].rank) == (DType.uint32, 0)
+        assert (segments[3].dtype, segments[3].rank) == (DType.int64, 0)

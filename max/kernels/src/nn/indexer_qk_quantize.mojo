@@ -30,12 +30,10 @@ as `quantize_dynamic_scaled_fp8` does. Each row is computed on its own, so a
 row's result does not depend on how many rows the launch holds.
 
 The key's LayerNorm statistics are the bar's sharpest edge.
-`mo.reduce.layer_norm` dispatches to the extensibility kernel
-`builtin_kernels.reductions.LayerNorm`, which runs
-`builtin_kernels.rowwise_normalization.layer_norm`; there
-`rowwise.pick_simd_width[Welford[float32, 1], target, 96, ...]` picks the width.
+`mo.composite.reduce.layer_norm` becomes a generated rowwise kernel that folds
+the row with `Welford`, at the width `rowwise.pick_simd_width` picks for it.
 The module's `keep_dtype=False` casts the key to float32 before the op, so that
-pick is 4 -- float32's natural width, which the 96-byte budget leaves alone --
+pick is 4 -- float32's natural width, which the per-thread budget leaves alone --
 and 128 channels sit under the warp tier's ceiling, so every row takes one warp.
 The reduction is Welford's online state: one four-wide fold per lane, a
 sequential combine of the four lanes, then the warp's distance-halving

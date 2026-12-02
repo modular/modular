@@ -100,7 +100,7 @@ def get_function_name[
 # "Generic[module_name.Foo]".
 def _unqualified_type_name[type: AnyType]() -> StaticString:
     comptime name = reflect[type].name()
-    comptime if case .Some(parameter_list_start) = name.find("["):
+    comptime if case .some(parameter_list_start) = name.find("["):
         comptime split = name[byte=:parameter_list_start].split(".")
         comptime base_name = split[len(split) - 1]
         comptime parameters = name[byte=parameter_list_start:]

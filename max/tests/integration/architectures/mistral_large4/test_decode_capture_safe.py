@@ -878,7 +878,7 @@ def test_the_indexer_takes_the_fused_epilogues(
         key_norms = [
             line.strip()
             for line in graph.splitlines()
-            if "mo.reduce.layer_norm" in line and "[128]" in line
+            if "mo.composite.reduce.layer_norm" in line and "[128]" in line
         ]
         assert not key_norms, (
             f"the {name} graph stages the key's LayerNorm again:\n"

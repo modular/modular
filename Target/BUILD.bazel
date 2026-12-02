@@ -274,6 +274,35 @@ modular_cc_test(
     ],
 )
 
+# The same tests launched with `MTL_CAPTURE_ENABLED=1`, which Metal reads only
+# at process start, so the trace capture tests run instead of skipping.
+modular_cc_test(
+    name = "MetalPluginTest_capture_enabled",
+    size = "small",
+    srcs = [
+        "lib/Metal/Common.h",
+        "lib/Metal/MetalCpp.h",
+        "test/Fixture.h",
+        "test/MetalPluginTest.cpp",
+    ],
+    data = [":MetalPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "$(location :MetalPlugin.so)",
+        "MTL_CAPTURE_ENABLED": "1",
+    },
+    gpu_constraints = ["//:apple_gpu"],
+    tags = ["gpu"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":DriverPluginTests",
+        ":Support",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+        "@metal-cpp//:metal-cpp",
+        "@tl_expected",
+    ],
+)
+
 modular_cc_binary(
     # avoids the `lib` prefix; plugins are not traditional libs
     name = "CPUPlugin.so",

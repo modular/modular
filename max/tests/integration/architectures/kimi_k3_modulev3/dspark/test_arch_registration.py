@@ -64,10 +64,11 @@ def test_pairs_with_the_modulev3_target(
     assert arch.supports_spec_decode_mixed_batches is False
 
 
-def test_keeps_prefix_caching_off(
+def test_keeps_prefix_caching_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The KDA recurrent state checkpoints only at a page boundary, which a
-    # step's accepted drafts move past.
+    # K3 checkpoints its KDA state, and a ModuleV3 pairing keeps prefix
+    # caching on over a target that does.
     arch = _paired_arch(monkeypatch)
-    assert arch.required_arguments.get("enable_prefix_caching") is False
+    assert arch.checkpoints_recurrent_state
+    assert "enable_prefix_caching" not in arch.required_arguments

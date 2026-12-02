@@ -48,6 +48,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ModelOutputConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
+from max.pipelines.lib.registration_draft import registered_draft
 from max.pipelines.lib.registration_runtime import DeploymentConfig
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
@@ -109,6 +110,27 @@ def _declared_dtype(text_config: AutoConfig) -> DType | None:
         if name in _DECLARED_DTYPES:
             return _DECLARED_DTYPES[name]
     return None
+
+
+def _pair_state_pool_dtype(
+    pipeline_config: PipelineConfig, kv_cache_config: KVCacheConfig
+) -> DType | None:
+    """The state-pool dtype the resolved pairing requires, knob aside.
+
+    A draft whose recurrence rounds to the pool at every call boundary
+    registers the dtype that keeps its state trajectory independent of the
+    draft's chunking; fp32 storage costs roughly double the per-request
+    state memory (74.8 to 149.6 MiB for the 27B checkpoint).
+    """
+    override = kv_cache_config.state_pool_dtype
+    if override is not None:
+        return _POOL_DTYPE_MAP[override]
+    speculative = pipeline_config.speculative
+    method = speculative.speculative_method if speculative is not None else None
+    registration = registered_draft(method)
+    if registration is None:
+        return None
+    return registration.state_pool_dtype
 
 
 @dataclass
@@ -275,7 +297,8 @@ class Qwen3_5Config(
     """Storage dtype override for the linear-attention state pools.
 
     ``None`` (the default) stores both pools at :attr:`compute_dtype`
-    (bfloat16), the configuration every exported artifact declares.
+    (bfloat16) — except under a pairing whose draft registration fixes the
+    dtype, which resolves it on its own (see :func:`_pair_state_pool_dtype`).
     ``float32`` makes a speculated generation follow the exact state
     trajectory of an unspeculated one — the recurrence rounds to the pool
     dtype only at a call boundary, so a lossy pool makes the trajectory depend
@@ -372,7 +395,9 @@ class Qwen3_5Config(
 
     @staticmethod
     def declared_state_dtype(
-        text_config: AutoConfig, kv_cache_config: KVCacheConfig
+        text_config: AutoConfig,
+        pipeline_config: PipelineConfig,
+        kv_cache_config: KVCacheConfig,
     ) -> DType:
         """Returns :attr:`state_dtype` as far as it is knowable pre-``finalize``.
 
@@ -380,9 +405,9 @@ class Qwen3_5Config(
         ``cache_dtype`` is not a stand-in: ``--kv-cache-format`` may put the
         KV in fp8 while the state stays bf16.
         """
-        override = kv_cache_config.state_pool_dtype
-        if override is not None:
-            return _POOL_DTYPE_MAP[override]
+        paired = _pair_state_pool_dtype(pipeline_config, kv_cache_config)
+        if paired is not None:
+            return paired
         return _declared_dtype(text_config) or DType.bfloat16
 
     def finalize(
@@ -682,7 +707,7 @@ class Qwen3_5Config(
                 text_config,
                 num_linear_layers=num_linear_layers,
                 dtype=Qwen3_5Config.declared_state_dtype(
-                    text_config, kv_cache_config
+                    text_config, pipeline_config, kv_cache_config
                 ),
                 num_devices=len(devices),
                 ring_len=cls._verify_ring_len(pipeline_config),
@@ -881,10 +906,7 @@ class Qwen3_5Config(
             mamba_ssm_dtype_str, DType.float32
         )
 
-        # State-pool storage knob (None = compute dtype). Unlike
-        # mamba_ssm_dtype this is a user setting, so an unknown value is
-        # rejected rather than defaulted.
-        state_pool_dtype: DType | None = None
+        # A user-set pool dtype is rejected when unknown, never defaulted.
         state_pool_dtype_str = model_config.kv_cache.state_pool_dtype
         if state_pool_dtype_str is not None:
             if state_pool_dtype_str not in _POOL_DTYPE_MAP:
@@ -892,7 +914,9 @@ class Qwen3_5Config(
                     "state_pool_dtype must be 'bfloat16' or 'float32', got"
                     f" {state_pool_dtype_str!r}"
                 )
-            state_pool_dtype = _POOL_DTYPE_MAP[state_pool_dtype_str]
+        state_pool_dtype = _pair_state_pool_dtype(
+            pipeline_config, model_config.kv_cache
+        )
 
         # Handle tie_word_embeddings from top-level config
         tie_word_embeddings = getattr(

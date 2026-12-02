@@ -1478,8 +1478,8 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         v_full_v227: Bool = False,
         v227_layout: Bool = False,
     ](
-        v_slot_ptr: Pointer[Scalar[Self.T], origin, address_space=.SHARED],
-    ) -> Pointer[Scalar[Self.T], origin, address_space=.SHARED]:
+        v_slot_ptr: Pointer[Scalar[Self.T], origin, address_space=.shared],
+    ) -> Pointer[Scalar[Self.T], origin, address_space=.shared]:
         """Computes the per-lane V LDS base pointer for the FP8 32x32x64
         path ONCE per V SMEM slot (caller passes `v_smem_<stage>.ptr`).
         Hoisting this base out of the per-fragment readout collapses the
@@ -1618,7 +1618,7 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         layout_dst: TensorLayout,
     ](
         mut dst: RegTile[Self.T, layout_dst, MutUntrackedOrigin],
-        v_lane_base: Pointer[Scalar[Self.T], _, address_space=.SHARED],
+        v_lane_base: Pointer[Scalar[Self.T], _, address_space=.shared],
     ):
         """FP8 32x32x64 V load consuming a pre-computed per-lane base
         pointer (hoisted by the caller). Each call site adds ONLY
@@ -1701,7 +1701,7 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         j_depth: Int,
         v_full_v227: Bool = False,
     ](
-        v_lane_base: Pointer[Scalar[Self.T], _, address_space=.SHARED],
+        v_lane_base: Pointer[Scalar[Self.T], _, address_space=.shared],
     ) -> SIMD[
         Self.T, Self.FRAG_ELTS
     ]:

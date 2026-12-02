@@ -85,6 +85,12 @@ class SpecDecodeInputTypeSpec:
     """Declare signal-buffer inputs even when not distributed, for targets
     whose layers unconditionally use collectives (e.g. Gemma4's
     VocabParallelEmbedding on a single device). Implied by ``distributed``."""
+    host_token_domain: bool = False
+    """Declare ``tokens``, ``draft_tokens`` and the per-row sampling
+    parameters on the host rather than on the first device, for a target
+    whose backend has no kernels for the token bookkeeping between the
+    verify and the draft. Set from the target's adapter."""
+    # TODO(MXSERV-1144): Remove once the token bookkeeping runs on the device.
     include_skippable_draft: bool = False
     """Declare the ``draft_slot_ids`` / ``draft_block_offsets`` inputs, which
     let a step run its drafter over a runtime-chosen number of rows. The count
@@ -157,6 +163,9 @@ class SpecDecodeInputTypeSpec:
     group, which counts the drafts the step verifies, in place of the
     page-aligned ``int32`` ``length``. For a target whose sparse-attention
     prefill plan sizes its buffers from it, such as MiniMax-M3."""
+    draft_query_len: int = 1
+    """Query rows per request in a draft forward, unused block slots
+    included."""
 
 
 def draft_probs_rows_name(replica: int) -> str:
@@ -350,9 +359,10 @@ def declared_spec_decode_inputs(
     devices = spec.devices
     device = devices[0]
     cpu = DeviceRef.CPU()
+    token_device = cpu if spec.host_token_domain else device
 
     def per_row(dtype: DType) -> TensorType:
-        return TensorType(dtype, shape=["batch_size"], device=device)
+        return TensorType(dtype, shape=["batch_size"], device=token_device)
 
     draft_scores: TensorType | None = None
     draft_score_coeffs: TensorType | None = None
@@ -438,7 +448,9 @@ def declared_spec_decode_inputs(
     )
 
     return SpecDecodeGraphInputs(
-        tokens=TensorType(DType.int64, shape=["total_seq_len"], device=device),
+        tokens=TensorType(
+            DType.int64, shape=["total_seq_len"], device=token_device
+        ),
         input_row_offsets=TensorType(
             DType.uint32, shape=["input_row_offsets_len"], device=device
         ),
@@ -447,7 +459,7 @@ def declared_spec_decode_inputs(
         ),
         kv_tree=kv_params.get_symbolic_inputs(),
         draft_tokens=TensorType(
-            DType.int64, ["batch_size", "num_steps"], device=device
+            DType.int64, ["batch_size", "num_steps"], device=token_device
         ),
         seed=per_row(DType.uint64),
         temperature=per_row(DType.float32),

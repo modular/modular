@@ -241,9 +241,9 @@ struct OwnedPointer[T: AnyType](
     # ===-------------------------------------------------------------------===#
 
     def __getitem__(
-        ref[AddressSpace.GENERIC] self,
+        ref[AddressSpace.generic] self,
     ) -> ref[
-        Self._InteriorOrigin[origin_of(self)], AddressSpace.GENERIC
+        Self._InteriorOrigin[origin_of(self)], AddressSpace.generic
     ] Self.T:
         """Returns a reference to the pointers's underlying data with parametric mutability.
 
@@ -333,4 +333,4 @@ struct OwnedPointer[T: AnyType](
             TypeNames[Self.T](),
         ).fields(Repr(self[]))
 
-    comptime _KgenNichedFieldName = "_inner".value
+    comptime _kgen_niched_field_name = "_inner".value

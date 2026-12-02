@@ -100,7 +100,7 @@ comptime logger = Logger()
 
 @inline(.always)
 def _mut_pointer_tile(
-    tile: TileTensor[mut=True, address_space=.GENERIC, ...],
+    tile: TileTensor[mut=True, address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, tile.origin]:
     """Rebuilds `tile` as a mutable view over its pointer.
 
@@ -112,7 +112,7 @@ def _mut_pointer_tile(
 
 @inline(.always)
 def _imm_pointer_tile(
-    tile: TileTensor[address_space=.GENERIC, ...],
+    tile: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[tile.dtype, tile.LayoutType, ImmOrigin(tile.origin)]:
     """Rebuilds `tile` as an immutable view over its pointer.
 
@@ -925,7 +925,7 @@ struct Struct_indexer_k_quantize_store_fp8_paged:
     rotates their leading `rope_dim` columns with interleaved RoPE,
     FP8-quantizes them with one E8M0 scale each, and stores the keys and their
     float32 scales in the paged indexer cache -- the chain
-    `reduce.layer_norm`, `rope_ragged`,
+    `composite.reduce.layer_norm`, `rope_ragged`,
     `quantize_dynamic_scaled_float8`, `kv_cache.store.paged.ragged` and
     `kv_cache.store_k_scales.paged.ragged` run, in one launch.
     """

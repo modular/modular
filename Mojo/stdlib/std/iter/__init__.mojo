@@ -158,7 +158,7 @@ trait Iterator(Deinitable, Movable):
 
         Returns:
             A tuple where the first element is the lower bound and the second
-            is an optional upper bound (`None` means unknown or `upper > Int.MAX`).
+            is an optional upper bound (`None` means unknown or `upper > Int.max`).
 
         Safety:
 
@@ -230,7 +230,7 @@ trait Iterator(Deinitable, Movable):
             The number of elements the iterator yielded before it stopped.
 
         Preconditions:
-            The iterator must yield at most `Int.MAX` elements.
+            The iterator must yield at most `Int.max` elements.
 
         Constraints:
             `Self.Element` must conform to `Deinitable` so the elements can
@@ -257,7 +257,7 @@ trait Iterator(Deinitable, Movable):
             while True:
                 _ = self.__next__()
                 # TODO: Figure out if this should be a debug or safe check
-                assert n != Int.MAX, "Iterator.count: overflow encountered"
+                assert n != Int.max, "Iterator.count: overflow encountered"
                 n += 1
         except StopIteration:
             pass
@@ -597,13 +597,13 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
             raise
 
     def bounds(self) -> Tuple[Int, Optional[Int]]:
-        var res_lower = Int.MAX
+        var res_lower = Int.max
         var res_upper = Optional[Int](None)
         comptime for i in range(Self._InjectedValues.__len__()):
             var lower, upper = self._values[i].bounds()
             res_lower = min(res_lower, lower)
-            if case .Some(upper) = upper:
-                res_upper = min(res_upper.or_else(Int.MAX), upper)
+            if case .some(upper) = upper:
+                res_upper = min(res_upper.or_else(Int.max), upper)
 
         return (res_lower, res_upper)
 
@@ -971,7 +971,7 @@ struct _PeekableIterator[InnerIterator: Iterator](
     def bounds(self) -> Tuple[Int, Optional[Int]]:
         var peek_len = 1 if self._next else 0
         var lower, upper = self._inner.bounds()
-        if case .Some(upper) = upper:
+        if case .some(upper) = upper:
             return (lower + peek_len, upper + peek_len)
         else:
             return (lower + peek_len, None)
@@ -1090,10 +1090,10 @@ struct _ChainedIterator[*Ts: Iterator](
                 continue
 
             var lb, ub = self._iterators[i].bounds()
-            final_lb = final_lb + min(lb, Int.MAX - final_lb)
+            final_lb = final_lb + min(lb, Int.max - final_lb)
             match (final_ub, ub):
-                case (.Some(total), .Some(upper)):
-                    final_ub = total + min(upper, Int.MAX - total)
+                case (.some(total), .some(upper)):
+                    final_ub = total + min(upper, Int.max - total)
                 case _:
                     final_ub = None
         return final_lb, final_ub

@@ -91,10 +91,10 @@ def test_spread_across_threads() raises:
     comptime Wide = PointerLoad[.float32, 4]
     assert_true(can_tiled_load[Wide, Mine, Tile, Mem, threads=8]())
     assert_false(can_tiled_load[Wide, Mine, Tile, Mem, threads=4]())
-    var mem = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+    var mem = OwnedGPUTensor[.float32, .generic, alignment=16](
         row_major[4, 32]()
     )
-    var out = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+    var out = OwnedGPUTensor[.float32, .generic, alignment=16](
         row_major[4, 32]()
     )
     for r in range(4):
@@ -102,7 +102,7 @@ def test_spread_across_threads() raises:
             TileTensor(mem)[r, c] = Float32(r * 32 + c)
             TileTensor(out)[r, c] = -1.0
     for t in range(8):
-        var regs = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+        var regs = OwnedGPUTensor[.float32, .generic, alignment=16](
             row_major[4, 4]()
         )
         tiled_load[threads=8](Wide(), TileTensor(regs), TileTensor(mem), t)
@@ -140,7 +140,7 @@ def test_swizzled_placement() raises:
 
 
 def test_load_swizzled_tile() raises:
-    var storage = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+    var storage = OwnedGPUTensor[.float32, .generic, alignment=16](
         row_major[8, 32]()
     )
     var swz = TileTensor(storage).reshape(
@@ -152,7 +152,7 @@ def test_load_swizzled_tile() raises:
     # The swizzle only moves whole 16-byte chunks, so 4-wide accesses fit.
     comptime Wide = PointerLoad[.float32, 4]
     assert_true(can_tiled_load[Wide, Plain8x32, Swizzled8x32, Mem]())
-    var regs = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+    var regs = OwnedGPUTensor[.float32, .generic, alignment=16](
         row_major[8, 32]()
     )
     tiled_load(Wide(), TileTensor(regs), swz)
@@ -160,11 +160,11 @@ def test_load_swizzled_tile() raises:
         for c in range(32):
             assert_equal(TileTensor(regs)[r, c][0], Float32(r * 32 + c))
     # Spread over 8 threads, each thread loads one 4-element chunk per row.
-    var out = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+    var out = OwnedGPUTensor[.float32, .generic, alignment=16](
         row_major[8, 32]()
     )
     for t in range(8):
-        var mine = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+        var mine = OwnedGPUTensor[.float32, .generic, alignment=16](
             row_major[8, 4]()
         )
         tiled_load[threads=8](Wide(), TileTensor(mine), swz, t)
@@ -183,7 +183,7 @@ comptime Row1 = Swizzled8x32._NestedTileLayout[
 
 
 def test_load_swizzled_sub_tile() raises:
-    var storage = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+    var storage = OwnedGPUTensor[.float32, .generic, alignment=16](
         row_major[8, 32]()
     )
     var full = two_level_layout_from_swizzle[Plain8x32, 3, 2, 3](
@@ -204,7 +204,7 @@ def test_load_swizzled_sub_tile() raises:
     comptime wide = _plan[Wide.mem_map, Wide.reg_map, Row1, Mine, Mem, 4, 8]()
     assert_true(_base_clear(wide, row))
     for t in range(8):
-        var regs = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+        var regs = OwnedGPUTensor[.float32, .generic, alignment=16](
             row_major[1, 4]()
         )
         tiled_load[threads=8](Wide(), TileTensor(regs), row, t)
@@ -255,7 +255,7 @@ def test_bit_tensor_layout() raises:
     assert_true(same)
     assert_true(is_bit_linear[Gap]())
     assert_equal(Gap.static_cosize, 20)
-    var storage = OwnedGPUTensor[.float32, .GENERIC, alignment=8](
+    var storage = OwnedGPUTensor[.float32, .generic, alignment=8](
         row_major[32]()
     )
     for i in range(32):
@@ -265,7 +265,7 @@ def test_bit_tensor_layout() raises:
     )
     for i in range(8):
         assert_equal(gap[i][0], Float32(_gap_offset(i)))
-    var regs = OwnedGPUTensor[.float32, .GENERIC, alignment=8](row_major[8]())
+    var regs = OwnedGPUTensor[.float32, .generic, alignment=8](row_major[8]())
     tiled_load(PointerLoad[.float32, 2](), TileTensor(regs), gap)
     for i in range(8):
         assert_equal(TileTensor(regs)[i][0], Float32(_gap_offset(i)))
@@ -274,7 +274,7 @@ def test_bit_tensor_layout() raises:
 def test_bit_tensor_layout_xors() raises:
     # Images 1 and 3 overlap, so point 3 lands at 1 ^ 3 = 2, not 1 + 3.
     comptime images = BitLayout().put(0, 1).put(1, 3)
-    var storage = OwnedGPUTensor[.float32, .GENERIC](row_major[4]())
+    var storage = OwnedGPUTensor[.float32, .generic](row_major[4]())
     for i in range(4):
         TileTensor(storage)[i] = Float32(i)
     var view = TileTensor(storage).reshape(
@@ -295,7 +295,7 @@ def test_bit_tensor_layout_rank_2() raises:
     comptime L = BitTensorLayout[images, Shape]
     comptime same = placement[L]() == images
     assert_true(same)
-    var storage = OwnedGPUTensor[.float32, .GENERIC](row_major[32]())
+    var storage = OwnedGPUTensor[.float32, .generic](row_major[32]())
     for i in range(32):
         TileTensor(storage)[i] = Float32(i)
     var view = TileTensor(storage).reshape(bit_tensor_layout[images, Shape]())
@@ -312,7 +312,7 @@ def test_bit_tensor_layout_across_threads() raises:
     comptime Wide = PointerLoad[.float32, 2]
     comptime Mine = type_of(row_major[4]())
     assert_true(can_tiled_load[Wide, Mine, Gap, Mem, threads=2]())
-    var storage = OwnedGPUTensor[.float32, .GENERIC, alignment=8](
+    var storage = OwnedGPUTensor[.float32, .generic, alignment=8](
         row_major[32]()
     )
     for i in range(32):
@@ -321,7 +321,7 @@ def test_bit_tensor_layout_across_threads() raises:
         bit_tensor_layout[_GapImages, type_of(row_major[8]())](),
     )
     for t in range(2):
-        var regs = OwnedGPUTensor[.float32, .GENERIC, alignment=8](
+        var regs = OwnedGPUTensor[.float32, .generic, alignment=8](
             row_major[4]()
         )
         tiled_load[threads=2](Wide(), TileTensor(regs), gap, t)
@@ -358,7 +358,7 @@ def tmem_tileop_kernel(addr: UInt32):
         var tile = TileTensor[Engine=TMemEngine](
             TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
         )
-        var regs = OwnedGPUTensor[.float32, .LOCAL](row_major[1, 32]())
+        var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         # The TileOps only issue; this kernel, standing in for a building
         # block, waits before it uses the registers.
         tiled_load[threads=128](
@@ -376,7 +376,7 @@ def tmem_tileop_issue_kernel(addr: UInt32):
         var tile = TileTensor[Engine=TMemEngine](
             TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
         )
-        var regs = OwnedGPUTensor[.float32, .LOCAL](row_major[1, 32]())
+        var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         tiled_load[threads=128](
             TMemLoad[.float32, 16](), TileTensor(regs), tile, Int(thread_idx.x)
         )
@@ -406,13 +406,13 @@ def test_tmem_tileops_ptx() raises:
 
 def test_load_and_store_row_major() raises:
     # The width-4 atoms claim 16-byte alignment, which x86 enforces.
-    var mem = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+    var mem = OwnedGPUTensor[.float32, .generic, alignment=16](
         row_major[4, 8]()
     )
-    var regs = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+    var regs = OwnedGPUTensor[.float32, .generic, alignment=16](
         row_major[4, 8]()
     )
-    var out = OwnedGPUTensor[.float32, .GENERIC, alignment=16](
+    var out = OwnedGPUTensor[.float32, .generic, alignment=16](
         row_major[4, 8]()
     )
     for r in range(4):
@@ -427,8 +427,8 @@ def test_load_and_store_row_major() raises:
 
 
 def test_load_transposes_with_scalar_atoms() raises:
-    var mem = OwnedGPUTensor[.float32, .GENERIC](col_major[4, 8]())
-    var regs = OwnedGPUTensor[.float32, .GENERIC](row_major[4, 8]())
+    var mem = OwnedGPUTensor[.float32, .generic](col_major[4, 8]())
+    var regs = OwnedGPUTensor[.float32, .generic](row_major[4, 8]())
     for r in range(4):
         for c in range(8):
             TileTensor(mem)[r, c] = Float32(r * 8 + c)

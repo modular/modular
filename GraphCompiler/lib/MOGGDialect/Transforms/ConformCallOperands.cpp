@@ -286,11 +286,16 @@ LogicalResult packCall(CallOpaqueOp call, const MojoRegistry &registry) {
                          !call.getHasEpilogueFusion() &&
                          selectUnfusedExecute(fn, outputs, droppedEpilogues);
 
+  // The workspace binds no operand of the kernel, so it stays apart from the
+  // operands.
+  ValueRange inputs = call.getInputsWithoutWorkspace();
+  Value workspace = call.getWorkspace();
+
   // A kernel returning an `!mo.opaque` returns it by value, so the call carries
   // no output operand standing in for it.
   FailureOr<PackedCall> packed = packAgainstSignature(
-      call, fn, call.getCallee(), call.getInputs(), outputs,
-      enclosingKernelDevice(call), call.getHasSameVariadicOperandSize(),
+      call, fn, call.getCallee(), inputs, outputs, enclosingKernelDevice(call),
+      call.getHasSameVariadicOperandSize(),
       /*resultLeavesByValue=*/call.getOpaqueResult() != nullptr,
       /*allowMutToImmut=*/true);
   if (failed(packed))
@@ -298,6 +303,8 @@ LogicalResult packCall(CallOpaqueOp call, const MojoRegistry &registry) {
   bool changed = packed->changed || selectedUnfused;
 
   OpBuilder builder(call);
+  if (workspace)
+    packed->inputs.push_back(workspace);
 
   // A distributed kernel taking a `DeviceContextArray` gets its per-device
   // `!mogg.context` operands packed into one tuple, as for a variadic tensor

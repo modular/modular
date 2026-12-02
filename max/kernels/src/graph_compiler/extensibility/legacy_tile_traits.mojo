@@ -35,7 +35,7 @@ That kernel launches the parts separately and builds its consumer again on
 the device. A kernel that calls `store` or `compute` does not use them.
 """
 
-from std.utils import IndexList
+from std.utils.coord import DynamicCoord
 
 from layout import MutTileTensor, TensorLayout, TileTensor
 from layout.tile_io import TileCopier
@@ -76,7 +76,7 @@ trait _LegacyTileStorable(_LegacyTileStoreAccess):
         StoreCopier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         store_copier: StoreCopier,
         val: MutTileTensor[dtype, LayoutType, _],
@@ -155,7 +155,7 @@ trait _LegacyTileComputable(_LegacyTileComputeOutput):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         val: MutTileTensor[dtype, LayoutType, _],
     ) -> type_of(val):

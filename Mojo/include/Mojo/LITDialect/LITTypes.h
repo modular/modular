@@ -121,16 +121,6 @@ public:
   /// Get the origin set of the capture lifetimes.
   TypedAttr getCaptureOrigins() { return getBodyFnType().getCaptureOrigins(); }
 
-  /// Get whether nested lifetimes are excluded from exclusivity checking.
-  bool getIsNestedOriginsReadOnly() {
-    return getBodyFnType().getIsNestedOriginsReadOnly();
-  }
-
-  /// Get whether the checked nested-origin read-only promise is present.
-  bool getIsEnforcedNestedOriginsReadOnly() {
-    return getBodyFnType().getIsEnforcedNestedOriginsReadOnly();
-  }
-
   /// Get whether the function establishes new interior origins.
   bool getDefinesInteriorOrigins() {
     return getBodyFnType().getDefinesInteriorOrigins();

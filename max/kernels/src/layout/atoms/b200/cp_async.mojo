@@ -133,10 +133,10 @@ struct CpAsyncBulk[dt: DType, bytes: Int, barrier_origin: MutOrigin](
             Self.bytes % 16 == 0 and Self.bytes & (Self.bytes - 1) == 0
         ), "CpAsyncBulk: bytes is a power of two and a multiple of 16"
         comptime assert (
-            type_of(dst).address_space == .SHARED
+            type_of(dst).address_space == .shared
         ), "CpAsyncBulk: dst is shared"
         cp_async_bulk_shared_cluster_global(
-            dst.unsafe_ptr().unsafe_address_space_cast[.SHARED](),
+            dst.unsafe_ptr().unsafe_address_space_cast[.shared](),
             src.unsafe_ptr(),
             Int32(Self.bytes),
             self.barrier,

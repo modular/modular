@@ -684,7 +684,7 @@ def configure_metrics(settings: Settings) -> None:
     if not egress_enabled:
         logger.info("OTLP metrics export disabled.")
     else:
-        logger.info("Metrics initialized.")
+        logger.debug("Metrics initialized.")
 
 
 def _string_attrs(pairs: Mapping[str, object]) -> list[dict[str, object]]:

@@ -215,7 +215,7 @@ struct PyObjectPtr(
 
     @inline(.always)
     def __int__(self) -> Int:
-        if case .Some(unsized_obj_ptr) = self._unsized_obj_ptr:
+        if case .some(unsized_obj_ptr) = self._unsized_obj_ptr:
             return Int(unsized_obj_ptr)
         else:
             return 0
@@ -808,13 +808,13 @@ struct ExternalFunction[
 comptime PyRun_SimpleString = ExternalFunction[
     "PyRun_SimpleString",
     # int PyRun_SimpleString(const char *command)
-    def(Optional[Pointer[c_char, ImmutAnyOrigin]]) thin abi("C") -> c_int,
+    def(Optional[Pointer[c_char, ImmAnyOrigin]]) thin abi("C") -> c_int,
 ]
 comptime PyRun_String = ExternalFunction[
     "PyRun_String",
     # PyObject *PyRun_String(const char *str, int start, PyObject *globals, PyObject *locals)
     def(
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         c_int,
         PyObjectPtr,
         PyObjectPtr,
@@ -824,8 +824,8 @@ comptime Py_CompileString = ExternalFunction[
     "Py_CompileString",
     # PyObject *Py_CompileString(const char *str, const char *filename, int start)
     def(
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         c_int,
     ) thin abi("C") -> PyObjectPtr,
 ]
@@ -864,7 +864,7 @@ comptime PyErr_SetString = ExternalFunction[
     "PyErr_SetString",
     # void PyErr_SetString(PyObject *type, const char *message)
     def(
-        PyObjectPtr, Optional[Pointer[c_char, ImmutAnyOrigin]]
+        PyObjectPtr, Optional[Pointer[c_char, ImmAnyOrigin]]
     ) thin abi("C") -> None,
 ]
 comptime PyErr_SetNone = ExternalFunction[
@@ -926,12 +926,12 @@ comptime PyGILState_Check = ExternalFunction[
 comptime PyImport_ImportModule = ExternalFunction[
     "PyImport_ImportModule",
     # PyObject *PyImport_ImportModule(const char *name)
-    def(Optional[Pointer[c_char, ImmutAnyOrigin]]) thin abi("C") -> PyObjectPtr,
+    def(Optional[Pointer[c_char, ImmAnyOrigin]]) thin abi("C") -> PyObjectPtr,
 ]
 comptime PyImport_AddModule = ExternalFunction[
     "PyImport_AddModule",
     # PyObject *PyImport_AddModule(const char *name)
-    def(Optional[Pointer[c_char, ImmutAnyOrigin]]) thin abi("C") -> PyObjectPtr,
+    def(Optional[Pointer[c_char, ImmAnyOrigin]]) thin abi("C") -> PyObjectPtr,
 ]
 
 # Abstract Objects Layer
@@ -940,14 +940,14 @@ comptime PyObject_HasAttrString = ExternalFunction[
     "PyObject_HasAttrString",
     # int PyObject_HasAttrString(PyObject *o, const char *attr_name)
     def(
-        PyObjectPtr, Optional[Pointer[c_char, ImmutAnyOrigin]]
+        PyObjectPtr, Optional[Pointer[c_char, ImmAnyOrigin]]
     ) thin abi("C") -> c_int,
 ]
 comptime PyObject_GetAttrString = ExternalFunction[
     "PyObject_GetAttrString",
     # PyObject *PyObject_GetAttrString(PyObject *o, const char *attr_name)
     def(
-        PyObjectPtr, Optional[Pointer[c_char, ImmutAnyOrigin]]
+        PyObjectPtr, Optional[Pointer[c_char, ImmAnyOrigin]]
     ) thin abi("C") -> PyObjectPtr,
 ]
 comptime PyObject_SetAttrString = ExternalFunction[
@@ -955,7 +955,7 @@ comptime PyObject_SetAttrString = ExternalFunction[
     # int PyObject_SetAttrString(PyObject *o, const char *attr_name, PyObject *v)
     def(
         PyObjectPtr,
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         PyObjectPtr,
     ) thin abi("C") -> c_int,
 ]
@@ -1246,9 +1246,9 @@ comptime PyUnicode_DecodeUTF8 = ExternalFunction[
     "PyUnicode_DecodeUTF8",
     # PyObject *PyUnicode_DecodeUTF8(const char *str, Py_ssize_t size, const char *errors)
     def(
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         Py_ssize_t,
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
     ) thin abi("C") -> PyObjectPtr,
 ]
 comptime PyUnicode_AsUTF8AndSize = ExternalFunction[
@@ -1257,7 +1257,7 @@ comptime PyUnicode_AsUTF8AndSize = ExternalFunction[
     def(
         PyObjectPtr,
         Optional[Pointer[Py_ssize_t, MutUntrackedOrigin]],
-    ) thin abi("C") -> Optional[Pointer[c_char, ImmutAnyOrigin]],
+    ) thin abi("C") -> Optional[Pointer[c_char, ImmAnyOrigin]],
 ]
 
 # Tuple Objects
@@ -1358,7 +1358,7 @@ comptime PyModule_AddObjectRef = ExternalFunction[
     # int PyModule_AddObjectRef(PyObject *module, const char *name, PyObject *value)
     def(
         PyObjectPtr,
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         PyObjectPtr,
     ) thin abi("C") -> c_int,
 ]
@@ -1380,7 +1380,7 @@ comptime PyCapsule_New = ExternalFunction[
     # PyObject *PyCapsule_New(void *pointer, const char *name, PyCapsule_Destructor destructor)
     def(
         OpaquePointer[MutUntrackedOrigin],
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         PyCapsule_Destructor,
     ) thin abi("C") -> PyObjectPtr,
 ]
@@ -1388,7 +1388,7 @@ comptime PyCapsule_GetPointer = ExternalFunction[
     "PyCapsule_GetPointer",
     # void *PyCapsule_GetPointer(PyObject *capsule, const char *name)
     def(
-        PyObjectPtr, Optional[Pointer[c_char, ImmutAnyOrigin]]
+        PyObjectPtr, Optional[Pointer[c_char, ImmAnyOrigin]]
     ) thin abi("C") -> OpaquePointer[MutUntrackedOrigin],
 ]
 
@@ -1537,7 +1537,7 @@ def _untracked_symbol[
     Returns:
         An optional pointer to the symbol, or `None` if not found.
     """
-    guard case .Some(ptr) = lib.get_symbol[result_type](name) else:
+    guard case .some(ptr) = lib.get_symbol[result_type](name) else:
         return None
     return ptr.unsafe_origin_cast[MutUntrackedOrigin]()
 
@@ -2072,7 +2072,7 @@ struct CPython(Defaultable, Movable):
         # instance.
         var maybe_ptr = self.lib.get_symbol[PyObjectPtr](global_name)
 
-        if case .Some(ptr) = maybe_ptr:
+        if case .some(ptr) = maybe_ptr:
             return ptr[]
         else:
             abort(t"error: symbol `{global_name}` not found in CPython library")
@@ -2254,7 +2254,7 @@ struct CPython(Defaultable, Movable):
         References:
         - https://docs.python.org/3/c-api/exceptions.html#c.PyErr_SetString
         """
-        self._PyErr_SetString(type, unsafe_cast[origin=ImmutAnyOrigin](message))
+        self._PyErr_SetString(type, unsafe_cast[origin=ImmAnyOrigin](message))
 
     def PyErr_SetNone(self, type: PyObjectPtr):
         """This is a shorthand for `PyErr_SetObject(type, Py_None)`.
@@ -3318,7 +3318,7 @@ struct CPython(Defaultable, Movable):
     # TODO: fix signature to take unicode and size as args
     def PyUnicode_AsUTF8AndSize(
         self, obj: PyObjectPtr
-    ) -> Optional[StringSpan[ImmutAnyOrigin]]:
+    ) -> Optional[StringSpan[ImmAnyOrigin]]:
         """Return a pointer to the UTF-8 encoding of the Unicode object, and
         store the size of the encoded representation (in bytes) in `size`.
 
@@ -3332,7 +3332,7 @@ struct CPython(Defaultable, Movable):
         )
         if length == Py_ssize_t(-1):
             return None
-        return StringSpan[ImmutAnyOrigin](
+        return StringSpan[ImmAnyOrigin](
             unsafe_from_utf8=Span(
                 unsafe_ptr=ptr.value().unsafe_bitcast[Byte](),
                 length=Int(length),
@@ -3595,7 +3595,7 @@ struct CPython(Defaultable, Movable):
         - https://docs.python.org/3/c-api/module.html#c.PyModule_AddObjectRef
         """
         return self._PyModule_AddObjectRef(
-            module, unsafe_cast[origin=ImmutAnyOrigin](name), value
+            module, unsafe_cast[origin=ImmAnyOrigin](name), value
         )
 
     # ===-------------------------------------------------------------------===#

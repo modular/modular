@@ -236,7 +236,7 @@ struct OnlineLogSumExp[
 # ===-----------------------------------------------------------------------===#
 
 
-@extensibility.register("reduction.mean_var.tmp")
+@extensibility.register("mo.reduce.mean_var")
 struct Welford[
     dtype: DType,
     W: Int = 1,
@@ -279,6 +279,8 @@ struct Welford[
 
     comptime Single = Welford[Self.dtype, 1]
     comptime width = Self.W
+    # Three fields per lane, 12 bytes in f32: 96 keeps a bf16 row at width 8.
+    comptime _simd_budget_hint = 96
 
     var count: SIMD[Self.dtype, Self.W]
     """Per-lane running sample count (uniform across lanes during
@@ -1076,9 +1078,9 @@ struct MinMax[
 
 @inline(.always)
 def _in_range_index(idx: Int64) -> Int64:
-    """Folds the `Int64.MAX` identity index to an in-range value.
+    """Folds the `Int64.max` identity index to an in-range value.
 
-    `ArgMax`/`ArgMin` use `Int64.MAX` as the identity so a padded or empty
+    `ArgMax`/`ArgMin` use `Int64.max` as the identity so a padded or empty
     lane loses every tie-break, but the identity survives whenever no
     candidate ever wins: an empty row, a row of pure identity values, or an
     all-NaN row (every ordered compare against NaN is false). Emitting it
@@ -1088,28 +1090,28 @@ def _in_range_index(idx: Int64) -> Int64:
     `nn/argmaxmin_gpu` already documents and tests for an all-NaN row, so the
     identity never escapes as a tensor value.
     """
-    return 0 if idx == Int64.MAX else idx
+    return 0 if idx == Int64.max else idx
 
 
 @inline(.always)
 def _argmax_identity[dtype: DType]() -> Scalar[dtype]:
-    """Returns the ArgMax identity — `-inf` for floating dtypes, `MIN`
+    """Returns the ArgMax identity — `-inf` for floating dtypes, `min`
     for integer dtypes. Never wins against any finite value under the
     `>` rule."""
     comptime if dtype.is_floating_point():
         return min_finite[dtype]()
     else:
-        return Scalar[dtype].MIN
+        return Scalar[dtype].min
 
 
 @inline(.always)
 def _argmin_identity[dtype: DType]() -> Scalar[dtype]:
-    """Returns the ArgMin identity — `+inf` for floating dtypes, `MAX`
+    """Returns the ArgMin identity — `+inf` for floating dtypes, `max`
     for integer dtypes."""
     comptime if dtype.is_floating_point():
         return max_finite[dtype]()
     else:
-        return Scalar[dtype].MAX
+        return Scalar[dtype].max
 
 
 @extensibility.register("reduction.arg_max.tmp")
@@ -1123,8 +1125,8 @@ struct ArgMax[
     Per-tile work is two `select`s into SIMD-wide
     `acc_values`/`acc_indices` (no per-tile horizontal reduce); the
     horizontal reduce + lane-find happens once at `reduce`. Partial
-    tiles get identity-padded via `Self.pad` — `-inf` (or `MIN`) for
-    values, `Int64.MAX` for indices — so padded lanes never win the
+    tiles get identity-padded via `Self.pad` — `-inf` (or `min`) for
+    values, `Int64.max` for indices — so padded lanes never win the
     tie-break.
 
     `W` defaults to `1` on GPU because ArgMax storage scales as
@@ -1157,18 +1159,18 @@ struct ArgMax[
 
     @inline(.always)
     def __init__(out self):
-        """Identity: scalars at `-inf`/`MIN` and `Int.MAX`; SIMD accs at
+        """Identity: scalars at `-inf`/`min` and `Int.max`; SIMD accs at
         the same identities. First real `(value, idx)` always wins under
         the lower-idx tie-break."""
         comptime assert (
             Self.dtype.is_numeric()
         ), "ArgMax requires a numeric dtype"
         self.best = _argmax_identity[Self.dtype]()
-        self.best_idx = Int.MAX
+        self.best_idx = Int.max
         self.acc_values = SIMD[Self.dtype, Self.W](
             _argmax_identity[Self.dtype]()
         )
-        self.acc_indices = SIMD[.int64, Self.W](Int64.MAX)
+        self.acc_indices = SIMD[.int64, Self.W](Int64.max)
 
     @inline(.always)
     def accumulate[
@@ -1180,7 +1182,7 @@ struct ArgMax[
     ):
         """Folds a SIMD tile via lane-wise compare-and-select. `val` and
         `idx` are padded to width `Self.W` via `Self.pad` — padded value
-        lanes `-inf`/`MIN`, padded index lanes `Int64.MAX` — so they
+        lanes `-inf`/`min`, padded index lanes `Int64.max` — so they
         always lose to any real candidate.
 
         `le` (not `lt`) preserves the lower-idx tie-break: a tied value
@@ -1201,7 +1203,7 @@ struct ArgMax[
             Self.dtype,
             _argmax_identity[Self.dtype](),
         ](val)
-        var idx_padded = Self.pad[Self.W, .int64, Int64.MAX](idx)
+        var idx_padded = Self.pad[Self.W, .int64, Int64.max](idx)
         # Strict `gt` (not `!le`): the two agree for every ordered pair, but
         # for a NaN candidate `gt` is false, so the accumulator is kept and
         # the NaN is skipped. `le` took it, poisoning the accumulator and
@@ -1264,7 +1266,7 @@ struct ArgMax[
         var acc_max = self.acc_values.reduce_max()
         var max_mask = self.acc_values.eq(SIMD[Self.dtype, Self.W](acc_max))
         var masked_idx = max_mask.select(
-            self.acc_indices, SIMD[.int64, Self.W](Int64.MAX)
+            self.acc_indices, SIMD[.int64, Self.W](Int64.max)
         )
         var r = Self.Single()
         r.best = self.best
@@ -1302,7 +1304,7 @@ struct ArgMax[
         self.acc_values = SIMD[Self.dtype, Self.W](
             _argmax_identity[Self.dtype]()
         )
-        self.acc_indices = SIMD[.int64, Self.W](Int64.MAX)
+        self.acc_indices = SIMD[.int64, Self.W](Int64.max)
         reducer.generic(self)
         self.acc_values[0] = self.best
         self.acc_indices[0] = _in_range_index(Int64(self.best_idx))
@@ -1344,17 +1346,17 @@ struct ArgMin[
 
     @inline(.always)
     def __init__(out self):
-        """Identity: `best = +inf`/`MAX`, `best_idx = Int.MAX`, SIMD
+        """Identity: `best = +inf`/`max`, `best_idx = Int.max`, SIMD
         accs at the same identity."""
         comptime assert (
             Self.dtype.is_numeric()
         ), "ArgMin requires a numeric dtype"
         self.best = _argmin_identity[Self.dtype]()
-        self.best_idx = Int.MAX
+        self.best_idx = Int.max
         self.acc_values = SIMD[Self.dtype, Self.W](
             _argmin_identity[Self.dtype]()
         )
-        self.acc_indices = SIMD[.int64, Self.W](Int64.MAX)
+        self.acc_indices = SIMD[.int64, Self.W](Int64.max)
 
     @inline(.always)
     def accumulate[
@@ -1366,7 +1368,7 @@ struct ArgMin[
     ):
         """Folds a SIMD tile via lane-wise compare-and-select. Mirrors
         `ArgMax.accumulate` with the `>=` rule: padded value lanes
-        `+inf`/`MAX`, padded index lanes `Int64.MAX`, so they always
+        `+inf`/`max`, padded index lanes `Int64.max`, so they always
         lose to any real candidate. `ge` (not `gt`) preserves the
         lower-idx tie-break. `idx` is the scaffolder-built per-lane
         axis-position vector — the monoid never adds an `iota`.
@@ -1384,7 +1386,7 @@ struct ArgMin[
             Self.dtype,
             _argmin_identity[Self.dtype](),
         ](val)
-        var idx_padded = Self.pad[Self.W, .int64, Int64.MAX](idx)
+        var idx_padded = Self.pad[Self.W, .int64, Int64.max](idx)
         # Strict `lt` (not `!ge`) so a NaN candidate is skipped rather than
         # taken; see the note in `ArgMax.accumulate`.
         var take = val_padded.lt(self.acc_values)
@@ -1441,7 +1443,7 @@ struct ArgMin[
         var acc_min = self.acc_values.reduce_min()
         var min_mask = self.acc_values.eq(SIMD[Self.dtype, Self.W](acc_min))
         var masked_idx = min_mask.select(
-            self.acc_indices, SIMD[.int64, Self.W](Int64.MAX)
+            self.acc_indices, SIMD[.int64, Self.W](Int64.max)
         )
         var r = Self.Single()
         r.best = self.best
@@ -1476,7 +1478,7 @@ struct ArgMin[
         self.acc_values = SIMD[Self.dtype, Self.W](
             _argmin_identity[Self.dtype]()
         )
-        self.acc_indices = SIMD[.int64, Self.W](Int64.MAX)
+        self.acc_indices = SIMD[.int64, Self.W](Int64.max)
         reducer.generic(self)
         self.acc_values[0] = self.best
         self.acc_indices[0] = _in_range_index(Int64(self.best_idx))
@@ -1716,7 +1718,7 @@ struct TopTokenPieces[
         self.m = SIMD[Self.dtype, Self.W](neg_inf[Self.dtype]())
         self.b = SIMD[Self.dtype, Self.W](0)
         self.t = SIMD[Self.dtype, Self.W](0)
-        self.i = SIMD[.int32, Self.W](Int32.MAX)
+        self.i = SIMD[.int32, Self.W](Int32.max)
 
     @inline(.always)
     def accumulate[
@@ -1742,7 +1744,7 @@ struct TopTokenPieces[
             Self.dtype.is_floating_point()
         ), "TopTokenPieces requires a floating-point dtype"
         comptime empty = neg_inf[Self.dtype]()
-        var idx_padded = Self.pad[Self.W, .int32, Int32.MAX](idx.cast[.int32]())
+        var idx_padded = Self.pad[Self.W, .int32, Int32.max](idx.cast[.int32]())
         var masks = _top_token_accumulate(
             self.m, self.b, self.t, Self.pad[Self.W, Self.dtype, empty](val)
         )

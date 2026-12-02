@@ -141,7 +141,7 @@ def test_dispatch[
         EPLocalSyncCounters[n_experts].total_size()
     )
 
-    ctx.enqueue_memset(recv_count_buf, UInt64.MAX_FINITE)
+    ctx.enqueue_memset(recv_count_buf, UInt64.max_finite)
     ctx.enqueue_memset(atomic_counter, Int32(0))
 
     var host_topk_ids = unsafe_alloc[Int32](n_tokens_per_rank * top_k)

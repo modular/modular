@@ -27,7 +27,7 @@ def main():
     # end-optional-pointer
 
     # Optional is initially None; if block is skipped.
-    if case .Some(p) = ptr:
+    if case .some(p) = ptr:
         # ptr is not None — safe to unwrap
         print(p[])
 
@@ -38,7 +38,7 @@ def main():
     var x_ptr: Pointer[Int, MutUntrackedOrigin] = alloc(layout).unsafe_leak()
     x_ptr.unsafe_write(42)
     ptr = x_ptr
-    if case .Some(p) = ptr:
+    if case .some(p) = ptr:
         # ptr is not None — safe to unwrap
         print(p[])
     x_ptr.unsafe_deinit_pointee()

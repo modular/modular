@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, dataclass
+from functools import partial
 from unittest.mock import MagicMock, NonCallableMock
 
 import pytest
@@ -372,6 +373,29 @@ def test_model_output_config_is_frozen() -> None:
     field_name = "target_layer_ids"
     with pytest.raises(FrozenInstanceError):
         setattr(outputs, field_name, (1, 3))
+
+
+@pytest.mark.parametrize("heads,window", [(None, None), (32, 512)])
+def test_to_params_mha_graph_geometry(
+    heads: int | None, window: int | None
+) -> None:
+    make_params = partial(
+        KVCacheConfig().to_params,
+        dtype=DType.bfloat16,
+        n_kv_heads=4,
+        head_dim=64,
+        num_layers=1,
+        devices=[DeviceRef.CPU()],
+        num_q_heads=16,
+    )
+    if heads is None:
+        params = make_params()
+    else:
+        params = make_params(
+            mha_num_q_heads=heads, mha_attention_mask_window=window
+        )
+    assert isinstance(params, MHAKVCacheParams)
+    assert (params.num_q_heads, params.attention_mask_window) == (heads, window)
 
 
 def test_to_params_replication_disabled_by_default() -> None:

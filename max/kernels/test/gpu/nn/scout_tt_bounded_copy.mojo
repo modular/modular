@@ -53,11 +53,11 @@ def _make_view[
         shape_types=ResultLayout._shape_types,
         stride_types=ResultLayout._stride_types,
     ],
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
     linear_idx_type=.int64,
 ]:
     var immut_ptr = (
-        ptr.unsafe_address_space_cast[.GENERIC]()
+        ptr.unsafe_address_space_cast[.generic]()
         .as_imm()
         .as_unsafe_any_origin()
     )
@@ -72,9 +72,9 @@ def _make_view[
             shape_c[i] = rebind[shape_c.element_types[i]](Int64(shape[i]))
         comptime if not stride_c.element_types[i].is_static_value:
             stride_c[i] = rebind[stride_c.element_types[i]](Int64(strides[i]))
-    return TileTensor[
-        dtype, ConcLayout, ImmutAnyOrigin, linear_idx_type=.int64
-    ](ptr=immut_ptr, layout=ConcLayout(shape_c, stride_c))
+    return TileTensor[dtype, ConcLayout, ImmAnyOrigin, linear_idx_type=.int64](
+        ptr=immut_ptr, layout=ConcLayout(shape_c, stride_c)
+    )
 
 
 comptime depth = 64
@@ -108,7 +108,7 @@ comptime copy_layout = tt_row_major[
 
 @__name(t"scout_bounded")
 def scout_bounded(
-    q_tt: TileTensor[dtype, QTTLayout, ImmutAnyOrigin, linear_idx_type=.int64],
+    q_tt: TileTensor[dtype, QTTLayout, ImmAnyOrigin, linear_idx_type=.int64],
     out_buf: MutPointer[Scalar[dtype], MutAnyOrigin],
     valid_rows_dev: Int32,
 ):
@@ -116,7 +116,7 @@ def scout_bounded(
     var valid_rows = Int(valid_rows_dev)
     # SMEM dst: [BM, depth] row-major.
     var smem = external_memory[
-        Scalar[dtype], address_space=.SHARED, alignment=16
+        Scalar[dtype], address_space=.shared, alignment=16
     ]()
     var q_smem = TileTensor(smem, tt_row_major[BM, depth]())
 

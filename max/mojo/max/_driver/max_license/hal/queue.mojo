@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+from std.sys.info import CompilationTarget
 from .plugin import (
     RawDriver,
     OutParam,
@@ -20,12 +21,10 @@ from .plugin import (
 )
 from max._plugin import MaxPluginForTarget
 from ._plugin._trait import HalPluginHooks
-from ._machine import DeviceRef
 from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
-from .device import DeviceSpec
 from .status import (
     STATUS_INVALID_ARG,
     STATUS_SUCCESS,
@@ -38,7 +37,6 @@ from std.memory import (
     Pointer,
     MaybeUninit,
 )
-from std.memory.arc_pointer import WeakPointer
 from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
     ClusterExecutionConfig,
@@ -61,45 +59,45 @@ from .kernel_args import _is_kernel_arg
 
 
 @fieldwise_init
-struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
+struct Queue[target: CompilationTarget](Deinitable, Movable):
     """A command queue bound to a context.
 
     Parameters:
-        device_spec: The compilation target this queue is set up for.
+        target: The compilation target this queue is set up for.
     """
+
+    # ===-------------------------------------------------------------------===#
+    # Comptime members
+    # ===-------------------------------------------------------------------===#
+
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
+
+    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
+
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
 
     var _handle: QueueHandle
     var _raw: ArcPointer[RawDriver]
-    var _context: ArcPointer[Context[Self.device_spec]]
-    var _self_ref: WeakPointer[Self]
-
-    comptime HALExtensions = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ].HalHooks.extensions
-
+    var _context: ArcPointer[Context[Self.target]]
     var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
 
-    comptime _HALHooks = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ].HalHooks
-
-    comptime _FunctionWrapper = MaxPluginForTarget[
-        DeviceSpec.target[Self.device_spec]()
-    ].FunctionWrapper
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def _create(
-        out _self: ArcPointer[Self], context: Context[Self.device_spec]
+        out _self: ArcPointer[Self], context: Context[Self.target]
     ) raises HALError:
         _self = ArcPointer(Self(context))
-        _self[]._self_ref = WeakPointer(downgrade=_self)
 
     @doc_hidden
     def __init__(
-        out self: Queue[Self.device_spec],
-        ref context: Context[Self.device_spec],
+        out self: Queue[Self.target],
+        ref context: Context[Self.target],
     ) raises HALError:
-        self._self_ref = WeakPointer[Self]()
         self._context = context._self_ref.try_upgrade().value()
         self._extensions = self._context[]._extensions
         self._raw = context._raw
@@ -125,6 +123,10 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             self._raw[].destroy_queue(self._context[].handle(), self._handle)
         except e:
             print("warning: destroy_queue failed:", e)
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def extensions(
         imm self,
@@ -171,7 +173,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
 
         The plugin's `ArgPacker` packs the arguments and its `Launcher`
         launches them. The default launcher takes grid/block configs whose
-        dimensions are all in `[1, Int32.MAX]`; a plugin's own launcher
+        dimensions are all in `[1, Int32.max]`; a plugin's own launcher
         decides what else it takes, and a config it can't launch fails to
         compile. A grid/block config that can hold constant memory mappings
         is a compile-time error too, since they don't reach the launch, and
@@ -222,9 +224,9 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             )
 
         try:
-            self._launch[
-                Self._HALHooks,
-                Self._FunctionWrapper,
+            self._pack_and_launch[
+                Self.MaxPlugin.HalHooks,
+                Self.MaxPlugin.FunctionWrapper,
                 declared_arg_types,
                 "HAL `Queue.execute`",
             ](function, execution_config, *args)
@@ -236,11 +238,11 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
 
     @doc_hidden
     @inline(.always)
-    def _launch[
+    def _pack_and_launch[
         ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
-        # TODO(DRIV-4): Get the hooks from `Self.device_spec`. Until each
+        # TODO(DRIV-4): Get the hooks from `Self.target`. Until each
         # device has its own spec, a CPU context's queue has device 0's spec,
         # which names the accelerator's plugin, so the caller passes the hooks
         # of its own target.
@@ -291,9 +293,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             check_config_fields_launchable[ExecutionConfigType, api_name]()
         comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
             comptime assert conforms_to(
-                Hooks.ExecutionConfigType[
-                    DeviceRef(Self.device_spec, 0, private=())
-                ],
+                Hooks.ExecutionConfigType,
                 ClusterExecutionConfig,
             ), "cluster launch is not supported on this device"
         # A config that can hold constant memory is refused above.
@@ -303,9 +303,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             ExecutionConfigType, ConstantMemoryMappingExecutionConfig
         ):
             comptime assert conforms_to(
-                Hooks.ExecutionConfigType[
-                    DeviceRef(Self.device_spec, 0, private=())
-                ],
+                Hooks.ExecutionConfigType,
                 LaunchAttributeHolderExecutionConfig,
             ), "this target does not support launch attributes"
 
@@ -381,7 +379,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
         var func: FunctionHandle
         try:
             func = self._context[].compile_function_inline[
-                Self._FunctionWrapper.wrap[kernel]
+                Self.MaxPlugin.FunctionWrapper.wrap[kernel]
             ]()
         except e:
             raise HALError(e.status, message=loc.prefix(e.message))
@@ -537,7 +535,7 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
             var all_attributes = List[LaunchAttribute](
                 capacity=Int(num_attributes) + len(config_attributes)
             )
-            if case .Some(caller_attributes) = attributes:
+            if case .some(caller_attributes) = attributes:
                 var src = caller_attributes.unsafe_bitcast[LaunchAttribute]()
                 for i in range(Int(num_attributes)):
                     all_attributes.append(src[unsafe_offset=i])
@@ -677,8 +675,8 @@ struct Queue[device_spec: DeviceSpec](Deinitable, Movable):
     def copy(
         self,
         *,
-        dst: Buffer[Self.device_spec],
-        src: Buffer[Self.device_spec],
+        dst: Buffer[Self.target],
+        src: Buffer[Self.target],
     ) raises HALError:
         """Enqueues a buffer-to-buffer copy of `src` into the front of `dst`.
 

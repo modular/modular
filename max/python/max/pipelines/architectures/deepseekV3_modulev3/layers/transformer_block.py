@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import enum
 import functools
+from collections.abc import Callable
 from typing import Any
 
 from max import functional as F
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.mesh_axis import TP
+from max.nn.common_layers.moe_exchange import moe_forward
 from max.nn.common_layers.multi_latent_attention import (
     MLAPrefillMetadata,
 )
@@ -207,10 +209,17 @@ class DeepseekV3TransformerBlock(Module[..., Tensor]):
 
         hidden_states = self._post_attention(residual, attn_out)
         norm_h = self.post_attention_layernorm(hidden_states)
+        # Only data-parallel replicas route through moe_forward: the
+        # tensor-parallel modes complete the feed-forward in post_mlp.
+        mlp: Callable[..., Tensor] = (
+            functools.partial(moe_forward, self.mlp)
+            if self.mode is ParallelismMode.DP_EP
+            else self.mlp
+        )
         if isinstance(self.mlp, ExpertParallelMoE):
-            mlp_out = self.mlp(norm_h, ep=ep)
+            mlp_out = mlp(norm_h, ep=ep)
         else:
-            mlp_out = self.mlp(norm_h)
+            mlp_out = mlp(norm_h)
         hidden_states = self._post_mlp(hidden_states, mlp_out)
         return F.rebind(hidden_states, x.shape)
 

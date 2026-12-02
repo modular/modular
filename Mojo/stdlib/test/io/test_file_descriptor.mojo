@@ -88,7 +88,7 @@ def test_read_bytes_over_int_max() raises:
     writer.close()
     var reader = RawFileDescriptor(read_fd)
     # More bytes than macOS will read in a single call.
-    var mapping = ZeroedMmap[mut=True](Int(c_int.MAX) + 1)
+    var mapping = ZeroedMmap[mut=True](Int(c_int.max) + 1)
     var buffer = mapping.as_bytes()
     var n: Int
     try:

@@ -70,10 +70,10 @@ def test_interblock_scan(
     var val = Float32(0.0) if i >= Int(N) else input[i]
 
     # Allocate shared memory
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var warp_sums_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var warp_sums = warp_sums_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var prev_block_sum_ptr_storage = Array[Float32, 1](uninitialized=True)
     var prev_block_sum_ptr = prev_block_sum_ptr_storage.unsafe_ptr()
 

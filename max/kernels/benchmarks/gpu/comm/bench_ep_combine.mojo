@@ -300,13 +300,13 @@ def bench_combine[
         dispatch_send_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * n_tokens_per_rank * msg_bytes))
         dispatch_recv_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * max_recv_num_tokens * msg_bytes))
         dispatch_recv_count_bufs_list.append(ctx.enqueue_create_buffer[.uint64](n_slots * n_experts))
-        ctx.enqueue_memset(dispatch_recv_count_bufs_list[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(dispatch_recv_count_bufs_list[i], UInt64.max_finite)
 
         # Combine buffers
         combine_send_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * max_recv_num_tokens * combine_msg_bytes))
         combine_recv_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * n_tokens_per_rank * top_k * combine_msg_bytes))
         combine_recv_count_bufs_list.append(ctx.enqueue_create_buffer[.uint64](n_slots * n_experts))
-        ctx.enqueue_memset(combine_recv_count_bufs_list[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(combine_recv_count_bufs_list[i], UInt64.max_finite)
 
         # Shared atomic counter
         atomic_counters_list.append(ctx.enqueue_create_buffer[.int32](
@@ -444,7 +444,7 @@ def bench_combine[
     # fmt: on
 
     comptime get_topk_ids_tensor_result_type = TileTensor[
-        .int32, type_of(topk_ids_layout), ImmutAnyOrigin
+        .int32, type_of(topk_ids_layout), ImmAnyOrigin
     ]
 
     @inline(.always)
@@ -463,7 +463,7 @@ def bench_combine[
         )
 
     comptime get_input_tokens_tensor_result_type = TileTensor[
-        input_type, type_of(input_tokens_layout), ImmutAnyOrigin
+        input_type, type_of(input_tokens_layout), ImmAnyOrigin
     ]
 
     @inline(.always)
@@ -683,17 +683,17 @@ def bench_combine[
 
     var c_ptrs_layout = row_major[n_ranks]()
 
-    comptime get_c_send_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin]
+    comptime get_c_send_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin]
     @inline(.always)
     def get_c_send_ptrs(slot_idx: Int, out result: get_c_send_ptrs_result_type) raises {imm}:
         return type_of(result)(ptr=c_send_ptrs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=c_ptrs_layout)
 
-    comptime get_c_recv_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin]
+    comptime get_c_recv_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin]
     @inline(.always)
     def get_c_recv_ptrs(slot_idx: Int, out result: get_c_recv_ptrs_result_type) raises {imm}:
         return type_of(result)(ptr=c_recv_ptrs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=c_ptrs_layout)
 
-    comptime get_c_recv_count_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin]
+    comptime get_c_recv_count_ptrs_result_type = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin]
     @inline(.always)
     def get_c_recv_count_ptrs(slot_idx: Int, out result: get_c_recv_count_ptrs_result_type) raises {imm}:
         return type_of(result)(ptr=c_recv_count_ptrs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=c_ptrs_layout)
@@ -809,10 +809,10 @@ def bench_combine[
         var ctx = list_of_ctx[dev_idx]
         ctx.enqueue_memset(atomic_counters_list[dev_idx], Int32(0))
         ctx.enqueue_memset(
-            dispatch_recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE
+            dispatch_recv_count_bufs_list[dev_idx], UInt64.max_finite
         )
         ctx.enqueue_memset(
-            combine_recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE
+            combine_recv_count_bufs_list[dev_idx], UInt64.max_finite
         )
 
     # warm up by running once

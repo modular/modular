@@ -784,6 +784,18 @@ static ErrorOrSuccess verifyMatchingSplitShapes(ArrayRef<TensorValue> outputs,
   return success();
 }
 
+// A reduction over no axis would need `count` and `m2` as constants, so it's
+// rejected rather than folded. `count` is exact only in f32 or f64.
+LogicalResult ReduceMeanVarOp::verify() {
+  ErrorOr<int64_t> axis = getReductionAxis(getInput(), getResultTypes());
+  if (axis.isError())
+    return emitOpError() << axis.getError();
+  DType dtype = getInput().getType().getDtype();
+  if (dtype != DType::f32 && dtype != DType::f64)
+    return emitOpError("results must be f32 or f64");
+  return success();
+}
+
 LogicalResult SplitOp::verify() {
   SmallVector<TensorValue> tensors;
   tensors.emplace_back(getInput());
@@ -2551,6 +2563,28 @@ LogicalResult DistributedBroadcastOp::verify() {
 LogicalResult Composite::ReduceRMSNormOp::verify() {
   if (cast<TensorType>(getWeight().getType()).getRank() != 1)
     return emitOpError("weight must be rank 1");
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// ReduceLayerNormOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult Composite::ReduceLayerNormOp::verify() {
+  auto inputTy = cast<TensorType>(getInput().getType());
+  if (inputTy.getRank() < 1)
+    return emitOpError("input must have a row to normalize");
+  if (!inputTy.getDtype().isFloat())
+    return emitOpError("input must be a float tensor");
+  TypedAttr cols = inputTy.getDim(inputTy.getRank() - 1);
+  for (auto [name, weight] :
+       {std::pair{"gamma", getGamma()}, std::pair{"beta", getBeta()}}) {
+    auto weightTy = cast<TensorType>(weight.getType());
+    if (weightTy.getRank() != 1)
+      return emitOpError() << name << " must be rank 1";
+    if (weightTy.getDim(0) != cols)
+      return emitOpError() << name << " must have the input's last dimension";
+  }
   return success();
 }
 

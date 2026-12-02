@@ -27,7 +27,7 @@ def _kernel[
 ](output: MutPointer[Float32, output_origin]):
     # Threadgroup memory is where losing the address space shows up: a
     # pointer rebuilt from an integer address cannot reach it on Metal.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var shared_storage = Array[Float32, _N](uninitialized=True)
     var shared = shared_storage.unsafe_ptr()
     for i in range(_N):

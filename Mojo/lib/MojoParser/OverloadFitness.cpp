@@ -393,7 +393,6 @@ OverloadFitness OverloadFitness::evaluateImpl(
     FnTypeGeneratorType signature, ASTDecl *funcIfDirect,
     const ParamBindings &paramBindings, TypedAttr additionalAssumptions,
     const CallOperands &operands, bool allowImplicitConversions) {
-  SMLoc callLoc = paramBindings.getExprLoc();
   SharedState &shared = paramBindings.shared;
 
   // If a variadic keyword arg is expected, we collect the unknown kw operands.
@@ -423,13 +422,6 @@ OverloadFitness OverloadFitness::evaluateImpl(
     return std::move(*inference.diag.takeMojoDiag());
   }
 
-  // If anything was bound, apply it to the signature so the expected argument
-  // types are updated. The bindings produced by inference have already been
-  // rebound by `setInferredValue` against `signature.getInputParamTypes()`, so
-  // there is no need for an additional rebinding loop here.
-  signature =
-      cast<GeneratorType>(verifiedBindings.specializeGeneratorType(signature));
-
   // This is the result we will return if we succeed.
   OverloadFitness result(std::move(verifiedBindings),
                          std::move(operandsNeedingReEmission));
@@ -439,15 +431,6 @@ OverloadFitness OverloadFitness::evaluateImpl(
   result.payload.numImplicitConversions = inference.numImplicitConversions;
   result.payload.numMismatchedConventions = inference.numMismatchedConventions;
   result.payload.passesVarArgArgument = inference.passesVarArgArgument;
-
-  // Check that the result didn't bind to a type that would require changing to
-  // a different result convention.
-  for (Type outputType : signature.getResults())
-    if (!ASTType(outputType).isRegisterPassable(callLoc, shared)) {
-      return shared.emitError(callLoc)
-             << "result cannot bind __TypeOfAllTypes type to memory-only type "
-             << ASTType(outputType);
-    }
 
   // Otherwise we succeeded!
   return result;

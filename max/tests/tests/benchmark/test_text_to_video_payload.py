@@ -184,6 +184,7 @@ def test_pixel_generation_payload_routes_image_when_no_num_frames() -> None:
 @pytest.mark.parametrize(
     ("backend", "task", "expected"),
     [
+        pytest.param("mach", "text-to-image", "/v1/responses", id="mach_image"),
         pytest.param(
             "vllm", "text-to-video", "/v1/videos/sync", id="vllm_video"
         ),
@@ -199,6 +200,13 @@ def test_get_pixel_gen_endpoint(
     backend: Backend, task: BenchmarkTask, expected: str
 ) -> None:
     assert get_pixel_gen_endpoint(backend, task) == expected
+
+
+def test_mach_image_default_does_not_advertise_unsupported_image_editing() -> (
+    None
+):
+    with pytest.raises(ValueError, match="default pixel-generation endpoint"):
+        get_pixel_gen_endpoint("mach", "image-to-image")
 
 
 # ---------------------------------------------------------------------------

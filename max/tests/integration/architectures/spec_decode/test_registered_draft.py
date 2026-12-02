@@ -10,7 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Checks registered EAGLE construction and its initial and recurrent calls."""
+"""Checks registered EAGLE construction, its initial and recurrent
+calls, and the registered-only method set."""
 
 from __future__ import annotations
 
@@ -444,9 +445,28 @@ def test_proposers_rank_target_then_registration_then_method(
     from_adapter, from_draft, from_method = object(), object(), object()
     calls: list[dict[str, object]] = []
 
-    def propose(module: object, config: object, **kwargs: object) -> Any:
-        calls.append(kwargs)
+    def propose(
+        module: object,
+        config: object,
+        *,
+        speculative: SpeculativeConfig,
+        takes_distributed_inputs: bool,
+        target_text_config: object,
+    ) -> object:
+        calls.append(
+            {
+                "speculative": speculative,
+                "takes_distributed_inputs": takes_distributed_inputs,
+                "target_text_config": target_text_config,
+            }
+        )
         return from_draft
+
+    class FalseyFactory:
+        __call__ = staticmethod(propose)
+
+        def __bool__(self) -> bool:
+            return False
 
     adapter: list[object | None] = [None]
     monkeypatch.setattr(
@@ -478,9 +498,84 @@ def test_proposers_rank_target_then_registration_then_method(
             "target_text_config": text_config,
         }
     ]
+    falsey_arch = _registered(arch, create_proposer=FalseyFactory())
+    assert select(falsey_arch) is from_draft
     assert select(_registered(arch, create_proposer=None)) is from_method
     adapter[0] = from_adapter
     assert select(arch) is from_adapter
+
+
+class _FalseyConfigAwareFactory:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+        self.proposer = object()
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __call__(
+        self,
+        module: object,
+        config: object,
+        *,
+        speculative: SpeculativeConfig,
+        takes_distributed_inputs: bool,
+        target_text_config: object,
+        huggingface_config: object,
+    ) -> object:
+        self.calls.append(
+            {
+                "speculative": speculative,
+                "takes_distributed_inputs": takes_distributed_inputs,
+                "target_text_config": target_text_config,
+                "huggingface_config": huggingface_config,
+            }
+        )
+        return self.proposer
+
+
+def test_a_config_aware_factory_receives_the_top_level_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = _FalseyConfigAwareFactory()
+    monkeypatch.setattr(spec_adapters, "block_proposer", lambda *args: None)
+    arch = _registered(
+        eagle_llama_arch,
+        method="dspark",
+        create_proposer=None,
+        create_config_aware_proposer=factory,
+    )
+    speculative = SpeculativeConfig(
+        speculative_method="dspark", num_speculative_tokens=3
+    )
+    text_config = object()
+    hf_config: SimpleNamespace = SimpleNamespace(
+        get_text_config=lambda: text_config
+    )
+    verify = SimpleNamespace(takes_distributed_inputs=True)
+
+    assert (
+        _proposer("Target", arch, verify, None, None, speculative, hf_config)
+        is factory.proposer
+    )
+    assert factory.calls == [
+        {
+            "speculative": speculative,
+            "takes_distributed_inputs": True,
+            "target_text_config": text_config,
+            "huggingface_config": hf_config,
+        }
+    ]
+
+
+def test_a_registration_refuses_both_factories() -> None:
+    with pytest.raises(ValueError, match="at most one"):
+        _registered(
+            eagle_llama_arch,
+            method="dspark",
+            create_proposer=eagle_proposer,
+            create_config_aware_proposer=_FalseyConfigAwareFactory(),
+        )
 
 
 def test_eagle_refuses_a_distributed_target() -> None:

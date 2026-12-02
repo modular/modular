@@ -55,3 +55,26 @@ func.func @concat_select_symbolic(%a: !mo.tensor<[M, 8], f32>, %b: !mo.tensor<[N
   }
   return %r : !mo.tensor<[P, 8], f32>
 }
+
+// A select may run at an index a reshape adding unit dims computes from the
+// loop's: the vector still runs along its innermost dim.
+// CHECK-LABEL: func.func @concat_select_at_unit_reshape
+// CHECK:       %[[I:.*]] = map.index.reshape<#map.index.reshape.spec<[1, 4, 24] -> [4, 24]>>
+// CHECK-NEXT:  map.index.concat.select<#map.index.concat.spec<[1, 4, 8], [1, 4, 16] -> [1, 4, 24], axis = 2>> (%[[I]])
+func.func @concat_select_at_unit_reshape(%a: !mo.tensor<[1, 4, 8], f32>, %b: !mo.tensor<[1, 4, 16], f32>) -> !mo.tensor<[4, 24], f32> {
+  %r = map.iter.elementwise<[4, 24]>
+  inputs  (%a: !mo.tensor<[1, 4, 8], f32>, %b: !mo.tensor<[1, 4, 16], f32>)
+  outputs (%out: !mo.tensor<[4, 24], f32>)
+  index   (%idx: !map.index<2>) -> !mo.tensor<[4, 24], f32> {
+    %u = map.index.reshape<#map.index.reshape.spec<[1, 4, 24] -> [4, 24]>> (%idx) : !map.index<2> -> !map.index<3>
+    %v = map.index.concat.select<#map.index.concat.spec<[1, 4, 8], [1, 4, 16] -> [1, 4, 24], axis = 2>> (%u) : !map.index<3> -> f32 (%i: !map.index<3>) {
+      %x = map.load %a[%i] : !mo.tensor<[1, 4, 8], f32>
+      map.yield %x : f32
+    }, (%i: !map.index<3>) {
+      %x = map.load %b[%i] : !mo.tensor<[1, 4, 16], f32>
+      map.yield %x : f32
+    }
+    map.store %out[%idx] = %v : !mo.tensor<[4, 24], f32>
+  }
+  return %r : !mo.tensor<[4, 24], f32>
+}

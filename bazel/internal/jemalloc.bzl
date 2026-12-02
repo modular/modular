@@ -1,6 +1,7 @@
 """Build jemalloc with a page size that suits the target CPU."""
 
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("@rules_cc//cc/common:cc_shared_library_hint_info.bzl", "CcSharedLibraryHintInfo")
 
 _LG_PAGE = "@jemalloc//settings/platform:lg_page"
 
@@ -18,7 +19,19 @@ _lg_page_transition = transition(
 def _jemalloc_with_lg_page_impl(ctx):
     target = ctx.attr.src[0]
     providers = [DefaultInfo, CcInfo, InstrumentedFilesInfo, OutputGroupInfo]
-    return [target[provider] for provider in providers if provider in target]
+    forwarded = [target[provider] for provider in providers if provider in target]
+
+    # cc_shared_library links a library only when the label that owns it is in
+    # the graph its aspect walks, and that aspect stops at a rule which does
+    # not advertise a provider it asks for. jemalloc's own label is behind two
+    # such rules, this one and the transition in its BUILD file, so without the
+    # owners named here the archive is dropped from the link line and the
+    # library comes out empty rather than failing.
+    owners = [
+        linker_input.owner
+        for linker_input in target[CcInfo].linking_context.linker_inputs.to_list()
+    ]
+    return forwarded + [CcSharedLibraryHintInfo(attributes = [], owners = owners)]
 
 jemalloc_with_lg_page = rule(
     doc = """Forwards a jemalloc library built for the given base 2 log page size.
@@ -48,4 +61,5 @@ jemalloc_with_lg_page = rule(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
     },
+    provides = [CcInfo, CcSharedLibraryHintInfo],
 )

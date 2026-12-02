@@ -50,7 +50,7 @@ struct SmemBarriers[
         struct MySmem[...]:
             var barriers: SmemBarriers[num_group, num_accum, num_clc]
 
-            def input_barriers(ref[AddressSpace.SHARED] self):
+            def input_barriers(ref[AddressSpace.shared] self):
                 return self.barriers.input_barriers()
         ```
     """
@@ -84,42 +84,42 @@ struct SmemBarriers[
 
     # ========== Accessors ==========
     @inline(.always)
-    def input_barriers(ref[AddressSpace.SHARED] self) -> Self.InputBarriers:
+    def input_barriers(ref[AddressSpace.shared] self) -> Self.InputBarriers:
         """Returns input tile pipeline barriers (2 per group stage)."""
         return Self.InputBarriers(self.input_barriers_storage)
 
     @inline(.always)
-    def accum_barriers(ref[AddressSpace.SHARED] self) -> Self.AccumBarriers:
+    def accum_barriers(ref[AddressSpace.shared] self) -> Self.AccumBarriers:
         """Returns accumulator pipeline barriers (2 per accum stage)."""
         return Self.AccumBarriers(self.accum_barriers_storage)
 
     @inline(.always)
-    def clc_full(ref[AddressSpace.SHARED] self) -> Self.ClcBarriers:
+    def clc_full(ref[AddressSpace.shared] self) -> Self.ClcBarriers:
         """Returns CLC full barriers (1 per CLC stage)."""
         return Self.ClcBarriers(self.clc_full_storage)
 
     @inline(.always)
-    def clc_empty(ref[AddressSpace.SHARED] self) -> Self.ClcBarriers:
+    def clc_empty(ref[AddressSpace.shared] self) -> Self.ClcBarriers:
         """Returns CLC empty barriers (1 per CLC stage)."""
         return Self.ClcBarriers(self.clc_empty_storage)
 
     @inline(.always)
-    def clc_throttle(ref[AddressSpace.SHARED] self) -> Self.ClcThrottleBarriers:
+    def clc_throttle(ref[AddressSpace.shared] self) -> Self.ClcThrottleBarriers:
         """Returns CLC throttle barriers (2 per CLC stage)."""
         return Self.ClcThrottleBarriers(self.clc_throttle_storage)
 
     @inline(.always)
-    def clc_response(ref[AddressSpace.SHARED] self) -> Self.ClcResponse:
+    def clc_response(ref[AddressSpace.shared] self) -> Self.ClcResponse:
         """Returns CLC response storage (1 UInt128 per CLC stage)."""
         return Self.ClcResponse(self.clc_response_storage)
 
     @inline(.always)
-    def tmem_dealloc(ref[AddressSpace.SHARED] self) -> Self.TmemDealloc:
+    def tmem_dealloc(ref[AddressSpace.shared] self) -> Self.TmemDealloc:
         """Returns TMEM deallocation barrier."""
         return Self.TmemDealloc(self.tmem_dealloc_storage)
 
     @inline(.always)
-    def tmem_addr(ref[AddressSpace.SHARED] self) -> Self.TmemAddr:
+    def tmem_addr(ref[AddressSpace.shared] self) -> Self.TmemAddr:
         """Returns TMEM address storage."""
         return Self.TmemAddr(self.tmem_addr_storage)
 

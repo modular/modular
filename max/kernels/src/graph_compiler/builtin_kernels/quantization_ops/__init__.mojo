@@ -1061,7 +1061,7 @@ struct QMatmulGPURepackGPTQ_b4_g128_desc_act:
             b.to_tile_tensor[.uint8](),
             b_packed.to_tile_tensor[.uint8](),
             rebind[
-                TileTensor[.int32, type_of(row_major(Int(0))), ImmutAnyOrigin]
+                TileTensor[.int32, type_of(row_major(Int(0))), ImmAnyOrigin]
             ](permutation.reshape(row_major(Int(permutation.dim[0]())))),
             ctx=ctx,
         )

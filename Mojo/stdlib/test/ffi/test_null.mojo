@@ -36,7 +36,7 @@ def take_generic[T: AnyType](ptr: Optional[MutPointer[T, _]]) -> Bool:
 
 
 def write_if_present(ptr: Optional[MutPointer[Int, _]]):
-    if case .Some(data) = ptr:
+    if case .some(data) = ptr:
         data[] = 42
 
 

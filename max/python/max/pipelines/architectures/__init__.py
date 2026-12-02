@@ -103,11 +103,6 @@ def register_all_models() -> None:
         ),
         _LazyArch("DeepseekV41ForCausalLM", ".deepseekV41", "deepseekV41_arch"),
         _LazyArch(
-            "DeepseekV41ForCausalLM_ModuleV3",
-            ".deepseekV41_modulev3",
-            "deepseekV41_modulev3_arch",
-        ),
-        _LazyArch(
             "DeepseekV32ForCausalLM_ModuleV3",
             ".deepseekV3_2_modulev3",
             "deepseekV3_2_modulev3_arch",
@@ -140,6 +135,11 @@ def register_all_models() -> None:
             "DFlyHYV4VLDraftModel", ".hy_v4.dfly_arch", "hy_v4_dfly_draft_arch"
         ),
         _LazyArch(
+            "DSpineDraftModel_ModuleV3",
+            ".dspine_modulev3",
+            "dspine_modulev3_draft_arch",
+        ),
+        _LazyArch(
             "DFlashKimiK25DraftModel",
             ".dflash_kimi_k25",
             "dflash_kimi_k25_draft_arch",
@@ -151,8 +151,8 @@ def register_all_models() -> None:
         ),
         _LazyArch(
             "DFlashMiMoV2DraftModel",
-            ".dflash_mimo_v2_modulev3",
-            "dflash_mimo_v2_modulev3_draft_arch",
+            ".mimo_v2_modulev3.dflash",
+            "mimo_v2_dflash_draft_arch",
         ),
         _LazyArch(
             "DSparkDeepseekV4DraftModel",
@@ -163,11 +163,6 @@ def register_all_models() -> None:
             "DSparkDeepseekV41DraftModel",
             ".dspark_deepseekV41",
             "dspark_deepseekV41_draft_arch",
-        ),
-        _LazyArch(
-            "DSparkDeepseekV41DraftModel_ModuleV3",
-            ".dspark_deepseekV41_modulev3",
-            "dspark_deepseekV41_modulev3_draft_arch",
         ),
         _LazyArch(
             "DSparkMistralLarge4DraftModel_ModuleV3",
@@ -197,6 +192,11 @@ def register_all_models() -> None:
         ),
         _LazyArch("LlamaForCausalLMEagle", ".eagle_llama3", "eagle_llama_arch"),
         _LazyArch("FlintForCausalLM_ModuleV3", ".flint", "flint_arch"),
+        _LazyArch(
+            "RicursiveForCausalLM",
+            ".ricursiveforcausallm",
+            "ricursiveforcausallm_arch",
+        ),
         _LazyArch("Flux2Pipeline", ".flux2", "flux2_arch"),
         _LazyArch("Flux2KleinPipeline", ".flux2", "flux2_klein_arch"),
         _LazyArch(
@@ -311,9 +311,9 @@ def register_all_models() -> None:
             "inkling2_dspark_draft_arch",
         ),
         _LazyArch(
-            "InklingForConditionalGeneration_ModuleV3",
-            ".inkling_modulev3",
-            "inkling_modulev3_arch",
+            "InklingForConditionalGeneration",
+            ".inkling",
+            "inkling_arch",
         ),
         _LazyArch("InternVLChatModel", ".internvl", "internvl_arch"),
         _LazyArch(
@@ -392,9 +392,9 @@ def register_all_models() -> None:
             "glm5_1_mtp_draft_arch",
         ),
         _LazyArch(
-            "MTPInklingDraftModel_ModuleV3",
-            ".mtp_inkling_modulev3",
-            "mtp_inkling_modulev3_draft_arch",
+            "MTPInklingDraftModel",
+            ".mtp_inkling",
+            "mtp_inkling_draft_arch",
         ),
         _LazyArch(
             "MTPQwen3_5DraftModel", ".mtp_qwen3_5", "mtp_qwen3_5_draft_arch"

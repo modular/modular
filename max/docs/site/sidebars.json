@@ -122,7 +122,6 @@
           "items": [
             "develop/eager-execution",
             "develop/tensors",
-            "develop/distributed/tensors",
             "develop/dtypes",
             "develop/basic-ops",
             "develop/broadcasting",
@@ -153,6 +152,18 @@
             "develop/pipelines",
             "develop/supported-layers",
             "develop/quantize"
+          ]
+        },
+        {
+          "label": "Parallelism",
+          "type": "category",
+          "collapsed": true,
+          "items": [
+            "develop/distributed/index",
+            "develop/distributed/tensors",
+            "develop/distributed/shard-a-model",
+            "develop/distributed/resharding",
+            "develop/distributed/dispatch-internals"
           ]
         },
         {
@@ -428,6 +439,17 @@
             },
             {
               "type": "category",
+              "label": "kernels",
+              "link": {
+                "type": "doc",
+                "id": "api/python/nn.kernels"
+              },
+              "items": [
+                "__AUTOGEN:max.nn.kernels__"
+              ]
+            },
+            {
+              "type": "category",
               "label": "kv_cache",
               "link": {
                 "type": "doc",
@@ -511,6 +533,8 @@
                 "api/python/pipelines.architectures.hy_v3",
                 "api/python/pipelines.architectures.idefics3",
                 "api/python/pipelines.architectures.ideogram4",
+                "api/python/pipelines.architectures.inkling",
+                "api/python/pipelines.architectures.inkling2",
                 "api/python/pipelines.architectures.internvl",
                 "api/python/pipelines.architectures.kimik2_5",
                 "api/python/pipelines.architectures.laguna",
@@ -530,6 +554,7 @@
                 "api/python/pipelines.architectures.mpnet",
                 "api/python/pipelines.architectures.mtp_deepseekV3",
                 "api/python/pipelines.architectures.mtp_glm5_next",
+                "api/python/pipelines.architectures.mtp_inkling",
                 "api/python/pipelines.architectures.mtp_qwen3_5",
                 "api/python/pipelines.architectures.muse_glimmer",
                 "api/python/pipelines.architectures.nemotron_h",
@@ -546,6 +571,7 @@
                 "api/python/pipelines.architectures.qwen3vl_moe",
                 "api/python/pipelines.architectures.qwen_image",
                 "api/python/pipelines.architectures.qwen_image_edit",
+                "api/python/pipelines.architectures.ricursiveforcausallm",
                 "api/python/pipelines.architectures.step3p5",
                 "api/python/pipelines.architectures.unified_mtp_glm5_2",
                 "api/python/pipelines.architectures.wan"
@@ -1068,17 +1094,6 @@
         },
         {
           "type": "category",
-          "label": "max.serve.media",
-          "link": {
-            "type": "doc",
-            "id": "api/python/serve.media"
-          },
-          "items": [
-            "__AUTOGEN:max.serve.media__"
-          ]
-        },
-        {
-          "type": "category",
           "label": "max.support",
           "link": {
             "type": "doc",
@@ -1203,6 +1218,7 @@
         "gpu/architecture",
         "gpu/fundamentals",
         "gpu/memory",
+        "gpu/memory-management",
         "gpu/block-and-warp",
         "gpu/debugging",
         {

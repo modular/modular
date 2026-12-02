@@ -202,7 +202,7 @@ def _run[
                 IndexList[6](4, kv_dim, 2, 2, 1, 4),
                 IndexList[6](-1, -1, -1, -1, -1, -1),
             ],
-        ](4, .GENERIC)
+        ](4, .generic)
         var graph_blocks = ManagedTensorSlice[
             io_spec=IOSpec.MutableInput, static_spec=block_spec
         ](

@@ -309,7 +309,7 @@ def execute_topk_bitonic[
         if use_bounds:
             row_bounds = Optional(
                 RowBoundsPtr(
-                    rebind[ImmPointer[Scalar[DType.int32], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[DType.int32], ImmAnyOrigin]](
                         bounds_t.ptr
                     )
                 )
@@ -322,7 +322,7 @@ def execute_topk_bitonic[
             scan_items=scan_items,
         ](
             c,
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](scores_t.ptr),
             rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
             N,
             K,

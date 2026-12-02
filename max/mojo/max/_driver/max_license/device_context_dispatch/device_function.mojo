@@ -32,7 +32,6 @@ from std.reflection import SourceLocation, reflect
 from std.sys import get_defined_bool, size_of
 from std.sys.info import CompilationTarget
 
-from max._driver.max_license.hal._machine import DeviceSpec
 from max._driver.max_license.hal.execution_config import (
     GPUExecutionConfiguration,
     check_config_fields_launchable,
@@ -149,7 +148,7 @@ struct _HALDeviceFunction[
 ](ImplicitlyCopyable, Movable):
     """The state of a `DeviceFunction` on the HAL backend."""
 
-    comptime _target = DeviceSpec.target[get_device_spec[0]()]()
+    comptime _target = get_device_spec[0]()
     comptime _wrapped_func = Self.Wrapper.wrap[Self.func]
 
     # ===-------------------------------------------------------------------===#
@@ -232,6 +231,7 @@ struct DeviceFunction[
     comptime _HAL = _HALDeviceFunction[
         Self.func, Self.Wrapper, target=Self.target
     ]
+    comptime _MaxPlugin = MaxPluginForTarget[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
 
     # ===-------------------------------------------------------------------===#
@@ -272,7 +272,7 @@ struct DeviceFunction[
         # The CUDA plugin lifts the dynamic shared memory cap to the
         # device's opt-in limit when it loads a function, and Metal and
         # HIP have no cap, so a requested cap needs nothing more.
-        if case .Some(func_attribute) = func_attribute;
+        if case .some(func_attribute) = func_attribute;
           func_attribute.attribute != Attribute.MAX_DYNAMIC_SHARED_SIZE_BYTES:
             raise Error(
                 "the function attribute '",
@@ -373,7 +373,7 @@ struct DeviceFunction[
             # via the attribute array assembled below. `constant_memory`
             # mappings DO change semantics and are not yet plumbed through, so
             # refuse them rather than silently dropping them.
-            if case .Some(cluster_dim) = cluster_dim:
+            if case .some(cluster_dim) = cluster_dim:
                 attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
             if constant_memory:
                 raise Error(
@@ -384,7 +384,9 @@ struct DeviceFunction[
                 shared_mem_bytes.or_else(0) >= 0,
                 "shared_mem_bytes must be non-negative",
             )
-            var config = GPUExecutionConfiguration(grid_dim, block_dim)
+            var config = GPUExecutionConfiguration(
+                grid_dim=grid_dim, block_dim=block_dim
+            )
             config.set_near_compute_scratchpad_usage(
                 shared_mem_bytes.or_else(0)
             )
@@ -562,7 +564,6 @@ struct DeviceFunction[
         # Every launch, from a DeviceContext or a DeviceStream, ends up here
         # and goes to the stream's queue, where the packer and launcher of the
         # context's own target take it.
-        comptime Hooks = MaxPluginForTarget[Self.target].HalHooks
         _check_exec_config_launch_support[ExecutionConfigType, Self.target]()
         self._check_pdl_wait(Span(attributes))
         comptime if conforms_to(
@@ -570,8 +571,8 @@ struct DeviceFunction[
         ):
             self._check_pdl_wait(execution_config.get_launch_attributes())
         try:
-            stream[]._launch[
-                Hooks,
+            stream[]._pack_and_launch_chained[
+                Self._MaxPlugin.HalHooks,
                 Self.Wrapper,
                 Self.declared_arg_types,
                 "HAL DeviceContext.enqueue_function",
@@ -874,7 +875,7 @@ struct DeviceExternalFunction[
         # array assembled below. `constant_memory` mappings DO change
         # semantics and are not yet plumbed through, so refuse them rather
         # than silently dropping them.
-        if case .Some(cluster_dim) = cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
         if constant_memory:
             raise Error(
@@ -883,7 +884,7 @@ struct DeviceExternalFunction[
             )
 
         comptime num_args = Ts.length
-        var dense_args = DenseArgs[ImmutAnyOrigin, num_args + 1]()
+        var dense_args = DenseArgs[ImmAnyOrigin, num_args + 1]()
 
         comptime for i in range(num_args):
             dense_args.addrs.unsafe_get(i) = (
@@ -942,7 +943,7 @@ struct DeviceExternalFunction[
         _check_exec_config_launch_support[ExecutionConfigType, Self.target]()
 
         comptime num_args = Ts.length
-        var dense_args = DenseArgs[ImmutAnyOrigin, num_args + 1]()
+        var dense_args = DenseArgs[ImmAnyOrigin, num_args + 1]()
 
         comptime for i in range(num_args):
             dense_args.addrs.unsafe_get(i) = (

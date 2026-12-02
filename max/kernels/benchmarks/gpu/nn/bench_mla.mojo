@@ -451,8 +451,8 @@ def bench_prefill_sparse[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime blocks_layout_type = Collection.blocks_tt_layout
@@ -533,7 +533,7 @@ def bench_prefill_sparse[
                 kv_cache,
                 indices_tt,
                 topk_lengths_tt,
-                Optional[ImmPointer[Float32, ImmutAnyOrigin]](None),
+                Optional[ImmPointer[Float32, ImmAnyOrigin]](None),
                 scale,
                 Int32(topk),
                 ctx,

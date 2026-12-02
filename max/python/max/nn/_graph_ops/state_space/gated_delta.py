@@ -164,14 +164,15 @@ def gated_delta_conv1d_fwd(
     write_state: bool = True,
     silu: bool = False,
 ) -> TensorValue:
-    """Applies the causal conv1d pass.
+    """Applies a depthwise causal 1D convolution to ragged sequences.
 
-    Mutates a slot-indexed conv-state pool in place.
+    Each sequence continues from the history in its slot of the conv-state
+    pool, and the op updates that pool in place.
 
     ``conv_state`` is a mutable pool of shape ``[max_slots, conv_dim,
-    kernel_size - 1]`` and the kernel reads/writes slot
-    ``slot_idx[batch_item]`` directly. There is no ``conv_state_out``
-    graph output: the pool is mutated in place.
+    kernel_size - 1]`` and the kernel reads and writes slot
+    ``slot_idx[batch_item]`` directly. The op returns no updated state: the
+    pool is mutated in place.
 
     Args:
         qkv_input_ragged: The ``[total_seq_len, conv_dim]`` projected QKV
@@ -180,16 +181,19 @@ def gated_delta_conv1d_fwd(
             weights.
         conv_state: The ``[max_slots, conv_dim, kernel_size - 1]``
             mutable pool.
-        slot_idx: The ``[batch_size]`` uint32 slot indices into the pool.
-        input_row_offsets: The ``[batch_size + 1]`` uint32 ragged offsets.
+        slot_idx: The ``[batch_size]`` slot indices into the pool, cast to
+            uint32 when another dtype.
+        input_row_offsets: The ``[batch_size + 1]`` ragged offsets, cast to
+            uint32 when another dtype.
         write_state: Whether to write the updated window back to
             ``conv_state``. ``False`` only reads it for the look-back.
+            Defaults to ``True``.
         silu: Whether the kernel applies SiLU to each output, as
             :func:`~max.graph.ops.silu` computes it on the fp32 sum, so the
-            caller needs no separate SiLU launch.
+            caller needs no separate SiLU launch. Defaults to ``False``.
 
     Returns:
-        The conv output, ``[total_seq_len, conv_dim]``.
+        The float32 conv output, ``[total_seq_len, conv_dim]``.
 
     The following example convolves a ragged batch of two sequences, of
     lengths 3 and 2, on a GPU. The sequences read and update conv-state
@@ -350,17 +354,21 @@ def gated_delta_conv1d_verify_fwd(
         qkv_input_ragged: The ``[total_seq_len, conv_dim]`` conv input.
         conv_weight: The ``[conv_dim, kernel_size]`` depthwise weights.
         conv_state: The ``[max_slots, conv_dim, kernel_size - 1]`` pool.
-        slot_idx: The ``[batch_size]`` uint32 pool rows.
-        input_row_offsets: The ``[batch_size + 1]`` uint32 ragged offsets.
-        verify_width: The operand :func:`verify_width_operand` returns.
+        slot_idx: The ``[batch_size]`` pool rows, cast to uint32 when
+            another dtype.
+        input_row_offsets: The ``[batch_size + 1]`` ragged offsets, cast to
+            uint32 when another dtype.
+        verify_width: The ``[K]`` int64 tensor on the host whose length
+            ``K`` is the graph's draft width. The op reads only its length.
         rollback: Whether this is the rollback's launch.
         silu: Whether the forward launch applies SiLU to its output, as
             :func:`gated_delta_conv1d_fwd` does. The copy is always the raw
-            input.
+            input. Defaults to ``False``.
 
     Returns:
-        The conv output, ``[total_seq_len, conv_dim]``, and the copy of the
-        input, ``[batch_size * (1 + K), conv_dim]``.
+        A tuple of the float32 conv output, ``[total_seq_len, conv_dim]``,
+        and the copy of the input, ``[batch_size * (1 + K), conv_dim]`` in
+        the dtype of ``qkv_input_ragged``.
     """
     device = qkv_input_ragged.device
     conv_dim = qkv_input_ragged.shape[1]
@@ -401,27 +409,30 @@ def gated_delta_recurrence_fwd(
     slot_idx: TensorValue,
     input_row_offsets: TensorValue,
 ) -> TensorValue:
-    """Applies the gated delta recurrence pass.
+    """Applies the gated delta recurrence to ragged sequences.
 
-    Mutates a slot-indexed state pool in place.
+    Each sequence continues from the state in its slot of the state pool,
+    and the op updates that pool in place.
 
     ``recurrent_state`` is a mutable pool of shape ``[max_slots, nv, KD,
-    VD]`` and the kernel reads/writes slot ``slot_idx[batch_item]``
-    directly. There is no ``recurrent_state_out`` graph output: the pool
-    is mutated in place.
+    VD]``, where ``nv`` is the number of value heads and ``KD`` and ``VD``
+    are the key and value head widths. The kernel reads and writes slot
+    ``slot_idx[batch_item]`` directly. The op returns no updated state: the
+    pool is mutated in place.
 
     Args:
         qkv_conv_output: The ``[total_seq_len, conv_dim]`` output of
             :func:`gated_delta_conv1d_fwd`.
-        decay_per_token: The ``[total_seq_len, num_value_heads]`` decays.
-        beta_per_token: The ``[total_seq_len, num_value_heads]`` beta
-            gates.
+        decay_per_token: The ``[total_seq_len, nv]`` decays.
+        beta_per_token: The ``[total_seq_len, nv]`` beta gates.
         recurrent_state: The ``[max_slots, nv, KD, VD]`` mutable pool.
-        slot_idx: The ``[batch_size]`` uint32 slot indices into the pool.
-        input_row_offsets: The ``[batch_size + 1]`` uint32 ragged offsets.
+        slot_idx: The ``[batch_size]`` slot indices into the pool, cast to
+            uint32 when another dtype.
+        input_row_offsets: The ``[batch_size + 1]`` ragged offsets, cast to
+            uint32 when another dtype.
 
     Returns:
-        The recurrence output, ``[total_seq_len, value_dim]``.
+        The float32 recurrence output, ``[total_seq_len, nv * VD]``.
     """
     device = qkv_conv_output.device
     total_seq_len = qkv_conv_output.shape[0]
@@ -479,8 +490,8 @@ def gated_delta_recurrence_verify_ring_fwd(
 
     Produces the same readout as :func:`gated_delta_recurrence_fwd` without
     writing ``recurrent_state``. Each token writes its decay, raw key and
-    delta factor to its request's ``ring`` row, which
-    :func:`gated_delta_state_fold` applies once acceptance is known.
+    delta factor to its request's ``ring`` row, which a separate fold op
+    applies to ``recurrent_state`` once acceptance is known.
 
     At a verify width of zero this is :func:`gated_delta_recurrence_fwd` on
     ``recurrent_state``, and no ring is written.
@@ -489,18 +500,26 @@ def gated_delta_recurrence_verify_ring_fwd(
         qkv_conv_output: The ``[total_seq_len, conv_dim]`` conv output.
         decay_per_token: The ``[total_seq_len, nv]`` decays.
         beta_per_token: The ``[total_seq_len, nv]`` beta gates.
-        recurrent_state: The ``[max_slots, nv, KD, VD]`` live pool, written
-            only at a verify width of zero.
-        ring: The ``[ring_rows, nk, RING_LEN, record_stride]`` ring pool.
-        slot_idx: The ``[batch_size]`` live pool rows.
-        ring_slot_idx: The ``[batch_size]`` ring rows.
-        input_row_offsets: The ``[batch_size + 1]`` uint32 ragged offsets.
-        verify_width: The operand :func:`verify_width_operand` returns.
-        skip_long_rows: Leave a row longer than the verify window to the
-            caller: its outputs are zeros and its state is not written.
+        recurrent_state: The ``[max_slots, nv, KD, VD]`` live pool, as for
+            :func:`gated_delta_recurrence_fwd`, written only at a verify
+            width of zero.
+        ring: The ``[ring_rows, nk, RING_LEN, record_stride]`` ring pool,
+            where ``nk`` is the number of key heads and ``RING_LEN`` the
+            records a ring row holds per head.
+        slot_idx: The ``[batch_size]`` live pool rows, cast to uint32 when
+            another dtype.
+        ring_slot_idx: The ``[batch_size]`` ring rows, cast to uint32 when
+            another dtype.
+        input_row_offsets: The ``[batch_size + 1]`` ragged offsets, cast to
+            uint32 when another dtype.
+        verify_width: The ``[K]`` int64 tensor on the host whose length
+            ``K`` is the graph's draft width. The op reads only its length.
+        skip_long_rows: Whether to leave a row longer than the verify window
+            to the caller: its outputs are zeros and its state is not
+            written. Defaults to ``False``.
 
     Returns:
-        The recurrence output, ``[total_seq_len, value_dim]``.
+        The float32 recurrence output, ``[total_seq_len, nv * VD]``.
     """
     device = qkv_conv_output.device
     value_dim = decay_per_token.shape[1] * recurrent_state.shape[3]

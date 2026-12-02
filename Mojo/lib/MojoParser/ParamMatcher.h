@@ -91,9 +91,11 @@ struct MatchFailure {
     struct EffectsDiffer {
       FnEffects actual, expected;
     };
-    /// The expected function promises not to mutate nested origins, but the
-    /// actual function does not.
-    struct NestedOriginsReadOnlyRequired {};
+    /// The actual function may access nested origins more broadly than the
+    /// expected function permits.
+    struct NestedOriginAccessRequired {
+      NestedOriginAccess expected;
+    };
     /// The actual function may access an argument more broadly than the
     /// expected function type permits.
     struct AccessesNotSubtype {
@@ -131,8 +133,8 @@ struct MatchFailure {
 
     std::variant<TooManyParams, UnmatchedParam, RefResultRequired,
                  RefResultNotCopyable, EffectsDiffer,
-                 NestedOriginsReadOnlyRequired, AccessesNotSubtype,
-                 KwargsDiffer, ArgConventionsIncompatible, ArgCountsDiffer,
+                 NestedOriginAccessRequired, AccessesNotSubtype, KwargsDiffer,
+                 ArgConventionsIncompatible, ArgCountsDiffer,
                  KwOnlyArgNamesDiffer, VariadicElementTypeMismatch>
         detail;
   };

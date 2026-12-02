@@ -19,13 +19,13 @@ behind the plugin's function wrapper and launches it with whichever execution
 config the plugin takes.
 """
 
+from std.sys.info import CompilationTarget
 from std.sys import size_of
 from std.testing import assert_equal
 
 from layout import TensorLayout, TileTensor, row_major
 from max._driver import Driver, Context
 from max._driver.max_license.hal.buffer import Buffer
-from max._driver.max_license.hal._machine import DeviceSpec
 from max._driver.max_license.hal.queue import Queue
 
 from ukl_test_support import (
@@ -143,10 +143,10 @@ def matmul_buffers[
 
 
 def _expect[
-    dtype: DType, spec: DeviceSpec
+    dtype: DType, target: CompilationTarget
 ](
-    queue: Queue[spec],
-    buf: Buffer[spec],
+    queue: Queue[target],
+    buf: Buffer[target],
     expected: List[Scalar[dtype]],
     what: String,
 ) raises:
@@ -174,8 +174,8 @@ def _ramp[dtype: DType](length: Int, period: Int) -> List[Scalar[dtype]]:
 
 
 def test_vec_add[
-    dtype: DType, spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    dtype: DType, target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Fills the pointers with `Buffer`s and a `BufferView`, and passes the
     length at run time as an `Int32`."""
     print("vec_add", dtype)
@@ -197,8 +197,8 @@ def test_vec_add[
 
 
 def test_axpy[
-    dtype: DType, spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    dtype: DType, target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes a scalar inline and a raw device pointer."""
     print("axpy", dtype)
     comptime alpha = Scalar[dtype](3)
@@ -222,8 +222,8 @@ def test_axpy[
 
 
 def test_add[
-    dtype: DType, spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    dtype: DType, target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes only scalars and the output."""
     print("add", dtype)
     var out = alloc_zeroed[dtype](ctx, queue, 1)
@@ -246,8 +246,8 @@ def _matmul_expected[
 
 
 def test_matmul[
-    dtype: DType, spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    dtype: DType, target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes two static-shape `TileTensor`s over device pointers."""
     print("matmul", dtype)
     var a_host = _ramp[dtype](M * K, 7)
@@ -273,8 +273,8 @@ def test_matmul[
 
 
 def test_matmul_buffers[
-    dtype: DType, spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    dtype: DType, target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Fills the matrix pointers with `Buffer`s and a `BufferView`, and passes
     the shape at run time as `Int32`s."""
     print("matmul via buffers", dtype)
@@ -295,8 +295,8 @@ def test_matmul_buffers[
 
 
 def test_matmul_dynamic_shape[
-    spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes a `TileTensor` whose shape is only known at run time, so its
     dims travel with it."""
     print("matmul, dynamic shape")
@@ -325,14 +325,14 @@ def test_matmul_dynamic_shape[
     ctx.free_sync(a^)
 
 
-def test_no_args[spec: DeviceSpec](queue: Queue[spec]) raises:
+def test_no_args[target: CompilationTarget](queue: Queue[target]) raises:
     """Launches a kernel that takes no arguments, so packs no slots."""
     print("no arguments")
     launch[no_args](queue, 1)
     queue.synchronize()
 
 
-def test_axpy_on_stream[spec: DeviceSpec](ctx: Context[spec]) raises:
+def test_axpy_on_stream[target: CompilationTarget](ctx: Context[target]) raises:
     """Orders the launch after the stream's earlier copies, and fills the
     pointers with offset `BufferView`s."""
     print("axpy on a stream")
@@ -356,7 +356,7 @@ def test_axpy_on_stream[spec: DeviceSpec](ctx: Context[spec]) raises:
         x_upper,
         x_upper,
         out_upper,
-        execution_config=launch_config[spec](half),
+        execution_config=launch_config[target](half),
     )
 
     var result = List[Scalar[dtype]](length=LENGTH, fill=0)
@@ -372,8 +372,8 @@ def test_axpy_on_stream[spec: DeviceSpec](ctx: Context[spec]) raises:
 
 
 def test_every_kernel[
-    dtype: DType, spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    dtype: DType, target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     test_vec_add[dtype](ctx, queue)
     test_axpy[dtype](ctx, queue)
     test_add[dtype](ctx, queue)

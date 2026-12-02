@@ -10,8 +10,8 @@ description: >
 
 {/* VERIFIED: TokenKinds.def, Lexer.cpp, Signatures.h, Signatures.cpp,
      ExprNode.h, ParserExprs.cpp, ParserStmts.cpp, ParserBase.h
-     Compiler verified: 2026-10-02, Mojo 1.2.0.dev2026100205 (7791487a)
-     Last updated: 2026-10-15 (adds match, case, and reserved but unused keywords) */}
+     Compiler verified: 2026-11-30, Mojo 1.3.0.dev2026113005 (a86bb859)
+     Last updated: 2026-11-30 (adds guard; async and await lex as reserved words) */}
 
 {/* In TokenKinds.def, `_` is declared with TOK_KEYWORD rather than
      TOK_PUNCTUATION. This is an internal classification used by the
@@ -90,6 +90,7 @@ These keywords control which code runs and in what order.
 | `if`       | Conditional execution                   |
 | `elif`     | Additional condition in an `if` chain   |
 | `else`     | Default branch in conditionals or loops |
+| `guard`    | Early exit unless a condition holds     |
 | `for`      | Iteration loop                          |
 | `while`    | Conditional loop                        |
 | `break`    | Exits the innermost loop                |
@@ -171,11 +172,13 @@ These keywords are also literals. They produce a value directly.
 
 ### Reserved but unused
 
-These words are keywords with no current use. Like other keywords, they
-can't be used as names unless escaped.
+These words are keywords with no current stable use. Like other keywords,
+they can't be used as names unless escaped.
 
 | Keyword    | Notes                    |
 |------------|--------------------------|
+| `async`    | Experimental; warns      |
+| `await`    | Experimental; warns      |
 | `class`    | Use `struct`             |
 | `del`      |                          |
 | `fn`       | Removed; use `def`       |

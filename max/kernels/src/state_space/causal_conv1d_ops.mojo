@@ -96,10 +96,10 @@ def causal_conv1d[
     dtype: DType,
     //,
 ](
-    output: MutTileTensor[dtype, address_space=.GENERIC, ...],
-    input: ImmTileTensor[dtype, address_space=.GENERIC, ...],
-    weight: ImmTileTensor[dtype, address_space=.GENERIC, ...],
-    bias: ImmTileTensor[dtype, address_space=.GENERIC, ...],
+    output: MutTileTensor[dtype, address_space=.generic, ...],
+    input: ImmTileTensor[dtype, address_space=.generic, ...],
+    weight: ImmTileTensor[dtype, address_space=.generic, ...],
+    bias: ImmTileTensor[dtype, address_space=.generic, ...],
     silu_activation: Bool,
     ctx: DeviceContext,
 ) raises:
@@ -423,12 +423,12 @@ def causal_conv1d_update[
     dtype: DType,
     //,
 ](
-    output: MutTileTensor[dtype, address_space=.GENERIC, ...],
-    conv_state: MutTileTensor[dtype, address_space=.GENERIC, ...],
-    input: ImmTileTensor[dtype, address_space=.GENERIC, ...],
-    conv_state_in: ImmTileTensor[dtype, address_space=.GENERIC, ...],
-    weight: ImmTileTensor[dtype, address_space=.GENERIC, ...],
-    bias: ImmTileTensor[dtype, address_space=.GENERIC, ...],
+    output: MutTileTensor[dtype, address_space=.generic, ...],
+    conv_state: MutTileTensor[dtype, address_space=.generic, ...],
+    input: ImmTileTensor[dtype, address_space=.generic, ...],
+    conv_state_in: ImmTileTensor[dtype, address_space=.generic, ...],
+    weight: ImmTileTensor[dtype, address_space=.generic, ...],
+    bias: ImmTileTensor[dtype, address_space=.generic, ...],
     silu_activation: Bool,
     ctx: DeviceContext,
 ) raises:

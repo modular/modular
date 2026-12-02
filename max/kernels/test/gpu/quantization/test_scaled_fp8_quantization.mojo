@@ -171,7 +171,7 @@ def test_dynamic_scaled_fp8_quant[
 
     scale_factor = (
         min(max_scale, 1200.0)
-        / Scalar[out_dtype].MAX_FINITE.cast[scales_dtype]()
+        / Scalar[out_dtype].max_finite.cast[scales_dtype]()
     )
     var scale_factor_recip = 1.0 / scale_factor.cast[accum_dtype]()
 
@@ -275,13 +275,13 @@ def test_dynamic_fp8_quant[
             comptime if scales_dtype == .float8_e8m0fnu:
                 scale_factor = max(
                     group_max.cast[accum_dtype]()
-                    / Scalar[out_dtype].MAX_FINITE.cast[accum_dtype](),
+                    / Scalar[out_dtype].max_finite.cast[accum_dtype](),
                     Scalar[accum_dtype](1e-10),
                 ).cast[scales_dtype]()
             else:
                 scale_factor = (
                     min(group_max.cast[scales_dtype](), 1200.0)
-                    / Scalar[out_dtype].MAX_FINITE.cast[scales_dtype]()
+                    / Scalar[out_dtype].max_finite.cast[scales_dtype]()
                 )
             var scale_factor_recip = 1.0 / scale_factor.cast[accum_dtype]()
 
@@ -425,7 +425,7 @@ def test_dynamic_fp8_quant_amax_floor[
 
             var floored_max = max(group_max, amax_floor.cast[accum_dtype]())
             var scale_factor = max(
-                floored_max / Scalar[out_dtype].MAX_FINITE.cast[accum_dtype](),
+                floored_max / Scalar[out_dtype].max_finite.cast[accum_dtype](),
                 Scalar[accum_dtype](1e-10),
             ).cast[scales_dtype]()
             var scale_factor_recip = 1.0 / scale_factor.cast[accum_dtype]()
@@ -639,7 +639,7 @@ def test_batched_dynamic_fp8_quant[
 
                 var scale_factor = (
                     min(group_max, 1200.0)
-                    / Scalar[out_dtype].MAX_FINITE.cast[in_dtype]()
+                    / Scalar[out_dtype].max_finite.cast[in_dtype]()
                 )
                 var scale_factor_recip = 1.0 / scale_factor.cast[accum_dtype]()
 

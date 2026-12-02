@@ -806,16 +806,14 @@ struct FunctionTypeNode final : public ExprNode {
                    ArrayRef<ParsedArgument> parsedArgs,
                    const ParsedArgument &resultArg, FnEffects effects,
                    bool isThin, const ExprNode *thrownTypeExpr,
-                   bool isUnsafeNestedOriginsReadOnly,
-                   bool isNestedOriginsReadOnly,
+                   NestedOriginAccess nestedOriginAccess,
                    ArrayRef<ParsedOriginAccess> refinedAccesses,
                    const ExprNode *originExpr,
                    ArrayRef<ParsedConstraint> parsedConstraints, SMLoc endLoc)
       : ExprNode(kFunctionType), baseLoc(baseLoc), parsedParams(parsedParams),
         parsedArgs(parsedArgs), resultArg(resultArg), effects(effects),
         isThin(isThin), thrownTypeExpr(thrownTypeExpr),
-        isUnsafeNestedOriginsReadOnly(isUnsafeNestedOriginsReadOnly),
-        isNestedOriginsReadOnly(isNestedOriginsReadOnly),
+        nestedOriginAccess(nestedOriginAccess),
         refinedAccesses(refinedAccesses), originExpr(originExpr),
         parsedConstraints(parsedConstraints), endLoc(endLoc) {}
 
@@ -826,8 +824,7 @@ struct FunctionTypeNode final : public ExprNode {
   FnEffects effects;
   bool isThin;
   const ExprNode *thrownTypeExpr;
-  bool isUnsafeNestedOriginsReadOnly;
-  bool isNestedOriginsReadOnly;
+  NestedOriginAccess nestedOriginAccess;
   ArrayRef<ParsedOriginAccess> refinedAccesses;
   const ExprNode *originExpr;
   ArrayRef<ParsedConstraint> parsedConstraints; // Trailing body constraints

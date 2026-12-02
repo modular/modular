@@ -84,6 +84,11 @@ struct StructDecls {
 /// Flatten the given symbol reference, collapsing all nested scopes into one
 /// mangled name.
 FlatSymbolRefAttr flattenSymbolRefAttr(SymbolRefAttr ref);
+
+/// Emits an error for each cycle of structs that hold each other by value,
+/// which have no finite size. `decls` is keyed by flattened symbol name.
+LogicalResult checkNoByValueStructCycles(StructDecls &decls);
+
 /// Helper class for identifying singleton types.
 /// Currently only considers a struct type as singleton if for all possible
 /// parameter bindings, the struct type always yields a singleton type.

@@ -180,7 +180,8 @@ Eager mode is for debugging, and it has these limits:
   parallelism is checked with Llama. Any other model fails before anything
   loads, with a message that says why. It can't be combined with device graph
   capture, the overlap scheduler, LoRA, speculative decoding or expert
-  parallelism, and `max serve`, `max export` and `max warm-cache` refuse it.
+  parallelism, and `max serve`, [`max export`](/cli/export) and
+  `max warm-cache` refuse it.
 - The interpreter logs a warning that asks you to file a bug for each op it
   hands to the compiler. For the paged attention and KV cache ops, that's
   expected.

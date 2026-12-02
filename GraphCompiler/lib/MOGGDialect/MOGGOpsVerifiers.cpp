@@ -88,6 +88,56 @@ LogicalResult CallForeachOp::verify() { return verifyMaxSimdWidth(*this); }
 
 LogicalResult GraphBlobForeachOp::verify() { return verifyMaxSimdWidth(*this); }
 
+//===----------------------------------------------------------------------===//
+// InvokeWorkspaceSizeOp and CallWorkspaceSizeOp
+//===----------------------------------------------------------------------===//
+
+// `kernel` names a `mogg.kernel.decl` that has a `workspace_size` function.
+static LogicalResult
+verifyWorkspaceSizeKernel(Operation *op, FlatSymbolRefAttr kernel,
+                          SymbolTableCollection &symbolTable) {
+  auto decl = symbolTable.lookupNearestSymbolFrom<KernelDeclOp>(op, kernel);
+  if (!decl)
+    return op->emitOpError("'")
+           << kernel.getValue() << "' does not refer to a kernel.decl op";
+  if (!decl.getWorkspaceSize())
+    return op->emitOpError("kernel '")
+           << kernel.getValue() << "' has no '"
+           << stringifyKernelFunctionKind(KernelFunctionKind::WorkspaceSize)
+           << "' function";
+  return success();
+}
+
+LogicalResult
+InvokeWorkspaceSizeOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyWorkspaceSizeKernel(*this, getKernelAttr(), symbolTable);
+}
+
+LogicalResult
+CallWorkspaceSizeOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyWorkspaceSizeKernel(*this, getCalleeAttr(), symbolTable);
+}
+
+LogicalResult CallWorkspaceSizeOp::verify() {
+  if (getShapes().size() != getInputTypes().size())
+    return emitOpError("expected one shape per input type, got ")
+           << getShapes().size() << " shape(s) for " << getInputTypes().size()
+           << " type(s)";
+  return success();
+}
+
+LogicalResult InvokeWorkspaceSizeOp::verify() {
+  ArrayRef<KGEN::ParamDeclAttr> decls = getOutputParamDecls();
+  if (decls.size() != 1 || !MOSH::ShapeAttr::isDimType(decls.front().getType()))
+    return emitOpError("expected one output dimension parameter, the size of "
+                       "the workspace buffer");
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// RoutineOp
+//===----------------------------------------------------------------------===//
+
 LogicalResult RoutineOp::verify() {
   // A chain result, if present, is last (mirrors `IterElementwiseOp::verify()`
   // / `RoutineOp::maybeGetOutChain()`) and never gets a body block argument.

@@ -51,13 +51,24 @@ class PartitionSpec:
 
 @runtime_checkable
 class ArchConfigWithPartitionSpec(Protocol):
-    """An architecture config whose decoder may be cut into pipeline stages."""
+    """An architecture config whose decoder may be cut into pipeline stages.
+
+    :func:`partition_spec` checks an architecture's config class against
+    this protocol with :func:`issubclass`, which passes for any class that
+    defines :meth:`construct_partition_spec`.
+    """
 
     @classmethod
     def construct_partition_spec(
         cls, huggingface_config: AutoConfig
     ) -> PartitionSpec:
         """Returns where the checkpoint's decoder may be cut.
+
+        Args:
+            huggingface_config: The checkpoint's Hugging Face config.
+
+        Returns:
+            The decoder's layer count and the layers no stage may start at.
 
         Raises:
             ValueError: If the checkpoint cannot be split into pipeline
@@ -181,17 +192,26 @@ def _closest_cuts(spec: PartitionSpec, even: list[int]) -> list[int]:
     return cuts
 
 
-def pipeline_stages(sizes: list[int]) -> list[PipelineStage]:
+def pipeline_stages(
+    sizes: list[int], draft_slots: int = 0
+) -> list[PipelineStage]:
     """Returns the stages of a partition, in order.
 
     Args:
         sizes: Each stage's layer count, as :func:`split_layers` returns.
+        draft_slots: :attr:`PipelineStage.draft_slots` of every stage.
     """
     stages = []
     start = 0
     for index, size in enumerate(sizes):
         stages.append(
-            PipelineStage(index, len(sizes), range(start, start + size))
+            PipelineStage(
+                index,
+                len(sizes),
+                range(start, start + size),
+                partition=tuple(sizes),
+                draft_slots=draft_slots,
+            )
         )
         start += size
     return stages
@@ -209,7 +229,9 @@ def stage_layers(pipeline_config: PipelineConfig, num_layers: int) -> range:
     Raises:
         ValueError: If the stage's layers do not fit the decoder.
     """
-    stage = pipeline_config.model.pipeline_stage
+    # A model config without the field (an older or a test config) is the
+    # whole model.
+    stage = getattr(pipeline_config.model, "pipeline_stage", None)
     if stage is None:
         return range(num_layers)
     layers = stage.layers

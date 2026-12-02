@@ -73,10 +73,10 @@ def pingpong_kernel[
     comptime n_bar = 2 * num_stages  # full[0..num_stages) then empty[0..)
 
     var bar = stack_allocation[
-        n_bar, Backend.BarrierStorage, address_space=AddressSpace.SHARED
+        n_bar, Backend.BarrierStorage, address_space=AddressSpace.shared
     ]()
     var data = stack_allocation[
-        num_stages, Int32, address_space=AddressSpace.SHARED
+        num_stages, Int32, address_space=AddressSpace.shared
     ]()
 
     var pipeline = ProducerConsumerPipeline[num_stages, Backend](bar)

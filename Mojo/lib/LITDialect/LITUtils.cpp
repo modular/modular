@@ -281,6 +281,14 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
     return;
   }
 
+  if (auto originElement = dyn_cast<OriginElementAttr>(param)) {
+    print(os, originElement.getBase(), /*elideOriginOf=*/true);
+    os << '[';
+    printParam(os, originElement.getIndex());
+    os << ']';
+    return;
+  }
+
   if (auto interior = dyn_cast<InteriorOriginAttr>(param)) {
     // Special case the interior origins that CheckLifetimes uses to model
     // subtree origins.
@@ -333,6 +341,16 @@ InteriorOriginAttr LIT::getInteriorForSubtreeOrigin(OriginSubtreeAttr subtree) {
   // the input here is to something that already had been folded when forming
   // the subtree.
   return cast<InteriorOriginAttr>(result);
+}
+
+void LIT::forEachInteriorOrigin(
+    TypedAttr origin, llvm::function_ref<void(InteriorOriginAttr)> fn) {
+  origin.walk([&](Attribute nested) {
+    if (auto interior = dyn_cast<InteriorOriginAttr>(nested))
+      fn(interior);
+    else if (auto subtree = dyn_cast<OriginSubtreeAttr>(nested))
+      fn(getInteriorForSubtreeOrigin(subtree));
+  });
 }
 
 std::optional<bool> LIT::getDefaultArgumentAccess(ArgConvention convention) {
@@ -547,7 +565,9 @@ OptionalParseResult LIT::parseOptionalOriginAccessSets(
 
   auto parseAccessSet = [&]() -> ParseResult {
     TypedAttr root;
-    if (parseOriginParamValue(p, root) || p.parseColon())
+    bool parenthesized = succeeded(p.parseOptionalLParen());
+    if (parseOriginParamValue(p, root) || (parenthesized && p.parseRParen()) ||
+        p.parseColon())
       return failure();
 
     SmallVector<TypedAttr> accesses;
@@ -570,7 +590,16 @@ void LIT::printOriginAccessSets(AsmPrinter &p,
                                 ArrayRef<OriginAccessSetAttr> accessSets) {
   p << "accesses[";
   llvm::interleaveComma(accessSets, p, [&](OriginAccessSetAttr set) {
+    TypedAttr root = OriginType::stripMutCastAndRebind(set.getRoot());
+    // Opaque attributes may consume the following colon as an explicit type
+    // annotation. Parentheses distinguish the access-set delimiter.
+    bool parenthesize =
+        !isa<ImplicitOriginRefAttr, ParamIndexRefAttr, ParamDeclRefAttr>(root);
+    if (parenthesize)
+      p << '(';
     printOriginParamValue(p, set.getRoot());
+    if (parenthesize)
+      p << ')';
     p << ": [";
     llvm::interleaveComma(set.getAccesses(), p, [&](TypedAttr access) {
       printOriginParamValue(p, access);
@@ -600,16 +629,12 @@ void LIT::printFnType(AsmPrinter &p, FuncType signature) {
   }
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  if (metadata.getIsUnsafeNestedOriginsReadOnly()) {
+  if (metadata.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
     if (signature.getDefinesInteriorOrigins())
       p << ' ';
-    p << "no_nested_origin_exclusivity";
-  }
-  if (metadata.getIsEnforcedNestedOriginsReadOnly()) {
-    if (signature.getDefinesInteriorOrigins() ||
-        metadata.getIsUnsafeNestedOriginsReadOnly())
-      p << ' ';
-    p << "nested_origins_read_only";
+    p << (metadata.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
+              ? "no_nested_origin_exclusivity"
+              : "no_nested_origin_access");
   }
 
   PogListAttr argListAttr = signature.getArgListAttrs();

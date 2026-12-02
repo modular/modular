@@ -59,7 +59,7 @@ def _run_reduce_argmax_inner[
 
 def test_reduce_argmax_empty_axis_inner() raises:
     """`argmax` over an empty axis: no candidate ever wins, so the
-    `ArgMax` monoid's `Int64.MAX` identity index gets clamped to `0` by
+    `ArgMax` monoid's `Int64.max` identity index gets clamped to `0` by
     `_in_range_index` — the same contract `test_arg_reduce_nan.mojo`
     already establishes for an all-NaN row (`_in_range_index`'s own
     docstring names "an empty row" as one of the cases it exists for)."""

@@ -208,8 +208,8 @@ def amd_4wave_conv[
     # by the kernel only when has_residual=False — the args are then
     # dead-code-eliminated by the compiler (still in the launch packet,
     # 16 bytes overhead per launch).
-    source_ptr: ImmPointer[Scalar[c_type], ImmutAnyOrigin] = ImmPointer[
-        Scalar[c_type], ImmutAnyOrigin
+    source_ptr: ImmPointer[Scalar[c_type], ImmAnyOrigin] = ImmPointer[
+        Scalar[c_type], ImmAnyOrigin
     ].unsafe_dangling(),
     source_row_stride: Int = 0,
     beta: Float32 = 0.0,

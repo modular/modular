@@ -88,7 +88,7 @@ from .utils import (
 # bazel dependency. The two definitions are structurally identical
 # Literals, so mypy treats them as the same type at use sites.
 SpeculativeMethod = Literal[
-    "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly"
+    "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly", "dspine"
 ]
 
 KVHashAlgo = Literal["ahash64", "sha256"]
@@ -1496,11 +1496,17 @@ class KVCacheParamInterface(CacheLeafParamInterface, Protocol):
 
         Zero when speculative decoding is disabled; one for autoregressive
         drafts (``eagle``, ``mtp``); equal to ``num_draft_tokens`` for block
-        drafts (``dflash``, ``dflash2``, ``dspark``, ``dfly``).
+        drafts (``dflash``, ``dflash2``, ``dspark``, ``dfly``, ``dspine``).
         """
         if self.speculative_method is None:
             return 0
-        elif self.speculative_method in ("dflash", "dflash2", "dspark", "dfly"):
+        elif self.speculative_method in (
+            "dflash",
+            "dflash2",
+            "dspark",
+            "dfly",
+            "dspine",
+        ):
             return self.num_draft_tokens
         elif self.speculative_method in ("mtp", "eagle"):
             return 1
@@ -1892,11 +1898,13 @@ class KVCacheParams(KVCacheParamInterface):
         """Whether the cache stores packed NVFP4.
 
         Each ``uint8`` value holds two E2M1 elements, with E4M3 scales.
+        Scales stored as ``uint8`` are the same one-byte E4M3 values.
         """
         return (
             self.dtype == DType.uint8
             and self.kvcache_quant_config is not None
-            and self.kvcache_quant_config.scale_dtype == DType.float8_e4m3fn
+            and self.kvcache_quant_config.scale_dtype
+            in (DType.float8_e4m3fn, DType.uint8)
         )
 
     @property
@@ -2535,6 +2543,16 @@ class MHAKVCacheParams(KVCacheParams):
 
     n_kv_heads: int
     """Total number of key-value attention heads across all devices."""
+
+    num_q_heads: int | None = None
+    """The global query-head count of the attention that reads this cache,
+    or ``None`` when the model does not record it."""
+
+    attention_mask_window: int | None = None
+    """The causal mask window, in tokens, of the attention that reads this
+    cache, which can differ from the storage window, or ``None`` when the
+    model does not record it. MAX records it for a serving engine and does
+    not read it."""
 
     allow_kv_head_replication: bool = False
     """Allows TP wider than ``n_kv_heads``. When set and ``n_devices`` is a

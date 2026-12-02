@@ -874,7 +874,7 @@ def _log_base[
     else:
         y = y.fma(log2e, exp)
     y = x.eq(inf[dtype]()).select(x, y)
-    return x.eq(0).select(Scalar[dtype].MIN, x.gt(0).select(y, nan[dtype]()))
+    return x.eq(0).select(Scalar[dtype].min, x.gt(0).select(y, nan[dtype]()))
 
 
 @inline(.always)
@@ -3503,7 +3503,7 @@ def _pow_mod[
     # Products of residues below 2^32 fit in 64 bits; larger ones need a
     # 128-bit `%`, which is a library call.
     comptime is_64_bit = bit_width_of[dtype]() == 64
-    if is_64_bit and m > UInt32.MAX.cast[.uint64]():
+    if is_64_bit and m > UInt32.max.cast[.uint64]():
         r = _pow_mod_loop(
             b.cast[.uint128](), e.cast[.uint128](), m.cast[.uint128]()
         ).cast[.uint64]()
@@ -5022,7 +5022,7 @@ def _expm1_accurate[
     # x - k*ln2 = xr + c, with k * ln2_hi exact for every k reached here.
     comptime ln2_hi = Scalar[dtype](6.9313812256e-01 if is_f32 else _LN2_HI_F64)
     comptime ln2_lo = Scalar[dtype](9.0580006145e-06 if is_f32 else _LN2_LO_F64)
-    # Largest x with a finite result: log(MAX_FINITE) rounded down.
+    # Largest x with a finite result: log(max_finite) rounded down.
     comptime o_threshold = Scalar[dtype](
         88.72283172607421875 if is_f32 else 7.09782712893383973096e02
     )

@@ -193,17 +193,17 @@ match status_code:
 
 ### Matching optional values
 
-Patterns can also look inside a value. An `Optional` holds either `.Some(value)`
-or `.None`, and a pattern can match each case and pull out the value it holds:
+Patterns can also look inside a value. An `Optional` holds either `.some(value)`
+or `.none`, and a pattern can match each case and pull out the value it holds:
 
 ```mojo
 def forecast(temp_celsius: Optional[Int]) -> String:
     match temp_celsius:
-        case .Some(temp) if temp > 20:
+        case .some(temp) if temp > 20:
             return "warm"
-        case .Some(_):
+        case .some(_):
             return "cool"
-        case .None:
+        case .none:
             return "no reading"
 
 print(forecast(25), forecast(None))
@@ -221,7 +221,7 @@ When you only care about one pattern, `if case` tests it without a full
 
 ```mojo
 var reading: Optional[Int] = 25
-if case .Some(temp) = reading:
+if case .some(temp) = reading:
     print("The temperature is", temp)
 else:
     print("No reading")
@@ -339,7 +339,7 @@ def next_reading(mut readings: List[Int]) -> Optional[Int]:
     return None
 
 var readings: List[Int] = [18, 22, 25]
-while case .Some(temp) = next_reading(readings):
+while case .some(temp) = next_reading(readings):
     print(temp, end=", ")
 else:
     print("done")

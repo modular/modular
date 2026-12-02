@@ -151,18 +151,18 @@ def test_pow_mod() raises:
 
     # Intermediate products would overflow the input type.
     assert_equal(pow(123456789123, 987654321, 1000000007), 811545863)
-    assert_equal(pow(Int64(2), Int64(100), Int64.MAX), 137438953472)
-    assert_equal(pow(UInt64.MAX - 1, UInt64(3), UInt64.MAX), UInt64.MAX - 1)
+    assert_equal(pow(Int64(2), Int64(100), Int64.max), 137438953472)
+    assert_equal(pow(UInt64.max - 1, UInt64(3), UInt64.max), UInt64.max - 1)
     assert_equal(pow(Int8(100), Int8(3), Int8(127)), 2)
-    assert_equal(pow(Int8.MIN, Int8(5), Int8(127)), 126)
-    assert_equal(pow(Int64.MIN, Int64(2), Int64(97)), 33)
-    assert_equal(pow(Int64.MIN, Int64(3), Int64.MIN), 0)
+    assert_equal(pow(Int8.min, Int8(5), Int8(127)), 126)
+    assert_equal(pow(Int64.min, Int64(2), Int64(97)), 33)
+    assert_equal(pow(Int64.min, Int64(3), Int64.min), 0)
 
     # Exponents whose top bit is the type's highest.
-    assert_equal(pow(UInt64(3), UInt64.MAX, UInt64(1000000007)), 35072593)
-    assert_equal(pow(Int64(3), Int64.MIN, Int64(1000000007)), 201490753)
+    assert_equal(pow(UInt64(3), UInt64.max, UInt64(1000000007)), 35072593)
+    assert_equal(pow(Int64(3), Int64.min, Int64(1000000007)), 201490753)
     assert_equal(
-        pow(Int64(5), Int64.MAX, Int64.MIN), Int64(-3689348814741910323)
+        pow(Int64(5), Int64.max, Int64.min), Int64(-3689348814741910323)
     )
 
     # 64-bit inputs with a modulus on either side of 2^32.
@@ -172,12 +172,12 @@ def test_pow_mod() raises:
     assert_equal(pow(Int64(b64), Int64(e64), Int64(4294967296)), 2987520085)
     assert_equal(pow(Int64(-b64), Int64(e64), Int64(-4294967291)), -1734543060)
     assert_equal(
-        pow(UInt64.MAX - 58, UInt64.MAX, UInt64(4294967291)), 292809642
+        pow(UInt64.max - 58, UInt64.max, UInt64(4294967291)), 292809642
     )
 
     # Moduli above 2^32.
     assert_equal(
-        pow(UInt64.MAX - 4, UInt64(1 << 40), UInt64(1 << 63)),
+        pow(UInt64.max - 4, UInt64(1 << 40), UInt64(1 << 63)),
         8225398108880633857,
     )
     assert_equal(
@@ -185,7 +185,7 @@ def test_pow_mod() raises:
         1564438323,
     )
     assert_equal(
-        pow(Int64.MAX - 24, Int64((1 << 62) + 12345), Int64((1 << 61) - 1)),
+        pow(Int64.max - 24, Int64((1 << 62) + 12345), Int64((1 << 61) - 1)),
         937114457775539982,
     )
     assert_equal(
@@ -196,7 +196,7 @@ def test_pow_mod() raises:
         -4611686018425290753,
     )
     assert_equal(
-        pow(UInt64.MAX, UInt64.MAX - 1, UInt64.MAX - (1 << 31)),
+        pow(UInt64.max, UInt64.max - 1, UInt64.max - (1 << 31)),
         6295607430025845564,
     )
     assert_equal(pow(Int64(10**18), Int64(10**18), Int64(1 << 33)), 0)
@@ -205,7 +205,7 @@ def test_pow_mod() raises:
     comptime e62 = (1 << 62) + 5
     assert_equal(pow(Int64(123456789), Int64(e62), Int64(2)), 1)
     assert_equal(pow(Int64(123456789), Int64(e62), Int64(3)), 0)
-    assert_equal(pow(Int64.MAX, Int64.MAX, Int64(4294967295)), 4294967293)
+    assert_equal(pow(Int64.max, Int64.max, Int64(4294967295)), 4294967293)
     assert_equal(
         pow(Int64(987654321), Int64(1 << 34), Int64(1000000007)), 292649332
     )
@@ -214,7 +214,7 @@ def test_pow_mod() raises:
         156163515,
     )
     assert_equal(pow(Int64(-5), Int64((1 << 40) + 1), Int64(-65536)), -5)
-    assert_equal(pow(Int32(7), Int32.MAX, Int32(65537)), 18725)
+    assert_equal(pow(Int32(7), Int32.max, Int32(65537)), 18725)
 
     comptime I = SIMD[.int32, 4]
     assert_equal(

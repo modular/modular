@@ -709,16 +709,16 @@ struct AppleM5Int8MatMul[
         bias_engine: TensorEngine,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.int8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[.int8, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[.int8, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[.int8, b_layout, ImmAnyOrigin, Engine=b_engine],
         a_scale: TileTensor[
-            .float32, as_layout, ImmutAnyOrigin, Engine=as_engine
+            .float32, as_layout, ImmAnyOrigin, Engine=as_engine
         ],
         b_scale: TileTensor[
-            .float32, bs_layout, ImmutAnyOrigin, Engine=bs_engine
+            .float32, bs_layout, ImmAnyOrigin, Engine=bs_engine
         ],
         bias: TileTensor[
-            Self.c_type, bias_layout, ImmutAnyOrigin, Engine=bias_engine
+            Self.c_type, bias_layout, ImmAnyOrigin, Engine=bias_engine
         ],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
@@ -1051,7 +1051,7 @@ struct AppleInt8ActQuant[in_type: DType = .bfloat16, *, THREADS: Int = 64]:
         s_engine: TensorEngine,
     ](
         q: TileTensor[.int8, q_layout, MutAnyOrigin, Engine=q_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
         a_scale: TileTensor[.float32, s_layout, MutAnyOrigin, Engine=s_engine],
         K_arg: Int32,
     ):
@@ -1094,7 +1094,7 @@ def _threadgroup_max[nthreads: Int](val: Float32) -> Float32:
     broadcasts the max back through SMEM. `nthreads` is small (64) so the linear
     reduction is cheap and needs no tree.
     """
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s_storage = Array[Float32, nthreads](uninitialized=True)
     var s = s_storage.unsafe_ptr()
     var tid = thread_idx.x

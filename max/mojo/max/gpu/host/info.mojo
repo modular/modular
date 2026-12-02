@@ -271,28 +271,19 @@ def _target_accelerator_values[
 # ===----------------------------------------------------------------------=== #
 
 
-comptime _encodes_with_host_layout[C: TargetAcceleratorCollection]: Bool = (
-    C.encode_device_types_with_host_layout
-)
-
-# TODO(DRIV-154): Decide this per target rather than for the whole build.
-comptime _encode_device_types_with_host_layout: Bool = TARGETS.any[
-    _encodes_with_host_layout
-]()
-
-
 @inline(.always)
-def _device_type_encoder_target() -> _TargetType:
-    """Returns the target a `DeviceTypeEncoder` encodes for.
+def _encoder_target_for[target: CompilationTarget]() -> _TargetType:
+    """Returns the target a `DeviceTypeEncoder` encodes `target`'s arguments for.
 
     Encoded field offsets have to match the layout the device reads them with.
+
+    Parameters:
+        target: The target the arguments are encoded for.
 
     Returns:
         The target to compute device type layout with.
     """
-    comptime if _accelerator_arch() == "":
-        return _current_target()
-    elif _encode_device_types_with_host_layout:
+    comptime if target.stdlib_plugin.encode_device_types_with_host_layout:
         return _current_target()
     else:
-        return get_gpu_target()._mlir_value
+        return target._mlir_value

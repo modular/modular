@@ -60,6 +60,7 @@ from max.pipelines.lib.graph_specs import (
 from max.pipelines.lib.interfaces import PipelineModel, PipelineModelWithKVCache
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    SpecDecodeArchConfig,
     SpecDecodePipelineModel,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
@@ -525,7 +526,9 @@ def per_step_dims(layouts: Sequence[TensorLayout]) -> list[str]:
     )
 
 
-def _verify_facts(pipeline: object) -> SpecGraphFacts | None:
+def _verify_facts(
+    pipeline: object, kv_cache: KVCacheLayout | None = None
+) -> SpecGraphFacts | None:
     """Returns the fused graph's verify facts off the built pipeline model.
 
     A fused spec-decode model built outside ``SpecDecodePipelineModel``
@@ -539,10 +542,22 @@ def _verify_facts(pipeline: object) -> SpecGraphFacts | None:
     if not isinstance(model, SpecDecodePipelineModel):
         facts = getattr(model, "export_verify_facts", None)
         return facts if isinstance(facts, SpecGraphFacts) else None
+    draft_query_len = None
+    if kv_cache is not None and any(
+        type(cache) is MHAKVCache and cache.num_q_heads is not None
+        for cache in kv_cache.caches
+    ):
+        signature = model.arch_config_as(SpecDecodeArchConfig).input_spec
+        if signature is None:
+            raise ArtifactError(
+                "the fused graph has no built input specification"
+            )
+        draft_query_len = signature.draft_query_len
     return SpecGraphFacts(
         verify_takes_prefill_rows=model.verify_takes_prefill_rows,
         verify_commits_long_rows=model.verify_commits_long_rows,
         successor_replay=model.successor_replay,
+        draft_query_len=draft_query_len,
     )
 
 
@@ -641,6 +656,9 @@ def pipeline_speculative_config(
         mixed_steps_verify=mixed_steps_verify,
     )
     block = speculative.is_block_draft()
+    draft_query_len = facts.draft_query_len
+    if draft_query_len is None:
+        draft_query_len = depth if block else 1
     return EngineSpeculativeConfig(
         speculative_method=speculative.speculative_method,
         num_speculative_tokens=depth,
@@ -649,7 +667,7 @@ def pipeline_speculative_config(
             "greedy" if speculative.use_greedy_acceptance else "stochastic"
         ),
         reasoning_parser=pipeline_config.runtime.reasoning_parser,
-        draft_query_len=depth if block else 1,
+        draft_query_len=draft_query_len,
         proposer="block" if block else "sequential",
         verify_widths=tuple(
             sorted(
@@ -948,6 +966,8 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
             dtype=params.dtype,
             num_layers=params.num_layers,
             n_kv_heads=params.n_kv_heads,
+            num_q_heads=params.num_q_heads,
+            attention_mask_window=params.attention_mask_window,
             head_dim=params.head_dim,
             v_head_dim=params.v_head_dim,
             window_size=params.window_size,
@@ -1356,7 +1376,7 @@ def export_pipeline(
         engine_config=pipeline_engine_config(
             pipeline_config,
             retrieved.memory_plan,
-            verify_facts=_verify_facts(pipeline),
+            verify_facts=_verify_facts(pipeline, kv_cache),
             prefix_caching=serves_prefix_caching(checkpoint_arch),
             prefill_token_budget=prefill_token_budget,
             prefill_capture_tokens=prefill_capture_tokens,

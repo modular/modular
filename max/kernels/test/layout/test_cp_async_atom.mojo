@@ -42,9 +42,9 @@ from max.gpu.host.compile import _compile_code
 
 
 def cp_async_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
-    var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
+    var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     comptime A = CpAsync[.float32, 16]
     A()(TileTensor(smem), TileTensor(src, row_major[1, 4]()))
     # The atom only issues; this kernel, standing in for a building block,
@@ -55,12 +55,12 @@ def cp_async_kernel(
 
 
 def cp_async_sealed_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
     comptime if _is_sm_100x_or_newer():
         comptime A = CpAsync[.float32, 16]
-        var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
-        @__address_space(.SHARED)
+        var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
+        @__address_space(.shared)
         var barrier_storage = Array[SharedMemBarrier, 1](uninitialized=True)
         var barrier = barrier_storage.unsafe_ptr()
         A()(TileTensor(smem), TileTensor(src, row_major[1, 4]()))
@@ -69,13 +69,13 @@ def cp_async_sealed_kernel(
 
 
 def cp_async_bulk_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
     # The test binary also elaborates kernels for the host, where the
     # instruction's sm_100 check fails.
     comptime if _is_sm_100x_or_newer():
-        var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 64]())
-        @__address_space(.SHARED)
+        var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 64]())
+        @__address_space(.shared)
         var barrier_storage = Array[SharedMemBarrier, 1](uninitialized=True)
         var barrier = barrier_storage.unsafe_ptr()
         comptime A = CpAsyncBulk[.float32, 256, origin_of(barrier_storage)]
@@ -96,7 +96,7 @@ def test_cp_async_description() raises:
     assert_true(conforms_to(E.Barrier, SealsToBarrier))
     assert_false(conforms_to(E, HasCount))
     assert_false(conforms_to(E, HasHandles))
-    assert_equal(E.Groups.Wait.max_pending, Int.MAX)
+    assert_equal(E.Groups.Wait.max_pending, Int.max)
 
 
 def test_cp_async_bulk_description() raises:

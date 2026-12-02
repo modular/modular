@@ -334,7 +334,7 @@ def _ffi_void_ptr[
 
     Returns None when the optional is empty.
     """
-    if case .Some(ptr) = ptr:
+    if case .some(ptr) = ptr:
         return rebind[OpaquePointer[MutAnyOrigin]](ptr)
     return None
 
@@ -370,7 +370,7 @@ def _get_global_handle[
 ](ctx: DeviceContext) raises -> Handle[backend]:
     var HANDLE_NAME = String(t"LINALG_VENDOR_BLAS_{backend}_{ctx.device().id}")
     var global_ptr = _get_global_or_null(HANDLE_NAME)
-    if case .Some(global_ptr) = global_ptr:
+    if case .some(global_ptr) = global_ptr:
         var ptr = global_ptr.unsafe_bitcast[Handle[backend]]()
         _attach_handle_to_stream(ctx, ptr[])
         return ptr[]
@@ -499,7 +499,7 @@ def matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -507,7 +507,7 @@ def matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = False,
@@ -965,7 +965,7 @@ def _cublasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -973,7 +973,7 @@ def _cublasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = True,
@@ -1445,7 +1445,7 @@ def _hipblasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -1453,7 +1453,7 @@ def _hipblasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = True,

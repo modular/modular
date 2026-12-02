@@ -11,19 +11,17 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
-
 from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
 from max.gpu.host._legacy.dim import Dim
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 
-from ..device import DeviceSpec
 from ..kernel_args import DenseArgPacker, HalArgPacker, HalKernelArgs
 from ..plugins import FunctionHandle
 from ..status import STATUS_INVALID_ARG, HALError
 from ..queue import Queue
 
-from .._machine import DeviceRef
 from std.builtin.rebind import downcast
 from max.gpu.host import ExecutionConfig, GridBlockExecutionConfig
 from ..execution_config.cpu_execution_config import CPUExecutionConfiguration
@@ -45,13 +43,13 @@ trait HalLauncher:
 
     @staticmethod
     def enqueue[
-        spec: DeviceSpec,
+        target: CompilationTarget,
         ExecutionConfigType: ExecutionConfig,
         Args: HalKernelArgs,
         o: ImmOrigin,
         //,
     ](
-        queue: Queue[spec],
+        queue: Queue[target],
         func: FunctionHandle,
         args: Args,
         execution_config: ExecutionConfigType,
@@ -67,19 +65,19 @@ trait HalLauncher:
 struct DefaultHalLauncher(HalLauncher):
     """Launches grid/block configs with the packed argument slots.
 
-    A launch whose grid or block has a component outside `[1, Int32.MAX]`
+    A launch whose grid or block has a component outside `[1, Int32.max]`
     raises. Any other kind of config fails to compile.
     """
 
     @staticmethod
     def enqueue[
-        spec: DeviceSpec,
+        target: CompilationTarget,
         ExecutionConfigType: ExecutionConfig,
         Args: HalKernelArgs,
         o: ImmOrigin,
         //,
     ](
-        queue: Queue[spec],
+        queue: Queue[target],
         func: FunctionHandle,
         args: Args,
         execution_config: ExecutionConfigType,
@@ -125,11 +123,11 @@ def _check_dims_in_range(dim: Dim, name: StaticString) raises HALError:
 def _check_dim_in_range(
     value: Int, name: StaticString, axis: StaticString
 ) raises HALError:
-    if value <= 0 or value > Int(Int32.MAX):
+    if value <= 0 or value > Int(Int32.max):
         raise HALError(
             STATUS_INVALID_ARG,
             message=String(
-                name, ".", axis, " must be in [1, Int32.MAX], but it is ", value
+                name, ".", axis, " must be in [1, Int32.max], but it is ", value
             ),
         )
 
@@ -148,7 +146,7 @@ trait HalPluginHooks:
     `debug_assert` and deadlock comptime instantiation.
     """
 
-    comptime ExecutionConfigType[device: DeviceRef]: ExecutionConfig
+    comptime ExecutionConfigType: ExecutionConfig
 
     comptime extensions: HALExtensions = DefaultHALExtensions
 
@@ -166,7 +164,7 @@ trait HalPluginHooks:
 
 
 struct DefaultHalPluginHooks(HalPluginHooks):
-    comptime ExecutionConfigType[device: DeviceRef] = CPUExecutionConfiguration
+    comptime ExecutionConfigType = CPUExecutionConfiguration
 
     comptime extensions = DefaultHALExtensions
 
@@ -174,6 +172,6 @@ struct DefaultHalPluginHooks(HalPluginHooks):
 struct CPUHalPluginHooks(HalPluginHooks):
     """The host CPU's HAL hooks: the default ones plus its own extensions."""
 
-    comptime ExecutionConfigType[device: DeviceRef] = CPUExecutionConfiguration
+    comptime ExecutionConfigType = CPUExecutionConfiguration
 
     comptime extensions: HALExtensions = CPUHALExtensions

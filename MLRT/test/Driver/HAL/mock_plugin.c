@@ -20,6 +20,7 @@
 ///     MOCK_VERSION_MAJOR and MOCK_VERSION_MINOR name
 ///   - status_message returns standard strings for all predefined codes
 ///   - no device pair is peer-accessible; enabling peer access is refused
+///   - trace capture is refused
 ///   - memory alloc returns malloc'd blocks; free calls free()
 ///   - queue/event/bundle/function operations succeed silently
 ///   - MOCK_FAIL_CALL names an entry point to refuse with
@@ -422,6 +423,28 @@ M_driver_context_enable_peer_access(M_driver_context_t context,
   if (!context || !peer)
     return M_DRIVER_STATUS_BAD_CONTEXT;
   return M_DRIVER_STATUS_INCOMPATIBLE;
+}
+
+// Apple builds load the Metal extension set, which binds trace capture,
+// against the mock, so exporting these lets tests reach the capture error
+// paths. The mock has no GPU to record, so every capture is refused.
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_trace_capture_start(M_driver_context_t context,
+                                               const char *path) {
+  mock_maybe_stall(__func__);
+  if (!context)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (!path)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  return M_DRIVER_STATUS_UNSUPPORTED;
+}
+
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_trace_capture_stop(M_driver_context_t context) {
+  mock_maybe_stall(__func__);
+  if (!context)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  return M_DRIVER_STATUS_INVALID_ARG;
 }
 
 // Mock implements a single global "current driver context" so tests can

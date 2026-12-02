@@ -33,7 +33,7 @@ def create_mojo_string(
     # Create the Mojo String by copying the UTF-8 data
     var s = String()
 
-    if case .Some(bytes) = data:
+    if case .some(bytes) = data:
         if size > 0:
             var byte_span = Span(unsafe_ptr=bytes, length=size)
             s = String(unsafe_from_utf8=byte_span)

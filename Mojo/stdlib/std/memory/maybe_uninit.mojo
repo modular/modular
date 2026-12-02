@@ -222,9 +222,9 @@ struct MaybeUninit[T: AnyType](
     - `align_of[MaybeUninit[T]]() == align_of[T]()`
     """
 
-    comptime __del__is_trivial = True
-    comptime __move_ctor_is_trivial = IsTriviallyMovable[Self.T]
-    comptime __copy_ctor_is_trivial = IsTriviallyCopyable[Self.T]
+    comptime __unsafe_is_trivially_deinitable = True
+    comptime __unsafe_is_trivially_movable = IsTriviallyMovable[Self.T]
+    comptime __unsafe_is_trivially_copyable = IsTriviallyCopyable[Self.T]
 
     comptime _mlir_type = __mlir_type[`!pop.array<1, `, Self.T, `>`]
 

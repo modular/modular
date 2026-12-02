@@ -45,7 +45,7 @@ struct _HostBufferInner(Movable):
     # For sub-buffer views: keeps the parent allocation alive for the view's
     # lifetime. A view's `_buffer` is a non-owning wrapper over the parent's
     # pinned memory, so it is released with `free_sync`, not freed.
-    var _parent: List[ArcPointer[_HostBufferInner]]
+    var _parent: Optional[ArcPointer[_HostBufferInner]]
 
     def __deinit__(deinit self):
         if self._parent:
@@ -127,7 +127,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         self._impl = Self._HAL(
             ctx.into_unknown_target(),
             ArcPointer(
-                _HostBufferInner(buffer^, ctx._impl._context, host_ptr, [])
+                _HostBufferInner(buffer^, ctx._impl._context, host_ptr, None)
             ),
         )
 
@@ -370,7 +370,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
                 self._impl._ctx,
                 ArcPointer(
                     _HostBufferInner(
-                        buffer^, context, host_ptr, [self._impl._inner]
+                        buffer^, context, host_ptr, self._impl._inner
                     )
                 ),
             )

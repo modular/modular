@@ -1399,9 +1399,10 @@ def MAP_ReshapeIndexOp : MAP_Op<"index.reshape", [
   DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["flatten", "getOutputLayout"]>,
   Pure,
   DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, [
-    "createStridedView", "mapLoopDims"]>,
+    "createStridedView", "mapLoopDims", "requiresContiguousSource"]>,
   DeclareOpInterfaceMethods<MAP_DynamicShapeIndexOpInterface>,
   DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+  DeclareOpInterfaceMethods<MAP_MaxSimdWidthInterface, ["getMaxSimdWidth"]>,
 ]> {
   let summary = "Project an output-shape index to the input-shape index for a reshape view";
   let description = [{
@@ -1430,7 +1431,15 @@ def MAP_ReshapeIndexOp : MAP_Op<"index.reshape", [
     `:` qualified(type($index)) `->` qualified(type($result))
   }];
 
+  let hasFolder = 1;
   let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// `mapLoopDims` for a reshape from an index over `out` to one over
+    /// `in`.
+    static std::optional<::llvm::SmallVector<int64_t>>
+    mapLoopDimsThroughUnitDims(::M::MOSH::ShapeAttr in, ::M::MOSH::ShapeAttr out,
+                ::llvm::ArrayRef<int64_t> dims);
+  }];
 }
 
 //===----------------------------------------------------------------------===//

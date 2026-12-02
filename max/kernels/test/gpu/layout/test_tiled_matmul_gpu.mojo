@@ -128,13 +128,13 @@ def sram_blocked_matmul[
     var thread_m, thread_n = divmod(thread_idx.x, thread_n_size)
 
     # Preserve the original shape-only Layout's column-major SRAM strides.
-    var lhs_sram_tile = stack_allocation[.float32, address_space=.SHARED](
+    var lhs_sram_tile = stack_allocation[.float32, address_space=.shared](
         col_major[BM, BK]()
     )
 
     # Allocate an SRAM tile of (BK, BN) size with column-major layout for
     # the r.h.s.
-    var rhs_sram_tile = stack_allocation[.float32, address_space=.SHARED](
+    var rhs_sram_tile = stack_allocation[.float32, address_space=.shared](
         col_major[BK, BN]()
     )
 
@@ -157,7 +157,7 @@ def sram_blocked_matmul[
     var dst_local_tile = dst_tile.distribute[thread_layout](thread_idx.x)
     comptime assert dst_local_tile.flat_rank == 2
 
-    var dst_register_tile = stack_allocation[.float32, address_space=.LOCAL](
+    var dst_register_tile = stack_allocation[.float32, address_space=.local](
         row_major[BM // thread_m_size, BN // thread_n_size]()
     ).fill(0)
 
@@ -411,10 +411,10 @@ def sram_blocked_matmul_dynamic_nd_buffer[
     lhs: TileTensor[.float32, LhsLayoutType, lhs_origin, Engine=LhsEngine],
     rhs: TileTensor[.float32, RhsLayoutType, rhs_origin, Engine=RhsEngine],
 ):
-    var lhs_sram_tile = stack_allocation[.float32, address_space=.SHARED](
+    var lhs_sram_tile = stack_allocation[.float32, address_space=.shared](
         col_major[BM, BK]()
     )
-    var rhs_sram_tile = stack_allocation[.float32, address_space=.SHARED](
+    var rhs_sram_tile = stack_allocation[.float32, address_space=.shared](
         col_major[BK, BN]()
     )
 
@@ -435,7 +435,7 @@ def sram_blocked_matmul_dynamic_nd_buffer[
     # |      .        .      ...   |     .         ...   .     |    .
     # |      .        .      ...   |     .         ...   .     |    .
 
-    var dst_register_tile = stack_allocation[.float32, address_space=.LOCAL](
+    var dst_register_tile = stack_allocation[.float32, address_space=.local](
         row_major[2, 2]()
     ).fill(0)
 

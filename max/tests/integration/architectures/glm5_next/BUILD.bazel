@@ -7,6 +7,15 @@ package(default_visibility = [
 ])
 
 modular_py_test(
+    name = "test_arch",
+    srcs = ["test_arch.py"],
+    deps = [
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/architectures/mtp_glm5_next",
+    ],
+)
+
+modular_py_test(
     name = "test_weight_adapter",
     srcs = ["test_weight_adapter.py"],
     deps = [
@@ -16,6 +25,21 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/lib",
         requirement("transformers"),
+    ],
+)
+
+modular_py_test(
+    name = "test_pipeline_stages",
+    srcs = ["test_pipeline_stages.py"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        "//max/python/max/pipelines/speculative",
     ],
 )
 
@@ -180,7 +204,6 @@ modular_py_test(
         requirement("pillow"),
         "//max/python/max:tensor",
         "//max/python/max:tree",
-        "//max/python/max/_artifact",
         "//max/python/max/driver",
         "//max/python/max/engine",
         "//max/python/max/nn/legacy",

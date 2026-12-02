@@ -25,7 +25,7 @@ from max.gpu.host import DeviceContext
 def _kernel(out_ptr: Pointer[UInt16, MutAnyOrigin]):
     # Keep the buffer as an `Pointer`: this test pins the
     # `Pointer` address-space-cast and bitcast codegen path.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_storage = Array[UInt32, 1](uninitialized=True)
     var smem = smem_storage.unsafe_ptr()
 
@@ -34,7 +34,7 @@ def _kernel(out_ptr: Pointer[UInt16, MutAnyOrigin]):
     barrier()
 
     # Erase-then-reinterpret is what triggers the crash.
-    var generic = smem.unsafe_address_space_cast[.GENERIC]()
+    var generic = smem.unsafe_address_space_cast[.generic]()
     var halves = generic.unsafe_bitcast[UInt16]()
 
     if thread_idx.x == 0:

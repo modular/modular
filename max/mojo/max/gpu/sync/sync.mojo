@@ -120,7 +120,7 @@ def barrier():
     memory operations before the barrier are visible to all threads after the barrier.
     """
 
-    comptime if case .Some(_barrier) = CurrentMaxPlugin.barrier_fn:
+    comptime if case .some(_barrier) = CurrentMaxPlugin.barrier_fn:
         _barrier()
     else:
         CompilationTarget.unsupported_target_error[
@@ -425,6 +425,54 @@ def s_waitcnt_barrier[
     ), "s_waitcnt_barrier is only supported on AMD CDNA GPUs"
     s_waitcnt[vmcnt=vmcnt, expcnt=expcnt, lgkmcnt=lgkmcnt]()
     llvm_intrinsic["llvm.amdgcn.s.barrier", NoneType]()
+
+
+# LLVM's `SIInsertWaitcnts` tracks this many marks; past it, a wait turns
+# conservative.
+comptime _MAX_ASYNC_MARKS = 16
+
+
+@inline(.always)
+def async_mark[stage_mask: Int32 = 0]():
+    """Closes the group of async LDS DMAs this wave issued since the previous
+    mark.
+
+    Pairs with `wait_async_mark`. Groups complete in issue order.
+    See https://llvm.org/docs/AMDGPUAsyncOperations.html.
+
+    Parameters:
+        stage_mask: Stages the mark belongs to; 0 is every stage, so all
+            marks form one sequence.
+    """
+    comptime assert _is_amd_cdna(), "async_mark is only supported on AMD CDNA"
+    llvm_intrinsic["llvm.amdgcn.asyncmark", NoneType, has_side_effect=True](
+        stage_mask
+    )
+
+
+@inline(.always)
+def wait_async_mark[in_flight: Int, stage_mask: Int32 = 0]():
+    """Waits until at most `in_flight` async DMA groups are outstanding.
+
+    LLVM lowers this to an `s_waitcnt` whose count includes every VMEM
+    operation issued after the awaited group. The wait is per wave: add a
+    workgroup barrier before other waves read the data.
+
+    Parameters:
+        in_flight: Number of most recent `async_mark` groups that may still be
+            in flight.
+        stage_mask: Stages whose marks are counted; must match the masks
+            passed to `async_mark`.
+    """
+    comptime assert (
+        _is_amd_cdna()
+    ), "wait_async_mark is only supported on AMD CDNA"
+    comptime assert (
+        0 <= in_flight < _MAX_ASYNC_MARKS
+    ), "LLVM tracks at most 16 async marks; a larger count waits conservatively"
+    llvm_intrinsic[
+        "llvm.amdgcn.wait.asyncmark", NoneType, has_side_effect=True
+    ](Int16(in_flight), stage_mask)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -737,7 +785,7 @@ def syncwarp(mask: Int = -1):
         - Threads not participating in the sync must still execute the instruction.
     """
 
-    comptime if case .Some(_syncwarp) = CurrentMaxPlugin.syncwarp_fn:
+    comptime if case .some(_syncwarp) = CurrentMaxPlugin.syncwarp_fn:
         _syncwarp(mask)
     else:
         CompilationTarget.unsupported_target_error[
@@ -771,7 +819,7 @@ def _mbarrier_impl[
         case .GLOBAL | .GENERIC:
             llvm_intrinsic["llvm.nvvm.cp.async.mbarrier.arrive", NoneType](
                 address.unsafe_address_space_cast[
-                    .GENERIC
+                    .generic
                 ]()._get_kgen_pointer()
             )
         case _:
@@ -792,7 +840,7 @@ def _mbarrier_noinc_impl[
         address: Pointer to the memory barrier object location.
     """
 
-    comptime if address_space == .SHARED:
+    comptime if address_space == .shared:
         llvm_intrinsic[
             "llvm.nvvm.cp.async.mbarrier.arrive.noinc.shared", NoneType
         ](address)
@@ -840,7 +888,7 @@ def async_copy_arrive[
 def mbarrier_init[
     type: AnyType
 ](
-    shared_mem: Pointer[mut=True, type, _, address_space=.SHARED],
+    shared_mem: Pointer[mut=True, type, _, address_space=.shared],
     num_threads: Int32,
 ):
     """Initialize a shared memory barrier for synchronizing multiple threads.
@@ -871,7 +919,7 @@ def mbarrier_init[
 @inline(.nodebug)
 def mbarrier_arrive[
     type: AnyType
-](shared_mem: Pointer[mut=True, type, _, address_space=.SHARED]) -> Int:
+](shared_mem: Pointer[mut=True, type, _, address_space=.shared]) -> Int:
     """Signal thread arrival at a shared memory barrier.
 
     Records that the calling thread has reached the barrier synchronization point.
@@ -905,7 +953,7 @@ def mbarrier_arrive[
 def mbarrier_test_wait[
     type: AnyType
 ](
-    shared_mem: Pointer[mut=True, type, _, address_space=.SHARED],
+    shared_mem: Pointer[mut=True, type, _, address_space=.shared],
     state: Int,
 ) -> Bool:
     """Test whether the barrier phase identified by a token has completed.
@@ -942,7 +990,7 @@ def mbarrier_test_wait[
 @inline(.nodebug)
 def mbarrier_arrive_expect_tx_shared[
     type: AnyType  # The type of the memory barrier
-](addr: Pointer[mut=True, type, _, address_space=.SHARED], tx_count: Int32,):
+](addr: Pointer[mut=True, type, _, address_space=.shared], tx_count: Int32,):
     """Configure a shared memory barrier to expect additional async transactions.
 
     Updates the current phase of the memory barrier to track completion of
@@ -976,7 +1024,7 @@ def mbarrier_arrive_expect_tx_relaxed[
     scope: Scope = Scope.BLOCK,
     space: Scope = Scope.BLOCK,
 ](
-    addr: Pointer[mut=True, type, _, address_space=.SHARED],
+    addr: Pointer[mut=True, type, _, address_space=.shared],
     tx_count: Int32,
 ) -> UInt64:
     """Configure a shared memory barrier to expect additional async transactions.
@@ -1038,7 +1086,7 @@ def mbarrier_arrive_expect_tx_relaxed[
 def mbarrier_try_wait_parity_shared[
     type: AnyType  # The type of the memory barrier
 ](
-    addr: Pointer[mut=True, type, _, address_space=.SHARED],
+    addr: Pointer[mut=True, type, _, address_space=.shared],
     phase: Int32,
     ticks: Int32,
 ):
@@ -1071,7 +1119,7 @@ def mbarrier_try_wait_parity_shared[
 @inline(.nodebug)
 def umma_arrive_leader_cta[
     type: AnyType
-](mbar_ptr: Pointer[mut=True, type, _, address_space=.SHARED]):
+](mbar_ptr: Pointer[mut=True, type, _, address_space=.shared]):
     """Signal arrival at the barrier to the leader CTA of the pair.
 
     This function signals arrival at the barrier to the leader CTA of the pair.
@@ -1095,7 +1143,7 @@ def umma_arrive_leader_cta[
 @inline(.nodebug)
 def umma_arrive_peer_cta[
     type: AnyType
-](mbar_ptr: Pointer[mut=True, type, _, address_space=.SHARED]):
+](mbar_ptr: Pointer[mut=True, type, _, address_space=.shared]):
     """Signal arrival at the barrier on the peer CTA of the pair.
 
     This is the mirror of `umma_arrive_leader_cta`. Where the leader variant

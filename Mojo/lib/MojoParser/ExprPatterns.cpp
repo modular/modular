@@ -766,10 +766,11 @@ static LogicalResult checkEnumCaseTypeBase(IREmitter &emitter, CValue subject,
 /// Look up `caseName` in `SubjectType._enum_case_names`. Returns nullopt after
 /// emitting an error when the name is not a case or the names are not a
 /// concrete list, and nullopt without one when reading the names failed (the
-/// failed emission already reported an error).
+/// failed emission already reported an error). The error for an unknown name
+/// suggests a case that differs from it only in letter case.
 static std::optional<size_t> lookupEnumCaseIndex(IREmitter &emitter,
                                                  ASTType subjectType,
-                                                 StringRef caseName,
+                                                 const Identifier &caseName,
                                                  const ExprNode *expr) {
   FailureOr<std::optional<ArrayRef<TypedAttr>>> caseNames =
       getEnumCaseNames(emitter, subjectType, expr->getLoc());
@@ -781,13 +782,25 @@ static std::optional<size_t> lookupEnumCaseIndex(IREmitter &emitter,
     return std::nullopt;
   }
 
+  StringRef spelling = caseName.spelling;
+  StringAttr caseInsensitiveMatch;
   for (auto [idx, nameAttr] : llvm::enumerate(**caseNames)) {
     auto nameStr = dyn_cast<StringAttr>(nameAttr);
-    if (nameStr && nameStr.getValue() == caseName)
+    if (!nameStr)
+      continue;
+    if (nameStr.getValue() == spelling)
       return idx;
+    if (!caseInsensitiveMatch &&
+        nameStr.getValue().equals_insensitive(spelling))
+      caseInsensitiveMatch = nameStr;
   }
-  emitter.emitError(expr->getLoc(), "'")
-      << caseName << "' is not a case of " << subjectType << expr->getRange();
+  auto diag = emitter.emitError(expr->getLoc(), "'")
+              << spelling << "' is not a case of " << subjectType
+              << expr->getRange();
+  if (caseInsensitiveMatch)
+    diag << "; did you mean '" << caseInsensitiveMatch.getValue() << "'?"
+         << FixIt::replaceToken(caseName.getIdentifierLoc(),
+                                caseInsensitiveMatch.getValue());
   return std::nullopt;
 }
 
@@ -924,14 +937,14 @@ LogicalResult CallNode::buildEnumCheckList(
     PatternMatchBuilder &builder, CValue subject, const PatternPath *path,
     SmallVectorImpl<const PatternCommand *> &out) const {
   IREmitter emitter = builder.getParamEmitter();
-  StringRef caseName;
+  const Identifier *caseIdentifier;
   if (auto *attr = dyn_cast<AttributeRefNode>(callee)) {
-    caseName = attr->spelling;
+    caseIdentifier = attr;
     if (subject &&
         failed(checkEnumCaseTypeBase(emitter, subject, attr->base, this)))
       return failure();
   } else if (auto *inferred = dyn_cast<InferredAttributeRefNode>(callee)) {
-    caseName = inferred->spelling;
+    caseIdentifier = inferred;
   } else {
     builder.emitError(getLoc(),
                       "enum case pattern must be written as 'Type.Case(...)' "
@@ -940,8 +953,10 @@ LogicalResult CallNode::buildEnumCheckList(
     return failure();
   }
 
+  StringRef caseName = caseIdentifier->spelling;
   ASTType subjectType = path->type;
-  auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, caseName, this);
+  auto caseIndex =
+      lookupEnumCaseIndex(emitter, subjectType, *caseIdentifier, this);
   if (!caseIndex)
     return failure();
   ASTType payloadType =
@@ -1027,7 +1042,7 @@ LogicalResult AttributeRefNode::buildCheckList(
     IREmitter emitter = builder.getParamEmitter();
     if (subject && failed(checkEnumCaseTypeBase(emitter, subject, base, this)))
       return failure();
-    auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, spelling, this);
+    auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, *this, this);
     if (!caseIndex)
       return failure();
     // The pattern still tests the case, as the fix-it's spelling does.
@@ -1048,7 +1063,7 @@ LogicalResult InferredAttributeRefNode::buildCheckList(
   if (subjectType.provenConformsToBuiltinTrait(
           "EnumLike", getLoc(), builder.shared, builder.shared.noAssumptions)) {
     IREmitter emitter = builder.getParamEmitter();
-    auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, spelling, this);
+    auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, *this, this);
     if (!caseIndex)
       return failure();
     // The pattern still tests the case, as the fix-it's spelling does.
@@ -1094,21 +1109,17 @@ static CValue emitEnumPayloadElement(IREmitter &emitter, CValue payload,
 
 CValue PatternEmitState::getPathValue(IREmitter &emitter,
                                       const PatternPath *path,
-                                      const ExprNode *expr, bool consume) {
+                                      const ExprNode *expr) {
   assert(path && "null pattern path");
-  if (!consume) {
-    if (auto it = pathValues.find(path); it != pathValues.end())
-      return it->second;
-  }
+  if (auto it = pathValues.find(path); it != pathValues.end())
+    return it->second;
 
   if (path->kind == PatternPath::Root) {
     assert(path == rootPath && "unexpected root path");
-    if (consume)
-      return rootSubject;
     return pathValues[path] = rootSubject;
   }
 
-  CValue parent = getPathValue(emitter, path->parent, expr, consume);
+  CValue parent = getPathValue(emitter, path->parent, expr);
   if (!parent)
     return {};
 
@@ -1171,30 +1182,6 @@ CValue PatternEmitState::getPathValue(IREmitter &emitter,
     CValue payload = emitter.emitExprCValue(&payloadCall, EC_MatchSubject);
     if (!payload)
       return {};
-
-    // If we are allowed to consume the subject and it is an RValue, we do a
-    // little dance to mark the enum as destroyed while keeping the reference
-    // we got back from _unsafe_get_enum_payload alive.  This allows us to bind
-    // var patterns to enum payloads without them even needing to be movable.
-    if (consume && parent.getIfMRValue()) {
-      auto parentRef = parent.getMValueReference();
-      auto payloadRef = payload.getMValueReference();
-      assert(payloadRef && "enum payload projection requires memory values");
-      Location loc = expr->getLocation(emitter);
-      Value payloadPtr =
-          RefToPointerOp::create(*emitter.builder, loc, payloadRef);
-      // Propagate the origin, but transfer ownership to the new value.
-      auto origin = cast<RefType>(parentRef.getType()).getOrigin();
-      StringAttr name = StringAttr::get(emitter.getContext(), "(enum payload)");
-      // The new value will own the original value, but define the start of a
-      // new live range.
-      Value ownedPayload = RefFromPointerOp::create(
-          *emitter.builder, loc, payloadPtr, origin, name,
-          /*startsUninit=*/false, /*endsUninit=*/true);
-      // Make the parent subject look consumed here on after.
-      OwnershipMarkDestroyedOp::create(*emitter.builder, loc, parentRef);
-      return MRValue(ownedPayload);
-    }
 
     return pathValues[path] = payload;
   }
@@ -1462,32 +1449,61 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
       auto childRef = child.getMValueReference();
       if (!childRef)
         return failure();
+
+      // Move the projected value into independent storage before disarming the
+      // aggregate. This keeps the result an RValue without tying its physical
+      // storage lifetime to the aggregate's temporary.
       Value pointer = RefToPointerOp::create(*emitter.builder, loc, childRef);
-      Value owned = RefFromPointerOp::create(
+      Value ownedSource = RefFromPointerOp::create(
           *emitter.builder, loc, pointer,
           cast<RefType>(rootRef.getType()).getOrigin(),
           StringAttr::get(emitter.getContext(), "(pattern child)"),
           /*startsUninit=*/false, /*endsUninit=*/true);
-      ownedChildren.push_back(MRValue(owned));
+      RValue owned = emitter.emitIndependentRValue({MRValue(ownedSource), expr},
+                                                   EC_MatchSubject);
+      if (!owned)
+        return failure();
+      ownedChildren.push_back(owned);
     }
-    OwnershipMarkDestroyedOp::create(*emitter.builder, loc, rootRef);
+    // Every payload element now has an independent owner, so no part of the
+    // aggregate remains live. `mark_destroyed` is insufficient here because
+    // it preserves fields for destruction, which would destroy the payloads
+    // that were just moved out.
+    OwnershipMarkConsumedOp::create(*emitter.builder, loc, rootRef);
   }
 
+  // Return the direct child of `ownerParent` containing `path`. Bindings below
+  // that child must be re-emitted from its independent owner after splitting
+  // the aggregate.
+  auto getDirectChild = [&](const PatternPath *path) {
+    while (path && path->parent != ownerParent)
+      path = path->parent;
+    return path;
+  };
+
   for (auto [childIndex, childPath] : llvm::enumerate(children)) {
-    auto binding =
-        llvm::find_if(bindings, [&](const PatternBoundName &binding) {
-          return binding.bindingKind == PatternDeclKind::kVar && binding.path &&
-                 binding.path->kind == childPath.kind &&
-                 binding.path->parent == ownerParent &&
-                 binding.path->index == childPath.index;
-        });
-    if (binding != bindings.end()) {
-      values[std::distance(bindings.begin(), binding)] =
-          ownedChildren[childIndex];
+    SmallVector<size_t, 2> childBindings;
+    for (auto [bindingIndex, binding] : llvm::enumerate(bindings)) {
+      const PatternPath *directChild = getDirectChild(binding.path);
+      if (binding.bindingKind == PatternDeclKind::kVar && directChild &&
+          directChild->kind == childPath.kind &&
+          directChild->index == childPath.index)
+        childBindings.push_back(bindingIndex);
+    }
+
+    // A binding of the whole child takes its independent RValue directly.
+    auto directBinding = llvm::find_if(childBindings, [&](size_t bindingIndex) {
+      return bindings[bindingIndex].path ==
+             getDirectChild(bindings[bindingIndex].path);
+    });
+    if (directBinding != childBindings.end()) {
+      values[*directBinding] = ownedChildren[childIndex];
       continue;
     }
-    // Keep unbound children live in a synthesized slot. Lifetime lowering will
-    // emit their destructors at the end of the successful arm.
+
+    // Keep unbound and partially bound children live in synthesized storage.
+    // Nested bindings must project from this new owner rather than the
+    // disarmed aggregate's storage.
     VarDeclOp cleanup = emitter.emitVarDecl("anonymous*", childPath.type, loc,
                                             VarDeclKind::Synthesized);
     if (!cleanup)
@@ -1495,6 +1511,24 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
     ExprDest cleanupDest(MLValue(cleanup), EC_MatchSubject);
     if (!emitter.emitCResult(ownedChildren[childIndex], expr, cleanupDest))
       return failure();
+
+    for (size_t bindingIndex : childBindings) {
+      const PatternBoundName &binding = bindings[bindingIndex];
+      const PatternPath *directChild = getDirectChild(binding.path);
+      assert(directChild && binding.path != directChild &&
+             "direct binding handled above");
+
+      // Discard projections memoized while testing the pattern, then re-emit
+      // the binding path from the independent child storage.
+      pathValues[directChild] = MLValue(cleanup);
+      for (const PatternPath *path = binding.path; path != directChild;
+           path = path->parent)
+        pathValues.erase(path);
+      CValue rebound = getPathValue(emitter, binding.path, binding.expr);
+      if (!rebound)
+        return failure();
+      values[bindingIndex] = rebound;
+    }
   }
   return success();
 }
@@ -2753,7 +2787,7 @@ static bool isBuiltinBool(PatternMatchBuilder &builder, ASTType type,
 }
 
 /// Spell case `ctor` of the enum at `path` as a pattern: `False` for a `Bool`,
-/// otherwise an inferred member such as `.Some`, which only tests the tag and
+/// otherwise an inferred member such as `.some`, which only tests the tag and
 /// so is valid whether or not the case carries a payload. A union's case takes
 /// its parentheses, with a `_` per payload element: `.eof()`, `.span(_, _)`.
 static std::string spellCasePattern(PatternMatchBuilder &builder,
@@ -2860,8 +2894,8 @@ std::string PatternMatchBuilder::formatCaseArms(ArrayRef<std::string> patterns,
 }
 
 /// Recompute coverage after emission removes a shared leading test. For
-/// `(.Some, .Some)` followed by `(.Some, .None)`, clustering the first
-/// `.Some` leaves `.Some` / `.None` residuals that conclude the second value.
+/// `(.some, .some)` followed by `(.some, .none)`, clustering the first
+/// `.some` leaves `.some` / `.none` residuals that conclude the second value.
 void PatternMatchBuilder::markResidualConcludingCase(
     MutableArrayRef<MatchCaseEntry> caseEntries, const PatternPath *rootPath,
     SMLoc matchLoc) {

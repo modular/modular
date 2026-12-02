@@ -72,7 +72,7 @@ struct CpAsyncWaitGroup(CounterWaitAtom):
     """`cp.async.wait_group`: waits on the thread's committed `cp.async`
     groups."""
 
-    comptime max_pending = Int.MAX
+    comptime max_pending = Int.max
     """Any number of committed groups can stay outstanding."""
 
     @always_inline
@@ -210,12 +210,12 @@ struct CpAsync[dt: DType, bytes: Int](TransferAtom):
             Self.bytes == 4 or Self.bytes == 8 or Self.bytes == 16
         ), "CpAsync: copies 4, 8 or 16 bytes"
         comptime assert (
-            type_of(src).address_space == .GLOBAL
+            type_of(src).address_space == .global
         ), "CpAsync: src is global"
         comptime assert (
-            type_of(dst).address_space == .SHARED
+            type_of(dst).address_space == .shared
         ), "CpAsync: dst is shared"
         async_copy[Self.bytes](
-            src.unsafe_ptr().unsafe_address_space_cast[.GLOBAL](),
-            dst.unsafe_ptr().unsafe_address_space_cast[.SHARED](),
+            src.unsafe_ptr().unsafe_address_space_cast[.global](),
+            dst.unsafe_ptr().unsafe_address_space_cast[.shared](),
         )

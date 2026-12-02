@@ -168,6 +168,7 @@ from std.memory import (
 )
 from std.origin import (
     AnyOrigin,
+    ImmAnyOrigin,
     ImmutAnyOrigin,
     ImmOrigin,
     MutAnyOrigin,

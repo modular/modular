@@ -380,11 +380,16 @@ class BlockBatch(Generic[_T, _B, _V]):
         than branching on which of the two it is.
         """
         if self.draft_slot_ids is None:
-            return Dim("batch_size")
+            return self.batch_size
         assert self.block_size > 0, (
             "a skippable-draft batch must carry its block size"
         )
         return self.draft_slot_ids.shape[0] // self.block_size
+
+    @property
+    def batch_size(self) -> Dim:
+        """The batch's row count, read off the draft tokens' leading dim."""
+        return self.draft_tokens.shape[0]
 
     @property
     def devices_per_replica(self) -> int:
@@ -911,6 +916,7 @@ class BlockDriver(
         self.num_speculative_tokens = num_speculative_tokens
         self._input_spec = replace(
             input_spec,
+            draft_query_len=self.block_size,
             enable_structured_output=enable_structured_output,
             include_skippable_draft=declares_skippable_draft(
                 speculative_config
@@ -1569,7 +1575,8 @@ class BlockDriver(
             else batch.num_draft_tokens
         )
         num_steps_u32 = _shape_to_scalar(steps_dim, device, dtype=DType.uint32)
-        is_prefill = (num_steps_u32 == 0).broadcast_to(["batch_size"])
+        batch_size = batch.draft_tokens.shape[0]
+        is_prefill = (num_steps_u32 == 0).broadcast_to([batch_size])
 
         is_dummy_draft = rows_without_proposals(
             batch.draft_tokens, batch.num_draft_tokens, device, padded=False
@@ -1578,14 +1585,14 @@ class BlockDriver(
         num_accepted = ops.where(
             no_proposals,
             ops.constant(0, num_accepted.dtype, device=device).broadcast_to(
-                ["batch_size"]
+                [batch_size]
             ),
             num_accepted,
         )
 
         prompt_lens = (
             batch.input_row_offsets[1:] - batch.input_row_offsets[:-1]
-        ).rebind(["batch_size"])
+        ).rebind([batch_size])
         # A dummy-draft row in a K>0 batch is either a decode row with no real
         # drafts (both branches equal) or a prefill row in a mixed batch, which
         # commits its whole chunk. The nested ``ops.where`` keeps
@@ -1612,7 +1619,7 @@ class BlockDriver(
             gather_idx = ops.where(
                 is_prefill,
                 ops.constant(0, DType.int64, device=device).broadcast_to(
-                    ["batch_size"]
+                    [batch_size]
                 ),
                 num_accepted.cast(DType.int64),
             )
@@ -1656,7 +1663,7 @@ class BlockDriver(
         assert batch.devices_per_replica == 1, (
             "per-replica verification holds one device per replica"
         )
-        n = Dim("num_steps")
+        n = batch.num_draft_tokens
 
         def rows_of(
             per_device: list[TensorValue], name: str
@@ -1753,7 +1760,9 @@ class BlockDriver(
             # A device's cache lengths cover its replica's rows, so the global
             # name would be a false assertion.
             return [kv.cache_lengths for kv in source]
-        return [ops.rebind(kv.cache_lengths, ["batch_size"]) for kv in source]
+        return [
+            ops.rebind(kv.cache_lengths, [batch.batch_size]) for kv in source
+        ]
 
     def _commit_lengths_per_device(
         self, batch: BlockBatch, commit_lengths: TensorValue
@@ -1826,7 +1835,7 @@ class BlockDriver(
         device = batch.device0
         mask_tail = ops.constant(
             self._proposer.mask_token_id, DType.int64, device=device
-        ).broadcast_to(["batch_size", k - 1])
+        ).broadcast_to([batch.batch_size, k - 1])
         block_ids = ops.concat(
             [ops.unsqueeze(accepted.next_tokens, axis=1), mask_tail], axis=1
         )
@@ -1894,11 +1903,12 @@ class BlockDriver(
         # The head may return fewer than ``K - 1`` columns when the driver
         # verifies fewer proposals than the block holds.
         trailing = list(draft_values.shape[1:])
+        batch_size = batch.batch_size
         skipped = ops.constant(
             fill, draft_values.dtype, device=batch.device0
-        ).broadcast_to([Dim("batch_size") - batch.num_draft_seqs, *trailing])
+        ).broadcast_to([batch_size - batch.num_draft_seqs, *trailing])
         return ops.concat([draft_values, skipped], axis=0).rebind(
-            ["batch_size", *trailing]
+            [batch_size, *trailing]
         )
 
     def _verify_length_outputs(

@@ -1193,7 +1193,7 @@ def select_and_launch_sm100_config[
             TileTensor[
                 c_type,
                 RowMajorLayout[Int64, Int64],
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=EpilogueEngine,
             ]
         ],
@@ -1216,7 +1216,7 @@ def select_and_launch_sm100_config[
         TileTensor[
             c_type,
             RowMajorLayout[Int64, Int64],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=EpilogueEngine,
         ]
     ] = None,
@@ -1877,7 +1877,7 @@ def _blackwell_matmul_with_epilogues[
         TileTensor[
             config.c_type,
             RowMajorLayout[Int64, Int64],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=EpilogueEngine,
         ]
     ] = None,
@@ -1925,7 +1925,7 @@ def sm100_heuristic_and_outliers_dispatch[
         TileTensor[
             c.dtype,
             RowMajorLayout[Int64, Int64],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=EpilogueEngine,
         ]
     ] = None,
@@ -1995,7 +1995,7 @@ def sm100_heuristic_and_outliers_dispatch[
             TileTensor[
                 c_type,
                 RowMajorLayout[Int64, Int64],
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=EpilogueEngine,
             ]
         ],
@@ -2025,7 +2025,7 @@ def sm100_heuristic_and_outliers_dispatch[
                     TileTensor[
                         config.c_type,
                         RowMajorLayout[Int64, Int64],
-                        ImmutAnyOrigin,
+                        ImmAnyOrigin,
                         Engine=EpilogueEngine,
                     ]
                 ]

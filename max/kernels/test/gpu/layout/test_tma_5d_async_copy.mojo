@@ -72,7 +72,7 @@ def test_tma_5d_load_kernel[
     ), "dst and cta should have the same last dimension for these test cases"
 
     var smem_tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](
         row_major[
             smem_layout.static_shape[0],
@@ -88,7 +88,7 @@ def test_tma_5d_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     var idx0, rem = divmod(block_idx.z, grid_dim1 * grid_dim2)

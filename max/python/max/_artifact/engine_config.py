@@ -225,8 +225,13 @@ class EngineSpeculativeConfig:
         acceptance_mode: How the graph accepts drafts.
         reasoning_parser: The reasoning parser, if any. With one, a block
             draft's graph takes whether each request is still thinking.
-        draft_query_len: The query rows one draft forward reads per request:
-            1 for a sequential proposer, the drafted tokens for a block one.
+        draft_query_len: Query rows per request in one draft forward: 1
+            for a sequential proposer; the trained block width, unused
+            slots included, for a block proposer whose KV records carry
+            MHA query heads; the proposal count for other block proposers.
+            Mach keys capture and stages each draft split record at this
+            width, so recording the trained width for those proposers
+            would change their capture keys and splits.
         proposer: Whether the draft proposes a block of tokens in one
             forward or one token per forward.
         verify_widths: Every number of drafts a decode step may verify,
@@ -328,11 +333,14 @@ class SpecGraphFacts:
             than one token and its drafts in every recurrent leaf.
         successor_replay: Whether an engine replays a cached prompt
             row's boundary token for the draft head.
+        draft_query_len: Query rows per request when the graph records its
+            MHA query-head count.
     """
 
     verify_takes_prefill_rows: bool
     verify_commits_long_rows: bool
     successor_replay: bool
+    draft_query_len: int | None = None
 
 
 @dataclass(frozen=True)

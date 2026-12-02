@@ -187,7 +187,7 @@ def _launch[
                     sig_bits=sched,
                 ]
             ](
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     scores_t.ptr
                 ),
                 rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
@@ -215,7 +215,7 @@ def _launch[
                 sig_bits=sched,
             ]
         ](
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](scores_t.ptr),
             rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
             Int32(N),
             Int32(K),
@@ -234,7 +234,7 @@ def _launch[
                 sig_bits=sched,
             ]
         ](
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](scores_t.ptr),
             rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
             Int32(N),
             Int32(K),
@@ -262,7 +262,7 @@ def _launch[
                 sig_bits=sched,
             ]
         ](
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](scores_t.ptr),
             rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
             Int32(N),
             Int32(K),
@@ -286,7 +286,7 @@ def _launch[
             sig_bits=sched,
         ]
     ](
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](scores_t.ptr),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
         Int32(N),
         Int32(K),

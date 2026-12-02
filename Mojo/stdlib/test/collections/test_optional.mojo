@@ -138,9 +138,9 @@ def _describe_optional_reg[
     T: TrivialRegisterPassable & Writable
 ](value: OptionalReg[T]) -> String:
     match value:
-        case .Some(payload):
+        case .some(payload):
             return String("some:", payload)
-        case .None:
+        case .none:
             return "none"
 
 
@@ -149,20 +149,20 @@ def test_optional_reg_pattern_matching() raises:
     assert_equal(_describe_optional_reg(OptionalReg[Int]()), "none")
 
     var counter: OptionalReg[Int] = 1
-    if case .Some(ref count) = counter:
+    if case .some(ref count) = counter:
         count += 41
     assert_equal(counter.value(), 42)
 
     var target = 5
     comptime PointerType = Pointer[Int, origin_of(target)]
     var ptr: OptionalReg[PointerType] = PointerType(to=target)
-    if case .Some(p) = ptr:
+    if case .some(p) = ptr:
         assert_equal(p[], 5)
     else:
         raise Error("expected a pointer")
 
     ptr = None
-    if case .Some(_) = ptr:
+    if case .some(_) = ptr:
         raise Error("expected no pointer")
 
 
@@ -415,7 +415,7 @@ def test_optional_reg_to_optional_implicit_conversion_nicheable() raises:
     assert_true(conforms_to(PointerType, UnsafeNicheable))
 
     var some: Optional[PointerType] = OptionalReg(PointerType(to=target))
-    if case .Some(ptr) = some:
+    if case .some(ptr) = some:
         assert_equal(ptr[], 5)
     else:
         raise Error("expected a pointer")

@@ -71,6 +71,7 @@ from max._artifact.kv_cache import (
     MHAKVCache,
     MLAKVCache,
     MSAIndexKVCache,
+    MSAKVCache,
     RecurrentStateCache,
     StateRegion,
 )
@@ -138,7 +139,7 @@ from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
 )
 from max.pipelines.sampling import SamplingConfig
-from max.pipelines.speculative import SpeculativeConfig
+from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.config import VerifyWidthRange
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding.types import as_layout
@@ -721,7 +722,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
         "deepseekV41",
         "gemma4",
         "glm5_1",
-        "inkling_modulev3",
+        "inkling",
         "laguna",
         "lfm3",
         "mimo_v2_modulev3",
@@ -1199,6 +1200,49 @@ def test_engine_config_records_the_verify_widths_of_the_width_policy(
     assert speculative.mixed_verify_width == mixed
 
 
+@pytest.mark.parametrize("dcp", [2, 4, 8])
+def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
+    """A GLM DCP export records the prefill row its adapter declares.
+
+    The engine config builder reads the verify facts off the GLM adapter,
+    as the spec-decode pipeline model does, so a GLM MTP export at any
+    decode context degree records the prefill row the DCP `.cp` MLA ops
+    commit, with the mixed verify width a mixed step serves.
+    """
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method="mtp",
+            num_speculative_tokens=3,
+        ),
+        data_parallel_degree=1,
+        decode_context_parallel_degree=dcp,
+    )
+    facts = SpecGraphFacts(
+        verify_takes_prefill_rows=spec_adapters.verify_takes_prefill_rows(
+            "GlmMoeDsaForCausalLM_ModuleV3", "mtp", config.model
+        ),
+        verify_commits_long_rows=spec_adapters.verify_commits_long_rows(
+            "GlmMoeDsaForCausalLM_ModuleV3", "mtp"
+        ),
+        successor_replay=spec_adapters.successor_replay(
+            "GlmMoeDsaForCausalLM_ModuleV3", "mtp"
+        ),
+    )
+    engine = pipeline_engine_config(
+        config,
+        _plan(dcp),
+        context_parallel=ContextParallel(degree=dcp, interleave=1),
+        verify_facts=facts,
+    )
+    assert engine.parallel.dcp == dcp
+    speculative = engine.speculative
+    assert speculative is not None
+    assert speculative.verify_takes_prefill_rows is True
+    assert speculative.mixed_verify_width is not None
+    assert speculative.mixed_verify_width > 0
+
+
 @pytest.mark.parametrize(
     "flags, mixed",
     [
@@ -1534,6 +1578,54 @@ def _mha(num_layers: int, window_size: int | None = None) -> MHAKVCacheParams:
         devices=[DeviceRef.CPU()],
         window_size=window_size,
     )
+
+
+def test_mha_graph_geometry_survives_export(tmp_path: Path) -> None:
+    legacy = _mha(1)
+    draft = replace(legacy, num_q_heads=128, attention_mask_window=2048)
+    layout = pipeline_kv_cache(
+        MultiKVCacheParams.from_params({"draft": draft, "legacy": legacy})
+    )
+    dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
+    opted, old = json.loads((dest / "artifact.json").read_text())["kv_cache"][
+        "caches"
+    ]
+    assert (opted["num_q_heads"], opted["attention_mask_window"]) == (128, 2048)
+    assert opted["window_size"] is None
+    assert "num_q_heads" not in old and "attention_mask_window" not in old
+    decoded = deserialize(dest).kv_cache
+    assert decoded is not None
+    masked, plain = decoded.caches
+    assert isinstance(masked, MHAKVCache) and isinstance(plain, MHAKVCache)
+    assert (masked.num_q_heads, masked.attention_mask_window) == (128, 2048)
+    assert masked.window_size is None
+    assert plain.num_q_heads is None and plain.attention_mask_window is None
+
+
+@pytest.mark.parametrize(
+    "kind,field,value",
+    [("msa", "num_q_heads", 128), ("msa_index", "attention_mask_window", None)],
+)
+def test_sparse_records_reject_mha_fields(
+    kind: str, field: str, value: int | None
+) -> None:
+    layout = pipeline_kv_cache(_mha(1))
+    raw = json.loads(json.dumps(layout.__serialize__()))
+    record = raw["caches"][0]
+    record["kind"] = kind
+    assert KVCacheLayout.__deserialize__(raw).caches[0].kind == kind
+    record[field] = value
+    with pytest.raises(ArtifactError, match=field):
+        KVCacheLayout.__deserialize__(raw)
+
+
+@pytest.mark.parametrize("cls", [MSAKVCache, MSAIndexKVCache])
+def test_sparse_writer_rejects_mha_geometry(cls: type[MHAKVCache]) -> None:
+    leaf = pipeline_kv_cache(_mha(1)).caches[0]
+    assert isinstance(leaf, MHAKVCache)
+    sparse = cls(**(vars(leaf) | {"num_q_heads": 128}))
+    with pytest.raises(ArtifactError, match="num_q_heads"):
+        KVCacheLayout(page_size=128, caches=(sparse,)).__serialize__()
 
 
 def test_kv_cache_records_every_cache_in_graph_order() -> None:

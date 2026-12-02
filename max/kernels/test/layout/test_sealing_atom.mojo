@@ -149,10 +149,10 @@ def test_routes() raises:
 
 
 def test_multi_piece_copy_seals_ordered() raises:
-    var src0 = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var src1 = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var dst0 = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var dst1 = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
+    var src0 = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var src1 = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var dst0 = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var dst1 = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
     for i in range(4):
         TileTensor(src0)[0, i] = Float32(i + 1)
         TileTensor(src1)[0, i] = Float32(i + 5)
@@ -168,8 +168,8 @@ def test_multi_piece_copy_seals_ordered() raises:
 
 
 def test_one_piece_copy_seals_unordered() raises:
-    var src = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var dst = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
+    var src = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var dst = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
     for i in range(4):
         TileTensor(src)[0, i] = Float32(i + 1)
     comptime A = _QueueCopy[.float32, 4]

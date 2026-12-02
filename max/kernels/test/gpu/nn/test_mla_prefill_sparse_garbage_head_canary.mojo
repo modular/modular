@@ -464,8 +464,8 @@ def _run_prefill_sparse_diff[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -526,7 +526,7 @@ def _run_prefill_sparse_diff[
     # `None` (kernel skips the `exp2(sink - mi)` softmax term). Non-empty ->
     # a device buffer of EXACTLY `num_heads` Float32 so a broken sub-64
     # padded-row guard reading sink[num_heads..63] is a real OOB.
-    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](None)
+    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
     var sink_len = len(sink_values) if len(sink_values) > 0 else 1
     var sink_device = ctx.enqueue_create_buffer[.float32](sink_len)
     if len(sink_values) > 0:
@@ -536,7 +536,7 @@ def _run_prefill_sparse_diff[
         ctx.enqueue_copy(sink_device, sink_host)
         ctx.synchronize()
         sink_host.unsafe_free()
-        attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](
+        attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](
             sink_device.unsafe_ptr()
             .unsafe_bitcast[Float32]()
             .as_unsafe_any_origin()

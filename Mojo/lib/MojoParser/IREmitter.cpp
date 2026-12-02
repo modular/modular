@@ -236,7 +236,7 @@ IREmitter::IREmitter(ASTDecl &declScope, OpBuilder builder,
   // valid.  We allow this so callers can construct one from a function without
   // having to worry about its throwability.
   if (raiseContext && raiseContext->isInvalid())
-    raiseContext = nullptr;
+    this->raiseContext = nullptr;
 }
 
 /// Create an IREmitter for a parameter context.
@@ -250,7 +250,7 @@ IREmitter::IREmitter(ASTDecl &declScope, ExprContext paramContext,
   // valid.  We allow this so callers can construct one from a function without
   // having to worry about its throwability.
   if (raiseContext && raiseContext->isInvalid())
-    raiseContext = nullptr;
+    this->raiseContext = nullptr;
 }
 
 /// Emit an error about use of a dynamic value (the expression) in a context
@@ -671,6 +671,49 @@ MRValue IREmitter::emitMRValue(ASTExprAnd<AnyValue> value, ExprContext context,
   llvm_unreachable("unknown RValue");
 }
 
+/// Moves an owned memory projection into storage independent of its source.
+///
+/// Consuming patterns use this after projecting a child from an aggregate. For
+/// example:
+///
+///   if case .some(var payload) = make_optional():
+///       consume(payload^)
+///
+/// The payload projection initially refers into the temporary `Optional`:
+///
+///   %payload = lit.ref.from_pointer %payload_ptr end_uninit
+///
+/// The pattern must disarm the `Optional` so its destructor cannot also destroy
+/// the payload, but `%payload` cannot outlive the stack slot that contains the
+/// `Optional`. This helper first moves the payload elsewhere. For a
+/// register-passable payload it emits a consuming load into an SRValue. For a
+/// memory-only payload it creates a synthesized variable and invokes the move
+/// constructor:
+///
+///   %storage = lit.var.decl "anonymous*" synth
+///   lit.call @Payload::__init__(move: %payload, self: %storage)
+///   // The caller can now mark the aggregate destroyed.
+///
+/// The returned RValue therefore has an ownership lifetime independent of the
+/// aggregate storage. The caller must keep the aggregate alive through this
+/// operation and may disarm it only after every projected child is moved.
+RValue IREmitter::emitIndependentRValue(ASTExprAnd<MRValue> value,
+                                        ExprContext context) {
+  ASTType valueType = value.ir.getRValueType();
+  if (valueType.isRegisterPassable(value.expr->getLoc(), shared))
+    return emitSRValue(value, context, valueType);
+
+  Location loc = value.expr->getLocation(*this);
+  VarDeclOp storage =
+      emitVarDecl("anonymous*", valueType, loc, VarDeclKind::Synthesized);
+  if (!storage)
+    return {};
+  ExprDest dest(MLValue(storage), context);
+  if (!emitCResult(value.ir, value.expr, dest))
+    return {};
+  return MRValue(storage);
+}
+
 /// This helper emits the specified value as an MBValue which has
 /// memory-only representation, materializing PValues as needed. This
 /// returns null if emission fails.
@@ -1013,8 +1056,12 @@ LogicalResult IREmitter::emitDestructuringPValue(PValue value,
 /// Emit the specified expression into the specified destination.
 AnyValue IREmitter::emitExpr(const ExprNode *expr, ExprDest &dest) {
   assert(expr && "cannot emit a null node");
-  if (auto result = expr->emitIR(dest, *this))
-    return result;
+  llvm::SaveAndRestore depth(shared.exprNestingDepth,
+                             shared.exprNestingDepth + 1);
+  if (!shared.checkExprTooDeep(expr->getLoc())) {
+    if (auto result = expr->emitIR(dest, *this))
+      return result;
+  }
   dest.resetForError(*this);
   return {};
 }
@@ -1628,8 +1675,8 @@ RValue IREmitter::emitScalarBool(ASTExprAnd<CValue> value,
   // paths.  Both of those call lookupAndResolveDecl → resolveBody(Bool), which
   // can trigger a circular dependency when evaluating a struct-conformance
   // ‘where’ clause that involves Scalar (e.g. SIMD’s DevicePassable where
-  // clause): resolveBody(Bool) processes Bool.__del__is_trivial (= True),
-  // which resolves ALL Bool.__init__ overloads, including
+  // clause): resolveBody(Bool) processes Bool.__unsafe_is_trivially_deinitable
+  // (= True), which resolves ALL Bool.__init__ overloads, including
   // Bool.__init__(value: Scalar[DType.bool]). That resolution needs
   // Scalar[DType.bool] → Scalar, which is already in declsCurrentlyProcessing.
   //
@@ -1932,8 +1979,9 @@ CValue IREmitter::emitBool(ASTExprAnd<PValue> value, ExprDest &dest) {
   // or `@always_inline("builtin")` comparisons): build the Bool struct
   // attribute directly rather than going through emitConstructorCall →
   // OverloadSet::lookup("__init__", Bool) → lookupAndResolveDecl →
-  // resolveBody(Bool).  resolveBody(Bool) triggers Bool.__del__is_trivial
-  // (= True), which resolves ALL Bool.__init__ overloads including
+  // resolveBody(Bool).  resolveBody(Bool) triggers
+  // Bool.__unsafe_is_trivially_deinitable (= True), which resolves ALL
+  // Bool.__init__ overloads including
   // Bool.__init__(value: Scalar[DType.bool]). That in turn needs
   // Scalar[DType.bool] → Scalar, causing a circular dependency when Scalar is
   // already in declsCurrentlyProcessing (e.g. while evaluating SIMD's
@@ -2406,6 +2454,27 @@ void RaiseContext::selectCatchAllHandler(size_t handlerIndex) {
   errorSlots.clear();
 }
 
+void RaiseContext::forgetRaiseSitesIn(Region &region) {
+  SmallVector<MLValue> erasedSlots;
+  llvm::erase_if(raiseSites, [&](const RaiseSite &site) {
+    if (!region.isAncestor(site.terminator->getParentRegion()))
+      return false;
+    // Potential error slot to be cleaned up
+    erasedSlots.push_back(site.errorSlot);
+    return true;
+  });
+
+  // Drop only the slots that erased raises wrote and no live raise writes.
+  // Other slots can have no raise site: an eager context records none, and a
+  // `raise` statement creates its slot before it records its site.
+  llvm::erase_if(errorSlots, [&](MLValue errorSlot) {
+    return llvm::is_contained(erasedSlots, errorSlot) &&
+           llvm::none_of(raiseSites, [&](const RaiseSite &site) {
+             return site.errorSlot == errorSlot;
+           });
+  });
+}
+
 /// Returns the distinct types that have not been routed to a handler.
 SmallVector<ASTType> RaiseContext::getPendingErrorTypes() const {
   SmallVector<ASTType> result;
@@ -2824,9 +2893,7 @@ IREmitter::bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig) {
       ctx, sig.getFnOriginMetadata().getNumImplicitOriginDecls() + 1,
       sig.getFnOriginMetadata().getCaptureOrigins(),
       sig.getFnOriginMetadata().getDefinesInteriorOrigins(),
-      sig.getFnOriginMetadata().getIsUnsafeNestedOriginsReadOnly(),
-      sig.getFnOriginMetadata().getIsEnforcedNestedOriginsReadOnly(),
-      accessSets);
+      sig.getFnOriginMetadata().getNestedOriginAccess(), accessSets);
   SmallVector<ArgConvention> argConventions;
   // FIXME:(MOCO-4812): this should not be an ImmMem unconditionally.
   argConventions.push_back(ArgConvention::ImmMem);
@@ -2889,9 +2956,7 @@ IREmitter::stripSelfFromClosureSig(FnTypeGeneratorType sigWithSelf) {
       FnOriginMetadataAttr::get(ctx, originData.getNumImplicitOriginDecls() - 1,
                                 originData.getCaptureOrigins(),
                                 originData.getDefinesInteriorOrigins(),
-                                originData.getIsUnsafeNestedOriginsReadOnly(),
-                                originData.getIsEnforcedNestedOriginsReadOnly(),
-                                accessSets),
+                                originData.getNestedOriginAccess(), accessSets),
       dropFrontPog(sigWithSelf.getParamListAttrs()),
       dropFrontPog(sigWithSelf.getArgListAttrs()));
 }

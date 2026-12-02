@@ -171,11 +171,19 @@ match x:
     case _:
         print("not power of two") # Universal catch-all match
 
-# ternary
+# Ternary
 var kind = "even" if x % 2 == 0 else "odd"
+
+# Early exit
+guard case .some(value) = maybe_value; count > 0 else:
+    return # or continue or break, etc.
 ```
 
-Cases are checked top to bottom, and only the first match runs.
+With `match`, cases are checked top to bottom. Only the first match runs.
+
+`guard` statements use pattern matching and/or boolean conditions. Separate
+conditions with semicolons. The `else` clause must leave the enclosing
+scope.
 
 </Panel>
 

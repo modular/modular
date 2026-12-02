@@ -31,6 +31,7 @@ from std.ffi import c_char, CStringSpan, external_call
 # backend, where each wrapper holds the HAL implementation.
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,
+    _HALBufferInner,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
@@ -118,7 +119,7 @@ def _err_cstr(msg: String) -> _CString[]:
 
 @export
 def MojoHAL_strfree(s: _CString[]) abi("C"):
-    if case .Some(s) = s:
+    if case .some(s) = s:
         # `_alloc_cstr` allocated this via `alloc[UInt8]`. `CStringSpan` hands
         # back a safe immutable pointer, so rebuild the matching mutable,
         # untracked `UInt8` allocation pointer from its address and free that.
@@ -630,9 +631,9 @@ def MojoHAL_HostBuffer_createSubBuffer(
         )
         # The view's wrapper is non-owning; retaining the parent's inner keeps
         # the pinned allocation alive for the view's lifetime.
-        view.unwrap_hal()._inner[]._parent_host = [
+        view.unwrap_hal()._inner[]._parent = _HALBufferInner.Parent(
             parent_buf.unwrap_hal()._inner
-        ]
+        )
         var boxed = alloc(Layout[DeviceBuffer[.uint8]].single())
         boxed.unsafe_ptr().unsafe_write(view^)
         out_buf[] = boxed^.unsafe_leak()

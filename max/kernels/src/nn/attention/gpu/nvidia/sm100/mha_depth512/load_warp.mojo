@@ -221,7 +221,7 @@ def depth512_load[
         KVLUTType.dtype,
         type_of(tt_row_major[q_elems]()),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     # kv_elems: per-stage SMEM element count, used for pipeline stage indexing.

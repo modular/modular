@@ -75,8 +75,8 @@ static llvm::StringRef primitiveMojoName(PrimitiveDeclOp decl) {
 
 // Resolves `op`'s call to the `kind` entry point of `adaptor`'s kernel,
 // inferring the parameters from `op` and `kernelParams`. Every call to a
-// kernel's `execute`, `build_graph`, `execute_configuration` or
-// `execute_device` resolves here, so they infer parameters the same way. Two
+// kernel's `execute`, `build_graph`, `execute_configuration`, `execute_device`
+// or `workspace_size` resolves here, so they infer parameters the same way. Two
 // calls don't: an elementwise kernel's (`emitElementwiseCallExpr`) infers its
 // dtype from its output and calls a free function, and a shape function's
 // (`CallShapeOp::emitMojo`) infers against a `ShapeFunctionDeclOp`, which isn't
@@ -490,6 +490,20 @@ LogicalResult TensorCreateOp::emitMojo(EmitMojoState &state) {
   return success();
 }
 
+//   var workspace = _MoggWorkspace[type_of(layout)](ptr, layout)
+LogicalResult WorkspaceCreateOp::emitMojo(EmitMojoState &state) {
+  state.declare(kWorkspaceDefinitions);
+  MojoValue layout =
+      state.file->var(rowMajorLayout(state.getMojoValueFor(getSize())));
+  MojoValue ptr = OpaquePointerRef(state.getMojoValueFor(getPtr()))
+                      .bitcast(kComptimeDTypeNoneType)();
+  state.setMojoValueFor(
+      getWorkspace(),
+      state.file->var(
+          MojoValue("_MoggWorkspace")[{kFnTypeOf({layout})}]({ptr, layout})));
+  return success();
+}
+
 LogicalResult TensorCreateSliceOp::emitMojo(EmitMojoState &state) {
   // Mojo infers dtype/rank/start_type/stop_type/step_type from the argument
   // types. output_static_shape/static_starts/static_steps carry what is
@@ -805,12 +819,11 @@ prepareDeclarativeCall(Operation *op, EmitMojoState &state, ValueRange outputs,
   SmallVector<Value> operandValues(outputs.begin(), outputs.end());
   llvm::append_range(operandValues, inputs);
   for (Value value : operandValues) {
-    if (!isa<MOGG::TensorType, MOGG::BufferType, MOGG::ScalarType>(
-            value.getType())) {
-      op->emitOpError()
-          << "a declarative launch passes only tensors, buffers and scalars "
-             "to the device, but got "
-          << value.getType();
+    if (!isa<MOGG::TensorType, MOGG::BufferType, MOGG::ScalarType,
+             MOGG::WorkspaceType>(value.getType())) {
+      op->emitOpError() << "a declarative launch passes only tensors, buffers, "
+                           "scalars, and a workspace to the device, but got "
+                        << value.getType();
       return failure();
     }
     if (isa<MOGG::ScalarType>(value.getType())) {
@@ -910,8 +923,12 @@ static LogicalResult emitDeclarativeLaunch(CallOpaqueOp op,
 
   MojoBuilder &builder = *state.file;
   MojoValue ctx = state.getMojoValueFor(op.getDeviceContexts().front());
+  // Only `execute_device` takes the workspace.
+  ArrayRef<MojoValue> configOperands =
+      adaptor.executeDeviceFunction->dropWorkspaceInput(
+          ArrayRef<MojoValue>(call->operands));
   MojoValue config =
-      builder.var(call->executeConfiguration(call->operands), /*cache=*/false);
+      builder.var(call->executeConfiguration(configOperands), /*cache=*/false);
   DeviceKernelArgs args;
   SmallVector<unsigned> indices = args.add(builder, *call);
   MojoValue kernel =
@@ -2295,7 +2312,8 @@ emitTileFusionMethodSignature(TileFusionKind lane,
 
   methodArgs.push_back(NamedMojoDef::asVerbatim(kParameterSelf));
   methodArgs.push_back(NamedMojoDef::asVerbatim(
-      kParameterTileCoords, kStructIndexList[kParameterRank]));
+      kParameterTileCoords,
+      kAliasDynamicCoord[{kStructDType.get(kEnumDTypeInt), kParameterRank}]));
   methodArgs.push_back(
       NamedMojoDef::asVerbatim(kParameterCopier, kParameterCopierType));
   if (isStore)
@@ -3585,6 +3603,77 @@ LogicalResult CallShapeOp::emitMojo(EmitMojoState &state) {
   MojoValue shape =
       shapeFn[maybeParams->structParameters][maybeParams->functionParameters](
           kernelOperands);
+  state.setMojoValueFor(getResult(),
+                        state.file->var(kFnShapeFuncResult({shape})));
+  state.genAllKeepAliveStatements();
+  return success();
+}
+
+//   var size = Coord(Scalar[DType.int](
+//       Kernel[...].workspace_size[...](tensor0, ...)))
+LogicalResult CallWorkspaceSizeOp::emitMojo(EmitMojoState &state) {
+  KernelDeclAdaptor adaptor(state.registry.lookupKernelBySymName(getCallee()));
+  ArrayRef<KernelDeclOperandAdaptor> arguments =
+      adaptor.workspaceSizeFunction->inputArguments;
+
+  // `workspace_size` binds each tensor by `Tensor` alone, so it gets the shape
+  // and no data.
+  MojoValue noData =
+      kStructPointer[{scalarOfDType(kStructDType.get(kEnumDTypeInt8)),
+                      kComptimeMutAnyOrigin}]
+          .get(OpaquePointerRef::kUnsafeDangling)()
+          .get(OpaquePointerRef::kBitcast)[kComptimeDTypeNoneType]();
+  SmallVector<MojoValue> tensors;
+  for (auto [shape, type] : llvm::zip_equal(
+           getShapes(), getInputTypes().getAsValueRange<TypeAttr>())) {
+    MojoValue layout =
+        state.file->var(rowMajorLayout(state.getMojoValueFor(shape)));
+    tensors.push_back(emitShapeTensorArg(
+        state, state.mlirDTypeToMojoType(cast<MO::TensorType>(type).getDtype()),
+        kFnTypeOf({layout}), /*alignment=*/MojoValue(uint64_t(1)),
+        /*dataVisible=*/false, noData, layout));
+  }
+
+  // `mogg-verify-kernels` allows one `TensorTuple` among the inputs, so it
+  // takes the tensors the single arguments leave.
+  size_t numSingle =
+      llvm::count_if(arguments, [](const KernelDeclOperandAdaptor &arg) {
+        return !arg.isVariadicTensorType();
+      });
+  bool hasTuple = numSingle != arguments.size();
+  if (hasTuple ? tensors.size() < numSingle : tensors.size() != numSingle)
+    return emitOpError("got ")
+           << tensors.size() << " tensor(s) for the " << arguments.size()
+           << " argument(s) of '"
+           << adaptor.workspaceSizeFunction->fullyResolvedName.strref() << "'";
+  size_t tupleSize = tensors.size() - numSingle;
+
+  SmallVector<MojoValue> operands;
+  ArrayRef<MojoValue> remaining = tensors;
+  for (const KernelDeclOperandAdaptor &arg : arguments) {
+    size_t count = arg.isVariadicTensorType() ? tupleSize : 1;
+    ArrayRef<MojoValue> taken = remaining.take_front(count);
+    remaining = remaining.drop_front(count);
+    if (!arg.isVariadicTensorType()) {
+      operands.push_back(taken.front());
+      continue;
+    }
+    SmallVector<MojoValue> elementTypes;
+    for (const MojoValue &tensor : taken)
+      elementTypes.push_back(kFnTypeOf({tensor}));
+    operands.push_back(
+        state.file->var(kStructTensorTuple[elementTypes](taken)));
+  }
+
+  FailureOr<KernelCallee> workspaceSize = resolveKernelCallee(
+      *this, state, adaptor, KernelFunctionKind::WorkspaceSize,
+      getKernelParamAttr());
+  if (failed(workspaceSize))
+    return failure();
+  // The size is a shape of rank 1, which `mogg.shape_result.__getitem__`
+  // indexes.
+  MojoValue scalarInt = scalarOfDType(kStructDType.get(kEnumDTypeInt));
+  MojoValue shape = kStructCoord({scalarInt({(*workspaceSize)(operands)})});
   state.setMojoValueFor(getResult(),
                         state.file->var(kFnShapeFuncResult({shape})));
   state.genAllKeepAliveStatements();

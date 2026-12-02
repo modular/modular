@@ -167,9 +167,9 @@ def _bench(
         for b in range(rows):
             h[b] = Int32(bound_words[b]) if bounds_path != "" else Int32(N)
 
-    var sp = rebind[ImmPointer[Float32, ImmutAnyOrigin]](scores.unsafe_ptr())
+    var sp = rebind[ImmPointer[Float32, ImmAnyOrigin]](scores.unsafe_ptr())
     var rb = RowBoundsPtr(
-        rebind[ImmPointer[Int32, ImmutAnyOrigin]](bounds.unsafe_ptr())
+        rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds.unsafe_ptr())
     )
     var op = rebind[MutPointer[Int32, MutAnyOrigin]](old_out.unsafe_ptr())
     var np = rebind[MutPointer[Int32, MutAnyOrigin]](new_out.unsafe_ptr())

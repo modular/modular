@@ -277,20 +277,20 @@ struct B200MatmulSmem[
 
     # ========== Tile Accessors (Delegated) ==========
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.ATileArray:
         return self.input_tiles.a_tiles()
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.BTileArray:
         return self.input_tiles.b_tiles()
 
     @inline(.always)
-    def c_tiles(ref[AddressSpace.SHARED] self) -> Self.CTileArray:
+    def c_tiles(ref[AddressSpace.shared] self) -> Self.CTileArray:
         return self.output_tiles.c_tiles()
 
     @inline(.always)
     def epilogue_load_tiles(
-        ref[AddressSpace.SHARED] self,
+        ref[AddressSpace.shared] self,
     ) -> Self.EpilogueLoadTileArray:
         return Self.EpilogueLoadTileArray(
             self.epilogue_load_tiles_storage.unsafe_ptr()
@@ -1625,7 +1625,7 @@ struct BlackwellMatmulSM100Kernel[
                     var src_ptr = TileTensor(
                         bias_1d_tile._offset_storage(gmem_offset + lane_start),
                         bias_1d_tile.layout,
-                    ).ptr.unsafe_address_space_cast[.GLOBAL]()
+                    ).ptr.unsafe_address_space_cast[.global]()
                     var dst_ptr = smem_tile._storage.unsafe_offset(lane_start)
                     comptime for chunk in range(num_copies):
                         async_copy[
@@ -1976,7 +1976,7 @@ struct BlackwellMatmulSM100Kernel[
         # Access shared memory via bitcast
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 
@@ -2575,7 +2575,7 @@ struct BlackwellMatmulSM100Kernel[
         # Access shared memory via bitcast
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 
@@ -2789,7 +2789,7 @@ struct BlackwellMatmulSM100Kernel[
             else:
                 tile_counters = rebind[SplitKTileCounters](
                     lock_ptr.unsafe_bitcast[UInt32]().unsafe_address_space_cast[
-                        AddressSpace.GLOBAL
+                        AddressSpace.global
                     ]()
                 )
             var tmem = Self.Tmem.from_shared(smem.pipelines.tmem_addr())
@@ -3089,7 +3089,7 @@ struct BlackwellMatmulSM100FallbackKernel[
         var a_smem = rebind[SMemPtr[Scalar[Self.a_type]]](
             external_memory[
                 Scalar[Self.a_type],
-                address_space=.SHARED,
+                address_space=.shared,
                 alignment=128,
                 name="tmem_test_dynamic_shared_memory",
             ]()

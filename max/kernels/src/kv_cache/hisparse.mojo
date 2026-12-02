@@ -125,8 +125,8 @@ def _hash_slot[capacity: Int](position: Int32) -> Int:
 def _hash_insert[
     capacity: Int
 ](
-    keys: MutPointer[UInt32, address_space=.SHARED, ...],
-    vals: MutPointer[Int32, address_space=.SHARED, ...],
+    keys: MutPointer[UInt32, address_space=.shared, ...],
+    vals: MutPointer[Int32, address_space=.shared, ...],
     position: Int32,
 ) -> Int:
     var key = UInt32(position) + 1
@@ -165,7 +165,7 @@ def _is_first(tag: UInt32, index: Int) -> Bool:
 def _hash_find[
     capacity: Int
 ](
-    keys: MutPointer[UInt32, address_space=.SHARED, ...],
+    keys: MutPointer[UInt32, address_space=.shared, ...],
     position: Int32,
 ) -> Int:
     var key = UInt32(position) + 1
@@ -247,7 +247,7 @@ def _hisparse_resolve_kernel[
     var victims = base.unsafe_offset(L.VICTIMS).unsafe_bitcast[Int32]()
     var hash_mem = external_memory[
         UInt32,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=16,
         name="hisparse_resolve_hash",
     ]()
@@ -263,7 +263,7 @@ def _hisparse_resolve_kernel[
     var order1 = gbase.unsafe_offset(L.GROUP_ORDER1).unsafe_bitcast[Int16]()
 
     # [epoch, group initialized, which order, hits, chunk total]
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var shared_storage = Array[UInt32, 8](uninitialized=True)
     var shared = shared_storage.unsafe_ptr()
     for h in range(tid, hash_capacity, BLOCK):

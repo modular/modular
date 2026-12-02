@@ -25,7 +25,15 @@ from .plugin_spec import parse_driver_plugins
 
 
 struct Host(not Copyable, Movable):
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     var drivers: List[ArcPointer[Driver]]
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     def __init__(out self) raises HALError:
         var plugins_spec = getenv("MODULAR_DRIVER_PLUGINS")
@@ -46,6 +54,10 @@ struct Host(not Copyable, Movable):
             message="No accelerator plugin in MODULAR_DRIVER_PLUGINS",
         )
 
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
+
     def driver_count(self) -> Int64:
         return Int64(len(self.drivers))
 
@@ -60,7 +72,7 @@ struct Host(not Copyable, Movable):
     def accelerator(
         self, id: Int64
     ) raises HALError -> ArcPointer[
-        Device[get_device_spec[_first_accelerator().value()]()]
+        Device[get_device_spec[_first_accelerator()]()]
     ]:
         if id < 0 or id >= self.accelerator_count():
             raise HALError(STATUS_INVALID_ARG, message="Invalid accelerator ID")

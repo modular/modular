@@ -1007,8 +1007,8 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
     // We want to track the fully field sensitive origin, and
     // the containing origins.
     destOrigins.insert(origin);
-    while (auto fieldAttr = dyn_cast<OriginFieldAttr>(origin)) {
-      origin = fieldAttr.getBase();
+    while (TypedAttr base = OriginType::getProjectionBase(origin)) {
+      origin = base;
       destContainerOrigins.insert(origin);
     }
   });
@@ -1032,8 +1032,8 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
     while (1) {
       if (destOrigins.contains(origin))
         return false;
-      if (auto fieldAttr = dyn_cast<OriginFieldAttr>(origin))
-        origin = fieldAttr.getBase();
+      if (TypedAttr base = OriginType::getProjectionBase(origin))
+        origin = base;
       else
         break;
     }
@@ -1454,9 +1454,8 @@ private:
   ASTDecl &declScope;
   FnTypeGeneratorType calleeType;
 
-  /// True if the callee has either nested-origin read-only promise. Nested
-  /// type-embedded origins are treated as read-only.
-  bool originsAccessesAreReadOnly = false;
+  /// The callee's promised access through origins nested in values.
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
   /// True if the call accesses AnyOriginAttr.
   bool hasAnyOriginAccess = false;
 
@@ -1529,10 +1528,10 @@ bool ExclusivityChecker::mayAccessCallerStack() const {
   // local references. When an access to "x.y" happens we'll see both "x" and
   // "x.y" here.
   for (const auto &[origin, info] : originAccesses) {
-    // Static origins and subfields are ignorable.  Fields will have their bases
+    // Static and projected origins are ignorable. Projections have their bases
     // included.
-    if (isa<StaticOriginAttr, OriginFieldAttr, ComptimeOriginAttr,
-            InteriorOriginAttr, OriginSubtreeAttr>(origin))
+    if (isa<StaticOriginAttr, OriginFieldAttr, OriginElementAttr,
+            ComptimeOriginAttr, InteriorOriginAttr, OriginSubtreeAttr>(origin))
       continue;
 
     // Scan up our decl hierarchy to see if this parameter is defined on a
@@ -1626,9 +1625,9 @@ void ExclusivityChecker::checkOriginAccess(Value val,
     // Only the first level is considered a leaf access.
     isLeaf = false;
 
-    // See if this is field access, process the base next.
-    if (auto fieldAttr = dyn_cast<OriginFieldAttr>(origin)) {
-      origin = fieldAttr.getBase();
+    // Process the base of a field or element access next.
+    if (TypedAttr base = OriginType::getProjectionBase(origin)) {
+      origin = base;
       continue;
     }
 
@@ -1655,14 +1654,16 @@ void ExclusivityChecker::checkOriginAccess(Value val,
 /// violations.
 void ExclusivityChecker::checkCall(Operation &call) {
   calleeType = LIT::getCalleeType(&call);
-  originsAccessesAreReadOnly = calleeType.getIsNestedOriginsReadOnly();
+  nestedOriginAccess = calleeType.getFnOriginMetadata().getNestedOriginAccess();
 
   // For `closure(arg)` where `closure` captures `x`, account for the implicit
   // access to `x` before processing accesses through `arg`. Captures have no
   // argument index and are considered one source.
   for (TypedAttr origin : shared.cachedOriginFinder.findOriginsIn(
            /*types=*/{}, calleeType.getCaptureOrigins())) {
-    if (originsAccessesAreReadOnly)
+    if (nestedOriginAccess == NestedOriginAccess::ReadNone)
+      continue;
+    if (nestedOriginAccess == NestedOriginAccess::ReadOnly)
       origin = OriginMutCastAttr::get(origin, false);
     checkOriginAccess(Value(), /*argIdx=*/{}, origin);
   }

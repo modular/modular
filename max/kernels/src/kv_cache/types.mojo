@@ -241,7 +241,7 @@ def create_flat_kv_tma_tile[
     dtype: DType, //, BN: Int, BK: Int, swizzle_mode: TensorMapSwizzle
 ](
     ctx: DeviceContext,
-    ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rows: Int,
     heads: Int,
     depth: Int,
@@ -463,7 +463,7 @@ def _make_cache_tt[
 def _as_cache_tt[
     ResultLayout: TensorLayout,
     Engine: TensorEngine,
-](tt: TileTensor[address_space=.GENERIC, ...]) -> TileTensor[
+](tt: TileTensor[address_space=.generic, ...]) -> TileTensor[
     tt.dtype,
     InternalLayout[
         shape_types=ResultLayout._shape_types,
@@ -877,8 +877,8 @@ struct PagedRowIndices[
     ](
         self,
         tma_op: TMATensorTile[dtype, tile_shape, desc_shape, True],
-        stage_base: MutPointer[Scalar[dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        stage_base: MutPointer[Scalar[dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         *,
         kv_head_idx: UInt32,
         elect: Int32,
@@ -1227,8 +1227,8 @@ struct PagedRowIndices[
     ](
         self,
         tma_op: TMATensorTile[dtype, tile_shape, desc_shape, True],
-        stage_base: MutPointer[Scalar[dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        stage_base: MutPointer[Scalar[dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         *,
         kv_head_idx: UInt32,
         elect: Int32,
@@ -1385,8 +1385,8 @@ struct PagedRowIndices[
     ](
         self,
         tma_op: TMATensorTile[dtype, tile_shape, desc_shape, True],
-        stage_base: MutPointer[Scalar[dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        stage_base: MutPointer[Scalar[dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         *,
         kv_head_idx: UInt32,
         elect: Int32,
@@ -1550,7 +1550,7 @@ trait KVCacheT(DevicePassable, TrivialRegisterPassable):
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, MutAnyOrigin, AddressSpace.generic
     ]:
         ...
 
@@ -1559,7 +1559,7 @@ trait KVCacheT(DevicePassable, TrivialRegisterPassable):
     ) -> TileTensor[
         .uint32,
         _1d_tt_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=Self.cache_lengths_engine,
     ]:
         """Returns the cache lengths as a TileTensor."""
@@ -2717,7 +2717,7 @@ struct ContinuousBatchingKVCache[
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, MutAnyOrigin, AddressSpace.generic
     ]:
         """Offsets the blocks handle to a block through the engine.
 
@@ -2739,7 +2739,7 @@ struct ContinuousBatchingKVCache[
         )
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, MutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.blocks._offset_storage(
@@ -3021,7 +3021,7 @@ struct PagedKVCache[
         self.max_seq_length = max_seq_length
         self.max_cache_length = max_cache_length
         self.scales = scales
-        if case .Some(scales_lookup_table) = scales_lookup_table:
+        if case .some(scales_lookup_table) = scales_lookup_table:
             self.scales_lookup_table = scales_lookup_table
         else:
             self.scales_lookup_table = self.lookup_table
@@ -3036,7 +3036,7 @@ struct PagedKVCache[
         # FIXME: Origin projection cannot yet rebind both writable nested
         # origins together, so this must rebuild the cache view field by field.
         var scales: OptionalReg[Self.UntrackedOriginType.scales_tt_type] = None
-        if case .Some(value) = self.scales:
+        if case .some(value) = self.scales:
             scales = value.unsafe_origin_cast[MutUntrackedOrigin]()
 
         return Self.UntrackedOriginType(
@@ -4126,7 +4126,7 @@ struct PagedKVCache[
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> Self.blocks_engine.StorageType[
-        Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, MutAnyOrigin, AddressSpace.generic
     ]:
         """Offsets the blocks handle to a paged block through the engine.
 
@@ -4157,7 +4157,7 @@ struct PagedKVCache[
         )
         return rebind[
             Self.blocks_engine.StorageType[
-                Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, MutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.blocks._offset_storage(
@@ -4627,7 +4627,7 @@ struct PagedKVCacheCollection[
             Self.CacheType.lookup_table_tt_layout,
             Self.CacheType.lookup_table_tt_type.Engine,
         ](lookup_table)
-        if case .Some(scales_lookup_table) = scales_lookup_table:
+        if case .some(scales_lookup_table) = scales_lookup_table:
             self.scales_lookup_table = scales_lookup_table
         else:
             self.scales_lookup_table = self.lookup_table
@@ -4638,7 +4638,7 @@ struct PagedKVCacheCollection[
                 self.blocks, page_stride
             )
         )
-        if case .Some(scales) = scales:
+        if case .some(scales) = scales:
             self.scales = scales
             self.kv_cache_scales_dynamic_shape, self.kv_cache_scales_dynamic_strides = _compute_kv_cache_dynamic_shape_strides[
                 4, [1, 2]
@@ -4745,7 +4745,7 @@ struct PagedKVCacheCollection[
 
         var scales_tt: OptionalReg[Self.CacheType.scales_tt_type] = None
         comptime if Self.CacheType.quantization_enabled:
-            if case .Some(scales) = self.scales:
+            if case .some(scales) = self.scales:
                 var scale_offset = Int(scales.layout(kv_layer_coord))
                 scales_tt = _make_cache_tt[
                     Self.CacheType.scale_dtype,

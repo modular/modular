@@ -396,7 +396,7 @@ struct Conv2dFpropF192[
         compute_fn: ComputeFnType,
     ):
         var smem = external_memory[
-            UInt8, address_space=.SHARED, alignment=1024
+            UInt8, address_space=.shared, alignment=1024
         ]()
         var sa = smem.unsafe_offset(Self.A_OFF).unsafe_bitcast[
             Scalar[Self.act_type]
@@ -460,8 +460,8 @@ struct Conv2dFpropF192[
     @always_inline
     def _filter_load(
         filt_tma: Self.FiltTma,
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         col0: Int,
     ):
         """Loads the 27 filter boxes of output channels `col0 .. col0 + BN`
@@ -508,8 +508,8 @@ struct Conv2dFpropF192[
     @always_inline
     def _act_load(
         act_tma: Self.ActTma,
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         cta: Int,
         out_w: Int,
         out_h: Int,
@@ -582,8 +582,8 @@ struct Conv2dFpropF192[
         mt: Int
     ](
         desc: OpaquePointer[mut=False, _],
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         stage: Int,
         phase: UInt32,
         box_n: Array[Int32, Self.NBOX],
@@ -644,10 +644,10 @@ struct Conv2dFpropF192[
     @staticmethod
     @always_inline
     def _mma(
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
     ):
         """Allocates TMEM, issues every UMMA, and frees TMEM."""
         tcgen05_alloc[1](tmem_slot, UInt32(Self.TMEM_COLS))
@@ -740,9 +740,9 @@ struct Conv2dFpropF192[
     ](
         out_wide_tma: Self.OutWideTma,
         out_narrow_tma: Self.OutNarrowTma,
-        sc: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sc: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
         tid: Int,
         cta: Int,
         col0: Int,
@@ -857,7 +857,7 @@ def conv2d_f192_fprop[
     round_first: Bool = False,
 ](
     output: TileTensor[mut=True, ...],  # NHWC
-    activation: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    activation: TileTensor[mut=True, act_type, address_space=.generic, ...],
     filter: TileTensor[...],  # KRSC (out_ch, R, S, in_ch), or RSCF
     problem: Conv2dProblemShape,
     ctx: DeviceContext,
@@ -1035,7 +1035,7 @@ def conv2d_f192_dispatch[
     nhwc_coords: Bool = False,
     round_first: Bool = False,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
     filter: TileTensor[filter_type, ...],
     output: TileTensor[mut=True, output_type, ...],
     pad_h: Int,

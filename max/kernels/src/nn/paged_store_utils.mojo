@@ -43,7 +43,7 @@ def raw_pointer[
     return (
         t.ptr.unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC]()
+        .unsafe_address_space_cast[.generic]()
     )
 
 
@@ -150,7 +150,7 @@ def paged_record[
 def load_frequencies[
     pairs: Int
 ](
-    frequencies: ImmPointer[Float32, ImmutAnyOrigin],
+    frequencies: ImmPointer[Float32, ImmAnyOrigin],
     row: Int,
     first_pair: Int,
 ) -> Tuple[SIMD[.float32, pairs], SIMD[.float32, pairs]]:

@@ -40,7 +40,7 @@ struct SelectionStats(Copyable, Movable):
         self.deficit_sum = 0.0
         self.deficit_max = 0.0
         self.gap_max = 0.0
-        self.spread_min = Float32.MAX
+        self.spread_min = Float32.max
         self.fp_a = 0
         self.fp_b = 0
 

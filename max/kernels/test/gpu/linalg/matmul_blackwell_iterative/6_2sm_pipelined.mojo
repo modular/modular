@@ -138,8 +138,8 @@ def load_AB[
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
     a_smem: SMemTileArray[a_type, _, _, num_pipeline_stages],
     b_smem: SMemTileArray[b_type, _, _, num_pipeline_stages],
-    mma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
-    tma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
+    mma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
+    tma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
     producer_phase: PipelineState[num_pipeline_stages],
     peer_cta_coord: Tuple[Int, Int, Int],
     work_tile_coord: Tuple[Int, Int],
@@ -232,8 +232,8 @@ def consumer_main_loop[
     tmem_addr: UInt32,
     a_smem_iter: SMemTileArray[a_type, _, _, pipeline_stages],
     b_smem_iter: SMemTileArray[b_type, _, _, pipeline_stages],
-    mma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
-    tma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
+    mma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
+    tma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
     consumer_phase: PipelineState[pipeline_stages],
     mma_op: MmaOpSM100_SS[
         c_type,
@@ -285,7 +285,7 @@ def store_C[
     num_output_warps: Int = 4,
     max_tmem_cols: Int = 512,
 ](
-    c_smem_tile: TileTensor[mut=True, c_type, address_space=.SHARED, ...],
+    c_smem_tile: TileTensor[mut=True, c_type, address_space=.shared, ...],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
     tmem_addr: UInt32,
     elect_one_warp: Bool,
@@ -624,11 +624,11 @@ def kernel_6[
     ]
 
     var base_ptr_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.SHARED, MutUntrackedOrigin]
+        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
     ](
         external_memory[
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]()
     )  # pointer to first byte of scratchpad

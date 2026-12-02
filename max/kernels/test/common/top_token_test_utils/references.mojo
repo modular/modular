@@ -198,7 +198,7 @@ def top_token_state_checks() -> SIMD[.int32, 4]:
         and padded_pieces.t[1] == 0.0
         and padded_pieces.b[1] == 0.0
         and padded_pieces.m[1] == empty
-        and padded_pieces.i[1] == Int32.MAX
+        and padded_pieces.i[1] == Int32.max
     )
 
     var both_empty = TopTokenLogit[.float32, 1]()

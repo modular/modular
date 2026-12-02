@@ -37,7 +37,6 @@ class MO_CompositeOp<string mnemonic, list<Trait> traits = []>
 def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
   AllDTypesMatch<["input", "result"]>,
   AllShapeAttrsMatch<["input", "result"]>,
-  MO_ParamDeclaration,
   MO_SingleDevice,
   Pure,
 ]> {
@@ -73,15 +72,58 @@ def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
     MO_Tensor:$weight,
     MO_F32ScalarAttr:$epsilon,
     MO_F32ScalarAttr:$weight_offset,
-    BoolAttr:$multiply_before_cast,
-    MO_ParamDecls:$outputParamDecls
+    BoolAttr:$multiply_before_cast
   );
   let results = (outs MO_Tensor:$result);
   let hasVerifier = 1;
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `(` operands `)`
     `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// ReduceLayerNormOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_ReduceLayerNormOp : MO_CompositeOp<"reduce.layer_norm", [
+  AllDTypesMatch<["input", "result"]>,
+  AllShapeAttrsMatch<["input", "result"]>,
+  MO_SingleDeviceWithHostOperands<["epsilon"]>,
+  Pure,
+]> {
+  let summary = "Layer normalization operation";
+  let description = [{
+    Normalizes over the last dimension of `input`; `gamma` and `beta` have
+    shape [channels], the size of that dimension:
+
+      result = (input - mean(input)) / sqrt(var(input) + epsilon) * gamma + beta
+
+    A composite: MO patterns fuse it with its neighbors (RoPE). A target that
+    registers a kernel for it runs that kernel; elsewhere
+    `mo-tmp-decompose-composites` replaces it with the ops it is made of.
+
+    Example:
+
+    ```mlir
+      %res = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+        (!mo.tensor<[2, 3], f32>, !mo.tensor<[3], f32>, !mo.tensor<[3], f32>,
+         !mo.tensor<[], f32>) -> !mo.tensor<[2, 3], f32>
+    ```
+  }];
+
+  let arguments = (ins
+    MO_Tensor:$input,
+    MO_Tensor:$gamma,
+    MO_Tensor:$beta,
+    MO_Tensor:$epsilon
+  );
+  let results = (outs MO_Tensor:$result);
+  let hasVerifier = 1;
+  let assemblyFormat = [{
+    `(` operands `)` attr-dict `:`
     functional-type(operands, results)
   }];
 }
@@ -93,7 +135,6 @@ def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
 def MOComposite_ReduceSoftmaxOp : MO_CompositeOp<"reduce.softmax", [
   AllDTypesMatch<["input", "result"]>,
   AllShapeAttrsMatch<["input", "result"]>,
-  MO_ParamDeclaration,
   MO_SingleDevice,
   Pure,
 ]> {
@@ -176,7 +217,6 @@ def MOComposite_RopeRaggedOp : MO_CompositeOp<"rope.ragged", [
 def MOComposite_LayerNormRopeRaggedOp : MO_CompositeOp<"layer_norm_rope_ragged", [
   Pure,
   MO_SingleDeviceWithHostOperands<["epsilon"]>,
-  MO_ParamDeclaration,
 ]> {
   let summary = "Fused LayerNorm with partial ragged Rotary Position Embedding";
   let description = [{
@@ -210,12 +250,11 @@ def MOComposite_LayerNormRopeRaggedOp : MO_CompositeOp<"layer_norm_rope_ragged",
     MO_Tensor:$inputRowOffsets,
     MO_Tensor:$startPos,
     MO_Tensor:$freqsCis,
-    BoolAttr:$interleaved,
-    MO_ParamDecls:$outputParamDecls
+    BoolAttr:$interleaved
   );
   let results = (outs MO_Tensor:$result);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `(` operands `)`
     `{` `interleaved` `=` $interleaved `}` attr-dict `:`
     functional-type(operands, results)
   }];
@@ -228,7 +267,6 @@ def MOComposite_LayerNormRopeRaggedOp : MO_CompositeOp<"layer_norm_rope_ragged",
 def MOComposite_RMSNormResidualAddOp : MO_CompositeOp<"rms_norm_residual_add", [
   Pure,
   MO_SingleDevice,
-  MO_ParamDeclaration,
 ]> {
   let summary = "Fused single-norm residual add + RMS norm operation";
   let description = [{
@@ -256,12 +294,11 @@ def MOComposite_RMSNormResidualAddOp : MO_CompositeOp<"rms_norm_residual_add", [
     MO_Tensor:$gamma,
     MO_F32ScalarAttr:$epsilon,
     MO_F32ScalarAttr:$weight_offset,
-    BoolAttr:$multiply_before_cast,
-    MO_ParamDecls:$outputParamDecls
+    BoolAttr:$multiply_before_cast
   );
   let results = (outs MO_Tensor:$output, MO_Tensor:$intermediate);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `(` operands `)`
     `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
     functional-type(operands, results)

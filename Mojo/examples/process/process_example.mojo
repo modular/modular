@@ -30,9 +30,9 @@ def test_long_running_process_wait() raises:
     print("Waiting for process to finish...")
     var status = process.wait()
 
-    if case .Some(exit_code) = status.exit_code:
+    if case .some(exit_code) = status.exit_code:
         print("Process finished with exit code:", exit_code)
-    elif case .Some(term_signal) = status.term_signal:
+    elif case .some(term_signal) = status.term_signal:
         print("Process terminated by signal:", term_signal)
 
 
@@ -53,9 +53,9 @@ def test_long_running_process_poll() raises:
 
     var status = process.status.value()
     print("Process has exited.")
-    if case .Some(exit_code) = status.exit_code:
+    if case .some(exit_code) = status.exit_code:
         print("Process finished with exit code:", exit_code)
-    elif case .Some(term_signal) = status.term_signal:
+    elif case .some(term_signal) = status.term_signal:
         print("Process terminated by signal:", term_signal)
 
 
@@ -79,11 +79,11 @@ def test_interrupt_process() raises:
 
     var status = process.wait()
 
-    if case .Some(term_signal) = status.term_signal:
+    if case .some(term_signal) = status.term_signal:
         print("Process terminated by signal:", term_signal)
-        if term_signal == SignalCodes.INT:
+        if term_signal == SignalCodes.int:
             print("Termination signal was SIGINT, as expected.")
-    elif case .Some(exit_code) = status.exit_code:
+    elif case .some(exit_code) = status.exit_code:
         print("Process finished with exit code:", exit_code)
 
 
@@ -107,11 +107,11 @@ def test_kill_process() raises:
 
     var status = process.wait()
 
-    if case .Some(term_signal) = status.term_signal:
+    if case .some(term_signal) = status.term_signal:
         print("Process terminated by signal:", term_signal)
-        if term_signal == SignalCodes.KILL:
+        if term_signal == SignalCodes.kill:
             print("Termination signal was SIGKILL, as expected.")
-    elif case .Some(exit_code) = status.exit_code:
+    elif case .some(exit_code) = status.exit_code:
         print("Process finished with exit code:", exit_code)
 
 

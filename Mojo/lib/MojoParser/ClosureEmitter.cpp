@@ -472,9 +472,7 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
       ctx, oldFnMetadata.getNumImplicitOriginDecls(),
       oldFnMetadata.getCaptureOrigins(),
       oldFnMetadata.getDefinesInteriorOrigins(),
-      oldFnMetadata.getIsUnsafeNestedOriginsReadOnly(),
-      oldFnMetadata.getIsEnforcedNestedOriginsReadOnly(),
-      oldFnMetadata.getAccessSets());
+      oldFnMetadata.getNestedOriginAccess(), oldFnMetadata.getAccessSets());
   return FuncTypeGeneratorType::get(
       sig.getInputParamTypes(),
       FunctionType::get(ctx, signatureInputs, sig.getResults()), argConventions,
@@ -685,10 +683,11 @@ static ConformanceOp lookupConformanceTable(StructDeclOp op,
 }
 
 static void
-generateIsTrivialSpecialAlias(StringRef name, bool value, SharedState &shared,
-                              StructASTDecl &structDecl,
+generateIsTrivialSpecialAlias(SpecialFunctionKind kind, bool value,
+                              SharedState &shared, StructASTDecl &structDecl,
                               const ClosureEmitter::ClosureParent &parent) {
   auto ctx = shared.getContext();
+  StringRef name = SpecialFunctionInfo::getIsTrivialFlagName(kind);
   auto declOp = structDecl.getOp();
   auto conformanceOp = lookupConformanceTable(declOp, parent.getSymbolRef());
 
@@ -794,11 +793,11 @@ void ClosureEmitter::addTrivialClosureLifecycle(
 
   // All of these operations are trivial in all cases; the struct has no
   // runtime fields.
-  generateIsTrivialSpecialAlias("__del__is_trivial", true, shared, structDecl,
-                                deinitable);
-  generateIsTrivialSpecialAlias("__move_ctor_is_trivial", true, shared,
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kDeinit, true, shared,
+                                structDecl, deinitable);
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kMoveCtor, true, shared,
                                 structDecl, movable);
-  generateIsTrivialSpecialAlias("__copy_ctor_is_trivial", true, shared,
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kCopyCtor, true, shared,
                                 structDecl, copyable);
 
   // Marker parents (AnyType, ImplicitlyCopyable, RegisterPassable,
@@ -925,8 +924,7 @@ static FnTypeGeneratorType prependImplicitOriginDecl(FnTypeGeneratorType sig) {
   FnOriginMetadataAttr newMeta = FnOriginMetadataAttr::get(
       sig.getContext(), oldMeta.getNumImplicitOriginDecls() + 1,
       oldMeta.getCaptureOrigins(), oldMeta.getDefinesInteriorOrigins(),
-      oldMeta.getIsUnsafeNestedOriginsReadOnly(),
-      oldMeta.getIsEnforcedNestedOriginsReadOnly(), oldMeta.getAccessSets());
+      oldMeta.getNestedOriginAccess(), oldMeta.getAccessSets());
   return FnTypeGeneratorType::get(sig.getInputParamTypes(), sig.getValues(),
                                   sig.getArgConventions(), sig.getFnEffects(),
                                   newMeta, sig.getParamListAttrs(),
@@ -1850,16 +1848,15 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
   argNames.push_back(StringAttr::get(ctx, "self"));
   argPassingKinds.push_back(PassingKind::Implicit);
 
-  // The initializer only stores the captures; it never accesses memory through
-  // them. Mark it `@__unsafe_nested_origins_read_only` so that closure can
-  // capture the same origin multiple times.
+  // The initializer does not mutate memory through its captures. Mark it
+  // read-only so that a closure can capture the same origin multiple times.
   builder.setInsertionPointToEnd(&structOp.getFields().front());
   auto [initFnOp, initDecl] = synthesizeFunction(
       structDecl, initName, {}, PogListAttr::get(ctx), initArgumentTypes,
       argConventions, PogListAttr::get(ctx, argNames, argPassingKinds),
       NoneType::get(ctx), SpecialFunctionKind::kInit, smLoc, builder,
       /*fnEffects=*/{}, /*suffix=*/"", /*synthetic=*/true,
-      InlineLevel::Automatic, /*isUnsafeNestedOriginsReadOnly=*/true);
+      InlineLevel::Automatic, NestedOriginAccess::ReadOnly);
 
   // Generate the constructor body.
   if (initFnOp) {
@@ -1981,13 +1978,13 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
     addWitnessTable(closureParent);
 
   bool isTrivial = convention == TypeConvention::RegisterPassableTrivial;
-  generateIsTrivialSpecialAlias("__del__is_trivial", isTrivial, shared,
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kDeinit, isTrivial, shared,
                                 structDecl, getDeinitableParent());
-  generateIsTrivialSpecialAlias("__move_ctor_is_trivial", isTrivial, shared,
-                                structDecl, getMoveParent());
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kMoveCtor, isTrivial,
+                                shared, structDecl, getMoveParent());
   if (methodImpls.contains(ClosureMethod::COPY))
-    generateIsTrivialSpecialAlias("__copy_ctor_is_trivial", isTrivial, shared,
-                                  structDecl, getCopyParent());
+    generateIsTrivialSpecialAlias(SpecialFunctionKind::kCopyCtor, isTrivial,
+                                  shared, structDecl, getCopyParent());
   LIT::StructType boundClosureStructType = structOp.bindAllReferences(
       &shared.getEvaluationContext(), concreteStructBindings);
   TypedAttr typeParamAttr =
@@ -2069,7 +2066,7 @@ static TypeConvention typeConventionOf(SharedState &shared, ParamType paramType,
 Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
                                   DefASTDecl &nestedFnDecl,
                                   ArrayRef<Capture> captures, Location location,
-                                  bool isCopyable,
+                                  ClosureCopyability copyability,
                                   ArrayRef<ParamDeclRefAttr> paramCaptures) {
   // (1) Lift the nested function into a storage struct and instantiate it.
   FnOp nestedFn = nestedFnDecl.getOp();
@@ -2244,10 +2241,10 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
   closureParents.append(
       {getMoveParent(), getDeinitableParent(), getAnyParent()});
 
-  if (isCopyable) {
+  if (copyability != ClosureCopyability::NotCopyable)
     closureParents.push_back(getCopyParent());
+  if (copyability == ClosureCopyability::ImplicitlyCopyable)
     closureParents.push_back(getImplicitlyCopyableParent());
-  }
   if (highestCaptureConvention == TypeConvention::RegisterPassableTrivial) {
     closureParents.push_back(getTrivialRegisterTypeParent());
     closureParents.push_back(getRegisterPassableParent());

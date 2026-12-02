@@ -73,7 +73,7 @@ struct Storage(Movable):
 # through it writes to the var.
 # CHECK-LABEL: lit.fn @"pointer_to_var
 # CHECK: %p = lit.var.decl "p" var : !lit.ref<!lit.struct<#Pointer <{{.*}} *"x`", {{.*}}, :!AddressSpace {_value: !SIMDLength = {_mlir_value = sugar_preserved({{.*}}, 2)}}>>, mut *"p`{{[0-9]*}}">
-# CHECK: %[[REF:.*]] = lit.call {{.*}}Pointer::@"__getitem__{{.*}} -> !lit.ref<!Storage, mut *"x`", sugar_preserved({{.*}}, 2)>>
+# CHECK: %[[REF:.*]] = lit.call {{.*}}Pointer::@"__getitem__{{.*}} -> !lit.ref<!Storage, mut *"x`", sugar_preserved({{.*}}, 2)>
 # CHECK: lit.ref.struct.ger %[[REF]][value] : <!Storage, mut *"x`", sugar_preserved({{.*}}, 2)>
 def pointer_to_var():
     @__address_space(.SHARED)
@@ -84,7 +84,7 @@ def pointer_to_var():
 
 # CHECK-LABEL: lit.fn @"pointer_to_parametric_var
 # CHECK: %p = lit.var.decl "p" var : !lit.ref<!lit.struct<#Pointer <{{.*}} *"x`", {{.*}}, :!AddressSpace addr_space>>, mut *"p`{{[0-9]*}}">
-# CHECK: %[[REF:.*]] = lit.call {{.*}}Pointer::@"__getitem__{{.*}} -> !lit.ref<!Storage, mut *"x`", #lit.struct.extract<{{.*}}addr_space, "_value">, "_mlir_value">>>
+# CHECK: %[[REF:.*]] = lit.call {{.*}}Pointer::@"__getitem__{{.*}} -> !lit.ref<!Storage, mut *"x`", #lit.struct.extract<{{.*}}addr_space, "_value">, "_mlir_value">>
 # CHECK: lit.ref.struct.ger %[[REF]][value] : <!Storage, mut *"x`", #lit.struct.extract<{{.*}}addr_space, "_value">, "_mlir_value">>
 def pointer_to_parametric_var[addr_space: AddressSpace]():
     @__address_space(addr_space)

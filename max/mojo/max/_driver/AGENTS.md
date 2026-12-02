@@ -15,7 +15,7 @@ used:
 
 ```mojo
 struct DeviceContext[target: CompilationTarget = default_accelerator()]:
-    comptime _HALHooks = MaxPluginForTarget[Self.target].HalHooks
+    comptime MaxPlugin = MaxPluginForTarget[Self.target]
 ```
 
 `MaxPluginForTarget` (`max/_plugin`) is the one place the selection rule lives,

@@ -37,6 +37,7 @@
 #include "GraphCompiler/MOGGDialect/Analysis/MojoRegistry.h"
 #include "GraphCompiler/MOGGDialect/Analysis/Support.h"
 #include "GraphCompiler/MOGGDialect/MOGGAttrs.h"
+#include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/Support/FusionUtils.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "Support/ML/TensorShape.h"
@@ -136,6 +137,48 @@ void stampAsyncLaunch(OpT iterOp, Operation *srcOp) {
                          : MOGG::DispatchKind::Deferred);
 }
 
+// Creates the workspace buffer that the kernel's `execute` function requests,
+// with the size that its `workspace_size` function returns for the types of the
+// tensor operands of `op` and the kernel parameters `params`. Returns null when
+// the kernel requests none.
+FailureOr<Value>
+createWorkspaceBuffer(OpBuilder &builder, Operation *op,
+                      const MOGG::KernelDeclAdaptor &adaptor,
+                      const MOGG::KernelDeclOperandMapping &mapping,
+                      DeviceRefAttr device, DictionaryAttr params) {
+  if (!adaptor.executeFunction->hasWorkspaceArgument())
+    return Value();
+
+  auto graph = op->getParentOfType<MO::GraphOp>();
+  if (!graph) {
+    op->emitOpError("MOToMAP: a kernel with a workspace buffer must be in a "
+                    "mo.graph, which declares the size of the buffer");
+    return failure();
+  }
+
+  MLIRContext *ctx = op->getContext();
+  Location loc = op->getLoc();
+
+  SmallVector<Attribute> inputTypes;
+  for (const auto &[idx, arg] : mapping.operandMapping)
+    if (arg.isTensorType())
+      inputTypes.push_back(TypeAttr::get(
+          MO::dynCastFromTensorLike(op->getOperand(idx).getType())));
+
+  KGEN::ParamDeclAttr size = graph.getNewDimParam("workspace_size");
+  MOGG::InvokeWorkspaceSizeOp::create(
+      builder, loc,
+      FlatSymbolRefAttr::get(ctx, adaptor.fullyResolvedName.strref()),
+      KGEN::ParamDeclArrayAttr::get(ctx, {size}),
+      builder.getArrayAttr(inputTypes), params.empty() ? nullptr : params);
+
+  auto shape = MOSH::ShapeAttr::get({KGEN::ParamDeclRefAttr::get(size)},
+                                    MOSH::ShapeType::get(ctx));
+  auto bufferType = MO::BufferType::get(shape, DType(DType::ui8), device,
+                                        /*metadata=*/DictionaryAttr());
+  return MO::BufferCreateOp::create(builder, loc, bufferType).getResult();
+}
+
 // Lowers `op` to a `map.iter.opaque` wrapping a `map.call.opaque` to its
 // kernel. The kernel must have an `execute` function, and `op`'s operands
 // must map onto it.
@@ -173,11 +216,6 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   Value inputChain = hasInputChain ? operands.back() : Value();
   ValueRange nonChainOperands = hasInputChain ? operands.drop_back() : operands;
 
-  TypeRange resultTypes = op->getResultTypes();
-
-  auto opaque = MAP::IterOpaqueOp::create(builder, loc, resultTypes,
-                                          nonChainOperands, inputChain,
-                                          /*fusionInfo=*/Attribute());
   // A collective executes on several devices, on which getDeviceOrDefaultAny
   // asserts. Take the first; the label only picks host or GPU codegen.
   // TODO(GEX-2278): carry all of them.
@@ -187,7 +225,36 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
     if (!devices.empty())
       device = devices.front();
   }
-  opaque.setDeviceRef(device ? device : MO::getDeviceOrDefaultAny(op));
+  if (!device)
+    device = MO::getDeviceOrDefaultAny(op);
+
+  // Parameters named only by opaque types (e.g.
+  // `MakeSimdPair.execute[P0, P1]() -> SIMDPair[P0, P1]`).
+  DictionaryAttr params = inferParameters(op, builder);
+  if (adaptor.executeFunction && adaptor.executeFunction->attr) {
+    SmallVector<NamedAttribute> withOpaque(params.begin(), params.end());
+    MOGG::inferOpaqueParameters(withOpaque, op, *adaptor.executeFunction,
+                                adaptor.executeFunction->attr.getParams());
+    params = builder.getDictionaryAttr(withOpaque);
+  }
+
+  FailureOr<Value> workspace =
+      createWorkspaceBuffer(builder, op, adaptor, *mapping, device, params);
+  if (failed(workspace))
+    return failure();
+
+  // The workspace buffer follows the operands, as the `Workspace` argument does
+  // in the kernel's signature.
+  SmallVector<Value> inputs(nonChainOperands);
+  if (*workspace)
+    inputs.push_back(*workspace);
+
+  TypeRange resultTypes = op->getResultTypes();
+
+  auto opaque =
+      MAP::IterOpaqueOp::create(builder, loc, resultTypes, inputs, inputChain,
+                                /*fusionInfo=*/Attribute());
+  opaque.setDeviceRef(device);
   opaque.setFusionInfoAttr(
       MOGG::FusionInfoAttr::get(op->getContext(), MOGG::createFusionLeaf(op)));
   auto [hasReadEffect, hasWriteEffect] = getReadWriteEffects(op);
@@ -200,6 +267,9 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   SmallVector<BlockArgument> ins;
   for (Value operand : nonChainOperands)
     ins.push_back(body->addArgument(operand.getType(), loc));
+  Value workspaceArg;
+  if (*workspace)
+    workspaceArg = body->addArgument(workspace->getType(), loc);
   SmallVector<BlockArgument> outs;
   Type opaqueResultType;
   for (Type resultType : resultTypes) {
@@ -228,6 +298,8 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
     }
     callInputs.push_back(buildLoadPrologue(builder, loc, operand).getResult());
   }
+  if (workspaceArg)
+    callInputs.push_back(workspaceArg);
 
   SmallVector<Value> callOutputs;
   for (auto [idx, out] : llvm::enumerate(outs)) {
@@ -241,16 +313,6 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
       return failure();
     }
     callOutputs.push_back(buildStoreEpilogue(builder, loc, out).getResult());
-  }
-
-  // Parameters named only by opaque types (e.g.
-  // `MakeSimdPair.execute[P0, P1]() -> SIMDPair[P0, P1]`).
-  DictionaryAttr params = inferParameters(op, builder);
-  if (adaptor.executeFunction && adaptor.executeFunction->attr) {
-    SmallVector<NamedAttribute> withOpaque(params.begin(), params.end());
-    MOGG::inferOpaqueParameters(withOpaque, op, *adaptor.executeFunction,
-                                adaptor.executeFunction->attr.getParams());
-    params = builder.getDictionaryAttr(withOpaque);
   }
 
   builder.setInsertionPointToEnd(body);

@@ -153,19 +153,19 @@ struct Level(
             The corresponding Color of the level.
         """
         if self == Self.trace:
-            return Color.GREEN
+            return .green
         if self == Self.debug:
-            return Color.GREEN
+            return .green
         if self == Self.info:
-            return Color.YELLOW
+            return .yellow
         if self == Self.warning:
-            return Color.BLUE
+            return .blue
         if self == Self.error:
-            return Color.MAGENTA
+            return .magenta
         if self == Self.critical:
-            return Color.RED
+            return .red
 
-        return Color("")
+        return .none
 
     @staticmethod
     def _from_str(name: StringSpan) -> Self:

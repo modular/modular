@@ -21,8 +21,9 @@ from std.ffi import external_call
 from std.memory import ArcPointer, Pointer, alloc
 from std.os import abort
 from std.sys import is_gpu, size_of
+from std.utils import Variant
 
-from max._driver.max_license.hal import Buffer, Context, get_device_spec
+from max._driver.max_license.hal import Buffer, get_device_spec
 from max._driver.max_license.hal.extensions.traits import SupportsHostPointerV1
 from max.gpu.host._driver_handles import (
     _DeviceBufferPtr as _HALDeviceBufferPtr,
@@ -44,34 +45,6 @@ from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
     _HostBufferInner,
 )
-
-
-@fieldwise_init
-struct _HALBufferInner(Movable):
-    """Owning wrapper around a non-owning HAL Buffers.
-
-    Owns the `Buffer` and holds a reference to the parent `Context` so
-    destruction can call `Context.free_sync`.
-    """
-
-    var _buffer: Buffer[get_device_spec[0]()]
-    var _context: ArcPointer[Context[get_device_spec[0]()]]
-    var _device_addr: UInt64
-    # For sub-buffer views: keeps the parent allocation alive for the view's
-    # lifetime (a view's own `_buffer` is a non-owning wrapper). A `List` (heap
-    # storage) rather than `Optional` so the struct does not embed itself.
-    var _parent: List[ArcPointer[_HALBufferInner]]
-    # Same, for `DeviceBuffer` views over a `HostBuffer`'s pinned allocation,
-    # which the HAL C exports create for the C++ `DeviceContext`.
-    var _parent_host: List[ArcPointer[_HostBufferInner]]
-
-    def __deinit__(deinit self):
-        try:
-            self._context[].free_sync(self._buffer^)
-        except e:
-            print("warning: free_sync failed:", e)
-        # Release the parent only after the view's wrapper is freed.
-        _ = self._parent^
 
 
 def _sub_buffer_byte_range(
@@ -97,6 +70,34 @@ def _sub_buffer_byte_range(
     if offset < 0 or size < 0 or size > max_elems or offset > max_elems - size:
         raise Error("create_sub_buffer: view is out of range")
     return (offset * elem_size, size * elem_size)
+
+
+@fieldwise_init
+struct _HALBufferInner(Movable):
+    """Owning wrapper around a non-owning HAL Buffers.
+
+    Owns the `Buffer`, and frees it through the `Context` the `Buffer` holds.
+    """
+
+    comptime Parent = Variant[ArcPointer[Self], ArcPointer[_HostBufferInner]]
+    """The allocation a sub-buffer view keeps alive: a `DeviceBuffer`'s, or a
+    `HostBuffer`'s pinned allocation, which the HAL C exports view as a
+    `DeviceBuffer` for the C++ `DeviceContext`."""
+
+    var _buffer: Buffer[get_device_spec[0]()]
+    var _device_addr: UInt64
+    # For sub-buffer views: keeps the parent allocation alive for the view's
+    # lifetime (a view's own `_buffer` is a non-owning wrapper).
+    var _parent: Optional[Self.Parent]
+
+    def __deinit__(deinit self):
+        var context = self._buffer._context
+        try:
+            context[].free_sync(self._buffer^)
+        except e:
+            print("warning: free_sync failed:", e)
+        # Release the parent only after the view's wrapper is freed.
+        _ = self._parent^
 
 
 @fieldwise_init
@@ -180,9 +181,7 @@ struct DeviceBuffer[dtype: DType](
         self._impl = Self._HAL(
             Self._DevicePtr(unsafe_from_address=Int(addr)),
             ctx.into_unknown_target(),
-            ArcPointer(
-                _HALBufferInner(buffer^, ctx._impl._context, addr, [], [])
-            ),
+            ArcPointer(_HALBufferInner(buffer^, addr, None)),
         )
 
     @doc_hidden
@@ -240,9 +239,7 @@ struct DeviceBuffer[dtype: DType](
             self._impl = Self._HAL(
                 Self._DevicePtr(unsafe_from_address=Int(addr)),
                 ctx.into_unknown_target(),
-                ArcPointer(
-                    _HALBufferInner(buffer^, ctx._impl._context, addr, [], [])
-                ),
+                ArcPointer(_HALBufferInner(buffer^, addr, None)),
             )
         except e:
             raise Error(t"DeviceBuffer: failed to wrap external memory: {e}")
@@ -357,7 +354,7 @@ struct DeviceBuffer[dtype: DType](
             The buffer's identity.
         """
         comptime guard not use_legacy_backend() else:
-            if case .Some(handle) = self._legacy_buffer()._handle:
+            if case .some(handle) = self._legacy_buffer()._handle:
                 return Int(handle)
             return 0
 
@@ -433,7 +430,7 @@ struct DeviceBuffer[dtype: DType](
         )
         # The view's wrapper is non-owning; retaining the parent's inner keeps
         # the shared allocation alive for the view's lifetime.
-        view._impl._inner[]._parent = [self._impl._inner]
+        view._impl._inner[]._parent = _HALBufferInner.Parent(self._impl._inner)
         return view^
 
     def unsafe_ptr[
@@ -489,9 +486,11 @@ struct DeviceBuffer[dtype: DType](
         comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
         # A backend without the extension raises rather than failing to
         # compile, matching the legacy `DeviceContext`.
-        comptime Ext = type_of(self._impl._inner[]._context[].extensions())
+        comptime Ext = type_of(
+            self._impl._inner[]._buffer._context[].extensions()
+        )
         comptime if conforms_to(Ext, SupportsHostPointerV1):
-            ref ext = self._impl._inner[]._context[].extensions()
+            ref ext = self._impl._inner[]._buffer._context[].extensions()
             var host_ptr = ext.unsafe_host_ptr(self._impl._inner[]._buffer)
             return (
                 host_ptr.unsafe_bitcast[Scalar[Self.dtype]]()

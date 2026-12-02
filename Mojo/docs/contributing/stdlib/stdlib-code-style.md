@@ -191,21 +191,29 @@ The following table shows our preferred case style for each kind of name. For
 a kind of name that the table doesn't list, follow the style of the surrounding
 code.
 
-| Code kind                                    | Example                                    | Case style   |
-|----------------------------------------------|--------------------------------------------|--------------|
-| `trait`                                      | `trait Copyable`                           | `PascalCase` |
-| Trait composition                            | `comptime KeyElement = Movable & Hashable` | `PascalCase` |
-| `struct` type                                | `struct Point`                             | `PascalCase` |
-| `__enum` type                                | `__enum IOErrorKind`                       | `PascalCase` |
-| `__union` type                               | `__union IpAddr`                           | `PascalCase` |
-| `__enum` or `__union` case                   | `case not_found`                           | `snake_case` |
-| Module-level `comptime` type alias           | `comptime Int8 = Scalar[DType.int8]`       | `PascalCase` |
-| Type parameter                               | `struct List[T: Movable]`                  | `PascalCase` |
-| Value parameter                              | `def repeat[count: Int]()`                 | `snake_case` |
-| Origin parameter                             | `struct CStringSpan[origin: ImmOrigin]`    | `snake_case` |
-| Function or method                           | `def engage_hyperdrive()`                  | `snake_case` |
-| Field                                        | `var capacity: Int`                        | `snake_case` |
-| Argument                                     | `def engage_hyperdrive(warp_factor: Int)`  | `snake_case` |
+| Code kind                                   | Example                                          | Case style   |
+|---------------------------------------------|--------------------------------------------------|--------------|
+| `trait`                                     | `trait Copyable`                                 | `PascalCase` |
+| Trait composition                           | `comptime KeyElement = Movable & Hashable`       | `PascalCase` |
+| `struct` type                               | `struct Point`                                   | `PascalCase` |
+| `__enum` type                               | `__enum IOErrorKind`                             | `PascalCase` |
+| `__union` type                              | `__union IpAddr`                                 | `PascalCase` |
+| `__enum` or `__union` case                  | `case not_found`                                 | `snake_case` |
+| Module or struct `comptime` value           | `comptime max_size = 64`                         | `snake_case` |
+| Module or struct `comptime` value generator | `comptime doubled[n: Int] = 2 * n`               | `snake_case` |
+| Module-level `comptime` type alias          | `comptime Int8 = Scalar[DType.int8]`             | `PascalCase` |
+| Module or struct `comptime` type generator  | `comptime Scalar[dtype: DType] = SIMD[dtype, 1]` | `PascalCase` |
+| Local `comptime` type                       | `comptime PayloadType = types[i]`                | `PascalCase` |
+| Type parameter                              | `struct List[T: Movable]`                        | `PascalCase` |
+| Variadic type parameter pack                | `def print[*Ts: Writable]()`                     | `PascalCase` |
+| Value parameter                             | `def repeat[count: Int]()`                       | `snake_case` |
+| Origin parameter                            | `struct CStringSpan[origin: ImmOrigin]`          | `snake_case` |
+| Function or method                          | `def engage_hyperdrive()`                        | `snake_case` |
+| Field                                       | `var capacity: Int`                              | `snake_case` |
+| Argument                                    | `def engage_hyperdrive(warp_factor: Int)`        | `snake_case` |
+
+A `comptime` generator is a `comptime` declaration that takes parameters. A
+type generator produces a type, and a value generator produces a value.
 
 Although these are our style conventions, not all code currently adheres to it.
 Any newly added Mojo code, however, should adhere to the style conventions.
@@ -347,14 +355,14 @@ Choose the form by what the code does when the value is absent:
 
 - It uses a default: `opt.or_else(default)`.
 - It leaves the scope with `return`, `raise`, `continue`, `break`, or
-  `abort()`: `guard case .Some(x) = opt else:`. The binding `x` stays in
+  `abort()`: `guard case .some(x) = opt else:`. The binding `x` stays in
   scope after the statement, so the main path keeps its indentation.
-- It uses the payload only when it's present: `if case .Some(x) = opt:`.
-- Both cases do work and continue: `match opt:` with `.Some(x)` and `.None`
+- It uses the payload only when it's present: `if case .some(x) = opt:`.
+- Both cases do work and continue: `match opt:` with `.some(x)` and `.none`
   cases.
 
 When the value can't be absent, write
-`guard case .Some(x) = opt else: abort("<reason>")` so the code states the
+`guard case .some(x) = opt else: abort("<reason>")` so the code states the
 invariant where it relies on it.
 
 ```mojo
@@ -364,7 +372,7 @@ if not opt:
 use(opt.value())
 
 # 🟢 Prefer
-guard case .Some(x) = opt else:
+guard case .some(x) = opt else:
     return -1
 use(x)
 ```

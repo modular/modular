@@ -109,7 +109,7 @@ def check_selection[
     ctx: DeviceContext,
     batch: Int,
     n: Int,
-    ks: Span[Int, ImmutAnyOrigin],
+    ks: Span[Int, ImmAnyOrigin],
     fill: String,
     num_blocks_per_input: Optional[Int] = None,
     block_size: Optional[Int] = None,

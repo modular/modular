@@ -178,13 +178,6 @@ def call_eval(
     metrics_delay_s: float = 0,
     lm_eval_metadata: str | None = None,
 ) -> tuple[EvalResults, EvalSamples]:
-    extra_gen_kwargs = ",max_gen_toks=4096"
-
-    # GPT-OSS sometimes gets stuck in a reasoning loop. To ensure consistency
-    # in CI, we add a repetition penalty which helps prevent the loop
-    if "gpt-oss" in model.casefold():
-        extra_gen_kwargs = extra_gen_kwargs + ",repetition_penalty=1.1"
-
     interpreter = sys.executable if _inside_bazel() else ".venv-eval/bin/python"
 
     model_args: dict[str, str] = {
@@ -207,7 +200,7 @@ def call_eval(
             f"--output_path={tempdir}",
             f"--limit={num_questions}",
             "--seed=42",
-            f"--gen_kwargs=seed=42,temperature=0{extra_gen_kwargs}",
+            "--gen_kwargs=seed=42,temperature=0,max_gen_toks=4096",
             f"--include_path={include_path}",
             "--fewshot_as_multiturn",
         ]

@@ -139,9 +139,7 @@ def posix_spawnp[
     pid: MutPointer[c_pid_t, _],
     file: CStringSpan[_],
     argv: Pointer[Optional[CStringSpan[argv_origin]], _],
-    envp: Optional[
-        Pointer[Optional[CStringSpan[ImmutAnyOrigin]], ImmutAnyOrigin]
-    ],
+    envp: Optional[Pointer[Optional[CStringSpan[ImmAnyOrigin]], ImmAnyOrigin]],
 ) -> c_int:
     """[`posix_spawn`](https://pubs.opengroup.org/onlinepubs/007904975/functions/posix_spawn.html)
     — function creates a new process (child process) from the specified process image.
@@ -166,7 +164,7 @@ def posix_spawnp[
 
 @inline(.always)
 def _get_environ() -> (
-    Optional[Pointer[Optional[CStringSpan[ImmutAnyOrigin]], ImmutAnyOrigin]]
+    Optional[Pointer[Optional[CStringSpan[ImmAnyOrigin]], ImmAnyOrigin]]
 ):
     """Returns the process environment pointer (POSIX `environ`).
 
@@ -175,7 +173,7 @@ def _get_environ() -> (
         suitable for passing as the `envp` argument to `posix_spawnp`.
     """
     comptime _EnvpType = Optional[
-        Pointer[Optional[CStringSpan[ImmutAnyOrigin]], ImmutAnyOrigin]
+        Pointer[Optional[CStringSpan[ImmAnyOrigin]], ImmAnyOrigin]
     ]
     comptime if CompilationTarget.is_macos():
         # _NSGetEnviron() from <crt_externs.h> returns char ***,
@@ -236,13 +234,13 @@ def vfork() -> c_int:
 
 
 struct SignalCodes:
-    comptime HUP = 1  # (hang up)
-    comptime INT = 2  # (interrupt)
-    comptime QUIT = 3  # (quit)
-    comptime ABRT = 6  # (abort)
-    comptime KILL = 9  # (non-catchable, non-ignorable kill)
-    comptime ALRM = 14  # (alarm clock)
-    comptime TERM = 15  # (software termination signal)
+    comptime hup = 1  # (hang up)
+    comptime int = 2  # (interrupt)
+    comptime quit = 3  # (quit)
+    comptime abrt = 6  # (abort)
+    comptime kill = 9  # (non-catchable, non-ignorable kill)
+    comptime alrm = 14  # (alarm clock)
+    comptime term = 15  # (software termination signal)
 
 
 @inline(.always)

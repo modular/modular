@@ -63,7 +63,7 @@ def epilogue_test_fn[
 def select_max_ulp_distance[
     lambda_fn: Optional[epilogue_func_type]
 ](max_ulp_distance: Optional[Int]) -> Int:
-    if case .Some(max_ulp_distance) = max_ulp_distance:
+    if case .some(max_ulp_distance) = max_ulp_distance:
         return max_ulp_distance
     else:
         comptime if lambda_fn:
@@ -168,7 +168,7 @@ def test[
     ctx.enqueue_copy(c_device_buffer, c_host_ptr)
     ctx.enqueue_copy(c_device_ref_buffer, c_host_ref_ptr)
 
-    comptime if case .Some(func) = lambda_fn:
+    comptime if case .some(func) = lambda_fn:
 
         def compute_fn[
             _dtype: DType, width: SIMDLength, *, alignment: Int
@@ -184,7 +184,7 @@ def test[
                 val,
             )
 
-        comptime if case .Some(cfg) = config:
+        comptime if case .some(cfg) = config:
             multistage_gemm[
                 transpose_b=transpose_b,
                 config=cfg,
@@ -207,7 +207,7 @@ def test[
                 ctx,
             )
     else:
-        comptime if case .Some(cfg) = config:
+        comptime if case .some(cfg) = config:
             multistage_gemm[
                 transpose_b=transpose_b,
                 config=cfg,
@@ -247,7 +247,7 @@ def test[
 
         var update_val = val
 
-        comptime if case .Some(element_lambda) = lambda_fn:
+        comptime if case .some(element_lambda) = lambda_fn:
             update_val = element_lambda(
                 rebind[IndexList[2]](coord_to_index_list(idx0)), (m, n), val
             )
@@ -604,3 +604,17 @@ def main() raises:
             N=Int(128),
             K=Int(6144),
         ](ctx, 72, 128, 6144)
+        # GLM-5.3-Flash's KDA gate up-projections at TP4 (N 2048, K 128): every
+        # row's edges, ragged M included, and the first M past the rows.
+        for m in [2, 8, 31, 32, 33, 64, 65, 96, 97, 128, 129, 192, 193]:
+            test[.bfloat16, transpose_b=True, N=Int(2048), K=Int(128)](
+                ctx, m, 2048, 128
+            )
+        for m in [24, 72, 168]:
+            test[
+                .bfloat16,
+                transpose_b=True,
+                lambda_fn=epilogue_test_fn,
+                N=Int(2048),
+                K=Int(128),
+            ](ctx, m, 2048, 128)

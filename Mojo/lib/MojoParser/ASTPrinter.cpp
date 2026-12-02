@@ -1317,7 +1317,7 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
           if (intAttr.getValue().isZero()) {
             if (!hasContextualType)
               os << "AddressSpace";
-            os << ".GENERIC";
+            os << ".generic";
             return;
           }
         }
@@ -1720,10 +1720,12 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
       }
     }
     os << ')';
-  } else if (fnType.getIsEnforcedNestedOriginsReadOnly()) {
-    os << " __accesses(\"__nested_origins_read_only\")";
-  } else if (originMetadata.getIsUnsafeNestedOriginsReadOnly()) {
+  } else if (originMetadata.getNestedOriginAccess() ==
+             NestedOriginAccess::ReadOnly) {
     os << " __accesses(\"__unsafe_nested_origins_read_only\")";
+  } else if (originMetadata.getNestedOriginAccess() ==
+             NestedOriginAccess::ReadNone) {
+    os << " __accesses(\"__unsafe_nested_origins_read_none\")";
   }
 }
 

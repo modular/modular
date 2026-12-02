@@ -96,16 +96,16 @@ def test_none_payload() raises:
     # `Optional[NoneType](None)` builds an empty `Optional`.
     var some = Optional[NoneType](init_with=_make_none)
     match some:
-        case .Some(payload):
+        case .some(payload):
             comptime assert type_of(payload) == NoneType
             assert_equal(String(payload), "None")
-        case .None:
+        case .none:
             assert_true(False)
     match Optional[NoneType](init_with=_make_none):
-        case .Some(var payload):
+        case .some(var payload):
             comptime assert type_of(payload) == NoneType
             assert_equal(String(payload), "None")
-        case .None:
+        case .none:
             assert_true(False)
 
 

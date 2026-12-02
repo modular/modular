@@ -335,7 +335,7 @@ def fa4_mma[
 
     @inline(.always)
     def _commit(
-        mbar: Pointer[address_space=.SHARED, ...],
+        mbar: Pointer[address_space=.shared, ...],
     ) {imm}:
         """Arrive at mbar: multicast for pair-CTA, local elect for single."""
         comptime if config.pair_cta:

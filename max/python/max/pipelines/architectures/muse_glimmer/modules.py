@@ -26,7 +26,7 @@ from max._artifact.vision import (
 )
 from max.nn import Module
 from max.nn.legacy.image_preprocess import image_preprocess_input_types
-from max.pipelines.lib.config import PipelineConfig
+from max.pipelines.lib.config import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.pipelines.lib.module_registration import decoder_vision_input_types
 from max.pipelines.lib.role_contracts import (
@@ -128,18 +128,11 @@ class MuseGlimmerVision(MuseGlimmerVisionModel):
         """Returns the image layout the tokenizer sizes and splices images by."""
         assert config.vision_config is not None
         model = pipeline_config.model
-        tokenizer = AutoTokenizer.from_pretrained(
-            model.model_path,
-            revision=model.huggingface_model_revision,
-            trust_remote_code=model.trust_remote_code,
-        )
-        begin, end = tokenizer.convert_tokens_to_ids(
-            ["<|image_start|>", "<|image_end|>"]
-        )
         huggingface_config = model.huggingface_config
         assert huggingface_config is not None
+        begin, end = vision_image_ids(model)
         return muse_glimmer_vision_metadata(
-            _image_processor(pipeline_config),
+            image_processor(pipeline_config),
             huggingface_config.image_token_id,
             begin,
             end,
@@ -153,7 +146,7 @@ class MuseGlimmerVision(MuseGlimmerVisionModel):
         assert config.vision_config is not None
         return GraphSpec(
             MuseGlimmerImagePreprocess(
-                _image_processor(pipeline_config),
+                image_processor(pipeline_config),
                 config.vision_config,
                 config.dtype,
             ),
@@ -161,6 +154,23 @@ class MuseGlimmerVision(MuseGlimmerVisionModel):
             image_preprocess_input_types(),
             weights={},
         )
+
+
+def vision_image_ids(model: MAXModelConfig) -> tuple[int, int]:
+    """Returns the ids of the image span's begin and end markers.
+
+    Args:
+        model: The model config whose tokenizer defines the markers.
+    """
+    tokenizer = AutoTokenizer.from_pretrained(
+        model.model_path,
+        revision=model.huggingface_model_revision,
+        trust_remote_code=model.trust_remote_code,
+    )
+    begin, end = tokenizer.convert_tokens_to_ids(
+        ["<|image_start|>", "<|image_end|>"]
+    )
+    return begin, end
 
 
 def muse_glimmer_vision_metadata(
@@ -195,10 +205,15 @@ def muse_glimmer_vision_metadata(
     )
 
 
-def _image_processor(
+def image_processor(
     pipeline_config: PipelineConfig,
 ) -> MuseGlimmerImageProcessor:
-    """Returns the processor the checkpoint's tokenizer sizes images with."""
+    """Returns the processor the checkpoint's tokenizer sizes images with.
+
+    Args:
+        pipeline_config: The pipeline config whose checkpoint holds the
+            processor config.
+    """
     model = pipeline_config.model
     config = load_processor_config(
         model.model_path, model.huggingface_model_revision

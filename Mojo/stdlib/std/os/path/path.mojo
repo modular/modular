@@ -251,7 +251,7 @@ def dirname[PathLike: stdPathLike, //](path: PathLike) -> String:
     var fspath = path.__fspath__()
     # Index just past the last separator, or 0 if there is none.
     var i = 0
-    if case .Some(last_sep) = fspath.rfind(sep):
+    if case .some(last_sep) = fspath.rfind(sep):
         i = last_sep + 1
     var head = String(fspath[byte=:i])
     if head and head != sep * head.byte_length():
@@ -504,7 +504,7 @@ def split[PathLike: stdPathLike, //](path: PathLike) -> Tuple[String, String]:
     var fspath = path.__fspath__()
     # Index just past the last separator, or 0 if there is none.
     var i = 0
-    if case .Some(last_sep) = fspath.rfind(sep):
+    if case .some(last_sep) = fspath.rfind(sep):
         i = last_sep + 1
     var head, tail = fspath[byte=:i], fspath[byte=i:]
     if head and head != String(sep) * head.byte_length():
@@ -533,7 +533,7 @@ def basename[PathLike: stdPathLike, //](path: PathLike) -> String:
     var fspath = path.__fspath__()
     # Index just past the last separator, or 0 if there is none.
     var i = 0
-    if case .Some(last_sep) = fspath.rfind(sep):
+    if case .some(last_sep) = fspath.rfind(sep):
         i = last_sep + 1
     var head = fspath[byte=i:]
     if head and head != sep * head.byte_length():
@@ -591,15 +591,15 @@ def _split_extension(
     """
     # The last path component starts just past the last separator, or at 0.
     var file_start = 0
-    if case .Some(last_sep) = path.rfind(sep):
+    if case .some(last_sep) = path.rfind(sep):
         file_start = last_sep + 1
     if alt_sep:
-        if case .Some(last_alt_sep) = path.rfind(alt_sep):
+        if case .some(last_alt_sep) = path.rfind(alt_sep):
             file_start = max(file_start, last_alt_sep + 1)
 
     # Find the last extension separator after the last separator.
     # If it comes before `file_start`, the loop below doesn't run.
-    if case .Some(file_end) = path.rfind(extension_sep):
+    if case .some(file_end) = path.rfind(extension_sep):
         # skip all leading dots
         while file_start < file_end:
             if StringSpan(path[byte=file_start]) != extension_sep:

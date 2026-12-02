@@ -135,9 +135,6 @@ public:
 
   LogicalResult createModelOp();
 
-  /// Lowers a MO::ListType to a MGP::ListType.
-  MGP::ListType lowerListType(MO::ListType listTy);
-
   /// Clones a trivial operations that does not need transformation. E.g.,
   /// `index.constant`
   LogicalResult cloneTrivialOp(Operation *trivialOp);
@@ -430,20 +427,6 @@ LogicalResult MOGraphLowering::createModelOp() {
     return err.takeError();
 
   return success();
-}
-
-MGP::ListType MOGraphLowering::lowerListType(MO::ListType listTy) {
-  auto outputTensorTy = dyn_cast<MO::TensorType>(listTy.getElementType());
-  // TODO(#29947): Support other element types
-  ASSERT_STREAM(outputTensorTy, << "only support lowering list of tensors");
-
-  MLIRContext *ctx = listTy.getContext();
-  MGP::TensorSpecType outputTensorSpecTy =
-      MGP::createTensorSpecType(outputTensorTy);
-  DeviceRefAttr tensorDeviceRef = MO::getDeviceOrDefault(outputTensorTy);
-  auto mgpOutputTensorTy = loweringState.getTypeBuilder(tensorDeviceRef)
-                               .tensorType(outputTensorSpecTy);
-  return MGP::ListType::get(ctx, mgpOutputTensorTy);
 }
 
 LogicalResult MOGraphLowering::cloneTrivialOp(Operation *trivialOp) {

@@ -18,6 +18,7 @@ Submodules
    :nosignatures:
 
    max.nn.ep
+   max.nn.kernels
    max.nn.kv_cache
    max.nn.legacy
    max.nn.norm
@@ -28,6 +29,7 @@ Submodules
    :hidden:
 
    nn.ep
+   nn.kernels
    nn.kv_cache
    nn.legacy
    nn.norm
@@ -42,6 +44,7 @@ Base classes
    :template: autosummary/class.rst
 
    Module
+   ModuleDict
    ModuleList
    PinnedDeviceTensor
    Sequential
@@ -118,9 +121,17 @@ Mesh axes
    :toctree: generated
    :template: autosummary/data.rst
 
+   ~max.nn.common_layers.mesh_axis.DCP
    ~max.nn.common_layers.mesh_axis.DP
    ~max.nn.common_layers.mesh_axis.EP
    ~max.nn.common_layers.mesh_axis.TP
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   ~max.nn.common_layers.mesh_axis.dcp_axis
 
 KV cache inputs
 ---------------

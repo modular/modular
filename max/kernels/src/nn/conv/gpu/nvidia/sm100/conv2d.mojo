@@ -82,7 +82,7 @@ def conv2d_fprop[
 ](
     output: TileTensor[mut=True, out_type, ...],  # NHWC
     activation: TileTensor[
-        mut=True, act_type, address_space=.GENERIC, ...
+        mut=True, act_type, address_space=.generic, ...
     ],  # NHWC
     filter: TileTensor[filter_type, ...],  # KRSC (out_ch, R, S, in_ch)
     problem: Conv2dProblemShape,
@@ -155,7 +155,7 @@ def conv2d_fprop[
 ](
     output: TileTensor[mut=True, out_type, ...],  # NHWC
     activation: TileTensor[
-        mut=True, act_type, address_space=.GENERIC, ...
+        mut=True, act_type, address_space=.generic, ...
     ],  # NHWC
     filter: TileTensor[filter_type, ...],  # KRSC (out_ch, R, S, in_ch)
     problem: Conv2dProblemShape,
@@ -217,7 +217,7 @@ def conv2d_fprop[
 ](
     output: TileTensor[mut=True, out_type, ...],  # NHWC
     activation: TileTensor[
-        mut=True, act_type, address_space=.GENERIC, ...
+        mut=True, act_type, address_space=.generic, ...
     ],  # NHWC
     filter: TileTensor[filter_type, ...],  # KRSC (out_ch, R, S, in_ch)
     problem: Conv2dProblemShape,
@@ -271,7 +271,7 @@ def _conv2d_fprop_impl[
     has_epilogue_fn: Bool = False,
 ](
     output: TileTensor[mut=True, out_type, ...],
-    activation: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    activation: TileTensor[mut=True, act_type, address_space=.generic, ...],
     filter: TileTensor[filter_type, ...],
     problem: Conv2dProblemShape,
     compute_fn: ComputeFnType,
@@ -516,7 +516,7 @@ def conv2d_fprop_with_residual[
         mut=True, out_type, ...
     ],  # NHWC - D = Conv(A,B) + beta*C
     activation: TileTensor[
-        mut=True, act_type, address_space=.GENERIC, ...
+        mut=True, act_type, address_space=.generic, ...
     ],  # NHWC - A
     filter: TileTensor[filter_type, ...],  # KRSC - B
     source: TileTensor[out_type, ...],  # NHWC - C (residual input)

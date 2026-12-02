@@ -277,7 +277,7 @@ def test_count_utf8_continuation_bytes() raises:
     for i in range(c, b2):
         assert_true(_is_utf8_continuation_byte(i))
 
-    for i in range(b2, UInt8.MAX):
+    for i in range(b2, UInt8.max):
         assert_false(_is_utf8_continuation_byte(i))
 
     def _test(amnt: Int, items: List[UInt8]) raises:

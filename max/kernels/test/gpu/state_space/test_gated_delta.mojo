@@ -811,7 +811,7 @@ def test_gated_delta_recurrence_gpu_deep_slot_no_alias() raises:
     comptime total_seq_len = 1
     comptime batch_size = 1
 
-    # slot_deep * row_elements == 2**32 exactly: one past UInt32.MAX.
+    # slot_deep * row_elements == 2**32 exactly: one past UInt32.max.
     var slot_deep = 1 << 30
     var num_slots = slot_deep + 1
     var deep_offset = slot_deep * row_elements

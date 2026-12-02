@@ -1,0 +1,133 @@
+{
+  "caches": [
+    {
+      "allow_kv_head_replication": false,
+      "context_parallel": null,
+      "dispatch": {
+        "head_dim": 128,
+        "kind": "mha",
+        "num_kv_heads": 1,
+        "page_size": 128
+      },
+      "dtype": "bfloat16",
+      "head_dim": 128,
+      "kind": "mha",
+      "kvcache_quant_config": null,
+      "leaves": [
+        {
+          "bytes_per_page": 65536,
+          "group": "full",
+          "leaf_id": "target.attn.full_group",
+          "stride_alignment": null,
+          "window_size": null
+        }
+      ],
+      "n_kv_heads": 1,
+      "name": "target.attn",
+      "num_draft_tokens": 16,
+      "num_layers": 1,
+      "scratch": false,
+      "slots_per_page": 128,
+      "speculative_method": null,
+      "stride_alignment": null,
+      "v_head_dim": null,
+      "window_size": null
+    },
+    {
+      "kind": "recurrent",
+      "leaves": [
+        {
+          "bytes_per_page": 9216,
+          "group": "recurrent",
+          "leaf_id": "linear_attn/conv",
+          "stride_alignment": null,
+          "window_size": null
+        },
+        {
+          "bytes_per_page": 131072,
+          "group": "recurrent",
+          "leaf_id": "linear_attn/recurrent",
+          "stride_alignment": null,
+          "window_size": null
+        },
+        {
+          "bytes_per_page": 36864,
+          "group": "scratch",
+          "leaf_id": "linear_attn/ring",
+          "stride_alignment": null,
+          "window_size": null
+        }
+      ],
+      "name": "target.state",
+      "regions": [
+        {
+          "dtype": "float32",
+          "leaf_id": "linear_attn/conv",
+          "num_layers": 1,
+          "row_shape": [
+            768,
+            3
+          ],
+          "scratch": false
+        },
+        {
+          "dtype": "float32",
+          "leaf_id": "linear_attn/recurrent",
+          "num_layers": 1,
+          "row_shape": [
+            2,
+            128,
+            128
+          ],
+          "scratch": false
+        },
+        {
+          "dtype": "float32",
+          "leaf_id": "linear_attn/ring",
+          "num_layers": 1,
+          "row_shape": [
+            2,
+            16,
+            288
+          ],
+          "scratch": true
+        }
+      ]
+    },
+    {
+      "allow_kv_head_replication": false,
+      "context_parallel": null,
+      "dispatch": {
+        "head_dim": 16,
+        "kind": "mha",
+        "num_kv_heads": 2,
+        "page_size": 128,
+        "window_size": 8192
+      },
+      "dtype": "bfloat16",
+      "head_dim": 16,
+      "kind": "mha",
+      "kvcache_quant_config": null,
+      "leaves": [
+        {
+          "bytes_per_page": 49152,
+          "group": "sliding_window",
+          "leaf_id": "draft.sliding_window_group(8192)",
+          "stride_alignment": null,
+          "window_size": 8192
+        }
+      ],
+      "n_kv_heads": 2,
+      "name": "draft",
+      "num_draft_tokens": 16,
+      "num_layers": 3,
+      "scratch": false,
+      "slots_per_page": 128,
+      "speculative_method": null,
+      "stride_alignment": null,
+      "v_head_dim": null,
+      "window_size": 8192
+    }
+  ],
+  "page_size": 128
+}

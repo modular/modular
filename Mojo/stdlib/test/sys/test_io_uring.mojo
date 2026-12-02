@@ -77,7 +77,7 @@ def test_setup_rejects_zero_entries() raises:
 
 
 def test_setup_rejects_unknown_flags() raises:
-    var params = io_uring_params(flags=UInt32.MAX)
+    var params = io_uring_params(flags=UInt32.max)
     assert_fails_with(io_uring_setup(ENTRIES, Pointer(to=params)), ErrNo.EINVAL)
 
 
@@ -90,7 +90,7 @@ def test_enter_with_nothing_to_do() raises:
 def test_enter_rejects_unknown_flags() raises:
     var fd = new_ring()
     assert_fails_with(
-        io_uring_enter(fd, 0, 0, UInt32.MAX, _null[NoneType], 0), ErrNo.EINVAL
+        io_uring_enter(fd, 0, 0, UInt32.max, _null[NoneType], 0), ErrNo.EINVAL
     )
     RawFileDescriptor(fd).close()
 

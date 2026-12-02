@@ -70,7 +70,7 @@ def _default_invariant[mut: Bool]() -> Bool:
 # ===----------------------------------------------------------------------=== #
 
 
-struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .GENERIC](
+struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .generic](
     Defaultable, Intable, TrivialRegisterPassable
 ):
     comptime _mlir_type = __mlir_type[
@@ -134,7 +134,7 @@ comptime MutPointer[
     T: AnyType,
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[T, origin, address_space=address_space]
 """A mutable pointer.
 
@@ -150,7 +150,7 @@ comptime ImmPointer[
     T: AnyType,
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[T, origin, address_space=address_space]
 """An immutable pointer.
 
@@ -168,7 +168,7 @@ comptime OptionalPointer[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[Pointer[T, origin, address_space=address_space]]
 """Deprecated: An optional (nullable) `Pointer`.
 
@@ -187,7 +187,7 @@ comptime OptionalMutPointer[
     T: AnyType,
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[MutPointer[T, origin, address_space=address_space]]
 """Deprecated: An optional (nullable) mutable `Pointer`.
 
@@ -205,7 +205,7 @@ comptime OptionalImmPointer[
     T: AnyType,
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[ImmPointer[T, origin, address_space=address_space]]
 """Deprecated: An optional (nullable) immutable `Pointer`.
 
@@ -222,7 +222,7 @@ comptime OpaquePointer[
     //,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[NoneType, origin, address_space=address_space]
 """An opaque pointer, equivalent to the C `(const) void*` type.
 
@@ -235,7 +235,7 @@ Parameters:
 comptime MutOpaquePointer[
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = OpaquePointer[origin, address_space=address_space]
 """A mutable opaque pointer, equivalent to the C `void*` type.
 
@@ -247,7 +247,7 @@ Parameters:
 comptime ImmOpaquePointer[
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = OpaquePointer[origin, address_space=address_space]
 """An immutable opaque pointer, equivalent to the C `const void*` type.
 
@@ -324,7 +324,7 @@ struct Pointer[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ](
     Comparable,
     DevicePassable,
@@ -464,7 +464,7 @@ struct Pointer[
         maybe_ptr = alloc(layout).unsafe_leak()
 
     # Unwrap the pointer only if it is present.
-    if case .Some(ptr) = maybe_ptr:
+    if case .some(ptr) = maybe_ptr:
         ptr.write(42)
         print(ptr[])  # => 42
         dealloc(
@@ -670,9 +670,12 @@ struct Pointer[
     # Operator dunders
     # ===-------------------------------------------------------------------===#
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __getitem__(self) -> ref[Self.origin, Self.address_space] Self.T:
+    def __getitem__(
+        self,
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Return a reference to the underlying data.
 
         Returns:
@@ -684,11 +687,12 @@ struct Pointer[
             ](self._mlir_value)
         )
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __getitem__[
         I: Indexer
-    ](self, *, unsafe_offset: I) -> ref[Self.origin, Self.address_space] Self.T:
+    ](self, *, unsafe_offset: I) -> ref[
+        Self.origin, Self.address_space
+    ] Self.T __accesses(none Self.origin):
         """Return a reference to the underlying data, offset by the given index.
 
         Parameters:
@@ -710,7 +714,6 @@ struct Pointer[
         """
         return self.unsafe_offset(unsafe_offset)[]
 
-    @__nested_origins_read_only
     @doc_hidden
     @inline(.nodebug)
     @deprecated(
@@ -718,7 +721,9 @@ struct Pointer[
     )
     def __getitem__[
         I: Indexer, //
-    ](self, offset: I) -> ref[Self.origin, Self.address_space] Self.T:
+    ](self, offset: I) -> ref[
+        Self.origin, Self.address_space
+    ] Self.T __accesses(none Self.origin):
         """Return a reference to the underlying data, offset by the given index.
 
         Parameters:
@@ -825,12 +830,11 @@ struct Pointer[
         return self.unsafe_offset(offset)
 
     @doc_hidden
-    @__nested_origins_read_only
     @inline(.always)
     def __sub__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Int:
+    ) -> Int __accesses(none Self.origin, none rhs.origin):
         """Returns the signed distance from `rhs` to `self` in elements of
         `T` (not bytes), such that `rhs.unsafe_offset(result)` produces a
         pointer equal to `self`.
@@ -872,13 +876,12 @@ struct Pointer[
         """
         return self.offset_from(rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
     def __eq__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if the two pointer addresses are equal.
 
         Args:
@@ -887,12 +890,11 @@ struct Pointer[
         Returns:
             True if the two pointer addresses are equal and False otherwise.
         """
-        return Int(self) == Int(rhs)
+        return self.__int__() == rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
-    def __eq__(self, rhs: Self) -> Bool:
+    def __eq__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if the two pointers are equal.
 
         Args:
@@ -901,15 +903,15 @@ struct Pointer[
         Returns:
             True if the two pointers are equal and False otherwise.
         """
-        return Int(self) == Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() == rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
     def __ne__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if the two pointers are not equal.
 
         Args:
@@ -920,10 +922,9 @@ struct Pointer[
         """
         return not (self == rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
-    def __ne__(self, rhs: Self) -> Bool:
+    def __ne__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if the two pointers are not equal.
 
         Args:
@@ -934,12 +935,11 @@ struct Pointer[
         """
         return not (self == rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __lt__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a lower address than rhs.
 
         Args:
@@ -948,11 +948,10 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) < Int(rhs)
+        return self.__int__() < rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __lt__(self, rhs: Self) -> Bool:
+    def __lt__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a lower address than rhs.
 
         Args:
@@ -961,14 +960,14 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) < Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() < rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __le__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a lower than or equal
            address than rhs.
 
@@ -978,11 +977,10 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) <= Int(rhs)
+        return self.__int__() <= rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __le__(self, rhs: Self) -> Bool:
+    def __le__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a lower than or equal
            address than rhs.
 
@@ -992,14 +990,14 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) <= Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() <= rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __gt__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a higher address than rhs.
 
         Args:
@@ -1009,11 +1007,10 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) > Int(rhs)
+        return self.__int__() > rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __gt__(self, rhs: Self) -> Bool:
+    def __gt__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a higher address than rhs.
 
         Args:
@@ -1023,14 +1020,14 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) > Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() > rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     def __ge__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
         """Returns True if this pointer represents a higher than or equal
            address than rhs.
 
@@ -1041,11 +1038,10 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) >= Int(rhs)
+        return self.__int__() >= rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __ge__(self, rhs: Self) -> Bool:
+    def __ge__(self, rhs: Self) -> Bool __accesses(none Self.origin):
         """Returns True if this pointer represents a higher than or equal
            address than rhs.
 
@@ -1056,7 +1052,8 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) >= Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() >= rhs.__int__()
 
     @always_inline("builtin")
     def __merge_with__[
@@ -1095,7 +1092,7 @@ struct Pointer[
         ...
 
     @inline(.always)
-    def __int__(self) -> Int:
+    def __int__(self) -> Int __accesses(none Self.origin):
         """Returns the pointer address as an integer.
 
         Returns:
@@ -1142,13 +1139,13 @@ struct Pointer[
                 Self,
                 Self._OriginCastType[MutAnyOrigin],
                 Self._OriginCastType[MutUntrackedOrigin],
-                Self._OriginCastType[ImmutAnyOrigin],
+                Self._OriginCastType[ImmAnyOrigin],
                 Self._OriginCastType[ImmUntrackedOrigin],
             ]().contains[U]()
         else:
             return TypeList.of[
                 Self,
-                Self._OriginCastType[ImmutAnyOrigin],
+                Self._OriginCastType[ImmAnyOrigin],
                 Self._OriginCastType[ImmUntrackedOrigin],
             ]().contains[U]()
 
@@ -1184,7 +1181,9 @@ struct Pointer[
     # ===-------------------------------------------------------------------===#
 
     @inline(.nodebug)
-    def unsafe_offset[I: Indexer](self, offset: I, /) -> Self:
+    def unsafe_offset[
+        I: Indexer
+    ](self, offset: I, /) -> Self __accesses(none Self.origin):
         """Return a pointer at an offset from the current one.
 
         Parameters:
@@ -1214,12 +1213,11 @@ struct Pointer[
     # NOTE: `__sub__` duplicates this docstring so LSP hover on the `-`
     # operator shows the same documentation. Sync any docstring change here
     # over to `__sub__`.
-    @__nested_origins_read_only
     @inline(.always)
     def offset_from(
         self,
         other: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Int:
+    ) -> Int __accesses(none Self.origin, none other.origin):
         """Returns the signed distance from `other` to `self` in elements of
         `T` (not bytes), such that `other.unsafe_offset(result)` produces a
         pointer equal to `self`.
@@ -1258,7 +1256,7 @@ struct Pointer[
         comptime assert (
             size_of[Self.T]() > 0
         ), "offset_from() requires a non-zero-sized pointee type"
-        var byte_diff = Int(self) - Int(other)
+        var byte_diff = self.__int__() - other.__int__()
         debug_assert(
             byte_diff % size_of[Self.T]() == 0,
             "pointer difference is not a multiple of the element size",
@@ -1415,7 +1413,9 @@ struct Pointer[
         volatile: Bool = False,
         invariant: Bool = _default_invariant[Self.mut](),
         non_temporal: Bool = False,
-    ](self: Pointer[Scalar[dtype], ...]) -> SIMD[dtype, width]:
+    ](self: Pointer[Scalar[dtype], ...]) -> SIMD[dtype, width] __accesses(
+        imm self.origin
+    ):
         """Loads `width` elements from the value the pointer points to.
 
         Use `alignment` to specify minimal known alignment in bytes; pass a
@@ -1527,7 +1527,9 @@ struct Pointer[
         volatile: Bool = False,
         invariant: Bool = _default_invariant[Self.mut](),
         non_temporal: Bool = False,
-    ](self: Pointer[Scalar[dtype], ...], offset: Scalar) -> SIMD[dtype, width]:
+    ](self: Pointer[Scalar[dtype], ...], offset: Scalar) -> SIMD[
+        dtype, width
+    ] __accesses(imm self.origin):
         """Loads the value the pointer points to with the given offset.
 
         Constraints:
@@ -1577,7 +1579,9 @@ struct Pointer[
         volatile: Bool = False,
         invariant: Bool = _default_invariant[Self.mut](),
         non_temporal: Bool = False,
-    ](self: Pointer[Scalar[dtype], ...], offset: I) -> SIMD[dtype, width]:
+    ](self: Pointer[Scalar[dtype], ...], offset: I) -> SIMD[
+        dtype, width
+    ] __accesses(imm self.origin):
         """Loads the value the pointer points to with the given offset.
 
         Constraints:
@@ -1916,7 +1920,7 @@ struct Pointer[
         ), "alignment must be a power of two integer value"
 
         comptime if not CurrentPlugin.has_generic_address_space or (
-            Self.address_space != .GENERIC and Self.address_space != .GLOBAL
+            Self.address_space != .generic and Self.address_space != .global
         ):
             # The vector path below rebuilds lane pointers from `Int(self)`,
             # which loses the address space, so load through `self` instead.
@@ -1997,7 +2001,7 @@ struct Pointer[
         ), "alignment must be a power of two integer value"
 
         comptime if not CurrentPlugin.has_generic_address_space or (
-            Self.address_space != .GENERIC and Self.address_space != .GLOBAL
+            Self.address_space != .generic and Self.address_space != .global
         ):
             # `Int(self)` on a shared or local pointer is an offset into its
             # window, not a generic address; see `unsafe_gather`.
@@ -2024,7 +2028,9 @@ struct Pointer[
     @stable(since="1.3")
     def unsafe_bitcast[
         U: AnyType, /
-    ](self) -> Pointer[U, Self.origin, address_space=Self.address_space]:
+    ](self) -> Pointer[
+        U, Self.origin, address_space=Self.address_space
+    ] __accesses(none Self.origin):
         """Bitcasts a Pointer to a different type.
 
         Parameters:
@@ -2089,7 +2095,7 @@ struct Pointer[
     @always_inline("builtin")
     def unsafe_origin_cast[
         target_origin: Origin[mut=Self.mut]
-    ](self) -> Self._OriginCastType[target_origin]:
+    ](self) -> Self._OriginCastType[target_origin] __accesses(none Self.origin):
         """Changes the origin of a pointer.
 
         Parameters:
@@ -2187,7 +2193,7 @@ struct Pointer[
         self,
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Deinitable)
     ):
         """Destroys the pointed-to value.
@@ -2206,13 +2212,13 @@ struct Pointer[
           Calling this on a pointer to uninitialized memory is undefined
           behavior.
         """
-        var this = self.unsafe_address_space_cast[.GENERIC]()
+        var this = self.unsafe_address_space_cast[.generic]()
         _ = __get_address_as_owned_value(this._mlir_value)
 
     @inline(.always)
     def unsafe_deinit_pointee_with(
         self, deinit_func: Some[def(var Self.T)], /
-    ) where Self.mut and Self.address_space == .GENERIC:
+    ) where Self.mut and Self.address_space == .generic:
         """Destroys the pointed-to value using a user-provided deinitializer
         function.
 
@@ -2233,7 +2239,7 @@ struct Pointer[
           `Self.T`. Calling this on a pointer to uninitialized memory
           is undefined behavior.
         """
-        var this = self.unsafe_address_space_cast[.GENERIC]()
+        var this = self.unsafe_address_space_cast[.generic]()
         deinit_func(__get_address_as_owned_value(this._mlir_value))
 
     @inline(.always)
@@ -2241,7 +2247,7 @@ struct Pointer[
         self,
     ) -> Self.T where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
         """Move the value at the pointer out, leaving it uninitialized.
@@ -2265,7 +2271,7 @@ struct Pointer[
           `unsafe_write()` method.
         """
         return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         )
 
     @inline(.always)
@@ -2273,7 +2279,7 @@ struct Pointer[
         self,
         *,
         init_with: Some[def() -> Self.T],
-    ) where Self.mut and Self.address_space == .GENERIC:
+    ) where Self.mut and Self.address_space == .generic:
         """Initializes the pointee in place using the value returned by `f`.
 
         The value returned by `init_with` is constructed directly into the pointer's
@@ -2308,7 +2314,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         ) = init_with()
 
     @__allow_legacy_custom_self_type
@@ -2352,7 +2358,7 @@ struct Pointer[
         self, var value: Self.T, /
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
         """Write `value` into the pointer location, moving from `value`.
@@ -2389,7 +2395,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         ) = (value^)
 
     @inline(.always)
@@ -2397,7 +2403,7 @@ struct Pointer[
         self, *, copy: Self.T
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Copyable)
     ):
         """Write a copy of `copy` into the pointer location.
@@ -2421,7 +2427,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         ) = copy.copy()
 
     @inline(.always)
@@ -2429,7 +2435,7 @@ struct Pointer[
         self, src: Pointer[Self.T, _]
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and type_of(src).mut
         and conforms_to(Self.T, Movable)
     ):
@@ -2487,5 +2493,5 @@ struct Pointer[
             src: Source pointer that the value will be moved from.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         ) = __get_address_as_owned_value(src._mlir_value)

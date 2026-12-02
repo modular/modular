@@ -603,7 +603,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     ) -> TileTensor[
         Self.config.dtype,
         Self._KvPerTileLayoutT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=k_t.Engine,
     ]:
         """Builds the per-tile K gmem TileTensor at `(batch, t*KV_BLOCK,
@@ -626,7 +626,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             TileTensor[
                 Self.config.dtype,
                 Self._KvPerTileLayoutT,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=k_t.Engine,
             ]
         ](
@@ -655,7 +655,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     ) -> TileTensor[
         Self.config.dtype,
         Self._KvPerTileLayoutT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=v_t.Engine,
     ]:
         """Builds the per-tile V gmem TileTensor (see `_make_k_tile`).
@@ -671,7 +671,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             TileTensor[
                 Self.config.dtype,
                 Self._KvPerTileLayoutT,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=v_t.Engine,
             ]
         ](
@@ -1334,7 +1334,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         ragged: Bool = False,
         sink: Bool = False,
     ](
-        q: TileTensor[q_dtype, q_layout, ImmutAnyOrigin, Engine=q_engine],
+        q: TileTensor[q_dtype, q_layout, ImmAnyOrigin, Engine=q_engine],
         k: k_t,
         v: v_t,
         o: TileTensor[output_dtype, o_layout, MutAnyOrigin, Engine=o_engine],
@@ -1342,7 +1342,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         scale: Float32,
         num_keys: Int32,
         start_pos: Int32,
-        sink_weights_ptr: ImmPointer[Scalar[q_dtype], ImmutAnyOrigin],
+        sink_weights_ptr: ImmPointer[Scalar[q_dtype], ImmAnyOrigin],
     ):
         """Multi-block 8-warp MHA forward (inference-only).
 
@@ -1432,7 +1432,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         ), "MhaPrefillV2.run: `o.dtype` must equal `config.output_dtype`"
         var q_bf16 = rebind[
             TileTensor[
-                Self.config.dtype, q_layout, ImmutAnyOrigin, Engine=q_engine
+                Self.config.dtype, q_layout, ImmAnyOrigin, Engine=q_engine
             ]
         ](q)
         # `seq_len` from the layout's runtime dim and `num_tiles` from
@@ -2250,15 +2250,15 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         cross_attention: Bool = False,
         sink: Bool = False,
     ](
-        q_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+        q_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
         k: k_t,
         v: v_t,
         output_ptr: MutPointer[Scalar[output_dtype], MutAnyOrigin],
         mask_functor: mask_t,
         scale: Float32,
-        input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
-        kv_input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
-        sink_weights_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+        input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
+        kv_input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
+        sink_weights_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
     ):
         """Ragged-batch GPU kernel entry: per-sequence setup + `run`.
 
@@ -2397,20 +2397,20 @@ def mha_prefill_v2_ragged[
         DeviceContext[].target.default_compile_options()
     ),
 ](
-    q_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_dtype], MutAnyOrigin],
     mask_functor: mask_t,
     scale: Float32,
-    input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
-    kv_input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
+    input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
+    kv_input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
     max_prompt_len: Int,
     batch_size: Int,
     ctx: DeviceContext,
-    sink_weights_ptr: ImmPointer[
-        Scalar[qkv_dtype], ImmutAnyOrigin
-    ] = ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin].unsafe_dangling(),
+    sink_weights_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin] = ImmPointer[
+        Scalar[qkv_dtype], ImmAnyOrigin
+    ].unsafe_dangling(),
 ) raises:
     """Host launcher for ragged `MhaPrefillV2` prefill.
 
@@ -2526,8 +2526,8 @@ def mha_prefill_v2[
     num_keys: Int,
     start_pos: Int,
     ctx: DeviceContext,
-    sink_weights_ptr: ImmPointer[Scalar[q.dtype], ImmutAnyOrigin] = ImmPointer[
-        Scalar[q.dtype], ImmutAnyOrigin
+    sink_weights_ptr: ImmPointer[Scalar[q.dtype], ImmAnyOrigin] = ImmPointer[
+        Scalar[q.dtype], ImmAnyOrigin
     ].unsafe_dangling(),
 ) raises:
     """Host launcher for `MhaPrefillV2`.

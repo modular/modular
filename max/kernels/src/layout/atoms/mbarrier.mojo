@@ -42,7 +42,7 @@ from max.gpu.sync import (
 comptime _SUSPEND_HINT_NS = 10_000_000
 
 comptime MBarrierRef[origin: MutOrigin] = Pointer[
-    SharedMemBarrier, origin, address_space=.SHARED
+    SharedMemBarrier, origin, address_space=.shared
 ]
 """An mbarrier in shared memory, of `origin`.
 

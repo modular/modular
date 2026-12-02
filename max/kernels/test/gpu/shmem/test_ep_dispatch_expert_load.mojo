@@ -125,7 +125,7 @@ def test_expert_load[
     )
     var layer_idx_buf = ctx.enqueue_create_buffer[.int32](1)
 
-    ctx.enqueue_memset(recv_count_buf, UInt64.MAX_FINITE)
+    ctx.enqueue_memset(recv_count_buf, UInt64.max_finite)
     ctx.enqueue_memset(atomic_counter, Int32(0))
     ctx.enqueue_memset(tally_buf, tally_start)
 

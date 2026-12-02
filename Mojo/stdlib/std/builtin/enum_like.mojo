@@ -24,7 +24,7 @@ trait EnumLike:
 
     `__enum` declarations synthesize this conformance. Hand-written types
     (notably `Optional`) may also conform so pattern matching can treat their
-    alternatives as cases, such as `case .Some(x):` / `case .None:`.
+    alternatives as cases, such as `case .some(x):` / `case .none:`.
 
     By default, the declared alternatives cover every value. An open enum sets
     `_enum_is_exhaustive` to `False` when other values may exist. Each case's

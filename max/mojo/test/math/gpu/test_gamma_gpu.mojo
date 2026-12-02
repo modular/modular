@@ -60,7 +60,7 @@ def _gamma_ulp_distance[
     )
     # Subtract unsigned encodings only after excluding other classes and signs.
     var distance = max(got_bits, want_bits) - min(got_bits, want_bits)
-    assert_true(distance <= UInt64(Int.MAX), msg)
+    assert_true(distance <= UInt64(Int.max), msg)
     return Int(distance)
 
 

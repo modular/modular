@@ -18,13 +18,13 @@ This catches FFI signature mismatches, status code drift, and basic error
 handling paths.
 """
 
+from std.sys.info import CompilationTarget
 from std.os import getenv
 from std.memory import alloc
 from max._driver import Driver, copy, fill, set_memory
 from max._driver.max_license.hal.context import Context
 from max._driver.max_license.hal.device import (
     Device,
-    DeviceSpec,
     get_device_spec,
 )
 from max._driver.max_license.hal.queue import Queue
@@ -33,6 +33,7 @@ from max._driver.max_license.hal.event import Event, EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagV1,
     SupportsPeerAccessV1,
+    SupportsTraceCaptureV1,
 )
 from max._driver.max_license.hal.kernel_args import DenseArgPacker
 from max.gpu.host._launch_args import _IdentityWrapper
@@ -185,16 +186,16 @@ def _layout_kernel(
 
 
 def _pack[
-    spec: DeviceSpec,
+    target: CompilationTarget,
     declared: TypeList[Trait=AnyType, ...],
     HostArgs: TypeList[Trait=RegisterPassable, ...],
     //,
     kernel: def(*args: *declared) thin -> None,
     *Ts: AnyType,
 ](
-    context: Context[spec], *args: *Ts, host_args: Tuple[*HostArgs] = ()
+    context: Context[target], *args: *Ts, host_args: Tuple[*HostArgs] = ()
 ) raises -> DenseArgPacker.Packed[
-    spec, _IdentityWrapper, declared, Ts, HostArgs
+    target, _IdentityWrapper, declared, Ts, HostArgs
 ]:
     return DenseArgPacker.pack[_IdentityWrapper, declared](
         context, *args, host_args=host_args
@@ -256,9 +257,9 @@ def test_dense_arg_packer_refuses_other_context() raises:
     # was allocated from. The mock gives a device one context, so the other
     # context comes from a second device with the same spec.
     var driver = Driver.create(_get_plugin_spec())
-    comptime spec = get_device_spec[Int64(0)]()
-    var device = Device[spec]._create(driver[], Int64(0))
-    var other_device = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device = Device[target]._create(driver[], Int64(0))
+    var other_device = Device[target]._create(driver[], Int64(1))
     var ctx = device[].get_context()
     var other = other_device[].get_context()
     var buf = ctx[].alloc_sync(64)
@@ -294,7 +295,7 @@ def test_queue_native_handle() raises:
     var device = driver[].get_device[Int64(0)]()
     var ctx = device[].get_context()
     var queue = ctx[].create_queue()
-    if case .Some(handle) = queue[].native_handle():
+    if case .some(handle) = queue[].native_handle():
         assert_true(handle != 0)
     else:
         raise Error("queue has no native handle")
@@ -664,11 +665,11 @@ def test_unified_copy_inter_device_on_queue() raises:
     var driver = Driver.create(_get_plugin_spec())
     # Two devices sharing one arch spec but with different runtime ids — the
     # shape of same-arch multi-GPU (one target arch, several physical devices).
-    # The unified `copy` requires both operands to share a comptime device_spec,
+    # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()
@@ -707,11 +708,11 @@ def test_unified_copy_inter_device_free_function() raises:
     var driver = Driver.create(_get_plugin_spec())
     # Two devices sharing one arch spec but with different runtime ids — the
     # shape of same-arch multi-GPU (one target arch, several physical devices).
-    # The unified `copy` requires both operands to share a comptime device_spec,
+    # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()
@@ -749,11 +750,11 @@ def test_unified_copy_inter_device_dst_not_on_queue_raises() raises:
     var driver = Driver.create(_get_plugin_spec())
     # Two devices sharing one arch spec but with different runtime ids — the
     # shape of same-arch multi-GPU (one target arch, several physical devices).
-    # The unified `copy` requires both operands to share a comptime device_spec,
+    # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()  # device 0
@@ -778,9 +779,9 @@ def test_unified_copy_pinned_cross_device() raises:
     device allocated the pinned buffer — no same-device restriction applies.
     """
     var driver = Driver.create(_get_plugin_spec())
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
 
@@ -813,9 +814,9 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
     the pinned host operand may come from any device's context.
     """
     var driver = Driver.create(_get_plugin_spec())
-    comptime spec = get_device_spec[Int64(0)]()
-    var device0 = Device[spec]._create(driver[], Int64(0))
-    var device1 = Device[spec]._create(driver[], Int64(1))
+    comptime target = get_device_spec[Int64(0)]()
+    var device0 = Device[target]._create(driver[], Int64(0))
+    var device1 = Device[target]._create(driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue1 = ctx1[].create_queue()  # device 1
@@ -889,6 +890,37 @@ def test_completion_flag_absent() raises:
         print("extension set has no completion flags; nothing to load")
 
 
+def test_trace_capture_mock() raises:
+    var driver = Driver.create(_get_plugin_spec())
+    var dev0 = driver[].get_device_dynamic(Int64(0))
+    comptime Ext = type_of(dev0[].extensions())
+    comptime if conforms_to(Ext, SupportsTraceCaptureV1):
+        # The mock exports the capture group but refuses every capture.
+        ref ext = dev0[].extensions()
+        var raw = dev0[].raw_driver()
+        assert_true(ext.supports_trace_capture())
+        var ctx0 = dev0[].get_context()
+        # `assert_raises` does not catch the typed `HALError`.
+        var start_raised = False
+        try:
+            ext.start_trace_capture(raw[], ctx0[].handle(), "mock.gputrace")
+        except e:
+            start_raised = True
+            assert_equal(e.status, STATUS_UNSUPPORTED)
+            assert_true("failed to start trace capture" in e.message)
+        assert_true(start_raised)
+        var stop_raised = False
+        try:
+            ext.stop_trace_capture(raw[], ctx0[].handle())
+        except e:
+            stop_raised = True
+            assert_equal(e.status, STATUS_INVALID_ARG)
+            assert_true("failed to stop trace capture" in e.message)
+        assert_true(stop_raised)
+    else:
+        print("extension set has no trace capture; nothing to call")
+
+
 def main() raises:
     test_status_code_values()
 
@@ -930,3 +962,4 @@ def main() raises:
     test_unified_copy_pinned_cross_device_on_queue()
     test_peer_access_mock()
     test_completion_flag_absent()
+    test_trace_capture_mock()

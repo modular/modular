@@ -39,8 +39,13 @@ from max.nn.kv_cache import KVCacheInputsPerDevice, KVCacheParamInterface
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.data_parallel import (
+    DataParallelBatch,
+    gather_replica_rows,
+    replica_mapping,
+    split_replicas,
+)
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
-from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative.driver import (
     gather_variable_rows,
     gather_verify_prefix,
@@ -51,8 +56,6 @@ from max.tensor.sharding import (
     DeviceMapping,
     DeviceMesh,
     Replicated,
-    Sharded,
-    Unknown,
 )
 
 from ..deepseekV2_modulev3.layers.rotary_embedding import (
@@ -324,16 +327,10 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
             assert data_parallel_splits is not None
             assert input_row_offsets_i64 is not None
             assert self.mesh is not None
-            batch_placement = tuple(
-                Sharded(0) if name == DP else Replicated()
-                for name in self.mesh.axis_names
-            )
-            h, input_row_offsets = split_replicated_batch(
+            h, input_row_offsets = split_replicas(
                 h,
                 input_row_offsets,
-                input_row_offsets_i64,
-                data_parallel_splits,
-                DeviceMapping(self.mesh, batch_placement),
+                DataParallelBatch(input_row_offsets_i64, data_parallel_splits),
                 group_size=replica_size(self.mesh),
             )
 
@@ -410,7 +407,7 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
             if self.config.data_parallel_degree > 1 and (
                 self.mesh is None or replica_size(self.mesh) == 1
             ):
-                last_token_h = F.allgather(last_token_h, mesh_axis=DP)
+                last_token_h = gather_replica_rows(last_token_h)
             outputs.append(self._project(last_token_h))
         if self.return_logits is ReturnLogits.VARIABLE:
             outputs.extend(
@@ -688,13 +685,7 @@ def hisparse_inputs_from_values(
     assert mesh is not None
     # Mapped like the KV leaves: tensor-parallel devices stage the same
     # tables, and data-parallel replicas each stage their own rows'.
-    mapping = DeviceMapping(
-        mesh,
-        tuple(
-            Unknown() if name == DP else Replicated()
-            for name in mesh.axis_names
-        ),
-    )
+    mapping = replica_mapping(mesh)
     return HiSparseInputs(
         host_table=Tensor.from_shard_values(list(host_tables), mapping),
         hot_table=Tensor.from_shard_values(list(hot_tables), mapping),
@@ -752,13 +743,7 @@ class DeepseekV3_2(Module[..., ModuleV3Outputs]):
 
         # Replicas serve different requests, so their caches vary;
         # tensor-parallel devices all store the same latent cache.
-        kv_mapping = DeviceMapping(
-            mesh,
-            tuple(
-                Unknown() if name == DP else Replicated()
-                for name in mesh.axis_names
-            ),
-        )
+        kv_mapping = replica_mapping(mesh)
 
         def collection(name: str) -> PagedCacheValues:
             leaves = tree.leaves(kv_tree[name], leaf=KVCacheInputsPerDevice)
@@ -866,13 +851,7 @@ class DeepseekV3_2Decoder(
         assert isinstance(kv_tree, dict)
         # Replicas serve different requests, so their caches vary;
         # tensor-parallel devices all store the same latent cache.
-        kv_mapping = DeviceMapping(
-            mesh,
-            tuple(
-                Unknown() if name == DP else Replicated()
-                for name in mesh.axis_names
-            ),
-        )
+        kv_mapping = replica_mapping(mesh)
 
         def collection(name: str) -> PagedCacheValues:
             leaves = tree.leaves(kv_tree[name], leaf=KVCacheInputsPerDevice)

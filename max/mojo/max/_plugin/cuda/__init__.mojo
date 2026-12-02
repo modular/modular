@@ -83,13 +83,13 @@ struct CudaMaxPlugin(MaxPlugin):
     """Provides default MAX behavior for CUDA targets."""
 
     comptime name: __mlir_type.`!kgen.string` = _get_kgen_string["cuda"]()
-    comptime HookFor[target: CompilationTarget] = CudaMaxPluginHooks
+    comptime HookFor[target: CompilationTarget] = CudaMaxPluginHooks[target]
 
 
-struct CudaMaxPluginHooks(MaxPluginHooks):
+struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
     comptime warp_size = 32
 
-    comptime HalHooks = CudaHalPluginHooks
+    comptime HalHooks = CudaHalPluginHooks[Self.hooks_target]
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
     comptime syncwarp_fn: OptionalReg[_SyncwarpPluginHookFnType] = _syncwarp
     comptime async_copy_commit_group_fn: OptionalReg[

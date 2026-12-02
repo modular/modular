@@ -70,17 +70,17 @@ from structured_kernels.pipeline_backend import (
 )
 
 comptime LdsBytes = Pointer[
-    UInt8, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+    UInt8, MutUntrackedOrigin, address_space=AddressSpace.shared
 ]
 """An LDS slot, addressed in bytes."""
 
 comptime _GlobalPtr[dt: DType] = Pointer[
-    Scalar[dt], ImmUntrackedOrigin, address_space=AddressSpace.GLOBAL
+    Scalar[dt], ImmUntrackedOrigin, address_space=AddressSpace.global
 ]
 """Global, not generic: a generic access counts against both `vmcnt` and
 `lgkmcnt`, so every LDS wait would also drain the device loads."""
 comptime _MutGlobalPtr[dt: DType] = Pointer[
-    Scalar[dt], MutUntrackedOrigin, address_space=AddressSpace.GLOBAL
+    Scalar[dt], MutUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime _Frag[dt: DType] = SIMD[dt, 8]
 """The 16 bytes one lane of a 16x16x32 MFMA A or B fragment holds."""
@@ -595,7 +595,7 @@ def conv2d_staged_fprop_kernel[
     )
 
     var lds = external_memory[
-        UInt8, address_space=AddressSpace.SHARED, alignment=128
+        UInt8, address_space=AddressSpace.shared, alignment=128
     ]()
     var words_a = lds.unsafe_offset(config.words_offset()).unsafe_bitcast[
         Int64

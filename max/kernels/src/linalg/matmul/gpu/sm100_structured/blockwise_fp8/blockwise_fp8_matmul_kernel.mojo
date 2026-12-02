@@ -343,7 +343,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     comptime BScalesTile = TileTensor[
         Self.b_scales_type,
         Self.b_scales_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=Self.b_scales_engine,
     ]
 
@@ -910,7 +910,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         # ===== Shared Memory Setup =====
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 

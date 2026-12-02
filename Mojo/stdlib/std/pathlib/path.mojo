@@ -87,7 +87,7 @@ def _dir_of_current_file() raises -> Path:
 
 @inline(.never)
 def _dir_of_current_file_impl(file_name: StaticString) raises -> Path:
-    guard case .Some(i) = file_name.rfind(DIR_SEPARATOR) else:
+    guard case .some(i) = file_name.rfind(DIR_SEPARATOR) else:
         return Path(".")
     if i == 0:
         return Path(DIR_SEPARATOR)
@@ -548,10 +548,10 @@ struct Path(
         # count. For example /a/.foo's suffix is "" but /a/b.foo's suffix is
         # .foo.
         var start = 1
-        if case .Some(last_sep) = self.path.rfind(DIR_SEPARATOR):
+        if case .some(last_sep) = self.path.rfind(DIR_SEPARATOR):
             # +2 to skip both `DIR_SEPARATOR` and the first character.
             start = last_sep + 2
-        if case .Some(i) = self.path.rfind(".", start):
+        if case .some(i) = self.path.rfind(".", start):
             if 0 < i < (self.path.byte_length() - 1):
                 return String(self.path[byte=i:])
 

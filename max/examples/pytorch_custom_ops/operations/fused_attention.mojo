@@ -208,7 +208,7 @@ def fused_attention_cpu[
 
         comptime for tile_d in range(D // BD):
             var m_1 = stack_allocation[Q.dtype](row_major[BN]()).fill(
-                Scalar[Q.dtype].MIN
+                Scalar[Q.dtype].min
             )
 
             var l_1 = stack_allocation[Q.dtype](row_major[BN]()).fill(0)
@@ -290,7 +290,7 @@ def matmul[
         comptime N = rhs.static_shape[0]
         comptime K = lhs.static_shape[1]
 
-        var out_sram = stack_allocation[res.dtype, address_space=.SHARED](
+        var out_sram = stack_allocation[res.dtype, address_space=.shared](
             row_major[M, N]()
         )
 
@@ -300,7 +300,7 @@ def matmul[
 
         var mma_b_t = TensorCore[dtype, dtype, coord[M, N, BK], transpose_b]()
 
-        var c_reg = stack_allocation[dtype, address_space=.LOCAL](
+        var c_reg = stack_allocation[dtype, address_space=.local](
             mma_b_t.c_fragment_layout
         ).fill(0)
 
@@ -347,9 +347,9 @@ def fused_attention_kernel[
     BN: Int,
     BD: Int,
 ](
-    Q: TileTensor[q_dtype, q_layout, ImmutAnyOrigin],
-    K: TileTensor[k_dtype, k_layout, ImmutAnyOrigin],
-    V: TileTensor[v_dtype, v_layout, ImmutAnyOrigin],
+    Q: TileTensor[q_dtype, q_layout, ImmAnyOrigin],
+    K: TileTensor[k_dtype, k_layout, ImmAnyOrigin],
+    V: TileTensor[v_dtype, v_layout, ImmAnyOrigin],
     O: TileTensor[o_dtype, o_layout, MutAnyOrigin],
 ):
     comptime N = Q.static_shape[0]
@@ -358,7 +358,7 @@ def fused_attention_kernel[
     var Q_tile = Q.tile[BN, D](block_idx.y, 0)
 
     var m_1 = stack_allocation[q_dtype](row_major[BN]()).fill(
-        Scalar[q_dtype].MIN
+        Scalar[q_dtype].min
     )
     var l_1 = stack_allocation[q_dtype](row_major[BN]()).fill(0)
     var O_i = stack_allocation[q_dtype](row_major[BN, BD]()).fill(0)

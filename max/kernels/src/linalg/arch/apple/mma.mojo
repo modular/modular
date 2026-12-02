@@ -48,7 +48,7 @@ def _edge_masked_load4[
     threadgroup operand (e.g. the FP4 kernel's dequantized SMEM B tile) must
     use the threadgroup form or the load reads the wrong address space.
     """
-    comptime if address_space == AddressSpace.SHARED:
+    comptime if address_space == AddressSpace.shared:
         return smem_edge_masked_load[4](ptr, mask)
     else:
         return gmem_edge_masked_load[4](ptr, mask)

@@ -36,6 +36,7 @@ from max.nn.kv_cache import (
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
+from max.pipelines.lib.data_parallel import check_data_parallel_experts
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.pipeline_parallel import (
     PartitionSpec,
@@ -285,8 +286,9 @@ def check_replica_layout(
 
     Raises:
         NotImplementedError: If replicas of several devices run without
-            expert parallelism or with allreduce EP, or the DCP degree does
-            not divide the attention tensor-parallel degree.
+            expert parallelism, any data-parallel layout runs allreduce EP,
+            or the DCP degree does not divide the attention tensor-parallel
+            degree.
     """
     n_devices = len(runtime.mesh.devices)
     dp = max(1, runtime.data_parallel_degree)
@@ -296,9 +298,10 @@ def check_replica_layout(
             "tensor-parallel replicas on a (dp, tp) mesh, which needs expert "
             "parallelism; without it, use one replica per device."
         )
-    if 1 < dp < n_devices and (
-        runtime.ep_use_allreduce
-        or (runtime.ep is not None and runtime.ep.use_allreduce)
+    if (
+        1 < dp < n_devices
+        and runtime.ep is not None
+        and runtime.ep.use_allreduce
     ):
         raise NotImplementedError(
             f"data_parallel_degree={dp} over {n_devices} devices runs "
@@ -309,6 +312,7 @@ def check_replica_layout(
             "tp group. Turn off ep_use_allreduce, or use one replica per "
             "device."
         )
+    check_data_parallel_experts(dp, runtime.ep)
     attention_tp = n_devices // dp
     dcp = config.decode_context_parallel_degree
     if dcp > 1 and attention_tp % dcp:

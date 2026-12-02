@@ -453,6 +453,18 @@ filegroup(
     tags = [TOP_LEVEL_TAG],
 )
 
+# Opt-in accelerator backend support.
+# The value names which backend, so at most one is selected.
+# Gates its dialect registration and its third-party dependency edges,
+# so a default build neither fetches nor links them.
+# Each backend matches the value from its own plugin,
+# so no shared build file spells out the set.
+string_flag(
+    name = "accel_backend",
+    build_setting_default = "",
+    tags = [ALLOW_UNUSED_TAG],
+)
+
 # The gated accelerator backend lives outside this tree; nothing to link here.
 modular_cc_library(
     name = "accel_registration",

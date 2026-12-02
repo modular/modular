@@ -35,6 +35,7 @@
 
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <deque>
 
@@ -1627,6 +1628,11 @@ LogicalResult DeclResolver::resolve(ASTDecl &decl, DeclResolvedness howResolved,
     return failure();
   }
 
+  // Lazily resolved declarations, such as stdlib methods, need a fresh budget.
+  // Otherwise an expression just under the limit makes them report the error.
+  llvm::SaveAndRestore depth(shared.exprNestingDepth, 0u);
+  llvm::SaveAndRestore diagnosed(shared.exprTooDeepDiagnosed, false);
+
   // Handle decls that are loaded from bytecode. These decls are not parsed like
   // decls originating from source files.
   if (decl.loadedFromBytecode) {
@@ -1727,8 +1733,19 @@ LogicalResult DeclResolver::resolve(ASTDecl &decl, DeclResolvedness howResolved,
       completeModuleScope(decl);
   }
 
-  // If decl is busted, then return failure.
   declsCurrentlyProcessing.pop();
+  // A check can resolve more structs, which can hold back more checks, so each
+  // check leaves the queue before it runs.
+  while (!checksWaitingForStructs.empty() &&
+         llvm::none_of(declsCurrentlyProcessing.stack,
+                       llvm::IsaPred<StructASTDecl>)) {
+    llvm::unique_function<void()> check =
+        std::move(checksWaitingForStructs.front());
+    checksWaitingForStructs.pop_front();
+    check();
+  }
+
+  // If decl is busted, then return failure.
   return success(!decl.isErroneous());
 }
 

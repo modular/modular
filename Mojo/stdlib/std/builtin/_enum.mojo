@@ -119,9 +119,15 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
 
     comptime _Cases = TypeList[Trait=AnyType, Self.case_types]
 
-    comptime __del__is_trivial = Self._Cases.all[IsTriviallyDeinitable]()
-    comptime __copy_ctor_is_trivial = Self._Cases.all[IsTriviallyCopyable]()
-    comptime __move_ctor_is_trivial = Self._Cases.all[IsTriviallyMovable]()
+    comptime __unsafe_is_trivially_deinitable = Self._Cases.all[
+        IsTriviallyDeinitable
+    ]()
+    comptime __unsafe_is_trivially_copyable = Self._Cases.all[
+        IsTriviallyCopyable
+    ]()
+    comptime __unsafe_is_trivially_movable = Self._Cases.all[
+        IsTriviallyMovable
+    ]()
 
     comptime _mlir_type = __mlir_type[
         `!kgen.untagged_union<[rebind(:`,
@@ -153,7 +159,7 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
     def __init__(
         out self, *, copy: Self
     ) where Self._Cases.all_conforms_to[Copyable]():
-        comptime if Self.__copy_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_copyable:
             self.untagged_union = copy.untagged_union
             self.tag = copy.tag
             return
@@ -172,7 +178,7 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
     def __init__(
         out self, *, deinit move: Self
     ) where Self._Cases.all_conforms_to[Movable]():
-        comptime if Self.__move_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_movable:
             self.untagged_union = move.untagged_union
             self.tag = move.tag
             return

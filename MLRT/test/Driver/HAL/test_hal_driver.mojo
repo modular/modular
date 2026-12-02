@@ -125,7 +125,7 @@ def test_completion_flag_round_trip() raises:
     comptime Ext = type_of(dev[].extensions())
     comptime if conforms_to(Ext, SupportsCompletionFlagV1):
         ref ext = dev[].extensions()
-        guard case .Some(flags) = ext.completion_flag() else:
+        guard case .some(flags) = ext.completion_flag() else:
             raise Error("in-tree plugin lacks completion flags")
         var raw = dev[].raw_driver()
         var ctx = dev[].get_context()
@@ -147,12 +147,12 @@ def test_completion_flag_round_trip() raises:
         assert_equal(flags.load(raw[], flag), 5)
 
         comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
-            guard case .Some(reset) = ext.completion_flag_reset() else:
+            guard case .some(reset) = ext.completion_flag_reset() else:
                 raise Error("reset tier lacks the reset symbol")
             reset.reset(raw[], flag)
             assert_equal(flags.load(raw[], flag), 0)
         comptime if conforms_to(Ext, SupportsCompletionFlagAddressV1):
-            if case .Some(address) = ext.completion_flag_address():
+            if case .some(address) = ext.completion_flag_address():
                 assert_true(address.device_address(raw[], flag) != 0)
             else:
                 raise Error("address tier lacks the address symbol")

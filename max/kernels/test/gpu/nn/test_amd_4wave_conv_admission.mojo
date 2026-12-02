@@ -66,8 +66,8 @@ def run_row[
     var pads = (pad, pad)
 
     def run_views(
-        x: TileTensor[mut=True, D, address_space=.GENERIC, ...],
-        y: TileTensor[mut=True, D, address_space=.GENERIC, ...],
+        x: TileTensor[mut=True, D, address_space=.generic, ...],
+        y: TileTensor[mut=True, D, address_space=.generic, ...],
     ) raises {imm}:
         comptime if dynamic:
             comptime assert (

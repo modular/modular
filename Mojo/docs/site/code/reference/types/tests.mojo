@@ -63,24 +63,24 @@ def test_optional_or_else() raises:
 
 def test_optional_pattern_matching() raises:
     var maybe: Optional[Int] = 5
-    if case .Some(value) = maybe:
+    if case .some(value) = maybe:
         assert_equal(value, 5)
     else:
         raise Error("if case should match a present value")
 
     var label: String
     match maybe:
-        case .Some(value):
+        case .some(value):
             label = String(value)
-        case .None:
+        case .none:
             label = "none"
     assert_equal(label, "5")
 
     maybe = None
     match maybe:
-        case .Some(value):
+        case .some(value):
             label = String(value)
-        case .None:
+        case .none:
             label = "none"
     assert_equal(label, "none")
 

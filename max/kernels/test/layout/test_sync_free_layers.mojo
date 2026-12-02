@@ -150,10 +150,10 @@ def _assert_sync_free(asm: String, what: String) raises:
 
 
 def pointer_tileops_kernel(
-    dst: Pointer[Float32, MutUntrackedOrigin, address_space=.GLOBAL],
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL],
+    dst: Pointer[Float32, MutUntrackedOrigin, address_space=.global],
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global],
 ):
-    var regs = OwnedGPUTensor[.float32, .LOCAL](row_major[4, 8]())
+    var regs = OwnedGPUTensor[.float32, .local](row_major[4, 8]())
     tiled_load(
         PointerLoad[.float32, 4](),
         TileTensor(regs),
@@ -167,22 +167,22 @@ def pointer_tileops_kernel(
 
 
 def cp_async_atom_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
-    var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
+    var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     CpAsync[.float32, 16]()(
         TileTensor(smem), TileTensor(src, row_major[1, 4]())
     )
 
 
 def cp_async_bulk_atom_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
     # The test binary also elaborates kernels for the host, where the
     # instruction's sm_100 check fails.
     comptime if _is_sm_100x_or_newer():
-        var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 64]())
-        @__address_space(.SHARED)
+        var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 64]())
+        @__address_space(.shared)
         var barrier_storage = Array[SharedMemBarrier, 1](uninitialized=True)
         var barrier = barrier_storage.unsafe_ptr()
         CpAsyncBulk[.float32, 256, origin_of(barrier_storage)](barrier)(
@@ -196,7 +196,7 @@ def tmem_tileops_kernel(addr: UInt32):
         var tile = TileTensor[Engine=TMemEngine](
             TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
         )
-        var regs = OwnedGPUTensor[.float32, .LOCAL](row_major[1, 32]())
+        var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         tiled_load[threads=128](
             TMemLoad[.float32, 16](), TileTensor(regs), tile, Int(thread_idx.x)
         )
@@ -210,7 +210,7 @@ def tmem_load_waited_kernel(addr: UInt32):
         var tile = TileTensor[Engine=TMemEngine](
             TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
         )
-        var regs = OwnedGPUTensor[.float32, .LOCAL](row_major[1, 32]())
+        var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         comptime A = TMemLoad[.float32, 16]
         tiled_load[threads=128](A(), TileTensor(regs), tile, Int(thread_idx.x))
         wait_issues[A.AsyncEngine]()
@@ -221,45 +221,45 @@ def tmem_store_waited_kernel(addr: UInt32):
         var tile = TileTensor[Engine=TMemEngine](
             TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
         )
-        var regs = OwnedGPUTensor[.float32, .LOCAL](row_major[1, 32]())
+        var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         comptime A = TMemStore[.float32, 16]
         tiled_store[threads=128](A(), tile, TileTensor(regs), Int(thread_idx.x))
         A.AsyncEngine.Count.Wait()()
 
 
 def cp_async_committed_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
-    var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
+    var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     comptime A = CpAsync[.float32, 16]
     A()(TileTensor(smem), TileTensor(src, row_major[1, 4]()))
     commit_batch[A.AsyncEngine]()
 
 
 def cp_async_waited_all_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
-    var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
+    var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     comptime A = CpAsync[.float32, 16]
     A()(TileTensor(smem), TileTensor(src, row_major[1, 4]()))
     wait_batches[A.AsyncEngine]()
 
 
 def cp_async_waited_group_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
-    var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
+    var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     comptime A = CpAsync[.float32, 16]
     A()(TileTensor(smem), TileTensor(src, row_major[1, 4]()))
     wait_batches[A.AsyncEngine, 1]()
 
 
 def cp_async_sealed_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
     comptime if _is_sm_100x_or_newer():
-        var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
-        @__address_space(.SHARED)
+        var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
+        @__address_space(.shared)
         var barrier_storage = Array[SharedMemBarrier, 1](uninitialized=True)
         var barrier = barrier_storage.unsafe_ptr()
         comptime A = CpAsync[.float32, 16]
@@ -268,11 +268,11 @@ def cp_async_sealed_kernel(
 
 
 def cp_async_bulk_armed_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
     comptime if _is_sm_100x_or_newer():
-        var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 64]())
-        @__address_space(.SHARED)
+        var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 64]())
+        @__address_space(.shared)
         var barrier_storage = Array[SharedMemBarrier, 1](uninitialized=True)
         var barrier = barrier_storage.unsafe_ptr()
         comptime A = CpAsyncBulk[.float32, 256, origin_of(barrier_storage)]
@@ -281,11 +281,11 @@ def cp_async_bulk_armed_kernel(
 
 
 def cp_async_bulk_waited_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
 ):
     comptime if _is_sm_100x_or_newer():
-        var smem = OwnedGPUTensor[.float32, .SHARED](row_major[1, 64]())
-        @__address_space(.SHARED)
+        var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 64]())
+        @__address_space(.shared)
         var barrier_storage = Array[SharedMemBarrier, 1](uninitialized=True)
         var barrier = barrier_storage.unsafe_ptr()
         comptime A = CpAsyncBulk[.float32, 256, origin_of(barrier_storage)]
@@ -343,7 +343,7 @@ def _assert_caught[
 
 def _assert_caught_copy[
     kernel: def(
-        Pointer[Float32, ImmUntrackedOrigin, address_space=.GLOBAL]
+        Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
     ) thin -> None
 ](expected: SyncInstruction) raises:
     var found = _sync_issued(

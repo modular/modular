@@ -163,7 +163,9 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             note: Optional additional note to print.
         """
 
-        comptime note_text = String(" Note: ", note.or_else(""))
+        comptime note_text = note.map(
+            lambda (n: String) -> String: String(t" Note: {n}")
+        ).or_else("")
         comptime msg = "Current compilation target does not support"
         comptime op_text = String(
             " operation: ", operation.value(), "."
@@ -960,7 +962,7 @@ def platform_map[
     comptime target_value = macos if CompilationTarget.is_macos() else (
         linux if CompilationTarget.is_linux() else None
     )
-    comptime if case .Some(value) = target_value:
+    comptime if case .some(value) = target_value:
         return materialize[value]()
     else:
         CompilationTarget.unsupported_target_error[operation=operation]()
@@ -1766,7 +1768,7 @@ def _macos_version() raises -> Tuple[Int, Int, Int]:
     var minor = 0
     var patch = 0
 
-    if case .Some(dot) = osver.find("."):
+    if case .some(dot) = osver.find("."):
         major = Int(osver[byte=:dot])
         # TODO(MOCO-4373): split into two statements so the interior-origin
         # slice of `osver` is copied into a new String before `osver` is
@@ -1775,12 +1777,12 @@ def _macos_version() raises -> Tuple[Int, Int, Int]:
         var rest_major = String(osver[byte = dot + 1 :])
         osver = rest_major^
 
-    if case .Some(dot) = osver.find("."):
+    if case .some(dot) = osver.find("."):
         minor = Int(osver[byte=:dot])
         var rest_minor = String(osver[byte = dot + 1 :])
         osver = rest_minor^
 
-    if case .Some(dot) = osver.find("."):
+    if case .some(dot) = osver.find("."):
         patch = Int(osver[byte=:dot])
 
     return (major, minor, patch)

@@ -58,7 +58,7 @@ comptime target_regular = CompilationTarget[
 
 
 def _test_data_layout_llvm[emission_kind: StaticString]() raises:
-    def my_func(src: Pointer[Int32, ImmutAnyOrigin]):
+    def my_func(src: Pointer[Int32, ImmAnyOrigin]):
         return
 
     var target_short_llvm = compile_info[
@@ -85,8 +85,8 @@ def test_data_layout_llvm() raises:
 
 
 def test_data_layout_asm() raises:
-    def my_func(src: Pointer[Int32, ImmutAnyOrigin]):
-        var a = unsafe_stack_allocation[20, Int32, address_space=.SHARED]()
+    def my_func(src: Pointer[Int32, ImmAnyOrigin]):
+        var a = unsafe_stack_allocation[20, Int32, address_space=.shared]()
         a[unsafe_offset=thread_idx.x] = src[unsafe_offset=0]
         barrier()
 

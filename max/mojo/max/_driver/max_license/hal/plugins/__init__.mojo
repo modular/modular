@@ -352,7 +352,7 @@ struct HALFunction[
         var symbol = _resolve_hal_symbol(
             lib, get_static_string[Self.name](), so_path, Self.required
         )
-        if case .Some(address) = symbol:
+        if case .some(address) = symbol:
             self._f = Pointer(to=address).unsafe_bitcast[Self.fn_type]()[]
         else:
             self._f = None
@@ -436,7 +436,7 @@ struct RawPlugin(Movable):
             status == STATUS_SUCCESS
             and not HOST_DRIVER_VERSION.accepts(version)
         ):
-            if case .Some(d) = driver:
+            if case .some(d) = driver:
                 _ = self.base.destroy.get()(d)
             # A plugin built before the header required the write-back refuses
             # without one, which would otherwise read as the host's own
@@ -468,7 +468,7 @@ struct RawPlugin(Movable):
 
         if status != STATUS_SUCCESS:
             var detail = String("the plugin returned no handle to describe it")
-            if case .Some(d) = driver:
+            if case .some(d) = driver:
                 detail = self.status_message(d, status).message
                 _ = self.base.destroy.get()(d)
             raise HALError(
@@ -479,7 +479,7 @@ struct RawPlugin(Movable):
                 ),
             )
 
-        if case .Some(d) = driver:
+        if case .some(d) = driver:
             return d
         raise HALError(
             STATUS_BAD_DRIVER,

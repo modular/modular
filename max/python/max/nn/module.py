@@ -30,6 +30,7 @@ from max.nn._weight_utils import (
     load_checkpoint,
     name_weights,
     shard_checkpoint,
+    valued_parameters,
 )
 from max.tensor import Tensor, compilation
 from max.tensor.sharding import DeviceMapping, DeviceMesh, TensorLayout
@@ -788,7 +789,7 @@ class Module(Generic[_P, _R]):
         # the layout each checkpoint entry arrives in.
         registry = shard_checkpoint(
             declared,
-            dict(self.parameters) if weights is None else weights,
+            valued_parameters(self.parameters) if weights is None else weights,
             auto_cast=auto_cast,
         )
         staged = compilation.stage(

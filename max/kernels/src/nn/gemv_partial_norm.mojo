@@ -154,11 +154,9 @@ def gemv_partial_norm_kernel[
     unnormed_output: TileTensor[
         c_type, unnormed_layout, MutAnyOrigin, Engine=unnormed_engine
     ],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
-    gamma: TileTensor[
-        a_type, gamma_layout, ImmutAnyOrigin, Engine=gamma_engine
-    ],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
+    gamma: TileTensor[a_type, gamma_layout, ImmAnyOrigin, Engine=gamma_engine],
     finish_counter: MutPointer[Int32, MutAnyOrigin],
     trace_buf: TraceBufT,
     eps: Float32,
@@ -251,10 +249,10 @@ def gemv_partial_norm_kernel[
 
     var tile_w = tt_stack_allocation[
         dtype=b_type,
-        address_space=.LOCAL,
+        address_space=.local,
         alignment=simd_width * size_of[b_type](),
     ](row_major[tile_n, simd_width]())
-    var acc = tt_stack_allocation[dtype=accum_type, address_space=.LOCAL](
+    var acc = tt_stack_allocation[dtype=accum_type, address_space=.local](
         row_major[1, tile_n]()
     ).fill(0)
 
@@ -301,7 +299,7 @@ def gemv_partial_norm_kernel[
     comptime k_warp_num = num_threads // WARP_SIZE
     var wid = warp_id()
     var lid = lane_id()
-    var shmem = tt_stack_allocation[dtype=accum_type, address_space=.SHARED](
+    var shmem = tt_stack_allocation[dtype=accum_type, address_space=.shared](
         row_major[1, tile_n * k_warp_num]()
     )
 

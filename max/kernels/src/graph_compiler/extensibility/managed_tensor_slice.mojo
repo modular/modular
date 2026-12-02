@@ -50,6 +50,7 @@ from layout.coord import (
     ComptimeInt,
     _IntToComptimeInt,
     crd2idx,
+    DynamicCoord,
 )
 from layout.tile_io import TileCopier
 from layout.layout import Layout, TensorLayout, _RowMajor
@@ -225,7 +226,7 @@ def get_row_major_tensor_spec_static[
         rank: The tensor rank (must match `len(shape_dims)`).
         shape_dims: Compile-time integer dimensions of the tensor shape.
     """
-    return {align_of[dtype](), .GENERIC}
+    return {align_of[dtype](), .generic}
 
 
 def _get_unknown_tensor_spec[
@@ -235,7 +236,7 @@ def _get_unknown_tensor_spec[
     Returns a StaticTensorSpec with the specified type and rank with all
     fields dynamic or defaulted.
     """
-    return {1, .GENERIC}
+    return {1, .generic}
 
 
 # ===----------------------------------------------------------------------=== #
@@ -371,7 +372,7 @@ trait ComputeOutputFusionTile(TrivialRegisterPassable):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         val: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
@@ -401,7 +402,7 @@ trait OutputFusionTile(TrivialRegisterPassable):
         StoreCopier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         store_copier: StoreCopier,
         val: TileTensor[dtype, LayoutType, MutAnyOrigin],
@@ -424,7 +425,7 @@ trait ElementwiseFusionTile(TrivialRegisterPassable):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
@@ -1766,9 +1767,9 @@ struct ManagedTensorSlice[
         # Special case for NVidia GPU on shared memory.
         # We can do the offset computation in int32 instead.
         comptime if is_gpu() and Self.address_space in (
-            AddressSpace.SHARED,
-            AddressSpace.LOCAL,
-            AddressSpace.CONSTANT,
+            AddressSpace.shared,
+            AddressSpace.local,
+            AddressSpace.constant,
         ):
             var offset: Int32 = 0
 
@@ -1802,9 +1803,9 @@ struct ManagedTensorSlice[
         var strides = self.strides_coord()
 
         comptime if is_gpu() and Self.address_space in (
-            AddressSpace.SHARED,
-            AddressSpace.LOCAL,
-            AddressSpace.CONSTANT,
+            AddressSpace.shared,
+            AddressSpace.local,
+            AddressSpace.constant,
         ):
             return Int(crd2idx[out_type=.int32](index, shape, strides))
 

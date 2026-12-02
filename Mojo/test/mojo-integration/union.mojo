@@ -376,8 +376,8 @@ struct BitwiseTracked(ImplicitlyCopyable, Movable):
     """A payload that declares a trivial copy and move, so storage copies it
     bitwise and its constructors print only if storage calls them anyway."""
 
-    comptime __copy_ctor_is_trivial = True
-    comptime __move_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_copyable = True
+    comptime __unsafe_is_trivially_movable = True
 
     var id: Int
 
@@ -594,7 +594,7 @@ def classify(pair: Pair) -> String:
             return String("diagonal:", x)
         case .ints(x, _):
             return String("ints:", x)
-        case .maybe(.Some(x), n):
+        case .maybe(.some(x), n):
             return String("some:", x, ",", n)
         case .maybe(_, n):
             return String("none:", n)

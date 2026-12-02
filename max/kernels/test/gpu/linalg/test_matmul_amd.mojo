@@ -104,7 +104,7 @@ def test[
     ctx.enqueue_copy(b_device_buffer, b_host_ptr)
     ctx.enqueue_copy(c_device_buffer, c_host_ptr)
 
-    comptime if case .Some(cfg) = config:
+    comptime if case .some(cfg) = config:
         multistage_gemm[transpose_b=transpose_b, config=cfg](
             c_tensor,
             a_tensor.as_imm(),

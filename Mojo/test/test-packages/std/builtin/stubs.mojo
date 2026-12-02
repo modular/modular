@@ -109,6 +109,17 @@ struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
         ]
     ]()
 
+    comptime _get_element[index: Int] = Origin[
+        _mlir_origin=__mlir_attr[
+            `#lit.origin.element<`,
+            Self._mlir_origin,
+            `, `,
+            index.__mlir_index__(),
+            `> : `,
+            type_of(Self._mlir_origin),
+        ]
+    ]()
+
     comptime subtree = Origin[
         _mlir_origin=__mlir_attr[
             `#lit.origin.subtree<`,
@@ -903,7 +914,7 @@ trait Copyable(Movable):
     def copy(self) -> Self:
         return Self(copy=self)
 
-    comptime __copy_ctor_is_trivial: Bool
+    comptime __unsafe_is_trivially_copyable: Bool
 
 
 trait ImplicitlyCopyable(Copyable):
@@ -945,14 +956,14 @@ trait Movable:
     def __init__(out self, *, deinit move: Self):
         ...
 
-    comptime __move_ctor_is_trivial: Bool
+    comptime __unsafe_is_trivially_movable: Bool
 
 
 trait Deinitable:
     def __deinit__(deinit self, /):
         ...
 
-    comptime __del__is_trivial: Bool
+    comptime __unsafe_is_trivially_deinitable: Bool
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1377,16 +1388,16 @@ struct VariadicPack[
     ]
     var _value: Self._mlir_pack_type
 
-    # This disables nested origin exclusivity checking because it is taking a
-    # raw variadic pack which can have nested origins in it (which this does not
-    # dereference).
-    @__unsafe_nested_origins_read_only
-    def __init__(out self, value: Self._mlir_pack_type):
+    # The pack carries origins, but initialization only stores the pack itself;
+    # it does not access any of those origins.
+    def __init__(
+        out self, value: Self._mlir_pack_type
+    ) __accesses(none Self.origin):
         self._value = value
 
     def __getitem_param__[
         index: Int
-    ](self) -> ref[Self.origin] Self.element_types[index]:
+    ](self) -> ref[Self.origin._get_element[index]] Self.element_types[index]:
         while True:
             pass
 
@@ -1522,15 +1533,19 @@ struct Pointer[
     def unsafe_dangling() -> Self:
         return Self()
 
-    @__unsafe_nested_origins_read_only
-    def __getitem__(self) -> ref[Self.origin, Self.address_space] Self.T:
+    def __getitem__(
+        self,
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         while True:
             pass
 
-    @__unsafe_nested_origins_read_only
     def __getitem__(
         self, offset: Int
-    ) -> ref[Self.origin, Self.address_space] Self.T:
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         while True:
             pass
 
@@ -1616,11 +1631,10 @@ struct Pointer[
     ) -> Self._OriginCastType[Self.origin.unsafe_mut_cast[False]()]:
         return self.unsafe_mut_cast[False]()
 
-    @__unsafe_nested_origins_read_only
     @always_inline("nodebug")
     def __eq__(
         self, rhs: Pointer[Self.T, _, address_space=Self.address_space]
-    ) -> Bool:
+    ) -> Bool __accesses(none Self.origin):
         return True
 
     @always_inline("nodebug")
@@ -1664,7 +1678,9 @@ struct Tuple[*element_types: Movable](
     def __init__(out self, *, deinit move: Self):
         self._mlir_value = move._mlir_value
 
-    def __getitem_param__[i: Int](ref self) -> ref[self] Self.element_types[i]:
+    def __getitem_param__[
+        i: Int
+    ](ref self) -> ref[origin_of(self)._get_element[i]] Self.element_types[i]:
         while True:
             pass
 
@@ -1819,7 +1835,7 @@ struct Optional[T: Movable](
 
     # Enable pattern matching on Optional.
     comptime _enum_case_names = ParameterList.of[
-        "None".value, "Some".value
+        "none".value, "some".value
     ].values
     comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
         Tuple[], Tuple[Self.T]
@@ -1831,7 +1847,7 @@ struct Optional[T: Movable](
     def _unsafe_get_enum_payload[
         id: Int
     ](ref self) -> ref[self] TypeList[Self._enum_case_types]()[id]:
-        comptime assert id != 0, "cannot get payload for None case"
+        comptime assert id != 0, "cannot get payload for the none case"
         while True:
             pass
 

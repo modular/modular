@@ -186,7 +186,7 @@ def _fields_slot[
         var align = 1
         comptime for i in range(a_fields.length):
             comptime field = _declared_slot[a_fields[i], d_fields[i], target]()
-            comptime guard case .Some(slot) = field else:
+            comptime guard case .some(slot) = field else:
                 return None
             size = align_up(size, slot.align) + slot.size
             align = max(align, slot.align)
@@ -317,7 +317,7 @@ def check_encodable_argument[
     # The kernel reads the slot as `declared_arg_type`, but the bytes
     # written are `actual_arg_type.device_type`. Field-wise encodability
     # compares field types, not layouts, so check the layouts agree.
-    comptime if case .Some(declared) = declared_slot:
+    comptime if case .some(declared) = declared_slot:
         comptime host_args_hint = (
             ". If the argument's host bytes are already valid on the"
             " device, pass it via `host_args=` to skip encoding"

@@ -72,8 +72,8 @@ def _collection[
     KVCacheStaticParams(num_heads=1, head_size=HEAD_DIM, is_mla=True),
     page,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutUntrackedOrigin,
 ]:
     return PagedKVCacheCollection[
@@ -81,8 +81,8 @@ def _collection[
         KVCacheStaticParams(num_heads=1, head_size=HEAD_DIM, is_mla=True),
         page,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutUntrackedOrigin,
     ](
         TileTensor(

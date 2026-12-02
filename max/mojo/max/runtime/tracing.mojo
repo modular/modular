@@ -63,7 +63,7 @@ def get_safe_task_id(ctx: DeviceContext.Optional) -> OptionalReg[Int]:
         An `OptionalReg` containing the task ID if `ctx` is set and the
         underlying handle is valid, `None` otherwise.
     """
-    if case .Some(device_ctx) = ctx:
+    if case .some(device_ctx) = ctx:
         return get_safe_task_id(device_ctx)
     return None
 
@@ -268,7 +268,7 @@ def is_profiling_enabled[type: TraceCategory, level: TraceLevel]() -> Bool:
         return True
 
     comptime max_profiling_level = _build_info_asyncrt_max_profiling_level()
-    comptime if case .Some(max_level) = max_profiling_level:
+    comptime if case .some(max_level) = max_profiling_level:
         return level <= TraceLevel(
             (max_level >> (type.value * kProfilingTypeWidthBits))
             & ((1 << kProfilingTypeWidthBits) - 1)
@@ -828,7 +828,7 @@ struct Trace[
             self._name_value = _name_value^
             self.detail = detail
 
-            comptime if case .Some(target_name) = Self.target:
+            comptime if case .some(target_name) = Self.target:
                 if self.detail:
                     self.detail += ";"
                 self.detail += String("target=", target_name)
@@ -1024,7 +1024,7 @@ struct Trace[
             self.event_id = _time_trace_begin_detail(
                 self._name_value[StaticString], self.detail, self.parent_id
             )
-        elif case .Some(int_payload) = self.int_payload:
+        elif case .some(int_payload) = self.int_payload:
             # 2. If there is a task id, use the profiler API to create task:id
             #    labels without copying.
             self.event_id = _time_trace_begin_task(
@@ -1162,7 +1162,7 @@ struct Trace[
         Emit a log message for op tracing to stderr.
         """
         var detail = self.detail
-        if case .Some(int_payload) = self.int_payload:
+        if case .some(int_payload) = self.int_payload:
             detail += String(":", int_payload)
         log.info(
             op_name,

@@ -41,7 +41,7 @@ from std.math import align_up
 def _permute_filter_frsc_to_rscf_host[
     dtype: DType
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
     *,
     F: Int,

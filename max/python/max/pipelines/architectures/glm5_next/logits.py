@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The last-token gather and logits projection."""
+"""The logits projection over the last tokens."""
 
 from __future__ import annotations
 
@@ -18,30 +18,11 @@ from collections.abc import Callable
 
 from max import functional as F
 from max.dtype import DType
+from max.pipelines.lib.data_parallel import gather_last_tokens
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
 
 __all__ = ["gather_last_tokens", "project_to_logits"]
-
-
-def _last_tokens(h: Tensor, input_row_offsets: Tensor) -> Tensor:
-    """One device's last token of each request."""
-    return F.gather(h, input_row_offsets[1:] - 1, axis=0)
-
-
-def gather_last_tokens(h: Tensor, input_row_offsets: Tensor) -> Tensor:
-    """Gathers the last token of each request from the ragged batch, per shard.
-
-    Under data parallelism ``input_row_offsets`` is rebased into each replica's
-    local frame, so its values only address that replica's own rows; the gather
-    runs on each device's own rows, never through the auto-sharded
-    ``F.gather``.
-    """
-    if not h.is_distributed:
-        return _last_tokens(h, input_row_offsets)
-    return F.call_on_mesh(_last_tokens, h.mesh, out_specs=h.mapping)(
-        h, input_row_offsets
-    )
 
 
 def mask_padded_tail(

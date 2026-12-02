@@ -36,7 +36,7 @@ def static_index_kernel(
     src: Pointer[Float32, ImmUntrackedOrigin],
     dst: Pointer[Float32, MutUntrackedOrigin],
 ):
-    var owned = OwnedGPUTensor[.float32, .LOCAL](row_major[_ROWS, _COLS]())
+    var owned = OwnedGPUTensor[.float32, .local](row_major[_ROWS, _COLS]())
     var tile = TileTensor(owned)
     # Promotion needs constant offsets, and LLVM leaves runtime loops over
     # these extents rolled, so unroll at compile time.
@@ -54,7 +54,7 @@ def dynamic_index_kernel(
     dst: Pointer[Float32, MutUntrackedOrigin],
     row: Int,
 ):
-    var owned = OwnedGPUTensor[.float32, .LOCAL](row_major[_ROWS, _COLS]())
+    var owned = OwnedGPUTensor[.float32, .local](row_major[_ROWS, _COLS]())
     var tile = TileTensor(owned)
     for r in range(_ROWS):
         for c in range(_COLS):
