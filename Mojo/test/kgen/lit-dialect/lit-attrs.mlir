@@ -209,6 +209,16 @@ kgen.generator @lifetime_union<x: !lit.origin<false>, y: !lit.origin<false>>() {
                                :origin<false> #kgen.param.decl.ref<"x">>
         : !lit.origin<false>} : () -> ()
 
+  // CHECK-NEXT: "element_absorbed"() {a = #kgen.param.decl.ref<"x"> : !lit.origin<false>} : () -> ()
+  "element_absorbed"() {
+    a = #lit.origin.union<
+      :origin<false> #kgen.param.decl.ref<"x">,
+      :origin<false> #lit.origin.element<
+        #kgen.param.decl.ref<"x"> : !lit.origin<false>,
+        0 : index> : !lit.origin<false>>
+      : !lit.origin<false>
+  } : () -> ()
+
   // CHECK-NEXT: "e"() {a = #lit<origin.union <:origin<false> *[0,1], :origin<false> *[1,0]>> : !lit.origin<false>}
   "e"() {a = #lit.origin.union<:origin<false> #lit.implicit.origin.ref<1, 0>,
                                 :origin<false> #lit.implicit.origin.ref<0, 1>> : !lit.origin<false>} : () -> ()

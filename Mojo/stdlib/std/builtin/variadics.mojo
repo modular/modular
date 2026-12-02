@@ -1521,7 +1521,9 @@ struct VariadicPack[
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def __getitem_param__[index: Int](self) -> ref[Self.origin] Self.Ts[index]:
+    def __getitem_param__[
+        index: Int
+    ](self) -> ref[Self.origin._get_element[index]] Self.Ts[index]:
         """Return a reference to an element of the pack.
 
         Parameters:

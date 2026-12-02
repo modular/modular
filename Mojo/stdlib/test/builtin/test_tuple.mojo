@@ -35,6 +35,18 @@ from test_utils import (
 )
 
 
+def _increment_both(mut first: Int, mut second: Int):
+    first += 1
+    second += 2
+
+
+def test_tuple_elements_have_distinct_origins() raises:
+    var values = (10, 20)
+    _increment_both(values[0], values[1])
+    assert_equal(values[0], 11)
+    assert_equal(values[1], 22)
+
+
 def test_tuple_first_of() raises:
     var t = (1, String("two"), 3.0, 4)
 

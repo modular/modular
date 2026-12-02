@@ -21,6 +21,7 @@
 #include "Mojo/LITDialect/LITDialect.h"
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 #include "Mojo/POPDialect/POPAttrs.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -1070,6 +1071,10 @@ TypedAttr OriginType::getProjectionBase(TypedAttr origin) {
 /// `union(wider, mutcast(narrower, wider's mutability))` collapses to
 /// `wider`; this compares origin sets, not mutability.
 bool OriginType::covers(TypedAttr wider, TypedAttr narrower) {
+  // An enclosing origin covers projections derived from it.
+  if (isSpecializedOriginWithin(narrower, wider))
+    return true;
+
   // A member of a union is covered by it. Check this before canonicalizing,
   // which walks the whole union and is O(N^2) across the N upcasts of a large
   // variadic call.

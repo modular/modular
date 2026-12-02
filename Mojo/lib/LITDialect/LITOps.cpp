@@ -2765,7 +2765,9 @@ RefPackExtractOp::inferReturnTypes(MLIRContext *context,
   // type list.  Extract the element from the type list.
   auto typeAttr = ParamListGetAttr::get(refPackTy.getVariadic(), indexAttr);
   Type type = ParamType::get(typeAttr);
-  inferredReturnTypes.push_back(refPackTy.getElementRefTypeFor(type));
+  auto origin = OriginElementAttr::get(refPackTy.getOrigin(), indexAttr);
+  inferredReturnTypes.push_back(
+      RefType::get(type, origin, refPackTy.getAddressSpace()));
   return success();
 }
 

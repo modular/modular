@@ -54,9 +54,9 @@ trait __TupleLike:
 
     def __getitem_param__[
         idx: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self.__element_types]()[
-        idx
-    ]:
+    ](ref self) -> ref[origin_of(self)._get_element[idx]] TypeList[
+        Trait=AnyType, Self.__element_types
+    ]()[idx]:
         """Returns a reference to an element.
 
         Parameters:
@@ -411,7 +411,9 @@ struct Tuple[*Ts: AnyType](
         return Self.__len__()
 
     @inline(.nodebug)
-    def __getitem_param__[idx: Int](ref self) -> ref[self] Self.Ts[idx]:
+    def __getitem_param__[
+        idx: Int
+    ](ref self) -> ref[origin_of(self)._get_element[idx]] Self.Ts[idx]:
         """Get a reference to an element in the tuple.
 
         Parameters:
@@ -433,7 +435,9 @@ struct Tuple[*Ts: AnyType](
             index=idx.__mlir_index__(),
             _type=Pointer[Self.Ts[idx]]._mlir_type,
         ](storage_kgen_ptr)
-        return Pointer[_, origin_of(self)](_mlir_value=elt_kgen_ptr)[]
+        return Pointer[_, origin_of(self)._get_element[idx]](
+            _mlir_value=elt_kgen_ptr
+        )[]
 
     @inline(.nodebug)
     def __contains__[
@@ -479,7 +483,11 @@ struct Tuple[*Ts: AnyType](
         return -1
 
     @inline(.nodebug)
-    def first_of[T: AnyType](ref self) -> ref[self] T:
+    def first_of[
+        T: AnyType
+    ](ref self) -> ref[
+        origin_of(self)._get_element[Self._first_index_of[T]()]
+    ] T:
         """Get a reference to the first element whose type is `T`.
 
         The lookup is resolved at compile time, and it is a compile-time error

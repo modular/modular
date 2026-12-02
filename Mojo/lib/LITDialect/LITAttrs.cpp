@@ -373,6 +373,32 @@ TypedAttr OriginUnionAttr::get(ArrayRef<TypedAttr> operandsIn,
       subtreeOrigins.insert(subtree.getBase());
   }
 
+  // An indexed element is already covered when one of its enclosing
+  // projections is present. Keep field-only paths unchanged because their
+  // existing union representation is part of the field-sensitive model.
+  llvm::SmallPtrSet<Attribute, 4> strippedOperands;
+  for (TypedAttr operand : operandSet)
+    strippedOperands.insert(OriginType::stripMutCastAndRebind(operand));
+
+  SmallVector<TypedAttr> absorbedElements;
+  for (TypedAttr operand : operandSet) {
+    TypedAttr projection = OriginType::stripMutCastAndRebind(operand);
+    bool hasElement = false;
+    while (true) {
+      hasElement |= isa<OriginElementAttr>(projection);
+      TypedAttr base = OriginType::getProjectionBase(projection);
+      if (!base)
+        break;
+      projection = base;
+      if (hasElement && strippedOperands.contains(projection)) {
+        absorbedElements.push_back(operand);
+        break;
+      }
+    }
+  }
+  for (TypedAttr operand : absorbedElements)
+    operandSet.remove(operand);
+
   // If we have subtree origins, absorb operands that are already covered by a
   // wider subtree view and re-canonicalize.
   if (!subtreeOrigins.empty()) {
