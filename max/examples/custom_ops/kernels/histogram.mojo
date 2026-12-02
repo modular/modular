@@ -23,7 +23,6 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.sync import barrier
-from std.memory import unsafe_stack_allocation
 
 from extensibility import Input, Output, Tensor, TileTensorable
 from layout import TileTensor
@@ -70,9 +69,9 @@ def _histogram_gpu(
             return
 
         # Allocate shared memory for the histogram
-        var shared_mem = unsafe_stack_allocation[
-            bin_width, Int64, address_space=.shared
-        ]()
+        @__address_space(.shared)
+        var shared_mem_storage = Array[Int64, bin_width](uninitialized=True)
+        var shared_mem = shared_mem_storage.unsafe_ptr()
 
         # Initialize the shared memory to 0
         shared_mem[unsafe_offset=thread_idx.x] = 0

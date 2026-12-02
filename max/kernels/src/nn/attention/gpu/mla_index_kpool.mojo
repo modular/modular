@@ -32,7 +32,6 @@ job instead.
 """
 
 from std.math import ceildiv, exp, max
-from std.memory import unsafe_stack_allocation
 
 from internal_utils.fp8_utils import (
     cast_saturating,
@@ -1205,9 +1204,9 @@ def kpool_append_ragged_paged_knorm[
             # `pool_row`: one round of loads, where a serial walk over the
             # batch costs one dependent round per request.
             var pool_row = blk - batch_size
-            var owner = unsafe_stack_allocation[
-                2, Int32, address_space=.shared
-            ]()
+            @__address_space(.shared)
+            var owner_storage = Array[Int32, 2](uninitialized=True)
+            var owner = owner_storage.unsafe_ptr()
             if c == 0:
                 owner.unsafe_store(0, Int32(-1))
             barrier()
@@ -1263,9 +1262,11 @@ def kpool_append_ragged_paged_knorm[
 
         # Every return above is uniform across the block, so the whole block
         # reaches the barrier.
-        var normed = unsafe_stack_allocation[
-            kpool * head_dim, Scalar[dtype], address_space=.shared
-        ]()
+        @__address_space(.shared)
+        var normed_storage = Array[Scalar[dtype], kpool * head_dim](
+            uninitialized=True
+        )
+        var normed = normed_storage.unsafe_ptr()
         var lane = Int(lane_id())
         for m in range(c // WARP_SIZE, kpool, num_warps):
             if m >= ring_members:

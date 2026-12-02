@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory import stack_allocation
 from std.sys.intrinsics import prefetch
 
 from max.gpu.host import get_gpu_target
@@ -42,7 +41,9 @@ def do_prefetch_constant[
 def do_prefetch_stack[
     address_space: AddressSpace, origin: MutOrigin
 ](output: MutPointer[Float32, origin]):
-    var buffer = stack_allocation[4, Float32, address_space=address_space]()
+    @__address_space(address_space)
+    var buffer_storage = Array[Float32, 4](uninitialized=True)
+    var buffer = buffer_storage.unsafe_ptr()
     buffer[0] = output[0]
     prefetch(buffer)
     output[1] = buffer[0]

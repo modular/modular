@@ -57,7 +57,6 @@ from max.gpu.primitives.grid_controls import (
 )
 from std.math import ceildiv
 from std.math.uutils import udivmod
-from std.memory import stack_allocation
 from std.sys import size_of, get_defined_int
 from std.sys.info import is_apple_gpu
 from std.utils.coord import Coord, DynamicCoord, coord_to_index_list
@@ -375,7 +374,9 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
             _warp_shuffle_combine(state)
 
             comptime n_warps = Self.BLOCK_SIZE // WARP_SIZE
-            var shmem = stack_allocation[n_warps, S, address_space=.shared]()
+            @__address_space(.shared)
+            var shmem_storage = Array[S, n_warps](uninitialized=True)
+            var shmem = shmem_storage.unsafe_ptr()
             var w_idx = Int(warp_id())
             var l_idx = Int(lane_id())
 
@@ -410,9 +411,9 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
                 barrier()
         else:
             # Block-wide shmem tree: log2(BLOCK_SIZE) halving steps.
-            var shmem = stack_allocation[
-                Self.BLOCK_SIZE, S, address_space=.shared
-            ]()
+            @__address_space(.shared)
+            var shmem_storage = Array[S, Self.BLOCK_SIZE](uninitialized=True)
+            var shmem = shmem_storage.unsafe_ptr()
             var tid = thread_idx.x
             shmem[tid] = state
             barrier()
@@ -529,11 +530,11 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
         comptime if _state_fits_warp_shuffle[S]():
             _warp_shuffle_combine(state)
         else:
-            var shmem = stack_allocation[
-                Self.WARPS_PER_BLOCK * WARP_SIZE,
-                S,
-                address_space=.shared,
-            ]()
+            @__address_space(.shared)
+            var shmem_storage = Array[S, Self.WARPS_PER_BLOCK * WARP_SIZE](
+                uninitialized=True
+            )
+            var shmem = shmem_storage.unsafe_ptr()
             var warp_base = Int(warp_id()) * WARP_SIZE
             var lid = Int(lane_id())
             shmem[warp_base + lid] = state
@@ -856,7 +857,9 @@ def pjoin[
             var counter_ptr = ctx._counters_base.unsafe_offset(
                 Int(ctx._row_idx)
             )
-            var last_shmem = stack_allocation[1, Bool, address_space=.shared]()
+            @__address_space(.shared)
+            var last_shmem_storage = Array[Bool, 1](uninitialized=True)
+            var last_shmem = last_shmem_storage.unsafe_ptr()
             var tid_ = thread_idx.x
             if tid_ == 0:
                 ctx.row_partial[State.Single](Int(ctx._block_in_row))[0] = s

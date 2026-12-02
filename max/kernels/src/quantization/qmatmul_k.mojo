@@ -544,9 +544,10 @@ def _pack_block_Q6_K[
         == size_of[_block_Q6_K_packed[block_n]]()
     ), "packed block size should be multiple of the unpacked block size"
 
-    var q_bits_block_buf = unsafe_stack_allocation[
-        _block_QK_K.quantized_k * block_n, DType.uint8
-    ]()
+    var q_bits_block_storage = Array[UInt8, _block_QK_K.quantized_k * block_n](
+        uninitialized=True
+    )
+    var q_bits_block_buf = q_bits_block_storage.unsafe_ptr()
 
     for n in range(block_n):
         dst_ptr[].base_scales[n] = src_ptr[].base_scale
@@ -554,9 +555,10 @@ def _pack_block_Q6_K[
         for g in range(group_count):
             dst_ptr[].q_scales[g * block_n + n] = src_ptr[].q_scales[g]
 
-        var q_bits_column_buf = unsafe_stack_allocation[
-            _block_QK_K.quantized_k, DType.uint8
-        ]()
+        var q_bits_column_storage = Array[UInt8, _block_QK_K.quantized_k](
+            uninitialized=True
+        )
+        var q_bits_column_buf = q_bits_column_storage.unsafe_ptr()
 
         _expand_q_bits_lo[width=64](
             src_ptr[].q_bits_lo.unsafe_ptr(), q_bits_column_buf

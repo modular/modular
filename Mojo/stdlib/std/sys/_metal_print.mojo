@@ -21,13 +21,7 @@ sets it automatically.
 """
 
 from std.ffi import external_call
-from std.memory import (
-    unsafe_memcpy,
-    unsafe_memset,
-    Pointer,
-    MutUntrackedOrigin,
-    unsafe_stack_allocation,
-)
+from std.memory import unsafe_memcpy, unsafe_memset
 
 
 # Maximum bytes per os_log call (Metal os_log supports 64 %c arguments).
@@ -35,7 +29,7 @@ comptime _CHUNK_SIZE = 64
 
 
 @inline(.always)
-def _metal_os_log_chunk(data: Pointer[UInt8, MutUntrackedOrigin]):
+def _metal_os_log_chunk(data: MutPointer[UInt8, _]):
     """Emit a single 64-byte chunk via the os_log sentinel.
 
     The compiler's InstructionRewrite pass replaces this sentinel call
@@ -66,7 +60,8 @@ def _metal_print_write(text: StringSpan[_]):
     var offset = 0
     while offset < length:
         # Allocate a zero-initialized 64-byte buffer on the stack.
-        var chunk = unsafe_stack_allocation[_CHUNK_SIZE, UInt8]()
+        var chunk_storage = Array[UInt8, _CHUNK_SIZE](uninitialized=True)
+        var chunk = chunk_storage.unsafe_ptr()
         unsafe_memset(chunk, 0, _CHUNK_SIZE)
 
         # Copy up to 64 bytes from the source.

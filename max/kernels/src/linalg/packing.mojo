@@ -824,7 +824,8 @@ def _pack_b_ndbuffer_impl[
 
         comptime if use_apple_accelerate_lib[c_type, a_type, b_type]():
             comptime if not transposed:
-                var perm_ptr = unsafe_stack_allocation[2, Int]()
+                var perm_storage = Array[Int, 2](uninitialized=True)
+                var perm_ptr = perm_storage.unsafe_ptr()
                 perm_ptr[0] = 1
                 perm_ptr[1] = 0
 
