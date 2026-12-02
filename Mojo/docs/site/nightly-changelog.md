@@ -395,6 +395,13 @@ This version is still a work in progress.
   how many elements it yielded, e.g. `iter(my_list).count()`. It is O(n); an
   iterator that knows its remaining length can override it.
 
+- `Iterator` has new `fold()` and `reduce()` methods that consume the iterator
+  and combine its elements into one value. `fold()` starts from an initial
+  value, for example `iter(nums).fold(0, Int.__add__)`. `reduce()` starts
+  from the first element and returns `None` for an empty iterator. If the
+  combining function raises, the method propagates the error with its original
+  type; if it doesn't raise, neither does the method.
+
 - `List(length=, fill_with=)` and `Array(fill_with=)` now accept a function
   that raises. If it raises, the initializer destroys the elements it already
   wrote and propagates the error.
