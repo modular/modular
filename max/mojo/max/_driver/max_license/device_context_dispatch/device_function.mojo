@@ -123,7 +123,7 @@ trait _DispatchEnqueuer:
 
 
 @fieldwise_init
-struct _DeviceFunctionInner(Movable):
+struct _DeviceFunctionInner[target: CompilationTarget](Movable):
     """Wrapper around a HAL-loaded `FunctionHandle`.
 
     The function handle (and the `RuntimeBundle` defining it) is owned by the
@@ -132,7 +132,7 @@ struct _DeviceFunctionInner(Movable):
     """
 
     var _func_handle: FunctionHandle
-    var _context: Context[default_accelerator()]
+    var _context: Context[Self.target]
 
 
 @fieldwise_init
@@ -143,11 +143,10 @@ struct _HALDeviceFunction[
     func: def(*args: *declared_arg_types) thin -> ret_type,
     Wrapper: DeviceFunctionWrapper = _IdentityWrapper,
     *,
-    target: CompilationTarget = default_accelerator(),
+    target: CompilationTarget,
 ](ImplicitlyCopyable, Movable):
     """The state of a `DeviceFunction` on the HAL backend."""
 
-    comptime _target = default_accelerator()
     comptime _wrapped_func = Self.Wrapper.wrap[Self.func]
 
     # ===-------------------------------------------------------------------===#
@@ -155,11 +154,11 @@ struct _HALDeviceFunction[
     # ===-------------------------------------------------------------------===#
 
     var _ctx: DeviceContext.Unknown
-    var _inner: ArcPointer[_DeviceFunctionInner]
+    var _inner: ArcPointer[_DeviceFunctionInner[Self.target]]
     # The compilation result for `Self._wrapped_func`: its assembly and
     # linkage name.
     var _func_info: CompiledFunctionInfo[
-        type_of(Self._wrapped_func), Self._wrapped_func, Self._target
+        type_of(Self._wrapped_func), Self._wrapped_func, Self.target
     ]
 
 
@@ -291,7 +290,11 @@ struct DeviceFunction[
         )
         self._impl = Self._HAL(
             ctx.into_unknown_target(),
-            ArcPointer(_DeviceFunctionInner(func_handle, ctx._impl._context)),
+            ArcPointer(
+                _DeviceFunctionInner[Self.target](
+                    func_handle, ctx._impl._context
+                )
+            ),
             info,
         )
 
@@ -443,7 +446,7 @@ struct DeviceFunction[
         """
         comptime if (
             get_defined_bool["MAX_CHECK_PDL_WAIT", False]()
-            and Self._HAL._target.is_nvidia_gpu()
+            and Self.target.is_nvidia_gpu()
         ):
             for ref attribute in attributes:
                 # The value is a Boolean in the first word; a caller can pass
@@ -458,7 +461,7 @@ struct DeviceFunction[
                     var ptx = _compile_code[
                         Self._HAL._wrapped_func,
                         emission_kind="asm",
-                        target=Self._HAL._target,
+                        target=Self.target,
                     ]().asm
                     if "griddepcontrol.wait" not in ptx:
                         raise Error(

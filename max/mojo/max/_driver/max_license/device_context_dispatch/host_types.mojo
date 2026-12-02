@@ -96,7 +96,7 @@ struct _HALDeviceStream[target: CompilationTarget = default_accelerator()](
     the stream, and the HAL stream, which all copies share."""
 
     var _ctx: DeviceContext[Self.target]
-    var _stream: ArcPointer[Stream[default_accelerator()]]
+    var _stream: ArcPointer[Stream[Self.target]]
 
 
 struct DeviceStream[target: CompilationTarget = default_accelerator()](
@@ -213,7 +213,10 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "this stream is not on the HAL backend"
-        return self._impl._stream
+        # FIXME(DRIV-829): Return `Stream[Self.target]` and drop this rebind.
+        return rebind_var[ArcPointer[Stream[default_accelerator()]]](
+            self._impl._stream
+        )
 
     def _native_stream[
         origin: Origin, //

@@ -196,14 +196,18 @@ comptime _GPU_DRIVER = _Global["MODULAR_HAL_GPU_DRIVER", _load_gpu_driver]
 
 
 @fieldwise_init
-struct _CPUPlugin(Copyable, Movable):
+struct _CPUPlugin[target: CompilationTarget](
+    Copyable, Movable
+) where target.is_cpu():
     """The CPU plugin's driver and its device 0."""
 
     var driver: ArcPointer[Driver]
-    var device: _HALDevice[default_accelerator()]
+    var device: _HALDevice[Self.target]
 
 
-def _open_cpu_plugin() raises -> _CPUPlugin:
+def _open_cpu_plugin[
+    target: CompilationTarget
+]() raises -> _CPUPlugin[target] where target.is_cpu():
     """Loads the CPU plugin named by `MODULAR_DRIVER_PLUGINS` and opens device 0.
 
     Returns:
@@ -213,18 +217,20 @@ def _open_cpu_plugin() raises -> _CPUPlugin:
         If the plugin is not named, does not load, or has no device 0.
     """
     var driver = Driver.create(_plugin_spec_entry("cpu"))
-    var device = driver[].get_device[0]()
+    var device = driver[].get_device[0, target]()
     return _CPUPlugin(driver=driver^, device=device^)
 
 
-def _load_cpu_plugin() -> Optional[_CPUPlugin]:
+def _load_cpu_plugin[
+    target: CompilationTarget
+]() -> Optional[_CPUPlugin[target]] where target.is_cpu():
     """Opens the CPU plugin; the one-time initializer for `_CPU_PLUGIN`.
 
     It backs a `_Global` initializer, so it must not raise: a missing or
     unloadable plugin is reported as an empty `Optional`.
     """
     try:
-        return Optional(_open_cpu_plugin())
+        return Optional(_open_cpu_plugin[target]())
     except:
         return None
 
@@ -232,7 +238,9 @@ def _load_cpu_plugin() -> Optional[_CPUPlugin]:
 # CPU kernels create a CPU context per call (`sync_parallelize` does when it is
 # given none). Loading the plugin per context would put a `dlopen`, and a
 # symbol lookup per entry point and extension, on every CPU kernel launch.
-comptime _CPU_PLUGIN = _Global["MODULAR_HAL_CPU_PLUGIN", _load_cpu_plugin]
+comptime _CPU_PLUGIN[target: CompilationTarget] where target.is_cpu() = _Global[
+    "MODULAR_HAL_CPU_PLUGIN", _load_cpu_plugin[target]
+]
 
 
 def _accelerator_api_and_arch(device_id: Int) raises -> Tuple[String, String]:
@@ -425,7 +433,7 @@ def use_legacy_backend() -> Bool:
 
 
 @fieldwise_init
-struct _HALDeviceContext[target: CompilationTarget = default_accelerator()](
+struct _HALDeviceContext[target: CompilationTarget](
     ImplicitlyCopyable, RegisterPassable
 ):
     """The state of a `DeviceContext` on the HAL backend."""
@@ -433,20 +441,10 @@ struct _HALDeviceContext[target: CompilationTarget = default_accelerator()](
     comptime Unknown = _HALDeviceContext[CompilationTarget._unknown()]
     """DeviceContext type whose compilation target is not statically known."""
 
-    comptime device_spec = default_accelerator()
-    """The `CompilationTarget` of the build's accelerator, whatever
-    `Self.target` is.
-
-    This is always the accelerator, so a CPU context also gets the
-    accelerator plugin's hooks through it.
-
-    TODO: Remove this alias and use `Self.target` instead.
-    """
-
     var _driver: ArcPointer[Driver]
-    var _device: _HALDevice[Self.device_spec]
-    var _context: Context[Self.device_spec]
-    var _stream: ArcPointer[Stream[Self.device_spec]]
+    var _device: _HALDevice[Self.target]
+    var _context: Context[Self.target]
+    var _stream: ArcPointer[Stream[Self.target]]
 
 
 struct DeviceContext[target: CompilationTarget = default_accelerator()](
@@ -546,7 +544,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     """`GPUInfo` object for the default accelerator."""
 
     comptime _PluginExecutionConfigType: ExecutionConfig = MaxPluginForTarget[
-        Self._HAL.device_spec
+        Self.target
     ].HalHooks.ExecutionConfigType
     comptime _plugin_has_clusters = conforms_to(
         Self._PluginExecutionConfigType, ClusterExecutionConfig
@@ -673,7 +671,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 )
 
             var hal_driver: ArcPointer[Driver]
-            var hal_device: _HALDevice[default_accelerator()]
+            var hal_device: _HALDevice[Self.target]
             # `_api_matches_target` above pairs a CPU target with the "cpu" api,
             # so the branch is known at compile time. Choosing it here keeps
             # the accelerator path out of CPU-only code. The CPU branch also
@@ -682,10 +680,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             comptime if Self.target.is_cpu():
                 # `_open_cpu_plugin` only loads a plugin that satisfies "cpu",
                 # so the driver needs no api check here.
-                var maybe_plugin = _CPU_PLUGIN.get_or_create_ptr()
+                var maybe_plugin = _CPU_PLUGIN[Self.target].get_or_create_ptr()
                 guard case .some(plugin) = maybe_plugin[] else:
                     # The cached load drops its error; load again to raise it.
-                    _ = _open_cpu_plugin()
+                    _ = _open_cpu_plugin[Self.target]()
                     raise Error("failed to load the CPU plugin")
                 hal_driver = plugin.driver
                 hal_device = plugin.device
@@ -721,7 +719,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     )
                 # The spec stays id 0 for typing; the runtime id picks the
                 # device.
-                hal_device = hal_driver[].get_device_dynamic[0](
+                hal_device = hal_driver[].get_device_dynamic[0, Self.target](
                     Int64(device_id)
                 )
             var hal_context = hal_device[].get_context()
@@ -938,7 +936,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "this context is not on the HAL backend"
-        return self._impl._stream
+        # FIXME(DRIV-829): Return `Stream[Self.target]` and drop this rebind.
+        return rebind_var[ArcPointer[Stream[default_accelerator()]]](
+            self._impl._stream
+        )
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders
@@ -3458,8 +3459,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             LegacyDeviceContext[Self.target].enable_all_peer_access()
             return
 
-        comptime device_spec = _HALDeviceContext[Self.target].device_spec
-        comptime Ext = _HALDevice[device_spec].Extensions
+        comptime Ext = _HALDevice[Self.target].Extensions
         comptime if conforms_to(Ext, SupportsPeerAccessV1):
             var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
             guard case .some(driver) = maybe_driver[] else:
@@ -3470,10 +3470,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             var state = _PEER_STATE.get_or_create_ptr()
             if state[].all_enabled.load() != 0:
                 return
-            var contexts = List[Context[device_spec]]()
+            var contexts = List[Context[Self.target]]()
             for i in range(count):
                 # Matches `__init__`'s lookup, so the contexts are shared.
-                var device = driver[].get_device_dynamic[0](Int64(i))
+                var device = driver[].get_device_dynamic[0, Self.target](
+                    Int64(i)
+                )
                 # A non-vendor `.so` may lack the group; stay a no-op.
                 if not device[].extensions().supports_peer_access():
                     return
