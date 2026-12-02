@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 import std.os
+from std.io import IOError
 from std.os.path import exists
 from std.pathlib import Path
 
@@ -84,7 +85,7 @@ def _test_makedirs_and_removedirs(path: Path) raises:
     )
     std.os.makedirs(path, exist_ok=True)
     assert_true(exists(path))
-    with assert_raises():
+    with assert_raises[IOError]():
         std.os.makedirs(path)
     # Make sure this doesn't throw error
     std.os.makedirs(path, exist_ok=True)

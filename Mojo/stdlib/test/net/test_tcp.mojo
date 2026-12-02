@@ -161,9 +161,9 @@ def test_bind_address_in_use_raises() raises:
 
 def test_bind_wrong_version_raises() raises:
     # The error's kind varies by OS and sandbox.
-    with assert_raises():
+    with assert_raises[IOError]():
         TCPSocket.v4().bind(ipv6_loopback_addr())
-    with assert_raises():
+    with assert_raises[IOError]():
         TCPSocket.v6().bind(loopback_addr())
 
 
@@ -332,7 +332,7 @@ def test_connect_wrong_version_raises() raises:
     # A listener at the address, so the connect can only fail on the version.
     # The error's kind varies by OS and sandbox.
     var listener = TCPListener(bind=loopback_addr())
-    with assert_raises():
+    with assert_raises[IOError]():
         _ = TCPSocket.v6().connect(listener.local_addr())
     _ = listener^
 

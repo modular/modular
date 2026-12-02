@@ -1334,8 +1334,8 @@ def test_string_codepoints_iter() raises:
     assert_equal(iter.__next__(), Codepoint("a"))
     assert_equal(iter.__next__(), Codepoint("b"))
     assert_equal(iter.__next__(), Codepoint("c"))
-    with assert_raises():
-        _ = iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = iter.__next__()
 
 
 def test_string_char_slices_iter() raises:
@@ -1344,8 +1344,8 @@ def test_string_char_slices_iter() raises:
     assert_true(s0_iter.__next__() == "a")
     assert_true(s0_iter.__next__() == "b")
     assert_true(s0_iter.__next__() == "c")
-    with assert_raises():
-        _ = s0_iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = s0_iter.__next__()
 
     var vs = "123"
 

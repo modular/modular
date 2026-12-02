@@ -124,7 +124,7 @@ def start_connect(sock: Socket, addr: SocketAddr) raises:
     assert_not_equal(flags, -1)
     assert_not_equal(fcntl(sock.unsafe_fd(), F_SETFL, flags | O_NONBLOCK), -1)
     # The connect fails with `EINPROGRESS` while the connection is set up.
-    with assert_raises():
+    with assert_raises[IOError]():
         sock.connect(addr)
 
 

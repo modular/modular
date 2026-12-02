@@ -13,6 +13,7 @@
 
 from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
+from std.collections.optional import EmptyOptionalError
 from std.traits import (
     IsTriviallyCopyable,
     IsTriviallyDeinitable,
@@ -311,7 +312,7 @@ def test_optional_unwrap() raises:
     assert_true(a)
     assert_equal(123, a[])
     a = Optional[Int](None)
-    with assert_raises(contains="EmptyOptionalError"):
+    with assert_raises[EmptyOptionalError[Int]]():
         _ = a[]
 
 
@@ -328,8 +329,8 @@ def test_optional_iter() raises:
     assert_equal(it.bounds()[0], 1)
     assert_equal(it.bounds()[1].value(), 1)
     assert_equal(it.__next__(), 10)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var called = False
     var o2 = Optional(20)
@@ -343,8 +344,8 @@ def test_optional_iter_empty() raises:
     var it = o.__iter__()
     assert_equal(it.bounds()[0], 0)
     assert_equal(it.bounds()[1].value(), 0)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var called = False
     var o2 = Optional[Int](None)

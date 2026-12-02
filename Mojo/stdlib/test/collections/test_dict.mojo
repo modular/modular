@@ -60,11 +60,11 @@ def test_dict_lazy_allocation() raises:
     # Lookups on a lazy dict must not deref the dangling buffer.
     assert_false(1 in d)
     assert_false(d.find(1))
-    with assert_raises(contains="DictKeyError"):
+    with assert_raises[DictKeyError[Int]]():
         _ = d[1]
 
     # `pop(key)` raises `DictKeyError` on a lazy dict.
-    with assert_raises(contains="DictKeyError"):
+    with assert_raises[DictKeyError[Int]]():
         _ = d.pop(1)
 
     # `pop(key, default)` returns the default without allocating.
@@ -72,7 +72,7 @@ def test_dict_lazy_allocation() raises:
     assert_equal(d._reserved(), 0)
 
     # `popitem` raises `EmptyDictError` on a lazy dict.
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = d.popitem()
 
     # Iteration over a lazy dict yields nothing — no buffer dereference.
@@ -313,9 +313,9 @@ def test_pop_default() raises:
 def test_key_error() raises:
     var dict: Dict[String, Int] = {}
 
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = dict["a"]
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = dict.pop("a")
 
 
@@ -352,9 +352,9 @@ def test_iter() raises:
     _test_iter_bounds(dict.__iter__(), len(dict))
 
     var empty_dict: Dict[String, Int] = {}
-    with assert_raises():
+    with assert_raises[StopIteration]():
         var it = iter(empty_dict)
-        _ = it.__next__()  # raises StopIteration
+        _ = it.__next__()
 
 
 def test_iter_keys() raises:
@@ -428,12 +428,12 @@ def test_iter_take_items() raises:
     assert_equal(values, "abc")
     assert_equal(keys, 3)
     assert_equal(len(dict), 0)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         var it = dict.take_items()
-        _ = it.__next__()  # raises StopIteration
+        _ = it.__next__()
 
     for i in range(3):
-        with assert_raises(contains="KeyError"):
+        with assert_raises[DictKeyError[Int]]():
             _ = dict[i]
 
 
@@ -454,12 +454,12 @@ def test_iter_take_items_owned() raises:
     assert_equal(values, "abc")
     assert_equal(keys, 3)
     assert_equal(len(dict), 0)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         var it = dict.take_items()
-        _ = it.__next__()  # raises StopIteration
+        _ = it.__next__()
 
     for i in range(3):
-        with assert_raises(contains="KeyError"):
+        with assert_raises[DictKeyError[MoveOnly[Int]]]():
             _ = dict[MoveOnly(i)]
 
 
@@ -691,7 +691,7 @@ def _test_taking_owned_kwargs_dict(var **kwargs: Int) raises:
     assert_equal(sum, 17)
 
     assert_false(kwargs.find("salad").__bool__())
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = kwargs["salad"]
 
     kwargs["salad"] = 10
@@ -699,7 +699,7 @@ def _test_taking_owned_kwargs_dict(var **kwargs: Int) raises:
 
     assert_equal(kwargs.pop("fruit"), 8)
     assert_equal(kwargs.pop("fruit", 2), 2)
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = kwargs.pop("fruit")
 
     keys = String()
@@ -732,7 +732,7 @@ def test_string_dict_string_span_getitem() raises:
     assert_equal(kwargs[buffer[byte=0:5]], kwargs[String("fruit")])
 
     # A missing key still raises `DictKeyError`.
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = kwargs[StringSpan("salad")]
 
 
@@ -781,7 +781,7 @@ def test_dict_popitem() raises:
     assert_equal(item.key, "a")
     assert_equal(item.value, 1)
     assert_equal(len(dict), 0)
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = dict.popitem()
 
 
@@ -799,7 +799,7 @@ def test_dict_popitem_full_drain() raises:
         assert_equal(item.value, i * 10)
         assert_equal(len(dict), i)
 
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = dict.popitem()
 
     for i in range(32):
@@ -818,7 +818,7 @@ def test_dict_popitem_full_drain() raises:
     # A dict emptied by `pop` rather than `popitem` still reports empty.
     dict[1] = 1
     _ = dict.pop(1)
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = dict.popitem()
 
 
@@ -833,7 +833,7 @@ def test_pop_string_values() raises:
     assert_equal(dict.pop("max"), "engine")
     assert_equal(dict.pop("a"), "")
     assert_equal(dict.pop(""), "a")
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = dict.pop("absent")
 
 
@@ -948,7 +948,7 @@ def test_popitem_no_copies() raises:
     assert_equal(item.key, "a")
     assert_equal(item.value.copy_count, 0)
     assert_equal(len(dict), 0)
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = dict.popitem()
 
 
