@@ -1472,21 +1472,38 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
     OwnershipMarkConsumedOp::create(*emitter.builder, loc, rootRef);
   }
 
+  // Return the direct child of `ownerParent` containing `path`. Bindings below
+  // that child must be re-emitted from its independent owner after splitting
+  // the aggregate.
+  auto getDirectChild = [&](const PatternPath *path) {
+    while (path && path->parent != ownerParent)
+      path = path->parent;
+    return path;
+  };
+
   for (auto [childIndex, childPath] : llvm::enumerate(children)) {
-    auto binding =
-        llvm::find_if(bindings, [&](const PatternBoundName &binding) {
-          return binding.bindingKind == PatternDeclKind::kVar && binding.path &&
-                 binding.path->kind == childPath.kind &&
-                 binding.path->parent == ownerParent &&
-                 binding.path->index == childPath.index;
-        });
-    if (binding != bindings.end()) {
-      values[std::distance(bindings.begin(), binding)] =
-          ownedChildren[childIndex];
+    SmallVector<size_t, 2> childBindings;
+    for (auto [bindingIndex, binding] : llvm::enumerate(bindings)) {
+      const PatternPath *directChild = getDirectChild(binding.path);
+      if (binding.bindingKind == PatternDeclKind::kVar && directChild &&
+          directChild->kind == childPath.kind &&
+          directChild->index == childPath.index)
+        childBindings.push_back(bindingIndex);
+    }
+
+    // A binding of the whole child takes its independent RValue directly.
+    auto directBinding = llvm::find_if(childBindings, [&](size_t bindingIndex) {
+      return bindings[bindingIndex].path ==
+             getDirectChild(bindings[bindingIndex].path);
+    });
+    if (directBinding != childBindings.end()) {
+      values[*directBinding] = ownedChildren[childIndex];
       continue;
     }
-    // Keep unbound children live in a synthesized slot. Lifetime lowering will
-    // emit their destructors at the end of the successful arm.
+
+    // Keep unbound and partially bound children live in synthesized storage.
+    // Nested bindings must project from this new owner rather than the
+    // disarmed aggregate's storage.
     VarDeclOp cleanup = emitter.emitVarDecl("anonymous*", childPath.type, loc,
                                             VarDeclKind::Synthesized);
     if (!cleanup)
@@ -1494,6 +1511,24 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
     ExprDest cleanupDest(MLValue(cleanup), EC_MatchSubject);
     if (!emitter.emitCResult(ownedChildren[childIndex], expr, cleanupDest))
       return failure();
+
+    for (size_t bindingIndex : childBindings) {
+      const PatternBoundName &binding = bindings[bindingIndex];
+      const PatternPath *directChild = getDirectChild(binding.path);
+      assert(directChild && binding.path != directChild &&
+             "direct binding handled above");
+
+      // Discard projections memoized while testing the pattern, then re-emit
+      // the binding path from the independent child storage.
+      pathValues[directChild] = MLValue(cleanup);
+      for (const PatternPath *path = binding.path; path != directChild;
+           path = path->parent)
+        pathValues.erase(path);
+      CValue rebound = getPathValue(emitter, binding.path, binding.expr);
+      if (!rebound)
+        return failure();
+      values[bindingIndex] = rebound;
+    }
   }
   return success();
 }

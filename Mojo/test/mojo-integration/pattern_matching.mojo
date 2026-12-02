@@ -53,6 +53,29 @@ struct LifetimeTrackedPayload(Movable):
         print("lifetime deinit", self.value)
 
 
+struct NestedTrackedPayload(ImplicitlyCopyable, Movable):
+    var value: String
+
+    def __init__(out self, value: String):
+        self.value = value
+
+    def __init__(out self, *, copy: Self):
+        self.value = copy.value + "'"
+        print("nested copy", copy.value)
+
+    def __init__(out self, *, deinit move: Self):
+        self.value = move.value
+
+    def __deinit__(deinit self):
+        print("nested deinit", self.value)
+
+
+@fieldwise_init
+struct NestedTrackedBox(ImplicitlyCopyable, Movable):
+    var first: NestedTrackedPayload
+    var second: NestedTrackedPayload
+
+
 struct FirstError(Writable):
     def __init__(out self):
         pass
@@ -221,6 +244,16 @@ def match_owned_tuple_across_cases(id: Int, selector: Int):
             print("first tuple arm", payload.value)
         case (var payload, var value):
             print("second tuple arm", payload.value, value)
+
+
+# Regression test for MOCO-5462.
+def match_nested_binding_from_owned_tuple():
+    match (
+        NestedTrackedBox(NestedTrackedPayload("a"), NestedTrackedPayload("b")),
+        NestedTrackedPayload("c"),
+    ):
+        case (NestedTrackedBox(first=var value), var other):
+            print("nested arm", value.value, other.value)
 
 
 @no_inline
@@ -614,6 +647,13 @@ def test_optional():
     # CHECK: second tuple arm 92 7
     # CHECK-NEXT: lifetime deinit 92
     match_owned_tuple_across_cases(92, 7)
+
+    # CHECK-LABEL: == nested tuple binding lifetime
+    print("== nested tuple binding lifetime")
+    # CHECK-NOT: nested deinit a
+    # CHECK: nested copy a
+    # CHECK: nested arm a' c
+    match_nested_binding_from_owned_tuple()
 
     # CHECK: destructured-tuple-linear: 42
     print("destructured-tuple-linear:", take_destructured_linear_payload_pair())
