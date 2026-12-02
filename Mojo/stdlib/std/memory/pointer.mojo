@@ -2024,7 +2024,23 @@ struct Pointer[
     @__allow_legacy_custom_self_type
     @inline(.always)
     def unsafe_free(self: MutPointer[Self.T, ...]):
-        """Frees the memory referenced by the pointer."""
+        """Frees memory allocated with `unsafe_alloc()`.
+
+        Do not use this method to free storage allocated with `alloc()`.
+        Release that storage with `dealloc()`: pass the `Allocation`, or
+        rebuild one from a leaked pointer with
+        `ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(layout)`.
+
+        Safety:
+
+        - The pointer must be the address that `unsafe_alloc()` returned, not
+          an offset into that allocation, and must not have been freed
+          already.
+        - This method frees unconditionally. For a zero-sized `Self.T`,
+          `alloc()` returns a dangling sentinel that `dealloc()` never frees,
+          so calling this method on it is an invalid free.
+        - The pointer must not be read or written after this call.
+        """
         _free(self)
 
     @always_inline("builtin")
