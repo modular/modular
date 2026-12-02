@@ -416,7 +416,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         *Ts: DevicePassable
     ](
         self,
-        f: DeviceFunction,
+        f: DeviceFunction[target=Self.target, ...],
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
@@ -463,7 +463,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        _hal_enqueue_compiled[Self.target, "DeviceStream.enqueue_function"](
+        _hal_enqueue_compiled(
             self,
             f,
             *args,
@@ -530,7 +530,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
     ](
         self,
         execution_config: ExecutionConfigType,
-        f: DeviceFunction,
+        f: DeviceFunction[target=Self.target, ...],
         *args: *Ts,
         location: Optional[SourceLocation] = None,
     ) raises:
@@ -555,7 +555,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config is only available on a"
             " HAL DeviceStream"
         )
-        _hal_enqueue_compiled[Self.target, "DeviceStream.enqueue_function"](
+        _hal_enqueue_compiled(
             self,
             execution_config,
             f,
@@ -568,7 +568,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         *Ts: AnyType
     ](
         self,
-        f: DeviceExternalFunction,
+        f: DeviceExternalFunction[target=Self.target, ...],
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
@@ -602,7 +602,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
-        _hal_enqueue_external[Self.target, "DeviceStream.enqueue_function"](
+        _hal_enqueue_external["DeviceStream.enqueue_function"](
             self,
             f,
             *args,
@@ -623,7 +623,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
     ](
         self,
         execution_config: ExecutionConfigType,
-        f: DeviceExternalFunction,
+        f: DeviceExternalFunction[target=Self.target, ...],
         *args: *Ts,
         location: Optional[SourceLocation] = None,
     ) raises:
@@ -647,7 +647,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
-        _hal_enqueue_external[Self.target, "DeviceStream.enqueue_function"](
+        _hal_enqueue_external["DeviceStream.enqueue_function"](
             self,
             execution_config,
             f,

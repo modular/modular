@@ -51,8 +51,6 @@ def _check_grid_block_dims[
 def _hal_enqueue_compiled[
     E: _DispatchEnqueuer,
     //,
-    target: CompilationTarget,
-    func_name: StringLiteral,
     *Ts: DevicePassable,
 ](
     enqueuer: E,
@@ -85,8 +83,6 @@ def _hal_enqueue_compiled[
     E: _DispatchEnqueuer,
     ExecutionConfigType: ExecutionConfig,
     //,
-    target: CompilationTarget,
-    func_name: StringLiteral,
     *Ts: DevicePassable,
 ](
     enqueuer: E,
@@ -108,7 +104,6 @@ def _hal_enqueue_compiled[
 def _hal_enqueue_external[
     E: _DispatchEnqueuer,
     //,
-    target: CompilationTarget,
     func_name: StringLiteral,
     *Ts: AnyType,
 ](
@@ -147,7 +142,6 @@ def _hal_enqueue_external[
     E: _DispatchEnqueuer,
     ExecutionConfigType: GridBlockExecutionConfig,
     //,
-    target: CompilationTarget,
     func_name: StringLiteral,
     *Ts: AnyType,
 ](

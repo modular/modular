@@ -2419,7 +2419,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *Ts: AnyType
     ](
         self,
-        f: DeviceExternalFunction,
+        f: DeviceExternalFunction[target=Self.target, ...],
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
@@ -2502,7 +2502,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        _hal_enqueue_external[Self.target, "DeviceContext.enqueue_function"](
+        _hal_enqueue_external["DeviceContext.enqueue_function"](
             self,
             f,
             *args,
@@ -2601,7 +2601,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 )
             return
 
-        _hal_enqueue_compiled[Self.target, "DeviceContext.enqueue_function"](
+        _hal_enqueue_compiled(
             self,
             f,
             *args,
@@ -2665,7 +2665,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config is only available on a"
             " HAL DeviceContext"
         )
-        _hal_enqueue_compiled[Self.target, "DeviceContext.enqueue_function"](
+        _hal_enqueue_compiled(
             self,
             execution_config,
             f,
