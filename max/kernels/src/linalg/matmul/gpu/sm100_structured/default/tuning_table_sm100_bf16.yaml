@@ -1168,6 +1168,74 @@ params:
   NUM_ACCUM_PIPELINE_STAGES: 1
   NUM_CLC_PIPELINE_STAGES: 0
   NUM_PIPELINE_STAGES: 2
+# GLM-5.3-Flash's DP8 decoder (all 64 KDA and MLA heads on a GPU): the KDA
+# q/k/v/f_a/g_a/b projection (4096 -> 24896), MLA q_b + indexer wq_b
+# (1536 -> 20480) and the vocabulary-sharded LM head (4096 -> 19360) at MTP
+# verify and draft rows. The heuristic's tiles there need two waves; a
+# one-CTA unswapped tile over every token row runs in one wave (142, 143 and
+# 135 CTAs). K order is unchanged, so the output is bit-identical.
+- <<: *defaults
+  M: 49
+  M_END: 81
+  N: 24896
+  K: 4096
+  MMA_M: 128
+  MMA_N: 176
+  CTA_GROUP: 1
+  CLUSTER_X: 1
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  NUM_ACCUM_PIPELINE_STAGES: 1
+  NUM_CLC_PIPELINE_STAGES: 0
+- <<: *defaults
+  M: 48
+  M_END: 129
+  N: 20480
+  K: 1536
+  MMA_M: 128
+  MMA_N: 144
+  CTA_GROUP: 1
+  CLUSTER_X: 1
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  NUM_ACCUM_PIPELINE_STAGES: 1
+  NUM_CLC_PIPELINE_STAGES: 0
+- <<: *defaults
+  M: 32
+  M_END: 72
+  N: 19360
+  K: 4096
+  MMA_M: 128
+  MMA_N: 144
+  CTA_GROUP: 1
+  CLUSTER_X: 1
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  NUM_ACCUM_PIPELINE_STAGES: 1
+  NUM_CLC_PIPELINE_STAGES: 0
+# GLM-5.3-Flash's DP8 KDA gate up-projections (f_b and g_b: 128 -> 8192, each
+# with a fused elementwise epilogue) at 79-88 verify rows: K is two k-tiles,
+# so a two-stage ring with an unswapped 2-CTA tile over every token row
+# beats the heuristic's swapped tiles with 14- or 16-stage rings.
+# Bit-identical.
+- <<: *defaults
+  M: 79
+  M_END: 89
+  N: 8192
+  K: 128
+  MMA_M: 128
+  MMA_N: 128
+  CLUSTER_X: 2
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  K_GROUP_SIZE: 2
+  NUM_ACCUM_PIPELINE_STAGES: 1
+  NUM_CLC_PIPELINE_STAGES: 0
+  NUM_PIPELINE_STAGES: 2
 # GLM-5.3-Flash's KDA gate up-projections at TP4 (f_b and g_b: 128 -> 2048)
 # at prefill rows. g_b's epilogue is the gate's cast and sigmoid, which the
 # heuristic's 7-stage two-CTA tile runs on one CTA an SM; this one-CTA tile
