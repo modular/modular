@@ -101,7 +101,7 @@ from ._legacy._kernel_load_gate import (
     CollectiveGate,
     KernelLoadScope,
 )
-from ._legacy._metal_capture import (
+from max._driver.max_license.device_context_dispatch.metal_capture import (
     _end_metal_trace_capture,
     _set_metal_gpu_print_enabled,
     _start_metal_trace_capture,

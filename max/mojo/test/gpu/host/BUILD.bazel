@@ -35,11 +35,50 @@ mojo_test(
 # `get_gpu_info()` at compile time, which fails the
 # "Unknown GPU architecture" constraint on CPU-only platforms (e.g. Graviton).
 # `//:has_gpu` keeps it vendor-agnostic while excluding CPU-only build configs.
+# Under the HAL `DeviceContext` on Apple GPUs, capture goes through the Metal
+# HAL extension, which needs the Metal plugin named.
 mojo_test(
     name = "test_metal_capture.mojo.test",
     srcs = ["test_metal_capture.mojo"],
+    data = select({
+        ":hal_apple_gpu": ["//Target:MetalPlugin.so"],
+        "//conditions:default": [],
+    }),
+    env = select({
+        ":hal_apple_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "Metal@$(rootpath //Target:MetalPlugin.so)",
+        },
+        "//conditions:default": {},
+    }),
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+# The same test launched with `MTL_CAPTURE_ENABLED=1`, which Metal reads only at
+# process start, so the capture round trip runs and must pass.
+mojo_test(
+    name = "test_metal_capture.mojo.capture_enabled.test",
+    srcs = ["test_metal_capture.mojo"],
+    data = select({
+        ":hal_apple_gpu": ["//Target:MetalPlugin.so"],
+        "//conditions:default": [],
+    }),
+    env = select({
+        ":hal_apple_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "Metal@$(rootpath //Target:MetalPlugin.so)",
+            "MTL_CAPTURE_ENABLED": "1",
+        },
+        "//conditions:default": {"MTL_CAPTURE_ENABLED": "1"},
+    }),
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "//:apple_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
         "//max:max_mojo",
         "@mojo//:std",
