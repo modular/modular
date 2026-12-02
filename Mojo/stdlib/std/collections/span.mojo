@@ -470,11 +470,7 @@ struct Span[
         ), "Span iteration requires the element to be `Copyable`"
         return {
             index = 0,
-            # FIXME(accesses): rebind's read effect conflicts with this
-            # no-access contract.
-            src = __mlir_op.`kgen.rebind`[
-                _type=Span[downcast[Self.T, Copyable], Self.origin]
-            ](self),
+            src = rebind[Span[downcast[Self.T, Copyable], Self.origin]](self),
         }
 
     @inline(.always)
@@ -509,11 +505,7 @@ struct Span[
         ), "Span iteration requires the element to be `Copyable`"
         return {
             index = self._len,
-            # FIXME(accesses): rebind's read effect conflicts with this
-            # no-access contract.
-            src = __mlir_op.`kgen.rebind`[
-                _type=Span[downcast[Self.T, Copyable], Self.origin]
-            ](self),
+            src = rebind[Span[downcast[Self.T, Copyable], Self.origin]](self),
         }
 
     # ===------------------------------------------------------------------===#
@@ -689,9 +681,7 @@ struct Span[
         Returns:
             An immutable version of the same `Span`.
         """
-        # FIXME(accesses): rebind's read effect conflicts with this no-access
-        # contract.
-        return __mlir_op.`kgen.rebind`[_type=Self.Immutable](self)
+        return rebind[Self.Immutable](self)
 
     comptime _OriginCastType[target_origin: Origin[mut=Self.mut]] = Span[
         Self.T, target_origin, address_space=Self.address_space
