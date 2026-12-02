@@ -28,5 +28,6 @@ handed. `DeviceFunction`'s launch path is generic over a
 `_HALFunctionEnqueuer`, so it reads the enqueuer's `_target_value`. That's a
 raw `_TargetType` rather than a `CompilationTarget`, because each target is its
 own `CompilationTarget` type and a trait member can't be typed as any of them.
-A type that should carry a target takes it as a parameter, as `DeviceStreamBase`
-does, with a defaulted alias (`DeviceStream`) for the default accelerator.
+A type that should carry a target takes it as a parameter, as `DeviceStream`
+does. Its default is the default accelerator, so `DeviceStream[]` is that
+accelerator's stream, and a bare `DeviceStream` in a signature accepts any.

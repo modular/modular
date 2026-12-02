@@ -1278,7 +1278,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     # Streams, events and completion flags
     # ===-------------------------------------------------------------------===#
 
-    def stream(self) raises -> DeviceStream:
+    def stream(self) raises -> DeviceStream[Self.target]:
         """Returns the context's default stream.
 
         Returns:
@@ -1288,15 +1288,15 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the stream cannot be created.
         """
         comptime if use_legacy_backend():
-            return DeviceStream(_impl=self._impl.stream())
+            return DeviceStream[Self.target](_impl=self._impl.stream())
         else:
-            return DeviceStream(
-                _impl=rebind_var[DeviceStream._Impl](
-                    _HALDeviceStream(self, self._impl._stream)
-                )
+            return DeviceStream[Self.target](
+                _impl=_HALDeviceStream(self, self._impl._stream)
             )
 
-    def create_stream(self, *, priority: Int = 0) raises -> DeviceStream:
+    def create_stream(
+        self, *, priority: Int = 0
+    ) raises -> DeviceStream[Self.target]:
         """Creates a new stream on this context's device.
 
         Args:
@@ -1311,15 +1311,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the stream cannot be created.
         """
         comptime if use_legacy_backend():
-            return DeviceStream(
+            return DeviceStream[Self.target](
                 _impl=self._impl.create_stream(priority=priority)
             )
         else:
-            return DeviceStream(
-                _impl=rebind_var[DeviceStream._Impl](
-                    _HALDeviceStream(
-                        self, self._impl._context[].create_stream()
-                    )
+            return DeviceStream[Self.target](
+                _impl=_HALDeviceStream(
+                    self, self._impl._context[].create_stream()
                 )
             )
 
@@ -1441,7 +1439,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
     def create_external_stream(
         self, external_stream: Optional[MutPointer[NoneType, _]]
-    ) raises -> DeviceStream:
+    ) raises -> DeviceStream[Self.target]:
         """Wraps a stream created outside of MAX.
 
         Args:
@@ -1457,7 +1455,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             "create_external_stream is only available on the legacy"
             " DeviceContext"
         )
-        return DeviceStream(
+        return DeviceStream[Self.target](
             _impl=self._impl.create_external_stream(external_stream)
         )
 

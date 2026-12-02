@@ -190,8 +190,8 @@ struct SHMEMContext[tcp: Bool = False](ImplicitlyCopyable):
     """
 
     var _ctx: DeviceContext[]
-    var _main_stream: DeviceStream
-    var _priority_stream: DeviceStream
+    var _main_stream: DeviceStream[]
+    var _priority_stream: DeviceStream[]
     var _begin_event: DeviceEvent
     var _end_event: DeviceEvent
     var _multiprocessor_count: Int

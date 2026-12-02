@@ -99,7 +99,7 @@ struct _HALDeviceStream[target: CompilationTarget = default_accelerator()](
     var _stream: ArcPointer[Stream[default_accelerator()]]
 
 
-struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
+struct DeviceStream[target: CompilationTarget = default_accelerator()](
     ImplicitlyCopyable, _DispatchEnqueuer
 ):
     """A single stream of execution within a `DeviceContext`, for asynchronous
@@ -651,10 +651,6 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
             *args,
             location=location.or_else(call_location()),
         )
-
-
-comptime DeviceStream = DeviceStreamBase[]
-"""The stream type on the default accelerator."""
 
 
 @fieldwise_init

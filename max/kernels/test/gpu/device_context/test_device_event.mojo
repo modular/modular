@@ -13,7 +13,12 @@
 
 from std.math import ceildiv
 from max.gpu import global_idx
-from max.gpu.host import DeviceBuffer, DeviceContext, DeviceEvent, DeviceStream
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    DeviceEvent,
+    DeviceStream,
+)
 from std.testing import assert_equal
 
 
@@ -192,7 +197,7 @@ def test_multiple_events_synchronization(ctx: DeviceContext) raises:
     ctx.synchronize()
 
     # Create multiple streams, events, and output buffers
-    var streams = List[DeviceStream]()
+    var streams = List[DeviceStream[ctx.target]]()
     var events = List[DeviceEvent]()
     var output_devices = List[DeviceBuffer[.float32]]()
     var multipliers = List[Float32]()

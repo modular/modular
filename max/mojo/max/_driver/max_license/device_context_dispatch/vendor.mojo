@@ -23,7 +23,7 @@ from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceFunction,
 )
 from max._driver.max_license.device_context_dispatch.host_types import (
-    DeviceStreamBase,
+    DeviceStream,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
@@ -70,7 +70,7 @@ def CUDA(ctx: DeviceContext) raises -> CUcontext:
         )
 
 
-def CUDA(stream: DeviceStreamBase) raises -> CUstream:
+def CUDA(stream: DeviceStream) raises -> CUstream:
     """Returns the CUDA stream behind a device stream.
 
     Args:
@@ -129,7 +129,7 @@ def HIP(ctx: DeviceContext) raises -> hipDevice_t:
         raise Error("hipDevice_t access is not wired for the HAL DeviceContext")
 
 
-def HIP(stream: DeviceStreamBase) raises -> hipStream_t:
+def HIP(stream: DeviceStream) raises -> hipStream_t:
     """Returns the HIP stream behind a device stream.
 
     Args:

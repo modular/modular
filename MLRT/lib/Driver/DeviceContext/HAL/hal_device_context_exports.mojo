@@ -84,7 +84,7 @@ comptime _DeviceContextBoxPtr = Pointer[DeviceContext[], MutUntrackedOrigin]
 # reads as a pointer to that view; the release entries bitcast back to the
 # concrete box type.
 comptime _DeviceBufferBoxPtr = Pointer[DeviceBuffer[.uint8], MutUntrackedOrigin]
-comptime _DeviceStreamBoxPtr = Pointer[DeviceStream, MutUntrackedOrigin]
+comptime _DeviceStreamBoxPtr = Pointer[DeviceStream[], MutUntrackedOrigin]
 comptime _DeviceEventBoxPtr = Pointer[DeviceEvent, MutUntrackedOrigin]
 comptime _DeviceContextScopeBoxPtr = Pointer[
     _DeviceContextScope[default_accelerator()], MutUntrackedOrigin
@@ -790,8 +790,8 @@ def MojoHAL_DeviceContext_stream(
 ) abi("C") -> _CString[]:
     comptime assert not use_legacy_backend(), "HAL backend only"
     var hal_ctx = ctx[].unwrap_hal()
-    var stream = DeviceStream(_impl=_HALDeviceStream(ctx[], hal_ctx._stream))
-    var boxed = alloc(Layout[DeviceStream].single())
+    var stream = DeviceStream[](_impl=_HALDeviceStream(ctx[], hal_ctx._stream))
+    var boxed = alloc(Layout[DeviceStream[]].single())
     boxed.unsafe_ptr().unsafe_write(stream^)
     out_stream[] = boxed^.unsafe_leak()
     return None
@@ -805,7 +805,7 @@ def MojoHAL_DeviceContext_createStream(
 ) abi("C") -> _CString[]:
     try:
         var stream = ctx[].create_stream(priority=Int(priority))
-        var boxed = alloc(Layout[DeviceStream].single())
+        var boxed = alloc(Layout[DeviceStream[]].single())
         boxed.unsafe_ptr().unsafe_write(stream^)
         out_stream[] = boxed^.unsafe_leak()
         return None
@@ -836,7 +836,7 @@ def MojoHAL_DeviceStream_release(stream: _DeviceStreamBoxPtr) abi("C"):
     boxed.unsafe_deinit_pointee()
     dealloc(
         ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
-            Layout[DeviceStream].single()
+            Layout[DeviceStream[]].single()
         )
     )
 

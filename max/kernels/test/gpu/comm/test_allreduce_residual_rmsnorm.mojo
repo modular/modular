@@ -1901,7 +1901,7 @@ def test_pdl_ordering[
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
     var hog_srcs = List[DeviceBuffer[.uint32]](capacity=ngpus)
     var hog_sinks = List[DeviceBuffer[.uint32]](capacity=ngpus)
-    var hog_streams = List[DeviceStream](capacity=ngpus)
+    var hog_streams = List[DeviceStream[]](capacity=ngpus)
     var scratch_bytes = ngpus * size_of[in_dtype]() * length
 
     for i in range(ngpus):
