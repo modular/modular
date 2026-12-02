@@ -513,8 +513,8 @@ def test_random_sample_requests_rejects_output_that_fills_context() -> None:
             match=(
                 r"Output length 92 \(longest sampled from output_len='92'\)"
                 r" leaves no room for a prompt of at least 4"
-                r" tokens: 92 \+ 4 exceeds the 95-token budget \(0\.95 x"
-                r" model max length 100\)"
+                r" tokens: 92 \+ 4 exceeds 95 tokens \(0\.95 x model max"
+                r" length 100\)\."
             ),
         ):
             dataset.sample_requests(
@@ -1091,6 +1091,61 @@ def test_random_multiturn_emits_zero_prefix_turns() -> None:
         )
 
     assert all(s.prefix_turns == 0 for s in samples.chat_sessions)
+
+
+def test_random_multiturn_truncation_logged_once_as_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Sessions stopped early at the context limit are reported in one
+    warning with counts, plus one debug line per truncated session."""
+    # 0.95 * 200 = 190 usable tokens and each turn takes 32 + 16 = 48, so a
+    # session fits 3 turns. Sessions planned at 2 turns fit; sessions planned
+    # at 5 keep 3 and drop 2.
+    np.random.seed(42)
+    tok = FakeTokenizer(model_max_length=200)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+    num_sessions = 20
+
+    module = "max.benchmark.benchmark_shared.datasets.random"
+    with caplog.at_level(logging.DEBUG, logger=module):
+        with TokenizerPool(tok, loader=fake_loader) as pool:
+            samples = dataset.gen_multiturn_random_requests(
+                input_len=32,
+                output_len=16,
+                num_chat_sessions=num_sessions,
+                num_turns="Cat(2:1,5:1)",
+                delay_between_chat_turns=None,
+                pool=pool,
+                sys_prompt_ratio=0.0,
+                max_num_unique_sys_prompt=1,
+            )
+
+    kept_turns = [len(s.messages) // 2 for s in samples.chat_sessions]
+    assert set(kept_turns) == {2, 3}
+    num_truncated = kept_turns.count(3)
+    num_planned_turns = 2 * (num_sessions - num_truncated) + 5 * num_truncated
+    truncation_logs = [
+        record
+        for record in caplog.records
+        if "chat sessions early" in record.getMessage()
+    ]
+    assert len(truncation_logs) == 1
+    assert truncation_logs[0].levelno == logging.WARNING
+    message = truncation_logs[0].getMessage()
+    assert f"Stopped {num_truncated} of {num_sessions} chat sessions" in message
+    assert (
+        f"dropped {2 * num_truncated} of {num_planned_turns} turns" in message
+    )
+    assert "truncated sessions kept 3 turns." in message
+    per_session_logs = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.DEBUG
+        and "of 5 turns; turn 4 would bring the context to 192 tokens"
+        in record.getMessage()
+    ]
+    assert len(per_session_logs) == num_truncated
 
 
 def test_resolve_constant_delay_ms() -> None:

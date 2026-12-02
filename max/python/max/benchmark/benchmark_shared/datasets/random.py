@@ -49,6 +49,16 @@ logger = logging.getLogger(__name__)
 MAX_CONTEXT_USAGE_RATIO = 0.95
 
 
+def _describe_context_budget(
+    max_context_length: int, model_max_length: int
+) -> str:
+    """Describes the usable context for log and error messages."""
+    return (
+        f"{max_context_length} tokens ({MAX_CONTEXT_USAGE_RATIO} x model max"
+        f" length {model_max_length})"
+    )
+
+
 @dataclass
 class _SysPromptDraft:
     """A request's system-prompt slice prior to decode/encode resolution.
@@ -188,6 +198,9 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             tokenizer.model_max_length, np.iinfo(np.int64).max
         )
         max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
+        context_budget = _describe_context_budget(
+            max_context_length, model_max_length
+        )
 
         num_turns_dist = BaseDistribution.from_distribution_parameter(num_turns)
         assert num_turns_dist is not None
@@ -222,6 +235,8 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
         )
         follow_up_turns = follow_up_turn_samples.requests
         follow_up_turn_idx_offset = 0
+        kept_turns_per_truncated_session: list[int] = []
+        num_dropped_turns = 0
 
         sessions: list[ChatSession] = []
         for session_id, first_turn in enumerate(first_turns):
@@ -257,11 +272,16 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                     follow_up_turn.output_len or 0
                 )
                 if current_context_length + turn_tokens > max_context_length:
-                    logger.info(
-                        f"Session {session_id}: stopping early at turn {i + 1}"
-                        f"(original: {num_turns_per_session[session_id]}):"
-                        f" context would be {current_context_length + turn_tokens}"
-                        f" > max {max_context_length} at turn {i + 2}"
+                    logger.debug(
+                        f"Session {session_id}: kept {i + 1} of"
+                        f" {num_turns_per_session[session_id]} turns; turn"
+                        f" {i + 2} would bring the context to"
+                        f" {current_context_length + turn_tokens} tokens,"
+                        f" over {max_context_length}."
+                    )
+                    kept_turns_per_truncated_session.append(i + 1)
+                    num_dropped_turns += num_turns_per_session[session_id] - (
+                        i + 1
                     )
                     break
                 current_context_length += turn_tokens
@@ -283,6 +303,22 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             follow_up_turn_idx_offset += num_turns_per_session[session_id] - 1
 
             sessions.append(ChatSession(session_id, messages))
+
+        if kept_turns_per_truncated_session:
+            fewest_kept_turns = min(kept_turns_per_truncated_session)
+            most_kept_turns = max(kept_turns_per_truncated_session)
+            kept_turns_range = (
+                f"{fewest_kept_turns}"
+                if fewest_kept_turns == most_kept_turns
+                else f"{fewest_kept_turns}-{most_kept_turns}"
+            )
+            logger.warning(
+                f"Stopped {len(kept_turns_per_truncated_session)} of"
+                f" {num_chat_sessions} chat sessions early so that each"
+                f" fits in {context_budget}: dropped {num_dropped_turns} of"
+                f" {sum(num_turns_per_session)} turns; truncated sessions"
+                f" kept {kept_turns_range} turns."
+            )
 
         return ChatSamples(
             chat_sessions=sessions,
@@ -491,17 +527,18 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
         ]
 
         max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
+        context_budget = _describe_context_budget(
+            max_context_length, model_max_length
+        )
         longest_output_len = max(output_lens, default=0)
         if longest_output_len + min_input_len > max_context_length:
             raise ValueError(
                 f"Output length {longest_output_len} (longest sampled from"
                 f" output_len={output_len!r}) leaves no room for a"
                 f" prompt of at least {min_input_len} tokens:"
-                f" {longest_output_len} + {min_input_len} exceeds the"
-                f" {max_context_length}-token budget"
-                f" ({MAX_CONTEXT_USAGE_RATIO} x model max length"
-                f" {model_max_length}). Lower the output length or use a"
-                " model with a longer context."
+                f" {longest_output_len} + {min_input_len} exceeds"
+                f" {context_budget}. Lower the output length or use a model"
+                " with a longer context."
             )
 
         image_width, image_height = None, None
@@ -641,8 +678,7 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             logger.warning(
                 f"Shortened the prompts of {num_capped_requests} of"
                 f" {num_requests} requests so that input + output fits in"
-                f" {max_context_length} tokens ({MAX_CONTEXT_USAGE_RATIO} x"
-                f" model max length {model_max_length})."
+                f" {context_budget}."
             )
 
         # Batch decode in one shared-pool fan-out, then batch the encode
