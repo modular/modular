@@ -78,6 +78,16 @@ struct BufferView(Copyable, DeviceMemoryHandle, Movable):
 
 
 @fieldwise_init
+struct _BufferCore(Movable):
+    """The state of a `Buffer` that does not depend on a static
+    `CompilationTarget`."""
+
+    var _handle: MemoryHandle
+    var byte_size: UInt64
+    var is_host_pinned: Bool
+
+
+@fieldwise_init
 struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     """A memory allocation tied to the context it was allocated from.
 
@@ -109,9 +119,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     # calls `Context.free_sync`; `_context` is carried for residency only, not
     # to drive an auto-freeing destructor. Either give Buffer a destructor or
     # document it as a non-owning view and remove `Movable`.
-    var _handle: MemoryHandle
-    var byte_size: UInt64
-    var is_host_pinned: Bool
+    var _core: _BufferCore
     var _context: ArcPointer[Context[Self.target]]
 
     # ===-------------------------------------------------------------------===#
@@ -135,20 +143,20 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     def view(self) -> BufferView:
         """Returns a view over the whole allocation."""
         return BufferView(
-            self._handle,
+            self._core._handle,
             0,
-            self.byte_size,
+            self._core.byte_size,
             context_handle=Int(self._context[]._handle),
         )
 
     def view(self, *, byte_offset: UInt64, byte_size: UInt64) -> BufferView:
         """Returns a view over a sub-range of the allocation."""
         debug_assert(
-            byte_offset + byte_size <= self.byte_size,
+            byte_offset + byte_size <= self._core.byte_size,
             "BufferView range exceeds Buffer bounds",
         )
         return BufferView(
-            self._handle,
+            self._core._handle,
             byte_offset,
             byte_size,
             context_handle=Int(self._context[]._handle),

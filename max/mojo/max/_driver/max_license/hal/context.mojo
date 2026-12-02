@@ -26,7 +26,7 @@ from .plugin import (
 )
 from max._plugin import MaxPluginForTarget
 
-from .buffer import Buffer, BufferView
+from .buffer import Buffer, BufferView, _BufferCore
 from .stream import Stream
 
 from .status import STATUS_SUCCESS, HALError
@@ -439,27 +439,31 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         self, byte_size: UInt64
     ) raises HALError -> Buffer[Self.target]:
         return Buffer[Self.target](
-            _handle=self._raw[].alloc_sync(self._handle, byte_size),
-            byte_size=byte_size,
-            is_host_pinned=False,
+            _core=_BufferCore(
+                _handle=self._raw[].alloc_sync(self._handle, byte_size),
+                byte_size=byte_size,
+                is_host_pinned=False,
+            ),
             _context=self._self_ref.try_upgrade().value(),
         )
 
     def free_sync(self, var mem: Buffer[Self.target]) raises HALError:
-        self._raw[].free_sync(self._handle, mem._handle)
+        self._raw[].free_sync(self._handle, mem._core._handle)
 
     def alloc_host_pinned(
         self, byte_size: UInt64
     ) raises HALError -> Buffer[Self.target]:
         return Buffer[Self.target](
-            _handle=self._raw[].alloc_pinned(self._handle, byte_size),
-            byte_size=byte_size,
-            is_host_pinned=True,
+            _core=_BufferCore(
+                _handle=self._raw[].alloc_pinned(self._handle, byte_size),
+                byte_size=byte_size,
+                is_host_pinned=True,
+            ),
             _context=self._self_ref.try_upgrade().value(),
         )
 
     def free_host_pinned(self, var mem: Buffer[Self.target]) raises HALError:
-        self._raw[].free_pinned(self._handle, mem._handle)
+        self._raw[].free_pinned(self._handle, mem._core._handle)
 
     def wrap_memory(
         self, address: UInt64, byte_size: UInt64, owning: Bool = False
@@ -475,11 +479,13 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         own allocator (e.g. one released with `unwrap_memory`).
         """
         return Buffer[Self.target](
-            _handle=self._raw[].wrap_memory(
-                self._handle, address, byte_size, owning
+            _core=_BufferCore(
+                _handle=self._raw[].wrap_memory(
+                    self._handle, address, byte_size, owning
+                ),
+                byte_size=byte_size,
+                is_host_pinned=False,
             ),
-            byte_size=byte_size,
-            is_host_pinned=False,
             _context=self._self_ref.try_upgrade().value(),
         )
 
@@ -490,13 +496,15 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         only the plugin's bookkeeping — and the caller is responsible for
         the region at the returned address.
         """
-        return self._raw[].unwrap_memory(self._handle, mem._handle)
+        return self._raw[].unwrap_memory(self._handle, mem._core._handle)
 
     def memory_get_address(
         self, mem: Buffer[Self.target]
     ) raises HALError -> UInt64:
         """Get the GPU address of a device memory allocation."""
-        return self._raw[].get_memory_property["address", UInt64](mem._handle)
+        return self._raw[].get_memory_property["address", UInt64](
+            mem._core._handle
+        )
 
     def memory_get_host_address[
         mut: Bool, //, origin: Origin[mut=mut]
@@ -510,7 +518,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         return Pointer[UInt8, origin](
             unsafe_from_address=Int(
                 self._raw[].get_memory_property["host_address", UInt64](
-                    mem._handle
+                    mem._core._handle
                 )
             )
         )

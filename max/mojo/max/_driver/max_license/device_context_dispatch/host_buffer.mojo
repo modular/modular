@@ -255,7 +255,8 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             return len(self._impl)
 
         return (
-            Int(self._impl._inner[]._buffer.byte_size) // size_of[Self.dtype]()
+            Int(self._impl._inner[]._buffer._core.byte_size)
+            // size_of[Self.dtype]()
         )
 
     # ===-------------------------------------------------------------------===#
@@ -350,7 +351,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             offset,
             size,
             size_of[view_type](),
-            self._impl._inner[]._buffer.byte_size,
+            self._impl._inner[]._buffer._core.byte_size,
         )
         var byte_size = byte_range[1]
         var host_ptr = self._impl._inner[]._host_ptr.unsafe_offset(

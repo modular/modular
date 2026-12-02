@@ -342,11 +342,11 @@ def _check_copy_src_size(
     dst: Buffer[get_device_spec[0]()], src: Buffer[get_device_spec[0]()]
 ) raises:
     """Raises if `src` holds fewer bytes than a copy sized by `dst` reads."""
-    if src.byte_size < dst.byte_size:
+    if src._core.byte_size < dst._core.byte_size:
         raise Error(
             String(
-                t"enqueue_copy: src is {src.byte_size} bytes but dst needs"
-                t" {dst.byte_size} bytes"
+                t"enqueue_copy: src is {src._core.byte_size} bytes but dst"
+                t" needs {dst._core.byte_size} bytes"
             )
         )
 
@@ -1917,7 +1917,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         # destination's size.
         self._impl._stream[].copy_from_device(
             dst_buf.unsafe_ptr().unsafe_bitcast[UInt8](),
-            src_mem.view(byte_offset=0, byte_size=dst_mem.byte_size),
+            src_mem.view(byte_offset=0, byte_size=dst_mem._core.byte_size),
         )
 
     def enqueue_copy[

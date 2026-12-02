@@ -36,7 +36,7 @@ def _enqueue_copy[
 ) raises HALError:
     """Validates and enqueues a buffer-to-buffer copy on `queue`.
 
-    Transfers exactly `src.byte_size` bytes into the front of `dst`, routing
+    Transfers exactly `src._core.byte_size` bytes into the front of `dst`, routing
     by the residency of each operand: same-device device-to-device,
     cross-device device-to-device (a peer copy), pinned-host-to-device, or
     device-to-pinned-host. A purely host-side (pinned-to-pinned) copy has no
@@ -61,7 +61,7 @@ def _enqueue_copy[
         dst: Destination buffer.
         src: Source buffer.
     """
-    if dst.is_host_pinned and src.is_host_pinned:
+    if dst._core.is_host_pinned and src._core.is_host_pinned:
         raise HALError(
             STATUS_INVALID_ARG,
             message=String(
@@ -69,18 +69,18 @@ def _enqueue_copy[
                 " free `copy`"
             ),
         )
-    if dst.byte_size < src.byte_size:
+    if dst._core.byte_size < src._core.byte_size:
         raise HALError(
             STATUS_INVALID_ARG,
             message=String(
-                t"copy overflow: src is {src.byte_size} bytes but dst holds"
-                t" only {dst.byte_size} bytes"
+                t"copy overflow: src is {src._core.byte_size} bytes but dst"
+                t" holds only {dst._core.byte_size} bytes"
             ),
         )
-    var n = src.byte_size
+    var n = src._core.byte_size
     if n == 0:
         return
-    if src.is_host_pinned:
+    if src._core.is_host_pinned:
         if dst._device_id() != queue_device_id:
             raise HALError(
                 STATUS_INVALID_ARG,
@@ -94,7 +94,7 @@ def _enqueue_copy[
         raw[].copy_to_device(
             queue, dst.view(byte_offset=0, byte_size=n)._view, src_ptr
         )
-    elif dst.is_host_pinned:
+    elif dst._core.is_host_pinned:
         if src._device_id() != queue_device_id:
             raise HALError(
                 STATUS_INVALID_ARG,
@@ -161,25 +161,25 @@ def _sync_copy[
         dst: Destination buffer.
         src: Source buffer.
     """
-    if dst.byte_size < src.byte_size:
+    if dst._core.byte_size < src._core.byte_size:
         raise HALError(
             STATUS_INVALID_ARG,
             message=String(
-                t"copy overflow: src is {src.byte_size} bytes but dst holds"
-                t" only {dst.byte_size} bytes"
+                t"copy overflow: src is {src._core.byte_size} bytes but dst"
+                t" holds only {dst._core.byte_size} bytes"
             ),
         )
-    var n = src.byte_size
+    var n = src._core.byte_size
     if n == 0:
         return
-    if src.is_host_pinned:
+    if src._core.is_host_pinned:
         var src_ptr = src._context[].memory_get_host_address[ImmAnyOrigin](src)
         raw[].copy_to_device_sync(
             dst._context[]._handle,
             dst.view(byte_offset=0, byte_size=n)._view,
             src_ptr,
         )
-    elif dst.is_host_pinned:
+    elif dst._core.is_host_pinned:
         var dst_ptr = dst._context[].memory_get_host_address[MutAnyOrigin](dst)
         raw[].copy_from_device_sync(
             src._context[]._handle, dst_ptr, src.view()._view
@@ -209,7 +209,7 @@ def copy[
 ](*, dst: Buffer[target], src: Buffer[target]) raises HALError:
     """Synchronously copies buffer `src` into the front of buffer `dst`.
 
-    Transfers exactly `src.byte_size` bytes; `dst` must be at least that
+    Transfers exactly `src._core.byte_size` bytes; `dst` must be at least that
     large. The transport follows each operand's residency and blocks until it
     completes: two pinned host buffers are copied with a plain `unsafe_memcpy`
     (they must not overlap); every other combination runs through the plugin's
@@ -225,16 +225,16 @@ def copy[
         dst: Destination buffer.
         src: Source buffer.
     """
-    if dst.is_host_pinned and src.is_host_pinned:
-        if dst.byte_size < src.byte_size:
+    if dst._core.is_host_pinned and src._core.is_host_pinned:
+        if dst._core.byte_size < src._core.byte_size:
             raise HALError(
                 STATUS_INVALID_ARG,
                 message=String(
-                    t"copy overflow: src is {src.byte_size} bytes but dst"
-                    t" holds only {dst.byte_size} bytes"
+                    t"copy overflow: src is {src._core.byte_size} bytes but dst"
+                    t" holds only {dst._core.byte_size} bytes"
                 ),
             )
-        var n = src.byte_size
+        var n = src._core.byte_size
         if n == 0:
             return
         var dst_ptr = dst._context[].memory_get_host_address[MutAnyOrigin](dst)
@@ -255,7 +255,7 @@ def set_memory[
 ](*, dst: Buffer[target], value: UInt8) raises HALError:
     """Synchronously sets every byte of `dst` to `value`.
 
-    Sets `dst.byte_size` bytes and blocks until the fill completes; no queue is
+    Sets `dst._core.byte_size` bytes and blocks until the fill completes; no queue is
     created. Runs on the plugin's synchronous, stream-less op on `dst`'s
     context.
 
@@ -276,8 +276,8 @@ def fill[
 ](*, dst: Buffer[target], value: UInt64, value_size: UInt64) raises HALError:
     """Synchronously fills `dst` with a repeated `value_size`-byte `value`.
 
-    Fills `dst.byte_size` bytes and blocks until the fill completes; no queue is
-    created. `dst.byte_size` must be a multiple of `value_size`, which must be
+    Fills `dst._core.byte_size` bytes and blocks until the fill completes; no queue is
+    created. `dst._core.byte_size` must be a multiple of `value_size`, which must be
     one of 1, 2, 4, or 8; a `value_size` of 1 is equivalent to `set_memory`.
     Runs on the plugin's synchronous, stream-less op on `dst`'s context.
 

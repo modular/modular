@@ -169,12 +169,12 @@ trait SupportsHostPointerV1(Deinitable, Movable):
             If the plugin fails to answer for this allocation.
         """
         # An empty allocation has a null handle, which plugins may not accept.
-        if buffer.byte_size == 0:
+        if buffer._core.byte_size == 0:
             return False
         return (
             buffer._context[]
             .raw_driver()[]
-            .get_memory_property["host_reachable", Bool](buffer._handle)
+            .get_memory_property["host_reachable", Bool](buffer._core._handle)
         )
 
     def unsafe_host_ptr[

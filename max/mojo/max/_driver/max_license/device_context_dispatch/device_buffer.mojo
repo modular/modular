@@ -377,7 +377,8 @@ struct DeviceBuffer[dtype: DType](
             return len(self._impl)
 
         return (
-            Int(self._impl._inner[]._buffer.byte_size) // size_of[Self.dtype]()
+            Int(self._impl._inner[]._buffer._core.byte_size)
+            // size_of[Self.dtype]()
         )
 
     # ===-------------------------------------------------------------------===#
@@ -416,7 +417,7 @@ struct DeviceBuffer[dtype: DType](
             offset,
             size,
             size_of[view_type](),
-            self._impl._inner[]._buffer.byte_size,
+            self._impl._inner[]._buffer._core.byte_size,
         )
         var view = DeviceBuffer[view_type](
             self.context(),
@@ -734,7 +735,7 @@ struct DeviceBuffer[dtype: DType](
             return self._impl^.take_handle()
 
         var ptr = self._impl._device_ptr
-        var byte_size = Int(self._impl._inner[]._buffer.byte_size)
+        var byte_size = Int(self._impl._inner[]._buffer._core.byte_size)
         var box = alloc[DeviceBuffer[Self.dtype]]({length = 1}).unsafe_leak()
         box.unsafe_write(self^)
         return external_call[
