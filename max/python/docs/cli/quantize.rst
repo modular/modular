@@ -1,8 +1,12 @@
 :title: max quantize
 
 Quantizes the linear layers you select in a model and writes the result as a
-new checkpoint directory. ``max quantize`` is experimental, and its options
-can change between releases.
+new checkpoint directory.
+
+.. note::
+
+    ``max quantize`` is experimental, and its options can change between
+    releases.
 
 For example, quantize every linear layer in each decoder layer of a Qwen3.8
 model to MXFP8:
