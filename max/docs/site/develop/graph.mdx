@@ -113,6 +113,11 @@ you is the same structure. The tradeoff is that you can't inspect intermediate
 values during construction, and iteration is slower, because every `TensorValue`
 stays symbolic until you compile and run.
 
+:::note
+The `max.nn.legacy` package and its layers are deprecated and will be removed
+in MAX 27.1. Write new modules with [`max.nn`](/api/python/nn/).
+:::
+
 Here's an example using the `Graph` API to run a ReLU operation:
 
 ```python
