@@ -1464,6 +1464,11 @@ QuantAwareTensor: TypeAlias = (
     | MXFP8Activation
     | FP8BlockActivation
 )
+"""A weight that a quantized layer accepts.
+
+It is a plain :class:`~max.tensor.Tensor` or one of the quantized tensor,
+quantizer, or activation wrappers in this module.
+"""
 
 
 def all_fp8_block(
