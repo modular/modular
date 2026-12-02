@@ -116,7 +116,7 @@ def test_driver_device_enumeration() raises:
         var driver = Driver.create(_get_plugin_spec())
         device_count = Int(driver[].device_count())
         for i in range(device_count):
-            var device = driver[].get_device_dynamic(Int64(i))
+            var device = driver[].get_accelerator(Int64(i))
             if Int(device[]._core[].id) != i:
                 ok = False
     except e:
@@ -127,14 +127,14 @@ def test_driver_device_enumeration() raises:
 def test_device_host_unified() raises:
     # The mock models a discrete accelerator.
     var driver = Driver.create(_get_plugin_spec())
-    var device = driver[].get_device_dynamic(Int64(0))
+    var device = driver[].get_accelerator(Int64(0))
     assert_false(device[].is_host_unified())
 
 
 def test_device_max_queues_per_context_unset() raises:
     # The mock leaves the property out, so it sets no queue limit.
     var driver = Driver.create(_get_plugin_spec())
-    var device = driver[].get_device_dynamic(Int64(0))
+    var device = driver[].get_accelerator(Int64(0))
     assert_false(Bool(device[].max_queues_per_context()))
 
 
@@ -852,8 +852,8 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
 
 def test_peer_access_mock() raises:
     var driver = Driver.create(_get_plugin_spec())
-    var dev0 = driver[].get_device_dynamic(Int64(0))
-    var dev1 = driver[].get_device_dynamic(Int64(1))
+    var dev0 = driver[].get_accelerator(Int64(0))
+    var dev1 = driver[].get_accelerator(Int64(1))
     comptime Ext = type_of(dev0[].extensions())
     comptime if conforms_to(Ext, SupportsPeerAccessV1):
         # The mock exports the peer group but has no peer-capable pair.
@@ -882,7 +882,7 @@ def test_completion_flag_absent() raises:
     # The mock exports no flag symbols, so the optional group stays unloaded
     # and the plugin still loads.
     var driver = Driver.create(_get_plugin_spec())
-    var dev = driver[].get_device_dynamic(Int64(0))
+    var dev = driver[].get_accelerator(Int64(0))
     comptime Ext = type_of(dev[].extensions())
     comptime if conforms_to(Ext, SupportsCompletionFlagV1):
         assert_false(Bool(dev[].extensions().completion_flag()))
@@ -892,7 +892,7 @@ def test_completion_flag_absent() raises:
 
 def test_trace_capture_mock() raises:
     var driver = Driver.create(_get_plugin_spec())
-    var dev0 = driver[].get_device_dynamic(Int64(0))
+    var dev0 = driver[].get_accelerator(Int64(0))
     comptime Ext = type_of(dev0[].extensions())
     comptime if conforms_to(Ext, SupportsTraceCaptureV1):
         # The mock exports the capture group but refuses every capture.

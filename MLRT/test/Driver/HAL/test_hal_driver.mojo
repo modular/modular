@@ -49,7 +49,7 @@ def test_device_get() raises:
     var driver = host.driver(0)
     var device_count = driver[].device_count()
     for i in range(device_count):
-        var device = driver[].get_device_dynamic(Int64(i))
+        var device = driver[].get_accelerator(Int64(i))
         var name = device[].name()
         assert_true(name.byte_length() > 0, "device has an empty name")
         print("Device", i, name)
@@ -57,7 +57,7 @@ def test_device_get() raises:
 
     var rejected = False
     try:
-        _ = driver[].get_device_dynamic(device_count)
+        _ = driver[].get_accelerator(device_count)
     except e:
         assert_equal(e.status, STATUS_INVALID_ARG)
         rejected = True

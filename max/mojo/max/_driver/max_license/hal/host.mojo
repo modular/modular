@@ -20,7 +20,7 @@ from .device import Device
 from .driver import Driver
 from std.memory import ArcPointer
 from .status import HALError, STATUS_INVALID_ARG
-from .driver import _first_accelerator, get_device_spec
+from max.gpu.host.info import default_accelerator
 from .plugin_spec import parse_driver_plugins
 
 
@@ -71,7 +71,7 @@ struct Host(not Copyable, Movable):
 
     def accelerator(
         self, id: Int64
-    ) raises HALError -> Device[get_device_spec[_first_accelerator()]()]:
+    ) raises HALError -> Device[default_accelerator()]:
         if id < 0 or id >= self.accelerator_count():
             raise HALError(STATUS_INVALID_ARG, message="Invalid accelerator ID")
-        return self.driver(0)[].get_device_dynamic(id)
+        return self.driver(0)[].get_accelerator(id)

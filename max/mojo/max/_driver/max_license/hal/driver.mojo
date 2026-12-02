@@ -20,17 +20,6 @@ from max.gpu.host.info import default_accelerator
 
 from std.memory import ArcPointer
 from std.memory.arc_pointer import WeakPointer
-from std.os import abort
-
-
-def _first_accelerator() -> Int64:
-    comptime if default_accelerator().is_accelerator():
-        # Currently, only accelerators have corresponding GPUInfo.
-        # Once this turns into broader DeviceInfo, this should
-        # instead check if `info.is_accelerator()`
-        return Int64(0)
-
-    abort("No accelerator could be found")
 
 
 @fieldwise_init
@@ -101,7 +90,7 @@ struct Driver(Deinitable, Movable):
         return self.get_device_dynamic[id](id)
 
     def get_device_dynamic[
-        static_id: Int64 = _first_accelerator()
+        static_id: Int64
     ](self, dynamic_id: Int64) raises HALError -> Device[
         get_device_spec[static_id]()
     ]:
@@ -110,15 +99,35 @@ struct Driver(Deinitable, Movable):
         their architecture is equal to (or dynamically compatible with) the ID in `static_id`.
 
         Parameters:
-            static_id: The ID to assume for the device at compile time. Must be `some`, `Optional` allows for inferring ID when not provided.
+            static_id: The ID to assume for the device at compile time.
 
         Arguments:
             dynamic_id: The ID to assume for runtime execution, regardless of the value of static_id.
         """
-        # Also evaluates the default `_first_accelerator()`, which fails to
-        # compile when there is no accelerator.
         comptime assert (
             static_id >= 0
         ), "Negative device indices are not supported"
 
         return Device[get_device_spec[static_id]()](self, dynamic_id)
+
+    def get_accelerator(
+        self, id: Int64
+    ) raises HALError -> Device[default_accelerator()]:
+        """Returns the accelerator with the given ID.
+
+        Args:
+            id: The accelerator's index on this driver.
+
+        Returns:
+            The accelerator, typed by the default accelerator.
+
+        Raises:
+            If `id` is out of range, or the plugin fails to get the device.
+
+        Constraints:
+            The build must have an accelerator.
+        """
+        comptime assert (
+            default_accelerator().is_accelerator()
+        ), "No accelerator could be found"
+        return self.get_device_dynamic[0](id)
