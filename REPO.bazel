@@ -2,9 +2,11 @@
 
 repo(
     features = [
+        "cc_include_scanning",
         "modular_code",
     ],
 )
+
 ignore_directories([
     "**/.*.venv",
     "**/.venv",
