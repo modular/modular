@@ -16,9 +16,10 @@
 from std.builtin.device_passable import DevicePassable
 from std.builtin.int import index
 from max.gpu.host import DevicePointer
+from max.gpu.host._launch_args import SlotLayout
 from std.math import exp
 from std.os import abort
-from std.sys import align_of, simd_width_of, size_of
+from std.sys import CompilationTarget, align_of, simd_width_of, size_of
 from std.sys.info import is_gpu
 from layout import Coord, CoordLike, Idx, TensorLayout
 
@@ -2040,6 +2041,52 @@ trait StorageIO(TensorEngine):
             storage: The storage handle, modified in place.
             offset: The linear element index, as the layout computes it.
             value: The elements to store.
+        """
+        ...
+
+
+trait DeviceArgEngine(TensorEngine):
+    """Extends `TensorEngine` so a host value of another type can fill a
+    kernel argument that is a `TileTensor` with this engine.
+
+    `TileTensor` is a `DeviceArgAcceptor` and forwards to its engine when the
+    engine conforms to this trait. For any other engine it accepts nothing,
+    so only the usual encoding rules apply.
+    """
+
+    @doc_hidden
+    @staticmethod
+    def _accepts_device_arg[
+        ActualT: DevicePassable, dtype: DType, LayoutType: TensorLayout
+    ]() -> Bool:
+        """Returns whether a host `ActualT` may fill a kernel argument that is
+        a `TileTensor` with this engine.
+
+        Parameters:
+            ActualT: The type passed for the argument.
+            dtype: The element data type of the declared `TileTensor`.
+            LayoutType: The layout type of the declared `TileTensor`.
+
+        Returns:
+            True if an `ActualT` may fill the argument.
+        """
+        ...
+
+    @doc_hidden
+    @staticmethod
+    def _device_arg_slot[
+        ActualT: DevicePassable, target: CompilationTarget
+    ]() -> SlotLayout:
+        """Returns the argument slot an accepted `ActualT` fills.
+
+        Only called when `_accepts_device_arg` returns True.
+
+        Parameters:
+            ActualT: The type passed for the argument.
+            target: The compilation target of the kernel.
+
+        Returns:
+            The slot's size and alignment.
         """
         ...
 

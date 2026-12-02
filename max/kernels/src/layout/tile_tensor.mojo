@@ -15,7 +15,13 @@
 from std.bit import log2_floor
 from std.math import align_up, ceildiv, nan
 from std.math.uutils import umod
-from std.sys import align_of, simd_width_of, is_gpu, size_of
+from std.sys import (
+    CompilationTarget,
+    align_of,
+    simd_width_of,
+    is_gpu,
+    size_of,
+)
 from std.os import abort
 
 from std.builtin.builtin_slice import ContiguousSlice
@@ -26,6 +32,7 @@ from std.collections._conditional import _ComptimeConditional
 from std.memory import unsafe_stack_allocation as _std_stack_allocation
 from std.memory.pointer import unsafe_cast
 from max.gpu.host import DeviceBuffer, DeviceContext, DevicePointer, HostBuffer
+from max.gpu.host._launch_args import DeviceArgAcceptor, SlotLayout
 from max.gpu.memory import CacheEviction, Fill, async_copy
 from layout._fillers import BATCH_SIZE
 from std.sys import prefetch
@@ -36,6 +43,7 @@ from std.utils.coord import Coord, DynamicCoord, _coerce_dynamic
 from .swizzle import Swizzle
 
 from .tensor_engine import (
+    DeviceArgEngine,
     DevicePointerEngine,
     StorageIO,
     TensorOps,
@@ -723,6 +731,7 @@ struct TileTensor[
     address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ](
+    DeviceArgAcceptor,
     DevicePassable,
     ImplicitlyCopyable,
     MutabilityKnown,
@@ -905,6 +914,29 @@ struct TileTensor[
             ]().contains[T]()
         else:
             return TypeList.of[Self]().contains[T]()
+
+    @doc_hidden
+    @staticmethod
+    def _accepts_device_arg[ActualT: DevicePassable]() -> Bool:
+        comptime if conforms_to(Self.Engine, DeviceArgEngine):
+            return downcast[Self.Engine, DeviceArgEngine]._accepts_device_arg[
+                ActualT, Self.dtype, Self.LayoutType
+            ]()
+        else:
+            return False
+
+    @doc_hidden
+    @staticmethod
+    def _device_arg_slot[
+        ActualT: DevicePassable, target: CompilationTarget
+    ]() -> SlotLayout:
+        comptime assert conforms_to(Self.Engine, DeviceArgEngine), (
+            "the launcher only asks for a slot after `_accepts_device_arg`"
+            " returns True, which needs a `DeviceArgEngine`"
+        )
+        return downcast[Self.Engine, DeviceArgEngine]._device_arg_slot[
+            ActualT, target
+        ]()
 
     @staticmethod
     def get_type_name() -> String:
