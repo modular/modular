@@ -84,11 +84,11 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         self._queue = context.create_queue()
 
         var is_stream = MaybeUninit[Bool]()
-        var status = context._raw[]._raw.base.queue_is_stream.get()(
+        var status = context._core._raw[]._raw.base.queue_is_stream.get()(
             self._queue[]._handle, OutParam[Bool](to=is_stream)
         )
         if status != STATUS_SUCCESS:
-            var err = context._raw[].get_status_message(status)
+            var err = context._core._raw[].get_status_message(status)
             raise HALError(
                 err.status,
                 message=String(

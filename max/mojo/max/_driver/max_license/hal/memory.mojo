@@ -130,7 +130,7 @@ def _enqueue_copy[
             queue,
             dst.view(byte_offset=0, byte_size=n)._view,
             src.view()._view,
-            src._context[]._handle,
+            src._context[]._core._handle,
         )
 
 
@@ -175,27 +175,27 @@ def _sync_copy[
     if src._core.is_host_pinned:
         var src_ptr = src._context[].memory_get_host_address[ImmAnyOrigin](src)
         raw[].copy_to_device_sync(
-            dst._context[]._handle,
+            dst._context[]._core._handle,
             dst.view(byte_offset=0, byte_size=n)._view,
             src_ptr,
         )
     elif dst._core.is_host_pinned:
         var dst_ptr = dst._context[].memory_get_host_address[MutAnyOrigin](dst)
         raw[].copy_from_device_sync(
-            src._context[]._handle, dst_ptr, src.view()._view
+            src._context[]._core._handle, dst_ptr, src.view()._view
         )
     elif dst._device_id() == src._device_id():
         raw[].copy_intra_device_sync(
-            dst._context[]._handle,
+            dst._context[]._core._handle,
             dst.view(byte_offset=0, byte_size=n)._view,
             src.view()._view,
         )
     else:
         raw[].copy_inter_device_sync(
-            dst._context[]._handle,
+            dst._context[]._core._handle,
             dst.view(byte_offset=0, byte_size=n)._view,
             src.view()._view,
-            src._context[]._handle,
+            src._context[]._core._handle,
         )
 
 
@@ -242,7 +242,7 @@ def copy[
         unsafe_memcpy(dest=dst_ptr, src=src_ptr, count=Int(n))
         return
 
-    _sync_copy(dst._context[]._raw, dst=dst, src=src)
+    _sync_copy(dst._context[]._core._raw, dst=dst, src=src)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -266,8 +266,8 @@ def set_memory[
         dst: Destination buffer.
         value: The byte value to write.
     """
-    dst._context[]._raw[].set_memory_sync(
-        dst._context[]._handle, dst.view()._view, value
+    dst._context[]._core._raw[].set_memory_sync(
+        dst._context[]._core._handle, dst.view()._view, value
     )
 
 
@@ -289,6 +289,6 @@ def fill[
         value: The value to fill with; the low `value_size` bytes are used.
         value_size: Width of the value in bytes; one of 1, 2, 4, or 8.
     """
-    dst._context[]._raw[].fill_sync(
-        dst._context[]._handle, dst.view()._view, value, value_size
+    dst._context[]._core._raw[].fill_sync(
+        dst._context[]._core._handle, dst.view()._view, value, value_size
     )

@@ -66,7 +66,7 @@ struct BufferView(Copyable, DeviceMemoryHandle, Movable):
         Raises:
             If the viewed allocation belongs to another context.
         """
-        if self._context_handle != Int(context._handle):
+        if self._context_handle != Int(context._core._handle):
             raise HALError(
                 STATUS_INVALID_ARG,
                 message=(
@@ -146,7 +146,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
             self._core._handle,
             0,
             self._core.byte_size,
-            context_handle=Int(self._context[]._handle),
+            context_handle=Int(self._context[]._core._handle),
         )
 
     def view(self, *, byte_offset: UInt64, byte_size: UInt64) -> BufferView:
@@ -159,7 +159,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
             self._core._handle,
             byte_offset,
             byte_size,
-            context_handle=Int(self._context[]._handle),
+            context_handle=Int(self._context[]._core._handle),
         )
 
     def _device_id(self) -> Int64:

@@ -98,13 +98,13 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         ref context: Context[Self.target],
     ) raises HALError:
         self._context = context._self_ref.try_upgrade().value()
-        self._raw = context._raw
+        self._raw = context._core._raw
 
-        ref raw = context._raw[]
+        ref raw = context._core._raw[]
 
         var queue_handle_uninit = MaybeUninit[QueueHandle]()
         var status = raw._raw.base.queue_create.get()(
-            context._handle, OutParam[QueueHandle](to=queue_handle_uninit)
+            context._core._handle, OutParam[QueueHandle](to=queue_handle_uninit)
         )
 
         if status != STATUS_SUCCESS:
@@ -711,12 +711,12 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 enable host-side `synchronize()` / `is_ready()` calls.
         """
         var event_handle = self._raw[].create_event(
-            self._context[]._handle, flags
+            self._context[]._core._handle, flags
         )
         event = Event[flags](
             _EventInner(
                 _handle=event_handle,
-                _context_handle=self._context[]._handle,
+                _context_handle=self._context[]._core._handle,
                 _raw=self._raw,
             )
         )

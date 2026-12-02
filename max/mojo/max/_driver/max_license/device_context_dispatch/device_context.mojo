@@ -390,7 +390,7 @@ def _check_device_to_device_copy[
         )
     var src_context = src_buf._inner[]._buffer._context
     if src_context[].device_id() != ctx._device[]._core[].id and not (
-        src_context[]._raw is ctx._context[]._raw
+        src_context[]._core._raw is ctx._context[]._core._raw
     ):
         raise Error(
             "enqueue_copy source is on another driver; cross-device"
@@ -412,7 +412,7 @@ def _enqueue_copy_device_to_device[
         ctx._stream[].copy_intra_device(dst_view, src_view)
     else:
         ctx._stream[].copy_inter_device(
-            dst_view, src_view, src_context[]._handle
+            dst_view, src_view, src_context[]._core._handle
         )
 
 

@@ -92,7 +92,7 @@ def view_device_address[
         If the plugin can't report the allocation's address.
     """
     return (
-        context._raw[].get_memory_property["address", UInt64](view.memory)
+        context._core._raw[].get_memory_property["address", UInt64](view.memory)
         + view.offset
     )
 

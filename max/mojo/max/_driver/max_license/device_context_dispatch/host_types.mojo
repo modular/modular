@@ -794,7 +794,9 @@ struct _CompletionFlagBox(Movable):
         comptime if conforms_to(Ext, SupportsCompletionFlagV1):
             ref hal_ctx = hal._context[]
             var flags = Self._flags(hal_ctx.extensions())
-            self.flag = flags.create(hal_ctx._raw[], hal_ctx._handle)
+            self.flag = flags.create(
+                hal_ctx._core._raw[], hal_ctx._core._handle
+            )
             self.ctx = ctx
             return
         raise Error("completion flags are not supported on this device")
@@ -806,7 +808,7 @@ struct _CompletionFlagBox(Movable):
             ref hal_ctx = hal._context[]
             try:
                 Self._flags(hal_ctx.extensions()).destroy(
-                    hal_ctx._raw[], hal_ctx._handle, self.flag
+                    hal_ctx._core._raw[], hal_ctx._core._handle, self.flag
                 )
             except e:
                 print("warning: failed to destroy completion flag:", e)
@@ -817,7 +819,7 @@ struct _CompletionFlagBox(Movable):
         comptime if conforms_to(Ext, SupportsCompletionFlagV1):
             ref hal_ctx = hal._context[]
             Self._flags(hal_ctx.extensions()).signal(
-                hal_ctx._raw[], self.flag, value
+                hal_ctx._core._raw[], self.flag, value
             )
             return
         raise Error("completion flags are not supported on this device")
@@ -828,7 +830,7 @@ struct _CompletionFlagBox(Movable):
         comptime if conforms_to(Ext, SupportsCompletionFlagV1):
             ref hal_ctx = hal._context[]
             return Self._flags(hal_ctx.extensions()).load(
-                hal_ctx._raw[], self.flag
+                hal_ctx._core._raw[], self.flag
             )
         raise Error("completion flags are not supported on this device")
 
@@ -838,7 +840,7 @@ struct _CompletionFlagBox(Movable):
         comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
             ref hal_ctx = hal._context[]
             if case .some(reset) = hal_ctx.extensions().completion_flag_reset():
-                reset.reset(hal_ctx._raw[], self.flag)
+                reset.reset(hal_ctx._core._raw[], self.flag)
                 return
         raise Error("completion flag reset is not supported on this device")
 
