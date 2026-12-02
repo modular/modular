@@ -202,6 +202,10 @@ This version is still a work in progress.
   one device per data-parallel replica. See the
   [pdb guide](/develop/debugging/#step-through-a-model-with-pdb).
 
+- MAX moved the eager `Tensor`, its ops, and its sharding support out of
+  `max.experimental` and into `max.tensor`, `max.functional`, and
+  `max.tensor.sharding`. Update your imports to use these modules.
+
 - The eager `Module` framework moved from `max.experimental.nn` to `max.nn`,
   and the graph-based layers that `max.nn` held moved to `max.nn.legacy`.
   `max.nn.legacy` is deprecated and will be removed in MAX 27.1. Code that
