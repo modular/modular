@@ -1377,6 +1377,19 @@ M_DriverStatus granuleRange(const Reservation &res, uint64_t offset,
   return M_DRIVER_OK;
 }
 
+/// The page a reserved buffer commits in: the device's mapping granularity,
+/// raised to the memory manager's arena page. Every committed page is its own
+/// mapping, and Linux caps the mappings a process holds (`vm.max_map_count`),
+/// so pages must be large enough that every GPU's pool fits under that cap.
+ErrorOr<size_t> commitPageSize(Device &dev) {
+  ErrorOr<size_t> granularity = dev.vmmGranularity();
+  if (granularity.isError())
+    return granularity;
+  const size_t gran = granularity.get();
+  const size_t page = dev.memoryManager().vmmPageSize();
+  return page <= gran ? gran : (page + gran - 1) / gran * gran;
+}
+
 /// Whether the device's memory manager can hand physical memory back.
 bool canCarveOut(DeviceContext &ctx) {
   return ctx.device().vmmSupported() &&
@@ -1433,7 +1446,7 @@ M_DriverStatus M_DriverBufferCreateReserved(const M_DriverDevice *device,
                 "M_DriverBufferCreateReserved: the device has no virtual "
                 "memory management, or its memory manager has no VMM arena "
                 "to take committed memory from");
-  ErrorOr<size_t> granularity = dev.vmmGranularity();
+  ErrorOr<size_t> granularity = commitPageSize(dev);
   if (granularity.isError())
     return fail(granularity, "M_DriverBufferCreateReserved");
   const size_t gran = granularity.get();
@@ -1486,7 +1499,7 @@ M_DriverStatus M_DriverDeviceCommitGranularity(const M_DriverDevice *device,
     return fail(M_DRIVER_NOT_SUPPORTED,
                 "M_DriverDeviceCommitGranularity: the device has no virtual "
                 "memory management");
-  ErrorOr<size_t> granularity = dev.vmmGranularity();
+  ErrorOr<size_t> granularity = commitPageSize(dev);
   if (granularity.isError())
     return fail(granularity, "M_DriverDeviceCommitGranularity");
   *out = granularity.get();

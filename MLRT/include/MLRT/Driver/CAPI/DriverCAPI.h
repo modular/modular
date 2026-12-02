@@ -939,7 +939,9 @@ M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer, int *fd);
 M_DRIVER_API M_DriverStatus M_DriverBufferCreateReserved(
     const M_DriverDevice *device, uint64_t capacity, M_DriverBuffer **out);
 
-/// Writes the granularity reserved buffers commit and decommit in, in bytes.
+/// Writes the granularity reserved buffers commit and decommit in, in bytes:
+/// the device's mapping granularity, raised to the memory manager's arena
+/// page so a large commit stays within the process's mapping limit.
 M_DRIVER_API M_DriverStatus
 M_DriverDeviceCommitGranularity(const M_DriverDevice *device, uint64_t *out);
 

@@ -399,6 +399,8 @@ public:
   // both the `memory_manager_vmm` config request and the device's
   // vmmSupported() result, as resolved by createDeviceMemoryManager().
   bool isVmmEnabled() const;
+  /// The size of one page of the VMM arena, or 0 without one.
+  size_t vmmPageSize() const { return vmmEnabled_ ? pageSize_ : 0; }
 
   // Migrate to the parent free list every per-stream free buffer whose gating
   // event has completed, making that memory allocatable again. `only` restricts
