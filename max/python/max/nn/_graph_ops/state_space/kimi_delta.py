@@ -1694,8 +1694,9 @@ def kda_verify_ring_kgroup_conv(
     conv input copy. With drafts the conv and the K-group recurrence are one
     launch that keeps the conv output out of memory, and where a CTA holds a
     whole head the norm is that launch's epilogue. At a verify width of
-    zero, and for a batch holding a prompt row, it runs the two ops' own
-    kernels; those and narrower batches run the norm as a launch of its own.
+    zero, and for a batch holding a prompt row, it runs the conv's and the
+    recurrence's own kernels; those and narrower batches run the norm as a
+    launch of its own.
 
     The contract is
     :func:`~max.nn.kernels.kda_verify_ring_kgroup_conv_servable`'s: float32
@@ -2664,15 +2665,16 @@ def kda_state_fold(
             ``K`` is the graph's draft width. The op reads only its length.
         conv_pool: The optional conv window pool, ``[conv_rows, conv_dim,
             kernel_size - 1]``, written in place. Give it together with
-            ``conv_row_ids`` and ``qkv_windows``; without all three the conv
-            pool is left alone.
+            ``conv_row_ids`` and ``qkv_windows``, or omit all of them to
+            leave the conv pool alone.
         conv_row_ids: The optional conv pool rows, ``[num_layers,
             batch_size]``. Give it together with ``conv_pool`` and
-            ``qkv_windows``, or none of the three.
+            ``qkv_windows``, or omit all of them.
         qkv_windows: The optional float32 conv inputs, one
             ``[window_rows, conv_dim]`` tensor per layer, the copies the
             verify's conv kernel kept; ``window_rows`` must span
-            ``row_offsets``' rows. Give it together with the two above.
+            ``row_offsets``' rows. Give it together with ``conv_pool`` and
+            ``conv_row_ids``.
         window_row_len: The optional ``[1]`` int32 scalar holding the
             capture's rows per request. ``0`` reads each request's window at
             its own offset in ``row_offsets``; a verify's capture passes its

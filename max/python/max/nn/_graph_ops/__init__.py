@@ -6355,7 +6355,10 @@ def flash_attention_gpu(
     local_window_size: int = -1,
     valid_length: TensorValue | None = None,
 ) -> TensorValue:
-    """Computes flash attention using a GPU-optimized kernel.
+    """Computes flash attention over dense batches of attention heads.
+
+    The op runs the attention kernel for the device of ``q``, which can be
+    the CPU.
 
     Args:
         q: The query tensor, of shape ``[batch, seq_len, num_heads,
@@ -6369,8 +6372,9 @@ def flash_attention_gpu(
         local_window_size: The local window size for sliding window
             attention. Defaults to ``-1``.
         valid_length: The optional tensor of shape ``[batch]`` with dtype
-            uint32. When provided, uses the padded kernel variant that
-            respects the valid sequence lengths for each batch element.
+            uint32. When provided, the op runs the padded kernel variant,
+            which respects the valid sequence length of each batch element
+            and runs only on a GPU.
 
     Returns:
         The output tensor, with the shape and dtype of ``q``.
@@ -6383,8 +6387,8 @@ def flash_attention_gpu(
     The following example applies causal attention to a batch of
     queries on a GPU:
 
-    .. Skipped without an NVIDIA or AMD GPU: the kernel has no CPU
-       implementation, and Apple GPUs are untested. The ``start``/``end``
+    .. Skipped without an NVIDIA or AMD GPU: the example builds its graph
+       for a GPU, and Apple GPUs are untested. The ``start``/``end``
        pair also covers the invisible check, which reads this block's
        results.
     .. skip: start if(__import__("max.driver").driver.accelerator_count() == 0 or __import__("sys").platform == "darwin", reason="requires an NVIDIA or AMD GPU")
@@ -6751,8 +6755,10 @@ def flash_attention_ragged(
     tensor: ``input_row_offsets`` indicates where each sequence starts and
     ends in ``input``.
 
-    This is self-attention: the KV sequence length equals the Q sequence
-    length.
+    This is self-attention over the cache: each sequence's queries attend
+    to the keys and values the cache holds for that sequence, its cached
+    tokens followed by its new tokens, so a sequence's key length is its
+    cache length plus its query length.
 
     When ``rel_logits`` is set, the kernel gathers an additive
     relative-position bias by ``rel_dist = q_pos - k_pos`` from a
@@ -21698,8 +21704,8 @@ def hyper_connection_gates(
     ``hc_proj`` is the projection of the normalized residual streams, split
     along its last axis into a ``pre`` band, a ``post`` band, and a flattened
     ``hc_mult x hc_mult`` ``comb`` band. ``pre_post_comb_b`` is the matching
-    concatenated bias and ``pre_post_comb_scale`` holds one scale per band. All
-    three are ``float32``, as are all three outputs.
+    concatenated bias and ``pre_post_comb_scale`` holds one scale per band.
+    Every tensor input and every output is ``float32``.
 
     Rows are independent, so a ragged batch needs no row offsets: fold the
     batch and sequence axes into ``hc_proj``'s leading axis.

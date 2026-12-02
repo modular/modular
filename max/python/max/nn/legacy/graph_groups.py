@@ -379,7 +379,10 @@ class HiddenStates(GraphGroup[str, tuple[_TensorT, ...]]):
     The group holds one entry. Its key is the decoder's
     :class:`~max.nn.legacy.ReturnHiddenStates` value, such as ``"last"`` or
     ``"all"``, and its value is a tuple of tensors, such as one per device
-    under ``"last_per_device"``.
+    under ``"last_per_device"``. On a pipeline stage before the last,
+    :func:`~max.pipelines.lib.pipeline_parallel.stage_outputs` keys the
+    entry ``"stage_boundary"``, with the leaves of what the stage's decoder
+    returned as its value.
     """
 
     kind = "hidden_states"

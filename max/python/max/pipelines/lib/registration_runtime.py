@@ -152,11 +152,11 @@ def allocate_static_buffers(
         virtual device mode.
 
     Raises:
-        ValueError: This includes when ``devices`` is empty or its first
-            device is the host, a declaration is not a CPU
-            :class:`~max.graph.TensorType` or :class:`~max.graph.BufferType`,
-            a dimension is not static or not positive, and the driver
-            returns an allocation that is not pinned.
+        ValueError: If ``devices`` is empty or its first device is the
+            host, a declaration is not a CPU :class:`~max.graph.TensorType`
+            or :class:`~max.graph.BufferType`, a dimension is not static or
+            not positive, or the driver returns an allocation that is not
+            pinned.
     """
     if is_virtual_device_mode():
         return {}
