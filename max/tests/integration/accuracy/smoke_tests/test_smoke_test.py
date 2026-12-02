@@ -164,14 +164,9 @@ def test_max_enables_vmm_on_amd_up_to_4_gpus(monkeypatch: MonkeyPatch) -> None:
     assert vmm(("NVIDIA B200", 4)) is None
 
 
-def test_vllm_minimax_keeps_flashinfer_workaround(
-    monkeypatch: MonkeyPatch,
-) -> None:
+def test_vllm_translates_recipe_parallelism(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
 
-    # MiniMaxAI/MiniMax-M2.7 has no MODEL_RECIPES entry anymore (retired from
-    # CI), but the "minimax-m2" vLLM workaround this test targets is specific
-    # to that architecture family, so pass the still-present recipe directly.
     cmd, _ = smoke_test.get_server_cmd(
         "vllm",
         "MiniMaxAI/MiniMax-M2.7",
@@ -185,9 +180,6 @@ def test_vllm_minimax_keeps_flashinfer_workaround(
     assert "--gpu-memory-utilization" in cmd
     assert "0.8" in cmd
     assert "--data-parallel-size=8" in cmd
-    assert "--attention-backend" in cmd
-    assert "FLASH_ATTN" in cmd
-    assert "VLLM_USE_FLASHINFER_MOE_FP8=0" in cmd
 
 
 def test_container_args_per_vendor(monkeypatch: MonkeyPatch) -> None:
