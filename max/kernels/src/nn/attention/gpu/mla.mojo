@@ -934,7 +934,7 @@ struct AMDMLA(MLAKernels):
             # The AMD default assumes block-M 32 whichever BM launches; see
             # `AMD_MLA_BF16_DECODE_BLOCK_M`.
             var num_partitions_value: Int
-            if case .Some(num_partitions) = num_partitions:
+            if case .some(num_partitions) = num_partitions:
                 num_partitions_value = num_partitions
             else:
                 # MLA: kv_num_heads == 1, so heads_per_group == num_heads.
@@ -1654,7 +1654,7 @@ struct SM100MLA(MLAKernels):
         # TileTensor always has static shapes for the last two dims.
 
         var sm100_num_partitions = num_partitions
-        if case .Some(capture_num_partitions) = num_partitions_in:
+        if case .some(capture_num_partitions) = num_partitions_in:
             sm100_num_partitions = Optional[Int](capture_num_partitions)
         if scalar_args_buf.ptr:
             # Capturable path: GPU buffer is pre-computed, compute host-side
@@ -2117,7 +2117,7 @@ struct LegacyNVMLA(MLAKernels):
 
             # No tuned split-K heuristic here; the default is one partition.
             var num_partitions_value: Int
-            if case .Some(num_partitions) = num_partitions:
+            if case .some(num_partitions) = num_partitions:
                 num_partitions_value = num_partitions
             else:
                 num_partitions_value = 1
@@ -2609,7 +2609,7 @@ def flare_mla_decoding[
         var max_prompt_len: Int
         var num_keys = Int(k.max_context_length())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         else:
             max_prompt_len = Int(k.max_prompt_length())
@@ -2622,7 +2622,7 @@ def flare_mla_decoding[
             comptime rope_aware_config = MHAConfig[dtype](config.num_heads, 576)
             # Build extra_k_operand when extra_k is provided.
             var extra_k_operand: OptionalReg[type_of(k_operand)] = None
-            if case .Some(extra_k) = extra_k:
+            if case .some(extra_k) = extra_k:
                 extra_k_operand = KVCacheMHAOperand(extra_k)
 
             kernels.decode_dispatch[
@@ -2670,7 +2670,7 @@ def flare_mla_decoding[
         else:
             # Build extra_k_operand when extra_k is provided.
             var extra_k_operand: OptionalReg[type_of(k_operand)] = None
-            if case .Some(extra_k) = extra_k:
+            if case .some(extra_k) = extra_k:
                 extra_k_operand = KVCacheMHAOperand(extra_k)
 
             kernels.decode_dispatch[
@@ -4362,7 +4362,7 @@ def flare_mla_prefill[
     ):
         var max_prompt_len: Int
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         else:
             max_prompt_len = Int(k_rope.max_prompt_length())
@@ -4487,7 +4487,7 @@ def flare_mla_prefill[
     ):
         var max_prompt_len: Int = Int(q.dim[0]())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         var cro_buf = _ragged_offsets_view(cache_row_offsets)
         var k_operand = RaggedMHAOperand(_ragged_kv_view(k), cro_buf)
@@ -4602,7 +4602,7 @@ def flare_mla_prefill[
     ):
         var max_prompt_len: Int = Int(q.dim[0]())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         var cro_buf = _ragged_offsets_view(cache_row_offsets)
         var k_operand = RaggedMHAOperand(_ragged_kv_view(k), cro_buf)
@@ -4715,7 +4715,7 @@ def flare_mla_prefill[
             "q_scale must be a per token scale 2D tensor of [batch_size *"
             " seq_len, 1]"
         )
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
 
         comptime assert k_scales.rank == 2, (
@@ -4847,7 +4847,7 @@ def flare_mla_prefill[
     ):
         var max_prompt_len: Int
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         else:
             max_prompt_len = Int(k_rope.max_prompt_length())
@@ -4993,7 +4993,7 @@ def mla_prefill_amd[
             start_pos = UInt32(k_rope.cache_length(batch_idx))
             num_keys = Int(start_pos) + seq_len
 
-        if case .Some(cache_offsets_nd) = cache_offsets:
+        if case .some(cache_offsets_nd) = cache_offsets:
             cache_start_pos = cache_offsets_nd[batch_idx][0]
 
         var q_batch_offset = start_of_seq * q_depth * config.num_heads
@@ -5247,7 +5247,7 @@ def mla_prefill_legacy[
             start_pos = UInt32(k_rope.cache_length(batch_idx))
             num_keys = Int(start_pos) + seq_len
 
-        if case .Some(cache_offsets_nd) = cache_offsets:
+        if case .some(cache_offsets_nd) = cache_offsets:
             cache_start_pos = cache_offsets_nd[batch_idx][0]
 
         var q_batch_offset = start_of_seq * q_depth * config.num_heads

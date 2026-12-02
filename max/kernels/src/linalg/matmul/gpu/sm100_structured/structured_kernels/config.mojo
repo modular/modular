@@ -758,7 +758,7 @@ struct MatmulConfig[
             epilogue_is_1d,
         )
 
-        if case .Some(epilogue_stages) = num_tma_epilogue_pipeline_stages:
+        if case .some(epilogue_stages) = num_tma_epilogue_pipeline_stages:
             self.num_tma_epilogue_pipeline_stages = epilogue_stages
         else:
             self.num_tma_epilogue_pipeline_stages = (
@@ -781,7 +781,7 @@ struct MatmulConfig[
             epilogue_is_1d=self.epilogue_is_1d,
         )
 
-        if case .Some(num_pipeline_stages) = num_pipeline_stages:
+        if case .some(num_pipeline_stages) = num_pipeline_stages:
             assert (
                 num_pipeline_stages <= max_num_pipeline_stages
             ), "MatmulConfig requested num_pipeline_stages exceeds smem budget."
@@ -812,9 +812,9 @@ struct MatmulConfig[
         # derivable from mma_shape, so they are explicit opt-in knobs;
         # applied last so the default derivations (block_tile_shape, A/B
         # swizzles) are unaffected.
-        if case .Some(output_tile_shape) = output_tile_shape:
+        if case .some(output_tile_shape) = output_tile_shape:
             self.output_tile_shape = output_tile_shape
-        if case .Some(c_swizzle) = c_swizzle:
+        if case .some(c_swizzle) = c_swizzle:
             self.c_swizzle = c_swizzle
 
     def swap_AB_type(
@@ -1497,7 +1497,7 @@ struct BlockScaledMatmulConfig[
             reserved_smem=reserved_smem,
         )
 
-        if case .Some(num_pipeline_stages) = num_pipeline_stages:
+        if case .some(num_pipeline_stages) = num_pipeline_stages:
             assert num_pipeline_stages <= max_num_pipeline_stages, (
                 "BlockScaledMatmulConfig requested num_pipeline_stages exceeds"
                 " smem budget. "

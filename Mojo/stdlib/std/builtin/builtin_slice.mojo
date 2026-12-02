@@ -242,28 +242,28 @@ struct Slice(
 
         var start: Int
         match self.start:
-            case .None:
+            case .none:
                 start = 0 if positive_step else length - 1
-            case .Some(s) if s < 0:
+            case .some(s) if s < 0:
                 start = s + length
                 if start < 0:
                     start = 0 if positive_step else -1
-            case .Some(s) if s >= length:
+            case .some(s) if s >= length:
                 start = length if positive_step else length - 1
-            case .Some(s):
+            case .some(s):
                 start = s
 
         var end: Int
         match self.end:
-            case .None:
+            case .none:
                 end = length if positive_step else -1
-            case .Some(e) if e < 0:
+            case .some(e) if e < 0:
                 end = e + length
                 if end < 0:
                     end = 0 if positive_step else -1
-            case .Some(e) if e >= length:
+            case .some(e) if e >= length:
                 end = length if positive_step else length - 1
-            case .Some(e):
+            case .some(e):
                 end = e
 
         return (start, end, step)

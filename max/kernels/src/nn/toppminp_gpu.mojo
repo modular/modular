@@ -524,7 +524,7 @@ struct DoubleBuffer[dtype: DType](ImplicitlyCopyable):
 
     @inline(.always)
     def current(self, ctx: DeviceContext) raises -> DeviceBuffer[Self.dtype]:
-        if case .Some(ptr) = self._d_buffers[self._selection]:
+        if case .some(ptr) = self._d_buffers[self._selection]:
             return DeviceBuffer[Self.dtype](
                 ctx,
                 ptr,
@@ -536,7 +536,7 @@ struct DoubleBuffer[dtype: DType](ImplicitlyCopyable):
 
     @inline(.always)
     def alternate(self, ctx: DeviceContext) raises -> DeviceBuffer[Self.dtype]:
-        if case .Some(ptr) = self._d_buffers[self._selection ^ 1]:
+        if case .some(ptr) = self._d_buffers[self._selection ^ 1]:
             return DeviceBuffer[Self.dtype](
                 ctx,
                 ptr,

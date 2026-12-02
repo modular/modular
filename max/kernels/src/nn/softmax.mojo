@@ -1175,7 +1175,7 @@ def _softmax_temperature_kernel[
             )
 
             var temp = _temperature.cast[accum_type]()
-            if case .Some(temperature_arr) = temperature_arr:
+            if case .some(temperature_arr) = temperature_arr:
                 temp = temperature_arr.load[width=1]((row_idx,)).cast[
                     accum_type
                 ]()
@@ -1319,7 +1319,7 @@ def _softmax_split_partial_kernel[
 
             # Every block owning this row must read the same temperature.
             var temp = temperature.cast[accum_type]()
-            if case .Some(temperature_arr) = temperature_arr:
+            if case .some(temperature_arr) = temperature_arr:
                 temp = temperature_arr.load[width=1]((row_idx,)).cast[
                     accum_type
                 ]()
@@ -1431,7 +1431,7 @@ def _softmax_split_combine_kernel[
             )
 
             var temp = temperature.cast[accum_type]()
-            if case .Some(temperature_arr) = temperature_arr:
+            if case .some(temperature_arr) = temperature_arr:
                 temp = temperature_arr.load[width=1]((row_idx,)).cast[
                     accum_type
                 ]()

@@ -160,7 +160,7 @@ def assert_equal[
     Raises:
         An Error with the provided message if assert fails and `None` otherwise.
     """
-    if case .Some(value) = lhs:
+    if case .some(value) = lhs:
         if value == rhs:
             return
     raise _assert_cmp_error["`left == right` comparison"](

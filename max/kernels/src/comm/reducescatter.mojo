@@ -1515,7 +1515,7 @@ def reducescatter[
         global_rank,
         _max_num_blocks,
     )
-    if case .Some((axis_size, unit_numel, max_num_blocks)) = plan:
+    if case .some((axis_size, unit_numel, max_num_blocks)) = plan:
         # Hand the collective the whole world plus the group width, and let it
         # derive the group-local slice, rank, and barrier domain itself.
         _reducescatter_p2p[
@@ -1619,7 +1619,7 @@ def reducescatter[
         global_rank,
         _max_num_blocks,
     )
-    if case .Some((axis_size, unit_numel, max_num_blocks)) = plan:
+    if case .some((axis_size, unit_numel, max_num_blocks)) = plan:
         _reducescatter_launch[
             dtype,
             ngpus,

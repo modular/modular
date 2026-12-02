@@ -594,7 +594,7 @@ def classify(pair: Pair) -> String:
             return String("diagonal:", x)
         case .ints(x, _):
             return String("ints:", x)
-        case .maybe(.Some(x), n):
+        case .maybe(.some(x), n):
             return String("some:", x, ",", n)
         case .maybe(_, n):
             return String("none:", n)

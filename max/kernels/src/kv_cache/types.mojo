@@ -3021,7 +3021,7 @@ struct PagedKVCache[
         self.max_seq_length = max_seq_length
         self.max_cache_length = max_cache_length
         self.scales = scales
-        if case .Some(scales_lookup_table) = scales_lookup_table:
+        if case .some(scales_lookup_table) = scales_lookup_table:
             self.scales_lookup_table = scales_lookup_table
         else:
             self.scales_lookup_table = self.lookup_table
@@ -3036,7 +3036,7 @@ struct PagedKVCache[
         # FIXME: Origin projection cannot yet rebind both writable nested
         # origins together, so this must rebuild the cache view field by field.
         var scales: OptionalReg[Self.UntrackedOriginType.scales_tt_type] = None
-        if case .Some(value) = self.scales:
+        if case .some(value) = self.scales:
             scales = value.unsafe_origin_cast[MutUntrackedOrigin]()
 
         return Self.UntrackedOriginType(
@@ -4627,7 +4627,7 @@ struct PagedKVCacheCollection[
             Self.CacheType.lookup_table_tt_layout,
             Self.CacheType.lookup_table_tt_type.Engine,
         ](lookup_table)
-        if case .Some(scales_lookup_table) = scales_lookup_table:
+        if case .some(scales_lookup_table) = scales_lookup_table:
             self.scales_lookup_table = scales_lookup_table
         else:
             self.scales_lookup_table = self.lookup_table
@@ -4638,7 +4638,7 @@ struct PagedKVCacheCollection[
                 self.blocks, page_stride
             )
         )
-        if case .Some(scales) = scales:
+        if case .some(scales) = scales:
             self.scales = scales
             self.kv_cache_scales_dynamic_shape, self.kv_cache_scales_dynamic_strides = _compute_kv_cache_dynamic_shape_strides[
                 4, [1, 2]
@@ -4745,7 +4745,7 @@ struct PagedKVCacheCollection[
 
         var scales_tt: OptionalReg[Self.CacheType.scales_tt_type] = None
         comptime if Self.CacheType.quantization_enabled:
-            if case .Some(scales) = self.scales:
+            if case .some(scales) = self.scales:
                 var scale_offset = Int(scales.layout(kv_layer_coord))
                 scales_tt = _make_cache_tt[
                     Self.CacheType.scale_dtype,

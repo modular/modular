@@ -2511,7 +2511,7 @@ struct MaterializedMask[
 
     @inline(.always)
     def get_start_pos(self, batch_idx: Int) -> Int:
-        if case .Some(start_pos) = self.start_pos:
+        if case .some(start_pos) = self.start_pos:
             return Int(start_pos[batch_idx])
         else:
             return Int(self.mask_tensor.dim[Self.layout_.rank - 1]()) - Int(

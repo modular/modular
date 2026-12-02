@@ -112,7 +112,7 @@ Each `case` can be indented under `match` or aligned with it.
 | Tuple            | `case (0, 0):` or `case True, False:`   | Each element against its own pattern            |
 | Struct           | `case Point(x=0, y=0):`                 | Each named field against its own pattern        |
 | Initializer list | `case {x = 0, y = 0}:`                  | Each named subject field against its pattern    |
-| Enum case        | `case .Some(reading):` or `case .None:` | One case of an `EnumLike` type, like `Optional` |
+| Enum case        | `case .some(reading):` or `case .none:` | One case of an `EnumLike` type, like `Optional` |
 | List             | `case [first, *middle, last]:`          | A collection by length and elements             |
 
 <!-- markdownlint-enable MD013 -->
@@ -121,11 +121,11 @@ Patterns nest, so one case can reach several layers into the subject:
 
 ```mojo
 match marker:   # Optional[Point]
-    case .Some(Point(x=0, y=0)):
+    case .some(Point(x=0, y=0)):
         print("at origin")
-    case .Some(Point(x=x, y=y)) if x == y:
+    case .some(Point(x=x, y=y)) if x == y:
         print("on diagonal")
-    case .None:
+    case .none:
         print("no marker")
     case _:
         print("elsewhere")
@@ -184,11 +184,11 @@ If the condition is false, matching continues with the next case.
 
 ```mojo
 match maybe_reading:
-    case .Some(reading) if reading > 0:
+    case .some(reading) if reading > 0:
         print("positive reading:", reading)
-    case .Some(reading) if reading < 0:
+    case .some(reading) if reading < 0:
         print("negative reading:", reading)
-    case .Some(reading) if reading == 0:
+    case .some(reading) if reading == 0:
         print("zero reading")
     case _:
         print("no reading")
@@ -224,9 +224,9 @@ The value is evaluated once. Names the pattern binds are available only in
 that body:
 
 ```mojo
-if case .Some(reading) = primary:
+if case .some(reading) = primary:
     print("primary:", reading)
-elif case .Some(reading) = backup:
+elif case .some(reading) = backup:
     print("backup:", reading)
 else:
     print("no reading")
@@ -242,7 +242,7 @@ runs the body while it matches the pattern. When the pattern fails, the loop
 exits normally, so an `else` clause runs:
 
 ```mojo
-while case .Some(job) = queue.next_job():
+while case .some(job) = queue.next_job():
     process(job)
 else:
     print("queue drained")

@@ -846,7 +846,7 @@ def test_or_MOCO_4953(var a: Optional[Int]):
     # CHECK:       lit.ref.store {{.*}}, [[X]] : <!lit.ref<!Int, [[COMMON_ORIGIN]]>, mut
     # CHECK:       lit.var.decl "x" ref
     match (a, a):
-    case (.Some(x), .None) | (.None, .Some(x)):
+    case (.some(x), .none) | (.none, .some(x)):
         _ = x
     case _:
         pass
@@ -858,7 +858,7 @@ def match_optional_product_concluding(
     a: Tuple[Optional[Int], Optional[Int]]
 ) -> Int:
     # Covering every constructor pair makes each residual match conclusive.
-    # Each dimension only tests Some; None is its exclusive complement.
+    # Each dimension only tests `some`; `none` is its exclusive complement.
     # CHECK:       _get_enum_discriminant
     # CHECK:       @"__eq__(::SIMD
     # CHECK:       _get_enum_discriminant
@@ -873,13 +873,13 @@ def match_optional_product_concluding(
     # CHECK-NOT:   @"__eq__(::SIMD
     # CHECK:       lit.end_fn
     match a:
-    case (.Some(x), .Some(y)):
+    case (.some(x), .some(y)):
         return 1
-    case (.Some(x), .None):
+    case (.some(x), .none):
         return 2
-    case (.None, .Some(y)):
+    case (.none, .some(y)):
         return 3
-    case (.None, .None):
+    case (.none, .none):
         return 4
 
 
@@ -955,7 +955,7 @@ def match_starred_list(values: List[Int]):
 
 # CHECK-LABEL: lit.fn @"match_optional_refined_payload
 def match_optional_refined_payload(opt: Optional[Int]):
-    # `Some(0)` only covers one payload value; the following `Some(n)` remains
+    # `some(0)` only covers one payload value; the following `some(n)` remains
     # reachable and covers the rest of the constructor.
     # CHECK-NEXT:  [[DISC:%.*]] = lit.call {{.*}}@"_get_enum_discriminant{{.*}}(%opt)
     # CHECK-NEXT:  [[TAG:%.*]] = kgen.rebind [[DISC]]
@@ -987,11 +987,11 @@ def match_optional_refined_payload(opt: Optional[Int]):
     # CHECK-NEXT:    hlcf.yield
     # CHECK-NEXT:  }
     match opt:
-    case .Some(0):
+    case .some(0):
         case_callee[0]()
-    case .Some(n):
+    case .some(n):
         case_callee[1]()
-    case .None:
+    case .none:
         case_callee[2]()
 
 
@@ -1099,7 +1099,7 @@ def match_rvalue_var_binding(var arg: SomeLinearType, a: SomeLinearType):
 # CHECK-NEXT:      hlcf.yield
 # CHECK-NEXT:    }
 def if_case_rvalue_optional_var_binding():
-    if case .Some(var x) = make_linear_optional():
+    if case .some(var x) = make_linear_optional():
         x^.consume()
     else:
         pass
@@ -1122,8 +1122,8 @@ def return_rvalue_optional_payload() -> SomeLinearType:
 
 # CHECK-LABEL: lit.fn @"match_optional
 def match_optional(opt: Optional[Int], mut mut_opt: Optional[Int]):
-    # Immutable Optional: Some is tested and None is its exclusive complement.
-    # Some's then-region projects the payload.
+    # Immutable Optional: `some` is tested and `none` is its exclusive
+    # complement. `some`'s then-region projects the payload.
     # CHECK:       lit.call {{.*}}@"_get_enum_discriminant{{.*}}[imm *"opt`
     # CHECK:       lit.call {{.*}}@"__eq__(
     # CHECK:       hlcf.if %{{.*}} {
@@ -1135,10 +1135,10 @@ def match_optional(opt: Optional[Int], mut mut_opt: Optional[Int]):
     # CHECK:         lit.call {{.*}}@"case_callee{{.*}}<index> 1
     # CHECK:       }
     match opt:
-    case Optional.Some(ref elt):
+    case Optional.some(ref elt):
         _ = elt
         case_callee[0]()
-    case Optional.None:
+    case Optional.none:
         case_callee[1]()
 
     # Mutable Optional: discriminant is read immutably (muttoimm); payload
@@ -1155,20 +1155,20 @@ def match_optional(opt: Optional[Int], mut mut_opt: Optional[Int]):
     # CHECK:         lit.call {{.*}}@"case_callee{{.*}}<index> 3
     # CHECK:       }
     match mut_opt:
-    case Optional.Some(ref elt):
+    case Optional.some(ref elt):
         _ = elt
         case_callee[2]()
-    case Optional.None:
+    case Optional.none:
         case_callee[3]()
 
     # Matching with inferred base also work.
     match opt:
-    case .Some(ref elt):
+    case .some(ref elt):
         case_callee[0]()
-    case ((.None)):  # Extra parens are fine of course.
+    case ((.none)):  # Extra parens are fine of course.
         case_callee[1]()
     # expected-warning @+1 {{case is unreachable; previous cases cover every value of the match subject}}
-    case .Some:  # just check the tag, don't bind the value.
+    case .some:  # just check the tag, don't bind the value.
         case_callee[2]()
 
 
@@ -1189,8 +1189,8 @@ def testLValueMutableMatch(var a: Optional[Int]):
     # CHECK:       [[VALUE:%.*]] = lit.var.decl "value" ref
     # CHECK:       lit.ref.store {{.*}}, [[VALUE]]
     # CHECK:       lit.call {{.*}}@"__iadd__{{.*}}[mut *"a`
-    match a: # expected-warning {{'match' is not exhaustive; missing case for 'None'}}
-    case .Some(ref value):
+    match a: # expected-warning {{'match' is not exhaustive; missing case for 'none'}}
+    case .some(ref value):
         value += 1
 
 # Bool ladder is one `hlcf.if` (no enclosing match: nothing follows it).

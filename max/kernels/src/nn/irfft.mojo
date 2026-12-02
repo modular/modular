@@ -57,7 +57,7 @@ def _get_fft_workarea(
     )
 
     var lookup = _get_global_or_null(fft_buffer_key)
-    if case .Some(lookup) = lookup:
+    if case .some(lookup) = lookup:
         # we found the allocated device buffer
         return lookup
 
@@ -88,7 +88,7 @@ def _get_fft_plan[
     )
 
     var lookup = _get_global_or_null(cached_plan_key)
-    if case .Some(lookup) = lookup:
+    if case .some(lookup) = lookup:
         # We found the plan in the cache, so just return it
         return cufftHandle(Int(lookup))
 

@@ -431,7 +431,7 @@ def _run_case[
         UInt32(host_cache_len),
     )
     var metadata: OptionalReg[MHADecodeDispatchMetadata] = None
-    if case .Some(partitions) = metadata_partitions:
+    if case .some(partitions) = metadata_partitions:
         metadata = MHADecodeDispatchMetadata(
             batch_size,
             table.max_seq_length_batch,
@@ -469,7 +469,7 @@ def _run_case[
     comptime if swa:
         sink_weights = sinks.device_tensor().as_imm().as_unsafe_any_origin()
 
-    if case .Some(reason) = refused:
+    if case .some(reason) = refused:
         with assert_raises(contains=reason):
             flash_attention[ragged=True, sink=swa, cross_p=cross_p](
                 out.device_tensor(),

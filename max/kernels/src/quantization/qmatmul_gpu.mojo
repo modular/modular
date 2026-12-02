@@ -2384,7 +2384,7 @@ def gpu_qint4_repack_GPTQ[
 
     var smem_usage: Int = BN * 2 * group_bytes
 
-    if case .Some(perm_idx) = perm_idx:
+    if case .some(perm_idx) = perm_idx:
         comptime repack = repack_GPTQ_for_sm8x[
             b.LayoutType,
             b_packed.LayoutType,

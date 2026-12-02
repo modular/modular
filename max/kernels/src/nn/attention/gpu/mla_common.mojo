@@ -105,7 +105,7 @@ def _sparse_row_packed[
 ) -> Bool:
     var n = sparse_row.row_limit(visible, selection_lag)
     match d_indices:
-        case .Some(indices) if n != Int.max:
+        case .some(indices) if n != Int.max:
             var row = indices.unsafe_offset(q_token_idx * indices_stride)
             if min(n, sparse_topk) > 0 and row[min(n, sparse_topk) - 1] < 0:
                 return False

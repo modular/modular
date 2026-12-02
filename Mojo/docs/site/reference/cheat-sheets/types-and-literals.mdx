@@ -227,9 +227,9 @@ print(foo.or_else(0))
 print(bar.or_else(0))
 
 # Check then access the value
-if case .Some(value) = foo:
+if case .some(value) = foo:
     print(value)
-if case .Some(value) = bar:
+if case .some(value) = bar:
     print(value)
 ```
 

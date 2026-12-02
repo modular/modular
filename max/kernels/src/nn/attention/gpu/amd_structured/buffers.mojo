@@ -665,7 +665,7 @@ struct PRegisterBuffer[
 
                 # Interleaved P read: single 16-byte load (ds_read_b128).
                 # Each 8-element group = [lo_frag(4), hi_frag(4)].
-                comptime if case .Some(swizzle) = Self.p_swizzle:
+                comptime if case .some(swizzle) = Self.p_swizzle:
                     comptime simd_w = simd_width_of[Self.dtype]()
                     var r = umod(lane_id(), warp_m)
                     var c = ufloordiv(lane_id(), warp_m)
@@ -943,7 +943,7 @@ struct PRegisterBuffer[
         # Apply swizzle to spread rows across different LDS banks.
         # Use block base (smem_base + byte_offset) so the swizzle
         # offset matches the read path in get_mma_tile_shared.
-        comptime if case .Some(swizzle) = Self.p_swizzle:
+        comptime if case .some(swizzle) = Self.p_swizzle:
             var block_base = smem_base.unsafe_offset(byte_offset)
             var elem_off = mma_tile_off + lane_off_in_mma
             var swizzled = swizzle(elem_off // frag_w) * frag_w
@@ -1059,7 +1059,7 @@ struct PRegisterBuffer[
             var smem_offset = block_idx * Self.BM * Self.BK
             var warp_offset = smem_offset + warp_row * Self.WM * Self.BK
 
-            comptime if case .Some(swizzle) = Self.p_swizzle:
+            comptime if case .some(swizzle) = Self.p_swizzle:
                 # Match the reader's load_a granularity:
                 # `simd_w = num_matrix_reg(mma_m, mma_k)` elements per lane.
                 # Per row, 4 (= BK / simd_w) 32-element vecs. Each vec is

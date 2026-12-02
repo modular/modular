@@ -70,9 +70,9 @@ struct SecondError(Writable):
 
 def describe_optional(opt: Optional[Int]) -> String:
     match opt:
-        case .Some(value):
+        case .some(value):
             return String("some:", value)
-        case .None:
+        case .none:
             return "none"
 
 
@@ -82,9 +82,9 @@ def make_optional_linear_payload() -> Optional[LinearPayload]:
 
 def take_optional_linear_payload() -> Int:
     match make_optional_linear_payload():
-        case .Some(var payload):
+        case .some(var payload):
             return payload^.take()
-        case .None:
+        case .none:
             abort("unreachable")
 
 
@@ -107,21 +107,21 @@ def check_optional_payload_lifetime():
 
 
 def describe_guard_optional(opt: Optional[Int]) -> String:
-    guard case .Some(value) = opt else:
+    guard case .some(value) = opt else:
         return "none"
     return String("some:", value)
 
 
 def mutate_guard_ref() -> Int:
     var maybe: Optional[List[Int]] = List[Int]()
-    guard case .Some(ref value) = maybe else:
+    guard case .some(ref value) = maybe else:
         return -1
     value.append(42)
     return len(value)
 
 
 def take_guard_optional_linear_payload() -> Int:
-    guard case .Some(var payload) = make_optional_linear_payload() else:
+    guard case .some(var payload) = make_optional_linear_payload() else:
         abort("unreachable")
     return payload^.take()
 
@@ -138,29 +138,29 @@ struct RegisterHolder(TrivialRegisterPassable):
         self.optional = value
 
     def get(self) -> Int:
-        guard case .Some(var value) = self.optional else:
+        guard case .some(var value) = self.optional else:
             return -1
         return value
 
 
 @no_inline
 def take_if_case_optional_reg() -> Int:
-    if case .Some(var value) = make_optional_reg(7):
+    if case .some(var value) = make_optional_reg(7):
         return value
     return -1
 
 
 def classify_if_clauses(enabled: Bool, opt: Optional[Int]) -> String:
-    if enabled; case .Some(value) = opt; value > 0:
+    if enabled; case .some(value) = opt; value > 0:
         return String("positive:", value)
-    elif enabled; case .Some(value) = opt; value <= 0:
+    elif enabled; case .some(value) = opt; value <= 0:
         return String("nonpositive:", value)
     else:
         return "unavailable"
 
 
 def describe_guard_clauses(enabled: Bool, opt: Optional[Int]) -> String:
-    guard enabled; case .Some(value) = opt; value > 0 else:
+    guard enabled; case .some(value) = opt; value > 0 else:
         return "unavailable"
     return String("positive:", value)
 
@@ -414,18 +414,18 @@ def classify_if_case_or(pair: Tuple[Int, Int]) -> String:
 
 
 def classify_if_case_nested(value: Optional[Point]) -> String:
-    if case .Some(Point(x=0, y=y)) = value:
+    if case .some(Point(x=0, y=y)) = value:
         return String("y-axis:", y)
-    elif case .Some(Point(x=x, y=0)) = value:
+    elif case .some(Point(x=x, y=0)) = value:
         return String("x-axis:", x)
-    elif case .None = value:
+    elif case .none = value:
         return "none"
     else:
         return "other"
 
 
 def take_if_case_optional_linear_payload() -> Int:
-    if case .Some(var payload) = make_optional_linear_payload():
+    if case .some(var payload) = make_optional_linear_payload():
         return payload^.take()
     else:
         abort("unreachable")
@@ -465,7 +465,7 @@ def pop_optional_linear_payload(mut count: Int) -> Optional[LinearPayload]:
 
 def consume_while_case_optional_linear_payload():
     var count = 2
-    while case .Some(var payload) = pop_optional_linear_payload(count):
+    while case .some(var payload) = pop_optional_linear_payload(count):
         print("while-case-moved-linear:", payload^.take())
 
 
@@ -559,16 +559,16 @@ def test_optional():
 
     var mut_opt = Optional(7)
     match mut_opt:
-        case .Some(ref value):
+        case .some(ref value):
             # CHECK: mut-some: 7
             print("mut-some:", value)
-        case .None:
+        case .none:
             print("mut-none")
 
     match Optional[Int](None):
-        case .Some:
+        case .some:
             print("tag-some")
-        case .None:
+        case .none:
             # CHECK: tag-none
             print("tag-none")
 

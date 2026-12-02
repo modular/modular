@@ -658,9 +658,9 @@ def _flash_attention_kv_cache[
         var max_prompt_len: Int
         var num_keys = Int(k.max_context_length())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
-        elif case .Some(decode_dispatch_metadata) = decode_dispatch_metadata:
+        elif case .some(decode_dispatch_metadata) = decode_dispatch_metadata:
             max_prompt_len = decode_dispatch_metadata.q_max_seq_len
         else:
             max_prompt_len = Int(k.max_prompt_length())
@@ -698,7 +698,7 @@ def _flash_attention_kv_cache[
             # `fa4_route` of `flash_attention_dispatch`.
             var max_cache_len = num_keys
             if max_prompt_len == 1 and not k.empty_cache():
-                if case .Some(decode_metadata) = decode_dispatch_metadata:
+                if case .some(decode_metadata) = decode_dispatch_metadata:
                     max_cache_len = decode_metadata.max_cache_valid_length
             # A launch whose query rows fit the split-K tile (decode, verify)
             # takes its partition count from the dispatch metadata: the engine
@@ -711,7 +711,7 @@ def _flash_attention_kv_cache[
                 split_num_partitions == 0
                 and max_prompt_len * group <= SPLIT_KV_1Q_MAX_Q_ROWS
             ):
-                if case .Some(decode_metadata) = decode_dispatch_metadata:
+                if case .some(decode_metadata) = decode_dispatch_metadata:
                     split_num_partitions = max(
                         decode_metadata.num_partitions, 0
                     )
@@ -1133,7 +1133,7 @@ def flash_attention_dispatch[
             # keeps prefill on the raw argument.
             var fa4_max_cache_len = max_cache_valid_length
             if is_token_generation:
-                if case .Some(decode_metadata) = decode_dispatch_metadata:
+                if case .some(decode_metadata) = decode_dispatch_metadata:
                     fa4_max_cache_len = decode_metadata.max_cache_valid_length
             # An explicit `num_partitions` is forwarded verbatim as FA4's exact
             # partition count (`0` == auto), not snapped to the `_bucket_ws`
@@ -1141,7 +1141,7 @@ def flash_attention_dispatch[
             # has no split-K mechanism. `dispatch_metadata.num_partitions` is
             # unused here -- FA4 sizes its own auto P.
             var fa4_num_partitions: Int = 0
-            if case .Some(num_partitions) = num_partitions:
+            if case .some(num_partitions) = num_partitions:
                 fa4_num_partitions = num_partitions
             # d256/d512 large-prefill carveout: a long prompt goes to the
             # pair-CTA `mha_sm100_depth512_dispatch`; short prefill and all
@@ -1422,7 +1422,7 @@ def flash_attention_dispatch[
                                     .as_unsafe_any_origin()
                                     .ptr
                                 )
-                                if case .Some(offsets) = kv_input_row_offsets:
+                                if case .some(offsets) = kv_input_row_offsets:
                                     mha_prefill_v2_ragged[
                                         config=v2_config,
                                         cross_attention=True,
@@ -1459,7 +1459,7 @@ def flash_attention_dispatch[
                                         sw_ptr,
                                     )
                             else:
-                                if case .Some(offsets) = kv_input_row_offsets:
+                                if case .some(offsets) = kv_input_row_offsets:
                                     mha_prefill_v2_ragged[
                                         config=v2_config, cross_attention=True
                                     ](
@@ -1651,7 +1651,7 @@ def flash_attention_dispatch[
                 var num_q_rows = q_num_matrix_view_rows(q)
 
                 var dispatch_metadata: MHADecodeDispatchMetadata
-                if case .Some(decode_metadata) = decode_dispatch_metadata:
+                if case .some(decode_metadata) = decode_dispatch_metadata:
                     dispatch_metadata = decode_metadata
                 else:
                     dispatch_metadata = (
@@ -1698,7 +1698,7 @@ def flash_attention_dispatch[
                 # For explicit/override partition counts we do not over-launch,
                 # so max == actual.
                 var max_num_partitions_value: Int
-                if case .Some(num_partitions) = num_partitions:
+                if case .some(num_partitions) = num_partitions:
                     num_partitions_value = num_partitions
                     max_num_partitions_value = num_partitions_value
                 elif (
@@ -2808,7 +2808,7 @@ def mha[
 
             # this is used for cross attention where we get the num_keys
             # from kv_input_row_offsets. This is when num_keys != seq_len
-            if case .Some(kv_row_offsets) = kv_input_row_offsets:
+            if case .some(kv_row_offsets) = kv_input_row_offsets:
                 var kv_seq_start = Int(kv_row_offsets[batch_idx])
                 var kv_seq_end = Int(kv_row_offsets[batch_idx + 1])
                 var cur_kv_len = kv_seq_end - kv_seq_start

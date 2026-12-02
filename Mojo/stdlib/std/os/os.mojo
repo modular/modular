@@ -97,7 +97,7 @@ struct _DirHandle:
         Args:
           path: The path to open.
         """
-        guard case .Some(handle) = external_call[
+        guard case .some(handle) = external_call[
             "opendir", Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
         ](path.as_c_string_span()) else:
             raise IOError.last_os_error("opendir")._with_subject(.path(path))
@@ -127,7 +127,7 @@ struct _DirHandle:
         """
         var res = List[String]()
 
-        while case .Some(ep) = external_call[
+        while case .some(ep) = external_call[
             "readdir", Optional[Pointer[_dirent_linux, MutUntrackedOrigin]]
         ](self._handle):
             ref name = ep.unsafe_take_pointee().name
@@ -154,7 +154,7 @@ struct _DirHandle:
         """
         var res = List[String]()
 
-        while case .Some(ep) = external_call[
+        while case .some(ep) = external_call[
             "readdir", Optional[Pointer[_dirent_macos, MutUntrackedOrigin]]
         ](self._handle):
             ref name = ep.unsafe_take_pointee().name

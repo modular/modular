@@ -994,7 +994,7 @@ def matmul_dispatch_sm90_bf16_fp32[
             partitioned_multicast=entry.partitioned_multicast,
         )
 
-        comptime if case .Some(splits) = entry.splits:
+        comptime if case .some(splits) = entry.splits:
             warp_specialize_gemm_with_multicasting[
                 transpose_b=transpose_b,
                 has_epilogue_fn=has_epilogue_fn,

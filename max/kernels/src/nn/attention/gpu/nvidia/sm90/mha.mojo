@@ -757,7 +757,7 @@ def _mha_sm90_kv_input_row_offset_dispatch[
 ) raises:
     comptime KVRowOffsetsNonNull = NonNullPointer[.uint32]
     comptime KVRowOffsetsNull = NullPointer[.uint32]
-    if case .Some(kv_input_row_offsets) = kv_input_row_offsets:
+    if case .some(kv_input_row_offsets) = kv_input_row_offsets:
         var kv_row_offsets: KVRowOffsetsNonNull = {kv_input_row_offsets.ptr}
         _mha_sm90_valid_length_dispatch[
             q_tile_shape,
@@ -1367,7 +1367,7 @@ def _mha_sm90[
         if not initial_seq_info.is_valid():
             comptime if persistent:
                 var seq_info = advance[True, MHASchedulerSynchronization.ALL](1)
-                if case .Some(seq_info) = seq_info:
+                if case .some(seq_info) = seq_info:
                     initial_seq_info = seq_info
                 else:
                     return
@@ -2091,7 +2091,7 @@ def _mha_sm90[
                 q_pipeline_state.step()
                 produced_mbar_q[q_idx_old].wait(q_phase_old)
                 var docontinue = advance[False](q_idx_old)
-                if case .Some(seq_info) = docontinue:
+                if case .some(seq_info) = docontinue:
                     position = get_position(seq_info)
                 else:
                     break

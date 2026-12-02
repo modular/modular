@@ -1019,7 +1019,7 @@ struct RegisterToGMemWriter[
         var warp_tile_coords = Coord(
             Int(warp_tile_coords_raw[0]), Int(warp_tile_coords_raw[1])
         )
-        if case .Some(tile_coords) = self.tile_coords:
+        if case .some(tile_coords) = self.tile_coords:
             warp_tile_coords = tile_coords.adjust(warp_tile_coords)
 
         # Process fragment matrices

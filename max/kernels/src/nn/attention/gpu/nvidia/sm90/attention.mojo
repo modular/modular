@@ -866,7 +866,7 @@ def produce[
                 ](tile_summary, tile_state, q_idx_old)
                 # FIXME: persistent kernel that uses a counter
                 # must signal somehow
-                if case .Some(seq_info) = docontinue:
+                if case .some(seq_info) = docontinue:
                     position = get_position(seq_info)
                 else:
                     break

@@ -937,7 +937,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl[
             val,
         )
 
-    comptime if case .Some(group_size) = group_size:
+    comptime if case .some(group_size) = group_size:
         comptime assert (
             Optional(False) == has_zp
         ), "Zero point is not supported for quantization."
@@ -1051,7 +1051,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_bias[
             output_val,
         )
 
-    comptime if case .Some(group_size) = group_size:
+    comptime if case .some(group_size) = group_size:
         comptime assert (
             Optional(False) == has_zp
         ), "Zero point is not supported for quantization."
@@ -1203,7 +1203,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale[
             SIMD[output_dtype, width]
         ](output_val.cast[output_dtype]())
 
-        if case .Some(bias) = bias:
+        if case .some(bias) = bias:
             output_val_out += bias.load[
                 width=width, alignment=align_of[output_dtype]()
             ](Coord(col))
@@ -1285,7 +1285,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale[
                 SIMD[output_dtype, width]
             ](val.cast[output_dtype]())
 
-            if case .Some(bias) = bias:
+            if case .some(bias) = bias:
                 output_val_out += bias.load[
                     width=width, alignment=align_of[output_dtype]()
                 ](Coord(col))

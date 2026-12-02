@@ -2271,7 +2271,7 @@ struct LegacyDeviceEvent(ImplicitlyCopyable):
 
 def _check_func_attribute(func_attribute: OptionalReg[FuncAttribute]) raises:
     """Raises unless the attribute is `MAX_DYNAMIC_SHARED_SIZE_BYTES`."""
-    if case .Some(attr) = func_attribute:
+    if case .some(attr) = func_attribute:
         if attr.attribute != Attribute.MAX_DYNAMIC_SHARED_SIZE_BYTES:
             raise Error(
                 "the function attribute '",
@@ -2865,7 +2865,7 @@ struct LegacyDeviceFunction[
         comptime for i in range(num_args):
             dense_args.sizes.unsafe_get(i) = UInt64(size_of[Ts[i]]())
 
-        if case .Some(cluster_dim) = cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
 
         for i in range(len(constant_memory)):
@@ -2996,7 +2996,7 @@ struct LegacyDeviceFunction[
 
         # Launch attributes and constant-memory copies are independent of the
         # arg-encoding scheme, so apply them once before branching on backend.
-        if case .Some(cluster_dim) = cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
 
         if constant_memory:
@@ -3395,7 +3395,7 @@ struct LegacyDeviceExternalFunction[
                 .as_unsafe_any_origin()
             )
 
-        if case .Some(cluster_dim) = cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
 
         if constant_memory:

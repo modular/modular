@@ -46,7 +46,7 @@ def print_svg[
     _print_svg_impl[swizzle, memory_bank, element_layout](
         tensor_base, tensors, s, color_map
     )
-    if case .Some(file_path) = file_path:
+    if case .some(file_path) = file_path:
         file_path.write_text(s)
     else:
         print(s)
@@ -149,7 +149,7 @@ def _print_svg_impl[
             var idx = Int(tensor_base.layout(Coord(i, j)))
             var non_swizzled_idx = idx
 
-            comptime if case .Some(swizzle_fn) = swizzle:
+            comptime if case .some(swizzle_fn) = swizzle:
                 idx = swizzle_fn(idx)
 
             map[idx] = (i, j)
@@ -167,7 +167,7 @@ def _print_svg_impl[
                 '" fill="',
             )
             match color_map:
-                case .Some(color_fn) if swizzle:
+                case .some(color_fn) if swizzle:
                     writer.write(color_fn(idx, 0))
                 case _:
                     writer.write(colors[0])
@@ -191,7 +191,7 @@ def _print_svg_impl[
                 idx,
             )
 
-            comptime if case .Some(bank) = memory_bank:
+            comptime if case .some(bank) = memory_bank:
                 writer.write(
                     " b=",
                     ((idx * size_of[tensor_base.dtype]()) // bank[0]) % bank[1],

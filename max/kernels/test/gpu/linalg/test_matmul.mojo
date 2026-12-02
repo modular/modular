@@ -63,7 +63,7 @@ def epilogue_test_fn[
 def select_max_ulp_distance[
     lambda_fn: Optional[epilogue_func_type]
 ](max_ulp_distance: Optional[Int]) -> Int:
-    if case .Some(max_ulp_distance) = max_ulp_distance:
+    if case .some(max_ulp_distance) = max_ulp_distance:
         return max_ulp_distance
     else:
         comptime if lambda_fn:
@@ -168,7 +168,7 @@ def test[
     ctx.enqueue_copy(c_device_buffer, c_host_ptr)
     ctx.enqueue_copy(c_device_ref_buffer, c_host_ref_ptr)
 
-    comptime if case .Some(func) = lambda_fn:
+    comptime if case .some(func) = lambda_fn:
 
         def compute_fn[
             _dtype: DType, width: SIMDLength, *, alignment: Int
@@ -184,7 +184,7 @@ def test[
                 val,
             )
 
-        comptime if case .Some(cfg) = config:
+        comptime if case .some(cfg) = config:
             multistage_gemm[
                 transpose_b=transpose_b,
                 config=cfg,
@@ -207,7 +207,7 @@ def test[
                 ctx,
             )
     else:
-        comptime if case .Some(cfg) = config:
+        comptime if case .some(cfg) = config:
             multistage_gemm[
                 transpose_b=transpose_b,
                 config=cfg,
@@ -247,7 +247,7 @@ def test[
 
         var update_val = val
 
-        comptime if case .Some(element_lambda) = lambda_fn:
+        comptime if case .some(element_lambda) = lambda_fn:
             update_val = element_lambda(
                 rebind[IndexList[2]](coord_to_index_list(idx0)), (m, n), val
             )

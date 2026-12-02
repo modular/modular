@@ -373,7 +373,7 @@ def mla_prefill_sparse_nvfp4_via_fp8[
 
     var buffers: NVFP4PrefillWorkspaceView
     var owned_workspace = Optional[NVFP4PrefillWorkspace](None)
-    if case .Some(supplied) = workspace:
+    if case .some(supplied) = workspace:
         buffers = supplied
     else:
         var owned = NVFP4PrefillWorkspace(

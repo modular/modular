@@ -2020,7 +2020,7 @@ struct MLAPrefillSparseQKVFP8[
         var output_scale: Float32
         var sink_row = idx_in_wg % UInt32(64)
         match attn_sink_ptr:
-            case .Some(sink_ptr) if sink_row < UInt32(Self.NUM_Q_HEADS_PER_CTA):
+            case .some(sink_ptr) if sink_row < UInt32(Self.NUM_Q_HEADS_PER_CTA):
                 # At cg2 this CTA owns heads [cta_id*NUM_Q_HEADS_PER_CTA, ...).
                 var sink_head_idx = (
                     cta_id * UInt32(Self.NUM_Q_HEADS_PER_CTA) + sink_row

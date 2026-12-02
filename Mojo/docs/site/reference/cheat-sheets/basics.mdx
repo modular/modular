@@ -175,7 +175,7 @@ match x:
 var kind = "even" if x % 2 == 0 else "odd"
 
 # Early exit
-guard case .Some(value) = maybe_value; count > 0 else:
+guard case .some(value) = maybe_value; count > 0 else:
     return # or continue or break, etc.
 ```
 

@@ -2209,14 +2209,14 @@ struct NVBlockScaledTokenFormat[
         )
         comptime if Self.nvfp4_dyn_global_scales:
             match output_rowwise_scales:
-                case .Some(rowwise_scales):
+                case .some(rowwise_scales):
                     self.output_rowwise_scales = {
                         MutPointer[BFloat16, MutUntrackedOrigin](
                             unsafe_from_address=Int(rowwise_scales)
                         ),
                         row_major(Int64(output_tokens.dim(0))),
                     }
-                case .None:
+                case .none:
                     abort(
                         "nvfp4_dyn_global_scales requires an"
                         " output_rowwise_scales buffer"
@@ -2972,7 +2972,7 @@ struct NVBlockScaledTokenFormat[
         comptime for i in range(0, n_scales_simd_per_token, sub_warp_size):
             var _i = i + lane_in_sub_warp
             var scales_simd = SIMD[Self.scales_dtype, SF_ATOM_K](0.0)
-            if case .Some(scales_ptr) = scales_gmem_ptr:
+            if case .some(scales_ptr) = scales_gmem_ptr:
                 scales_simd = scales_ptr.unsafe_load[
                     width=SF_ATOM_K, invariant=True, alignment=SF_ATOM_K
                 ](_i * SF_ATOM_K)

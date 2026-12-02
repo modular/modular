@@ -292,7 +292,7 @@ def moe_create_indices_kernel[
             if expert < num_experts:
                 expert_ids[expert] = Int32(expert)
                 expert_start_indices[expert] = g_offset
-                if case .Some(scales_offset) = scales_offset_p:
+                if case .some(scales_offset) = scales_offset_p:
                     scales_offset[expert] = (
                         aligned_g_offset // _scale_alignment
                         - g_offset // _scale_alignment
@@ -565,7 +565,7 @@ def _moe_scatter_kernel[
                 if e < num_experts:
                     expert_ids[unsafe_offset=e] = Int32(e)
                     expert_start_indices[unsafe_offset=e] = start
-                    if case .Some(scales_offset) = scales_offset_p:
+                    if case .some(scales_offset) = scales_offset_p:
                         scales_offset[unsafe_offset=e] = (
                             aligned_start // _scale_alignment
                             - start // _scale_alignment

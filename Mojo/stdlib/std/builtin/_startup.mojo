@@ -107,7 +107,7 @@ def __wrap_and_execute_raising_main[
         main_func()
     except e:
         var stack_trace = e.get_stack_trace()
-        if case .Some(stack_trace) = stack_trace:
+        if case .some(stack_trace) = stack_trace:
             print(stack_trace, file=stderr)
         else:
             print(

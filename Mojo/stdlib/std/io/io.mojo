@@ -246,11 +246,11 @@ def _printf[
         _printf_cpu[fmt](*args, file=file)
         return
 
-    comptime if case .Some(_printf_emit) = CurrentPlugin.printf_emit_fn[
+    comptime if case .some(_printf_emit) = CurrentPlugin.printf_emit_fn[
         fmt, *types
     ]:
         _printf_emit(*args, file=file._value)
-    elif case .Some(_emit) = CurrentPlugin.print_emit_fn:
+    elif case .some(_emit) = CurrentPlugin.print_emit_fn:
         # Checked before the host path so an accelerator that is not a GPU
         # still prints through its plugin rather than through a libc it may not
         # have. The hook takes a formatted byte buffer and there is no printf
@@ -373,7 +373,7 @@ def print[
 
         return
 
-    comptime if case .Some(_emit) = CurrentPlugin.print_emit_fn:
+    comptime if case .some(_emit) = CurrentPlugin.print_emit_fn:
         var buffer = _FixedWriteBuffer()
         values._write_to(buffer, sep=sep, end=end)
 

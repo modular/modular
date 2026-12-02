@@ -535,7 +535,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             var all_attributes = List[LaunchAttribute](
                 capacity=Int(num_attributes) + len(config_attributes)
             )
-            if case .Some(caller_attributes) = attributes:
+            if case .some(caller_attributes) = attributes:
                 var src = caller_attributes.unsafe_bitcast[LaunchAttribute]()
                 for i in range(Int(num_attributes)):
                     all_attributes.append(src[unsafe_offset=i])

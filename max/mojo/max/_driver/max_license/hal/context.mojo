@@ -674,7 +674,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         """Returns the cached function for `content_key`, loading `asm` on first
         use."""
         var found = self._function_cache_find(content_key)
-        if case .Some(found) = found:
+        if case .some(found) = found:
             return found
 
         # Load outside the lock so concurrent first-launches don't serialize.
@@ -685,7 +685,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             content_key.copy(),
             _CachedFunction(func, bundle^),
         )
-        if case .Some(raced) = raced:
+        if case .some(raced) = raced:
             # Another thread cached this function while we were loading;
             # the insert discarded our duplicate load. Use the cached one.
             return raced
@@ -710,7 +710,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             name_len=name.byte_length(),
         )
         var found = self._function_alias_find(alias)
-        if case .Some(found) = found:
+        if case .some(found) = found:
             return found
 
         var owned_name = String(name)

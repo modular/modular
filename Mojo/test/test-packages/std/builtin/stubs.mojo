@@ -1835,7 +1835,7 @@ struct Optional[T: Movable](
 
     # Enable pattern matching on Optional.
     comptime _enum_case_names = ParameterList.of[
-        "None".value, "Some".value
+        "none".value, "some".value
     ].values
     comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
         Tuple[], Tuple[Self.T]
@@ -1847,7 +1847,7 @@ struct Optional[T: Movable](
     def _unsafe_get_enum_payload[
         id: Int
     ](ref self) -> ref[self] TypeList[Self._enum_case_types]()[id]:
-        comptime assert id != 0, "cannot get payload for None case"
+        comptime assert id != 0, "cannot get payload for the none case"
         while True:
             pass
 

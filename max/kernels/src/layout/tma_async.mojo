@@ -322,7 +322,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
 
         comptime constraints = "r,r" + (",r" if ticks else "")
 
-        comptime if case .Some(timeout_ticks) = ticks:
+        comptime if case .some(timeout_ticks) = ticks:
             inlined_assembly[asm, NoneType, constraints=constraints](
                 Int32(Int(self.unsafe_ptr())), phase, timeout_ticks
             )

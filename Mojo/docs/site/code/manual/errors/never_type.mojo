@@ -23,7 +23,7 @@ def safe_add(a: Int, b: Int) raises Never -> Int:
 
 
 def get_value_or_panic(maybe: Optional[Int]) raises -> Int:
-    if case .Some(value) = maybe:
+    if case .some(value) = maybe:
         return value
     # Never substitutes for Int in this branch
     panic("value is missing")

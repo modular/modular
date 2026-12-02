@@ -1112,7 +1112,7 @@ def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
         Int(ctx._handle_ptr().value()),
     )
     var cached = _get_global_or_null(key)
-    if case .Some(ptr) = cached:
+    if case .some(ptr) = cached:
         return ptr.unsafe_bitcast[_SplitKContext]()[]
     var slot = -1
     var device = ctx.device().id

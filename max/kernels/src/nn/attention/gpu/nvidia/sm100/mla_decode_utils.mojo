@@ -5104,7 +5104,7 @@ struct MLA_SM100_Decode_Common[
         # A zero-filled gathered row is still a softmax slot. Exclude its
         # padding index without interpreting physical row IDs as positions.
         comptime if SparsePhysicalSentinels:
-            if case .Some(sentinel_ptr) = physical_sentinel_indices:
+            if case .some(sentinel_ptr) = physical_sentinel_indices:
                 var readable = max(
                     min(logical_indices_len - col_base, chunk), 0
                 )
@@ -5529,7 +5529,7 @@ struct MLA_SM100_Decode_Common[
             comptime if (
                 not mask_physical_sentinels and _MLA_DECODE_SENTINEL_BREAK == 0
             ):
-                if case .Some(indices) = physical_sentinel_indices:
+                if case .some(indices) = physical_sentinel_indices:
                     row_slot_limit = min(
                         row_slot_limit,
                         _sparse_row_length(
@@ -5677,7 +5677,7 @@ struct MLA_SM100_Decode_Common[
         var fast_idx_lane: Int32 = -1
         var fast_idx_lane_hi: Int32 = -1
         comptime if sentinel_check:
-            if case .Some(sentinel_ptr) = physical_sentinel_indices:
+            if case .some(sentinel_ptr) = physical_sentinel_indices:
                 if num_k_tiles > tiles_done:
                     var first_col_base = kv_start_row + col0
                     comptime if windowed:
@@ -5868,7 +5868,7 @@ struct MLA_SM100_Decode_Common[
                             <= smx_fast_lim
                         )
                     comptime if sentinel_check:
-                        if case .Some(sentinel_ptr) = physical_sentinel_indices:
+                        if case .some(sentinel_ptr) = physical_sentinel_indices:
                             # Same column and read bound as `apply_mask`'s
                             # `SparsePhysicalSentinels` block.
                             var fast_col_base = (
@@ -6729,7 +6729,7 @@ struct MLA_SM100_Decode_Common[
             min(logical_indices_len - col_base16, Self.config.BN_QK >> 2), 0
         )
         var pos: Int32 = -1
-        if case .Some(indices) = logical_indices:
+        if case .some(indices) = logical_indices:
             if tile < num_k_tiles and j < n_readable:
                 pos = indices[
                     q_token_idx * logical_indices_stride + col_base16 + j

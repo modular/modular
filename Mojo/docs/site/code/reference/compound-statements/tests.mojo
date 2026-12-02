@@ -202,11 +202,11 @@ def _struct_kind(p: Point) -> String:
 
 def _describe_marker(marker: Optional[Point]) -> String:
     match marker:
-        case .Some(Point(x=0, y=0)):
+        case .some(Point(x=0, y=0)):
             return "at origin"
-        case .Some(Point(x=x, y=y)) if x == y:
+        case .some(Point(x=x, y=y)) if x == y:
             return "on diagonal"
-        case .None:
+        case .none:
             return "no marker"
         case _:
             return "elsewhere"
@@ -313,11 +313,11 @@ def test_as_binding() raises:
 
 def _classify(maybe_reading: Optional[Int]) -> String:
     match maybe_reading:
-        case .Some(reading) if reading > 0:
+        case .some(reading) if reading > 0:
             return String("positive reading: ", reading)
-        case .Some(reading) if reading < 0:
+        case .some(reading) if reading < 0:
             return String("negative reading: ", reading)
-        case .Some(reading) if reading == 0:
+        case .some(reading) if reading == 0:
             return "zero reading"
         case _:
             return "no reading"
@@ -331,7 +331,7 @@ def _note_check(mut checks: Int) -> Bool:
 def _checks_run(maybe_reading: Optional[Int]) -> Int:
     var checks = 0
     match maybe_reading:
-        case .Some(_) if _note_check(checks):
+        case .some(_) if _note_check(checks):
             pass
         case _:
             pass
@@ -353,9 +353,9 @@ def test_case_conditions() raises:
 
 
 def _pick(primary: Optional[Int], backup: Optional[Int]) -> String:
-    if case .Some(reading) = primary:
+    if case .some(reading) = primary:
         return String("primary ", reading)
-    elif case .Some(reading) = backup:
+    elif case .some(reading) = backup:
         return String("backup ", reading)
     else:
         return "no reading"
@@ -383,7 +383,7 @@ def test_while_case() raises:
     var queue = JobQueue([3, 2, 1])
     var total = 0
     var else_runs = 0
-    while case .Some(job) = queue.next_job():
+    while case .some(job) = queue.next_job():
         total += job
     else:
         else_runs += 1

@@ -120,7 +120,7 @@ def barrier():
     memory operations before the barrier are visible to all threads after the barrier.
     """
 
-    comptime if case .Some(_barrier) = CurrentMaxPlugin.barrier_fn:
+    comptime if case .some(_barrier) = CurrentMaxPlugin.barrier_fn:
         _barrier()
     else:
         CompilationTarget.unsupported_target_error[
@@ -785,7 +785,7 @@ def syncwarp(mask: Int = -1):
         - Threads not participating in the sync must still execute the instruction.
     """
 
-    comptime if case .Some(_syncwarp) = CurrentMaxPlugin.syncwarp_fn:
+    comptime if case .some(_syncwarp) = CurrentMaxPlugin.syncwarp_fn:
         _syncwarp(mask)
     else:
         CompilationTarget.unsupported_target_error[

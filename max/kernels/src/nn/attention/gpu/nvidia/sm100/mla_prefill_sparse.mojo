@@ -1470,7 +1470,7 @@ def mla_prefill_sparse[
     indices: TileTensor[.uint32, address_space=.generic, ...],
     topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
     # Optional per-head attention sink. Pass `None` to skip the sink term
-    # entirely; pass `Some(ptr)` with a buffer of `num_q_heads` fp32
+    # entirely; pass `some(ptr)` with a buffer of `num_q_heads` fp32
     # values to add `exp2(sink_h - mi)` to the softmax normalizer per
     # head.
     attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],

@@ -119,7 +119,7 @@ def _err_cstr(msg: String) -> _CString[]:
 
 @export
 def MojoHAL_strfree(s: _CString[]) abi("C"):
-    if case .Some(s) = s:
+    if case .some(s) = s:
         # `_alloc_cstr` allocated this via `alloc[UInt8]`. `CStringSpan` hands
         # back a safe immutable pointer, so rebuild the matching mutable,
         # untracked `UInt8` allocation pointer from its address and free that.

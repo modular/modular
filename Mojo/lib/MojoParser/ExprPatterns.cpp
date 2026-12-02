@@ -2752,7 +2752,7 @@ static bool isBuiltinBool(PatternMatchBuilder &builder, ASTType type,
 }
 
 /// Spell case `ctor` of the enum at `path` as a pattern: `False` for a `Bool`,
-/// otherwise an inferred member such as `.Some`, which only tests the tag and
+/// otherwise an inferred member such as `.some`, which only tests the tag and
 /// so is valid whether or not the case carries a payload. A union's case takes
 /// its parentheses, with a `_` per payload element: `.eof()`, `.span(_, _)`.
 static std::string spellCasePattern(PatternMatchBuilder &builder,
@@ -2859,8 +2859,8 @@ std::string PatternMatchBuilder::formatCaseArms(ArrayRef<std::string> patterns,
 }
 
 /// Recompute coverage after emission removes a shared leading test. For
-/// `(.Some, .Some)` followed by `(.Some, .None)`, clustering the first
-/// `.Some` leaves `.Some` / `.None` residuals that conclude the second value.
+/// `(.some, .some)` followed by `(.some, .none)`, clustering the first
+/// `.some` leaves `.some` / `.none` residuals that conclude the second value.
 void PatternMatchBuilder::markResidualConcludingCase(
     MutableArrayRef<MatchCaseEntry> caseEntries, const PatternPath *rootPath,
     SMLoc matchLoc) {

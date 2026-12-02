@@ -61,7 +61,7 @@ def describe(x: Int) -> String:
 
 
 def early_exit(maybe_value: Optional[Int], count: Int) -> Int:
-    guard case .Some(value) = maybe_value; count > 0 else:
+    guard case .some(value) = maybe_value; count > 0 else:
         return -1
     # Only compiles if the guard's binding stays in scope after the statement.
     return value
@@ -70,7 +70,7 @@ def early_exit(maybe_value: Optional[Int], count: Int) -> Int:
 def sum_until_stop(entries: List[Optional[Int]]) -> Int:
     var total = 0
     for entry in entries:
-        guard case .Some(value) = entry else:
+        guard case .some(value) = entry else:
             continue
         guard value > 0 else:
             break

@@ -98,7 +98,7 @@ trait SupportsPeerAccessV1(Deinitable, Movable):
         device: Pointer[DeviceHandle.T, device_origin],
         peer: Pointer[DeviceHandle.T, peer_origin],
     ) raises HALError -> Bool:
-        if case .Some(group) = self.peer_group():
+        if case .some(group) = self.peer_group():
             return group.can_access_peer(
                 driver,
                 rebind[DeviceHandle](device),
@@ -114,7 +114,7 @@ trait SupportsPeerAccessV1(Deinitable, Movable):
         context: Pointer[ContextHandle.T, context_origin],
         peer: Pointer[ContextHandle.T, peer_origin],
     ) raises HALError:
-        if case .Some(group) = self.peer_group():
+        if case .some(group) = self.peer_group():
             group.enable_peer_access(
                 driver,
                 rebind[ContextHandle](context),
@@ -282,7 +282,7 @@ trait SupportsCompletionFlagV1(Deinitable, Movable):
 def _flag_group[
     Ext: SupportsCompletionFlagV1
 ](ext: Ext) raises HALError -> Ext.FlagGroup:
-    if case .Some(group) = ext.completion_flag():
+    if case .some(group) = ext.completion_flag():
         return group
     raise HALError(
         STATUS_UNKNOWN_SYMBOL, message="plugin does not export completion flags"

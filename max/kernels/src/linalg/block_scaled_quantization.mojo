@@ -1967,7 +1967,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
         var input_vector = SIMD[input_dtype, ELEMENTS_PER_THREAD](0)
         if is_valid:
             var source_row = token_start + local_row
-            if case .Some(row_indices) = row_indices:
+            if case .some(row_indices) = row_indices:
                 source_row = Int(row_indices[source_row]) // row_index_divisor
             input_vector = input_tensor.load[width=ELEMENTS_PER_THREAD](
                 (source_row, input_col)
@@ -2983,7 +2983,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
                 var atom_col = row_in_tile // SF_ATOM_M[0]
                 var global_row = row
                 var source_row = global_row
-                if case .Some(row_indices) = row_indices:
+                if case .some(row_indices) = row_indices:
                     source_row = (
                         Int(row_indices[global_row]) // row_index_divisor
                     )

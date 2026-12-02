@@ -354,7 +354,7 @@ struct DeviceBuffer[dtype: DType](
             The buffer's identity.
         """
         comptime guard not use_legacy_backend() else:
-            if case .Some(handle) = self._legacy_buffer()._handle:
+            if case .some(handle) = self._legacy_buffer()._handle:
                 return Int(handle)
             return 0
 

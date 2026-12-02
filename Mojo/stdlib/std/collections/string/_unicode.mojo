@@ -62,7 +62,7 @@ def _to_index(lookup: Span[UInt32, ImmStaticOrigin], rune: Codepoint) -> Int:
 
     var result = lookup._binary_search_index(rune.to_u32())
 
-    if case .Some(result) = result:
+    if case .some(result) = result:
         return Int(result)
     else:
         return -1

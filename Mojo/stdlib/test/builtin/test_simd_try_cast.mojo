@@ -59,11 +59,11 @@ def check_try_cast[src: DType, dst: DType, width: Int](value: Int256) raises:
         var actual = cast_or_none[dst](input)
         var correct: Bool
         match actual:
-            case .Some(result):
+            case .some(result):
                 correct = (
                     expected and result.cast[.int256]() == input.cast[.int256]()
                 )
-            case .None:
+            case .none:
                 correct = not expected
         if not correct:
             var outcome = String(t"return {input}") if expected else "raise"

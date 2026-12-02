@@ -369,7 +369,7 @@ struct LegacyDeviceGraphCache(Movable):
     ) -> String:
         var key = Self._closure_key(build)
 
-        # if case .Some(ctx) = ctx:
+        # if case .some(ctx) = ctx:
         #     key.write(t"Device({ctx.device().id})", "|")
 
         # Every contribution is separated, so no set of inputs can spell the
@@ -1398,9 +1398,9 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         The edge is unioned in (order is irrelevant: the dependency list is an
         unordered predecessor set).
         """
-        if case .Some(floor) = self._region_floor:
+        if case .some(floor) = self._region_floor:
             match self._last_node_id():
-                case .Some(last) if last > floor:
+                case .some(last) if last > floor:
                     # If the lst dependency is named in the dependencies list,
                     # then we don't need to merge. Merging would produce
                     # duplicated dependencies which some graph APIs reject.
@@ -1448,12 +1448,12 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
 
         Used internally by the public `add_*` methods to retrieve the
         handle of a node they just added; those call sites always expect
-        a `Some` result and unwrap via `.value()`. The handle is branded
+        a `some` result and unwrap via `.value()`. The handle is branded
         with the builder's `arena_origin` (a stable struct parameter), so it
         ties to the enclosing `DeviceGraph.create` scope.
         """
         var id = self._last_node_id()
-        if case .Some(id) = id:
+        if case .some(id) = id:
             return Self.Node(id)
         return None
 
@@ -2290,7 +2290,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             # node carrying the incoming predecessors, so a downstream consumer
             # still waits for them.
             match self._last_node_id():
-                case .Some(last) if last > floor:
+                case .some(last) if last > floor:
                     result = Self.Node(last)
                 case _:
                     result = self.add_empty()

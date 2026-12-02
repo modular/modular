@@ -102,7 +102,7 @@ def regPass[T: def(zz: Int) -> Int](impl: T, y: Int):
 def takeItMaybe[
     T: Copyable & def(x: Int) -> Int
 ](x: Int, state: Optional[T] = None):
-    if case .Some(state) = state:
+    if case .some(state) = state:
         print(state(x))
     else:
         print("none")

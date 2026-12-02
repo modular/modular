@@ -186,7 +186,7 @@ struct String(
     if "World" in text:
         print("Found 'World' in text")
 
-    if case .Some(pos) = text.find("World"):
+    if case .some(pos) = text.find("World"):
         print("'World' found at position:", pos)
 
     # String replacement
@@ -1812,7 +1812,7 @@ struct String(
         print(text.find("l", start=4))  # 4
         print(text.find("xyz"))  # None
 
-        if case .Some(index) = text.find(","):
+        if case .some(index) = text.find(","):
             print(text[byte=:index])  # héllo
         ```
         """
@@ -1840,7 +1840,7 @@ struct String(
         print(path.rfind("."))  # 16
         print(path.rfind(":"))  # None
 
-        if case .Some(index) = path.rfind("/"):
+        if case .some(index) = path.rfind("/"):
             print(path[byte=index + 1 :])  # notes.txt
         ```
         """
@@ -2595,7 +2595,7 @@ def chr(c: Int) -> String:
     if c <= _LARGEST_UNICODE_ASCII_BYTE:
         return _unsafe_chr_ascii(UInt8(c))
 
-    guard case .Some(char) = Codepoint.from_u32(UInt32(c)) else:
+    guard case .some(char) = Codepoint.from_u32(UInt32(c)) else:
         # TODO: Raise ValueError instead.
         abort(t"chr({c}) is not a valid Unicode codepoint")
     return String(char)

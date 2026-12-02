@@ -32,7 +32,7 @@ def or_raise[
     T: Movable & Deinitable
 ](var o: Optional[T], error: Error) raises -> T:
     # TODO(https://github.com/modular/modular/issues/7418): `match o^` with
-    # `case .Some(var value)` destroys the value it moves out.
+    # `case .some(var value)` destroys the value it moves out.
     if not o:
         raise error
     return o.take()

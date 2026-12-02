@@ -251,7 +251,7 @@ struct EventAttributes[message_origin: ImmOrigin](TrivialRegisterPassable):
     ):
         comptime ASCII = 1
         var resolved_color: Color
-        if case .Some(color) = color:
+        if case .some(color) = color:
             resolved_color = color
         else:
             resolved_color = color_from_category(category)

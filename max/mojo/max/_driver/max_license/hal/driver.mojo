@@ -110,7 +110,7 @@ struct Driver(Deinitable, Movable):
         their architecture is equal to (or dynamically compatible with) the ID in `static_id`.
 
         Parameters:
-            static_id: The ID to assume for the device at compile time. Must be `Some`, `Optional` allows for inferring ID when not provided.
+            static_id: The ID to assume for the device at compile time. Must be `some`, `Optional` allows for inferring ID when not provided.
 
         Arguments:
             dynamic_id: The ID to assume for runtime execution, regardless of the value of static_id.

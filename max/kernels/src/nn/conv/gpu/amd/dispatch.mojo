@@ -493,7 +493,7 @@ def _dispatch_ring_conv2d[
             Scalar[output_type], MutUntrackedOrigin
         ].unsafe_dangling()
         comptime if has_residual:
-            if case .Some(residual) = source_ptr:
+            if case .some(residual) = source_ptr:
                 source_base = residual.unsafe_origin_cast[MutUntrackedOrigin]()
         comptime if arm == RING_FCRS:
             var output_view = output.reshape(row_major[1, 30, 30, 96]())
@@ -952,7 +952,7 @@ def dispatch_amd_4wave_conv2d[
             ].unsafe_dangling()
             comptime if has_residual:
                 # The caller must supply source_ptr; the kernel only reads it.
-                if case .Some(source_ptr) = source_ptr:
+                if case .some(source_ptr) = source_ptr:
                     _src_ptr_for_kernel = ImmPointer[
                         Scalar[output_type], ImmAnyOrigin
                     ](unsafe_from_address=Int(source_ptr))

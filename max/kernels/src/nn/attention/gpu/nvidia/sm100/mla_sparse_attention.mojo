@@ -199,7 +199,7 @@ def mla_sparse_attention_flat[
             scales_ptr_override=scales_ptr_override,
         )
 
-    if case .Some(sink) = attn_sink_ptr:
+    if case .some(sink) = attn_sink_ptr:
         launch(NonNullPointer[DType.float32](sink))
     else:
         launch(NullPointer[DType.float32]())

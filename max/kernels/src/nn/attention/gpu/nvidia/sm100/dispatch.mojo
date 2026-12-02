@@ -1048,7 +1048,7 @@ def mha_sm100_dispatch[
                         with_valid_length[NullPointer[.uint32]]({})
 
                 # --- kv_input_row_offsets dispatch ---
-                if case .Some(kv_input_row_offsets) = kv_input_row_offsets:
+                if case .some(kv_input_row_offsets) = kv_input_row_offsets:
                     with_kv_offsets[NonNullPointer[.uint32]](
                         {kv_input_row_offsets.ptr}
                     )
@@ -1255,7 +1255,7 @@ def mha_sm100_dispatch[
                         with_valid_length[NullPointer[.uint32]]({})
 
                 # --- kv_input_row_offsets dispatch ---
-                if case .Some(kv_input_row_offsets) = kv_input_row_offsets:
+                if case .some(kv_input_row_offsets) = kv_input_row_offsets:
                     with_kv_offsets[NonNullPointer[.uint32]](
                         {kv_input_row_offsets.ptr}
                     )

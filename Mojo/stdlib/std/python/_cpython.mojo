@@ -215,7 +215,7 @@ struct PyObjectPtr(
 
     @inline(.always)
     def __int__(self) -> Int:
-        if case .Some(unsized_obj_ptr) = self._unsized_obj_ptr:
+        if case .some(unsized_obj_ptr) = self._unsized_obj_ptr:
             return Int(unsized_obj_ptr)
         else:
             return 0
@@ -1537,7 +1537,7 @@ def _untracked_symbol[
     Returns:
         An optional pointer to the symbol, or `None` if not found.
     """
-    guard case .Some(ptr) = lib.get_symbol[result_type](name) else:
+    guard case .some(ptr) = lib.get_symbol[result_type](name) else:
         return None
     return ptr.unsafe_origin_cast[MutUntrackedOrigin]()
 
@@ -2072,7 +2072,7 @@ struct CPython(Defaultable, Movable):
         # instance.
         var maybe_ptr = self.lib.get_symbol[PyObjectPtr](global_name)
 
-        if case .Some(ptr) = maybe_ptr:
+        if case .some(ptr) = maybe_ptr:
             return ptr[]
         else:
             abort(t"error: symbol `{global_name}` not found in CPython library")

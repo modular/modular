@@ -355,7 +355,7 @@ struct MHAConfig[dtype: DType](TrivialRegisterPassable, Writable):
             # BM
             self.num_queries_per_block = num_queries_per_block.or_else(128)
             var reg_per = 224 if self.num_queries_per_block > 64 else 256
-            if case .Some(num_keys_per_block) = num_keys_per_block:
+            if case .some(num_keys_per_block) = num_keys_per_block:
                 self.num_keys_per_block = num_keys_per_block
             # FIXME: for depth == 64, larger num_keys_per_block values currently
             #        trigger correctness issues; this hardcoded value is a
@@ -908,7 +908,7 @@ def dispatch_mask[
 trait OptionallyStaticInt(Copyable, Intable, TrivialRegisterPassable):
     """Trait for integer values that may be statically known at compile time.
 
-    Implementors carry a `comptime static_value` that is `Some` when the
+    Implementors carry a `comptime static_value` that is `some` when the
     integer is a compile-time constant and `None` when it is a runtime value.
     This lets callers specialise code at compile time (eliminating kernel
     arguments) while retaining a uniform runtime interface through `__int__`

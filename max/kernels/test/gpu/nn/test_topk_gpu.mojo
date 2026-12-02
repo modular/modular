@@ -613,7 +613,7 @@ struct TestCaseMultiRank[_sampling: Bool, rank: Int, _largest: Bool = True](
 
 def print_test_case(test_case: TestCase):
     var num_blocks_per_in_msg = "auto"
-    if case .Some(num_blocks_per_input) = test_case.num_blocks_per_input:
+    if case .some(num_blocks_per_input) = test_case.num_blocks_per_input:
         num_blocks_per_in_msg = String(num_blocks_per_input)
     var name_prefix = test_case.name + " " if test_case.name else ""
     print(
@@ -626,10 +626,10 @@ def print_test_case(test_case: TestCase):
 
 def print_test_case(test_case: TestCaseMultiRank):
     var num_blocks_per_in_msg = "auto"
-    if case .Some(num_blocks_per_input) = test_case.num_blocks_per_input:
+    if case .some(num_blocks_per_input) = test_case.num_blocks_per_input:
         num_blocks_per_in_msg = String(num_blocks_per_input)
     var block_size_msg = "auto"
-    if case .Some(block_size) = test_case.block_size:
+    if case .some(block_size) = test_case.block_size:
         block_size_msg = String(block_size)
     print(
         t"==== Running Top-K sampling= {test_case.sampling} , input_shape="

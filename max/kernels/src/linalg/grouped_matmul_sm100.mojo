@@ -2441,7 +2441,7 @@ def _grouped_matmul_sm100_persistent[
         max_pipeline_stages >= 1
     ), "Max pipeline stages must be at least 1"
 
-    comptime if case .Some(stages) = num_pipeline_stages:
+    comptime if case .some(stages) = num_pipeline_stages:
         comptime assert (
             stages <= max_pipeline_stages
         ), "Pipeline stage must be less than or equal to max pipeline stages"

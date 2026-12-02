@@ -435,18 +435,18 @@ def TopKTopPMaskedProbsClusterKernel[
     launch_dependent_grids()
 
     var k = Int(top_k_val)
-    if case .Some(top_k_arr) = top_k_arr:
+    if case .some(top_k_arr) = top_k_arr:
         k = Int(top_k_arr.unsafe_load(bx))
     if k <= 0 or k > _d:
         k = _d
 
     var p = top_p_val
-    if case .Some(top_p_arr) = top_p_arr:
+    if case .some(top_p_arr) = top_p_arr:
         p = top_p_arr[bx]
     p = p.clamp(Float32(0.0), Float32(1.0))
 
     var temp_val = Float32(1.0)
-    if case .Some(temperature) = temperature:
+    if case .some(temperature) = temperature:
         temp_val = temperature[bx]
     # Clamp so a greedy (T=0) row cannot divide by zero.
     var inv_temp = 1.0 / max(temp_val, Float32(1e-6))
@@ -717,15 +717,15 @@ def topk_topp_masked_probs_cluster[
         var vec_size = gcd(8, d)
 
         var top_k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
-        if case .Some(top_k_arr) = top_k_arr:
+        if case .some(top_k_arr) = top_k_arr:
             top_k_ptr = top_k_arr.ptr
 
         var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-        if case .Some(top_p_arr) = top_p_arr:
+        if case .some(top_p_arr) = top_p_arr:
             top_p_ptr = top_p_arr.ptr
 
         var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-        if case .Some(temperature) = temperature:
+        if case .some(temperature) = temperature:
             temperature_ptr = temperature.ptr
 
         # A row takes the narrowest cluster whose slice fits the staging
@@ -1202,11 +1202,11 @@ def TopKTopPSamplingEmitDistClusterKernel[
     launch_dependent_grids()
 
     var row_idx = bx
-    if case .Some(indices) = indices:
+    if case .some(indices) = indices:
         row_idx = Int(indices.unsafe_load(bx))
 
     var seed_val = UInt64(0)
-    if case .Some(rng_seed) = rng_seed:
+    if case .some(rng_seed) = rng_seed:
         seed_val = rng_seed[row_idx]
 
     # The per-row seed is the only thing that separates rows: it carries a
@@ -1215,7 +1215,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
     var generator = Random(seed=seed_val, offset=rng_offset)
 
     var k = Int(top_k_val)
-    if case .Some(top_k_arr) = top_k_arr:
+    if case .some(top_k_arr) = top_k_arr:
         k = Int(top_k_arr.unsafe_load(row_idx))
     if k == -1:
         k = Int(top_k_val)
@@ -1223,17 +1223,17 @@ def TopKTopPSamplingEmitDistClusterKernel[
         k = _d
 
     var p = top_p_val
-    if case .Some(top_p_arr) = top_p_arr:
+    if case .some(top_p_arr) = top_p_arr:
         p = top_p_arr[row_idx]
 
     var temp_val = Float32(1.0)
-    if case .Some(temperature) = temperature:
+    if case .some(temperature) = temperature:
         temp_val = temperature[row_idx]
     # Clamp so a greedy (T=0) row cannot divide by zero.
     var inv_temp = 1.0 / max(temp_val, Float32(1e-6))
 
     var min_p_thresh = Float32(0.0)
-    if case .Some(min_p) = min_p:
+    if case .some(min_p) = min_p:
         min_p_thresh = min_p[row_idx]
 
     var probs_row = probs[row_idx : row_idx + 1, :]
@@ -1598,29 +1598,29 @@ def topk_topp_sampling_from_prob_cluster[
         var indices_ptr: Optional[
             ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]
         ] = None
-        if case .Some(indices) = indices:
+        if case .some(indices) = indices:
             indices_ptr = indices.ptr
 
         var top_k_ptr: Optional[
             ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]
         ] = None
-        if case .Some(top_k_arr) = top_k_arr:
+        if case .some(top_k_arr) = top_k_arr:
             top_k_ptr = top_k_arr.ptr
 
         var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-        if case .Some(top_p_arr) = top_p_arr:
+        if case .some(top_p_arr) = top_p_arr:
             top_p_ptr = top_p_arr.ptr
 
         var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
-        if case .Some(rng_seed) = rng_seed:
+        if case .some(rng_seed) = rng_seed:
             seed_ptr = rng_seed.ptr
 
         var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-        if case .Some(temperature) = temperature:
+        if case .some(temperature) = temperature:
             temperature_ptr = temperature.ptr
 
         var min_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-        if case .Some(min_p) = min_p:
+        if case .some(min_p) = min_p:
             min_p_ptr = min_p.ptr
 
         var dist_ptr: Optional[
@@ -1628,7 +1628,7 @@ def topk_topp_sampling_from_prob_cluster[
         ] = None
 
         comptime if emit_dist:
-            guard case .Some(dist) = out_dist else:
+            guard case .some(dist) = out_dist else:
                 raise Error("out_dist is required when emit_dist is set")
             var dist_shape = dist.layout.shape_coord()
             if Int(dist_shape[0]) != batch_size or Int(dist_shape[1]) != d:

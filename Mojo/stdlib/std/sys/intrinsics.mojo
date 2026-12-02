@@ -536,7 +536,7 @@ def prefetch[
         params.rw == .read or type_of(addr).mut == True
     ), "prefetch pointer mutability must match the prefetch read-write option"
 
-    comptime if case .Some(_prefetch) = CurrentPlugin.prefetch_fn[
+    comptime if case .some(_prefetch) = CurrentPlugin.prefetch_fn[
         type_of(addr).address_space, params
     ]:
         _prefetch(

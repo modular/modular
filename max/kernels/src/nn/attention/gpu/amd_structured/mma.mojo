@@ -466,7 +466,7 @@ struct KVMmaOp[
         # `ds_read_tr16_b64` intrinsic with a swizzled per-lane address.
         # Mirrors `load_v_fp8_strip`'s swizzle path. No-swizzle case
         # keeps the original helper-based load.
-        comptime if case .Some(swizzle) = Self.swizzle:
+        comptime if case .some(swizzle) = Self.swizzle:
             # Per-lane element offset within a (4, 16) shared_b_tile
             # (inside a (16, 16) half of the (MMA_K, MMA_N) sub-tile).
             # Stride along the K-dim of the tile is `BK` elements.

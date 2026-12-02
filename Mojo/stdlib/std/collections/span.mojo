@@ -1301,7 +1301,7 @@ struct Span[
                         return 0
 
                 var index = span.binary_search_by(cmp)
-                if case .Some(i) = index:
+                if case .some(i) = index:
                     print("Found at index: ", i)
                 else:
                     print("Not found")

@@ -515,7 +515,7 @@ def panic(msg: String) raises -> Never:
     raise Error(msg)
 
 def get_value_or_panic(maybe: Optional[Int]) raises -> Int:
-    if case .Some(value) = maybe:
+    if case .some(value) = maybe:
         return value
     # Never substitutes for Int in this branch
     panic("value is missing")
@@ -844,7 +844,7 @@ def main() raises:
         print(e)
         print("-" * 20)
         var stack_trace = e.get_stack_trace()
-        if case .Some(trace) = stack_trace:
+        if case .some(trace) = stack_trace:
             print(trace)
         else:
             print("No stack trace available")

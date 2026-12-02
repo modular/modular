@@ -464,7 +464,7 @@ struct Pointer[
         maybe_ptr = alloc(layout).unsafe_leak()
 
     # Unwrap the pointer only if it is present.
-    if case .Some(ptr) = maybe_ptr:
+    if case .some(ptr) = maybe_ptr:
         ptr.write(42)
         print(ptr[])  # => 42
         dealloc(

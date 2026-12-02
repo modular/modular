@@ -469,7 +469,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             flags, or the plugin's error if it refuses the wait.
         """
         comptime if conforms_to(Self.HALExtensions, SupportsCompletionFlagV1):
-            if case .Some(flags) = self.extensions().completion_flag():
+            if case .some(flags) = self.extensions().completion_flag():
                 self._chain_wait()
                 flags.wait(
                     self._queue[]._raw[],

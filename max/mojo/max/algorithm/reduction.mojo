@@ -187,7 +187,7 @@ def _reduce_generator[
         _reduce_generator_cpu[reduce_dim=reduce_dim](
             shape, init, input_0_fn, output_0_fn, reduce_function
         )
-    elif case .Some(plugin_reduce) = CurrentPlugin.reduce_generator_fn:
+    elif case .some(plugin_reduce) = CurrentPlugin.reduce_generator_fn:
         # The plugin hook takes `reduce_dim` as a runtime argument; feed it the
         # compile-time value.
         return plugin_reduce[num_reductions, init_type](

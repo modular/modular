@@ -197,7 +197,7 @@ def rope_ragged[
     comptime PtrType = type_of(position_ids.value().ptr.as_imm())
     var pos_ids_ptr: PtrType
     var pos_ids_stride: Int
-    if case .Some(pos_ids) = position_ids:
+    if case .some(pos_ids) = position_ids:
         pos_ids_ptr = rebind[PtrType](pos_ids.ptr.as_imm())
         # Row stride from the layout, not `dim[1]()`: the kernel steps whole
         # position_ids rows (`section_idx * pos_ids_stride`), so use the actual
@@ -283,7 +283,7 @@ def rope_ragged[
 
                 var position_ids_idx = Int(post_seq_idx)
                 if has_position_ids:
-                    comptime if case .Some(sections) = mrope_section:
+                    comptime if case .some(sections) = mrope_section:
                         var section_idx = 0
 
                         comptime for i in range(len(sections)):
@@ -324,7 +324,7 @@ def rope_ragged[
                     alignment=alignment,
                 ](x, idx_arg, f_c_temp, output_fn)
 
-    comptime if case .Some(sections) = mrope_section:
+    comptime if case .some(sections) = mrope_section:
         comptime for i in range(len(sections)):
             comptime assert (
                 sections[i].static_value % kernel_simd_width == 0

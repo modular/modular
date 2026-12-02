@@ -2969,15 +2969,15 @@ void StmtParser::emitCaseCluster(ArrayRef<MatchCaseEntry> caseEntries,
   // We have some collection of cases that share a leading test.  We may have
   // multiple entries for the same cluster, and they may not be next to each
   // other, for example:
-  //   case .None, 4: body1
-  //   case .Some(x), 9: body2
-  //   case .None, 5: body3
+  //   case .none, 4: body1
+  //   case .some(x), 9: body2
+  //   case .none, 5: body3
   //
   // If we have exclusive entries, it is safe to reorder to test the tag once:
-  //   case .None, _:
+  //   case .none, _:
   //     case _, 4: body1
   //     case _, 5: body3
-  //   case .Some(x), 9: body2
+  //   case .some(x), 9: body2
   SmallVector<std::pair<SpellingOrEnumCase, MatchCaseEntry>, 8> orderedCases;
   orderedCases.reserve(testedEntries.size());
   for (const MatchCaseEntry &entry : testedEntries)

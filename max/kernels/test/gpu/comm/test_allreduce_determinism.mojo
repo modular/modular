@@ -377,7 +377,7 @@ def _bit_stable[
         run0_hash = rank0_hash
         return True
     match (rank0_hash, run0_hash):
-        case (.Some(got), .Some(want)):
+        case (.some(got), .some(want)):
             if got != want:
                 print(
                     t"RUN-TO-RUN DIVERGENCE in {what} at run {run} hash"

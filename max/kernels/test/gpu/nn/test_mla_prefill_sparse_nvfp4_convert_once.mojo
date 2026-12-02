@@ -532,7 +532,7 @@ def run_case[
                 num_partitions_in=Optional[Int](1),
             )
 
-        if case .Some(sink) = attn_sink_ptr:
+        if case .some(sink) = attn_sink_ptr:
             launch(NonNullPointer[DType.float32](sink))
         else:
             launch(NullPointer[DType.float32]())
@@ -559,7 +559,7 @@ def run_case[
                 num_partitions_in=Optional[Int](1),
             )
 
-        if case .Some(sink) = attn_sink_ptr:
+        if case .some(sink) = attn_sink_ptr:
             launch(NonNullPointer[DType.float32](sink))
         else:
             launch(NullPointer[DType.float32]())

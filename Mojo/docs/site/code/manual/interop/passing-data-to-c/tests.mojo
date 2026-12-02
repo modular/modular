@@ -152,7 +152,7 @@ def test_malloc() raises:
     var block = external_call[
         "malloc", Optional[Pointer[UInt8, MutUntrackedOrigin]]
     ](c_size_t(SIZE))
-    guard case .Some(ptr) = block else:
+    guard case .some(ptr) = block else:
         raise Error("malloc failed")
     var bytes = Span(unsafe_ptr=ptr, length=SIZE)
     bytes[0] = 42
@@ -175,7 +175,7 @@ struct CBuffer:
         var block = external_call[
             "malloc", Optional[Pointer[UInt8, MutUntrackedOrigin]]
         ](c_size_t(size))
-        guard case .Some(ptr) = block else:
+        guard case .some(ptr) = block else:
             raise Error("malloc failed")
         self.ptr = ptr
         self.size = size

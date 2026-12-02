@@ -1274,7 +1274,7 @@ def _mla_indexer_ragged_float8_paged_execute[
     # A pooled arm's indices count pools, not tokens, so the record's split
     # cannot cut it; AMD keeps one whole-batch route.
     comptime if kpool == 1 and ctx.target.is_nvidia_gpu():
-        if case .Some(record) = mixed_step_split:
+        if case .some(record) = mixed_step_split:
             var batch = Int(input_row_offsets.dim[0]()) - 1
             var max_q_len = Int(k_collection.max_seq_length)
             if max_q_len > MIXED_STEP_DECODE_WIDTH:
@@ -1283,7 +1283,7 @@ def _mla_indexer_ragged_float8_paged_execute[
                 var split_args = TileTensor(
                     record, tt_row_major(MIXED_STEP_SPLIT_SIZE)
                 )
-                if case .Some(split) = read_mixed_split(
+                if case .some(split) = read_mixed_split(
                     split_args,
                     batch,
                     Int(q.dim[0]()),
@@ -1927,7 +1927,7 @@ def _mla_indexer_ragged_cp_body[
             var split_args = TileTensor(
                 mixed_step_split, tt_row_major(MIXED_STEP_SPLIT_SIZE)
             )
-            if case .Some(split) = read_mixed_split(
+            if case .some(split) = read_mixed_split(
                 split_args,
                 batch,
                 Int(q.dim[0]()),
@@ -5180,7 +5180,7 @@ def _mha_ragged_mixed_step_split[
     if max_q_len <= MIXED_STEP_DECODE_WIDTH:
         return False
     var batch = Int(input_row_offsets.dim[0]()) - 1
-    if case .Some(split) = read_mixed_split(
+    if case .some(split) = read_mixed_split(
         mixed_step_split,
         batch,
         Int(q.dim[0]()),

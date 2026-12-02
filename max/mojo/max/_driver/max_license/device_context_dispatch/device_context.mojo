@@ -254,7 +254,7 @@ def _accelerator_api_and_arch(device_id: Int) raises -> Tuple[String, String]:
         API name, or the plugin has no arch for the device.
     """
     var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-    guard case .Some(driver) = maybe_driver[] else:
+    guard case .some(driver) = maybe_driver[] else:
         raise Error("no accelerator driver plugin is loaded")
     var api = String(driver[].name()).lower()
     # A plugin listed as a bare path, without a `name@`, is named after
@@ -328,7 +328,7 @@ def _init_peer_state() -> _PeerState:
     # `_Global` initializers must not raise; no plugin means zero devices.
     try:
         var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-        if case .Some(driver) = maybe_driver[]:
+        if case .some(driver) = maybe_driver[]:
             return _PeerState(Int(driver[].device_count()))
         return _PeerState(0)
     except:
@@ -690,7 +690,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 # `_open_cpu_plugin` only loads a plugin that satisfies "cpu",
                 # so the driver needs no api check here.
                 var maybe_plugin = _CPU_PLUGIN.get_or_create_ptr()
-                guard case .Some(plugin) = maybe_plugin[] else:
+                guard case .some(plugin) = maybe_plugin[] else:
                     # The cached load drops its error; load again to raise it.
                     _ = _open_cpu_plugin()
                     raise Error("failed to load the CPU plugin")
@@ -703,7 +703,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 var chosen = _plugin_spec_entry(api)
                 # Shared so peer calls get both contexts from one driver.
                 var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-                if case .Some(driver) = maybe_driver[]:
+                if case .some(driver) = maybe_driver[]:
                     hal_driver = driver
                 else:
                     # `_Global` init drops the load error; reload to raise it.
@@ -784,7 +784,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         ctx: DeviceContext.Optional,
     ) -> Optional[DeviceContext.CPU]:
         var cpu_ctx = Optional[DeviceContext.CPU]()
-        if case .Some(gpu_ctx) = ctx:
+        if case .some(gpu_ctx) = ctx:
             cpu_ctx = gpu_ctx.assert_cpu_target()
         return cpu_ctx^
 
@@ -1270,7 +1270,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 return 0
             # Reuse the process-global accelerator driver (loaded once).
             var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-            if case .Some(driver) = maybe_driver[]:
+            if case .some(driver) = maybe_driver[]:
                 if _driver_satisfies_api(driver[].name(), api):
                     return Int(driver[].device_count())
             return 0
@@ -2304,7 +2304,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the operation fails.
         """
         comptime if use_legacy_backend():
-            if case .Some(attr) = func_attribute:
+            if case .some(attr) = func_attribute:
                 assert (
                     attr.attribute != Attribute.MAX_DYNAMIC_SHARED_SIZE_BYTES
                     or attr.value
@@ -3471,7 +3471,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         comptime Ext = _HALDevice[device_spec].Extensions
         comptime if conforms_to(Ext, SupportsPeerAccessV1):
             var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-            guard case .Some(driver) = maybe_driver[] else:
+            guard case .some(driver) = maybe_driver[] else:
                 return
             var count = Int(driver[].device_count())
             if count <= 1:

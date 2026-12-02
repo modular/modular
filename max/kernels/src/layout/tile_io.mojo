@@ -443,7 +443,7 @@ struct SharedToGenericTileCopier[
                     linear_idx_type=dst.linear_idx_type
                 ](Idx[i])
 
-                comptime if case .Some(swizzle_fn) = Self.swizzle:
+                comptime if case .some(swizzle_fn) = Self.swizzle:
                     var src_idx_base = umod(
                         src_idx,
                         Scalar[src.linear_idx_type](swizzle_fn.size()),
@@ -466,7 +466,7 @@ struct SharedToGenericTileCopier[
                         Coord(dst_idx), src_vec
                     )
         else:
-            comptime if case .Some(swizzle_fn) = Self.swizzle:
+            comptime if case .some(swizzle_fn) = Self.swizzle:
                 comptime simd_size = src.element_size
                 comptime src_align = align_of[SIMD[src.dtype, simd_size]]()
                 comptime dst_align = align_of[SIMD[dst.dtype, simd_size]]()
@@ -732,7 +732,7 @@ struct LocalToSharedTileCopier[
                 == dst_fragments.LayoutType.static_product
             )
 
-        comptime if case .Some(swizzle_fn) = Self.swizzle:
+        comptime if case .some(swizzle_fn) = Self.swizzle:
             comptime simd_size = src.element_size
             comptime src_align = align_of[SIMD[src.dtype, simd_size]]()
             comptime dst_align = align_of[SIMD[dst.dtype, simd_size]]()

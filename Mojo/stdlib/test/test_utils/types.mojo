@@ -757,7 +757,7 @@ struct Observable[
         self._copies = copy._copies.copy()
         self._moves = copy._moves.copy()
         self._dels = copy._dels.copy()
-        if case .Some(copies) = self._copies:
+        if case .some(copies) = self._copies:
             copies[] += 1
 
     def __init__(out self, *, deinit move: Self):
@@ -770,12 +770,12 @@ struct Observable[
         self._copies = move._copies^
         self._moves = move._moves^
         self._dels = move._dels^
-        if case .Some(moves) = self._moves:
+        if case .some(moves) = self._moves:
             moves[] += 1
 
     def __deinit__(deinit self):
         """Destroy the Observable and increment the deinit count."""
-        if case .Some(dels) = self._dels:
+        if case .some(dels) = self._dels:
             dels[] += 1
 
     @staticmethod

@@ -2743,7 +2743,7 @@ def topk_cluster_split[
             ranks = 1
             cluster = None
             smem_bytes = _CTOPK_SOLO_SMEM
-        if case .Some(rb) = row_bounds:
+        if case .some(rb) = row_bounds:
             ctx.enqueue_function[
                 _topk_cluster_bounded_kernel[in_dtype, CS, TMA, RB]
             ](

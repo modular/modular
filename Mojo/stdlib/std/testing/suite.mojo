@@ -596,7 +596,7 @@ struct TestSuite(
                     " test not found in suite: ",
                     arg,
                 )
-            if case .Some(ref allow_list) = self.allow_list:
+            if case .some(ref allow_list) = self.allow_list:
                 allow_list.add(arg)
             else:
                 self.skip_list.add(arg)
@@ -604,7 +604,7 @@ struct TestSuite(
     def _should_skip(self, test: _Test) -> Bool:
         if test.name in self.skip_list:
             return True
-        guard case .Some(allow_list) = self.allow_list else:
+        guard case .some(allow_list) = self.allow_list else:
             return False
         return test.name not in allow_list
 

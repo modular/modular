@@ -894,7 +894,7 @@ struct StringSpan[origin: ImmOrigin](
         var start_bytes = total_bytes - iter.remaining_byte_length()
 
         var end_bytes = total_bytes
-        if case .Some(end_idx) = end_opt:
+        if case .some(end_idx) = end_opt:
             while i < end_idx:
                 if not iter.next():
                     _ = check_slice_bounds(grapheme, i)
@@ -1084,7 +1084,7 @@ struct StringSpan[origin: ImmOrigin](
         var current_pos = 0
 
         for _ in range(occurrences):
-            guard case .Some(idx) = self.find(old, current_pos) else:
+            guard case .some(idx) = self.find(old, current_pos) else:
                 assert False, "expected to find occurrence during find"
                 break
 
@@ -1485,7 +1485,7 @@ struct StringSpan[origin: ImmOrigin](
         var iter = self.graphemes()
         var split_bytes = 0
         for _ in range(n):
-            if case .Some(g) = iter.next():
+            if case .some(g) = iter.next():
                 split_bytes += g.byte_length()
             else:
                 break
@@ -1842,7 +1842,7 @@ struct StringSpan[origin: ImmOrigin](
         print(text.find("l", start=4))  # 4
         print(text.find("xyz"))  # None
 
-        if case .Some(index) = text.find(","):
+        if case .some(index) = text.find(","):
             print(text[byte=:index])  # héllo
         ```
         """
@@ -1863,7 +1863,7 @@ struct StringSpan[origin: ImmOrigin](
 
         var haystack = self.as_bytes()[start_byte:]
 
-        guard case .Some(loc) = _memmem(
+        guard case .some(loc) = _memmem(
             haystack.as_imm(),
             substr.as_bytes().as_imm(),
         ) else:
@@ -1891,7 +1891,7 @@ struct StringSpan[origin: ImmOrigin](
         print(path.rfind("."))  # 16
         print(path.rfind(":"))  # None
 
-        if case .Some(index) = path.rfind("/"):
+        if case .some(index) = path.rfind("/"):
             print(path[byte=index + 1 :])  # notes.txt
         ```
         """
@@ -1911,7 +1911,7 @@ struct StringSpan[origin: ImmOrigin](
         )
         var haystack = self.as_bytes()[start_byte:]
 
-        guard case .Some(loc) = _memrmem(
+        guard case .some(loc) = _memrmem(
             haystack,
             substr.as_bytes(),
         ) else:
@@ -2240,7 +2240,7 @@ struct StringSpan[origin: ImmOrigin](
         var res = 0
         var offset = 0
 
-        while case .Some(pos) = self.find(substr, offset):
+        while case .some(pos) = self.find(substr, offset):
             res += 1
             offset = pos + substr.byte_length()
 

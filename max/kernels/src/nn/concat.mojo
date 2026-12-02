@@ -1289,7 +1289,7 @@ def _fused_concat_cpu[
 
         # TODO: we can use simd_width > 0 if all inputs are aligned.
         var device_ctx: DeviceContext.CPU
-        if case .Some(given) = ctx:
+        if case .some(given) = ctx:
             device_ctx = given
         else:
             device_ctx = DeviceContext.cpu()

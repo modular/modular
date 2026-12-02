@@ -31,7 +31,7 @@ comptime _DumpPath = Variant[Bool, Path, StaticString, def() thin -> Path]
 
 def _string_from_owned_charptr(c_str: _CString) -> String:
     var result = String()
-    if case .Some(c_str) = c_str:
+    if case .some(c_str) = c_str:
         result = String(unsafe_from_utf8_ptr=c_str.ptr())
     # void AsyncRT_DeviceContext_strfree(const char* ptr)
     external_call["AsyncRT_DeviceContext_strfree", NoneType](c_str)

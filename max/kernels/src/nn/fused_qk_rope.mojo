@@ -438,11 +438,11 @@ def fused_qk_rope_ragged[
             var post_seq_idx = k_cache.cache_length(batch_idx) + token_idx
 
             var position_ids_idx = post_seq_idx
-            if case .Some(position_ids) = position_ids:
+            if case .some(position_ids) = position_ids:
                 comptime PIdTensor = type_of(position_ids)
                 comptime assert PIdTensor.flat_rank == 2
 
-                comptime if case .Some(sections) = mrope_section:
+                comptime if case .some(sections) = mrope_section:
                     var section_idx = 0
 
                     comptime for i in range(len(sections)):
@@ -530,7 +530,7 @@ def fused_qk_rope_ragged[
     comptime target_simd_width = simd_width_of[dtype, target=context.target]()
     comptime kernel_simd_width = gcd(target_simd_width, rope_dim)
 
-    comptime if case .Some(sections) = mrope_section:
+    comptime if case .some(sections) = mrope_section:
         comptime for i in range(len(sections)):
             comptime assert (
                 Int(sections[i]) % kernel_simd_width == 0

@@ -646,7 +646,7 @@ def async_copy[
         not fill or size_of[dtype]() <= size_of[Int32]()
     ), "if the fill value is specified, then the dtype must be 32bit or less"
     comptime assert size in (4, 8, 16)
-    comptime if case .Some(prefetch_size) = l2_prefetch:
+    comptime if case .some(prefetch_size) = l2_prefetch:
         comptime assert prefetch_size in (
             64,
             128,
@@ -659,7 +659,7 @@ def async_copy[
         comptime n_scalars = size // size_of[dtype]()
         var n_src_scalars = src_size // Int32(size_of[dtype]())
 
-        comptime if case .Some(fill_value) = fill:
+        comptime if case .some(fill_value) = fill:
             for i in range(n_src_scalars):
                 dst.unsafe_store(i, src.unsafe_load(i))
             for i in range(Int(n_src_scalars), n_scalars):
@@ -701,7 +701,7 @@ def async_copy[
             inlined_assembly[asm + ", $4;", NoneType, constraints="r,l,n,r,l"](
                 Int32(Int(dst)), src, Int32(size), Int32(src_size), cache_policy
             )
-    elif case .Some(fill_value) = fill:
+    elif case .some(fill_value) = fill:
         comptime assert (
             size == 16
         ), "Non zero filling is supported only for 16B access."
@@ -799,7 +799,7 @@ def async_copy_commit_group():
     - Should be paired with async_copy_wait_group() or async_copy_wait_all()
     """
 
-    comptime if case .Some(
+    comptime if case .some(
         _async_copy_commit_group
     ) = CurrentMaxPlugin.async_copy_commit_group_fn:
         _async_copy_commit_group()
@@ -823,7 +823,7 @@ def async_copy_wait_group(n: Int32):
     - Can be used to implement a pipeline of asynchronous transfers.
     """
 
-    comptime if case .Some(
+    comptime if case .some(
         _async_copy_wait_group
     ) = CurrentMaxPlugin.async_copy_wait_group_fn:
         _async_copy_wait_group(n)
@@ -845,7 +845,7 @@ def async_copy_wait_all():
     - More coarse-grained than `async_copy_wait_group()`.
     """
 
-    comptime if case .Some(
+    comptime if case .some(
         _async_copy_wait_all
     ) = CurrentMaxPlugin.async_copy_wait_all_fn:
         _async_copy_wait_all()
@@ -2881,7 +2881,7 @@ def _load_impl[
         comptime assert read_only == False
         return ptr.unsafe_load[width=width]()
 
-    comptime if case .Some(prefetch_bytes) = prefetch_size:
+    comptime if case .some(prefetch_bytes) = prefetch_size:
         comptime assert prefetch_bytes in (64, 128, 256)
 
     comptime bytes_to_load = size_of[dtype]() * width

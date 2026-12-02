@@ -1409,7 +1409,7 @@ def scatter_nd_generator[
                     output_strides, i
                 ) * _coord_get(output_index_tensor, i)
 
-            comptime if case .Some(atomic_update) = atomic_update_fn:
+            comptime if case .some(atomic_update) = atomic_update_fn:
                 for i in range(count_copy):
                     atomic_update(
                         output_flat.ptr.unsafe_offset(output_offset + i),
@@ -1505,7 +1505,7 @@ def scatter_nd_generator[
                 width=simd_width, alignment=access_alignment
             ]((updates_base + elem,))
 
-            comptime if case .Some(atomic_update) = atomic_update_fn:
+            comptime if case .some(atomic_update) = atomic_update_fn:
                 comptime for lane in range(simd_width):
                     atomic_update(
                         output_flat.ptr.unsafe_offset(
@@ -1854,7 +1854,7 @@ def scatter_elements[
                 output_coords.replace_dynamic[i](Int64(normalized))
         var update_val = updates.load[width=1](indices_coords)
 
-        comptime if case .Some(atomic_update) = atomic_update_fn:
+        comptime if case .some(atomic_update) = atomic_update_fn:
             var output_offset = 0
             for i in range(rank):
                 output_offset += Int(output.dynamic_stride(i)) * _coord_get(

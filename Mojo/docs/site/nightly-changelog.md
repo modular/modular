@@ -65,7 +65,7 @@ This version is still a work in progress.
   `deinit self`, similar to the non-error `__exit__`.
 
 - You can bind a non-`Movable` payload from an rvalue enum or tuple subject
-  with a `var` case binding, enabling `case .Some(var value):` and
+  with a `var` case binding, enabling `case .some(var value):` and
   `case (var x, var y):` without copies. This allows `match` and `if case`
   statements to work with non-movable and linear types, and reduces copies in
   general.
@@ -324,6 +324,51 @@ This version is still a work in progress.
   - `String`: `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`,
     `digits`, `hex_digits`, `oct_digits`, `punctuation`, and `printable`.
 
+- The `Optional` and `OptionalReg` cases are now `some` and `none`, following
+  the snake_case naming of other stdlib members. This is a breaking change:
+  patterns that spell `.Some` or `.None` no longer compile. Update each
+  pattern to the lowercase name:
+
+  ```mojo
+  # Before
+  if case .Some(x) = opt:
+      print(x)
+  match opt:
+      case .Some(x):
+          print(x)
+      case .None:
+          print("empty")
+
+  # After
+  if case .some(x) = opt:
+      print(x)
+  match opt:
+      case .some(x):
+          print(x)
+      case .none:
+          print("empty")
+  ```
+
+  The qualified forms change the same way: `case Optional.Some(x):` becomes
+  `case Optional.some(x):`. Constructing an `Optional` doesn't change:
+  `Optional(x)`, `x`, and `None` still work.
+
+  The error for an old spelling names the new one and carries a fix-it, so an
+  editor can update each pattern for you:
+
+  ```text
+  error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
+  ```
+
+  To update a whole project at once, rewrite the old names on lines that
+  contain `case`. The `case` filter leaves other `.None` attributes alone,
+  such as `None` on a Python module:
+
+  ```sh
+  find . -name '*.mojo' -exec perl -pi -e \
+    'if (/\bcase\b/) { s/\.Some\b/.some/g; s/\.None\b/.none/g }' {} +
+  ```
+
 - An optional mutable pointer now implicitly converts to an optional
   immutable pointer, as `Pointer` does.
 
@@ -525,7 +570,7 @@ This version is still a work in progress.
 
   ```mojo
   var line = String("key=value")
-  if case .Some(eq) = line.find("="):
+  if case .some(eq) = line.find("="):
       print(line[byte=:eq])  # key
   print("!" in line)  # False
   ```

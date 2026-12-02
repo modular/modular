@@ -352,7 +352,7 @@ def multistage_mma[
     def _b_valid_rows(
         iter_valid_rows: Int, rows_are_per_tile: Bool, k_tile: Int
     ) {imm num_b_rows} -> Int:
-        if case .Some(rows) = num_b_rows:
+        if case .some(rows) = num_b_rows:
             return rows if rows_are_per_tile else max(0, rows - k_tile * BK)
         return iter_valid_rows
 

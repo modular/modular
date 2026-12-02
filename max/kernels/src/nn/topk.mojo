@@ -428,7 +428,7 @@ def _top_k_cpu[
 
             var batch_idx = Int(indices[0]) if axis != 0 else 0
             var k_val = max_k
-            if case .Some(k) = k:
+            if case .some(k) = k:
                 var k_raw = Int(k[batch_idx])
                 k_val = max_k if k_raw == -1 else k_raw
 
@@ -628,7 +628,7 @@ def fused_token_sampling_cpu[
         # explicit k above the cap widens, so resolve those rows to the cap.
         var resolved_k = List[Int64]()
         if max_k == -1:
-            if case .Some(k_in) = k:
+            if case .some(k_in) = k:
                 var cap = bound_max_k
                 for i in range(k_in.num_elements()):
                     var k_raw = Int(k_in[i])
@@ -827,11 +827,11 @@ def _top_k_sampling[
     # Sample from the top K elements
     for batch in range(internal_bs):
         var temperature_val = Float32(1.0)
-        if case .Some(temperature) = temperature:
+        if case .some(temperature) = temperature:
             temperature_val = temperature[batch][0]
 
         var k_val = max_k
-        if case .Some(k) = k:
+        if case .some(k) = k:
             var k_raw = Int(k[batch])
             k_val = max_k if k_raw == -1 else k_raw
 
@@ -854,7 +854,7 @@ def _top_k_sampling[
 
         # Handle top_p parameter - extract scalar value from buffer
         var top_p_val = Scalar[dtype](1.0)
-        if case .Some(top_p) = top_p:
+        if case .some(top_p) = top_p:
             top_p_val = top_p[batch][0].cast[dtype]()
         var _top_p = _adjust_top_p[dtype](
             top_p_val, exp_vals_ptr, k_val, sum_exp
@@ -862,7 +862,7 @@ def _top_k_sampling[
 
         # Handle seed parameter - extract scalar value from buffer
         var seed_val = UInt64(0)
-        if case .Some(seed) = seed:
+        if case .some(seed) = seed:
             seed_val = seed[batch][0]
 
         # Use the same RNG as the GPU sampling implementation
@@ -1400,7 +1400,7 @@ def _topk_stage1_inplace[
     var out_idxs = local_topk_idxs.unsafe_offset(bid * _max_k)
 
     var k_batch = _max_k
-    if case .Some(K) = K:
+    if case .some(K) = K:
         var k_raw = Int(K[batch_id])
         k_batch = _max_k if k_raw == -1 else k_raw
 
@@ -1589,7 +1589,7 @@ def _topk_stage1[
     var out_idxs = local_topk_idxs.unsafe_offset(bid * _max_k)
 
     var k_batch = _max_k
-    if case .Some(K) = K:
+    if case .some(K) = K:
         var k_raw = Int(K[batch_id])
         k_batch = _max_k if k_raw == -1 else k_raw
 
@@ -1875,7 +1875,7 @@ def _topk_stage2[
 
     with PDL():
         # Handle the case where stage 1 is executed with a single block
-        if case .Some(K) = K:
+        if case .some(K) = K:
             var k_raw = Int(K[batch_id])
             k_batch = _max_k if k_raw == -1 else k_raw
 
@@ -1991,7 +1991,7 @@ def _topk_stage2[
                     batch_i_topk_vals[k] = val
                     s_id[k] = slot
                     var temp_val = Float32(1.0)
-                    if case .Some(temperature) = temperature:
+                    if case .some(temperature) = temperature:
                         temp_val = temperature[batch_id]
                     var exp_val = exp(
                         (val - max_logit) / max(temp_val.cast[T](), 1e-6)
@@ -2014,7 +2014,7 @@ def _topk_stage2[
                 # Since s_val2[0] = exp(0/temp) = 1.0 is the max, the
                 # threshold in this unnormalized softmax domain is simply
                 # min_p_val.
-                if case .Some(min_p) = min_p:
+                if case .some(min_p) = min_p:
                     var min_p_val = Scalar[T](min_p[batch_id].cast[T]())
                     if min_p_val > 0:
                         for ki in range(k_batch):
@@ -2023,7 +2023,7 @@ def _topk_stage2[
                                 s_val2[ki] = Scalar[T](0)
 
                 var top_p_val = Scalar[T](1.0)
-                if case .Some(top_p) = top_p:
+                if case .some(top_p) = top_p:
                     top_p_val = top_p[batch_id].cast[T]()
                 var _top_p = _adjust_top_p[T](
                     top_p_val, s_val2, k_batch, s_sum[0]
@@ -2033,7 +2033,7 @@ def _topk_stage2[
                 # generator, so that we don't use the same random number for every
                 # token in the sequence.
                 var seed_val = UInt64(0)
-                if case .Some(seed) = seed:
+                if case .some(seed) = seed:
                     seed_val = seed[batch_id]
                 var rng_state = Random(seed=seed_val)
                 var rng = rng_state.step_uniform()
@@ -2051,7 +2051,7 @@ def _topk_stage2[
                         batch_i_topk_idxs[0] = token_id
 
                         # post-validation
-                        if case .Some(valid) = valid:
+                        if case .some(valid) = valid:
                             if max_logit == _topk_dead_val[T, largest]():
                                 valid[batch_id] = 0
                         break
@@ -2126,7 +2126,7 @@ def _topk_warp[
     var row_idxs = out_idxs.unsafe_offset(batch_id * _max_k)
 
     var k_batch = _max_k
-    if case .Some(K) = K:
+    if case .some(K) = K:
         var k_raw = Int(K[batch_id])
         k_batch = _max_k if k_raw == -1 else k_raw
     if k_batch > _num_elements:
@@ -2329,7 +2329,7 @@ def _topk_gpu[
 
     # Handle optional k parameter
     var k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
-    if case .Some(k) = k:
+    if case .some(k) = k:
         k_ptr = rebind[ImmPointer[Int64, ImmAnyOrigin]](k.ptr)
 
     # Enqueue the first kernel (stage 1). Past the register heap, stage 1
@@ -2399,22 +2399,22 @@ def _topk_gpu[
 
     # Handle optional temperature parameter
     var temp_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-    if case .Some(temperature) = temperature:
+    if case .some(temperature) = temperature:
         temp_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](temperature.ptr)
 
     # Handle optional top_p parameter
     var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-    if case .Some(top_p) = top_p:
+    if case .some(top_p) = top_p:
         top_p_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](top_p.ptr)
 
     # Handle optional min_p parameter
     var min_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-    if case .Some(min_p) = min_p:
+    if case .some(min_p) = min_p:
         min_p_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](min_p.ptr)
 
     # Handle optional seed parameter
     var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
-    if case .Some(seed) = seed:
+    if case .some(seed) = seed:
         seed_ptr = seed.ptr
 
     # The stage-2 launch's function ceiling (`MAX_DYNAMIC_SHARED_SIZE_BYTES`)
@@ -2694,7 +2694,7 @@ def topk_gpu[
                 and internal_bs > 0
             ):
                 var warp_k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
-                if case .Some(k) = k:
+                if case .some(k) = k:
                     warp_k_ptr = rebind[ImmPointer[Int64, ImmAnyOrigin]](k.ptr)
 
                 comptime warp_kernel = _topk_warp[dtype, out_idx_type, largest]
@@ -3017,12 +3017,12 @@ def apply_gumbel_noise_kernel[
     with PDL():
         for tok_idx in range(group_id, Int(num_tokens), num_groups):
             var temp_val = Float32(1.0)
-            if case .Some(temperature) = temperature:
+            if case .some(temperature) = temperature:
                 temp_val = temperature[tok_idx]
                 temp_val = max(temp_val, MIN_TEMP)
 
             var seed_val = UInt64(0)
-            if case .Some(seed) = seed:
+            if case .some(seed) = seed:
                 seed_val = seed[tok_idx]
 
             comptime align = align_of[SIMD[dtype, simd_width]]()
@@ -3227,12 +3227,12 @@ def _gumbel_argmax_fused_kernel[
         block_in_row = block_idx.x % blocks_per_row_int
 
     var temp_val = Float32(1.0)
-    if case .Some(temperature) = temperature:
+    if case .some(temperature) = temperature:
         temp_val = temperature[batch_id]
         temp_val = max(temp_val, MIN_TEMP)
 
     var seed_val = UInt64(0)
-    if case .Some(seed) = seed:
+    if case .some(seed) = seed:
         seed_val = seed[batch_id]
 
     comptime align = align_of[SIMD[dtype, simd_width]]()
@@ -3254,7 +3254,7 @@ def _gumbel_argmax_fused_kernel[
     # Only the pointer arithmetic happens here; the row is read below.
     var sub_row: Optional[ImmPointer[Scalar[dtype], ImmAnyOrigin]] = None
     comptime if subtract:
-        if case .Some(sub_ptr) = sub:
+        if case .some(sub_ptr) = sub:
             sub_row = sub_ptr.unsafe_offset(batch_id * N)
     var fallback_id = -1
 
@@ -3264,7 +3264,7 @@ def _gumbel_argmax_fused_kernel[
         # predecessor grids on entry, and a load before it would race the
         # producer on a PDL launch.
         comptime if subtract:
-            if case .Some(fallback_ptr) = fallback:
+            if case .some(fallback_ptr) = fallback:
                 fallback_id = Int(fallback_ptr[batch_id])
 
         # Main region: process vocab in `simd_width`-sized chunks. The RNG is
@@ -3299,7 +3299,7 @@ def _gumbel_argmax_fused_kernel[
                             0.0
                         )
                 else:
-                    if case .Some(q_ptr) = sub_row:
+                    if case .some(q_ptr) = sub_row:
                         if N % simd_width == 0:
                             proposal = q_ptr.unsafe_load[
                                 width=simd_width, alignment=align
@@ -3354,7 +3354,7 @@ def _gumbel_argmax_fused_kernel[
                             N - N_res
                         ) + tid else Float32(0.0)
                     else:
-                        if case .Some(q_ptr) = sub_row:
+                        if case .some(q_ptr) = sub_row:
                             proposal = q_ptr[(N - N_res) + tid].cast[.float32]()
                         else:
                             proposal = Float32(0.0)
@@ -3530,10 +3530,10 @@ def gumbel_sampling_fused_gpu[
         comptime block_size = hw_info.max_thread_block_size
 
         var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-        if case .Some(temperature) = temperature:
+        if case .some(temperature) = temperature:
             temperature_ptr = temperature.ptr
         var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
-        if case .Some(seed) = seed:
+        if case .some(seed) = seed:
             seed_ptr = seed.ptr
 
         # The kernel reads the proposal row at a `vocab` stride, so `sub` must
@@ -3545,12 +3545,12 @@ def gumbel_sampling_fused_gpu[
             ImmPointer[Scalar[DType.int64], ImmAnyOrigin]
         ] = None
         comptime if subtract:
-            guard case .Some(sub) = sub else:
+            guard case .some(sub) = sub else:
                 raise Error("sub is required when subtract is set")
             if Int(sub.num_elements()) < batch_size * Int(input.dim(1)):
                 raise Error("sub must be a contiguous [batch, vocab] tensor")
             sub_ptr = sub.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin]()
-            if case .Some(fb) = fallback:
+            if case .some(fb) = fallback:
                 if Int(fb.num_elements()) != batch_size:
                     raise Error("fallback must carry one entry per row")
                 fallback_ptr = fb.ptr.as_imm().unsafe_origin_cast[
@@ -3701,10 +3701,10 @@ def gumbel_sampling_gpu[
         ]
 
         var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
-        if case .Some(temperature) = temperature:
+        if case .some(temperature) = temperature:
             temperature_ptr = temperature.ptr
         var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
-        if case .Some(seed) = seed:
+        if case .some(seed) = seed:
             seed_ptr = seed.ptr
 
         ctx.enqueue_function[gumbel_kernel](

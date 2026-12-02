@@ -236,7 +236,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "this stream is not on the HAL backend"
-        if case .Some(handle) = self._impl._stream[].native_handle():
+        if case .some(handle) = self._impl._stream[].native_handle():
             return OpaquePointer[origin](unsafe_from_address=Int(handle))
         raise Error("this device's stream has no native driver handle")
 
@@ -296,7 +296,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
             return
 
         # An event that was never recorded has nothing to wait on.
-        if case .Some(recorded) = event._impl._event[]:
+        if case .some(recorded) = event._impl._event[]:
             self._impl._stream[].wait_for_events(recorded)
 
     def record_event(self, event: DeviceEvent) raises:
@@ -769,7 +769,7 @@ struct DeviceEvent(ImplicitlyCopyable):
             return
 
         # An event that was never recorded has nothing to wait on.
-        if case .Some(recorded) = self._impl._event[]:
+        if case .some(recorded) = self._impl._event[]:
             recorded.synchronize()
 
 
@@ -781,7 +781,7 @@ struct _CompletionFlagBox(Movable):
 
     @staticmethod
     def _flags[E: SupportsCompletionFlagV1](ext: E) raises -> E.FlagGroup:
-        if case .Some(flags) = ext.completion_flag():
+        if case .some(flags) = ext.completion_flag():
             return flags
         raise Error("completion flags are not supported on this device")
 
@@ -837,7 +837,7 @@ struct _CompletionFlagBox(Movable):
         comptime Ext = type_of(hal._context[].extensions())
         comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
             ref hal_ctx = hal._context[]
-            if case .Some(reset) = hal_ctx.extensions().completion_flag_reset():
+            if case .some(reset) = hal_ctx.extensions().completion_flag_reset():
                 reset.reset(hal_ctx._raw[], self.flag)
                 return
         raise Error("completion flag reset is not supported on this device")

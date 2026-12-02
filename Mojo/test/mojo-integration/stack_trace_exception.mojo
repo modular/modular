@@ -43,7 +43,7 @@ def main():
     except e:
         print("stack trace of", e)
         var stack_trace = e.get_stack_trace()
-        if case .Some(stack_trace) = stack_trace:
+        if case .some(stack_trace) = stack_trace:
             print(stack_trace)
         else:
             print(
@@ -57,7 +57,7 @@ def main():
     except e:
         print("stack trace of", e)
         var stack_trace = e.get_stack_trace()
-        if case .Some(stack_trace) = stack_trace:
+        if case .some(stack_trace) = stack_trace:
             print(stack_trace)
         else:
             print(

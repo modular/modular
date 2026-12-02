@@ -2762,7 +2762,7 @@ def mla_decode_branch_fp8[
         and not has_extra_k
         and not fold_shared_index
     ):
-        if case .Some(split) = mixed_split:
+        if case .some(split) = mixed_split:
             if (
                 is_packed(q)
                 and is_packed(output)
@@ -3089,7 +3089,7 @@ def mla_decode_branch_fp8[
         # split a 2048-row selection only 8 ways, where in place loses to
         # gather-then-decode (+3.6 us per layer on GLM-5.3, MI355X), so keep
         # the gather.
-        if case .Some(num_partitions) = num_partitions_in:
+        if case .some(num_partitions) = num_partitions_in:
             var k_rows = SparseRowsMHAOperand[
                 row_width=k_cache_dim, predicated=True
             ](
@@ -3410,7 +3410,7 @@ def mla_prefill_branch_sparse_fp8[
     )
 
     var attn_sink_opt = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
-    if case .Some(attn_sink_ptr) = attn_sink_ptr:
+    if case .some(attn_sink_ptr) = attn_sink_ptr:
         attn_sink_opt = ImmPointer[Float32, ImmAnyOrigin](attn_sink_ptr)
 
     var k_cache = kv_collection.get_key_cache(Int(layer_idx))
@@ -3588,7 +3588,7 @@ def _sparse_prefill_rows[
     prefill_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]],
 ) raises -> MutPointer[Int32, MutAnyOrigin]:
     """Returns the paged physical rows the sparse prefill branch gathers."""
-    if case .Some(prefill_d_indices) = prefill_d_indices:
+    if case .some(prefill_d_indices) = prefill_d_indices:
         return prefill_d_indices
     comptime if not physical_indices:
         raise Error(
@@ -3915,7 +3915,7 @@ def mla_prefill_decode_graph_fp8[
         and not has_extra_k
         and not fold_shared_index
     ):
-        if case .Some(split) = mixed_split:
+        if case .some(split) = mixed_split:
             if (
                 is_packed(q)
                 and is_packed(output)
@@ -4942,7 +4942,7 @@ def mla_decode_branch_bf16[
     # One self-call per view, so each view's kernel geometry and split-K
     # count follow its own max query length; refused splits stay whole.
     comptime if allow_split and ctx.target.is_nvidia_gpu():
-        if case .Some(split) = mixed_split:
+        if case .some(split) = mixed_split:
             if (
                 is_packed(q)
                 and is_packed(output)
@@ -5169,7 +5169,7 @@ def mla_decode_branch_bf16[
             "the AMD sparse MLA arm reads paged physical rows; the graph op"
             " remaps logical indices before calling it"
         )
-        if case .Some(indices) = d_indices:
+        if case .some(indices) = d_indices:
             var k_cache = kv_collection.get_key_cache(Int(layer_idx))
             var topk_lengths_ptr = rebind[MutPointer[Int32, MutAnyOrigin]](
                 as_optional_reg(topk_lengths).value()
@@ -5430,7 +5430,7 @@ def mla_prefill_branch_sparse_bf16[
     # The NVFP4 convert-once path keeps the sink's comptime type; the other
     # sparse prefill kernels branch on it at runtime.
     var attn_sink_opt = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
-    if case .Some(attn_sink) = rebind[
+    if case .some(attn_sink) = rebind[
         OptionalReg[MutPointer[Float32, MutAnyOrigin]]
     ](as_optional_reg(attn_sink_ptr)):
         attn_sink_opt = ImmPointer[Float32, ImmAnyOrigin](attn_sink)
@@ -5602,7 +5602,7 @@ def _mla_split_indices(
     offset: Int,
 ) -> OptionalReg[MutPointer[Int32, MutAnyOrigin]]:
     """Returns `indices` advanced by `offset` rows; `None` stays `None`."""
-    if case .Some(ptr) = indices:
+    if case .some(ptr) = indices:
         return OptionalReg[MutPointer[Int32, MutAnyOrigin]](
             ptr.unsafe_offset(offset)
         )
@@ -6112,7 +6112,7 @@ def mla_prefill_decode_graph_bf16[
         ctx.target.is_nvidia_gpu()
         or (ctx.target.is_amd_gpu() and not sparse_mla)
     ):
-        if case .Some(split) = mixed_split:
+        if case .some(split) = mixed_split:
             var split_pays = True
             comptime if ctx.target.is_amd_gpu():
                 # Past the AMD fold's cap the decode view prefills too, over

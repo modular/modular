@@ -2784,7 +2784,7 @@ def mla_decode_sm100_dispatch[
             or scale_block_size_override >= depth
         )
     var scales_ptr = k.scales_raw_ptr()
-    if case .Some(ptr) = scales_ptr_override:
+    if case .some(ptr) = scales_ptr_override:
         scales_ptr = ptr
 
     var effective_max_cache_len = max_cache_valid_length
@@ -2834,7 +2834,7 @@ def mla_decode_sm100_dispatch[
     var num_partitions = _split[0]
     var use_small_split_pages = _split[1] == 64
 
-    if case .Some(num_partitions_in) = num_partitions_in:
+    if case .some(num_partitions_in) = num_partitions_in:
         num_partitions = num_partitions_in
 
     # =========================================================================

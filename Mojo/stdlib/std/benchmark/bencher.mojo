@@ -644,7 +644,7 @@ struct Bench(Writable):
             If the operation fails.
         """
 
-        if case .Some(config) = config:
+        if case .some(config) = config:
             self.config = config.copy()
         else:
             self.config = BenchConfig()
@@ -688,7 +688,7 @@ struct Bench(Writable):
         Args:
             suffix: Suffix string to append to output file name.
         """
-        if case .Some(out_file) = self.config.out_file:
+        if case .some(out_file) = self.config.out_file:
             var stem = String(out_file)
             var current_suffix = String("")
             var split = stem.split(".")
@@ -919,7 +919,7 @@ struct Bench(Writable):
             return b.elapsed
 
         var full_name = bench_id.func_name
-        if case .Some(input_id) = bench_id.input_id:
+        if case .some(input_id) = bench_id.input_id:
             full_name.write("/input_id:", input_id)
 
         if self.config.show_progress:
@@ -929,7 +929,7 @@ struct Bench(Writable):
 
         var res: Report
 
-        if case .Some(fixed_iterations) = fixed_iterations:
+        if case .some(fixed_iterations) = fixed_iterations:
             res = _run_impl_fixed(benchmark_fn, fixed_iterations)
         else:
             res = _run_impl(
@@ -962,7 +962,7 @@ struct Bench(Writable):
         """
         print(self)
 
-        if case .Some(out_file) = self.config.out_file:
+        if case .some(out_file) = self.config.out_file:
             var orig_format = self.config.format
             self.config.format = self.config.out_file_format
             with open(out_file, "w") as f:

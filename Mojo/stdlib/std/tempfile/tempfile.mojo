@@ -174,7 +174,7 @@ def mkdtemp(
     ```
     """
     var final_dir: Path
-    if case .Some(dir) = dir:
+    if case .some(dir) = dir:
         final_dir = Path(dir)
     else:
         final_dir = Path(_get_default_tempdir())
@@ -407,7 +407,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         """
 
         var final_dir: String
-        if case .Some(dir) = dir:
+        if case .some(dir) = dir:
             final_dir = dir
         else:
             final_dir = _get_default_tempdir()
@@ -415,7 +415,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         self._delete = delete
         self.name = ""
 
-        if case .Some(name) = name:
+        if case .some(name) = name:
             self.name = name
         else:
             for _ in range(TMP_MAX):

@@ -4876,7 +4876,7 @@ def persistent_topk_block[
     """
     _assert_scores_16b_aligned(in_scores, N, total_seq_len)
     if N <= PERSISTENT_TOPK_MAX_N:
-        if case .Some(row_bounds) = row_bounds:
+        if case .some(row_bounds) = row_bounds:
             ctx.enqueue_function[
                 _persistent_topk_2048_bounded_kernel[in_dtype, RB]
             ](
@@ -5159,7 +5159,7 @@ def persistent_topk_block_split[
                 topk_cluster_det,
             )
 
-            if case .Some(rb) = row_bounds:
+            if case .some(rb) = row_bounds:
                 var cs = topk_det_cluster_route[
                     in_dtype, ordered=ordered, deterministic=deterministic
                 ](ctx, N, K, total_seq_len, True)
@@ -5198,7 +5198,7 @@ def persistent_topk_block_split[
                 # and no reason for the per-bin digit -- both exist only to make
                 # ranking cheap. `sel_cap` of `_PTOPK_TOTAL` is what asks the
                 # rounds to land exactly on `K` instead.
-                if case .Some(row_bounds) = row_bounds:
+                if case .some(row_bounds) = row_bounds:
                     ctx.enqueue_function[
                         _histsel_resident_bounded_kernel[
                             NullTrace,
@@ -5255,7 +5255,7 @@ def persistent_topk_block_split[
             # score level including the masked tail, whose `phi` takes the digit's
             # top varying positions and leaves it unable to split within a level.
             if N >= K + K // 2:
-                if case .Some(row_bounds) = row_bounds:
+                if case .some(row_bounds) = row_bounds:
                     ctx.enqueue_function[
                         _histsel_resident_bounded_kernel[
                             NullTrace,
@@ -5300,7 +5300,7 @@ def persistent_topk_block_split[
             # instantiation takes the per-bin digit -- and only this one, since it
             # costs a scan and shared memory the shapes above do not need. With the
             # runs narrow again the hand-over is affordable here too.
-            if case .Some(row_bounds) = row_bounds:
+            if case .some(row_bounds) = row_bounds:
                 ctx.enqueue_function[
                     _histsel_resident_bounded_kernel[
                         NullTrace,
@@ -5387,7 +5387,7 @@ def persistent_topk_block_split[
                     and scan_items
                     == _hsel_prefetch_scan_items[in_dtype, phi_dtype]()
                 ):
-                    if case .Some(row_bounds) = row_bounds:
+                    if case .some(row_bounds) = row_bounds:
                         var slices, slice_len = _hsplit_plan(
                             total_seq_len, N, K, cu_count
                         )
@@ -5413,7 +5413,7 @@ def persistent_topk_block_split[
                             _ = cols
                             _ = scores
                             return
-                if case .Some(row_bounds) = row_bounds:
+                if case .some(row_bounds) = row_bounds:
                     ctx.enqueue_function[
                         _histsel_topk_bounded_kernel[
                             NullTrace,
@@ -5464,7 +5464,7 @@ def persistent_topk_block_split[
                     attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
                 return
-            if case .Some(row_bounds) = row_bounds:
+            if case .some(row_bounds) = row_bounds:
                 ctx.enqueue_function[
                     _histsel_topk_bounded_kernel[
                         NullTrace,
@@ -5516,7 +5516,7 @@ def persistent_topk_block_split[
             )
             return
 
-        if case .Some(row_bounds) = row_bounds:
+        if case .some(row_bounds) = row_bounds:
             ctx.enqueue_function[
                 _histsel_topk_bounded_kernel[
                     NullTrace,

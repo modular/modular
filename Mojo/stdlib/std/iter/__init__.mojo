@@ -602,7 +602,7 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
         comptime for i in range(Self._InjectedValues.__len__()):
             var lower, upper = self._values[i].bounds()
             res_lower = min(res_lower, lower)
-            if case .Some(upper) = upper:
+            if case .some(upper) = upper:
                 res_upper = min(res_upper.or_else(Int.max), upper)
 
         return (res_lower, res_upper)
@@ -971,7 +971,7 @@ struct _PeekableIterator[InnerIterator: Iterator](
     def bounds(self) -> Tuple[Int, Optional[Int]]:
         var peek_len = 1 if self._next else 0
         var lower, upper = self._inner.bounds()
-        if case .Some(upper) = upper:
+        if case .some(upper) = upper:
             return (lower + peek_len, upper + peek_len)
         else:
             return (lower + peek_len, None)
@@ -1092,7 +1092,7 @@ struct _ChainedIterator[*Ts: Iterator](
             var lb, ub = self._iterators[i].bounds()
             final_lb = final_lb + min(lb, Int.max - final_lb)
             match (final_ub, ub):
-                case (.Some(total), .Some(upper)):
+                case (.some(total), .some(upper)):
                     final_ub = total + min(upper, Int.max - total)
                 case _:
                     final_ub = None

@@ -232,7 +232,7 @@ def _spawn_and_check(
             t"assert_aborts: expected the process to abort, but it exited"
             t" normally{note}.\nCaptured output:\n{captured}"
         )
-    if case .Some(message) = contains:
+    if case .some(message) = contains:
         if message not in captured:
             raise Error(
                 t"assert_aborts: the process aborted, but the captured output"

@@ -2710,10 +2710,10 @@ def allreduce[
     var dispatch_config = dispatch_select_comm_config[
         group_size, sm_version, allreduce_tuning_table
     ](num_bytes)
-    if case .Some(allreduce_num_blocks) = dispatch_config.allreduce_num_blocks:
+    if case .some(allreduce_num_blocks) = dispatch_config.allreduce_num_blocks:
         dispatch_config.num_blocks = allreduce_num_blocks
 
-    if case .Some(max_num_blocks) = _max_num_blocks:
+    if case .some(max_num_blocks) = _max_num_blocks:
         dispatch_config.num_blocks = max_num_blocks
 
     if dispatch_config.num_blocks > MAX_NUM_BLOCKS_UPPER_BOUND:

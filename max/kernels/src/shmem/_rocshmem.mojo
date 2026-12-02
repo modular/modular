@@ -479,9 +479,9 @@ def _check_rocshmem_allocation[
     requested_bytes: c_size_t,
 ) raises -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
     match ptr:
-        case .Some(allocated):
+        case .some(allocated):
             return allocated
-        case .None:
+        case .none:
             raise Error(
                 func_name,
                 " failed to allocate ",

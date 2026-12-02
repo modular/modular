@@ -676,7 +676,7 @@ MRValue IREmitter::emitMRValue(ASTExprAnd<AnyValue> value, ExprContext context,
 /// Consuming patterns use this after projecting a child from an aggregate. For
 /// example:
 ///
-///   if case .Some(var payload) = make_optional():
+///   if case .some(var payload) = make_optional():
 ///       consume(payload^)
 ///
 /// The payload projection initially refers into the temporary `Optional`:

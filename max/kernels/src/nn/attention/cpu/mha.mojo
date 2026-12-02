@@ -606,7 +606,7 @@ struct _FlashAttention[
 
         var sink_logit: Scalar[Self._accum_type] = 0
         var do_sink = sink_weight is not None
-        if case .Some(weight) = sink_weight:
+        if case .some(weight) = sink_weight:
             sink_logit = weight
 
         for m in range(count_m):
@@ -931,7 +931,7 @@ struct _FlashAttention[
                         )
 
                     var sink_weight: Optional[Scalar[Self._accum_type]] = None
-                    if case .Some(sink_weights) = sink_weights:
+                    if case .some(sink_weights) = sink_weights:
                         sink_weight = sink_weights[head].cast[
                             Self._accum_type
                         ]()

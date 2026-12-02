@@ -208,9 +208,9 @@ def test_optionals() raises:
     var bar: Optional[Int] = 42
     assert_equal(foo.or_else(0), 0)  # default fallback
     assert_equal(bar.or_else(0), 42)
-    if case .Some(_) = foo:  # check then access
+    if case .some(_) = foo:  # check then access
         raise Error("foo should be empty")
-    if case .Some(value) = bar:
+    if case .some(value) = bar:
         assert_equal(value, 42)
     else:
         raise Error("bar should hold a value")

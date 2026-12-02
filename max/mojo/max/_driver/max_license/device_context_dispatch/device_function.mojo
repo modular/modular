@@ -272,7 +272,7 @@ struct DeviceFunction[
         # The CUDA plugin lifts the dynamic shared memory cap to the
         # device's opt-in limit when it loads a function, and Metal and
         # HIP have no cap, so a requested cap needs nothing more.
-        if case .Some(func_attribute) = func_attribute;
+        if case .some(func_attribute) = func_attribute;
           func_attribute.attribute != Attribute.MAX_DYNAMIC_SHARED_SIZE_BYTES:
             raise Error(
                 "the function attribute '",
@@ -373,7 +373,7 @@ struct DeviceFunction[
             # via the attribute array assembled below. `constant_memory`
             # mappings DO change semantics and are not yet plumbed through, so
             # refuse them rather than silently dropping them.
-            if case .Some(cluster_dim) = cluster_dim:
+            if case .some(cluster_dim) = cluster_dim:
                 attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
             if constant_memory:
                 raise Error(
@@ -875,7 +875,7 @@ struct DeviceExternalFunction[
         # array assembled below. `constant_memory` mappings DO change
         # semantics and are not yet plumbed through, so refuse them rather
         # than silently dropping them.
-        if case .Some(cluster_dim) = cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
         if constant_memory:
             raise Error(
