@@ -2036,7 +2036,7 @@ def LIT_RefStructGEROp : LITOp<"ref.struct.ger", [Pure,
   let hasVerifier = 1;
   let hasCanonicalizer = 1;
 
-  let extraClassDeclaration = [{
+let extraClassDeclaration = [{
     /// Return true if this operation uses field name access.
     bool usesFieldAccess() { return getField().has_value(); }
 

@@ -55,10 +55,10 @@ void LITDialect::registerTypes() {
   // leaves and are not registered. Neither is LITStructAttr: it is usually a
   // small constant such as `DType.int` or `1` in `SIMD[DType.int, 1]`, where a
   // label costs more than it saves. Any operator nested inside one is still
-  // labeled at its own level. Field references (OriginFieldAttr,
-  // StructExtractAttr) are excluded like other references, and
-  // OriginMutCastAttr is elided by the pretty printer, so a label on it would
-  // mark nothing visible.
+  // labeled at its own level. Field and element references (OriginFieldAttr,
+  // OriginElementAttr, and StructExtractAttr) are excluded like other
+  // references. OriginMutCastAttr is elided by the pretty printer, so a label
+  // on it would mark nothing visible.
   dialect->registerNonTrivialParamAttrs<
       UnpackedAttr, OriginUnionAttr, OriginEqAttr, InteriorOriginAttr,
       OriginSubtreeAttr, OriginSetAttr, OriginSetUnionAttr, RefPackAttr>();

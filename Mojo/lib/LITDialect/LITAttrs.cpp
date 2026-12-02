@@ -597,6 +597,60 @@ bool OriginFieldAttr::isLessThan(Attribute rhs) const {
 }
 
 //===----------------------------------------------------------------------===//
+// OriginElementAttr
+//===----------------------------------------------------------------------===//
+
+TypedAttr OriginElementAttr::get(TypedAttr baseOrigin, TypedAttr index) {
+  if (sugarIsa<AnyOriginAttr>(baseOrigin))
+    return baseOrigin;
+
+  assert(!sugarIsa<OriginSubtreeAttr>(baseOrigin) &&
+         "element origin cannot be applied to a subtree");
+
+  if (auto mutCast = sugarDynCast<OriginMutCastAttr>(baseOrigin)) {
+    auto inner = OriginElementAttr::get(mutCast.getOperand(), index);
+    return OriginMutCastAttr::get(inner, mutCast.getType());
+  }
+
+  if (auto unionAttr = sugarDynCast<OriginUnionAttr>(baseOrigin)) {
+    SmallVector<TypedAttr> elts;
+    for (auto elt : unionAttr.getOperands())
+      elts.push_back(OriginElementAttr::get(elt, index));
+    return OriginUnionAttr::get(elts, unionAttr.getType());
+  }
+
+  auto baseType = sugarCast<OriginType>(baseOrigin.getType());
+  return OriginElementAttr::Base::get(baseOrigin.getContext(), baseOrigin,
+                                      index, baseType);
+}
+
+OriginElementAttr OriginElementAttr::getFromBytecode(TypedAttr base,
+                                                     TypedAttr index,
+                                                     OriginType type) {
+  return Base::get(type.getContext(), base, index, type);
+}
+
+LogicalResult
+OriginElementAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                          TypedAttr, TypedAttr index, OriginType) {
+  if (!isa<IndexType>(index.getType()))
+    return emitError() << "index must be of `index` type";
+  return success();
+}
+
+bool OriginElementAttr::isConstant() const {
+  return ParameterAttr::isSimpleConstant(getBase()) &&
+         ParameterAttr::isSimpleConstant(getIndex());
+}
+
+bool OriginElementAttr::isLessThan(Attribute rhs) const {
+  auto rhsElement = ::cast<OriginElementAttr>(rhs);
+  if (getBase() == rhsElement.getBase())
+    return ParameterAttr::compare(getIndex(), rhsElement.getIndex());
+  return ParameterAttr::compare(getBase(), rhsElement.getBase());
+}
+
+//===----------------------------------------------------------------------===//
 // InteriorOriginAttr
 //===----------------------------------------------------------------------===//
 

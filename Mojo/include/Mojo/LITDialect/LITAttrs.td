@@ -647,6 +647,44 @@ def OriginFieldAttr : LITTypedAttr<"OriginField", "origin.field", [
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// OriginElementAttr
+//===----------------------------------------------------------------------===//
+
+def OriginElementAttr : LITTypedAttr<"OriginElement", "origin.element", [
+          DeclareAttrInterfaceMethods<ParameterAttrInterface, ["isLessThan"]>
+  ]> {
+  let summary = "Get an element-sensitive projection of another origin";
+  let description = [{
+    This attribute refines a larger origin to that of an indexed element. The
+    element is known to alias the larger origin. Elements with provably
+    different indices are disjoint.
+  }];
+
+  let parameters = (ins "TypedAttr":$base, "TypedAttr":$index,
+                        AttributeSelfTypeParameter<"", "OriginType">:$type);
+
+  let assemblyFormat = "`<` $base `,` $index `>`";
+
+  let skipDefaultBuilders = 1;
+  let genVerifyDecl = 1;
+  let builders = [
+    // These builders fold the request automatically.
+    AttrBuilderWithInferredContext<(ins
+      "TypedAttr":$base, "TypedAttr":$index), "", "TypedAttr">,
+    AttrBuilder<(ins "TypedAttr":$base, "TypedAttr":$index,
+                "OriginType":$type), [{
+      return get(base, index);
+    }], "TypedAttr">,
+  ];
+
+  let extraClassDeclaration = [{
+    /// A specific builder used to build the attribute from a bytecode context,
+    /// providing a slightly different context from the normal builder.
+    static OriginElementAttr getFromBytecode(TypedAttr base,
+        TypedAttr index, OriginType type);
+  }];
+}
 
 //===----------------------------------------------------------------------===//
 // InteriorOriginAttr

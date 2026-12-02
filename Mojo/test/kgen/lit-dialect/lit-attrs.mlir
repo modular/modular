@@ -119,6 +119,34 @@ kgen.generator @field_attr<life: !lit.origin<false>>
   hlcf.return
 }
 
+// CHECK-LABEL: kgen.generator @element_attr<life: origin<false>, index>()
+kgen.generator @element_attr<life: !lit.origin<false>, index: index>() {
+  // CHECK-NEXT: "constant_element"() {attr = #lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, 0 : index> : !lit.origin<false>} : () -> ()
+  "constant_element"() {
+    attr = #lit.origin.element<
+      #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+      0 : index> : !lit.origin<false>
+  } : () -> ()
+
+  // CHECK-NEXT: "parametric_element"() {attr = #lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>} : () -> ()
+  "parametric_element"() {
+    attr = #lit.origin.element<
+      #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+      #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>
+  } : () -> ()
+
+  // CHECK-NEXT: "nested_element"() {attr = #lit.origin.element<#lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>, 1 : index> : !lit.origin<false>} : () -> ()
+  "nested_element"() {
+    attr = #lit.origin.element<
+      #lit.origin.element<
+        #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+        #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>,
+      1 : index> : !lit.origin<false>
+  } : () -> ()
+
+  hlcf.return
+}
+
 // CHECK-LABEL: kgen.generator @interior_origin_attr<orig: origin<false>>(
 // CHECK-SAME: %arg0: !lit.ref<!lit.struct<@Foo>, imm orig["interior"]->field>
 // CHECK-SAME: %arg1: !lit.ref<!lit.struct<@Foo>, imm orig["interior"]->a["pointee"]>)

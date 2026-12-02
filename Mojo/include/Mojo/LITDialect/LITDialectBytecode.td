@@ -234,6 +234,12 @@ def WrappedOriginFieldAttr : DialectAttribute<(attr
   ConcreteType<"OriginType">:$type
 )>;
 
+def WrappedOriginElementAttr : DialectAttribute<(attr
+  TypedAttr:$base,
+  TypedAttr:$index,
+  ConcreteType<"OriginType">:$type
+)>;
+
 def WrappedInteriorOriginAttr : DialectAttribute<(attr
   TypedAttr:$base,
   TypedAttr:$userName,
@@ -332,6 +338,7 @@ def LITDialectAttributes : DialectAttributes<"lit"> {
     WrappedOriginSubtreeAttr,
     ImplicitConversionKindAttr,
     ImportPathAttr,
+    WrappedOriginElementAttr,
   ];
 }
 
