@@ -109,6 +109,14 @@ def _verify(
     )
 
 
+def _takes_vision_inputs(target_config: Any) -> bool:
+    """Returns whether the target takes image inputs.
+
+    It takes them only with a vision tower, as the registered decoder does.
+    """
+    return target_config.vision_config is not None
+
+
 def _check(speculative: SpeculativeConfig, structured_output: bool) -> None:
     """Refuses every method but MTP."""
     del structured_output
@@ -120,4 +128,9 @@ def _check(speculative: SpeculativeConfig, structured_output: bool) -> None:
         )
 
 
-ADAPTER = TargetAdapter(primary_kv=_SLIDING_KV, verify=verify, check=_check)
+ADAPTER = TargetAdapter(
+    primary_kv=_SLIDING_KV,
+    verify=verify,
+    check=_check,
+    takes_vision_inputs=_takes_vision_inputs,
+)

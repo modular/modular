@@ -543,6 +543,7 @@ def _gemma4_modulev3() -> tuple[_InputTree, _InputTypes]:
     config = _fake(
         unquantized_dtype=DType.bfloat16,
         text_config=_fake(hidden_size=_HIDDEN),
+        vision_config=_fake(),
     )
     mesh = _fake(devices=devices)
     types = decoder_input_types(
