@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Provides group normalization for experimental tensors."""
+"""Provides group normalization for :class:`~max.tensor.Tensor` inputs."""
 
 from __future__ import annotations
 
@@ -20,7 +20,8 @@ from max.graph import ops
 from max.nn.module import Module
 from max.tensor import Tensor
 
-#: Functional form of group normalization for experimental tensors.
+#: Functional form of group normalization for :class:`~max.tensor.Tensor`
+#: inputs.
 #:
 #: See :func:`max.graph.ops.group_norm` for the underlying op and the full
 #: parameter description.
