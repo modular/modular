@@ -7,11 +7,10 @@ Notes for agents working on the Mojo HAL, the dispatching `DeviceContext`
 ## Resolve per-target things from the type's own target
 
 A process holds contexts for more than one target, the host CPU alongside each
-accelerator, so anything keyed on `get_device_spec[0]()` or
-`default_accelerator()` is wrong for every context but one. Anything that
-depends on the device, such as the plugin's hooks or its GPU info, comes from
-the `CompilationTarget` the type is parameterized on, resolved right where it's
-used:
+accelerator, so anything keyed on `default_accelerator()` is wrong for every
+context but one. Anything that depends on the device, such as the plugin's
+hooks or its GPU info, comes from the `CompilationTarget` the type is
+parameterized on, resolved right where it's used:
 
 ```mojo
 struct DeviceContext[target: CompilationTarget = default_accelerator()]:

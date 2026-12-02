@@ -31,28 +31,10 @@ from std.memory import (
     MaybeUninit,
 )
 
-from max.gpu.host.info import default_accelerator
-
 
 # Buffer size for string-valued device properties; must match
 # M_DRIVER_DEVICE_PROPERTY_MAX_LEN in SDK/include/HAL/M_driver_device.h.
 comptime _DEVICE_PROPERTY_MAX_LEN = 256
-
-
-# TODO(Sawyer: Static Device Info, DRIV-4):
-# Does not currently handle multiple accelerator architectures, but stubbed
-# in anyway. This should pull from machine topo and actually use the `device_id`.
-@doc_hidden
-comptime get_device_spec[device_id: Int64] = default_accelerator
-"""The `CompilationTarget` of a device. Always the default accelerator.
-
-There isn't currently a way of telling the Mojo compiler that multiple devices
-exist on the target machine, so every `device_id` maps to the accelerator
-passed to `--target-accelerator`.
-
-An alias rather than a function, so that `get_device_spec[0]()` and
-`default_accelerator()` are the same expression when types are compared.
-"""
 
 
 @fieldwise_init

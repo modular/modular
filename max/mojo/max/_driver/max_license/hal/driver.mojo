@@ -14,7 +14,7 @@
 
 from .plugin import RawDriver
 from .plugin_spec import DriverPluginEntry
-from .device import Device, get_device_spec
+from .device import Device
 from .status import HALError
 from max.gpu.host.info import default_accelerator
 
@@ -83,17 +83,19 @@ struct Driver(Deinitable, Movable):
     def device_count(self) -> Int64:
         return self._device_count
 
+    # TODO(Sawyer: Static Device Info, DRIV-4): Does not handle multiple
+    # accelerator architectures yet: every device is typed by
+    # `default_accelerator()`, whatever its ID. This should pull from the
+    # machine topology and use the device ID.
     def get_device[
         id: Int64
-    ](self) raises HALError -> Device[get_device_spec[id]()]:
+    ](self) raises HALError -> Device[default_accelerator()]:
         """Retrieve a device by ID."""
         return self.get_device_dynamic[id](id)
 
     def get_device_dynamic[
         static_id: Int64
-    ](self, dynamic_id: Int64) raises HALError -> Device[
-        get_device_spec[static_id]()
-    ]:
+    ](self, dynamic_id: Int64) raises HALError -> Device[default_accelerator()]:
         """
         Allows type-erased contexts to retrieve devices by a dynamic ID by assuming
         their architecture is equal to (or dynamically compatible with) the ID in `static_id`.
@@ -108,7 +110,7 @@ struct Driver(Deinitable, Movable):
             static_id >= 0
         ), "Negative device indices are not supported"
 
-        return Device[get_device_spec[static_id]()](self, dynamic_id)
+        return Device[default_accelerator()](self, dynamic_id)
 
     def get_accelerator(
         self, id: Int64
