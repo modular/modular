@@ -575,10 +575,11 @@ static SubgraphsInfo cloneSubgraphs(OpBuilder builder, GraphOp orig,
     }
   }
 
-  SmallVector<Operation *, 8> opsSorted;
+  // Subgraphs can share a constant.
+  llvm::SetVector<Operation *> uniqueOps;
   for (const Subgraph &subgraph : subgraphs)
-    for (auto op : subgraph.ops)
-      opsSorted.push_back(op);
+    uniqueOps.insert(subgraph.ops.begin(), subgraph.ops.end());
+  SmallVector<Operation *, 8> opsSorted(uniqueOps.begin(), uniqueOps.end());
   // Param sorting alone doesn't keep definitions before uses.
   MLIRContext *ctx = module.getContext();
   Location loc = module.getLoc();
