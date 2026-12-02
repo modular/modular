@@ -3260,7 +3260,13 @@ struct PagedKVCache[
 
     @inline(.always)
     def row_idx(self, batch_idx: UInt32, tok_idx: UInt32) -> UInt32:
-        """Returns the row idx when viewing the memory as a matrix."""
+        """Returns the row idx when viewing the memory as a matrix.
+
+        The fold `block * stride + row` is 32 bits wide, so a leaf MAX does
+        not cap at int32 rows (`int32_value_row_ids=False`) must not be
+        addressed through it; use :meth:`kv_tma_coords` or a 64-bit offset
+        there. Its low bits stay exact, so an alignment residue is safe.
+        """
         var lut_block_index, tok_in_block_idx = divmod(
             Int(tok_idx), Self.page_size
         )

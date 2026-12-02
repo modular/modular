@@ -1003,6 +1003,8 @@ _FILECHECK_TESTS = [
             "_mla_prefill_qkv_fp8_shell.mojo",
             "test_mla_prefill_qkv_fp8_amd.mojo",
             "test_mla_prefill_qkv_fp8_sm100.mojo",
+            # Needs a 72 GiB pool; declared explicitly below.
+            "test_mla_index_kpool_past_int32_rows.mojo",
             # MXFP4 indexer and its selection grader; declared explicitly
             # below.
             "_index_select_grade.mojo",
@@ -3342,3 +3344,25 @@ mojo_test(
         ),
     ]
 ]
+
+# The pooled indexer leaf past 2^31 rows, which MAX does not cap
+# (`int32_value_row_ids=False`): a 72 GiB pool, so postsubmit only.
+mojo_test(
+    name = "test_mla_index_kpool_past_int32_rows.mojo.test",
+    size = "large",
+    srcs = ["test_mla_index_kpool_past_int32_rows.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    exec_properties = {"test.resources:gpu-memory": "76"},
+    main = "test_mla_index_kpool_past_int32_rows.mojo",
+    tags = [
+        "gpu",
+        "postsubmit",
+    ],
+    target_compatible_with = ["//:b200_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:kv_cache",
+        "//max:nn",
+        "@mojo//:std",
+    ],
+)

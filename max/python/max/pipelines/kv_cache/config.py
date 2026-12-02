@@ -469,6 +469,7 @@ class KVCacheConfig(ConfigModel):
         stride_alignment: int | None = None,
         scratch: bool = False,
         v_head_dim: int | None = None,
+        int32_value_row_ids: bool = True,
         *,
         request_private: bool = False,
         mha_num_q_heads: int | None = None,
@@ -527,6 +528,9 @@ class KVCacheConfig(ConfigModel):
             v_head_dim: Dimension of each value head, when it differs from
                 ``head_dim``. Defaults to ``None``, the same as ``head_dim``.
                 See :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.v_head_dim`.
+            int32_value_row_ids: Whether the cache's kernels fold a value row
+                into an int32 id, which caps the pages the pool holds. See
+                :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.int32_value_row_ids`.
             request_private: Whether a prefix hit rebuilds the window cache's
                 pages instead of sharing them (see
                 :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.request_private`).
@@ -561,6 +565,7 @@ class KVCacheConfig(ConfigModel):
             stride_alignment=stride_alignment,
             scratch=scratch,
             v_head_dim=v_head_dim,
+            int32_value_row_ids=int32_value_row_ids,
             request_private=request_private,
         )
         if is_mla:
