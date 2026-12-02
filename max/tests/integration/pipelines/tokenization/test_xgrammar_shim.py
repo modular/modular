@@ -4153,12 +4153,14 @@ def _compile_m3_xml_policy(
 @pytest.mark.parametrize("strict_mode", [False, True])
 @pytest.mark.parametrize("reject_unsupported", [False, True])
 @pytest.mark.parametrize("min_properties", [0, 1])
-def test_m3_variable_keys_require_an_explicit_paired_tag_policy(
+def test_m3_root_variable_keys_hold_under_either_tag_policy(
     paired: bool | None,
     strict_mode: bool,
     reject_unsupported: bool,
     min_properties: int,
 ) -> None:
+    # The root's members have no enclosing tag to hold them as a JSON leaf, so
+    # the paired-tag policy keeps its variable keys too (AGENT-920).
     schema = {
         "type": "object",
         "properties": {},
@@ -4167,17 +4169,6 @@ def test_m3_variable_keys_require_an_explicit_paired_tag_policy(
         "minProperties": min_properties,
         "maxProperties": 1,
     }
-    if paired and min_properties:
-        with pytest.raises(
-            Exception, match="variable keys whose tags cannot be paired"
-        ):
-            _compile_m3_xml_policy(
-                schema,
-                paired,
-                strict_mode=strict_mode,
-                reject_unsupported=reject_unsupported,
-            )
-        return
     compiled = _compile_m3_xml_policy(
         schema,
         paired,
@@ -4185,10 +4176,27 @@ def test_m3_variable_keys_require_an_explicit_paired_tag_policy(
         reject_unsupported=reject_unsupported,
     )
     assert _accepts(compiled, "") == (min_properties == 0)
-    assert _accepts(compiled, _m3_state("42")) == (not paired)
+    assert _accepts(compiled, _m3_state("42"))
     assert not _accepts(compiled, _m3_state("wrong"))
     assert not _accepts(compiled, _m3_state("42") * 2)
     assert not _accepts(compiled, f"{_M3_PREFIX}<other>42{_M3_PREFIX}</other>")
+    # Below the root, a paired object holds variable keys only as a JSON leaf.
+    nested = {
+        "type": "object",
+        "properties": {"m": schema},
+        "required": ["m"],
+        "additionalProperties": False,
+    }
+    if paired and min_properties:
+        with pytest.raises(
+            Exception, match="variable keys whose tags cannot be paired"
+        ):
+            _compile_m3_xml_policy(
+                nested,
+                paired,
+                strict_mode=strict_mode,
+                reject_unsupported=reject_unsupported,
+            )
 
 
 @pytest.mark.parametrize(
@@ -4228,6 +4236,34 @@ def test_m3_root_min_properties_keeps_undeclared_keys(
         _compile_m3_xml_policy(
             nested, True, reject_unsupported=reject_unsupported
         )
+
+
+@pytest.mark.parametrize("paired", [None, False, True])
+def test_m3_any_key_object_takes_any_tag_name(paired: bool | None) -> None:
+    # MiniMax-M3 spells a key as its member tag, so an object of undeclared
+    # keys takes any name its template writes, not only identifiers
+    # (AGENT-921). A tag delimiter or leading whitespace stays refused.
+    compiled = _compile_m3_xml_policy({"type": "object"}, paired)
+
+    def member(key: str) -> str:
+        return f"{_M3_PREFIX}<{key}>x{_M3_PREFIX}</{key}>"
+
+    for key in ("備考", "Offset (°C)", "メール通知", "some_key"):
+        assert _accepts(compiled, member(key)), key
+    # A tag that starts as the invoke head reads as the next call.
+    for key in ("a/b", " lead", "\u3000", "", 'invoke name="f"'):
+        assert not _accepts(compiled, member(key)), key
+    # False-schema properties stay out of the variable keys.
+    forbidding = _compile_m3_xml_policy(
+        {
+            "type": "object",
+            "properties": {"備考": False},
+            "additionalProperties": True,
+        },
+        paired,
+    )
+    assert _accepts(forbidding, member("備考2"))
+    assert not _accepts(forbidding, member("備考"))
 
 
 @pytest.mark.parametrize("paired", [None, False, True])
