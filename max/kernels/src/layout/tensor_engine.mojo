@@ -1879,6 +1879,88 @@ trait TensorOps(TensorEngine):
         ...
 
 
+trait StaticTileOffset(TensorEngine):
+    """Extends `TensorEngine` for an engine that keeps a tile's offset in its
+    type.
+
+    `TileTensor.tile` normally advances the parent's storage handle by the
+    tile's element offset with `offset`. An engine that can't advance its
+    handle at runtime conforms to this trait instead. It names the tile's
+    engine, with the offset in its parameters, in `TileOffsetResultType`, and
+    `tile_offset` returns the handle that engine's storage uses.
+    """
+
+    comptime TileOffsetResultType[
+        LayoutType: TensorLayout,
+        tile_shape_types: TypeList[Trait=CoordLike, ...],
+        coord_types: TypeList[Trait=CoordLike, ...],
+        linear_idx_type: DType,
+        address_space: AddressSpace,
+    ]: TensorEngine
+    """The engine of a tile that `TileTensor.tile` takes from this engine's
+    storage, with the tile's offset in its parameters.
+
+    Parameters:
+        LayoutType: The layout type of the parent tensor.
+        tile_shape_types: The coordinate element types of the tile shape.
+        coord_types: The coordinate element types of the tile position.
+        linear_idx_type: The integer type of the parent's linear index.
+        address_space: The address space of the storage.
+    """
+
+    @staticmethod
+    @inline(.always)
+    def tile_offset[
+        LayoutType: TensorLayout,
+        tile_shape_types: TypeList[Trait=CoordLike, ...],
+        coord_types: TypeList[Trait=CoordLike, ...],
+        storage_mut: Bool,
+        dtype: DType,
+        storage_origin: Origin[mut=storage_mut],
+        address_space: AddressSpace,
+        linear_idx_type: DType,
+        //,
+    ](
+        storage: Self.StorageType[dtype, storage_origin, address_space],
+        layout: LayoutType,
+        tile_shape: Coord[*tile_shape_types],
+        tile_coords: Coord[*coord_types],
+        offset: Scalar[linear_idx_type],
+    ) -> Self.StorageType[dtype, storage_origin, address_space]:
+        """Returns the storage handle of the tile at `tile_coords`.
+
+        `TileTensor.tile` gives the handle the storage type of
+        `TileOffsetResultType`, so the two must have the same representation.
+        `offset` is the index in `storage` of the tile's first element, which
+        `TileTensor.tile` computes from `layout`.
+
+        Parameters:
+            LayoutType: The layout type of the parent tensor.
+            tile_shape_types: The coordinate element types of the tile shape.
+            coord_types: The coordinate element types of the tile position.
+            storage_mut: The mutability of the storage, inferred from
+                `storage_origin`.
+            dtype: The element data type of the storage.
+            storage_origin: The origin tracking the lifetime of the storage.
+            address_space: The address space the storage resides in.
+            linear_idx_type: The integer type of `offset`.
+
+        Args:
+            storage: The storage of the parent tensor.
+            layout: The layout of the parent tensor.
+            tile_shape: The shape of the tile.
+            tile_coords: The position of the tile, in tiles.
+            offset: The index in `storage` of the tile's first element.
+
+        Returns:
+            A handle to the tile's storage.
+
+        Constraints:
+            The tile position must be known at compile time.
+        """
+        ...
+
+
 trait TileIO(TensorEngine):
     """Extends `TensorEngine` with whole-tile loads and stores.
 
