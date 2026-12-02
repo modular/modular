@@ -285,8 +285,7 @@ def _builds_module(
     This is what tells a pairing that runs through the unified model from
     one that still runs its own spec-decode package. An inherited
     ``build_module`` doesn't count: a subclass may build a different module,
-    and a legacy spec-decode model can subclass its target's pipeline model,
-    as GLM-5.2's ``UnifiedMTPGlm5_2Model`` does ``Glm5_1Model``.
+    and a legacy spec-decode model can subclass its target's pipeline model.
     """
     if role == GraphRole.DRAFT and arch.draft is not None:
         return True

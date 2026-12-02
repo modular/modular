@@ -10,26 +10,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
-# 8x B200 recipe for GLM-5.3 (FP8).
-#
-# data_parallel_degree is 1 because DP corrupts output on this checkpoint; TP
-# is the safe choice until that is root-caused. No speculative section: MTP
-# acceptance on FP8 weights is too low to pay for itself.
 model:
-  model_path: zai-org/GLM-5.3
+  model_path: nvidia/GLM-5.2-NVFP4
   device_specs: [0, 1, 2, 3, 4, 5, 6, 7]
-  quantization_encoding: float8_e4m3fn
   data_parallel_degree: 1
-  max_length: 192000  # 756 GB of weights OOM above roughly this at EP8.
+  max_length: 1048576  # The checkpoint's full 1M context.
   kv_cache:
     kv_cache_format: float8_e4m3fn
-    device_memory_utilization: 0.78
+    device_memory_utilization: 0.75
+
+speculative:
+  speculative_method: mtp
+  num_speculative_tokens: 5
 
 runtime:
-  prefer_module_v3: false
   ep_size: 8
-  max_batch_input_tokens: 2048
-  max_batch_size: 8
-
-sampling:
-  enable_structured_output: true
+  max_batch_input_tokens: 8192

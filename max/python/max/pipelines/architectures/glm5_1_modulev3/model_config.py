@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar
@@ -31,6 +32,7 @@ from max.pipelines.lib.registration_runtime import (
     ExpertParallelDeploymentConfig,
     ModuleRuntime,
 )
+from max.pipelines.lib.registry import PIPELINE_REGISTRY
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
@@ -39,7 +41,7 @@ from max.pipelines.weights.quant import parse_quant_config
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
-from ..deepseekV3_2_modulev3.model_config import (
+from .decoder_config import (
     DeepseekV3_2Config,
     check_replica_layout,
     hisparse_params_for,
@@ -48,7 +50,52 @@ from ..deepseekV3_2_modulev3.model_config import (
     resolve_indexer_types,
     resolve_prefill_context_parallel,
 )
-from ..glm5_1.model_config import glm_rope_scaling, glm_unpadded_vocab_size
+
+logger = logging.getLogger("max.pipelines")
+
+
+def glm_unpadded_vocab_size(
+    pipeline_config: PipelineConfig,
+) -> int | None:
+    """Returns the tokenizer's token count, or ``None`` to skip tail masking."""
+    try:
+        tokenizer = PIPELINE_REGISTRY.get_active_tokenizer(
+            pipeline_config.model.huggingface_model_repo
+        )
+    except Exception as e:
+        # Skipping the mask leaves the untrained tail sampleable, so say so
+        # rather than degrading silently.
+        logger.warning(
+            "GLM-5.x: could not read the tokenizer vocab size (%s); the "
+            "padded vocab tail will not be masked.",
+            e,
+        )
+        return None
+
+    return len(tokenizer)
+
+
+def glm_rope_scaling(huggingface_config: AutoConfig) -> dict[str, Any] | None:
+    """Return YaRN rope_scaling for MAX, or None for standard RoPE.
+
+    GLM-5.x repos declare ``rope_parameters`` with ``rope_type: "default"``
+    (standard RoPE). Transformers may mirror that into ``rope_scaling``; MAX
+    DeepSeek-V3.2 paths only accept YaRN or no scaling.
+    """
+    rope_scaling = getattr(huggingface_config, "rope_scaling", None)
+    if rope_scaling is not None:
+        rope_type = rope_scaling.get("rope_type", rope_scaling.get("type"))
+        if rope_type in (None, "default"):
+            return None
+        return rope_scaling
+
+    rope_parameters = getattr(huggingface_config, "rope_parameters", None)
+    if isinstance(rope_parameters, dict):
+        rope_type = rope_parameters.get("rope_type")
+        if rope_type in (None, "default"):
+            return None
+
+    return rope_scaling
 
 
 @dataclass(kw_only=True)

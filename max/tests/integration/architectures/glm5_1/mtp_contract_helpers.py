@@ -26,20 +26,20 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.kv_cache.cache_params import MLAKVCacheParams
-from max.pipelines.architectures.deepseekV3_2_modulev3.deepseekV3_2 import (
-    DeepseekV3_2TextModel,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.layers.sparse_mla import (
-    Selection,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
+from max.pipelines.architectures.glm5_1_modulev3 import spec_adapters
+from max.pipelines.architectures.glm5_1_modulev3.decoder_config import (
     DeepseekV3_2Config,
 )
-from max.pipelines.architectures.deepseekV3_2_modulev3.nextn import (
+from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
+from max.pipelines.architectures.glm5_1_modulev3.layers.sparse_mla import (
+    Selection,
+)
+from max.pipelines.architectures.glm5_1_modulev3.nextn import (
     DeepseekV3_2NextN,
 )
-from max.pipelines.architectures.glm5_1_modulev3 import spec_adapters
-from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
+from max.pipelines.architectures.glm5_1_modulev3.text_model import (
+    DeepseekV3_2TextModel,
+)
 from max.pipelines.speculative import driver as spec_driver
 from max.pipelines.speculative.driver import (
     DistributedInputs,

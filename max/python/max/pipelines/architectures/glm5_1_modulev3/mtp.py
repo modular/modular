@@ -46,9 +46,9 @@ from max.pipelines.lib.utils import parse_state_dict_from_weights
 from max.tensor import default_dtype
 from transformers import AutoConfig
 
-from ..deepseekV3_2_modulev3.deepseekV3_2 import rotary_embedding
-from ..deepseekV3_2_modulev3.nextn import DeepseekV3_2NextN
 from .model_config import Glm5_1Config
+from .nextn import DeepseekV3_2NextN
+from .text_model import rotary_embedding
 from .weight_adapters import glm5_1_weight_rules
 
 __all__ = [

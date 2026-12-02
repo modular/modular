@@ -101,7 +101,7 @@ def test_recipe_gpu_overrides_scale_matching_parallelism() -> None:
 
 def test_recipe_gpu_overrides_preserve_intentional_fixed_parallelism() -> None:
     recipe = smoke_test._load_recipe(
-        "max/pipelines/architectures/glm5_1/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml"
+        "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml"
     )
 
     args = smoke_test._recipe_gpu_overrides(recipe, gpu_count=4)

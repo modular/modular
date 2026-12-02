@@ -73,19 +73,19 @@ from max.tensor.sharding import (
     Sharded,
 )
 
-from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
-from ..deepseekV3_2_modulev3.deepseekV3_2 import (
-    hisparse_inputs_from_values,
-    project_to_logits,
-)
-from ..deepseekV3_2_modulev3.layers.prefill_context_parallel import (
+from .decoder_config import sparse_selection_width
+from .glm5_1 import Glm5_1Decoder
+from .layers.prefill_context_parallel import (
     PrefillContextParallelStep,
     prefill_predicate,
 )
-from ..deepseekV3_2_modulev3.layers.sparse_mla import Selection
-from ..deepseekV3_2_modulev3.nextn import DeepseekV3_2NextN
-from ..deepseekV3_modulev3.deepseekV3 import gather_last_tokens
-from .glm5_1 import Glm5_1Decoder
+from .layers.sparse_mla import Selection
+from .nextn import DeepseekV3_2NextN
+from .text_model import (
+    gather_last_tokens,
+    hisparse_inputs_from_values,
+    project_to_logits,
+)
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.driver import SequentialProposer

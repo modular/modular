@@ -29,17 +29,17 @@ import pytest
 from max.driver import CPU
 from max.dtype import DType
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.deepseekV3_2_modulev3.deepseekV3_2 import (
-    DeepseekV3_2TextModel,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
+from max.pipelines.architectures.glm5_1_modulev3 import spec_adapters
+from max.pipelines.architectures.glm5_1_modulev3.decoder_config import (
     DeepseekV3_2Config,
 )
-from max.pipelines.architectures.deepseekV3_2_modulev3.nextn import (
+from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
+from max.pipelines.architectures.glm5_1_modulev3.nextn import (
     DeepseekV3_2NextN,
 )
-from max.pipelines.architectures.glm5_1_modulev3 import spec_adapters
-from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
+from max.pipelines.architectures.glm5_1_modulev3.text_model import (
+    DeepseekV3_2TextModel,
+)
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative.driver import (
     DraftStepInput,

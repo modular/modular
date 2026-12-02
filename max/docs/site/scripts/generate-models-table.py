@@ -72,14 +72,18 @@ UNLISTED_MODULES: frozenset[str] = frozenset(
     {"hy_v4", "inkling2", "mtp_hy_v4", "muse_spark"}
 )
 
+# ModuleV3 architectures that replaced their graph-API build under its name,
+# so they are the ones users serve and the table lists them.
+LISTED_MODULEV3_ARCHITECTURES: frozenset[str] = frozenset(
+    {"GlmMoeDsaForCausalLM"}
+)
+
 # Speculative-decoding variants that arch resolution rewrites a base
 # architecture into when the checkpoint has speculative heads. The user
 # never selects them, so the table folds each variant into its base
 # architecture's row. merge_architectures() raises on an unmapped
 # ``Unified*`` name, so new variants must be added here.
-SPEC_DECODE_VARIANT_BASE_ARCH: dict[str, str] = {
-    "UnifiedMTPGlmMoeDsaForCausalLM": "GlmMoeDsaForCausalLM",
-}
+SPEC_DECODE_VARIANT_BASE_ARCH: dict[str, str] = {}
 
 
 def derive_modality_labels(
@@ -563,7 +567,10 @@ def filter_architectures(archs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # when no base counterpart exists.
         module_name = arch.get("module_name", "")
         package = module_name.split(".")[0]
-        if package.endswith("_modulev3"):
+        if (
+            package.endswith("_modulev3")
+            and name not in LISTED_MODULEV3_ARCHITECTURES
+        ):
             continue
 
         filtered.append(arch)

@@ -734,7 +734,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/deepseekV41",
         "//max/python/max/pipelines/architectures/gemma3",
         "//max/python/max/pipelines/architectures/gemma4",
-        "//max/python/max/pipelines/architectures/glm5_1",
+        "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/gpt_oss",
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/qwen3",

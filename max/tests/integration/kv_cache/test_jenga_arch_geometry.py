@@ -37,7 +37,9 @@ from max.pipelines.architectures.gemma3.model_config import Gemma3Config
 from max.pipelines.architectures.gemma4.model_config import (
     Gemma4ForConditionalGenerationConfig,
 )
-from max.pipelines.architectures.glm5_1.model_config import Glm5_1Config
+from max.pipelines.architectures.glm5_1_modulev3.model_config import (
+    Glm5_1Config,
+)
 from max.pipelines.architectures.gpt_oss.model_config import GptOssConfig
 from max.pipelines.architectures.llama3.model_config import Llama3Config
 from max.pipelines.architectures.qwen3.model_config import Qwen3Config
@@ -123,6 +125,7 @@ def test_geometry_is_pinned(
     pipeline_config = MagicMock()
     pipeline_config.model.data_parallel_degree = 1
     pipeline_config.model.pipeline_stage = None
+    pipeline_config.model.decode_context_parallel_degree = 1
     pipeline_config.speculative = SPECULATIVE.get(arch_dir)
     params = construct(
         huggingface_config=hf_config,

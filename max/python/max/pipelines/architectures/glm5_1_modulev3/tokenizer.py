@@ -20,15 +20,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from max.pipelines.architectures.glm5_1.chat_template import (
-    linearize_tool_results,
-    order_tool_results,
-)
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.tokenizer import ReasoningTextTokenizer
 from max.pipelines.modeling.types import (
     TextGenerationRequestMessage,
     TextGenerationRequestTool,
+)
+
+from .chat_template import (
+    linearize_tool_results,
+    order_tool_results,
 )
 
 logger = logging.getLogger("max.serve")

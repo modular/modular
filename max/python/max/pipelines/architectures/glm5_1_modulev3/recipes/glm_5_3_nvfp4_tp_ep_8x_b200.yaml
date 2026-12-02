@@ -10,11 +10,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
+# 8x B200 recipe for GLM-5.3 NVFP4 with MTP.
+#
+# quantization_encoding is left unset so it resolves from the checkpoint's own
+# quantization_config, and max_length unset so the checkpoint's 1048576
+# applies. data_parallel_degree is 1 because DP corrupts output on this
+# checkpoint; TP is the safe choice until that is root-caused.
 model:
-  model_path: nvidia/GLM-5.2-NVFP4
+  model_path: RadixArk/GLM-5.3-NVFP4
   device_specs: [0, 1, 2, 3, 4, 5, 6, 7]
   data_parallel_degree: 1
-  max_length: 1048576  # The checkpoint's full 1M context.
   kv_cache:
     kv_cache_format: float8_e4m3fn
     device_memory_utilization: 0.75
@@ -22,8 +27,14 @@ model:
 speculative:
   speculative_method: mtp
   num_speculative_tokens: 5
+  draft_proposal: sampled
 
 runtime:
-  prefer_module_v3: false
   ep_size: 8
+  # Off because perf benchmarks measured it degrading prefill and decode.
+  ep_fuse_ffn_combine_send: false
   max_batch_input_tokens: 8192
+  max_batch_size: 32
+
+sampling:
+  enable_structured_output: true

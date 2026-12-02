@@ -20,7 +20,7 @@ from typing import Any
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
+from max.pipelines.architectures.glm5_1_modulev3.decoder_config import (
     indexer_cache_layer_map,
     nextn_drafts,
     resolve_indexer_types,
@@ -130,9 +130,7 @@ def test_the_registered_glm_decoder_builds_stages() -> None:
 def test_the_nextn_layer_drafts_on_the_last_stage() -> None:
     """Under MTP the last stage runs the NextN layer, which embeds each
     position's successor token, so that stage builds the embedding too."""
-    assert spec_adapters.speculates_on_last_stage(
-        "GlmMoeDsaForCausalLM_ModuleV3", "mtp"
-    )
+    assert spec_adapters.speculates_on_last_stage("GlmMoeDsaForCausalLM", "mtp")
     mtp: Any = SimpleNamespace(speculative=SimpleNamespace(is_mtp=lambda: True))
     plain: Any = SimpleNamespace(speculative=None)
     assert nextn_drafts(mtp)

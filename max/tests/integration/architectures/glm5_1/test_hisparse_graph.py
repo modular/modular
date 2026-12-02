@@ -42,7 +42,7 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn._graph_ops import HiSparseParams
 from max.nn.legacy.graph_groups import BatchContext
 from max.nn.legacy.quant_config import QuantConfig
-from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
+from max.pipelines.architectures.glm5_1_modulev3.decoder_config import (
     hisparse_gather_groups,
     resolve_indexer_types,
 )

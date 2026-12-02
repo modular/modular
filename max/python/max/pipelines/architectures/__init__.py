@@ -261,9 +261,8 @@ def register_all_models() -> None:
             ".glm5_next",
             "glm5_next_arch",
         ),
-        _LazyArch("GlmMoeDsaForCausalLM", ".glm5_1", "glm5_1_arch"),
         _LazyArch(
-            "GlmMoeDsaForCausalLM_ModuleV3",
+            "GlmMoeDsaForCausalLM",
             ".glm5_1_modulev3",
             "glm5_1_modulev3_arch",
         ),
@@ -387,7 +386,7 @@ def register_all_models() -> None:
             "mtp_glm5_next_draft_arch",
         ),
         _LazyArch(
-            "MTPGlmMoeDsaDraftModel_ModuleV3",
+            "MTPGlmMoeDsaDraftModel",
             ".glm5_1_modulev3",
             "glm5_1_mtp_draft_arch",
         ),
@@ -525,11 +524,6 @@ def register_all_models() -> None:
             "qwen_image_edit_plus_arch",
         ),
         _LazyArch("Step3p5ForCausalLM", ".step3p5", "step3p5_arch"),
-        _LazyArch(
-            "UnifiedMTPGlmMoeDsaForCausalLM",
-            ".unified_mtp_glm5_2",
-            "unified_mtp_glm5_2_arch",
-        ),
         _LazyArch("WanPipeline", ".wan", "wan_arch"),
         _LazyArch("WanImageToVideoPipeline", ".wan", "wan_i2v_arch"),
         _LazyArch("ZImagePipeline", ".z_image_modulev3", "z_image_arch"),

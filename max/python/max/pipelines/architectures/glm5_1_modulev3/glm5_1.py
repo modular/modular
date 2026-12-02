@@ -26,12 +26,12 @@ from max.pipelines.lib.data_parallel import replica_mapping
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
 from max.tensor import Tensor, default_dtype
 
-from ..deepseekV3_2_modulev3.deepseekV3_2 import (
+from .model_config import Glm5_1Config
+from .text_model import (
     DeepseekV3_2TextModel,
     hisparse_inputs_from_values,
     replica_context_lengths,
 )
-from .model_config import Glm5_1Config
 
 
 class Glm5_1Decoder(

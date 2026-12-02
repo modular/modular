@@ -721,7 +721,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
         "beam_modulev3",
         "deepseekV41",
         "gemma4",
-        "glm5_1",
+        "glm5_1_modulev3",
         "inkling",
         "laguna",
         "lfm3",
@@ -1229,13 +1229,13 @@ def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
     )
     facts = SpecGraphFacts(
         verify_takes_prefill_rows=spec_adapters.verify_takes_prefill_rows(
-            "GlmMoeDsaForCausalLM_ModuleV3", "mtp", config.model
+            "GlmMoeDsaForCausalLM", "mtp", config.model
         ),
         verify_commits_long_rows=spec_adapters.verify_commits_long_rows(
-            "GlmMoeDsaForCausalLM_ModuleV3", "mtp"
+            "GlmMoeDsaForCausalLM", "mtp"
         ),
         successor_replay=spec_adapters.successor_replay(
-            "GlmMoeDsaForCausalLM_ModuleV3", "mtp"
+            "GlmMoeDsaForCausalLM", "mtp"
         ),
     )
     engine = pipeline_engine_config(

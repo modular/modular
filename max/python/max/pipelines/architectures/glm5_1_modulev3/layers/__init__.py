@@ -10,13 +10,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""GLM-5.2 (DeepSeek-V3.2 sparse) MTP draft model for unified speculative decoding."""
-
-from .arch import unified_mtp_glm5_2_arch
-from .model import UnifiedMTPGlm5_2Inputs, UnifiedMTPGlm5_2Model
-
-__all__ = [
-    "UnifiedMTPGlm5_2Inputs",
-    "UnifiedMTPGlm5_2Model",
-    "unified_mtp_glm5_2_arch",
-]
+"""Layers of GLM-5.x's sparse-MLA decoder (ModuleV3)."""

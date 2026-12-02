@@ -44,7 +44,6 @@ family.
    pipelines.architectures.gemma3multimodal
    pipelines.architectures.gemma4
    pipelines.architectures.gemma4_assistant
-   pipelines.architectures.glm5_1
    pipelines.architectures.glm5_next
    pipelines.architectures.gpt_oss
    pipelines.architectures.granite
@@ -91,7 +90,6 @@ family.
    pipelines.architectures.qwen_image_edit
    pipelines.architectures.ricursiveforcausallm
    pipelines.architectures.step3p5
-   pipelines.architectures.unified_mtp_glm5_2
    pipelines.architectures.wan
 
 Text generation
@@ -124,7 +122,6 @@ Text generation
    ~max.pipelines.architectures.gemma3multimodal
    ~max.pipelines.architectures.gemma4
    ~max.pipelines.architectures.gemma4_assistant
-   ~max.pipelines.architectures.glm5_1
    ~max.pipelines.architectures.glm5_next
    ~max.pipelines.architectures.gpt_oss
    ~max.pipelines.architectures.granite
@@ -165,7 +162,6 @@ Text generation
    ~max.pipelines.architectures.qwen3vl_moe
    ~max.pipelines.architectures.ricursiveforcausallm
    ~max.pipelines.architectures.step3p5
-   ~max.pipelines.architectures.unified_mtp_glm5_2
 
 Embeddings
 ----------

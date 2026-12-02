@@ -11,26 +11,44 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Register the GLM-5.1 ``ModuleV3`` text-generation architecture."""
+"""Register the GLM-5.x text-generation architecture."""
+
+from pathlib import Path
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
+from max.pipelines.weights.hf_utils import HuggingFaceRepo
 
-from ..glm5_1.arch import glm_format_spec
-from ..glm5_1.reasoning import (
-    GlmReasoningParser,  # noqa: F401  registers "glm45"
-)
-from ..glm5_1.tokenizer import GlmTokenizer
-from ..glm5_1.tool_parser import GlmToolParser  # noqa: F401  registers "glm45"
 from .glm5_1 import Glm5_1Decoder
 from .model_config import Glm5_1Config
 from .mtp import Glm5_1MTP, Glm5_1MTPArchConfig, mtp_draft_registration
+from .reasoning import GlmReasoningParser  # noqa: F401  registers "glm45"
+from .tokenizer import GlmTokenizer
+from .tool_parser import GlmToolParser  # noqa: F401  registers "glm45"
 from .weight_adapters import glm5_1_mtp_weight_rules, glm5_1_weight_rules
 
+
+def glm_format_spec(repo: HuggingFaceRepo) -> Path | None:
+    """Returns the FormatSpec document of a GLM checkpoint.
+
+    Args:
+        repo: The checkpoint.
+
+    Returns:
+        GLM-5.3's document, or ``None`` for the earlier checkpoints, which no
+        document describes yet.
+    """
+    return (
+        Path(__file__).parent / "formatspec.json"
+        if "glm-5.3" in repo.repo_id.lower()
+        else None
+    )
+
+
 glm5_1_modulev3_arch = SupportedArchitecture(
-    name="GlmMoeDsaForCausalLM_ModuleV3",
+    name="GlmMoeDsaForCausalLM",
     task=PipelineTask.TEXT_GENERATION,
     example_repo_ids=[
         "zai-org/GLM-5.1",
@@ -57,6 +75,11 @@ glm5_1_modulev3_arch = SupportedArchitecture(
     format_spec=glm_format_spec,
     reasoning_parser="glm45",
     default_structured_output_backend="xgrammar",
+    # GLM strongly prefers pretty-printed JSON: under the compact grammar its
+    # content-bearing continuations are all masked at the first array decision
+    # and the schema's shortest terminator wins (measured 8/8 degenerate
+    # {"findings":[]} vs 0/8 whitespace-tolerant on GLM-5.2). Whitespace runs
+    # stay bounded via STRUCTURED_OUTPUT_MAX_WHITESPACE_RUN.
     default_structured_output_any_whitespace=True,
     checkpoint_drafts={"mtp": "MTPGlmMoeDsaDraftModel"},
     # Mach binds the fused MTP graph by the name the unified module had.
@@ -66,7 +89,7 @@ glm5_1_modulev3_arch = SupportedArchitecture(
 # The NextN layer ships in the target's checkpoint, which has no config of its
 # own, so spec decoding names this architecture from the target's.
 glm5_1_mtp_draft_arch = SupportedArchitecture(
-    name="MTPGlmMoeDsaDraftModel_ModuleV3",
+    name="MTPGlmMoeDsaDraftModel",
     task=PipelineTask.TEXT_GENERATION,
     example_repo_ids=["zai-org/GLM-5.2-FP8"],
     default_encoding=Glm5_1Config.DEFAULT_ENCODING,
