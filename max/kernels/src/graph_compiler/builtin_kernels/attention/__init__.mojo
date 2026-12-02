@@ -166,6 +166,7 @@ from nn.attention.gpu.mla_index_kpool import (
     KPOOL_EXPAND_BLOCK_SIZE,
     KPOOL_KNORM_LANE,
     kpool_expand_topk_kernel,
+    kpool_pool_store_ragged_paged,
     kpool_ring_close_kernel,
     kpool_seed_tail_kernel,
     kpool_seed_tail_knorm,
@@ -206,6 +207,7 @@ struct MLAKPoolExpandTopK:
         kpool: Int,
         pool_topk: Int,
         always_select_tail: Bool,
+        own_group: Bool = False,
     ](
         out_indices: Some[Output & Tensor],
         pool_ids: Some[Input & Tensor],
@@ -227,6 +229,9 @@ struct MLAKPoolExpandTopK:
             pool_topk: Pools selected per query; the width of `pool_ids`.
             always_select_tail: Append the `kpool - 1` positions after the last
                 complete pool -- the query's most recent tokens.
+            own_group: Append the query's own group instead, query included:
+                `kpool` columns, of which the query's offset in its group plus
+                one are valid. Requires `always_select_tail`.
 
         Args:
             out_indices: Output `[total_seq_len, pool_topk * kpool + tail]`
@@ -272,6 +277,7 @@ struct MLAKPoolExpandTopK:
                 kpool,
                 pool_topk,
                 always_select_tail,
+                own_group,
             ]
         ](
             out_tt,
@@ -1093,6 +1099,202 @@ struct MLAKPoolAppendPagedKNorm:
         )
 
 
+@extensibility.register("attention.mla.kpool.pool_store.paged")
+struct MLAKPoolPoolStorePaged:
+    """Registers the `attention.mla.kpool.pool_store.paged` graph op with the
+    graph compiler.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        head_dim: Int,
+        kpool: Int,
+        rope_dim: Int,
+        quantization_granularity: Int,
+    ](
+        k: Some[Input & Tensor],
+        w_value: Some[Input & Tensor],
+        w_gate: Some[Input & Tensor],
+        ape: Some[Input & Tensor],
+        norm_gamma: Some[Input & Tensor],
+        freqs_cis: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        norm_eps: Float32,
+        scale_ub: Float32,
+        key_blocks: Some[MutableInput & Tensor],
+        key_page_stride: Some[Input & Tensor],
+        key_cache_lengths: Some[Input & Tensor],
+        key_lookup_table: Some[Input & Tensor],
+        key_max_prompt_length: Some[Input & Tensor],
+        key_max_cache_length: Some[Input & Tensor],
+        key_layer_idx: UInt32,
+        kv_blocks: Some[MutableInput & Tensor],
+        page_stride: Some[Input & Tensor],
+        cache_lengths: Some[Input & Tensor],
+        kv_lookup_table: Some[Input & Tensor],
+        max_prompt_length: Some[Input & Tensor],
+        max_cache_length: Some[Input & Tensor],
+        k_scales_blocks: Some[MutableInput & Tensor],
+        scales_page_stride: Some[Input & Tensor],
+        k_scales_lookup_table: Some[Input & Tensor],
+        layer_idx: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        """Pools, norms, ropes and FP8-caches every k-pool this call completes.
+
+        One launch for the Hy4-flash indexer's pooling: the fp32 value and gate
+        projections, the softmax pool, the key RMSNorm, the rotary embedding at
+        the group's first token, and the FP8 store with a float32 scale. See
+        `kpool_pool_store_ragged_paged`.
+
+        Parameters:
+            head_dim: Channels per key; also the kernel's block width.
+            kpool: Tokens per pool.
+            rope_dim: Trailing channels that get rotary embedding.
+            quantization_granularity: Cache values per scale.
+
+        Args:
+            k: This call's normalized token keys `[total_tokens, head_dim]`.
+            w_value: Value projection `[head_dim, head_dim]`, float32.
+            w_gate: Gate projection `[head_dim, head_dim]`, float32.
+            ape: Within-pool position embedding `[kpool, head_dim]`, float32.
+            norm_gamma: RMSNorm scale `[head_dim]`, float32.
+            freqs_cis: Rotary table `[max_position, rope_dim]`, cosine and sine
+                interleaved.
+            input_row_offsets: Token row offsets per request `[batch + 1]`.
+            norm_eps: Epsilon of the RMSNorm.
+            scale_ub: Upper bound on a pool's max-abs before its scale.
+            key_blocks: The token-key leaf's pages.
+            key_page_stride: Page stride of `key_blocks`.
+            key_cache_lengths: Cached-prefix length per request `[batch]`.
+            key_lookup_table: Page table of the token-key leaf.
+            key_max_prompt_length: Longest new-token count in the batch.
+            key_max_cache_length: Longest cached prefix in the batch.
+            key_layer_idx: The layer's index in the token-key leaf.
+            kv_blocks: The pooled key cache's pages.
+            page_stride: Page stride of `kv_blocks`.
+            cache_lengths: Cached-prefix length per request `[batch]`.
+            kv_lookup_table: Page table.
+            max_prompt_length: Longest new-token count in the batch.
+            max_cache_length: Longest cached prefix in the batch.
+            k_scales_blocks: The pooled key cache's scale pages.
+            scales_page_stride: Page stride of `k_scales_blocks`.
+            k_scales_lookup_table: Scale page table.
+            layer_idx: The layer's index in the pooled key cache.
+            ctx: Device context for GPU execution.
+        """
+        comptime assert conforms_to(type_of(k), TileTensorable)
+        comptime assert conforms_to(type_of(w_value), TileTensorable)
+        comptime assert conforms_to(type_of(w_gate), TileTensorable)
+        comptime assert conforms_to(type_of(ape), TileTensorable)
+        comptime assert conforms_to(type_of(norm_gamma), TileTensorable)
+        comptime assert conforms_to(type_of(freqs_cis), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(key_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(key_page_stride), TileTensorable)
+        comptime assert conforms_to(type_of(key_cache_lengths), TileTensorable)
+        comptime assert conforms_to(type_of(key_lookup_table), TileTensorable)
+        comptime assert conforms_to(
+            type_of(key_max_prompt_length), TileTensorable
+        )
+        comptime assert conforms_to(
+            type_of(key_max_cache_length), TileTensorable
+        )
+        comptime assert conforms_to(type_of(kv_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(page_stride), TileTensorable)
+        comptime assert conforms_to(type_of(cache_lengths), TileTensorable)
+        comptime assert conforms_to(type_of(kv_lookup_table), TileTensorable)
+        comptime assert conforms_to(type_of(max_prompt_length), TileTensorable)
+        comptime assert conforms_to(type_of(max_cache_length), TileTensorable)
+        comptime assert conforms_to(type_of(k_scales_blocks), TileTensorable)
+        comptime assert conforms_to(type_of(scales_page_stride), TileTensorable)
+        comptime assert conforms_to(
+            type_of(k_scales_lookup_table), TileTensorable
+        )
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(w_value).rank == 2
+        comptime assert type_of(w_gate).rank == 2
+        comptime assert type_of(ape).rank == 2
+        comptime assert type_of(norm_gamma).rank == 1
+        comptime assert type_of(freqs_cis).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(key_blocks).rank == 6
+        comptime assert type_of(kv_blocks).rank == 6
+        comptime assert type_of(k_scales_blocks).rank == 6
+
+        if Int(k.shape()[0].value()) == 0:
+            # A step with no tokens reaches here, and a zero-width grid is a
+            # launch error.
+            return
+
+        comptime key_dtype = type_of(key_blocks).dtype
+        comptime key_kv_params = KVCacheStaticParams(
+            type_of(key_blocks)._shape_types[4].static_value,
+            type_of(key_blocks)._shape_types[5].static_value,
+            type_of(key_blocks)._shape_types[1].static_value == 1,
+        )
+        var key_collection = generic_get_paged_cache[
+            key_dtype,
+            key_kv_params,
+            type_of(key_blocks)._shape_types[3].static_value,
+        ](
+            _mut_pointer_tile(key_blocks.to_tile_tensor[key_dtype]()),
+            _imm_pointer_tile(key_page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(key_cache_lengths.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(key_lookup_table.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(key_max_prompt_length.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(key_max_cache_length.to_tile_tensor[.uint32]()),
+        )
+
+        comptime cache_dtype = type_of(kv_blocks).dtype
+        comptime scale_dtype = type_of(k_scales_blocks).dtype
+        comptime page_size = type_of(kv_blocks)._shape_types[3].static_value
+        comptime cache_head_dim = type_of(kv_blocks)._shape_types[
+            5
+        ].static_value
+        comptime num_heads = type_of(kv_blocks)._shape_types[4].static_value
+        comptime is_mla = type_of(kv_blocks)._shape_types[1].static_value == 1
+        comptime kv_params = KVCacheStaticParams(
+            num_heads, cache_head_dim, is_mla
+        )
+        var pool_collection = generic_get_paged_cache_with_scales[
+            cache_dtype,
+            scale_dtype,
+            kv_params,
+            page_size,
+            quantization_granularity,
+        ](
+            _mut_pointer_tile(kv_blocks.to_tile_tensor[cache_dtype]()),
+            _imm_pointer_tile(page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(cache_lengths.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(kv_lookup_table.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(max_prompt_length.to_tile_tensor[.uint32]()),
+            _imm_pointer_tile(max_cache_length.to_tile_tensor[.uint32]()),
+            _mut_pointer_tile(k_scales_blocks.to_tile_tensor[scale_dtype]()),
+            _imm_pointer_tile(scales_page_stride.to_tile_tensor[.int64]()),
+            _imm_pointer_tile(k_scales_lookup_table.to_tile_tensor[.uint32]()),
+        )
+
+        kpool_pool_store_ragged_paged[
+            head_dim=head_dim, kpool=kpool, rope_dim=rope_dim
+        ](
+            k.to_tile_tensor().as_imm(),
+            w_value.to_tile_tensor[.float32]().as_imm(),
+            w_gate.to_tile_tensor[.float32]().as_imm(),
+            ape.to_tile_tensor[.float32]().as_imm(),
+            norm_gamma.to_tile_tensor[.float32]().as_imm(),
+            freqs_cis.to_tile_tensor().as_imm(),
+            input_row_offsets.to_tile_tensor[.uint32]().as_imm(),
+            cache_lengths.to_tile_tensor[.uint32]().as_imm(),
+            key_collection.get_key_cache(Int(key_layer_idx)),
+            pool_collection.get_key_cache(Int(layer_idx)),
+            norm_eps,
+            scale_ub,
+            ctx,
+        )
+
+
 struct _RebasedRemap[R: SparseIndexRemap](SparseIndexRemap):
     """Rebases a remap's batch entries to a split view's rows.
 
@@ -1174,6 +1376,7 @@ def _mla_indexer_ragged_float8_paged_execute[
     mask_str: StaticString,
     kpool: Int,
     write_logical: Bool,
+    own_group: Bool = False,
 ](
     output_indices: TileTensor[
         mut=True, DType.int32, address_space=.generic, ...
@@ -1331,6 +1534,7 @@ def _mla_indexer_ragged_float8_paged_execute[
                                 kpool=kpool,
                                 write_logical=write_logical,
                                 Topk=Topk,
+                                own_group=own_group,
                             ](
                                 _mut_pointer_tile(
                                     TileTensor(
@@ -1394,6 +1598,7 @@ def _mla_indexer_ragged_float8_paged_execute[
         kpool=kpool,
         write_logical=write_logical,
         Topk=Topk,
+        own_group=own_group,
     ](
         _mut_pointer_tile(output_indices),
         _imm_pointer_tile(q),
@@ -1421,6 +1626,7 @@ struct MLAIndexerRaggedFloat8Paged:
         mask_str: StaticString,
         kpool: Int = 1,
         deterministic: Bool = False,
+        own_group: Bool = False,
     ](
         output_indices: Some[Output & Tensor],
         q: Some[Input & Tensor],
@@ -1462,6 +1668,9 @@ struct MLAIndexerRaggedFloat8Paged:
                 the same slots on every launch (defaults to `False`). A
                 consumer that sums over the slots in order, like the sparse
                 MLA softmax, is then bit-reproducible too.
+            own_group: Whether the pool the query's last visible token falls
+                in is withheld from the candidates (`kpool > 1`). For a
+                caller that appends the query's own group itself.
 
         Args:
             output_indices: Output tensor [total_seq_len, top_k] containing
@@ -1530,6 +1739,7 @@ struct MLAIndexerRaggedFloat8Paged:
             mask_str=mask_str,
             kpool=kpool,
             write_logical=True,
+            own_group=own_group,
         ](
             output_indices.to_tile_tensor[.int32](),
             q.to_tile_tensor[.float8_e4m3fn](),
@@ -6501,6 +6711,7 @@ trait _MLADecodeGraphPagedFP8SparseOp:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Set by the Python wrapper from whether each operand was supplied.
         # An absent operand arrives as a placeholder tensor that is never
         # read; the decode kernels are specialized on its absence.
@@ -6670,6 +6881,7 @@ trait _MLADecodeGraphPagedFP8SparseOp:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 attn_sink_inert=attn_sink_inert,
                 kernels=Self.kernels,
@@ -7075,6 +7287,7 @@ trait _MLADecodeGraphBF16PagedSparseOp:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Set by the Python wrapper from whether each operand was supplied.
         # An absent operand arrives as a placeholder tensor that is never
         # read; the decode kernels are specialized on its absence.
@@ -7226,6 +7439,7 @@ trait _MLADecodeGraphBF16PagedSparseOp:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 kernels=Self.kernels,
                 dcp_size=dcp_size,
@@ -7321,6 +7535,7 @@ trait _MLADecodeGraphBF16PagedSparseNVFP4Op:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         has_topk_lengths: Bool = True,
         has_attn_sink: Bool = True,
         dcp_size: Int = 1,
@@ -7461,6 +7676,7 @@ trait _MLADecodeGraphBF16PagedSparseNVFP4Op:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 kernels=Self.kernels,
                 dcp_size=dcp_size,
@@ -8435,6 +8651,7 @@ trait _MLAPrefillGraphDecodePagedFP8SparseOp:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Set from the Python `attn_sink_inert` attribute when the caller knows
         # the sink is inert (-1e38); the AMD sparse arms reject a live one.
         attn_sink_inert: Bool = False,
@@ -8630,6 +8847,7 @@ trait _MLAPrefillGraphDecodePagedFP8SparseOp:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 attn_sink_inert=attn_sink_inert,
                 kernels=Self.kernels,
@@ -9371,6 +9589,7 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Verify height whose split-K count every decode launch of this op
         # takes, so a row's result does not depend on how many rows its
         # request carries; see `_row_invariant_sparse_decode_partitions`.
@@ -9561,6 +9780,7 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 kernels=Self.kernels,
                 kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
@@ -9672,6 +9892,7 @@ trait _MLAPrefillGraphDecodePagedSparseNVFP4Op:
         index_kpool: Int = 1,
         index_pool_topk: Int = 0,
         index_kpool_select_tail: Bool = True,
+        index_kpool_own_group: Bool = False,
         # Sparse prefill converts the context to FP8 once while it has at most
         # this many rows per query token; see `nvfp4_prefill_converts_once`.
         nvfp4_convert_ratio: Int = 0,
@@ -9866,6 +10087,7 @@ trait _MLAPrefillGraphDecodePagedSparseNVFP4Op:
                     kpool=index_kpool,
                     pool_topk=index_pool_topk,
                     select_tail=index_kpool_select_tail,
+                    own_group=index_kpool_own_group,
                 ),
                 nvfp4_convert_ratio=nvfp4_convert_ratio,
                 nvfp4_convert_max_rows=nvfp4_convert_max_rows,

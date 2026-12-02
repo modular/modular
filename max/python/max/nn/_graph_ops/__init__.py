@@ -4489,6 +4489,7 @@ def _mla_fp8_index_top_k(
     *,
     write_logical: bool,
     deterministic: bool,
+    own_group: bool,
 ) -> list[TensorValue]:
     _validate_mla_fp8_index_top_k(
         q,
@@ -4524,6 +4525,10 @@ def _mla_fp8_index_top_k(
     # are unchanged.
     if deterministic:
         parameters["deterministic"] = True
+    if own_group:
+        if kpool < 2:
+            raise ValueError("own_group needs a pooled (kpool > 1) selection.")
+        parameters["own_group"] = True
     values: list[Value[Any]] = [
         q,
         q_s,
@@ -4587,6 +4592,7 @@ def mla_fp8_index_top_k(
     kpool: int = 1,
     *,
     deterministic: bool = False,
+    own_group: bool = False,
 ) -> TensorValue:
     """Selects each token's top-k cached keys from an FP8 indexer cache.
 
@@ -4623,6 +4629,12 @@ def mla_fp8_index_top_k(
             the op keeps. The column order changes the float32 summation order
             of ops that reduce over the columns, such as the sparse MLA ops.
             Defaults to ``False``.
+        own_group: Whether to leave out the pool that the query's last visible
+            token falls in, so the candidates are the pools strictly before
+            the query's own group. Requires ``kpool`` greater than 1. For a
+            caller that appends the query's own group itself, as
+            :func:`mla_kpool_expand_topk` does with ``own_group=True``.
+            Defaults to ``False``.
 
     Returns:
         The int32 key positions, ``[total_seq_len, top_k]``, ``-1`` past a
@@ -4654,6 +4666,7 @@ def mla_fp8_index_top_k(
         mla_collection=None,
         write_logical=True,
         deterministic=deterministic,
+        own_group=own_group,
     )[0]
 
 
@@ -4806,6 +4819,7 @@ def mla_fp8_index_top_k_with_physical(
         mla_collection=mla_collection,
         write_logical=True,
         deterministic=deterministic,
+        own_group=False,
     )
     return logical, physical
 
@@ -4886,6 +4900,7 @@ def mla_fp8_index_top_k_physical(
         mla_collection=mla_collection,
         write_logical=False,
         deterministic=deterministic,
+        own_group=False,
     )[1]
 
 
@@ -5275,6 +5290,7 @@ def mla_kpool_expand_topk(
     cache_lengths: TensorValue,
     kpool: int,
     always_select_tail: bool = True,
+    own_group: bool = False,
 ) -> TensorValue:
     """Expands selected k-pool ids into the token positions they cover.
 
@@ -5289,6 +5305,11 @@ def mla_kpool_expand_topk(
     then the tail positions, then ``-1`` in the remaining columns. The op
     skips negative pool ids, so every valid entry comes before the padding.
 
+    With ``own_group`` the tail is the query's own group instead: the positions
+    from the group's first token through the query itself, ``1`` to ``kpool``
+    of them. It pairs with ``mla_fp8_index_top_k(..., own_group=True)``, which
+    scores only the pools strictly before the query's group.
+
     Args:
         pool_ids: The int32 selected pool ids,
             ``[total_seq_len, pool_topk]``, ``-1`` where the indexer selected
@@ -5300,24 +5321,31 @@ def mla_kpool_expand_topk(
         kpool: The number of tokens per pool.
         always_select_tail: Whether to append the positions of the
             incomplete trailing pool. Defaults to ``True``.
+        own_group: Whether the appended tail is the query's own group, query
+            included. Requires ``always_select_tail``. Defaults to ``False``.
 
     Returns:
         The int32 token positions,
         ``[total_seq_len, pool_topk * kpool + tail]``, ``-1`` where unused.
-        ``tail`` is ``kpool - 1`` with ``always_select_tail`` and ``0``
-        otherwise.
+        ``tail`` is ``kpool`` with ``own_group``, ``kpool - 1`` with
+        ``always_select_tail``, and ``0`` otherwise.
 
     Raises:
         ValueError: If ``kpool`` is less than 1.
         ValueError: If ``pool_ids`` is not rank 2.
+        ValueError: If ``own_group`` is set without ``always_select_tail``.
     """
     if kpool < 1:
         raise ValueError(f"kpool must be at least 1, got {kpool}")
     if pool_ids.rank != 2:
         raise ValueError(f"pool_ids must be rank 2, got {pool_ids.rank}")
+    if own_group and not always_select_tail:
+        raise ValueError("own_group appends the tail, so it needs it enabled.")
 
     pool_topk = int(pool_ids.shape[1])
-    tail_width = (kpool - 1) if always_select_tail else 0
+    tail_width = (
+        kpool if own_group else (kpool - 1 if always_select_tail else 0)
+    )
 
     return ops.custom(
         "attention.mla.kpool.expand_topk",
@@ -5334,6 +5362,7 @@ def mla_kpool_expand_topk(
             "kpool": kpool,
             "pool_topk": pool_topk,
             "always_select_tail": always_select_tail,
+            **({"own_group": True} if own_group else {}),
         },
     )[0].tensor
 
@@ -5728,6 +5757,172 @@ def mla_kpool_append(
         parameters={
             "head_dim": int(k.shape[1]),
             "kpool": kpool,
+            "quantization_granularity": quantization_granularity,
+        },
+    )
+
+
+@_rejects_split_head_dims
+def mla_kpool_pool_store(
+    k: TensorValue,
+    w_value: TensorValue,
+    w_gate: TensorValue,
+    ape: TensorValue,
+    norm_gamma: TensorValue,
+    freqs_cis: TensorValue,
+    input_row_offsets: TensorValue,
+    key_collection: PagedCacheValues,
+    key_layer_idx: TensorValue,
+    kv_collection: PagedCacheValues,
+    layer_idx: TensorValue,
+    kpool: int,
+    quantization_granularity: int,
+    norm_eps: float,
+    scale_ub: float = 1200.0,
+) -> None:
+    """Pools, norms, ropes and FP8-caches every k-pool this call completes.
+
+    The Hy4-flash indexer's pooling in one launch. Per group of ``kpool``
+    token keys ``k_m`` and per channel ``c``::
+
+        v[m, c]  = sum_j w_value[c, j] * k_m[j]
+        g[m, c]  = sum_j w_gate[c, j] * k_m[j] + ape[m, c]
+        pooled   = sum_m v[m, c] * softmax_m(g[m, c])
+        y        = bf16(norm_gamma * pooled * rsqrt(mean(pooled**2) + eps))
+        pool key = bf16(interleaved rope of y's trailing rope_dim channels
+                        at the group's first token position)
+
+    The projections stay float32 inside the kernel, since a float32 matmul on
+    SM100 runs as TF32. The pool key is then quantized as one
+    ``float8_e4m3fn`` group with a ``float32`` scale. Pool ``P`` lands at
+    ``kv_collection`` positions ``[P * kpool, (P + 1) * kpool)``,
+    ``head_dim // kpool`` values each, with the pool's scale in every one of
+    them, as :func:`mla_kpool_append` stores it.
+
+    The members of a pool that began in an earlier call are read from
+    ``key_collection``, a per-token leaf of ``head_dim``-wide ``k`` rows. This
+    op writes the trailing, still incomplete group of each request back to it,
+    so the leaf needs no other writer.
+
+    Args:
+        k: This call's normalized token keys, ``[total_tokens, head_dim]``,
+            the dtype of ``key_collection``.
+        w_value: Value projection ``[head_dim, head_dim]`` (output, input),
+            float32.
+        w_gate: Gate projection ``[head_dim, head_dim]`` (output, input),
+            float32.
+        ape: Within-pool position embedding, ``[kpool, head_dim]``, float32.
+        norm_gamma: RMSNorm scale of the pooled key, ``[head_dim]``, float32.
+        freqs_cis: Rotary table ``[max_position, rope_dim]`` with the cosine
+            and sine of pair ``i`` at columns ``2 * i`` and ``2 * i + 1``.
+            ``rope_dim`` is the number of trailing channels rotated. Round the
+            table to bfloat16 to match the reference, which multiplies by
+            bfloat16 cosines and sines.
+        input_row_offsets: Token row offsets per request, ``[batch + 1]``.
+        key_collection: The per-token key leaf, bf16 ``head_dim`` wide, no
+            scales.
+        key_layer_idx: uint32 scalar, the layer to use in ``key_collection``.
+        kv_collection: The pooled key cache, FP8 with float32 scales, one
+            ``head_dim // kpool``-wide row per token.
+        layer_idx: uint32 scalar, the layer to write in ``kv_collection``.
+        kpool: Tokens per pool.
+        quantization_granularity: Cache values per scale; ``head_dim``.
+        norm_eps: Epsilon of the RMSNorm.
+        scale_ub: Upper bound on a pool's max-abs before its scale derives.
+
+    Raises:
+        ValueError: If ``kpool`` is not positive, if the operand shapes or
+            dtypes disagree, or if the pooled cache carries no scales.
+    """
+    if kpool < 1:
+        raise ValueError(f"kpool must be at least 1, got {kpool}")
+    if k.rank != 2:
+        raise ValueError(f"k must be rank 2, got {k.rank}")
+    head_dim = int(k.shape[1])
+    for name, w in (("w_value", w_value), ("w_gate", w_gate)):
+        if w.rank != 2 or w.dtype != DType.float32:
+            raise ValueError(f"{name} must be a rank 2 float32 tensor")
+        if int(w.shape[0]) != head_dim or int(w.shape[1]) != head_dim:
+            raise ValueError(
+                f"{name} must be [head_dim, head_dim] = [{head_dim},"
+                f" {head_dim}], got {w.shape}"
+            )
+    if (
+        ape.rank != 2
+        or ape.dtype != DType.float32
+        or int(ape.shape[0]) != kpool
+        or int(ape.shape[1]) != head_dim
+    ):
+        raise ValueError(
+            f"ape must be float32 [kpool, head_dim] = [{kpool}, {head_dim}],"
+            f" got {ape.dtype} {ape.shape}"
+        )
+    if (
+        norm_gamma.rank != 1
+        or norm_gamma.dtype != DType.float32
+        or int(norm_gamma.shape[0]) != head_dim
+    ):
+        raise ValueError(
+            f"norm_gamma must be float32 [head_dim] = [{head_dim}], got"
+            f" {norm_gamma.dtype} {norm_gamma.shape}"
+        )
+    if freqs_cis.rank != 2:
+        raise ValueError(f"freqs_cis must be rank 2, got {freqs_cis.rank}")
+    rope_dim = int(freqs_cis.shape[1])
+    if rope_dim < 2 or rope_dim % 2 or rope_dim > head_dim:
+        raise ValueError(
+            f"rope_dim ({rope_dim}) must be a positive even number of at most"
+            f" head_dim ({head_dim})"
+        )
+    if (
+        kv_collection.kv_scales is None
+        or kv_collection.scales_page_stride is None
+        or kv_collection.scales_lookup_table is None
+    ):
+        raise ValueError(
+            "mla_kpool_pool_store needs a pooled cache with scales"
+        )
+    if key_collection.kv_blocks.dtype != k.dtype:
+        raise ValueError(
+            "the key leaf and k must share a dtype, got"
+            f" {key_collection.kv_blocks.dtype} and {k.dtype}"
+        )
+
+    ops.inplace_custom(
+        "attention.mla.kpool.pool_store.paged",
+        device=k.device,
+        values=[
+            k,
+            w_value,
+            w_gate,
+            ape,
+            norm_gamma,
+            freqs_cis,
+            input_row_offsets,
+            ops.constant(norm_eps, DType.float32, device=DeviceRef.CPU()),
+            ops.constant(scale_ub, DType.float32, device=DeviceRef.CPU()),
+            key_collection.kv_blocks,
+            key_collection.page_stride,
+            key_collection.cache_lengths,
+            key_collection.lookup_table,
+            key_collection.max_prompt_length,
+            key_collection.max_cache_length,
+            key_layer_idx,
+            kv_collection.kv_blocks,
+            kv_collection.page_stride,
+            kv_collection.cache_lengths,
+            kv_collection.lookup_table,
+            kv_collection.max_prompt_length,
+            kv_collection.max_cache_length,
+            kv_collection.kv_scales,
+            kv_collection.scales_page_stride,
+            kv_collection.scales_lookup_table,
+            layer_idx,
+        ],
+        parameters={
+            "head_dim": head_dim,
+            "kpool": kpool,
+            "rope_dim": rope_dim,
             "quantization_granularity": quantization_granularity,
         },
     )
@@ -8054,6 +8249,7 @@ def _set_sparse_row_layout(
     index_kpool_select_tail: bool,
     selection_lag: int,
     physical_indices: bool | None,
+    index_kpool_own_group: bool = False,
 ) -> None:
     """Validates a sparse row layout and records it as op parameters.
 
@@ -8067,12 +8263,16 @@ def _set_sparse_row_layout(
     if not has_sparse_indices and physical_indices is not None:
         raise ValueError("physical_indices requires sparse_indices.")
     sparse_row_set = (
-        index_kpool != 1 or index_pool_topk != 0 or not index_kpool_select_tail
+        index_kpool != 1
+        or index_pool_topk != 0
+        or not index_kpool_select_tail
+        or index_kpool_own_group
     )
     if not has_sparse_indices and (sparse_row_set or selection_lag != 0):
         raise ValueError(
-            "index_kpool, index_pool_topk, index_kpool_select_tail and"
-            " selection_lag describe sparse_indices, which is not set."
+            "index_kpool, index_pool_topk, index_kpool_select_tail,"
+            " index_kpool_own_group and selection_lag describe"
+            " sparse_indices, which is not set."
         )
     if index_kpool < 1 or index_pool_topk < 0 or selection_lag < 0:
         raise ValueError(
@@ -8080,10 +8280,19 @@ def _set_sparse_row_layout(
             f" at least 1, index_pool_topk={index_pool_topk} and"
             f" selection_lag={selection_lag} must be non-negative."
         )
+    if index_kpool_own_group and (
+        index_kpool < 2 or not index_kpool_select_tail
+    ):
+        raise ValueError(
+            "index_kpool_own_group needs index_kpool > 1 and"
+            " index_kpool_select_tail."
+        )
     if sparse_row_set:
         parameters["index_kpool"] = index_kpool
         parameters["index_pool_topk"] = index_pool_topk
         parameters["index_kpool_select_tail"] = index_kpool_select_tail
+        if index_kpool_own_group:
+            parameters["index_kpool_own_group"] = True
 
 
 def _set_kv_norm_multiply_before_cast(
@@ -8136,6 +8345,7 @@ def mla_decode_graph(
     index_kpool: int = 1,
     index_pool_topk: int = 0,
     index_kpool_select_tail: bool = True,
+    index_kpool_own_group: bool = False,
     selection_lag: int = 0,
     dcp_size: int = 1,
     dcp_interleave: int = 1,
@@ -8223,6 +8433,12 @@ def mla_decode_graph(
             bound beyond the row width. Defaults to ``0``.
         index_kpool_select_tail: Whether the indexer appends the incomplete
             trailing pool to each row. Defaults to ``True``.
+        index_kpool_own_group: Whether each row selects the pools before the
+            query's own group and appends that group, query included, as
+            :func:`mla_kpool_expand_topk` does with ``own_group``. The valid
+            length is then ``kpool * min((visible - 1) // kpool,
+            index_pool_topk) + (visible - 1) % kpool + 1``. Defaults to
+            ``False``.
         selection_lag: The number of positions between the token a row of
             ``sparse_indices`` was selected for and the token that reads it.
             Defaults to ``0``.
@@ -8356,6 +8572,7 @@ def mla_decode_graph(
         index_kpool_select_tail,
         selection_lag,
         physical_indices,
+        index_kpool_own_group,
     )
     if sparse_indices is not None:
         op_name += ".sparse"
@@ -8730,6 +8947,7 @@ def mla_prefill_decode_graph(
     sparse_split_rows_per_request: int = 0,
     output_gate: TensorValue | None = None,
     kv_norm_multiply_before_cast: bool = False,
+    index_kpool_own_group: bool = False,
 ) -> TensorValue:
     """Computes MLA prefill or decode attention over a paged latent cache.
 
@@ -8811,6 +9029,12 @@ def mla_prefill_decode_graph(
             Defaults to ``0``.
         index_kpool_select_tail: Whether the indexer appends the incomplete
             trailing pool to each row. Defaults to ``True``.
+        index_kpool_own_group: Whether each row selects the pools before the
+            query's own group and appends that group, query included, as
+            :func:`mla_kpool_expand_topk` does with ``own_group``. The valid
+            length is then ``kpool * min((visible - 1) // kpool,
+            index_pool_topk) + (visible - 1) % kpool + 1``. Defaults to
+            ``False``.
         selection_lag: The number of positions between the token a row of
             ``sparse_indices`` was selected for and the token that reads it.
             Non-negative, and read only by decode. Defaults to ``0``.
@@ -8954,6 +9178,7 @@ def mla_prefill_decode_graph(
         index_kpool_select_tail,
         selection_lag,
         physical_indices,
+        index_kpool_own_group,
     )
     if sparse_indices is not None:
         op_name += ".sparse"

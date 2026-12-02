@@ -456,7 +456,7 @@ struct MHAConfig[dtype: DType](TrivialRegisterPassable, Writable):
 
 @inline(.always)
 def indexer_key_bound[
-    kpool: Int = 1
+    kpool: Int = 1, own_group: Bool = False
 ](num_keys: Int, seq_len: Int, tok_local: Int, causal: Int) -> Int:
     """Candidate rows the sparse indexer defines for token `tok_local` of a row.
 
@@ -474,6 +474,12 @@ def indexer_key_bound[
     validity rule is needed. A non-positive token bound stays non-positive,
     which both call sites already treat as "no rows".
 
+    With `own_group` the query's own group is not a candidate even when the
+    query is its last token: the pooled bound counts the groups strictly before
+    the group of the query's last visible token, `(visible - 1) // kpool`. A
+    scorer that wrote more slots than this bound is harmless, because the
+    top-k only reads `[0, bound)`.
+
     Read side of the indexer's write/read contract: the SM100 scorers
     (`sparse_index_fp8_sm100[_prefill].mojo`) write score slots `[0, bound)`
     for each token and nothing else, computing this same bound inline in
@@ -484,7 +490,9 @@ def indexer_key_bound[
     the scorer never wrote.
     """
     comptime assert kpool >= 1, "kpool must be positive"
-    return (num_keys - (seq_len - 1 - tok_local) * causal) // kpool
+    return (
+        num_keys - (seq_len - 1 - tok_local) * causal - Int(own_group)
+    ) // kpool
 
 
 @inline(.always)
