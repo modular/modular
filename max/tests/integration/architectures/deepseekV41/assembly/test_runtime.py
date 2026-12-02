@@ -26,6 +26,7 @@ import numpy as np
 import pytest
 from max import functional as F
 from max import tree
+from max._artifact.export import serves_prefix_caching
 from max.driver import (
     CPU,
     Accelerator,
@@ -609,15 +610,17 @@ def test_a_prompt_id_the_tokenizer_lacks_is_an_input_error(
 
 
 def test_registration_disables_prefix_caching() -> None:
-    """Serving on defaults must not run prefix caching.
+    """MAX Serve on defaults must not run prefix caching; an artifact may.
 
     The batch processor feeds every request a zero window start and write
     floor, so a request resumed from cached pages would read its window
     from position 0 and land compressor and indexer writes in blocks the
-    cached prefix shares with other sessions. Until resuming from cached
-    pages is supported, the registration forces the KV cache config's
-    default (on) off.
+    cached prefix shares with other sessions. The registration forces the
+    KV cache config's default (on) off for MAX Serve, while the artifact's
+    engine rebuilds the request-private window and serves it.
     """
+    assert deepseekV41_arch.prefix_caching_in_artifacts
+    assert serves_prefix_caching(deepseekV41_arch)
     assert deepseekV41_arch.required_arguments == {
         "enable_prefix_caching": False
     }

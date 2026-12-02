@@ -390,7 +390,9 @@ and ``return_n_logits`` as direct leaves, which the engine reads as
 def serves_prefix_caching(arch: SupportedArchitecture | None) -> bool:
     """Whether an engine may serve ``arch`` with prefix caching.
 
-    False only where the architecture itself requires prefix caching off. A
+    False only where the architecture itself requires prefix caching off,
+    unless it serves prefix caching in artifacts anyway
+    (``prefix_caching_in_artifacts``). A
     speculative pairing of a recurrent target turns it off for MAX Serve,
     whose pipeline checkpoints the recurrent state at page boundaries only;
     a serving engine that keeps its own checkpoints under speculation serves
@@ -406,6 +408,7 @@ def serves_prefix_caching(arch: SupportedArchitecture | None) -> bool:
     """
     return (
         arch is None
+        or arch.prefix_caching_in_artifacts
         or arch.required_arguments.get("enable_prefix_caching") is not False
     )
 

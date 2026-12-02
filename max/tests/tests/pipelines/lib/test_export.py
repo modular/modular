@@ -900,6 +900,15 @@ def test_prefix_caching_follows_the_checkpoint_architecture() -> None:
     assert not serves_prefix_caching(
         replace(llama_arch, required_arguments={"enable_prefix_caching": False})
     )
+    # An architecture whose window caches only the artifact's engine
+    # rebuilds on a hit serves prefix caching there alone.
+    assert serves_prefix_caching(
+        replace(
+            llama_arch,
+            required_arguments={"enable_prefix_caching": False},
+            prefix_caching_in_artifacts=True,
+        )
+    )
 
 
 def test_a_speculative_expert_parallel_export_leaves_room_for_verify_rows() -> (

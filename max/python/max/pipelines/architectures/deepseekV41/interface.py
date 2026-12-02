@@ -895,6 +895,9 @@ def build_kv_params(
             window_size=spec.window_size,
             stride_alignment=spec.stride_alignment,
             scratch=spec.ring_rows is not None,
+            # A prefix hit replays the window below it into fresh pages, as
+            # the registry's request-private window group does.
+            request_private=spec.window_size is not None,
             speculative_method=speculative_method,
             num_draft_tokens=num_draft_tokens,
         )
