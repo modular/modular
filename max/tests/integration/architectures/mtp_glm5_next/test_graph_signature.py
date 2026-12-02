@@ -287,6 +287,13 @@ def test_the_fused_graph_takes_its_inputs_named(fused: str) -> None:
     assert str(module.trace(named, name=_graph_name_for_test())) == fused
 
 
+def test_each_kda_layer_projects_its_gates_in_one_op(fused: str) -> None:
+    """Checks NVIDIA runs each KDA layer's two gate up-projections as one
+    ``kda_gate_up``."""
+    gate_ups = NUM_KDA if accelerator_api() == "cuda" else 0
+    assert _symbol_count(fused, "kda_gate_up") == gate_ups
+
+
 def test_the_verify_records_every_kda_layer_into_the_ring(fused: str) -> None:
     assert _symbol_count(fused, _ring()) == NUM_KDA
     assert _symbol_count(fused, "kda_decode") == 0

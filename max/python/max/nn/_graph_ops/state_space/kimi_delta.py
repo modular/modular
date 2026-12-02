@@ -62,6 +62,8 @@ __all__ = [
     "kda_chunk_workspace_bytes",
     "kda_decode",
     "kda_gate_mode",
+    "kda_gate_up",
+    "kda_gate_up_servable",
     "kda_ring_record_elements",
     "kda_state_fold",
     "kda_verify_ring",
@@ -1439,6 +1441,7 @@ def kda_verify_ring(
 
 _KGROUP_CONV_OP = "kda_verify_ring_kgroup_conv"
 _CHUNK_CONV_OP = "kda_chunk_conv"
+_GATE_UP_OP = "kda_gate_up"
 _FUSED_HEAD_DIM = 128
 """Key and value head width the fused verify ops are compiled for."""
 _FUSED_CONV_TAPS = 4
@@ -1446,6 +1449,10 @@ _FUSED_CONV_TAPS = 4
 _CHUNK_CONV_VEC = 2
 """Adjacent channels a lane of the ``kda_chunk_conv`` kernel owns. q, k and
 v each span a multiple of it, so no lane's channels straddle two of them."""
+
+_GATE_UP_BLOCK_COLUMNS = 128
+"""Gate columns one ``kda_gate_up`` CTA writes; a gate's width is a
+multiple of it."""
 
 
 def _check_conv_shapes(
@@ -1841,6 +1848,99 @@ def kda_verify_ring_kgroup_conv(
         ops.squeeze(results[0].tensor, 0),
         cast(TensorValue, results[1]),
     )
+
+
+def kda_gate_up_servable(head_dim: int, dtype: DType) -> bool:
+    """Returns whether a layer's gate up-projections can take :func:`kda_gate_up`.
+
+    The op runs tensor-core tiles on NVIDIA for bf16 projections of rank
+    128, in a build that ships the closed-source kernels. Call this while a
+    graph is being built: it reads that graph's kernel library.
+
+    Args:
+        head_dim: The projections' low rank, the KDA head width.
+        dtype: Dtype of the down projections and the up-projection weights.
+
+    Returns:
+        ``True`` when the op accepts this layer's gates.
+    """
+    return (
+        accelerator_api() == "cuda"
+        and head_dim == _FUSED_HEAD_DIM
+        and dtype == DType.bfloat16
+        and _GATE_UP_OP in Graph.current._kernel_library
+    )
+
+
+def kda_gate_up(
+    f_down: TensorValue,
+    g_down: TensorValue,
+    f_up: TensorValue,
+    g_up: TensorValue,
+) -> tuple[TensorValue, TensorValue]:
+    """Runs a KDA layer's forget-gate and output-gate up-projections as one op.
+
+    Computes ``(f_down @ f_up.T).cast(float32)`` and
+    ``sigmoid((g_down @ g_up.T).cast(float32))`` from bf16 matmul outputs,
+    as two linear layers and their fused epilogues compute them. A verify's
+    few tokens take one tensor-core launch, whose sums may differ from the
+    matmuls' in bf16's last bit; more tokens take the matmuls.
+
+    The contract is :func:`kda_gate_up_servable`'s: bf16 operands of rank
+    128, and gates whose width is a static multiple of 128.
+
+    Args:
+        f_down: ``[total_tokens, rank]`` forget-gate down projection.
+        g_down: ``[total_tokens, rank]`` output-gate down projection.
+        f_up: ``[columns, rank]`` forget-gate up-projection weight.
+        g_up: ``[columns, rank]`` output-gate up-projection weight.
+
+    Returns:
+        The raw forget gate and the output gate after its sigmoid, each
+        ``[total_tokens, columns]`` float32.
+
+    Raises:
+        ValueError: If the dtypes, ranks or extents fall outside the contract.
+    """
+    _check_dtype(
+        DType.bfloat16, f_down=f_down, g_down=g_down, f_up=f_up, g_up=g_up
+    )
+    _check_rank(2, f_down=f_down, g_down=g_down, f_up=f_up, g_up=g_up)
+    total_tokens, rank = f_down.shape
+    columns = f_up.shape[0]
+    _check_same_dim(
+        "the token axis", f_down=total_tokens, g_down=g_down.shape[0]
+    )
+    _check_same_dim(
+        "the low rank",
+        f_down=rank,
+        g_down=g_down.shape[1],
+        f_up=f_up.shape[1],
+        g_up=g_up.shape[1],
+    )
+    _check_same_dim("the gate width", f_up=columns, g_up=g_up.shape[0])
+    if rank != StaticDim(_FUSED_HEAD_DIM):
+        raise ValueError(
+            f"{_GATE_UP_OP} is compiled for a rank of {_FUSED_HEAD_DIM}, got"
+            f" {rank}"
+        )
+    if (
+        not isinstance(columns, StaticDim)
+        or int(columns) % _GATE_UP_BLOCK_COLUMNS != 0
+    ):
+        raise ValueError(
+            f"{_GATE_UP_OP} takes gates of a static width that is a multiple"
+            f" of {_GATE_UP_BLOCK_COLUMNS}, got {columns}"
+        )
+    device = f_down.device
+    gate_type = TensorType(DType.float32, [total_tokens, columns], device)
+    raw_gate, norm_gate = ops.custom(
+        _GATE_UP_OP,
+        device,
+        [f_down, g_down, f_up, g_up],
+        [gate_type, gate_type],
+    )
+    return raw_gate.tensor, norm_gate.tensor
 
 
 def _check_verify_ring_conv(
