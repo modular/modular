@@ -278,7 +278,7 @@ struct _PeerState(Movable):
     var device_count: Int
     var enabled: List[Bool]
     # Releasing the last ref resets the CUDA primary context and its peer grant.
-    var contexts: List[Optional[Context[default_accelerator()]]]
+    var contexts: List[Optional[Context.Unknown]]
 
     def __init__(out self, device_count: Int):
         self.lock = BlockingSpinLock()
@@ -287,24 +287,20 @@ struct _PeerState(Movable):
         self.enabled = List[Bool](
             length=device_count * device_count, fill=False
         )
-        self.contexts = List[Optional[Context[default_accelerator()]]](
+        self.contexts = List[Optional[Context.Unknown]](
             length=device_count, fill=None
         )
 
-    def retain(
-        mut self,
-        device_id: Int,
-        context: Context[default_accelerator()],
-    ):
+    def retain(mut self, device_id: Int, context: Context[_]):
         if not self.contexts[device_id]:
-            self.contexts[device_id] = context
+            self.contexts[device_id] = context.into_unknown_target()
 
     def record_enabled(
         mut self,
         src: Int,
-        src_context: Context[default_accelerator()],
+        src_context: Context[_],
         dst: Int,
-        dst_context: Context[default_accelerator()],
+        dst_context: Context[_],
     ):
         """Records a granted `src` -> `dst` pair. Call with `lock` held."""
         self.retain(src, src_context)
