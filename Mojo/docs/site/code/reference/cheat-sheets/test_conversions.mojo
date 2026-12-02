@@ -358,7 +358,7 @@ def test_dict() raises:
     var d = Dict[Int, String]()
     d[1] = "one"  # fill with d[k] = v
     d[2] = "two"
-    assert_equal(d.setdefault(3, "three"), "three")  # insert-if-absent
+    assert_equal(d.get_or_insert(3, "three"), "three")  # insert-if-absent
     assert_true(d.get(1))  # Optional[V]
     assert_false(d.get(99))
     assert_true(1 in d)
@@ -366,7 +366,7 @@ def test_dict() raises:
     with assert_raises():
         _ = d.pop(2)  # already removed
     assert_equal(len(List(d.values())), 2)  # materialize the iterator
-    ref slot = d.setdefault(4, "four")  # a ref into the Dict
+    ref slot = d.get_or_insert(4, "four")  # a ref into the Dict
     slot = "FOUR"
     assert_equal(d[4], "FOUR")
     assert_equal(d.find(1).value(), "one")  # find is Optional[V] too

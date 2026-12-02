@@ -493,6 +493,9 @@ This version is still a work in progress.
 - `ImmutAnyOrigin` is deprecated. Use `ImmAnyOrigin` instead, which matches
   the `Imm` prefix of the other immutable origin aliases.
 
+- `Dict.setdefault()` is renamed to `Dict.get_or_insert()`, which says what
+  it does. `setdefault()` remains as a deprecated alias.
+
 - `Span` now conforms to `Equatable` when its element type does.
 
 - `stdin`, `stdout`, and `stderr` are now `BorrowedFileDescriptor` values,

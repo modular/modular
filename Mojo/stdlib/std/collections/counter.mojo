@@ -131,7 +131,7 @@ struct Counter[
         """
         self._data = Dict[Self.V, Int, Self.H]()
         for item in values:
-            self._data.setdefault(item.copy(), 0) += 1
+            self._data.get_or_insert(item.copy(), 0) += 1
 
     def __init__[
         IterableType: Iterable,
@@ -170,7 +170,7 @@ struct Counter[
         for var value in iterable:
             # TODO(MOCO-4355): Drop `rebind_var` once the `where` clause's
             # `Element == Self.V` equality is applied when checking the body.
-            self._data.setdefault(rebind_var[Self.V](value^), 0) += 1
+            self._data.get_or_insert(rebind_var[Self.V](value^), 0) += 1
 
     @staticmethod
     def fromkeys(keys: List[Self.V], value: Int) -> Self:
@@ -989,7 +989,7 @@ struct Counter[
         ```
         """
         for item in other.items():
-            self._data.setdefault(item.key.copy(), 0) += item.value
+            self._data.get_or_insert(item.key.copy(), 0) += item.value
 
     def subtract(mut self, other: Self):
         """Subtract counts. Both inputs and outputs may be zero or negative.
@@ -1010,7 +1010,7 @@ struct Counter[
         ```
         """
         for item in other.items():
-            self._data.setdefault(item.key.copy(), 0) -= item.value
+            self._data.get_or_insert(item.key.copy(), 0) -= item.value
 
 
 struct CountTuple[V: KeyElement & Copyable & Deinitable](Comparable, Copyable):
