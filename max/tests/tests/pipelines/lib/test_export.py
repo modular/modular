@@ -1580,6 +1580,32 @@ def _mha(num_layers: int, window_size: int | None = None) -> MHAKVCacheParams:
     )
 
 
+def test_a_request_private_window_records_its_leaf_private(
+    tmp_path: Path,
+) -> None:
+    window = replace(_mha(2, window_size=256), request_private=True)
+    layout = pipeline_kv_cache(
+        MultiKVCacheParams.from_params({"swa": window, "full": _mha(2)})
+    )
+    assert [
+        (leaf.group, leaf.request_private)
+        for cache in layout.caches
+        for leaf in cache.leaves
+    ] == [("sliding_window", True), ("full", False)]
+    dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
+    caches = json.loads((dest / "artifact.json").read_text())["kv_cache"][
+        "caches"
+    ]
+    flags = [cache["leaves"][0].get("request_private") for cache in caches]
+    assert flags == [True, None]
+    assert deserialize(dest).kv_cache == layout
+
+
+def test_only_a_window_cache_is_request_private() -> None:
+    with pytest.raises(ValueError, match="Only a window cache"):
+        replace(_mha(2), request_private=True)
+
+
 def test_mha_graph_geometry_survives_export(tmp_path: Path) -> None:
     legacy = _mha(1)
     draft = replace(legacy, num_q_heads=128, attention_mask_window=2048)

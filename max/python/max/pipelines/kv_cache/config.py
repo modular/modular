@@ -470,6 +470,7 @@ class KVCacheConfig(ConfigModel):
         scratch: bool = False,
         v_head_dim: int | None = None,
         *,
+        request_private: bool = False,
         mha_num_q_heads: int | None = None,
         mha_attention_mask_window: int | None = None,
     ) -> KVCacheParams:
@@ -526,6 +527,9 @@ class KVCacheConfig(ConfigModel):
             v_head_dim: Dimension of each value head, when it differs from
                 ``head_dim``. Defaults to ``None``, the same as ``head_dim``.
                 See :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.v_head_dim`.
+            request_private: Whether a prefix hit rebuilds the window cache's
+                pages instead of sharing them (see
+                :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.request_private`).
 
         Returns:
             The constructed KV cache parameters.
@@ -557,6 +561,7 @@ class KVCacheConfig(ConfigModel):
             stride_alignment=stride_alignment,
             scratch=scratch,
             v_head_dim=v_head_dim,
+            request_private=request_private,
         )
         if is_mla:
             if num_q_heads is None:

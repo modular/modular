@@ -1696,6 +1696,17 @@ class KVCacheParams(KVCacheParamInterface):
     """Whether the cache is one block a request, kept until release and never
     published. Excludes :attr:`window_size`."""
 
+    request_private: bool = False
+    """Whether a prefix hit rebuilds this window cache's pages instead of
+    sharing them: the engine replays up to :attr:`window_size` tokens below
+    the hit into fresh pages, bounding the graph's window reads and its
+    writes to shared caches with the request's ``window_start`` and
+    ``write_floor`` inputs. Needs :attr:`window_size`.
+
+    A pipeline artifact records it for the Mach engine. MAX's own KV manager
+    shares every window's pages, so a model that sets it serves with prefix
+    caching off there."""
+
     v_head_dim: int | None = None
     """Dimensionality of each value head.
 
@@ -1745,6 +1756,9 @@ class KVCacheParams(KVCacheParamInterface):
 
         if self.scratch and self.window_size is not None:
             raise ValueError("A scratch cache has no window size.")
+
+        if self.request_private and self.window_size is None:
+            raise ValueError("Only a window cache can be request-private.")
 
         if (cp := self.context_parallel) is not None:
             tp = self.n_devices // self.data_parallel_degree

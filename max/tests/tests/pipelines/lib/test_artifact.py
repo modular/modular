@@ -1268,6 +1268,19 @@ def test_compressed_scratch_and_windowed_mla_caches_round_trip(
     assert deserialize(dest).kv_cache == layout
 
 
+def test_a_leaf_that_shares_its_pages_omits_request_private(
+    tmp_path: Path,
+) -> None:
+    dest = serialize(ModelArtifact(kv_cache=KV_CACHE), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert not any(
+        "request_private" in leaf
+        for cache in sections["kv_cache"]["caches"]
+        for leaf in cache["leaves"]
+    )
+    assert deserialize(dest).kv_cache == KV_CACHE
+
+
 def test_another_format_version_is_refused(tmp_path: Path) -> None:
     dest = serialize(ModelArtifact(kv_cache=KV_CACHE), tmp_path / "a")
     metadata = json.loads((dest / "metadata.json").read_text())

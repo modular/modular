@@ -953,8 +953,11 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
             yield from _caches(child, f"{path}.{key}" if path else key)
         return
     # A tree passes each child its path as the prefix of its leaf ids.
+    request_private = (
+        isinstance(params, KVCacheParams) and params.request_private
+    )
     leaves = tuple(
-        _pool_leaf(region)
+        _pool_leaf(region, request_private=request_private)
         for region in params.leaves(f"{path}." if path else "").values()
     )
     # Exact types: MSA subclasses MHA, and a subclass this function doesn't
@@ -1029,14 +1032,17 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
         )
 
 
-def _pool_leaf(region: KVLeafRegion) -> KVPoolLeaf:
+def _pool_leaf(region: KVLeafRegion, *, request_private: bool) -> KVPoolLeaf:
     group = region.group_id
+    window = group.is_sliding_window()
     return KVPoolLeaf(
         leaf_id=region.leaf_id,
         group=group.type,
-        window_size=group.window_size if group.is_sliding_window() else None,
+        window_size=group.window_size if window else None,
         bytes_per_page=region.bytes_per_page,
         stride_alignment=region.stride_alignment,
+        # Only window pages can rebuild by replaying the window.
+        request_private=request_private and window,
     )
 
 
