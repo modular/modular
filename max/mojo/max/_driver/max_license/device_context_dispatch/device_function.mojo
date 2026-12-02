@@ -133,7 +133,7 @@ struct _DeviceFunctionInner(Movable):
     """
 
     var _func_handle: FunctionHandle
-    var _context: ArcPointer[Context[get_device_spec[0]()]]
+    var _context: Context[get_device_spec[0]()]
 
 
 @fieldwise_init

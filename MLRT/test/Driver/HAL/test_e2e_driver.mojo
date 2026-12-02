@@ -294,7 +294,7 @@ def main() raises:
         raise Error(e)
     print("Device", device[]._core[].id, "OK")
 
-    var ctx: ArcPointer[Context[get_device_spec[0]()]]
+    var ctx: Context[get_device_spec[0]()]
     try:
         ctx = device[].get_context()
     except e:

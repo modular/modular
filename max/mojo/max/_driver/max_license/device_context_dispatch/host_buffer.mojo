@@ -40,7 +40,7 @@ struct _HostBufferInner(Movable):
     """
 
     var _buffer: Buffer[get_device_spec[0]()]
-    var _context: ArcPointer[Context[get_device_spec[0]()]]
+    var _context: Context[get_device_spec[0]()]
     var _host_ptr: Pointer[UInt8, MutUntrackedOrigin]
     # For sub-buffer views: keeps the parent allocation alive for the view's
     # lifetime. A view's `_buffer` is a non-owning wrapper over the parent's

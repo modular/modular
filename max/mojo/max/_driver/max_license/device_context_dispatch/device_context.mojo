@@ -279,7 +279,7 @@ struct _PeerState(Movable):
     var device_count: Int
     var enabled: List[Bool]
     # Releasing the last ref resets the CUDA primary context and its peer grant.
-    var contexts: List[Optional[ArcPointer[Context[get_device_spec[0]()]]]]
+    var contexts: List[Optional[Context[get_device_spec[0]()]]]
 
     def __init__(out self, device_count: Int):
         self.lock = BlockingSpinLock()
@@ -288,14 +288,14 @@ struct _PeerState(Movable):
         self.enabled = List[Bool](
             length=device_count * device_count, fill=False
         )
-        self.contexts = List[
-            Optional[ArcPointer[Context[get_device_spec[0]()]]]
-        ](length=device_count, fill=None)
+        self.contexts = List[Optional[Context[get_device_spec[0]()]]](
+            length=device_count, fill=None
+        )
 
     def retain(
         mut self,
         device_id: Int,
-        context: ArcPointer[Context[get_device_spec[0]()]],
+        context: Context[get_device_spec[0]()],
     ):
         if not self.contexts[device_id]:
             self.contexts[device_id] = context
@@ -303,9 +303,9 @@ struct _PeerState(Movable):
     def record_enabled(
         mut self,
         src: Int,
-        src_context: ArcPointer[Context[get_device_spec[0]()]],
+        src_context: Context[get_device_spec[0]()],
         dst: Int,
-        dst_context: ArcPointer[Context[get_device_spec[0]()]],
+        dst_context: Context[get_device_spec[0]()],
     ):
         """Records a granted `src` -> `dst` pair. Call with `lock` held."""
         self.retain(src, src_context)
@@ -390,7 +390,7 @@ def _check_device_to_device_copy[
         )
     var src_context = src_buf._inner[]._buffer._context
     if src_context[].device_id() != ctx._device[]._core[].id and not (
-        src_context[]._core._raw is ctx._context[]._core._raw
+        src_context[]._core[]._raw is ctx._context[]._core[]._raw
     ):
         raise Error(
             "enqueue_copy source is on another driver; cross-device"
@@ -412,7 +412,7 @@ def _enqueue_copy_device_to_device[
         ctx._stream[].copy_intra_device(dst_view, src_view)
     else:
         ctx._stream[].copy_inter_device(
-            dst_view, src_view, src_context[]._core._handle
+            dst_view, src_view, src_context[]._core[]._handle
         )
 
 
@@ -452,7 +452,7 @@ struct _HALDeviceContext[target: CompilationTarget = default_accelerator()](
 
     var _driver: ArcPointer[Driver]
     var _device: _HALDevice[Self.device_spec]
-    var _context: ArcPointer[Context[Self.device_spec]]
+    var _context: Context[Self.device_spec]
     var _stream: ArcPointer[Stream[Self.device_spec]]
 
 
@@ -3479,7 +3479,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             var state = _PEER_STATE.get_or_create_ptr()
             if state[].all_enabled.load() != 0:
                 return
-            var contexts = List[ArcPointer[Context[device_spec]]]()
+            var contexts = List[Context[device_spec]]()
             for i in range(count):
                 # Matches `__init__`'s lookup, so the contexts are shared.
                 var device = driver[].get_device_dynamic[0](Int64(i))

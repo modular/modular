@@ -171,10 +171,8 @@ struct Device[target: CompilationTarget](
         """
         return self._extensions[]
 
-    def get_context(
-        self,
-    ) raises HALError -> ArcPointer[Context[Self.target]]:
-        return Context[Self.target]._create(self)
+    def get_context(self) raises HALError -> Context[Self.target]:
+        return Context[Self.target](self)
 
     def get_attribute(self, attribute: Int32) raises HALError -> Int32:
         """Queries a numeric device attribute by its CUDA-style ID."""

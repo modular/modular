@@ -159,7 +159,7 @@ def main() raises:
 
     var driver = Driver.create(plugin_spec)
     var device: Device[target] = driver[].get_device[0]()
-    var ctx: ArcPointer[Context[target]] = device[].get_context()
+    var ctx: Context[target] = device[].get_context()
 
     test_content_dedupes_across_buffers(ctx[])
     test_static_and_dynamic_agree(ctx[])

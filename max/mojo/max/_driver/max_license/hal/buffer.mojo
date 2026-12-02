@@ -66,7 +66,7 @@ struct BufferView(Copyable, DeviceMemoryHandle, Movable):
         Raises:
             If the viewed allocation belongs to another context.
         """
-        if self._context_handle != Int(context._core._handle):
+        if self._context_handle != Int(context._core[]._handle):
             raise HALError(
                 STATUS_INVALID_ARG,
                 message=(
@@ -120,7 +120,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     # to drive an auto-freeing destructor. Either give Buffer a destructor or
     # document it as a non-owning view and remove `Movable`.
     var _core: _BufferCore
-    var _context: ArcPointer[Context[Self.target]]
+    var _context: Context[Self.target]
 
     # ===-------------------------------------------------------------------===#
     # Methods
@@ -129,7 +129,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     def extensions(
         imm self,
     ) -> ref[
-        ImmOrigin(origin_of(self._context[]._device[]._extensions))
+        ImmOrigin(origin_of(self._context[]._extensions))
     ] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
@@ -146,7 +146,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
             self._core._handle,
             0,
             self._core.byte_size,
-            context_handle=Int(self._context[]._core._handle),
+            context_handle=Int(self._context[]._core[]._handle),
         )
 
     def view(self, *, byte_offset: UInt64, byte_size: UInt64) -> BufferView:
@@ -159,12 +159,12 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
             self._core._handle,
             byte_offset,
             byte_size,
-            context_handle=Int(self._context[]._core._handle),
+            context_handle=Int(self._context[]._core[]._handle),
         )
 
     def _device_id(self) -> Int64:
         """Returns the runtime id of the device this buffer resides on."""
-        return self._context[]._device[]._core[].id
+        return self._context[]._core[]._device[].id
 
     def memory_view[
         context_target: CompilationTarget

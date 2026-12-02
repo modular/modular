@@ -80,7 +80,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
 
     var _handle: QueueHandle
     var _raw: ArcPointer[RawDriver]
-    var _context: ArcPointer[Context[Self.target]]
+    var _context: Context[Self.target]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -97,14 +97,15 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         out self: Queue[Self.target],
         ref context: Context[Self.target],
     ) raises HALError:
-        self._context = context._self_ref.try_upgrade().value()
-        self._raw = context._core._raw
+        self._context = context
+        self._raw = context._core[]._raw
 
-        ref raw = context._core._raw[]
+        ref raw = context._core[]._raw[]
 
         var queue_handle_uninit = MaybeUninit[QueueHandle]()
         var status = raw._raw.base.queue_create.get()(
-            context._core._handle, OutParam[QueueHandle](to=queue_handle_uninit)
+            context._core[]._handle,
+            OutParam[QueueHandle](to=queue_handle_uninit),
         )
 
         if status != STATUS_SUCCESS:
@@ -129,7 +130,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
     def extensions(
         imm self,
     ) -> ref[
-        ImmOrigin(origin_of(self._context[]._device[]._extensions))
+        ImmOrigin(origin_of(self._context[]._extensions))
     ] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
@@ -691,7 +692,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         _enqueue_copy(
             self._raw,
             self._handle,
-            self._context[]._device[]._core[].id,
+            self._context[]._core[]._device[].id,
             dst=dst,
             src=src,
         )
@@ -711,12 +712,12 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 enable host-side `synchronize()` / `is_ready()` calls.
         """
         var event_handle = self._raw[].create_event(
-            self._context[]._core._handle, flags
+            self._context[]._core[]._handle, flags
         )
         event = Event[flags](
             _EventInner(
                 _handle=event_handle,
-                _context_handle=self._context[]._core._handle,
+                _context_handle=self._context[]._core[]._handle,
                 _raw=self._raw,
             )
         )
