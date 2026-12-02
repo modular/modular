@@ -71,7 +71,7 @@ def test_mach_video_session_routes_sampled_payload_to_responses(
         image_guidance_scale=4.0,
         num_frames=81,
     )
-    session = _build_session(args)
+    session = _build_session(args, server_liveness=None)
     assert session.endpoint == "/v1/responses"
     assert session.api_url == "http://localhost:8000/v1/responses"
     driver_class = get_request_driver_class(session.api_url, task=task)

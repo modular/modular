@@ -1346,7 +1346,7 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     server_ready_timeout_s: int = Field(
         default=0,
-        description="Maximum seconds to wait for the server to become ready (HTTP-poll) after sample generation finishes.",
+        description="Maximum seconds to wait for the server to become ready (HTTP-poll). The wait comes before sampling when the server's context limit is not yet known, and after it otherwise.",
     )
 
     log_dir: str | None = Field(

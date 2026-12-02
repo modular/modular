@@ -326,6 +326,12 @@ def test_benchmark_dataset_from_flags_nonexistent_path(
     mock_exists.assert_called_once_with("/nonexistent/path.json")
 
 
+def test_local_dataset_without_a_path_names_the_flag() -> None:
+    """A dataset that reads a local file asks for --dataset-path."""
+    with pytest.raises(ValueError, match=r"'local-image'.*--dataset-path"):
+        BenchmarkDataset.from_flags(dataset_name="local-image")
+
+
 @pytest.mark.parametrize(
     "dataset_name",
     [
