@@ -496,9 +496,13 @@ def MojoHAL_DeviceContext_maxAllocationSize(
     try:
         var hal_ctx = ctx[].unwrap_hal()
         ref device = hal_ctx._device[]
-        var size = device._core._raw[].get_optional_device_property[
-            "max_allocation_size", UInt64
-        ](device._core._handle)
+        var size = (
+            device._core[]
+            ._raw[]
+            .get_optional_device_property["max_allocation_size", UInt64](
+                device._core[]._handle
+            )
+        )
         out_has_limit[] = Bool(size)
         out_size[] = size.or_else(0)
         return None
@@ -555,7 +559,7 @@ def MojoHAL_DeviceContext_getApi(
 @export
 def MojoHAL_DeviceContext_id(ctx: _DeviceContextBoxPtr) abi("C") -> Int64:
     # Field read, bypassing `id()` (which raises only for signature parity).
-    return ctx[].unwrap_hal()._device[]._core.id
+    return ctx[].unwrap_hal()._device[]._core[].id
 
 
 @export

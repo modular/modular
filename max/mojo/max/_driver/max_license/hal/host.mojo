@@ -71,9 +71,7 @@ struct Host(not Copyable, Movable):
 
     def accelerator(
         self, id: Int64
-    ) raises HALError -> ArcPointer[
-        Device[get_device_spec[_first_accelerator()]()]
-    ]:
+    ) raises HALError -> Device[get_device_spec[_first_accelerator()]()]:
         if id < 0 or id >= self.accelerator_count():
             raise HALError(STATUS_INVALID_ARG, message="Invalid accelerator ID")
         return self.driver(0)[].get_device_dynamic(id)

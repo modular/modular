@@ -287,12 +287,12 @@ def main() raises:
     print("Driver:", driver[].name())
     print("Devices:", driver[].device_count())
 
-    var device: ArcPointer[Device[get_device_spec[0]()]]
+    var device: Device[get_device_spec[0]()]
     try:
         device = driver[].get_device[0]()
     except e:
         raise Error(e)
-    print("Device", device[]._core.id, "OK")
+    print("Device", device[]._core[].id, "OK")
 
     var ctx: ArcPointer[Context[get_device_spec[0]()]]
     try:

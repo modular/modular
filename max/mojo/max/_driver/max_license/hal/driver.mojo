@@ -96,14 +96,14 @@ struct Driver(Deinitable, Movable):
 
     def get_device[
         id: Int64
-    ](self) raises HALError -> ArcPointer[Device[get_device_spec[id]()]]:
+    ](self) raises HALError -> Device[get_device_spec[id]()]:
         """Retrieve a device by ID."""
         return self.get_device_dynamic[id](id)
 
     def get_device_dynamic[
         static_id: Int64 = _first_accelerator()
-    ](self, dynamic_id: Int64) raises HALError -> ArcPointer[
-        Device[get_device_spec[static_id]()]
+    ](self, dynamic_id: Int64) raises HALError -> Device[
+        get_device_spec[static_id]()
     ]:
         """
         Allows type-erased contexts to retrieve devices by a dynamic ID by assuming
@@ -116,4 +116,4 @@ struct Driver(Deinitable, Movable):
             dynamic_id: The ID to assume for runtime execution, regardless of the value of static_id.
         """
 
-        return Device[get_device_spec[static_id]()]._create(self, dynamic_id)
+        return Device[get_device_spec[static_id]()](self, dynamic_id)

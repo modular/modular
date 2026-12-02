@@ -130,7 +130,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
     # ===-------------------------------------------------------------------===#
 
     var _handle: ContextHandle
-    var _device: ArcPointer[Device[Self.target]]
+    var _device: Device[Self.target]
     var _raw: ArcPointer[RawDriver]
     var _self_ref: WeakPointer[Self]
 
@@ -161,8 +161,8 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         out self: Self,
         ref device: Device[Self.target],
     ) raises HALError:
-        self._device = device._self_ref.try_upgrade().value()
-        self._raw = device._core._raw
+        self._device = device
+        self._raw = device._core[]._raw
         self._self_ref = WeakPointer[Self]()
         # `{}` would use the dict-literal constructor, which brings in the
         # insert and resize code for every module that makes a context.
@@ -175,7 +175,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
 
         var context_handle_uninit = MaybeUninit[ContextHandle]()
         var status = raw._raw.base.context_create.get()(
-            device._core._handle,
+            device._core[]._handle,
             OutParam[ContextHandle](to=context_handle_uninit),
         )
 
@@ -263,7 +263,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
 
     def device_id(self) -> Int64:
         """Returns the id of the device this context is bound to."""
-        return self._device[]._core.id
+        return self._device[]._core[].id
 
     def raw_driver(self) -> ArcPointer[RawDriver]:
         """Returns the raw driver backing this context, for extension calls."""

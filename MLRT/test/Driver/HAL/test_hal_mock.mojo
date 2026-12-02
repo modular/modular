@@ -117,7 +117,7 @@ def test_driver_device_enumeration() raises:
         device_count = Int(driver[].device_count())
         for i in range(device_count):
             var device = driver[].get_device_dynamic(Int64(i))
-            if Int(device[]._core.id) != i:
+            if Int(device[]._core[].id) != i:
                 ok = False
     except e:
         raise Error(String(e))
@@ -258,8 +258,8 @@ def test_dense_arg_packer_refuses_other_context() raises:
     # context comes from a second device with the same spec.
     var driver = Driver.create(_get_plugin_spec())
     comptime target = get_device_spec[Int64(0)]()
-    var device = Device[target]._create(driver[], Int64(0))
-    var other_device = Device[target]._create(driver[], Int64(1))
+    var device = Device[target](driver[], Int64(0))
+    var other_device = Device[target](driver[], Int64(1))
     var ctx = device[].get_context()
     var other = other_device[].get_context()
     var buf = ctx[].alloc_sync(64)
@@ -668,8 +668,8 @@ def test_unified_copy_inter_device_on_queue() raises:
     # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
     comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()
@@ -711,8 +711,8 @@ def test_unified_copy_inter_device_free_function() raises:
     # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
     comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()
@@ -753,8 +753,8 @@ def test_unified_copy_inter_device_dst_not_on_queue_raises() raises:
     # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
     comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()  # device 0
@@ -780,8 +780,8 @@ def test_unified_copy_pinned_cross_device() raises:
     """
     var driver = Driver.create(_get_plugin_spec())
     comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
 
@@ -815,8 +815,8 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
     """
     var driver = Driver.create(_get_plugin_spec())
     comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue1 = ctx1[].create_queue()  # device 1

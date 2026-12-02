@@ -30,7 +30,6 @@ from std.memory import (
     ArcPointer,
     MaybeUninit,
 )
-from std.memory.arc_pointer import WeakPointer
 
 from max.gpu.host.info import default_accelerator
 
@@ -68,11 +67,15 @@ struct _DeviceCore(Movable):
 
 
 @fieldwise_init
-struct Device[target: CompilationTarget](Deinitable, Movable):
+struct Device[target: CompilationTarget](
+    Deinitable, ImplicitlyCopyable, RegisterPassable
+):
     """A device retrieved from a Driver.
 
     Does not own the device handle — the plugin manages device lifetime
     internally. The Device is only valid while the parent Driver is alive.
+
+    Copies of a `Device` share its state and its extension set.
 
     Parameters:
         target: The compilation target of this device.
@@ -90,25 +93,17 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
     # Fields
     # ===-------------------------------------------------------------------===#
 
-    var _core: _DeviceCore
-    var _self_ref: WeakPointer[Self]
+    var _core: ArcPointer[_DeviceCore]
 
     # SAFETY: this field is immutably shared across the HAL
     # object graph, and must not be mutated without
     # universal synchronization over an internally mutable
     # member or member set.
-    var _extensions: Self.Extensions
+    var _extensions: ArcPointer[Self.Extensions]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
-
-    @staticmethod
-    def _create(
-        out _self: ArcPointer[Self], driver: Driver, id: Int64
-    ) raises HALError:
-        _self = ArcPointer(Self(driver, id))
-        _self[]._self_ref = WeakPointer(downgrade=_self)
 
     @doc_hidden
     def __init__(
@@ -125,8 +120,8 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
 
         ref raw = driver._raw[]
 
-        self._extensions = Self.Extensions(
-            raw._raw._lib.borrow(), raw._raw.so_path
+        self._extensions = ArcPointer(
+            Self.Extensions(raw._raw._lib.borrow(), raw._raw.so_path)
         )
 
         var device_handle = MaybeUninit[DeviceHandle]()
@@ -142,17 +137,28 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
                 message=String(t"failed to get device {id}: {err.message}"),
             )
 
-        self._core = _DeviceCore(
-            _handle=device_handle.unsafe_assume_init(),
-            _driver=driver._self_ref.try_upgrade().value(),
-            _raw=driver._raw,
-            id=id,
+        self._core = ArcPointer(
+            _DeviceCore(
+                _handle=device_handle.unsafe_assume_init(),
+                _driver=driver._self_ref.try_upgrade().value(),
+                _raw=driver._raw,
+                id=id,
+            )
         )
-        self._self_ref = WeakPointer[Self]()
 
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
+
+    # TODO(DRIV-820): Remove once callers drop the `[]` they used when they
+    # held an `ArcPointer[Device]`.
+    def __getitem__(ref self) -> ref[self] Self:
+        """Returns this device.
+
+        Returns:
+            A reference to `self`.
+        """
+        return self
 
     def extensions(
         imm self,
@@ -163,7 +169,7 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
         Returns:
             An immutable ref to the extension carrier.
         """
-        return self._extensions
+        return self._extensions[]
 
     def get_context(
         self,
@@ -172,8 +178,10 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
 
     def get_attribute(self, attribute: Int32) raises HALError -> Int32:
         """Queries a numeric device attribute by its CUDA-style ID."""
-        return self._core._raw[].get_device_attribute(
-            self._core._handle, attribute
+        return (
+            self._core[]
+            ._raw[]
+            .get_device_attribute(self._core[]._handle, attribute)
         )
 
     def handle[
@@ -181,7 +189,7 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
     ](ref[origin] self) -> Pointer[DeviceHandle.T, origin]:
         """Returns the raw device handle, tying its origin back to `self`.
 
-        Accessing `self._core._handle` directly hands out a `DeviceHandle` whose
+        Accessing `self._core[]._handle` directly hands out a `DeviceHandle` whose
         origin is untracked, so it keeps nothing alive.
 
         Parameters:
@@ -191,42 +199,56 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
         Returns:
             The device handle carrying `self`'s origin.
         """
-        return self._core._handle.unsafe_mut_cast[
-            origin.mut
-        ]().unsafe_origin_cast[origin]()
+        return (
+            self._core[]
+            ._handle.unsafe_mut_cast[origin.mut]()
+            .unsafe_origin_cast[origin]()
+        )
 
     def raw_driver(self) -> ArcPointer[RawDriver]:
         """Returns the raw driver backing this device, for extension calls."""
-        return self._core._raw
+        return self._core[]._raw
 
     def get_dlpack_device(
         self, pinned: Bool
     ) raises HALError -> M_driver_dlpack_device:
         """Returns the DLPack `(device_type, device_id)` for this device."""
         if pinned:
-            return self._core._raw[].get_device_property[
-                "dlpack_device_pinned", M_driver_dlpack_device
-            ](self._core._handle)
-        return self._core._raw[].get_device_property[
-            "dlpack_device", M_driver_dlpack_device
-        ](self._core._handle)
+            return (
+                self._core[]
+                ._raw[]
+                .get_device_property[
+                    "dlpack_device_pinned", M_driver_dlpack_device
+                ](self._core[]._handle)
+            )
+        return (
+            self._core[]
+            ._raw[]
+            .get_device_property["dlpack_device", M_driver_dlpack_device](
+                self._core[]._handle
+            )
+        )
 
     def is_host_unified(self) raises HALError -> Bool:
         """Whether this device and the host draw from one physical memory pool.
         """
         return (
-            self._core._raw[].get_device_property["host_unified", Int64](
-                self._core._handle
-            )
+            self._core[]
+            ._raw[]
+            .get_device_property["host_unified", Int64](self._core[]._handle)
             != 0
         )
 
     def max_queues_per_context(self) raises HALError -> Optional[Int]:
         """Returns the most queues one context on this device can hold at once,
         or `None` when the plugin sets no limit."""
-        var maybe_limit = self._core._raw[].get_optional_device_property[
-            "max_queues_per_context", Int64
-        ](self._core._handle)
+        var maybe_limit = (
+            self._core[]
+            ._raw[]
+            .get_optional_device_property["max_queues_per_context", Int64](
+                self._core[]._handle
+            )
+        )
         guard case .some(limit) = maybe_limit else:
             return None
         return Int(limit)
@@ -234,9 +256,13 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
     def max_contexts_per_device(self) raises HALError -> Optional[Int]:
         """Returns the most contexts this device can hold at once, or `None`
         when the plugin sets no limit."""
-        var maybe_limit = self._core._raw[].get_optional_device_property[
-            "max_contexts_per_device", Int64
-        ](self._core._handle)
+        var maybe_limit = (
+            self._core[]
+            ._raw[]
+            .get_optional_device_property["max_contexts_per_device", Int64](
+                self._core[]._handle
+            )
+        )
         guard case .some(limit) = maybe_limit else:
             return None
         return Int(limit)
@@ -245,8 +271,8 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
         """Queries the device's human-readable name."""
         var buf = Array[Int8, _DEVICE_PROPERTY_MAX_LEN](fill=0)
         var buf_ptr: Pointer[Int8, origin_of(buf)] = buf.unsafe_ptr()
-        self._core._raw[].get_device_property_string["name"](
-            self._core._handle, buf_ptr
+        self._core[]._raw[].get_device_property_string["name"](
+            self._core[]._handle, buf_ptr
         )
         return String(unsafe_from_utf8_ptr=buf_ptr.unsafe_bitcast[c_char]())
 
@@ -259,7 +285,7 @@ struct Device[target: CompilationTarget](Deinitable, Movable):
         """
         var buf = Array[Int8, _DEVICE_PROPERTY_MAX_LEN](fill=0)
         var buf_ptr: Pointer[Int8, origin_of(buf)] = buf.unsafe_ptr()
-        self._core._raw[].get_device_property_string["arch"](
-            self._core._handle, buf_ptr
+        self._core[]._raw[].get_device_property_string["arch"](
+            self._core[]._handle, buf_ptr
         )
         return String(unsafe_from_utf8_ptr=buf_ptr.unsafe_bitcast[c_char]())

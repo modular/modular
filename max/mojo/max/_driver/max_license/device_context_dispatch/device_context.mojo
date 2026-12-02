@@ -201,7 +201,7 @@ struct _CPUPlugin(Copyable, Movable):
     """The CPU plugin's driver and its device 0."""
 
     var driver: ArcPointer[Driver]
-    var device: ArcPointer[_HALDevice[get_device_spec[0]()]]
+    var device: _HALDevice[get_device_spec[0]()]
 
 
 def _open_cpu_plugin() raises -> _CPUPlugin:
@@ -381,15 +381,15 @@ def _check_device_to_device_copy[
     # Runs before any cross-stream wait, which would hand this plugin
     # another driver's event.
     var dst_device = dst_buf._inner[]._buffer._context[].device_id()
-    if dst_device != ctx._device[]._core.id:
+    if dst_device != ctx._device[]._core[].id:
         raise Error(
             String(
                 t"enqueue_copy destination is on device {dst_device}, not"
-                t" on this context's device {ctx._device[]._core.id}"
+                t" on this context's device {ctx._device[]._core[].id}"
             )
         )
     var src_context = src_buf._inner[]._buffer._context
-    if src_context[].device_id() != ctx._device[]._core.id and not (
+    if src_context[].device_id() != ctx._device[]._core[].id and not (
         src_context[]._raw is ctx._context[]._raw
     ):
         raise Error(
@@ -408,7 +408,7 @@ def _enqueue_copy_device_to_device[
     var src_context = src_buf._inner[]._buffer._context
     var dst_view = dst_buf._inner[]._buffer.view()
     var src_view = src_buf._inner[]._buffer.view()
-    if src_context[].device_id() == ctx._device[]._core.id:
+    if src_context[].device_id() == ctx._device[]._core[].id:
         ctx._stream[].copy_intra_device(dst_view, src_view)
     else:
         ctx._stream[].copy_inter_device(
@@ -451,7 +451,7 @@ struct _HALDeviceContext[target: CompilationTarget = default_accelerator()](
     """
 
     var _driver: ArcPointer[Driver]
-    var _device: ArcPointer[_HALDevice[Self.device_spec]]
+    var _device: _HALDevice[Self.device_spec]
     var _context: ArcPointer[Context[Self.device_spec]]
     var _stream: ArcPointer[Stream[Self.device_spec]]
 
@@ -680,7 +680,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 )
 
             var hal_driver: ArcPointer[Driver]
-            var hal_device: ArcPointer[_HALDevice[get_device_spec[0]()]]
+            var hal_device: _HALDevice[get_device_spec[0]()]
             # `_api_matches_target` above pairs a CPU target with the "cpu" api,
             # so the branch is known at compile time. Choosing it here keeps
             # the accelerator path out of CPU-only code. The CPU branch also
@@ -1556,7 +1556,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 Pointer(to=self._impl)
                 .as_imm()
                 .unsafe_origin_cast[ImmOrigin(origin_of(self))](),
-                self._impl._device[]._core.id,
+                self._impl._device[]._core[].id,
             )
         )
 
@@ -3443,8 +3443,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 self._impl._context[].handle(),
                 peer._impl._context[].handle(),
             )
-            var src = Int(self._impl._device[]._core.id)
-            var dst = Int(peer._impl._device[]._core.id)
+            var src = Int(self._impl._device[]._core[].id)
+            var dst = Int(peer._impl._device[]._core[].id)
             var state = _PEER_STATE.get_or_create_ptr()
             with BlockingScopedLock(state[].lock):
                 state[].record_enabled(
