@@ -57,8 +57,6 @@ struct MetalHALExtensions(
         self._flag_reset = load_optional[RawPluginCompletionFlagReset](
             lib, so_path
         )
-        # TODO(DRIV-352): the Metal plugin does not export the capture group
-        # yet, so this is None and capture raises `STATUS_UNKNOWN_SYMBOL`.
         self._capture = load_optional[RawPluginTraceCapture](lib, so_path)
 
     def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
