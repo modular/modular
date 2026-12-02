@@ -110,6 +110,18 @@ modular_cc_library(
     name = "mojo_common",
     srcs = glob(["**/*.cpp"]),
     hdrs = glob(["**/*.h"]),
+    # OptTable.inc includes these through DRIVER_OPTIONS_PATH.
+    additional_compiler_inputs = [
+        "Build/BuildOptions.inc",
+        "Debug/DebugOptions.inc",
+        "Demangle/DemangleOptions.inc",
+        "Doc/DocOptions.inc",
+        "DriverOptions.inc",
+        "Format/FormatOptions.inc",
+        "Precompile/PrecompileOptions.inc",
+        "REPL/REPLOptions.inc",
+        "Run/RunOptions.inc",
+    ],
     includes = ["."],
     local_defines = ["MOJO_COMPILER_ACCELERATOR_SUPPORT=1"],
     strip_include_prefix = "",
