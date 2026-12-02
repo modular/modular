@@ -132,6 +132,7 @@ Mesh axes
    :template: autosummary/function.rst
 
    ~max.nn.common_layers.mesh_axis.dcp_axis
+   ~max.nn.common_layers.context_parallel.dcp_view
 
 KV cache inputs
 ---------------
