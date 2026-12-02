@@ -1724,6 +1724,84 @@ def test_dict_clear_with() raises:
     assert_equal(d[4], 40)
 
 
+def test_dict_keep_if() raises:
+    var d = Dict[Int, Int]()
+    for i in range(10):
+        d[i] = i * 10
+
+    var visited = List[Int]()
+
+    def keep_even(key: Int, mut value: Int) {mut visited} -> Bool:
+        visited.append(key)
+        value += 1
+        return key % 2 == 0
+
+    d.keep_if(keep_even)
+
+    sort(visited)
+    assert_equal(visited, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    assert_equal(len(d), 5)
+    var keys = List[Int]()
+    for entry in d.items():
+        keys.append(entry.key)
+        assert_equal(entry.value, entry.key * 10 + 1)
+    assert_equal(keys, [0, 2, 4, 6, 8])
+    assert_false(3 in d)
+
+    # Removed slots are reusable and new keys go to the end of the order.
+    d[3] = 3
+    d[100] = 100
+    keys.clear()
+    for key in d:
+        keys.append(key)
+    assert_equal(keys, [0, 2, 4, 6, 8, 3, 100])
+
+
+def test_dict_keep_if_skips_stale_order_entries() raises:
+    # Entries popped before `keep_if` leave stale slots in the order array;
+    # the predicate must not see them.
+    var d = Dict[String, Int]()
+    d["a"] = 1
+    d["b"] = 2
+    d["c"] = 3
+    _ = d.pop("b")
+
+    var calls = 0
+
+    def keep_all(key: String, mut value: Int) {mut calls} -> Bool:
+        calls += 1
+        return True
+
+    d.keep_if(keep_all)
+    assert_equal(calls, 2)
+    assert_equal(len(d), 2)
+    assert_equal(d["a"], 1)
+    assert_equal(d["c"], 3)
+
+
+def test_dict_keep_if_none() raises:
+    var d = Dict[Int, String]()
+
+    def drop_all(key: Int, mut value: String) -> Bool:
+        return False
+
+    d.keep_if(drop_all)
+    assert_equal(len(d), 0)
+
+    for i in range(100):
+        d[i] = String(i)
+    d.keep_if(drop_all)
+    assert_equal(len(d), 0)
+    assert_false(0 in d)
+    assert_equal(d.get(50), None)
+
+    # A drained table keeps working through growth and tombstone reclaim.
+    for i in range(200):
+        d[i] = String(i)
+    assert_equal(len(d), 200)
+    assert_equal(d[199], "199")
+
+
 def test_dict_clear_with_empty() raises:
     var d = Dict[Int, ExplicitDestroy]()
     var calls = 0

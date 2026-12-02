@@ -276,6 +276,20 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `Dict` has a new `keep_if()` method, which removes in place every entry for
+  which a predicate returns `False`. The predicate gets each key and a
+  mutable reference to its value, so it can also update the entries it
+  keeps:
+
+  ```mojo
+  var d = {"a": 1, "b": 2, "c": 3, "d": 4}
+
+  def keep_even(key: String, mut value: Int) -> Bool:
+      return value % 2 == 0
+
+  d.keep_if(keep_even)  # {"b": 2, "d": 4}
+  ```
+
 - `assert_raises()` can now check the type of the raised error, and compare
   the raised error with an expected value. `assert_raises[T]()` passes when
   the block raises an error of type `T`. `assert_raises(error=...)` passes

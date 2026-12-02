@@ -1756,6 +1756,50 @@ struct Dict[
         self._table.clear_with(destroy_func)
         self._order.clear()
 
+    def keep_if(
+        mut self, predicate: Some[def(Self.K, mut Self.V) -> Bool], /
+    ) where conforms_to(Self.K, Deinitable) and conforms_to(Self.V, Deinitable):
+        """Removes every entry for which `predicate` returns `False`.
+
+        Visits each entry once. The predicate gets the key and a mutable
+        reference to the value, so it can update the entries it keeps. Kept
+        entries stay in their original order.
+
+        Constraints:
+            Both `K` and `V` must be `Deinitable`, since removed entries are
+            destroyed in place.
+
+        Args:
+            predicate: A closure that returns `True` to keep an entry.
+
+        Example:
+
+        ```mojo
+        var my_dict = {"a": 1, "b": 2, "c": 3, "d": 4}
+
+        def keep_even(key: String, mut value: Int) -> Bool:
+            value *= 10
+            return value % 20 == 0
+
+        my_dict.keep_if(keep_even)
+        print(my_dict)  # => {"b": 20, "d": 40}
+        ```
+        """
+        var kept = 0
+        for i in range(len(self._order)):
+            var slot_idx = Int(self._order.unsafe_get(i))
+            if not is_occupied(self._table._ctrl[unsafe_offset=slot_idx]):
+                continue
+            var slot = self._table._slots.unsafe_offset(slot_idx)
+            if predicate(slot[].key, slot[].value):
+                self._order.unsafe_get(kept) = Int32(slot_idx)
+                kept += 1
+            else:
+                slot.unsafe_deinit_pointee()
+                self._table.set_ctrl(slot_idx, CTRL_DELETED)
+                self._table._len -= 1
+        self._order.shrink(kept)
+
     @__unsafe_nested_origins_read_only
     @inline(.always)
     def get_or_insert(
