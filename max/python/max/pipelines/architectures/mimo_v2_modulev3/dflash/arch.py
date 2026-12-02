@@ -21,14 +21,14 @@ from .drafter import mimo_dflash_draft_width
 from .model import DFlashMiMoV2ModuleV3DraftArchConfig
 from .weight_rules import dflash_mimo_v2_weight_rules
 
-__all__ = ["dflash_mimo_v2_modulev3_draft_arch"]
+__all__ = ["mimo_v2_dflash_draft_arch"]
 
 # The drafter's own config.json declares the generic ["DFlashDraftModel"],
 # which names the Llama 3 DFlash draft. Config resolution renames a DFlash
 # draft served beside a MiMo-V2 target to this architecture, since the
 # drafter is sharded like its target and reads a weight format of its own.
 # It has no pipeline model of its own.
-dflash_mimo_v2_modulev3_draft_arch = SupportedArchitecture(
+mimo_v2_dflash_draft_arch = SupportedArchitecture(
     name="DFlashMiMoV2DraftModel",
     # The drafter ships in the target checkpoint's dflash/ folder.
     example_repo_ids=["XiaomiMiMo/MiMo-V2.6-Flash-RL"],

@@ -17,7 +17,7 @@ then per drafter layer ``k = rope(k_norm(k_proj(ctx)))`` and
 ``v = attention_value_scale * v_proj(ctx)`` at the rows' own positions, with no
 ``input_layernorm``. Every graph that commits target rows while speculation is
 on writes their context through the drafter's
-:meth:`~.dflash_mimo_v2.DFlashMiMoV2.write_context`, so the fused spec graph
+:meth:`~.module.DFlashMiMoV2.write_context`, so the fused spec graph
 fills the drafter cache the same way the graph-API build does.
 
 This module holds the tap projection the drafter's layers share: ``fc`` is
@@ -65,7 +65,7 @@ class DFlashContextWriter(Module[[], None]):
     module: ``write_context_kv`` for the taps, ``store_kv`` for the block,
     which ropes its queries in the same launch. No ``forward``: the drafter
     runs its named
-    entries (:meth:`~.dflash_mimo_v2.DFlashMiMoV2.write_context`,
+    entries (:meth:`~.module.DFlashMiMoV2.write_context`,
     ``forward_block``), never ``__call__``.
     """
 

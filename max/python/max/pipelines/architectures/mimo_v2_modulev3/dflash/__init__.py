@@ -15,11 +15,12 @@
 The checkpoint names it ``dflash/``.
 """
 
-from .arch import dflash_mimo_v2_modulev3_draft_arch
+from .arch import mimo_v2_dflash_draft_arch
 from .context_writer import DFlashContextWriter
-from .dflash_mimo_v2 import DFlashMiMoV2
 from .model import DFlashMiMoV2ModuleV3DraftArchConfig
 from .model_config import DFlashMiMoV2Config
+from .module import DFlashMiMoV2
+from .proposer import DFlashMiMoV2Proposer
 from .weight_adapters import (
     convert_safetensor_state_dict,
     load_mask_embedding,
@@ -30,7 +31,8 @@ __all__ = [
     "DFlashMiMoV2",
     "DFlashMiMoV2Config",
     "DFlashMiMoV2ModuleV3DraftArchConfig",
+    "DFlashMiMoV2Proposer",
     "convert_safetensor_state_dict",
-    "dflash_mimo_v2_modulev3_draft_arch",
     "load_mask_embedding",
+    "mimo_v2_dflash_draft_arch",
 ]

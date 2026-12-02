@@ -28,12 +28,12 @@ from max.pipelines.lib.weight_transform import (
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
-from .dflash_mimo_v2 import DFlashMiMoV2
 from .drafter import (
     DFlashMiMoV2DraftArchConfigBase,
     DFlashMiMoV2DraftConfig,
     load_drafter,
 )
+from .module import DFlashMiMoV2
 
 __all__ = ["DFlashMiMoV2ModuleV3DraftArchConfig"]
 
