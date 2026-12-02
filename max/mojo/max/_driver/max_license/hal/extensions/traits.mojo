@@ -229,6 +229,72 @@ trait PeerAccessV1(TrivialRegisterPassable):
         ...
 
 
+trait SupportsTraceCaptureV1(Deinitable, Movable):
+    """Capability: vendor GPU trace capture (`M_driver_trace_capture.h`).
+
+    The trace format is the vendor's: Metal writes a `.gputrace` document,
+    and a CUDA plugin could map the pair to `cuProfilerStart` and
+    `cuProfilerStop`.
+
+    Vendors set `TraceCaptureGroup` and implement only `trace_capture_group()`,
+    as `MetalHALExtensions` does. It is None for a plugin without the group,
+    in which case starting or stopping a capture raises `STATUS_UNKNOWN_SYMBOL`.
+    """
+
+    comptime TraceCaptureGroup: TraceCaptureV1
+
+    def trace_capture_group(self) -> OptionalReg[Self.TraceCaptureGroup]:
+        """Returns the loaded capture symbols, or None when the plugin has
+        none."""
+        ...
+
+    def supports_trace_capture(self) -> Bool:
+        return Bool(self.trace_capture_group())
+
+    def start_trace_capture[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        var path: String,
+    ) raises HALError:
+        if case .some(group) = self.trace_capture_group():
+            group.start_capture(driver, rebind[ContextHandle](context), path^)
+        else:
+            raise HALError(
+                STATUS_UNKNOWN_SYMBOL,
+                message="plugin does not export trace capture",
+            )
+
+    def stop_trace_capture[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+    ) raises HALError:
+        if case .some(group) = self.trace_capture_group():
+            group.stop_capture(driver, rebind[ContextHandle](context))
+        else:
+            raise HALError(
+                STATUS_UNKNOWN_SYMBOL,
+                message="plugin does not export trace capture",
+            )
+
+
+trait TraceCaptureV1(TrivialRegisterPassable):
+    def start_capture(
+        self, driver: RawDriver, context: ContextHandle, var path: String
+    ) raises HALError:
+        ...
+
+    def stop_capture(
+        self, driver: RawDriver, context: ContextHandle
+    ) raises HALError:
+        ...
+
+
 trait SupportsCompletionFlagV1(Deinitable, Movable):
     """Capability: host-signaled flags a queue waits on (`M_driver_flag.h`).
 

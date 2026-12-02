@@ -33,6 +33,7 @@ from max._driver.max_license.hal.event import Event, EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagV1,
     SupportsPeerAccessV1,
+    SupportsTraceCaptureV1,
 )
 from max._driver.max_license.hal.kernel_args import DenseArgPacker
 from max.gpu.host._launch_args import _IdentityWrapper
@@ -889,6 +890,37 @@ def test_completion_flag_absent() raises:
         print("extension set has no completion flags; nothing to load")
 
 
+def test_trace_capture_mock() raises:
+    var driver = Driver.create(_get_plugin_spec())
+    var dev0 = driver[].get_device_dynamic(Int64(0))
+    comptime Ext = type_of(dev0[].extensions())
+    comptime if conforms_to(Ext, SupportsTraceCaptureV1):
+        # The mock exports the capture group but refuses every capture.
+        ref ext = dev0[].extensions()
+        var raw = dev0[].raw_driver()
+        assert_true(ext.supports_trace_capture())
+        var ctx0 = dev0[].get_context()
+        # `assert_raises` does not catch the typed `HALError`.
+        var start_raised = False
+        try:
+            ext.start_trace_capture(raw[], ctx0[].handle(), "mock.gputrace")
+        except e:
+            start_raised = True
+            assert_equal(e.status, STATUS_UNSUPPORTED)
+            assert_true("failed to start trace capture" in e.message)
+        assert_true(start_raised)
+        var stop_raised = False
+        try:
+            ext.stop_trace_capture(raw[], ctx0[].handle())
+        except e:
+            stop_raised = True
+            assert_equal(e.status, STATUS_INVALID_ARG)
+            assert_true("failed to stop trace capture" in e.message)
+        assert_true(stop_raised)
+    else:
+        print("extension set has no trace capture; nothing to call")
+
+
 def main() raises:
     test_status_code_values()
 
@@ -930,3 +962,4 @@ def main() raises:
     test_unified_copy_pinned_cross_device_on_queue()
     test_peer_access_mock()
     test_completion_flag_absent()
+    test_trace_capture_mock()

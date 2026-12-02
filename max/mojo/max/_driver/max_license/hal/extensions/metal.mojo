@@ -22,10 +22,12 @@ from .completion_flag import (
     RawPluginCompletionFlagReset,
     load_optional,
 )
+from .trace_capture import RawPluginTraceCapture
 from .traits import (
     HALExtensions,
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
+    SupportsTraceCaptureV1,
 )
 
 
@@ -34,7 +36,10 @@ struct MetalExtensionFunctions(RawPluginComponent):
 
 
 struct MetalHALExtensions(
-    HALExtensions, SupportsCompletionFlagResetV1, SupportsHostPointerV1
+    HALExtensions,
+    SupportsCompletionFlagResetV1,
+    SupportsHostPointerV1,
+    SupportsTraceCaptureV1,
 ):
     """`HALExtensions` implementation for Apple Metal backends."""
 
@@ -42,17 +47,25 @@ struct MetalHALExtensions(
     comptime ResetGroup = RawPluginCompletionFlagReset
     # An `MTLSharedEvent` wait only compares greater-or-equal.
     comptime FlagConditions = FlagConditionSet(FlagCondition.geq)
+    comptime TraceCaptureGroup = RawPluginTraceCapture
     var _flag: OptionalReg[RawPluginCompletionFlag]
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
+    var _capture: OptionalReg[RawPluginTraceCapture]
 
     def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
         self._flag = load_optional[RawPluginCompletionFlag](lib, so_path)
         self._flag_reset = load_optional[RawPluginCompletionFlagReset](
             lib, so_path
         )
+        # TODO(DRIV-352): the Metal plugin does not export the capture group
+        # yet, so this is None and capture raises `STATUS_UNKNOWN_SYMBOL`.
+        self._capture = load_optional[RawPluginTraceCapture](lib, so_path)
 
     def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
         return self._flag
 
     def completion_flag_reset(self) -> OptionalReg[Self.ResetGroup]:
         return self._flag_reset
+
+    def trace_capture_group(self) -> OptionalReg[Self.TraceCaptureGroup]:
+        return self._capture
