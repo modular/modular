@@ -1898,11 +1898,13 @@ class KVCacheParams(KVCacheParamInterface):
         """Whether the cache stores packed NVFP4.
 
         Each ``uint8`` value holds two E2M1 elements, with E4M3 scales.
+        Scales stored as ``uint8`` are the same one-byte E4M3 values.
         """
         return (
             self.dtype == DType.uint8
             and self.kvcache_quant_config is not None
-            and self.kvcache_quant_config.scale_dtype == DType.float8_e4m3fn
+            and self.kvcache_quant_config.scale_dtype
+            in (DType.float8_e4m3fn, DType.uint8)
         )
 
     @property

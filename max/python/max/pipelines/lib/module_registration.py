@@ -1706,6 +1706,8 @@ class ModuleV3DecoderPipelineModel(
             last_stage=stage is None or stage.is_last,
             ep_mesh=self._runtime.mesh,
         )
+        # Compile the decoder's own kernel packages into its graph.
+        custom_extensions = getattr(decoder, "custom_extensions", ())
         if stage is not None:
             # A stage holds only its own layers.
             declared = dict(graph.parameters)
@@ -1719,6 +1721,7 @@ class ModuleV3DecoderPipelineModel(
             graph_name(decoder_cls),
             (decoder_inputs,),
             weights=_cast_to_parameter_dtypes(graph, state_dict),
+            custom_extensions=list(custom_extensions),
             signal_buffer_index=_signal_buffer_index(
                 decoder_inputs, input_layout
             ),
