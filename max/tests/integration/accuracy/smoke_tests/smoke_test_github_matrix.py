@@ -107,6 +107,7 @@ MODELS: Mapping[str, set[str]] = {
     "moonshotai/Kimi-K3": NIGHTLY | _8xMI355,
     "moonshotai/Kimi-K3__dspark": NIGHTLY | VARIANT | MACH | _8xMI355,
     "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4": MACH | _4xB200,
+    "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4__artifact_vision": VARIANT | MACH | _4xB200,
     "nvidia/diffusiongemma-26B-A4B-it-NVFP4": _1xB200,
     "nvidia/Gemma-4-26B-A4B-NVFP4": NIGHTLY | _1xB200,
     "nvidia/Gemma-4-26B-A4B-NVFP4__modulev3": VARIANT | _1xB200,

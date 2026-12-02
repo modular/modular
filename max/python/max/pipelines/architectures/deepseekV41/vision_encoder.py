@@ -19,8 +19,10 @@ scatters the rows in place of the span's token embeddings.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from max import functional as F
 from max.dtype import DType
@@ -28,10 +30,26 @@ from max.graph import DeviceRef, TensorType
 from max.nn import Module, as_subgraph
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.kernels import flash_attention_ragged_gpu
+from max.nn.legacy.graph_groups import (
+    GraphGroup,
+    VisionHostMax,
+    VisionRowIndex,
+    VisionRows,
+    VisionSegments,
+)
 from max.nn.linear import Linear
 from max.nn.norm.rms_norm import rms_norm
 from max.nn.sequential import ModuleList
 from max.tensor import Tensor
+
+SPAN_IMAGE = 0
+"""The ``span_layout`` code of a position that takes the next aligner row."""
+SPAN_START = 1
+"""The ``span_layout`` code of the ``image_start`` position."""
+SPAN_NEWLINE = 2
+"""The ``span_layout`` code of an ``image_newline`` position."""
+SPAN_END = 3
+"""The ``span_layout`` code of the ``image_end`` position."""
 
 
 @dataclass(frozen=True)
@@ -302,30 +320,76 @@ class DeepseekV41VisionModel(Module[..., Tensor]):
         cu_seqlens: Tensor,
         max_seqlen: Tensor,
         aligner_index: Tensor,
-        span_index: Tensor,
+        span_layout: Tensor,
     ) -> Tensor:
-        """Runs the vision tower and the aligner over the patches."""
+        """Runs the vision tower and the aligner over the patches.
+
+        ``span_layout`` holds a :data:`SPAN_IMAGE`, :data:`SPAN_START`,
+        :data:`SPAN_NEWLINE` or :data:`SPAN_END` code per span position.
+        The image positions take the aligner rows in order, so each image's
+        codes stand alone and images pack by concatenation.
+        """
         h = self.vision(patches, rot_cos, rot_sin, cu_seqlens, max_seqlen)
         rows = self.aligner(h, aligner_index)
         delimiters = F.stack(
             [self.image_start, self.image_newline, self.image_end]
         )
-        return F.gather(F.concat([rows, delimiters]), span_index, axis=0)
+        return F.gather(
+            F.concat([delimiters, rows]), span_row_index(span_layout), axis=0
+        )
+
+
+def span_row_index(span_layout: Tensor) -> Tensor:
+    """Returns the row of ``concat(delimiters, aligner rows)`` per position.
+
+    Rows 0 to 2 are the start, newline and end delimiters, which codes 1 to
+    3 read. The n-th image position, counting from 1 across the launch,
+    reads aligner row n - 1, at row n + 2.
+    """
+    is_image = F.equal(span_layout, SPAN_IMAGE)
+    return F.where(
+        is_image,
+        F.cumsum(is_image.cast(DType.int64), axis=0) + 2,
+        span_layout - 1,
+    )
 
 
 def vision_input_types(
     config: DeepseekV41VisionConfig, device: DeviceRef, dtype: DType
-) -> tuple[TensorType, ...]:
-    """Returns the compile inputs of :class:`DeepseekV41VisionModel`."""
+) -> OrderedDict[str, GraphGroup[str, Any]]:
+    """Returns the compile inputs of :class:`DeepseekV41VisionModel`.
+
+    The groups name how a serving engine packs several images into one
+    launch: the patch rows and their RoPE tables concatenate, the segment
+    offsets and the aligner gather offset by the patches before each image,
+    the longest segment is the launch's largest, and the span codes
+    concatenate. The leaves are in the encoder's argument order.
+    """
     p = "total_patches"
-    return (
-        TensorType(dtype, [p, config.patch_dim], device=device),
-        *(
-            TensorType(DType.float32, [p, config.rope_dim], device=device)
-            for _ in range(2)
+    return OrderedDict(
+        patches=VisionRows(
+            patches=TensorType(dtype, [p, config.patch_dim], device=device),
+            rot_cos=TensorType(
+                DType.float32, [p, config.rope_dim], device=device
+            ),
+            rot_sin=TensorType(
+                DType.float32, [p, config.rope_dim], device=device
+            ),
         ),
-        TensorType(DType.uint32, ["num_images_plus_1"], device=device),
-        TensorType(DType.uint32, [], device=DeviceRef.CPU()),
-        TensorType(DType.int64, ["aligner_patches"], device=device),
-        TensorType(DType.int64, ["span_tokens"], device=device),
+        segments=VisionSegments(
+            cu_seqlens=TensorType(
+                DType.uint32, ["num_images_plus_1"], device=device
+            )
+        ),
+        segment_bound=VisionHostMax(
+            max_seqlen=TensorType(DType.uint32, [], device=DeviceRef.CPU())
+        ),
+        aligner=VisionRowIndex(
+            aligner_index=TensorType(
+                DType.int64, ["aligner_patches"], device=device
+            )
+        ),
+        span=VisionRows(
+            span_layout=TensorType(DType.int64, ["span_tokens"], device=device)
+        ),
     )
