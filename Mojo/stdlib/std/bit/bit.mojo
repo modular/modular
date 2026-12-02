@@ -407,13 +407,14 @@ def rotate_bits_left[
         SIMD vector with each element rotated left by `shift` bits.
     """
 
-    comptime if shift == 0:
+    comptime normalized_shift = shift % bit_width_of[dtype]()
+    comptime if normalized_shift == 0:
         return x
-    elif shift < 0:
-        return rotate_bits_right[-shift](x)
+    elif normalized_shift < 0:
+        return rotate_bits_right[-normalized_shift](x)
     else:
         return llvm_intrinsic["llvm.fshl", type_of(x), has_side_effect=False](
-            x, x, type_of(x)(shift)
+            x, x, type_of(x)(normalized_shift)
         )
 
 
@@ -443,11 +444,12 @@ def rotate_bits_right[
         SIMD vector with each element rotated right by `shift` bits.
     """
 
-    comptime if shift == 0:
+    comptime normalized_shift = shift % bit_width_of[dtype]()
+    comptime if normalized_shift == 0:
         return x
-    elif shift < 0:
-        return rotate_bits_left[-shift](x)
+    elif normalized_shift < 0:
+        return rotate_bits_left[-normalized_shift](x)
     else:
         return llvm_intrinsic["llvm.fshr", type_of(x), has_side_effect=False](
-            x, x, type_of(x)(shift)
+            x, x, type_of(x)(normalized_shift)
         )
