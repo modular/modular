@@ -13957,3 +13957,574 @@ diff --git a/cpp/support/encoding.h b/cpp/support/encoding.h
    }
    return res;
  }
+diff --git a/cpp/json_schema_converter.cc b/cpp/json_schema_converter.cc
+--- a/cpp/json_schema_converter.cc
++++ b/cpp/json_schema_converter.cc
+@@ -869,7 +869,7 @@ static const std::unordered_set<std::string>& AnnotationKeywords() {
+       "enumDescriptions",
+       // Draft 4 spells the identifier "id"; later drafts do not know the
+       // keyword at all. Either way it names a resource and constrains nothing.
+-      "id", "x-modular-json-leaf"};
++      "id", "x-modular-json-leaf", "x-modular-literal"};
+   return kAnnotationKeywords;
+ }
+ 
+@@ -2581,6 +2581,14 @@ Result<ObjectSpec, SchemaError> SchemaParser::ParseObject(const picojson::object
+     }
+     spec.xml_json_leaf = schema.at("x-modular-json-leaf").get<bool>();
+   }
++  if (schema.count("x-modular-literal")) {
++    if (!schema.at("x-modular-literal").is<bool>()) {
++      return ResultErr<SchemaError>(
++          SchemaErrorType::kInvalidSchema, "x-modular-literal must be a boolean"
++      );
++    }
++    spec.xml_literal = schema.at("x-modular-literal").get<bool>();
++  }
+   bool must_be_empty_object = false;
+ 
+   if (schema.count("required")) {
+@@ -2674,6 +2682,7 @@ Result<ObjectSpec, SchemaError> SchemaParser::ParseObject(const picojson::object
+           forced = SchemaSpec::Make(AnySpec{}, "", req_key);
+         }
+         spec.properties.push_back({req_key, forced});
++        spec.undeclared_required.insert(req_key);
+       }
+       spec.required.insert(req_key);
+     }
+@@ -6626,7 +6635,9 @@ std::string JSONSchemaToEBNF(
+     const std::string& bare_key_pattern_forbidden,
+     std::vector<int32_t> xml_marker_token_ids,
+     const std::string& xml_tag_prefix,
+-    bool xml_require_paired_tags
++    bool xml_require_paired_tags,
++    bool xml_python_literals,
++    bool xml_nullable_members_optional
+ ) {
+   picojson::value schema_value;
+   std::string err = picojson::parse(schema_value, schema);
+@@ -6650,7 +6661,9 @@ std::string JSONSchemaToEBNF(
+       bare_key_pattern_forbidden,
+       std::move(xml_marker_token_ids),
+       xml_tag_prefix,
+-      xml_require_paired_tags
++      xml_require_paired_tags,
++      xml_python_literals,
++      xml_nullable_members_optional
+   );
+ }
+ 
+@@ -6672,7 +6685,9 @@ std::string JSONSchemaToEBNF(
+     const std::string& bare_key_pattern_forbidden,
+     std::vector<int32_t> xml_marker_token_ids,
+     const std::string& xml_tag_prefix,
+-    bool xml_require_paired_tags
++    bool xml_require_paired_tags,
++    bool xml_python_literals,
++    bool xml_nullable_members_optional
+ ) {
+   // The bare-key options are a group: a format either renders keys bare (and
+   // sets all three) or does not (and sets none).
+@@ -6776,7 +6791,9 @@ std::string JSONSchemaToEBNF(
+           std::move(xml_marker_token_ids),
+           xml_tag_prefix,
+           reject_unsupported,
+-          xml_require_paired_tags
++          xml_require_paired_tags,
++          xml_python_literals,
++          xml_nullable_members_optional
+       );
+       return converter.Convert(spec);
+     }
+diff --git a/cpp/json_schema_converter.h b/cpp/json_schema_converter.h
+--- a/cpp/json_schema_converter.h
++++ b/cpp/json_schema_converter.h
+@@ -95,9 +95,18 @@ struct ObjectSpec {
+   };
+ 
+   bool xml_json_leaf = false;
++  // `x-modular-literal`: the object spells one pinned container literal, a
++  // `const` or `enum` member the planner expanded member by member. A style
++  // option never makes one of its members optional: the value is the
++  // literal's, and a reader has no schema to fill an omitted member from.
++  bool xml_literal = false;
+   std::vector<Property> properties;
+   std::vector<PatternProperty> pattern_properties;
+   std::unordered_set<std::string> required;
++  // The required names no `properties` declares. ParseObject forces each as a
++  // property typed by `additionalProperties`; a style option leaves them
++  // required, since a reader has no declared member schema for them.
++  std::unordered_set<std::string> undeclared_required;
+   // Properties forbidden outright by a `false` property schema. They get no
+   // declared-property rule, and the additional-properties key pattern
+   // excludes them so they cannot be emitted.
+@@ -757,7 +766,13 @@ std::string JSONSchemaToEBNF(
+     // a Token(id) reference instead of a byte literal. See XMLToolCallingConverter.
+     std::vector<int32_t> xml_marker_token_ids = {},
+     const std::string& xml_tag_prefix = "",
+-    bool xml_require_paired_tags = false
++    bool xml_require_paired_tags = false,
++    // XML style options: a root parameter's value also takes the Python
++    // spelling of a null or boolean its schema admits (qwen_xml only), and an
++    // object may omit a required member whose schema admits null. See
++    // XMLToolCallingConverter.
++    bool xml_python_literals = false,
++    bool xml_nullable_members_optional = false
+ );
+ 
+ /*!
+@@ -811,7 +826,13 @@ std::string JSONSchemaToEBNF(
+     // a Token(id) reference instead of a byte literal. See XMLToolCallingConverter.
+     std::vector<int32_t> xml_marker_token_ids = {},
+     const std::string& xml_tag_prefix = "",
+-    bool xml_require_paired_tags = false
++    bool xml_require_paired_tags = false,
++    // XML style options: a root parameter's value also takes the Python
++    // spelling of a null or boolean its schema admits (qwen_xml only), and an
++    // object may omit a required member whose schema admits null. See
++    // XMLToolCallingConverter.
++    bool xml_python_literals = false,
++    bool xml_nullable_members_optional = false
+ );
+ 
+ /*!
+diff --git a/cpp/json_schema_converter_ext.cc b/cpp/json_schema_converter_ext.cc
+--- a/cpp/json_schema_converter_ext.cc
++++ b/cpp/json_schema_converter_ext.cc
+@@ -16,6 +16,9 @@
+ #include <unordered_map>
+ #include <utility>
+ 
++#include <xgrammar/compiler.h>
++#include <xgrammar/matcher.h>
++
+ #include "grammar_functor.h"
+ #include "grammar_impl.h"
+ #include "grammar_printer.h"
+@@ -286,6 +289,165 @@ std::string BuildKeyTrieBody(
+ }
+ 
+ }  // namespace
++namespace {
++
++// Whether a schema admits one JSON value, as far as the converter's own reading
++// of it can tell: kUnknown where it cannot (a $ref cycle, the node budget run
++// out, a keyword the spec does not carry), which every caller treats as "no
++// change". The style options below act only on a definite answer.
++enum class Admits { kYes, kNo, kUnknown };
++
++// Schema nodes one judgment may visit, however many references reach one, so
++// a schema that fans out turns undecidable rather than slow.
++constexpr int kAdmitsNodeBudget = 256;
++
++// Whether the whole-match regex the converter builds from `regex` spells `text`.
++Admits RegexSpells(const std::string& regex, const std::string& text) {
++  try {
++    Grammar grammar = Grammar::FromEBNF("root ::= " + RegexToEBNF(regex, false) + "\n");
++    GrammarCompiler compiler(
++        TokenizerInfo(std::vector<std::string>{}), /*max_threads=*/1, /*cache_enabled=*/false
++    );
++    GrammarMatcher matcher(compiler.CompileGrammar(grammar));
++    return matcher.AcceptString(text) && matcher.IsCompleted() ? Admits::kYes : Admits::kNo;
++  } catch (const std::exception&) {
++    return Admits::kUnknown;
++  }
++}
++
++Admits AdmitsValue(
++    const SchemaSpecPtr& schema,
++    const picojson::value& value,
++    const JSONSchemaConverter::RefResolver& resolver,
++    int* budget,
++    std::vector<std::string>* ref_stack
++);
++
++// Any member admitting it admits it; all refusing refuses it.
++Admits AnyAdmits(
++    const std::vector<SchemaSpecPtr>& members,
++    const picojson::value& value,
++    const JSONSchemaConverter::RefResolver& resolver,
++    int* budget,
++    std::vector<std::string>* ref_stack
++) {
++  bool unknown = false;
++  for (const auto& member : members) {
++    Admits verdict = AdmitsValue(member, value, resolver, budget, ref_stack);
++    if (verdict == Admits::kYes) return Admits::kYes;
++    unknown |= verdict == Admits::kUnknown;
++  }
++  return unknown ? Admits::kUnknown : Admits::kNo;
++}
++
++Admits AdmitsValue(
++    const SchemaSpecPtr& schema,
++    const picojson::value& value,
++    const JSONSchemaConverter::RefResolver& resolver,
++    int* budget,
++    std::vector<std::string>* ref_stack
++) {
++  if (!schema || --*budget < 0) return Admits::kUnknown;
++  return std::visit(
++      [&](const auto& spec) -> Admits {
++        using T = std::decay_t<decltype(spec)>;
++        if constexpr (std::is_same_v<T, AnySpec>) {
++          return Admits::kYes;
++        } else if constexpr (std::is_same_v<T, NullSpec>) {
++          return value.is<picojson::null>() ? Admits::kYes : Admits::kNo;
++        } else if constexpr (std::is_same_v<T, BooleanSpec>) {
++          return value.is<bool>() ? Admits::kYes : Admits::kNo;
++        } else if constexpr (std::is_same_v<T, StringSpec>) {
++          if (!value.is<std::string>()) return Admits::kNo;
++          const std::string& text = value.get<std::string>();
++          const auto length = static_cast<int64_t>(ParseUTF8(text.c_str(), false).size());
++          if (length < spec.min_length || (spec.max_length != -1 && length > spec.max_length)) {
++            return Admits::kNo;
++          }
++          if (spec.format.has_value()) {
++            auto regex = JSONSchemaConverter::JSONFormatToRegexPattern(*spec.format);
++            if (!regex.has_value()) return Admits::kUnknown;
++            const Admits formatted = RegexSpells(*regex, text);
++            if (formatted != Admits::kYes) return formatted;
++          }
++          return spec.pattern.has_value() ? RegexSpells(*spec.pattern, text) : Admits::kYes;
++        } else if constexpr (std::is_same_v<T, IntegerSpec> || std::is_same_v<T, NumberSpec> ||
++                             std::is_same_v<T, ArraySpec> || std::is_same_v<T, ObjectSpec>) {
++          // Only scalars, nulls and strings are ever asked about.
++          return value.is<picojson::null>() || value.is<bool>() || value.is<std::string>()
++                     ? Admits::kNo
++                     : Admits::kUnknown;
++        } else if constexpr (std::is_same_v<T, ConstSpec>) {
++          return spec.parsed_json_value == value ? Admits::kYes : Admits::kNo;
++        } else if constexpr (std::is_same_v<T, EnumSpec>) {
++          for (const auto& member : spec.parsed_json_values) {
++            if (member == value) return Admits::kYes;
++          }
++          return Admits::kNo;
++        } else if constexpr (std::is_same_v<T, AnyOfSpec>) {
++          return AnyAdmits(spec.options, value, resolver, budget, ref_stack);
++        } else if constexpr (std::is_same_v<T, TypeArraySpec>) {
++          return AnyAdmits(spec.type_schemas, value, resolver, budget, ref_stack);
++        } else if constexpr (std::is_same_v<T, AllOfSpec>) {
++          // A conjunction admits what every member admits.
++          bool unknown = false;
++          for (const auto& member : spec.schemas) {
++            Admits verdict = AdmitsValue(member, value, resolver, budget, ref_stack);
++            if (verdict == Admits::kNo) return Admits::kNo;
++            unknown |= verdict == Admits::kUnknown;
++          }
++          return unknown ? Admits::kUnknown : Admits::kYes;
++        } else if constexpr (std::is_same_v<T, RefSpec>) {
++          if (!resolver ||
++              std::find(ref_stack->begin(), ref_stack->end(), spec.uri) != ref_stack->end()) {
++            return Admits::kUnknown;
++          }
++          ref_stack->push_back(spec.uri);
++          Admits verdict = AdmitsValue(resolver(spec.uri, "ref"), value, resolver, budget, ref_stack);
++          ref_stack->pop_back();
++          return verdict;
++        } else {
++          return Admits::kUnknown;
++        }
++      },
++      schema->spec
++  );
++}
++
++Admits SchemaAdmits(
++    const SchemaSpecPtr& schema,
++    const picojson::value& value,
++    const JSONSchemaConverter::RefResolver& resolver
++) {
++  int budget = kAdmitsNodeBudget;
++  std::vector<std::string> ref_stack;
++  return AdmitsValue(schema, value, resolver, &budget, &ref_stack);
++}
++
++// `spec` with every required member whose whole schema admits null made
++// optional (xml_nullable_members_optional). A conjunction that refuses null
++// keeps its member required, and an undecidable one stays as it was. So does
++// every member of a pinned literal and every required name no `properties`
++// declares: the reader fills an omitted member back only from a declared
++// schema that admits null, and neither has one.
++ObjectSpec WithNullableMembersOptional(
++    const ObjectSpec& spec, const JSONSchemaConverter::RefResolver& resolver
++) {
++  if (spec.xml_literal) {
++    return spec;
++  }
++  ObjectSpec result = spec;
++  for (const auto& property : spec.properties) {
++    if (result.required.count(property.name) && !spec.undeclared_required.count(property.name) &&
++        SchemaAdmits(property.schema, picojson::value(), resolver) == Admits::kYes) {
++      result.required.erase(property.name);
++    }
++  }
++  return result;
++}
++
++}  // namespace
++
+ const std::unordered_map<JSONFormat, XMLToolCallingConverter::XMLWrapper>
+     XMLToolCallingConverter::kKeyWrapperMap = {
+         // The Qwen templates write a newline on each side of a value, and its readers strip
+@@ -413,7 +575,9 @@ XMLToolCallingConverter::XMLToolCallingConverter(
+     std::vector<int32_t> xml_marker_token_ids,
+     std::string xml_tag_prefix,
+     bool reject_unsupported,
+-    bool xml_require_paired_tags
++    bool xml_require_paired_tags,
++    bool xml_python_literals,
++    bool xml_nullable_members_optional
+ )
+     : JSONSchemaConverter(
+           indent,
+@@ -434,7 +598,9 @@ XMLToolCallingConverter::XMLToolCallingConverter(
+       xml_marker_token_ids_(std::move(xml_marker_token_ids)),
+       xml_tag_prefix_(std::move(xml_tag_prefix)),
+       reject_unsupported_(reject_unsupported),
+-      xml_require_paired_tags_(xml_require_paired_tags) {
++      xml_require_paired_tags_(xml_require_paired_tags),
++      xml_python_literals_(xml_python_literals),
++      xml_nullable_members_optional_(xml_nullable_members_optional) {
+   xml_tag_prefix_literal_ = "\"" + JSONStrToPrintableStr(xml_tag_prefix_) + "\"";
+   // A bare-value string runs up to a close delimiter: the tag-prefix when set,
+   // else the wrapper's parameter_suffix, else a resolved kValueClose marker
+@@ -1399,11 +1565,48 @@ std::string XMLToolCallingConverter::FormatProperty(
+       // The string attribute belongs to the value, so it is built from the property's schema.
+       return FormatDeepSeekV41ParamSuffix(key_open, schema, value_rule, rule_name);
+     }
+-    return FormatXMLProperty(key_open, key_close, value_rule);
++    return FormatXMLProperty(key_open, key_close, WithPythonLiterals(value_rule, schema, rule_name));
+   }
+   return JSONSchemaConverter::FormatProperty(key, value_rule, rule_name, idx, schema);
+ }
+ 
++std::string XMLToolCallingConverter::WithPythonLiterals(
++    const std::string& value_rule, const SchemaSpecPtr& schema, const std::string& rule_name
++) {
++  if (!xml_python_literals_ || !schema) {
++    return value_rule;
++  }
++  // A template that renders a call's history with Python's `str()` (Qwen 3.5's
++  // and Nemotron 3.5's `| string`) shows the model `None`, `True` and `False`
++  // where the call held `null`, `true` and `false`, and the model copies them
++  // back. A value whose schema admits one of those values but whose string arm
++  // does not admit its spelling takes the spelling bare; the readers take it
++  // as the value it spells.
++  static const std::pair<picojson::value, const char*> kLiterals[] = {
++      {picojson::value(), "None"},
++      {picojson::value(true), "True"},
++      {picojson::value(false), "False"},
++  };
++  std::string literals;
++  for (const auto& [literal, spelling] : kLiterals) {
++    if (SchemaAdmits(schema, literal, json_leaf_ref_resolver_) == Admits::kYes &&
++        SchemaAdmits(schema, picojson::value(std::string(spelling)), json_leaf_ref_resolver_) ==
++            Admits::kNo) {
++      literals += std::string(" | \"") + spelling + "\"";
++    }
++  }
++  if (literals.empty()) {
++    return value_rule;
++  }
++  auto [it, inserted] = python_literal_rules_.try_emplace(value_rule + literals);
++  if (inserted) {
++    const std::string body = "(" + value_rule + literals + ")";
++    it->second = ebnf_script_creator_.AddRule(rule_name + "_py", body);
++    PropagateTightFraming(it->second, body);
++  }
++  return it->second;
++}
++
+ std::string XMLToolCallingConverter::FormatOtherProperty(
+     const std::string& key_pattern,
+     const std::string& value_rule,
+@@ -1684,9 +1887,21 @@ class JSONLeafConverter : public JSONSchemaConverter {
+       const ObjectSpec& spec, const std::string& rule_name, const GenerationContext& ctx,
+       bool need_braces = true
+   ) override {
++    if (nullable_members_optional_) {
++      return JSONSchemaConverter::GenerateObject(
++          WithNullableMembersOptional(spec, nullable_resolver_), rule_name, ctx, need_braces
++      );
++    }
+     return JSONSchemaConverter::GenerateObject(spec, rule_name, ctx, need_braces);
+   }
+ 
++  // Whether a required member whose schema admits null may be omitted, as in
++  // the XML objects around this leaf (xml_nullable_members_optional).
++  void SetNullableMembersOptional(bool optional, RefResolver resolver) {
++    nullable_members_optional_ = optional;
++    nullable_resolver_ = std::move(resolver);
++  }
++
+   std::string GenerateConst(
+       const ConstSpec& spec, const std::string& rule_name, const GenerationContext& ctx
+   ) override {
+@@ -1718,6 +1933,8 @@ class JSONLeafConverter : public JSONSchemaConverter {
+ 
+  private:
+   TCodepoint escape_codepoint_ = 0;
++  bool nullable_members_optional_ = false;
++  RefResolver nullable_resolver_;
+ 
+   std::string PrintableJSONLiteral(const picojson::value& value) {
+     const std::string json = EscapeTerminatorInJSONStrings(SerializeLiteral(value));
+@@ -1772,6 +1989,7 @@ std::string XMLToolCallingConverter::GenerateJSONMap(
+       max_whitespace_cnt_, json_leaf_ref_resolver_, any_order_
+   );
+   converter.SetTerminator(ValueCloseDelimiter());
++  converter.SetNullableMembersOptional(xml_nullable_members_optional_, json_leaf_ref_resolver_);
+   auto grammar = converter.ConvertObject(spec);
+   std::vector<std::string> original_rule_names;
+   original_rule_names.reserve(grammar->NumRules());
+@@ -1815,9 +2033,12 @@ std::string XMLToolCallingConverter::GenerateJSONMap(
+ }
+ 
+ std::string XMLToolCallingConverter::GenerateObject(
+-    const ObjectSpec& spec, const std::string& rule_name, const GenerationContext& ctx,
++    const ObjectSpec& original_spec, const std::string& rule_name, const GenerationContext& ctx,
+     bool dummy_need_braces
+ ) {
++  const ObjectSpec spec = xml_nullable_members_optional_
++                              ? WithNullableMembersOptional(original_spec, json_leaf_ref_resolver_)
++                              : original_spec;
+   const bool nested = xml_object_depth_ != 0;
+   struct DepthGuard {
+     int& depth;
+diff --git a/cpp/json_schema_converter_ext.h b/cpp/json_schema_converter_ext.h
+--- a/cpp/json_schema_converter_ext.h
++++ b/cpp/json_schema_converter_ext.h
+@@ -44,7 +44,9 @@ class XMLToolCallingConverter : public JSONSchemaConverter {
+       std::vector<int32_t> xml_marker_token_ids = {},
+       std::string xml_tag_prefix = "",
+       bool reject_unsupported = false,
+-      bool xml_require_paired_tags = false
++      bool xml_require_paired_tags = false,
++      bool xml_python_literals = false,
++      bool xml_nullable_members_optional = false
+   );
+ 
+   /*! \brief Convert SchemaSpec to EBNF with XML format for root object. Note that this function is
+@@ -328,6 +330,20 @@ class XMLToolCallingConverter : public JSONSchemaConverter {
+   const bool reject_unsupported_;
+   // Whether XML objects must use declared, paired member tags.
+   const bool xml_require_paired_tags_;
++  // Whether a root parameter's value also takes the Python spelling of a null
++  // or boolean its schema admits (see WithPythonLiterals). The structural tag
++  // parser takes it only with qwen_xml, whose nested values are JSON.
++  const bool xml_python_literals_;
++  // Whether an object at any depth may omit a required member whose schema
++  // admits null: MiniMax-M3's template leaves a null argument out.
++  const bool xml_nullable_members_optional_;
++  // value rule + literal arms -> the rule WithPythonLiterals made for them.
++  std::unordered_map<std::string, std::string> python_literal_rules_;
++  // `value_rule`, or a rule that also takes the bare `None`/`True`/`False` the
++  // schema admits as null/true/false where no string arm takes that text.
++  std::string WithPythonLiterals(
++      const std::string& value_rule, const SchemaSpecPtr& schema, const std::string& rule_name
++  );
+   // deepseek_v41_xml: $ref URI -> the parameter-suffix rule shared by every parameter
+   // referencing that URI. The suffix is independent of the key, so a named and a dynamic
+   // parameter with the same reference share it; the rule is allocated before the reference
+diff --git a/cpp/structural_tag.cc b/cpp/structural_tag.cc
+--- a/cpp/structural_tag.cc
++++ b/cpp/structural_tag.cc
+@@ -132,6 +132,13 @@ picojson::value JSONSchemaFormat::ToJSON() const {
+   }
+   obj["xml_tag_prefix"] = picojson::value(xml_tag_prefix);
+   obj["xml_require_paired_tags"] = picojson::value(xml_require_paired_tags);
++  // Written only when set, so a format without them serializes as before.
++  if (xml_python_literals) {
++    obj["xml_python_literals"] = picojson::value(true);
++  }
++  if (xml_nullable_members_optional) {
++    obj["xml_nullable_members_optional"] = picojson::value(true);
++  }
+   return picojson::value(std::move(obj));
+ }
+ 
+@@ -727,6 +734,24 @@ Result<JSONSchemaFormat, ISTError> StructuralTagParser::ParseJSONSchemaFormat(
+     xml_require_paired_tags = paired_tags_it->second.get<bool>();
+   }
+ 
++  bool xml_python_literals = false;
++  bool xml_nullable_members_optional = false;
++  for (auto [name, field] : {std::make_pair("xml_python_literals", &xml_python_literals),
++                             std::make_pair("xml_nullable_members_optional",
++                                            &xml_nullable_members_optional)}) {
++    auto it = obj.find(name);
++    if (it == obj.end() || it->second.is<picojson::null>()) continue;
++    if (!it->second.is<bool>()) {
++      return ResultErr<ISTError>(std::string(name) + " must be a boolean");
++    }
++    *field = it->second.get<bool>();
++  }
++  // The Python spellings are a root parameter's value under a `| string`
++  // template, which only the Qwen parameter style writes bare.
++  if (xml_python_literals && style != "qwen_xml") {
++    return ResultErr<ISTError>("xml_python_literals is supported only with style \"qwen_xml\"");
++  }
++
+   std::string xml_tag_prefix;
+   auto xml_tag_prefix_it = obj.find("xml_tag_prefix");
+   if (xml_tag_prefix_it != obj.end() && !xml_tag_prefix_it->second.is<picojson::null>()) {
+@@ -753,7 +778,9 @@ Result<JSONSchemaFormat, ISTError> StructuralTagParser::ParseJSONSchemaFormat(
+       indent,
+       std::move(separators),
+       std::move(xml_tag_prefix),
+-      xml_require_paired_tags
++      xml_require_paired_tags,
++      xml_python_literals,
++      xml_nullable_members_optional
+   );
+ }
+ 
+@@ -2159,7 +2186,9 @@ Result<int, ISTError> StructuralTagGrammarConverter::VisitSub(const JSONSchemaFo
+       format.bare_key_pattern_forbidden,
+       format.resolved_xml_marker_token_ids_,
+       format.xml_tag_prefix,
+-      format.xml_require_paired_tags
++      format.xml_require_paired_tags,
++      format.xml_python_literals,
++      format.xml_nullable_members_optional
+   );
+   auto sub_grammar = Grammar::FromEBNF(ebnf);
+   auto added_root_rule_id = SubGrammarAdder().Apply(&grammar_builder_, sub_grammar);
+diff --git a/cpp/structural_tag.h b/cpp/structural_tag.h
+--- a/cpp/structural_tag.h
++++ b/cpp/structural_tag.h
+@@ -107,6 +107,11 @@ struct JSONSchemaFormat {
+   std::string xml_tag_prefix;
+   // Whether to require declared, paired XML member tags instead of variable keys.
+   bool xml_require_paired_tags = false;
++  // XML style options (see JSONSchemaToEBNF): Python literals for a root
++  // parameter's value (qwen_xml only), and nullable members that may be
++  // omitted.
++  bool xml_python_literals = false;
++  bool xml_nullable_members_optional = false;
+   int32_t resolved_string_value_delimiter_token_id_ = -1;
+   std::vector<int32_t> resolved_string_value_forbidden_token_ids_;
+   // Structural XML markers resolved to atomic token ids, in XMLWrapper order
+@@ -132,7 +137,9 @@ struct JSONSchemaFormat {
+       std::optional<int> indent = std::nullopt,
+       std::optional<std::pair<std::string, std::string>> separators = std::nullopt,
+       std::string xml_tag_prefix = "",
+-      bool xml_require_paired_tags = false
++      bool xml_require_paired_tags = false,
++      bool xml_python_literals = false,
++      bool xml_nullable_members_optional = false
+   )
+       : json_schema(std::move(json_schema)),
+         style(std::move(style)),
+@@ -150,7 +157,9 @@ struct JSONSchemaFormat {
+         indent(indent),
+         separators(std::move(separators)),
+         xml_tag_prefix(std::move(xml_tag_prefix)),
+-        xml_require_paired_tags(xml_require_paired_tags) {}
++        xml_require_paired_tags(xml_require_paired_tags),
++        xml_python_literals(xml_python_literals),
++        xml_nullable_members_optional(xml_nullable_members_optional) {}
+   picojson::value ToJSON() const;
+ };
+ 
