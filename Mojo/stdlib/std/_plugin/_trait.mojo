@@ -140,12 +140,12 @@ trait PluginHooks:
     """Elementwise override for the `std.math` function `op`.
 
     Consulted by `exp`, `exp2`, `log`, `log2`, `sqrt`, `rsqrt`, `recip`,
-    `sin`, `cos`, and `tanh` for floating-point inputs, before the stdlib
-    converts the input to another `dtype`, so the hook sees the caller's
-    `dtype`. Returning `None` for an `op`, `dtype`, and `width` keeps the
-    stdlib's own lowering for that case. The hook is not called when the
-    function is evaluated at compile time, because the compile-time
-    interpreter cannot run backend intrinsics.
+    `sin`, `cos`, and `tanh` for floating-point inputs, and by `round` for
+    every `dtype`, before the stdlib converts the input to another `dtype`, so
+    the hook sees the caller's `dtype`. Returning `None` for an `op`, `dtype`,
+    and `width` keeps the stdlib's own lowering for that case. The hook is not
+    called when the function is evaluated at compile time, because the
+    compile-time interpreter cannot run backend intrinsics.
 
     An implementation matches on `op` without a wildcard case, naming the
     functions it leaves to the stdlib, so that adding a function to

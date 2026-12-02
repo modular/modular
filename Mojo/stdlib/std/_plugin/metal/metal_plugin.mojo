@@ -130,7 +130,7 @@ def _air_unary_math_fn[op: _UnaryMathOp, dtype: DType]() -> _MathFn:
             return comptime (_MathFn(_air_unary_math[name="sin"]))
         case .cos:
             return comptime (_MathFn(_air_unary_math[name="cos"]))
-        case .exp | .log | .log2 | .recip | .tanh:
+        case .exp | .log | .log2 | .recip | .tanh | .round:
             return None
 
 

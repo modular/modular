@@ -202,6 +202,7 @@ __enum _UnaryMathOp(ImplicitlyCopyable):
     case sin
     case cos
     case tanh
+    case round
 
 
 __enum _BinaryMathOp(ImplicitlyCopyable):
