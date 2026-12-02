@@ -5742,10 +5742,10 @@ TupleNode::getConsumedElements(CValue tuple, const ExprNode *expr,
     elements.push_back(owned);
   }
 
-  // The projections alias the aggregate's storage. Keep it live until all
-  // elements have moved, then disable its aggregate destructor.
-  OwnershipUseOp::create(*emitter.builder, loc, tupleRef);
-  OwnershipMarkDestroyedOp::create(*emitter.builder, loc, tupleRef);
+  // Every element now has an independent owner, so no part of the tuple
+  // remains live. `mark_destroyed` is insufficient here because it preserves
+  // fields for destruction, which would destroy the elements just moved out.
+  OwnershipMarkConsumedOp::create(*emitter.builder, loc, tupleRef);
   return success();
 }
 

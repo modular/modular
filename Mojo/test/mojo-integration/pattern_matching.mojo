@@ -38,6 +38,21 @@ struct LinearPayload(Movable):
         return self.value
 
 
+struct LifetimeTrackedPayload(Movable):
+    var value: Int
+
+    def __init__(out self, value: Int):
+        self.value = value
+        print("lifetime init", self.value)
+
+    def __init__(out self, *, deinit move: Self):
+        self.value = move.value
+        print("lifetime move", self.value)
+
+    def __deinit__(deinit self):
+        print("lifetime deinit", self.value)
+
+
 struct FirstError(Writable):
     def __init__(out self):
         pass
@@ -71,6 +86,24 @@ def take_optional_linear_payload() -> Int:
             return payload^.take()
         case .None:
             abort("unreachable")
+
+
+def make_lifetime_tracked_optional() -> Optional[LifetimeTrackedPayload]:
+    return LifetimeTrackedPayload(73)
+
+
+def take_lifetime_tracked_optional() -> LifetimeTrackedPayload:
+    match make_lifetime_tracked_optional():
+        case .Some(var payload):
+            return payload^
+        case .None:
+            abort("unreachable")
+
+
+def check_optional_payload_lifetime():
+    print("== optional payload lifetime")
+    var payload = take_lifetime_tracked_optional()
+    print("got optional payload", payload.value)
 
 
 def describe_guard_optional(opt: Optional[Int]) -> String:
@@ -160,6 +193,24 @@ def handle_multiple_errors(first: Bool) -> String:
 
 def make_linear_payload_pair() -> Tuple[LinearPayload, LinearPayload]:
     return (LinearPayload(17), LinearPayload(25))
+
+
+def make_lifetime_tracked_pair() -> (
+    Tuple[LifetimeTrackedPayload, LifetimeTrackedPayload]
+):
+    return LifetimeTrackedPayload(81), LifetimeTrackedPayload(82)
+
+
+def take_lifetime_tracked_tuple_element() -> LifetimeTrackedPayload:
+    match make_lifetime_tracked_pair():
+        case (var payload, _):
+            return payload^
+
+
+def check_tuple_element_lifetime():
+    print("== tuple element lifetime")
+    var payload = take_lifetime_tracked_tuple_element()
+    print("got tuple element", payload.value)
 
 
 @no_inline
@@ -525,6 +576,22 @@ def test_optional():
     print("moved-linear:", take_optional_linear_payload())
     # CHECK: moved-tuple-linear: 17
     print("moved-tuple-linear:", take_tuple_linear_payload())
+
+    # CHECK-LABEL: == optional payload lifetime
+    # CHECK: lifetime init 73
+    # CHECK-NOT: lifetime deinit 73
+    # CHECK: got optional payload 73
+    # CHECK-NEXT: lifetime deinit 73
+    check_optional_payload_lifetime()
+
+    # CHECK-LABEL: == tuple element lifetime
+    # CHECK: lifetime init 81
+    # CHECK: lifetime init 82
+    # CHECK-NOT: lifetime deinit 81
+    # CHECK: got tuple element 81
+    # CHECK-NEXT: lifetime deinit 81
+    check_tuple_element_lifetime()
+
     # CHECK: destructured-tuple-linear: 42
     print("destructured-tuple-linear:", take_destructured_linear_payload_pair())
     # CHECK: transferred-tuple-linear: 72

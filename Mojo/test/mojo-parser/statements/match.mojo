@@ -1026,8 +1026,7 @@ def make_linear_tuple() -> Tuple[SomeLinearType, SomeLinearType]:
 # CHECK:          [[UNBOUND_SOURCE:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
 # CHECK:          [[UNBOUND:%.*]] = lit.var.decl "anonymous*" synth
 # CHECK:          {{.*}}@"__init__(move{{.*}}([[UNBOUND_SOURCE]], [[UNBOUND]]
-# CHECK:          lit.ownership.use
-# CHECK:          lit.ownership.mark_destroyed
+# CHECK:          lit.ownership.mark_consumed
 # CHECK-NOT:      lit.var.decl "x" var
 # CHECK:          lit.ownership.use [[X]]
 # CHECK:          {{.*}}@"consume{{.*}}([[X]])
@@ -1088,8 +1087,7 @@ def match_rvalue_var_binding(var arg: SomeLinearType, a: SomeLinearType):
 # CHECK-NEXT:      [[CONSUMING_PAYLOAD:%.*]] = lit.ref.from_pointer [[TRANSFER_PTR]] "(pattern child)" end_uninit
 # CHECK-NEXT:      [[OWNED_PAYLOAD:%.*]] = lit.var.decl "anonymous*" synth
 # CHECK-NEXT:      {{.*}} = lit.call {{.*}}__init__{{.*}}[[CONSUMING_PAYLOAD]], [[OWNED_PAYLOAD]]
-# CHECK-NEXT:      lit.ownership.use [[SUBJECT]]
-# CHECK-NEXT:      lit.ownership.mark_destroyed [[SUBJECT]]
+# CHECK-NEXT:      lit.ownership.mark_consumed [[SUBJECT]]
 # CHECK-NEXT:      lit.ownership.use [[OWNED_PAYLOAD]]
 # CHECK-NEXT:      {{.*}}@"consume{{.*}}([[OWNED_PAYLOAD]])
 # CHECK-NEXT:      hlcf.match.complete
@@ -1105,6 +1103,21 @@ def if_case_rvalue_optional_var_binding():
         x^.consume()
     else:
         pass
+
+
+# CHECK-LABEL: lit.fn @"return_rvalue_optional_payload
+# CHECK:      [[SUBJECT:%.*]] = lit.var.decl "__call_result_tmp__" synth
+# CHECK:      [[OWNED_PAYLOAD:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK:      {{.*}}@"__init__(move{{.*}}, [[OWNED_PAYLOAD]]
+# CHECK:      lit.ownership.mark_consumed [[SUBJECT]]
+# CHECK-NOT:  lit.ownership.mark_destroyed [[SUBJECT]]
+# CHECK:      {{.*}}@"__init__(move{{.*}}([[OWNED_PAYLOAD]]
+def return_rvalue_optional_payload() -> SomeLinearType:
+    match make_linear_optional():
+    case .Some(var payload):
+        return payload^
+    case .None:
+        return SomeLinearType()
 
 
 # CHECK-LABEL: lit.fn @"match_optional

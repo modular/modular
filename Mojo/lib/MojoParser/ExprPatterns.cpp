@@ -1465,10 +1465,11 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
         return failure();
       ownedChildren.push_back(owned);
     }
-    // The projected references alias the aggregate's storage. Keep that
-    // storage live until every child has moved into its independent RValue.
-    OwnershipUseOp::create(*emitter.builder, loc, rootRef);
-    OwnershipMarkDestroyedOp::create(*emitter.builder, loc, rootRef);
+    // Every payload element now has an independent owner, so no part of the
+    // aggregate remains live. `mark_destroyed` is insufficient here because
+    // it preserves fields for destruction, which would destroy the payloads
+    // that were just moved out.
+    OwnershipMarkConsumedOp::create(*emitter.builder, loc, rootRef);
   }
 
   for (auto [childIndex, childPath] : llvm::enumerate(children)) {
