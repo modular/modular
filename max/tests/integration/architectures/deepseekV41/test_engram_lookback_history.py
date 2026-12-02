@@ -373,7 +373,8 @@ def test_history_commits_mixed_accepted_prefixes_by_request() -> None:
                 *token_array[offsets_array[i] : offsets_array[i + 1]],
                 *draft_array[i, : counts[i]],
             ]
-            expected[row] = [*sequence[-3:][::-1], 0]
+            expected[row] = 0
+            expected[row, :3] = sequence[-3:][::-1]
         result = model.execute(
             pool_buffer,
             Buffer.from_numpy(np.array([row_ids], np.uint32)),
