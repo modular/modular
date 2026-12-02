@@ -1114,9 +1114,9 @@ def if_case_rvalue_optional_var_binding():
 # CHECK:      {{.*}}@"__init__(move{{.*}}([[OWNED_PAYLOAD]]
 def return_rvalue_optional_payload() -> SomeLinearType:
     match make_linear_optional():
-    case .Some(var payload):
+    case .some(var payload):
         return payload^
-    case .None:
+    case .none:
         return SomeLinearType()
 
 

@@ -94,9 +94,9 @@ def make_lifetime_tracked_optional() -> Optional[LifetimeTrackedPayload]:
 
 def take_lifetime_tracked_optional() -> LifetimeTrackedPayload:
     match make_lifetime_tracked_optional():
-        case .Some(var payload):
+        case .some(var payload):
             return payload^
-        case .None:
+        case .none:
             abort("unreachable")
 
 
