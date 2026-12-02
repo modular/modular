@@ -179,7 +179,7 @@ class CodeDebugBenchmarkDataset(HuggingFaceBenchmarkDataset):
             output_len = (
                 len(completion_token_ids)
                 if output_lengths is None
-                else output_lengths[i]
+                else output_lengths[len(filtered_dataset)]
             )
             assert output_len is not None, "Unexpected null output length"
             if (

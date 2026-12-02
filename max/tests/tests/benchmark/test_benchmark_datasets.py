@@ -700,6 +700,44 @@ def test_huggingface_benchmark_dataset_base_class(mock_download: Mock) -> None:
     dataset.fetch()  # Should not raise
 
 
+def test_code_debug_pinned_output_lengths_survive_skipped_prompts(
+    tmp_path: Path,
+) -> None:
+    """A skipped prompt must not consume a pinned output length.
+
+    ``--output-lengths N`` builds a list exactly ``num_requests`` long, so
+    each accepted request takes the next entry, not the entry at its
+    position in the dataset.
+    """
+    pinned_output_lengths = [100, 200]
+    dataset_file = tmp_path / "code_debug.jsonl"
+    rows = [
+        {
+            "id": row_id,
+            "context": "x" * context_chars,
+            "input": "",
+            "answer": ["foo"],
+            "options": ["foo", "bar", "baz", "qux"],
+        }
+        for row_id, context_chars in enumerate([5000, 1, 1])
+    ]
+    dataset_file.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    dataset = CodeDebugBenchmarkDataset()
+    dataset.dataset_path = str(dataset_file)
+
+    samples = dataset.sample_requests(
+        num_requests=len(pinned_output_lengths),
+        tokenizer=FakeTokenizer(model_max_length=2000),
+        output_lengths=pinned_output_lengths,
+        shuffle=False,
+    )
+
+    assert [
+        request.output_len for request in samples.requests
+    ] == pinned_output_lengths
+    assert all(request.ignore_eos for request in samples.requests)
+
+
 def test_dataset_inheritance_hierarchy() -> None:
     """Test that datasets inherit from the correct base classes."""
     # Test local datasets
