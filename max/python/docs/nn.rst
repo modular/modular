@@ -58,9 +58,20 @@ Linear layers
    :toctree: generated
    :template: autosummary/class.rst
 
+   ~max.nn.common_layers.linear.ColumnParallelLinear
    Conv2d
    Embedding
    Linear
+   ~max.nn.common_layers.linear.QKVLinear
+   ~max.nn.common_layers.linear.RowParallelLinear
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   ~max.nn.common_layers.linear.col_parallel
+   ~max.nn.common_layers.linear.row_parallel
 
 Attention and rotary embeddings
 -------------------------------
