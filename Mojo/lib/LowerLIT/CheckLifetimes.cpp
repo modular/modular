@@ -1649,6 +1649,14 @@ std::pair<ValueRef, Type> ValueSet::getValueRefAndTypeForOrigin(
                 containerType, getTypeDeclInfo().getEvaluationContext())};
   }
 
+  // Element layouts are not modeled yet, so conservatively access the whole
+  // base value.
+  if (auto element = sugarDynCast<OriginElementAttr>(origin)) {
+    auto [valueRef, _] =
+        getValueRefAndTypeForOrigin(element.getBase(), interiorOrigins);
+    return {valueRef, Type()};
+  }
+
   // If this is an interior origin like `a.field["name"]`, then the interior
   // origin isn't directly tracked, but the base origin is being treated as
   // being accessed.
@@ -2215,9 +2223,9 @@ InteriorOriginTracker::InteriorOriginTracker(PerThreadCache &perThreadCache,
         allDerivedOrigins.insert(raw);
         if (auto mutCast = dyn_cast<OriginMutCastAttr>(raw))
           raw = mutCast.getOperand();
-        else if (auto field = dyn_cast<OriginFieldAttr>(raw)) {
-          raw = field.getBase();
-        } else if (auto sugar = dyn_cast<SugarAttr>(raw))
+        else if (TypedAttr base = OriginType::getProjectionBase(raw))
+          raw = base;
+        else if (auto sugar = dyn_cast<SugarAttr>(raw))
           raw = sugar.getCanonical();
         else
           break;
@@ -2358,8 +2366,9 @@ void InteriorOriginTracker::noticeInvalidatedSubtreeOrigins(
   TypedAttr base;
   if (auto mutCast = dyn_cast<OriginMutCastAttr>(origin))
     base = mutCast.getOperand();
-  else if (auto field = dyn_cast<OriginFieldAttr>(origin))
-    base = field.getBase();
+  else if (TypedAttr projectionBase =
+               OriginType::getProjectionBase(cast<TypedAttr>(origin)))
+    base = projectionBase;
   else if (auto sugar = dyn_cast<SugarAttr>(origin))
     base = sugar.getCanonical();
   else if (auto subtree = dyn_cast<OriginSubtreeAttr>(origin))
@@ -2401,8 +2410,8 @@ void InteriorOriginTracker::addInteriorOrigin(InteriorOriginAttr interior) {
     bitvector.resize(thisID + 1);
     bitvector.set(thisID);
 
-    if (auto field = dyn_cast<OriginFieldAttr>(body))
-      body = field.getBase();
+    if (TypedAttr base = OriginType::getProjectionBase(body))
+      body = base;
     else if (auto interior = dyn_cast<InteriorOriginAttr>(body)) {
       if (!nextInterior)
         nextInterior = interior;
@@ -2997,10 +3006,10 @@ void UninitializedValueScan::handleAnyOriginUse(
   for (auto elt : definedOrigins) {
     // Look through imm cast and unions to find the underlying attrs.
     processOriginUnionElts(getCanonicalAttr(elt), [&](TypedAttr raw) {
-      // Ignore field sensitivity of the use: if we have a def of a subfield of
-      // the value then we treat it as defining the value.
-      while (auto field = dyn_cast<OriginFieldAttr>(raw))
-        raw = field.getBase();
+      // Ignore projection sensitivity: a definition of part of the value
+      // counts as defining the value.
+      while (TypedAttr base = OriginType::getProjectionBase(raw))
+        raw = base;
       definedOriginSet.insert(raw);
     });
   }

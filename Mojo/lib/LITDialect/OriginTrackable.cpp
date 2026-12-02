@@ -89,9 +89,9 @@ static bool isOriginWithinImpl(TypedAttr origin, TypedAttr root,
   if (origin == root)
     return true;
 
-  // Walk from a field projection toward its enclosing origin.
-  if (auto field = dyn_cast<OriginFieldAttr>(origin))
-    return isOriginWithinImpl(field.getBase(), root, isSpecialized);
+  // Walk from a projection toward its enclosing origin.
+  if (TypedAttr base = OriginType::getProjectionBase(origin))
+    return isOriginWithinImpl(base, root, isSpecialized);
   return false;
 }
 
@@ -110,33 +110,59 @@ bool LIT::isSpecializedOriginWithin(TypedAttr origin, TypedAttr root) {
 
 ImplicitOriginRefAttr LIT::getImplicitAccessRoot(TypedAttr origin) {
   origin = OriginType::stripMutCastAndRebind(origin);
-  while (auto field = dyn_cast<OriginFieldAttr>(origin))
-    origin = OriginType::stripMutCastAndRebind(field.getBase());
+  while (TypedAttr base = OriginType::getProjectionBase(origin)) {
+    origin = base;
+    origin = OriginType::stripMutCastAndRebind(origin);
+  }
   return dyn_cast<ImplicitOriginRefAttr>(origin);
 }
 
-// Return whether field projections from a common base first diverge at
-// different fields, which proves that they are disjoint.
-static bool areDisjointFieldProjections(TypedAttr lhs, TypedAttr rhs) {
+// Return whether projections from a common base prove that two origins are
+// disjoint.
+static bool areDisjointProjections(TypedAttr lhs, TypedAttr rhs) {
+  struct Projection {
+    Attribute value;
+    bool isElement;
+  };
+
+  auto collectProjections = [](TypedAttr &origin,
+                               SmallVectorImpl<Projection> &projections) {
+    while (true) {
+      if (auto field = dyn_cast<OriginFieldAttr>(origin)) {
+        projections.push_back({field.getField(), /*isElement=*/false});
+        origin = field.getBase();
+      } else if (auto element = dyn_cast<OriginElementAttr>(origin)) {
+        projections.push_back({element.getIndex(), /*isElement=*/true});
+        origin = element.getBase();
+      } else {
+        break;
+      }
+    }
+  };
+
   lhs = normalizeAccessOrigin(lhs);
   rhs = normalizeAccessOrigin(rhs);
-  SmallVector<StringAttr> lhsFields;
-  SmallVector<StringAttr> rhsFields;
-  while (auto field = dyn_cast<OriginFieldAttr>(lhs)) {
-    lhsFields.push_back(field.getField());
-    lhs = field.getBase();
-  }
-  while (auto field = dyn_cast<OriginFieldAttr>(rhs)) {
-    rhsFields.push_back(field.getField());
-    rhs = field.getBase();
-  }
-  if (lhs != rhs) // The base should be the same after fields are removed.
+  SmallVector<Projection> lhsProjections;
+  SmallVector<Projection> rhsProjections;
+  collectProjections(lhs, lhsProjections);
+  collectProjections(rhs, rhsProjections);
+  if (lhs != rhs)
     return false;
 
-  for (auto [lhsField, rhsField] :
-       llvm::zip(llvm::reverse(lhsFields), llvm::reverse(rhsFields)))
-    if (lhsField != rhsField)
+  for (auto [lhsProjection, rhsProjection] : llvm::zip(
+           llvm::reverse(lhsProjections), llvm::reverse(rhsProjections))) {
+    if (lhsProjection.isElement != rhsProjection.isElement)
+      return false;
+    if (lhsProjection.value == rhsProjection.value)
+      continue;
+    if (!lhsProjection.isElement)
       return true;
+    auto lhsIndex = cast<TypedAttr>(lhsProjection.value);
+    auto rhsIndex = cast<TypedAttr>(rhsProjection.value);
+    if (ParameterAttr::isSimpleConstant(lhsIndex) &&
+        ParameterAttr::isSimpleConstant(rhsIndex))
+      return true;
+  }
   return false;
 }
 
@@ -147,7 +173,7 @@ bool LIT::originsOverlap(TypedAttr lhs, TypedAttr rhs) {
   if (isUnspecializedOriginWithin(lhs, rhs) ||
       isUnspecializedOriginWithin(rhs, lhs))
     return true;
-  if (areDisjointFieldProjections(lhs, rhs))
+  if (areDisjointProjections(lhs, rhs))
     return false;
 
   // Distinct origin parameters may be instantiated with the same origin.
@@ -804,9 +830,12 @@ void OperationEffects::analyzeCallOp(Operation &op) {
 
       // Preserve direct value provenance for a whole-argument access. This is
       // important for partially initialized values and variadic elements.
-      // Field projections use origin effects to retain their precision.
+      // Projected origins use origin effects to retain their precision.
       bool isProjectedArgumentAccess = false;
       Attribute(access.formalOrigin).walk([&](OriginFieldAttr) {
+        isProjectedArgumentAccess = true;
+      });
+      Attribute(access.formalOrigin).walk([&](OriginElementAttr) {
         isProjectedArgumentAccess = true;
       });
       if (access.isArgumentOrigin && !isProjectedArgumentAccess &&

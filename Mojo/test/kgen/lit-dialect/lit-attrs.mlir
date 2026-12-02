@@ -119,8 +119,10 @@ kgen.generator @field_attr<life: !lit.origin<false>>
   hlcf.return
 }
 
-// CHECK-LABEL: kgen.generator @element_attr<life: origin<false>, index>()
-kgen.generator @element_attr<life: !lit.origin<false>, index: index>() {
+// CHECK-LABEL: kgen.generator @element_attr<life: origin<false>, index>(
+// CHECK-SAME: %arg0: !lit.ref<!lit.struct<@Foo>, imm life[idx index]>)
+kgen.generator @element_attr<life: !lit.origin<false>, index: index>(
+    %arg0: !lit.ref<@Foo, imm life[idx index]>) {
   // CHECK-NEXT: "constant_element"() {attr = #lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, 0 : index> : !lit.origin<false>} : () -> ()
   "constant_element"() {
     attr = #lit.origin.element<

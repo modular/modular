@@ -281,6 +281,14 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
     return;
   }
 
+  if (auto originElement = dyn_cast<OriginElementAttr>(param)) {
+    print(os, originElement.getBase(), /*elideOriginOf=*/true);
+    os << '[';
+    printParam(os, originElement.getIndex());
+    os << ']';
+    return;
+  }
+
   if (auto interior = dyn_cast<InteriorOriginAttr>(param)) {
     // Special case the interior origins that CheckLifetimes uses to model
     // subtree origins.

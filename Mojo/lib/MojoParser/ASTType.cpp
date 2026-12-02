@@ -1215,8 +1215,8 @@ bool ASTType::containsUnmaterializableOrigins(SharedState &shared) const {
     // Only the root origin determines if it can exist at runtime
     while (true) {
       o = OriginType::stripMutCastAndRebind(o);
-      if (auto field = dyn_cast<OriginFieldAttr>(o))
-        o = field.getBase();
+      if (TypedAttr base = OriginType::getProjectionBase(o))
+        o = base;
       else if (auto interior = dyn_cast<InteriorOriginAttr>(o))
         o = interior.getBase();
       else if (auto subtree = dyn_cast<OriginSubtreeAttr>(o))

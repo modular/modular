@@ -838,6 +838,14 @@ OptionalParseResult OriginType::parseValue(AsmParser &p,
         continue;
       }
       if (succeeded(p.parseOptionalLSquare())) {
+        if (succeeded(p.parseOptionalKeyword("idx"))) {
+          TypedAttr index;
+          if (parseParamValue(p, index, p.getBuilder().getIndexType()) ||
+              p.parseRSquare())
+            return failure();
+          result = OriginElementAttr::get(result, index);
+          continue;
+        }
         TypedAttr userName;
         if (failed(parseStringParam(p, userName)) || p.parseRSquare())
           return failure();
@@ -980,6 +988,16 @@ LogicalResult OriginType::printValue(AsmPrinter &p, TypedAttr value,
     return success();
   }
 
+  // Print element access with x[idx <index-param>] notation.
+  if (auto element = ::dyn_cast<OriginElementAttr>(value)) {
+    if (failed(printValue(p, element.getBase(), printer)))
+      return failure();
+    p << "[idx ";
+    printer.printParamValue(p, element.getIndex());
+    p << "]";
+    return success();
+  }
+
   // Print interior access with x[<string-param>] notation.
   if (auto interior = ::dyn_cast<InteriorOriginAttr>(value)) {
     if (failed(printValue(p, interior.getBase(), printer)))
@@ -1037,6 +1055,15 @@ TypedAttr OriginType::stripMutCastAndRebind(TypedAttr origin) {
 
   assert(isa<OriginType>(origin.getType()));
   return origin;
+}
+
+/// Return the base of a field or element projection.
+TypedAttr OriginType::getProjectionBase(TypedAttr origin) {
+  if (auto field = dyn_cast<OriginFieldAttr>(origin))
+    return field.getBase();
+  if (auto element = dyn_cast<OriginElementAttr>(origin))
+    return element.getBase();
+  return {};
 }
 
 /// Returns true when `wider` is at least as wide as `narrower`, i.e.

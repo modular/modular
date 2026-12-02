@@ -89,6 +89,13 @@ def test_argument_exclusivity(mut a: Int, mut b: Int, mut s: MyStruct):
     # expected-note @below {{'origin_of(s.a)' value is passed through aliasing 'mut' argument}}
     mutate_two(s.a, s.a)
 
+    var tuple = (1, 2)
+    mutate_two(tuple[0], tuple[1])
+
+    # expected-error @below {{aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'mutate_two' call}}
+    # expected-note @below {{'origin_of(tuple[0])' value is passed through aliasing 'mut' argument 'b'}}
+    mutate_two(tuple[0], tuple[0])
+
     # expected-error @below {{aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'mutate_two' call}}
     # expected-note @below {{'origin_of(s)' value is passed through aliasing 'mut' argument}}
     mutate_two(s.a, s)

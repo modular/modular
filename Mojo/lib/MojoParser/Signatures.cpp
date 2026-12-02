@@ -2805,11 +2805,13 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
 }
 
 // Return the declaration or `Self` expression at the root of a parenthesized
-// field path.
+// field or element path.
 static const ExprNode *getAccessPathRoot(const ExprNode *expr) {
   while (true) {
     if (auto *attr = dyn_cast<AttributeRefNode>(expr))
       expr = attr->base;
+    else if (auto *subscript = dyn_cast<SubscriptNode>(expr))
+      expr = subscript->base;
     else if (auto *paren = dyn_cast<ParenNode>(expr))
       expr = paren->subExpr;
     else
@@ -2844,7 +2846,7 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
     const ExprNode *pathRoot = getAccessPathRoot(parsed.originExpr);
     if (!pathRoot) {
       shared.emitError(parsed.originExpr->getLoc(),
-                       "access origin must be a name or field path");
+                       "access origin must be a name, field, or element path");
       continue;
     }
     // Result slots are not in the expression scope, so reject an `out`
@@ -2882,8 +2884,10 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
     }
 
     TypedAttr root = OriginMutCastAttr::strip(origin);
-    while (auto field = dyn_cast<OriginFieldAttr>(root))
-      root = OriginMutCastAttr::strip(field.getBase());
+    while (TypedAttr base = OriginType::getProjectionBase(root)) {
+      root = base;
+      root = OriginMutCastAttr::strip(root);
+    }
 
     // Only an argument's outer reference denotes its storage. Origins inside
     // the argument's value are independent function parameters, even when the

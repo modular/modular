@@ -1007,8 +1007,8 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
     // We want to track the fully field sensitive origin, and
     // the containing origins.
     destOrigins.insert(origin);
-    while (auto fieldAttr = dyn_cast<OriginFieldAttr>(origin)) {
-      origin = fieldAttr.getBase();
+    while (TypedAttr base = OriginType::getProjectionBase(origin)) {
+      origin = base;
       destContainerOrigins.insert(origin);
     }
   });
@@ -1032,8 +1032,8 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
     while (1) {
       if (destOrigins.contains(origin))
         return false;
-      if (auto fieldAttr = dyn_cast<OriginFieldAttr>(origin))
-        origin = fieldAttr.getBase();
+      if (TypedAttr base = OriginType::getProjectionBase(origin))
+        origin = base;
       else
         break;
     }
@@ -1528,10 +1528,10 @@ bool ExclusivityChecker::mayAccessCallerStack() const {
   // local references. When an access to "x.y" happens we'll see both "x" and
   // "x.y" here.
   for (const auto &[origin, info] : originAccesses) {
-    // Static origins and subfields are ignorable.  Fields will have their bases
+    // Static and projected origins are ignorable. Projections have their bases
     // included.
-    if (isa<StaticOriginAttr, OriginFieldAttr, ComptimeOriginAttr,
-            InteriorOriginAttr, OriginSubtreeAttr>(origin))
+    if (isa<StaticOriginAttr, OriginFieldAttr, OriginElementAttr,
+            ComptimeOriginAttr, InteriorOriginAttr, OriginSubtreeAttr>(origin))
       continue;
 
     // Scan up our decl hierarchy to see if this parameter is defined on a
@@ -1625,9 +1625,9 @@ void ExclusivityChecker::checkOriginAccess(Value val,
     // Only the first level is considered a leaf access.
     isLeaf = false;
 
-    // See if this is field access, process the base next.
-    if (auto fieldAttr = dyn_cast<OriginFieldAttr>(origin)) {
-      origin = fieldAttr.getBase();
+    // Process the base of a field or element access next.
+    if (TypedAttr base = OriginType::getProjectionBase(origin)) {
+      origin = base;
       continue;
     }
 

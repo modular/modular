@@ -109,6 +109,17 @@ struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
         ]
     ]()
 
+    comptime _get_element[index: Int] = Origin[
+        _mlir_origin=__mlir_attr[
+            `#lit.origin.element<`,
+            Self._mlir_origin,
+            `, `,
+            index.__mlir_index__(),
+            `> : `,
+            type_of(Self._mlir_origin),
+        ]
+    ]()
+
     comptime subtree = Origin[
         _mlir_origin=__mlir_attr[
             `#lit.origin.subtree<`,
@@ -1386,7 +1397,7 @@ struct VariadicPack[
 
     def __getitem_param__[
         index: Int
-    ](self) -> ref[Self.origin] Self.element_types[index]:
+    ](self) -> ref[Self.origin._get_element[index]] Self.element_types[index]:
         while True:
             pass
 
@@ -1667,7 +1678,9 @@ struct Tuple[*element_types: Movable](
     def __init__(out self, *, deinit move: Self):
         self._mlir_value = move._mlir_value
 
-    def __getitem_param__[i: Int](ref self) -> ref[self] Self.element_types[i]:
+    def __getitem_param__[
+        i: Int
+    ](ref self) -> ref[origin_of(self)._get_element[i]] Self.element_types[i]:
         while True:
             pass
 

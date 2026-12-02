@@ -397,6 +397,14 @@ def parenthesized_refined_field_access(
     pass
 
 
+# CHECK-LABEL: lit.fn @"refined_element_access
+# CHECK-SAME: [idx
+def refined_element_access[origin: Origin, index: Int](
+    ref[origin._get_element[index]] value: Int
+) __accesses(imm origin._get_element[index]):
+    pass
+
+
 def refined_read(mut point: RefinedAccessPoint) __accesses(imm point):
     pass
 

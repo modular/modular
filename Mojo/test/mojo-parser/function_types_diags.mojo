@@ -282,7 +282,7 @@ def overlapping_field_accesses(mut point: RefinedAccessErrorPoint) __accesses(im
     pass
 
 
-# expected-error @below {{access origin must be a name or field path}}
+# expected-error @below {{access origin must be a name, field, or element path}}
 def computed_access(mut x: Int) __accesses(imm String(x)):
     pass
 
