@@ -336,6 +336,19 @@ http_archive(
     url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/uccl_prebuilt/341835eb5894a437e785ef56ae0afc4d96e856f4/7e0075c406319230c94326a29cbd741d516cc783d61e48480c5c4ac27bb46a3a/uccl-prebuilt-rocm-linux-x86-64.tar.gz",
 )
 
+# The rocjitsu gfx1250 (MI455X) emulator, for `bazel test`-able CDNA5 runtime
+# checks: there is no gfx1250 hardware, so those run on the emulator with its
+# race detector on. Built by utils/build-rocjitsu.sh at the rocm-systems
+# revision in the URL's version segment, with the local emulator patches in
+# utils/rocjitsu/patches; rebuild, upload with the command it prints, and bump
+# the sha256 + url to update it.
+http_archive(
+    name = "rocjitsu_prebuilt",
+    build_file = "//bazel/public-patches:rocjitsu_prebuilt.BUILD",
+    sha256 = "6b69bf69a033e846ac14b5c55571a883ecffd8b98ff080ed5aaf80b8141d892f",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/rocjitsu_prebuilt/d52cbcd510e462abeccda3d93275996fb7ab1a25/6b69bf69a033e846ac14b5c55571a883ecffd8b98ff080ed5aaf80b8141d892f/rocjitsu-prebuilt-linux-x86-64.tar.gz",
+)
+
 http_archive(
     name = "efa_libfabric_prebuilt",
     build_file = "//bazel/public-patches:efa_libfabric_prebuilt.BUILD",
