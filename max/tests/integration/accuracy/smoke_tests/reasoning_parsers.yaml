@@ -19,6 +19,7 @@ architectures:
   DeepseekV41ForCausalLM: {vllm: deepseek_v41}
   Gemma4ForConditionalGeneration: {vllm: gemma4}
   HYV4ForCausalLM: {vllm: hy_v4}
+  HYV4FlashForConditionalGeneration: {vllm: hy_v4}
   # SGLang 1.0.0 auto misses Inkling's typed thinking blocks.
   InklingForConditionalGeneration: {vllm: inkling, sglang: inkling}
   KimiK25ForConditionalGeneration: {vllm: kimi_k2}
