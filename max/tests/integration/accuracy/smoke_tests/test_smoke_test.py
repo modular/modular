@@ -228,7 +228,7 @@ def test_sglang_uses_tp_for_recipe_with_tensor_parallel_attention(
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "nvidia/GLM-5.2-NVFP4__mtp_tpep",
-        serve_image="lmsysorg/sglang:v0.5.18",
+        serve_image="lmsysorg/sglang:v1.0.0",
         gpu_spec=("NVIDIA B200", 8),
     )
 
@@ -258,7 +258,7 @@ def test_sglang_uses_data_parallel_attention_for_recipe_dp(
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-        serve_image="lmsysorg/sglang:v0.5.18",
+        serve_image="lmsysorg/sglang:v1.0.0",
         recipe_path=str(recipe),
         gpu_spec=("NVIDIA B200", 4),
     )
@@ -279,7 +279,7 @@ def test_sglang_uses_recipe_memory_cap(monkeypatch: MonkeyPatch) -> None:
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "meta-llama/Llama-3.1-8B-Instruct__dflash",
-        serve_image="lmsysorg/sglang:v0.5.18",
+        serve_image="lmsysorg/sglang:v1.0.0",
         gpu_spec=("NVIDIA B200", 8),
     )
 
