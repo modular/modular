@@ -1218,6 +1218,7 @@
         "gpu/architecture",
         "gpu/fundamentals",
         "gpu/memory",
+        "gpu/memory-management",
         "gpu/block-and-warp",
         "gpu/debugging",
         {

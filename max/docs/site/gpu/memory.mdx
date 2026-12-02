@@ -1,15 +1,15 @@
 ---
 title: GPU memory hierarchy
 sidebar_label: Memory hierarchy
-description: Where a kernel's data lives on a GPU, how to use each kind of memory from Mojo, and how data moves between the host and the device.
+description: Where a kernel's data lives on a GPU, how Mojo names each kind of memory, and how to use shared memory and access patterns to make kernels fast.
 ---
 
 Data movement, not computation, limits the speed of many GPU kernels. To make a
 kernel fast, you decide where each piece of data lives while the kernel runs and
 how it gets there. This page explains the kinds of memory a GPU has, how Mojo
-names them in kernel code, and how data moves between the host and the device.
+names them in kernel code, and how a kernel uses them well.
 For a high-level description of where memory sits in a GPU, see
-[Intro to GPUs](/gpu/architecture).
+[Intro to GPUs](/gpu/architecture/).
 
 ## The memory hierarchy
 
@@ -40,6 +40,11 @@ see each kind of memory. Host memory is reached only by copies.</figcaption>
 The usual pattern in a fast kernel follows from this hierarchy: load a block of
 data from global memory once, keep it in shared memory or registers while the
 threads reuse it, and write the results back to global memory once.
+
+Host memory belongs to the CPU and sits outside this hierarchy. On most
+systems a kernel can use your data only after the host copies it into global
+memory. [GPU buffers and data movement](/gpu/memory-management/) covers those
+copies.
 
 ## Shared memory limits
 
@@ -138,6 +143,9 @@ More shared memory per block leaves room for fewer blocks to run at once on
 each multiprocessor, so use a larger allocation only when the data it lets a
 block reuse is worth that cost.
 
+To check how much global memory a device has, see
+[Check available memory](/gpu/memory-management/#check-available-memory).
+
 ## Memory spaces in Mojo
 
 Mojo identifies each kind of memory with an
@@ -146,7 +154,7 @@ value. It's a parameter of pointer and tensor types, so the compiler knows which
 kind of memory each one refers to, and you pass one as the `address_space`
 parameter when you allocate memory inside a kernel. Most of the time you don't
 write one, because the default is right for most data. The one you choose
-explicitly is `SHARED`, as in this allocation from
+explicitly is `shared`, as in this allocation from
 [`shared_tile_transpose.mojo`](https://github.com/modular/modular/blob/main/max/docs/site/code/gpu/memory/shared_tile_transpose.mojo):
 
 ```mojo title="shared_tile_transpose.mojo"
@@ -157,24 +165,24 @@ explicitly is `SHARED`, as in this allocation from
 
 The other values cover the rest of the hierarchy:
 
-- **`GENERIC`** is the default. A generic address doesn't say which kind of
+- **`generic`** is the default. A generic address doesn't say which kind of
   memory it's in. On a CPU it's the only address space, and on a GPU the
   hardware works out at run time whether a generic address is in global,
-  shared, or local memory. A [`TileTensor`](/tile-tensor/tensors) that you
+  shared, or local memory. A [`TileTensor`](/tile-tensor/tensors/) that you
   build from a
   [`DeviceBuffer`](/api/mojo/max/gpu/host/device_context/DeviceBuffer/) uses
-  `GENERIC` to point into global memory.
-- **`GLOBAL`** names global memory specifically. You rarely need it, because
+  `generic` to point into global memory.
+- **`global`** names global memory specifically. You rarely need it, because
   generic addresses reach global memory too.
-- **`LOCAL`** places an allocation in memory private to each thread, as in
+- **`local`** places an allocation in memory private to each thread, as in
   the next example.
-- **`CONSTANT`** names read-only constant memory.
-- **`SHARED_CLUSTER`** (NVIDIA) and **`BUFFER_RESOURCE`** (AMD) cover memory
+- **`constant`** names read-only constant memory.
+- **`shared_cluster`** (NVIDIA) and **`buffer_resource`** (AMD) cover memory
   that only one vendor's hardware has.
 
 A kernel's ordinary local variables live in registers, with no address space to
 choose. For a small array that each thread keeps to itself, such as a set of
-accumulators, allocate it in `LOCAL`. The `column_sums()` kernel in
+accumulators, allocate it in `local`. The `column_sums()` kernel in
 [`local_accumulators.mojo`](https://github.com/modular/modular/blob/main/max/docs/site/code/gpu/memory/local_accumulators.mojo)
 has each thread sum four columns of a matrix, with one accumulator per column:
 
@@ -287,7 +295,7 @@ wrote in the first loop. The threads in a block don't run in lockstep, so
 without a [`barrier()`](/api/mojo/max/gpu/sync/sync/barrier/) between the loops
 a thread could read an element before its writer has stored it. For the rules
 on when you need a barrier, see
-[Block and warp operations and synchronization](/gpu/block-and-warp).
+[Block and warp operations and synchronization](/gpu/block-and-warp/).
 
 ### Avoid bank conflicts
 
@@ -335,86 +343,6 @@ Each `bfloat16` value is half the size of a `float32`, so the copies and the
 global loads move half as many bytes, while the multiplication runs at
 `float32` precision.
 
-## Host and device memory
-
-The host is the CPU and the device is the GPU. On most systems each has its own
-memory, so you have to copy data to the device before a kernel can use it and
-copy it back before the host can read the results.
-
-In Mojo, a
-[`DeviceContext`](/api/mojo/max/gpu/host/device_context/DeviceContext/)
-allocates a `DeviceBuffer` in global memory and a `HostBuffer` in host memory,
-and copies data between them. Each `enqueue_` call adds an operation to the
-queue and returns immediately. Queued operations run in order, so a kernel
-launched after a copy sees the copied data, and the host must call
-[`synchronize()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#synchronize)
-before it reads anything the device wrote. This code copies an input to the
-device, runs `scale()` on it, and copies the result back:
-
-```mojo title="host_device_movement.mojo"
-    # Copies and the kernel run in order on the context's stream.
-    ctx.enqueue_copy(dev_in, host_in)
-    ctx.enqueue_function[scale](
-        TileTensor(dev_in, layout).as_imm(),
-        TileTensor(dev_out, layout),
-        grid_dim=ceildiv(SIZE, BLOCK_SIZE),
-        block_dim=BLOCK_SIZE,
-    )
-    ctx.enqueue_copy(host_out, dev_out)
-    # The host must wait before it reads what the device wrote.
-    ctx.synchronize()
-```
-
-For allocating buffers, copying between them, and when Mojo frees them, see
-[GPU programming fundamentals](/gpu/fundamentals).
-
-{/* TODO(DOCS-2984): move this section and Unified memory to the Buffers and
-data movement page, and link it from the hierarchy section and Next steps. */}
-
-## Unified memory
-
-On some systems the CPU and GPU share one physical pool of memory. Apple silicon
-works this way, and so do AMD Ryzen AI Max processors such as Strix Halo, whose
-CPU and GPU memory is
-[physically shared](https://rocm.docs.amd.com/en/latest/how-to/system-optimization/strixhalo.html),
-and NVIDIA DGX Spark. To check a device, call
-[`is_host_unified()`](/api/mojo/max/gpu/host/device_context/Device/#is_host_unified)
-on its `Device`, as in `ctx.device().is_host_unified()`. It returns `True` on
-these systems, and `False` on GPUs with their own memory, such as the NVIDIA
-B200 and AMD MI355X. The calls on this page work the same on every system, so
-the same program runs whether or not the memory is unified.
-
-Unified memory doesn't mean the GPU can use all of the host's memory.
-[`get_memory_info()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#get_memory_info)
-reports the memory the GPU can map, which can be less than the machine has. On
-Strix Halo, for example, Linux lets the GPU map about half of system RAM by
-default.
-
-:::note Subject to change
-
-`DeviceBuffer.unsafe_host_ptr()` and `DeviceContext.wrap_host_memory()` give
-the host direct access to memory the device also uses, without a copy. Their
-behavior is still changing, so don't rely on them yet.
-
-Unified memory doesn't mean the host can read a `DeviceBuffer`.
-`unsafe_host_ptr()` returns a pointer only when the buffer's memory is
-reachable from the host. Today that's true on Apple silicon, but on NVIDIA and
-AMD GPUs device buffers aren't host-reachable, even on systems where
-`is_host_unified()` returns `True`. To move data between the host and the
-device on every system, use a `HostBuffer` and `enqueue_copy()`, as shown in
-[Host and device memory](#host-and-device-memory).
-
-:::
-
-Separately, some Linux systems with NVIDIA GPUs support
-[heterogeneous memory management](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/unified-memory.html)
-(HMM), which lets a kernel read ordinary host memory. HMM needs a Turing or
-newer GPU, NVIDIA's open kernel modules with driver 535 or later, and a recent
-Linux kernel. To see whether a system has it, run `nvidia-smi -q` and look for
-`Addressing Mode : HMM`. On those systems a kernel that mistakenly reads a host
-address can appear to work, and then fail on a GPU without HMM. Make sure your
-tests check results, and test on more than one system when you can.
-
 ## Hardware-specific memory
 
 Some memory exists only on certain GPUs, such as tensor memory on NVIDIA
@@ -425,9 +353,9 @@ once it exists. */}
 
 ## Next steps
 
-- [GPU programming fundamentals](/gpu/fundamentals) covers device buffers,
-  host buffers, and copies in more detail.
-- [Block and warp operations and synchronization](/gpu/block-and-warp)
+- [GPU buffers and data movement](/gpu/memory-management/) covers allocating
+  buffers, copying data between the host and the device, and unified memory.
+- [Block and warp operations and synchronization](/gpu/block-and-warp/)
   explains synchronization and shared memory in a tiled matrix multiplication.
-- [Using TileTensor](/tile-tensor/tensors) shows how to build and tile the
+- [Using TileTensor](/tile-tensor/tensors/) shows how to build and tile the
   tensors used on this page.

@@ -15,7 +15,7 @@ Key topics covered in this guide:
 - Working with Mojo's GPU support through the MAX accelerator library.
 - Managing GPU devices and contexts using `DeviceContext`.
 - Writing and executing kernel functions for parallel computation.
-- Memory management and data transfer between CPU and GPU.
+- Allocating device and host buffers and copying data between them.
 - Organizing threads and thread blocks for optimal performance.
 
 Before diving into GPU programming, ensure you have a [compatible
@@ -208,6 +208,9 @@ def main() raises:
 
         # Wait for all GPU operations to complete.
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using the device buffer
+        # here keeps it alive until the queued work no longer needs it.
+        _ = device_buffer^
 
         # Display the final results after GPU computation.
         print("Modified host buffer:", host_buffer)
@@ -274,7 +277,7 @@ data elements an individual thread should process.
 ### Multidimensional grids and thread organization
 
 As discussed in [GPU execution
-model](/gpu/architecture#gpu-execution-model), a *grid* is the
+model](/gpu/architecture/#gpu-execution-model), a *grid* is the
 top-level organizational structure of the threads executing a kernel function on
 a GPU. A grid consists of multiple *thread blocks*, which are organized across
 one, two, or three dimensions. Each thread block is further divided into
@@ -429,7 +432,7 @@ argument. The next two sections,
 detail on how to pass values to a kernel function and get back results.
 
 As discussed in [GPU execution
-model](/gpu/architecture#gpu-execution-model), when the GPU executes
+model](/gpu/architecture/#gpu-execution-model), when the GPU executes
 a kernel, it assigns the grid's thread blocks to various streaming
 multiprocessors (SMs) for execution. The SM then divides the thread block into
 subsets of threads called a *warp*. The size of a warp depends on the GPU
@@ -525,171 +528,34 @@ above shows.
 
 ### `DeviceBuffer` and `HostBuffer`
 
-This section describes how to use `DeviceBuffer` and `HostBuffer` to allocate
-memory on the device and host respectively, and to copy data between device and
-host memory.
-
-#### Creating a `DeviceBuffer`
-
-The
-[`DeviceBuffer`](/api/mojo/max/gpu/host/device_context/DeviceBuffer/)
-type represents a block of device memory associated with a particular
-`DeviceContext`. Specifically, the buffer is located in the device's
-*global memory* space. As such, the buffer is accessible by all threads of all
-kernel functions executed by the `DeviceContext`.
-
-As discussed in [Passing data between CPU and
-GPU](#passing-data-between-cpu-and-gpu), `DeviceBuffer` is the type used by the
-**host** to allocate the buffer and to copy data between the host and device.
-But when you pass a `DeviceBuffer` to a kernel function, the argument received
-by the function is of type `Pointer`. Attempting to use the `DeviceBuffer` type
-directly from within a kernel function results in an error.
-
-The
-[`DeviceContext.enqueue_create_buffer()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#enqueue_create_buffer)
-method creates a `DeviceBuffer` associated with that `DeviceContext`. It accepts
-the data type as a compile-time
-[`DType`](https://mojolang.org/docs/std/builtin/dtype/DType/) parameter and the
-size of the buffer as a run-time argument. So to create a buffer for 1,024
-[`Float32`](https://mojolang.org/docs/std/simd/#float32) values, you would
-execute:
+A [`DeviceBuffer`](/api/mojo/max/gpu/host/device_context/DeviceBuffer/) owns
+memory in the device's [global memory](/gpu/memory/#the-memory-hierarchy), which
+every thread of every kernel that the `DeviceContext` runs can access. A
+[`HostBuffer`](/api/mojo/max/gpu/host/device_context/HostBuffer/) owns host
+memory that the device can copy to and from directly. Create them with
+[`enqueue_create_buffer()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#enqueue_create_buffer)
+and
+[`enqueue_create_host_buffer()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#enqueue_create_host_buffer),
+which take the data type as a parameter and the number of elements as an
+argument, and copy data between them with
+[`enqueue_copy()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#enqueue_copy):
 
 ```mojo
 var device_buffer = ctx.enqueue_create_buffer[.float32](1024)
 ```
 
-As the method name implies, this method is asynchronous and enqueues the
-operation on the `DeviceContext`'s associated [stream of queued
-operations](#asynchronous-operation-and-synchronizing-the-cpu-and-gpu).
+Like every `DeviceContext` method whose name starts with `enqueue_`, these
+calls add an operation to the context's
+[stream](#asynchronous-operation-and-synchronizing-the-cpu-and-gpu) and return
+immediately. Call `synchronize()` before the host reads or writes a
+`HostBuffer` that queued work uses. The `scalar_add.mojo` example in
+[GPU programming model](#gpu-programming-model) shows the whole pattern:
+create the buffers, fill the host buffer, copy it to the device, launch the
+kernel, copy the result back, and synchronize.
 
-#### Creating a `HostBuffer`
-
-The
-[`HostBuffer`](/api/mojo/max/gpu/host/device_context/HostBuffer/)
-type is analogous to `DeviceBuffer`, but represents a block of host memory
-associated with a particular `DeviceContext`. It supports methods for
-transferring data between host and device memory, as well as a basic set of
-methods for accessing data elements by index and for printing the buffer.
-
-The
-[`DeviceContext.enqueue_create_host_buffer()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#enqueue_create_host_buffer)
-method accepts the data type as a compile-time
-[`DType`](https://mojolang.org/docs/std/builtin/dtype/DType/) parameter and the
-size of the buffer as a run-time argument and returns a `HostBuffer`. As with
-all `DeviceContext` methods whose name starts with `enqueue_`, the method is
-asynchronous and returns immediately, adding the operation to the queue to be
-executed by the `DeviceContext`. Therefore, you need to call the `synchronize()`
-method to ensure that the operation has completed before you write to or read
-from the `HostBuffer` object.
-
-```mojo
-var device_buffer = ctx.enqueue_create_host_buffer[.float32](1024)
-
-# Synchronize to wait until buffer is created before attempting to write to it
-ctx.synchronize()
-
-# Now it's safe to write to the buffer
-for i in range(1024):
-    device_buffer[i] = Float32(i * i)
-```
-
-#### Copying data between host and device memory
-
-The
-[`enqueue_copy()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#enqueue_copy)
-method is overloaded to support copying from host to device, device to host, or
-even device to device for systems that have multiple GPUs. Typically, you'll use
-it to copy data that you've staged in a `HostBuffer` to a `DeviceBuffer` before
-executing a kernel, and then from a `DeviceBuffer` to a `HostBuffer` to retrieve
-the results of kernel execution. The `scalar_add.mojo` example in
-[GPU programming model](#gpu-programming-model) shows this pattern in action. In
-it, the kernel function does an in-place modification of the buffer it receives
-as an argument and then reuses the original `HostBuffer` to copy the results
-back from the device. However, you can allocate a separate `DeviceBuffer` and
-`HostBuffer` for the result of a kernel function if you want to retain the
-original data.
-
-In addition to copying data between a `HostBuffer` to a `DeviceBuffer`, you can
-use a [`Pointer`](https://mojolang.org/docs/std/memory/pointer/Pointer/) as the
-source or destination of a copy. However, the `Pointer` must reference host
-memory for this operation. Attempting to use a `Pointer` referencing device
-memory results in an error. For example, this is useful if you have data already
-staged in a data structure on the host that can expose the data through a
-`Pointer`. In that case you would not need to copy the data from the data
-structure to a `HostBuffer` before copying it to the `DeviceBuffer`.
-
-Both `DeviceBuffer` and `HostBuffer` also include
-[`enqueue_copy_to()`](/api/mojo/max/gpu/host/device_context/DeviceBuffer/#enqueue_copy_to)
-and
-[`enqueue_copy_from()`](/api/mojo/max/gpu/host/device_context/DeviceBuffer/#enqueue_copy_from)
-methods. These are simply convenience methods that call the `enqueue_copy()`
-method on their corresponding `DeviceContext`. For example, the following two
-method calls are interchangeable:
-
-```mojo
-ctx.enqueue_copy(src_buf=host_buffer, dst_buf=device_buffer)
-
-# Equivalent to:
-host_buffer.enqueue_copy_to(dst=device_buffer)
-```
-
-Finally, as a convenience for testing or prototyping, you can use the
-[`DeviceBuffer.map_to_host()`](/api/mojo/max/gpu/host/device_context/DeviceBuffer/#map_to_host)
-method to create a host-accessible view of the device buffer's contents. This
-returns `HostBuffer` as a
-[context manager](https://mojolang.org/docs/manual/errors/#use-a-context-manager)
-that contains a copy of the data from the corresponding `DeviceBuffer`.
-Additionally, any modifications that you make to the `HostBuffer` are
-automatically copied back to the `DeviceBuffer` when the `with` statement exits.
-For example:
-
-```mojo
-var ctx = DeviceContext()
-var length = 1024
-
-var input_device = ctx.enqueue_create_buffer[.float32](length)
-
-# Initialize the input
-
-with input_device.map_to_host() as input_host:
-    for i in range(length):
-        input_host[i] = Float32(i)
-```
-
-However, you should not use this in most production code because of the
-bidirectional copies and synchronization. The example above is equivalent to:
-
-```mojo
-var ctx = DeviceContext()
-var length = 1024
-
-var input_device = ctx.enqueue_create_buffer[.float32](length)
-var input_host = ctx.enqueue_create_host_buffer[.float32](length)
-
-input_device.enqueue_copy_to(input_host)
-ctx.synchronize()
-
-for i in range(length):
-    input_host[i] = Float32(i)
-
-input_host.enqueue_copy_to(input_device)
-ctx.synchronize()
-```
-
-#### Deallocating memory buffers
-
-Both `DeviceBuffer` and `HostBuffer` are subject to Mojo's standard ownership
-and lifecycle mechanisms. The Mojo compiler analyzes our program to determine
-the last point that the owner of or a reference to an object is used and
-automatically adds a call to the object's destructor. This means that you don't
-explicitly call any method to free the memory represented by a `DeviceBuffer` or
-`HostBuffer` instance. See the
-[Ownership](https://mojolang.org/docs/manual/values/ownership/) and [Intro to
-value lifecycle](https://mojolang.org/docs/manual/lifecycle/) sections of the
-Mojo Manual for more information on Mojo value ownership and value lifecycle
-management, and the [Death of a
-value](https://mojolang.org/docs/manual/lifecycle/death/) section for a detailed
-explanation of object destruction.
+You don't free a buffer yourself: Mojo destroys it after its last use. For
+how to allocate, initialize, split, copy, and keep buffers alive, see
+[GPU buffers and data movement](/gpu/memory-management/).
 
 ### Compiling and enqueuing a kernel function for execution
 

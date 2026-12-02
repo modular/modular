@@ -15,7 +15,7 @@
 """Sums the columns of a matrix, keeping each thread's partial sums in a small
 per-thread array, and checks the result against the CPU.
 
-Each thread sums several columns. Its accumulators are a `LOCAL` allocation,
+Each thread sums several columns. Its accumulators are a `local` allocation,
 private to the thread, which the compiler keeps in registers because every
 index into it is known at compile time.
 """
