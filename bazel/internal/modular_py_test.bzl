@@ -349,7 +349,7 @@ def modular_py_test(
     )
 
     default_exec_properties = get_default_exec_properties(tags, gpu_constraints)
-    default_test_env = get_default_test_env(name, default_exec_properties | exec_properties)
+    default_test_env = get_default_test_env(name, default_exec_properties | exec_properties, gpu_constraints + target_compatible_with)
     extra_env |= default_test_env.env
     toolchains += default_test_env.toolchains
 

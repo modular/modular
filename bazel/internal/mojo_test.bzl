@@ -32,7 +32,7 @@ def mojo_test(
 
     default_exec_properties = get_default_exec_properties(tags, target_compatible_with)
     resources_exec_properties = get_resources_exec_properties(name)
-    default_test_env = get_default_test_env(name, default_exec_properties | exec_properties)
+    default_test_env = get_default_test_env(name, default_exec_properties | exec_properties, target_compatible_with)
     _upstream_mojo_test(
         name = name,
         tags = ["mojo-fixits"] + tags + get_resources_tags(name),

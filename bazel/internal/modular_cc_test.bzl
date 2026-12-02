@@ -63,7 +63,7 @@ def modular_cc_test(
         "@llvm-project//llvm:llvm-symbolizer",
     ]
     all_exec_properties = get_default_exec_properties(tags, gpu_constraints) | exec_properties
-    default_test_env = get_default_test_env(name, all_exec_properties)
+    default_test_env = get_default_test_env(name, all_exec_properties, target_compatible_with + gpu_constraints)
     extra_toolchains += default_test_env.toolchains
     extra_env = env_for_available_tools() | GPU_TEST_ENV | runtime_sanitizer_env() | default_test_env.env | {
         "GTEST_COLOR": "1",

@@ -291,7 +291,7 @@ EOF
     )
 
     all_exec_properties = get_default_exec_properties(tags, gpu_constraints) | exec_properties
-    default_test_env = get_default_test_env(name, all_exec_properties)
+    default_test_env = get_default_test_env(name, all_exec_properties, target_compatible_with + gpu_constraints)
     default_env = {
         "LIT_PRESERVES_TMP": "1",
         "MODULAR_LIT_TEST": "1",
