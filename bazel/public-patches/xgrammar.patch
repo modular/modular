@@ -13231,3 +13231,729 @@ diff --git a/cpp/json_schema_converter_ext.cc b/cpp/json_schema_converter_ext.cc
      ObjectSpec declared_only = spec;
      declared_only.allow_additional_properties = keep_undeclared && spec.allow_additional_properties;
      declared_only.allow_unevaluated_properties = keep_undeclared && spec.allow_unevaluated_properties;
+diff --git a/cpp/grammar_printer.cc b/cpp/grammar_printer.cc
+--- a/cpp/grammar_printer.cc
++++ b/cpp/grammar_printer.cc
+@@ -78,13 +78,19 @@ std::string GrammarPrinter::PrintCharacterClass(const GrammarExpr& grammar_expr)
+   if (is_negative) {
+     result += "^";
+   }
++  // Each piece is a range endpoint or the dash between two; a "\xNN" piece
++  // before a hex digit is widened (see WidenHexEscapeBefore).
++  std::vector<std::string> pieces;
+   for (auto i = 1; i < grammar_expr.data_len; i += 2) {
+-    result += EscapeString(grammar_expr[i], kCustomEscapeMap);
++    pieces.push_back(EscapeString(grammar_expr[i], kCustomEscapeMap));
+     if (grammar_expr[i] == grammar_expr[i + 1]) {
+       continue;
+     }
+-    result += "-";
+-    result += EscapeString(grammar_expr[i + 1], kCustomEscapeMap);
++    pieces.push_back("-");
++    pieces.push_back(EscapeString(grammar_expr[i + 1], kCustomEscapeMap));
++  }
++  for (size_t i = 0; i < pieces.size(); ++i) {
++    result += WidenHexEscapeBefore(pieces[i], i + 1 < pieces.size() ? pieces[i + 1] : "");
+   }
+   result += "]";
+   return result;
+diff --git a/cpp/json_schema_converter_ext.cc b/cpp/json_schema_converter_ext.cc
+--- a/cpp/json_schema_converter_ext.cc
++++ b/cpp/json_schema_converter_ext.cc
+@@ -31,40 +31,81 @@ const std::string XMLToolCallingConverter::kXMLString = "xml_string";
+ const std::string XMLToolCallingConverter::kXMLAny = "xml_any";
+ const std::string XMLToolCallingConverter::kXMLObject = "xml_object";
+ const std::string XMLToolCallingConverter::kXMLVariableName = "xml_variable_name";
+-// A generated key becomes an XML tag name, and XML's NameChar production admits
+-// "-" and "." after the first character. Narrowing this to an identifier charset
+-// silently rewrites a key the caller asked for: a schema-less object told to
+-// carry "some-key" can only emit "someKey". Mirrors the bare-key terminal the
+-// JSON path already uses.
+-const std::string XMLToolCallingConverter::kXMLVariableNameTerminal =
+-    "[a-zA-Z_][-a-zA-Z0-9_.]*";
+ 
+ namespace {
+ 
+-// A tag-keyed style (MiniMax-M3) spells a key as the tag name itself, and its
+-// template writes any key there verbatim: "備考", "Offset (°C)". Holding such a
+-// key to the identifier charset above makes the model rewrite it into one it
+-// may spell ("remarks"). So its key is any name the template can write and the
+-// reader can take back, as the tables below say.
++// Every XML style spells a root key verbatim inside its own markup: Qwen's
++// `<parameter=KEY>`, GLM's `<arg_key>KEY</arg_key>`, MiniMax's and DSML's
++// `name="KEY"`, MiniMax-M3's `<KEY>` tag. Each template writes any key there
++// verbatim, "備考" or "Offset (°C)", and holding a key the schema does not
++// list to the identifier charset above makes the model rewrite it into one it
++// may spell ("remarks"). So a style's key is any name its template can write
++// and its readers can take back, as the alphabets below say.
+ 
+-// The codepoints no tag name may hold: the tag delimiters and every C0, DEL
+-// or C1 control character.
+-constexpr std::pair<TCodepoint, TCodepoint> kTagNameExcluded[] = {
+-    {'/', '/'}, {'<', '<'}, {'>', '>'}, {0x00, 0x1f}, {0x7f, 0x9f},
+-};
+-// The codepoints a tag name may not start with besides: Unicode White_Space
+-// (Rust's char::is_whitespace) outside the controls. The readers drop a tag
+-// whose name is blank, and a name that starts with none of these is not.
+-constexpr std::pair<TCodepoint, TCodepoint> kTagNameLeadingExcluded[] = {
++using CodepointRanges = std::vector<std::pair<TCodepoint, TCodepoint>>;
++
++// Unicode White_Space (Rust's char::is_whitespace, Python's str.strip) outside
++// the controls, which every alphabet excludes outright. A name may not start
++// with one: the readers drop a blank name and the Python ones strip a key.
++const CodepointRanges kKeyEdgeWhitespace = {
+     {0x20, 0x20},     {0xa0, 0xa0},     {0x1680, 0x1680}, {0x2000, 0x200a},
+     {0x2028, 0x2029}, {0x202f, 0x202f}, {0x205f, 0x205f}, {0x3000, 0x3000},
+ };
+-// No tag name may start with M3's invoke head after its "<": the head shares
+-// the member tags' namespace, and the reader takes a tag that starts so for
+-// the next call.
+-constexpr const char kTagNameReservedPrefix[] = "invoke name=\"";
+ 
+-std::string TagNameCodepointEscape(TCodepoint cp) {
++// What one style's key may spell.
++struct KeyAlphabet {
++  // Codepoints no key may hold: the markup that ends the key and every C0, DEL
++  // or C1 control character.
++  CodepointRanges excluded;
++  // Whether the readers strip a key's trailing whitespace, so a key that ends
++  // in whitespace reads as another name: it may not read as an excluded one.
++  bool reader_strips_trailing_whitespace;
++  // A prefix no key may start with, because a reader takes a key that does for
++  // structure; empty when none.
++  std::string reserved_prefix;
++};
++
++const KeyAlphabet& KeyAlphabetFor(JSONFormat format) {
++  // Every style excludes the angle brackets: a key holding `</function>` or
++  // `</arg_key>` would end the markup around it for a reader that scans for it.
++  static const KeyAlphabet kAngled = {
++      {{'<', '<'}, {'>', '>'}, {0x00, 0x1f}, {0x7f, 0x9f}}, true, ""};
++  // A `name="KEY"` attribute ends at its quote.
++  static const KeyAlphabet kQuoted = {
++      {{'"', '"'}, {'<', '<'}, {'>', '>'}, {0x00, 0x1f}, {0x7f, 0x9f}}, true, ""};
++  // DSML's readers also cut a parameter at the DSML marker, whose bars no
++  // string inside a parameter may hold either.
++  static const KeyAlphabet kDsml = {
++      {{'"', '"'}, {'<', '<'}, {'>', '>'}, {0xff5c, 0xff5c}, {0x00, 0x1f}, {0x7f, 0x9f}},
++      true,
++      ""};
++  // MiniMax-M3's key is the tag name itself: no tag delimiter, and no name
++  // starting as its invoke head after the "<", which shares the member tags'
++  // namespace and which the reader takes for the next call. Its readers keep
++  // a trailing space.
++  static const KeyAlphabet kM3Tag = {
++      {{'/', '/'}, {'<', '<'}, {'>', '>'}, {0x00, 0x1f}, {0x7f, 0x9f}}, false, "invoke name=\""};
++  switch (format) {
++    case JSONFormat::kQwenXML:
++    case JSONFormat::kGlmXML:
++    case JSONFormat::kHyV4XML:
++      return kAngled;
++    case JSONFormat::kMiniMaxXML:
++      return kQuoted;
++    case JSONFormat::kDeepSeekXML:
++    case JSONFormat::kDeepSeekV41XML:
++    case JSONFormat::kDeepSeekV4XML:
++      return kDsml;
++    case JSONFormat::kMiniMaxM3XML:
++      return kM3Tag;
++    case JSONFormat::kJSON:
++      break;
++  }
++  XGRAMMAR_LOG(FATAL) << "no XML key alphabet for format " << static_cast<int>(format);
++  XGRAMMAR_UNREACHABLE();
++}
++
++std::string KeyCodepointEscape(TCodepoint cp) {
+   static const char kHex[] = "0123456789abcdef";
+   const int width = cp <= 0xFFFF ? 4 : 8;
+   std::string out = width == 4 ? "\\u" : "\\U";
+@@ -74,67 +115,118 @@ std::string TagNameCodepointEscape(TCodepoint cp) {
+   return out;
+ }
+ 
+-// The body of the negated class "[^...]" a tag name's characters come from;
+-// `leading` adds what its first character may not be.
+-std::string TagNameExcludedClassBody(bool leading) {
++std::string KeyRangesClassBody(const CodepointRanges& ranges) {
+   std::string out;
+-  auto append = [&out](const auto& ranges) {
+-    for (const auto& [lo, hi] : ranges) {
+-      out += TagNameCodepointEscape(lo);
+-      if (hi != lo) out += "-" + TagNameCodepointEscape(hi);
+-    }
+-  };
+-  append(kTagNameExcluded);
+-  if (leading) append(kTagNameLeadingExcluded);
++  for (const auto& [lo, hi] : ranges) {
++    out += KeyCodepointEscape(lo);
++    if (hi != lo) out += "-" + KeyCodepointEscape(hi);
++  }
+   return out;
+ }
+ 
+-// Whether `cp` may appear in a tag name: `leading` says whether it is the
+-// first character.
+-bool IsTagNameCodepoint(TCodepoint cp, bool leading) {
+-  auto in = [cp](const auto& ranges) {
+-    for (const auto& [lo, hi] : ranges) {
+-      if (lo <= cp && cp <= hi) return true;
+-    }
+-    return false;
+-  };
+-  return !in(kTagNameExcluded) && !(leading && in(kTagNameLeadingExcluded));
++bool InKeyRanges(TCodepoint cp, const CodepointRanges& ranges) {
++  for (const auto& [lo, hi] : ranges) {
++    if (lo <= cp && cp <= hi) return true;
++  }
++  return false;
+ }
+ 
+-// Names a tag-keyed key may not take: each `is_terminal` node ends an excluded
+-// name, and an `is_reserved` node ends a prefix no name may start with.
+-struct TagNameTrieNode {
+-  bool is_terminal = false;
+-  bool is_reserved = false;
+-  std::map<TCodepoint, TagNameTrieNode> children;
+-};
++// The body of the negated class "[^...]" a key's characters come from; `edge`
++// adds what its first (or, where excluded, last) character may not be.
++std::string KeyExcludedClassBody(const KeyAlphabet& alphabet, bool edge) {
++  std::string out = KeyRangesClassBody(alphabet.excluded);
++  if (edge) out += KeyRangesClassBody(kKeyEdgeWhitespace);
++  return out;
++}
+ 
+-// The codepoints of `name` when a tag name could spell it, or none.
+-std::optional<std::vector<TCodepoint>> TagNameCodepoints(const std::string& name) {
++// The codepoints of `name` when a key of `alphabet` could spell it, or none.
++std::optional<std::vector<TCodepoint>> KeyCodepoints(
++    const std::string& name, const KeyAlphabet& alphabet
++) {
+   // ParseUTF8 reads a C string, so a NUL would cut the name short.
+   if (name.empty() || name.find('\0') != std::string::npos) return std::nullopt;
+   std::vector<TCodepoint> cps = ParseUTF8(name.c_str(), /*perserve_invalid_bytes=*/false);
+-  for (size_t i = 0; i < cps.size(); ++i) {
+-    if (cps[i] < 0 || !IsTagNameCodepoint(cps[i], i == 0)) return std::nullopt;
++  if (cps.empty()) return std::nullopt;
++  for (TCodepoint cp : cps) {
++    if (cp < 0 || InKeyRanges(cp, alphabet.excluded)) return std::nullopt;
++  }
++  if (InKeyRanges(cps.front(), kKeyEdgeWhitespace)) return std::nullopt;
++  if (alphabet.reader_strips_trailing_whitespace && InKeyRanges(cps.back(), kKeyEdgeWhitespace)) {
++    return std::nullopt;
+   }
+   return cps;
+ }
+ 
+-// The trie of the reserved prefix and the names in `excluded` a tag name could
+-// spell; `any_excluded` says whether any of those names went in.
+-TagNameTrieNode BuildTagNameTrie(const std::vector<std::string>& excluded, bool* any_excluded) {
+-  TagNameTrieNode root;
+-  TagNameTrieNode* reserved = &root;
+-  const std::vector<TCodepoint> reserved_cps = *TagNameCodepoints(kTagNameReservedPrefix);
+-  for (TCodepoint cp : reserved_cps) {
+-    reserved = &reserved->children[cp];
++// The codepoints of the name an excluded `name` reads as, when a key of
++// `alphabet` could spell that name, or none. Where the readers strip a key, a
++// name with whitespace at its edges reads as the name without it, so that is
++// the name the key may not take (the trie also guards the whitespace a key may
++// add after it); the exact name is still refused, since it strips to the same.
++std::optional<std::vector<TCodepoint>> ExcludedKeyCodepoints(
++    const std::string& name, const KeyAlphabet& alphabet
++) {
++  if (!alphabet.reader_strips_trailing_whitespace) return KeyCodepoints(name, alphabet);
++  if (name.find('\0') != std::string::npos) return std::nullopt;
++  // The whitespace controls Rust's trim and Python's strip also drop.
++  static const CodepointRanges kStrippedControls = {{0x09, 0x0d}, {0x1c, 0x1f}, {0x85, 0x85}};
++  auto stripped = [](TCodepoint cp) {
++    return InKeyRanges(cp, kKeyEdgeWhitespace) || InKeyRanges(cp, kStrippedControls);
++  };
++  std::vector<TCodepoint> cps = ParseUTF8(name.c_str(), /*perserve_invalid_bytes=*/false);
++  size_t begin = 0, end = cps.size();
++  while (begin < end && cps[begin] >= 0 && stripped(cps[begin])) ++begin;
++  while (end > begin && cps[end - 1] >= 0 && stripped(cps[end - 1])) --end;
++  std::string trimmed;
++  for (size_t i = begin; i < end; ++i) {
++    if (cps[i] < 0) return std::nullopt;
++    trimmed += CharToUTF8(cps[i]);
++  }
++  return KeyCodepoints(trimmed, alphabet);
++}
++
++// An EBNF literal spelling `cps`.
++std::string KeyLiteral(const std::vector<TCodepoint>& cps) {
++  std::string out = "\"";
++  for (TCodepoint cp : cps) out += KeyCodepointEscape(cp);
++  return out + "\"";
++}
++
++// Whether `cps` starts with the alphabet's reserved prefix.
++bool KeyHasReservedPrefix(const std::vector<TCodepoint>& cps, const KeyAlphabet& alphabet) {
++  if (alphabet.reserved_prefix.empty()) return false;
++  std::vector<TCodepoint> prefix =
++      ParseUTF8(alphabet.reserved_prefix.c_str(), /*perserve_invalid_bytes=*/false);
++  return cps.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), cps.begin());
++}
++
++// Names a key may not take: each `is_terminal` node ends an excluded name, and
++// an `is_reserved` node ends a prefix no name may start with.
++struct KeyTrieNode {
++  bool is_terminal = false;
++  bool is_reserved = false;
++  std::map<TCodepoint, KeyTrieNode> children;
++};
++
++// The trie of the alphabet's reserved prefix and the names in `excluded` a key
++// could spell as the readers read them (see ExcludedKeyCodepoints);
++// `any_excluded` says whether any of those names went in.
++KeyTrieNode BuildKeyTrie(
++    const std::vector<std::string>& excluded, const KeyAlphabet& alphabet, bool* any_excluded
++) {
++  KeyTrieNode root;
++  if (!alphabet.reserved_prefix.empty()) {
++    KeyTrieNode* reserved = &root;
++    for (TCodepoint cp :
++         ParseUTF8(alphabet.reserved_prefix.c_str(), /*perserve_invalid_bytes=*/false)) {
++      reserved = &reserved->children[cp];
++    }
++    reserved->is_reserved = true;
+   }
+-  reserved->is_reserved = true;
+   *any_excluded = false;
+   for (const auto& name : excluded) {
+-    auto cps = TagNameCodepoints(name);
++    auto cps = ExcludedKeyCodepoints(name, alphabet);
+     if (!cps) continue;
+-    TagNameTrieNode* cur = &root;
++    KeyTrieNode* cur = &root;
+     for (TCodepoint cp : *cps) {
+       cur = &cur->children[cp];
+       if (cur->is_reserved) break;
+@@ -146,27 +238,49 @@ TagNameTrieNode BuildTagNameTrie(const std::vector<std::string>& excluded, bool*
+   return root;
+ }
+ 
+-// A tag name outside the trie. At each node a name may end (unless an excluded
+-// name ends there, or at the root), leave the trie on any allowed character
++// A key outside the trie. At each node a key may end (unless an excluded name
++// ends there or the node is the root), leave the trie on any allowed character
+ // that is not an edge, or follow an edge that does not end a reserved prefix.
+-std::string BuildTagNameTrieBody(const TagNameTrieNode& node, bool at_root) {
++// Where the readers strip a key's trailing whitespace, a `guarded` node is one
++// whose key so far strips to an excluded name: the name's end, and any
++// whitespace edges after it. A key may not end there, and one that leaves
++// there must end on a character the reader keeps (`rest`, a rule spelling a
++// run that ends on one).
++std::string BuildKeyTrieBody(
++    const KeyTrieNode& node,
++    const KeyAlphabet& alphabet,
++    bool at_root,
++    bool guarded,
++    const std::string& rest
++) {
+   std::string result;
+   auto add = [&](const std::string& alt) {
+     if (!result.empty()) result += " | ";
+     result += alt;
+   };
+-  if (!node.is_terminal && !at_root) {
++  if (!node.is_terminal && !at_root && !guarded) {
+     add("\"\"");
+   }
+-  std::string diverging = "[^" + TagNameExcludedClassBody(/*leading=*/at_root);
++  std::string edges;
+   for (const auto& [cp, _] : node.children) {
+-    diverging += TagNameCodepointEscape(cp);
++    edges += KeyCodepointEscape(cp);
++  }
++  if (!guarded) {
++    const std::string any_char = "[^" + KeyExcludedClassBody(alphabet, /*edge=*/false) + "]";
++    add("[^" + KeyExcludedClassBody(alphabet, /*edge=*/at_root) + edges + "] " + any_char + "*");
++  } else if (node.children.empty()) {
++    return "(" + rest + ")";
++  } else {
++    add("[^" + KeyExcludedClassBody(alphabet, /*edge=*/true) + edges + "]");
++    add("[^" + KeyExcludedClassBody(alphabet, /*edge=*/false) + edges + "] " + rest);
+   }
+-  diverging += "]";
+-  add(diverging + " [^" + TagNameExcludedClassBody(/*leading=*/false) + "]*");
+   for (const auto& [cp, child] : node.children) {
+     if (child.is_reserved) continue;
+-    add("\"" + TagNameCodepointEscape(cp) + "\" " + BuildTagNameTrieBody(child, false));
++    const bool child_guarded =
++        alphabet.reader_strips_trailing_whitespace &&
++        (child.is_terminal || (guarded && InKeyRanges(cp, kKeyEdgeWhitespace)));
++    add("\"" + KeyCodepointEscape(cp) + "\" " +
++        BuildKeyTrieBody(child, alphabet, /*at_root=*/false, child_guarded, rest));
+   }
+   return "(" + result + ")";
+ }
+@@ -525,16 +639,9 @@ std::string XMLToolCallingConverter::GenerateXMLVariableKeyObject(
+     int max_properties
+ ) {
+   std::string ws = tight_value_rules_.count(value_rule) > 0 ? "" : GetWhitespacePattern();
+-  std::string key_rule;
+-  if (xml_wrapper_.key_is_tag && !property_names) {
+-    key_rule = TagNameKeyRule(forbidden_properties, "xml_tag_key");
+-  } else {
+-    // TODO(AGENT-924): a propertyNames schema is still generated in the
+-    // bare-key alphabet, the identifier charset, on a tag-keyed style too.
+-    GenerationContext key_ctx =
+-        MakeKeyContext(GenerationContext::Framing::kBare, kXMLVariableNameTerminal);
+-    key_rule = CreatePropertyNameKeyRule(property_names, /*rule_name=*/"", key_ctx);
+-  }
++  std::string key_rule = property_names
++                             ? XMLKeyPropertyNamesRule(property_names, "xml_tag_key_name")
++                             : XMLKeyRule(forbidden_properties, "xml_tag_key");
+   std::string open_tag = "\"<\" " + key_rule + " \">\"";
+   if (!xml_tag_prefix_.empty()) {
+     open_tag = xml_tag_prefix_literal_ + " " + open_tag;
+@@ -616,28 +723,141 @@ void XMLToolCallingConverter::AddBasicRules() {
+ }
+ 
+ std::string XMLToolCallingConverter::KeyNameRuleBody() const {
+-  if (!xml_wrapper_.key_is_tag) {
+-    return kXMLVariableNameTerminal;
+-  }
++  const KeyAlphabet& alphabet = KeyAlphabetFor(json_format_);
+   bool any_excluded;
+-  return BuildTagNameTrieBody(BuildTagNameTrie({}, &any_excluded), /*at_root=*/true);
++  // No name is excluded, so no node is guarded and none needs a rest rule.
++  return BuildKeyTrieBody(
++      BuildKeyTrie({}, alphabet, &any_excluded),
++      alphabet,
++      /*at_root=*/true,
++      /*guarded=*/false,
++      /*rest=*/""
++  );
++}
++
++std::string XMLToolCallingConverter::KeyRestRule() {
++  const KeyAlphabet& alphabet = KeyAlphabetFor(json_format_);
++  if (!alphabet.reader_strips_trailing_whitespace) return "";
++  if (key_rest_rule_.empty()) {
++    key_rest_rule_ = ebnf_script_creator_.AddRule(
++        "xml_key_rest",
++        "[^" + KeyExcludedClassBody(alphabet, /*edge=*/false) + "]* [^" +
++            KeyExcludedClassBody(alphabet, /*edge=*/true) + "]"
++    );
++  }
++  return key_rest_rule_;
+ }
+ 
+-std::string XMLToolCallingConverter::TagNameKeyRule(
++std::string XMLToolCallingConverter::XMLKeyRule(
+     const std::vector<std::string>& excluded, const std::string& rule_name
+ ) {
++  const KeyAlphabet& alphabet = KeyAlphabetFor(json_format_);
+   bool any_excluded;
+-  TagNameTrieNode root = BuildTagNameTrie(excluded, &any_excluded);
++  KeyTrieNode root = BuildKeyTrie(excluded, alphabet, &any_excluded);
+   if (!any_excluded) return kXMLVariableName;
+-  return ebnf_script_creator_.AddRule(rule_name, BuildTagNameTrieBody(root, /*at_root=*/true));
++  return ebnf_script_creator_.AddRule(
++      rule_name,
++      BuildKeyTrieBody(root, alphabet, /*at_root=*/true, /*guarded=*/false, KeyRestRule())
++  );
+ }
+ 
+-std::string XMLToolCallingConverter::BuildTagNameAdditionalKeyPattern(
++std::string XMLToolCallingConverter::BuildXMLAdditionalKeyPattern(
+     const std::vector<ObjectSpec::Property>& properties, const std::string& rule_name
+ ) {
+   std::vector<std::string> excluded = CurrentForbiddenProperties();
+   for (const auto& prop : properties) excluded.push_back(prop.name);
+-  return TagNameKeyRule(excluded, rule_name + "_addl_key");
++  return XMLKeyRule(excluded, rule_name + "_addl_key");
++}
++
++bool XMLToolCallingConverter::IsXMLKeyContext(const GenerationContext& ctx) const {
++  return ctx.cache == &xml_key_cache_;
++}
++
++std::string XMLToolCallingConverter::XMLKeyPropertyNamesRule(
++    const SchemaSpecPtr& property_names, const std::string& rule_name
++) {
++  if (!property_names) return kXMLVariableName;
++  // propertyNames is a schema for the key string, so it is generated in a
++  // bare, string-only context whose leaves (GenerateString, GenerateConst,
++  // GenerateEnum, GenerateAny) spell the style's key alphabet. Its own cache
++  // keeps a $ref under it from sharing a rule with the same target as a value.
++  GenerationContext key_ctx;
++  key_ctx.framing = GenerationContext::Framing::kBare;
++  key_ctx.string_only = true;
++  key_ctx.allow_empty = false;
++  key_ctx.cache = &xml_key_cache_;
++  try {
++    return "(" + GenerateFromSpec(property_names, rule_name, key_ctx) + ")";
++  } catch (const LogFatalError& e) {
++    XGRAMMAR_LOG(FATAL) << "propertyNames: " << e.what();
++  }
++  XGRAMMAR_UNREACHABLE();
++}
++
++std::string XMLToolCallingConverter::XMLKeyLiteral(const std::string& value) const {
++  const KeyAlphabet& alphabet = KeyAlphabetFor(json_format_);
++  auto cps = KeyCodepoints(value, alphabet);
++  if (!cps || KeyHasReservedPrefix(*cps, alphabet)) {
++    XGRAMMAR_LOG(FATAL) << "propertyNames value is not a key this XML style can spell: " << value;
++  }
++  return KeyLiteral(*cps);
++}
++
++std::string XMLToolCallingConverter::XMLKeyString(const StringSpec& spec) {
++  const KeyAlphabet& alphabet = KeyAlphabetFor(json_format_);
++  const std::string excluded = KeyExcludedClassBody(alphabet, /*edge=*/false);
++  // A pattern or format is confined to the alphabet where it reaches past it
++  // through `.`, a negated class or a shorthand; a positive literal outside it
++  // still passes, so reject_unsupported refuses such a regex, as it does one
++  // that matches the empty key.
++  auto regex_key = [&](const std::string& regex, const std::string& what) {
++    if (reject_unsupported_) {
++      if (RegexMatchesForbidden(regex, excluded)) {
++        XGRAMMAR_LOG(FATAL) << what << " requires a character this XML style's key cannot hold";
++      }
++      if (RegexMatchesEmptyString(regex)) {
++        XGRAMMAR_LOG(FATAL) << what << " can match an empty key";
++      }
++    }
++    return "(" + RegexToEBNF(regex, false, excluded) + ")";
++  };
++  if (spec.format.has_value()) {
++    auto regex = JSONFormatToRegexPattern(*spec.format);
++    if (!regex.has_value()) {
++      XGRAMMAR_LOG(FATAL) << "unsupported propertyNames format: " << *spec.format;
++    }
++    return regex_key(*regex, "propertyNames format");
++  }
++  if (spec.pattern.has_value()) {
++    return regex_key(*spec.pattern, "propertyNames pattern");
++  }
++  if (spec.min_length == 0 && spec.max_length == -1) {
++    return kXMLVariableName;
++  }
++  // A key of n codepoints: a first character that is not whitespace, then
++  // n - 1 more, the last of them not whitespace either where the alphabet
++  // says so.
++  const int64_t min = std::max<int64_t>(1, spec.min_length);
++  const int64_t max = spec.max_length;
++  if (max != -1 && max < min) {
++    XGRAMMAR_LOG(FATAL) << "propertyNames admits no non-empty key";
++  }
++  const std::string any_char = "[^" + excluded + "]";
++  const std::string edge_char = "[^" + KeyExcludedClassBody(alphabet, /*edge=*/true) + "]";
++  auto count = [](int64_t lo, int64_t hi) {
++    return "{" + std::to_string(lo) + "," + (hi == -1 ? "" : std::to_string(hi)) + "}";
++  };
++  if (!alphabet.reader_strips_trailing_whitespace) {
++    return "(" + edge_char + " " + any_char + count(min - 1, max == -1 ? -1 : max - 1) + ")";
++  }
++  std::string body;
++  if (min == 1) body = edge_char;
++  if (max == -1 || max >= 2) {
++    const int64_t lo = std::max<int64_t>(2, min);
++    if (!body.empty()) body += " | ";
++    body += edge_char + " " + any_char + count(lo - 2, max == -1 ? -1 : max - 2) + " " + edge_char;
++  }
++  return "(" + body + ")";
+ }
+ 
+ std::string XMLToolCallingConverter::GetKeyPattern() const {
+@@ -658,11 +878,7 @@ std::string XMLToolCallingConverter::GetAdditionalKeyPattern(
+     const std::vector<ObjectSpec::Property>& properties, const std::string& rule_name
+ ) {
+   if (nested_object_level_ <= 1) {
+-    if (xml_wrapper_.key_is_tag) {
+-      return BuildTagNameAdditionalKeyPattern(properties, rule_name);
+-    }
+-    auto pattern = BuildBareAdditionalKeyPattern(kXMLVariableNameTerminal, properties, rule_name);
+-    return pattern.has_value() ? *pattern : GetKeyPattern();
++    return BuildXMLAdditionalKeyPattern(properties, rule_name);
+   }
+   return JSONSchemaConverter::GetAdditionalKeyPattern(properties, rule_name);
+ }
+@@ -671,10 +887,7 @@ std::string XMLToolCallingConverter::GetPropertyNamesKeyPattern(
+     const SchemaSpecPtr& property_names, const std::string& rule_name
+ ) {
+   if (nested_object_level_ <= 1) {
+-    return CreatePropertyNameKeyRule(
+-        property_names, rule_name,
+-        MakeKeyContext(GenerationContext::Framing::kBare, kXMLVariableNameTerminal)
+-    );
++    return XMLKeyPropertyNamesRule(property_names, rule_name);
+   }
+   return JSONSchemaConverter::GetPropertyNamesKeyPattern(property_names, rule_name);
+ }
+@@ -689,6 +902,9 @@ std::string XMLToolCallingConverter::NextSeparator(bool is_end) {
+ std::string XMLToolCallingConverter::GenerateString(
+     const StringSpec& spec, const std::string& rule_name, const GenerationContext& ctx
+ ) {
++  if (IsXMLKeyContext(ctx)) {
++    return XMLKeyString(spec);
++  }
+   if (ctx.framing == GenerationContext::Framing::kBare) {
+     return JSONSchemaConverter::GenerateString(spec, rule_name, ctx);
+   }
+@@ -960,6 +1176,9 @@ std::string XMLToolCallingConverter::GetAnyStringRuleName() const {
+ std::string XMLToolCallingConverter::GenerateAny(
+     const AnySpec& spec, const std::string& rule_name, const GenerationContext& ctx
+ ) {
++  if (IsXMLKeyContext(ctx)) {
++    return kXMLVariableName;
++  }
+   if (xml_wrapper_.xml_all_depths) {
+     if (xml_require_paired_tags_) {
+       // An untyped value cannot distinguish scalar text from a container.
+@@ -1067,6 +1286,12 @@ std::string XMLToolCallingConverter::GenerateBareValueLiteral(
+ std::string XMLToolCallingConverter::GenerateConst(
+     const ConstSpec& spec, const std::string& rule_name, const GenerationContext& ctx
+ ) {
++  if (IsXMLKeyContext(ctx)) {
++    if (!spec.parsed_json_value.is<std::string>()) {
++      XGRAMMAR_LOG(FATAL) << "non-string const in a string-only context";
++    }
++    return XMLKeyLiteral(spec.parsed_json_value.get<std::string>());
++  }
+   if (ctx.framing == GenerationContext::Framing::kBare) {
+     return JSONSchemaConverter::GenerateConst(spec, rule_name, ctx);
+   }
+@@ -1104,6 +1329,16 @@ std::string XMLToolCallingConverter::GenerateEnum(
+ ) {
+   XGRAMMAR_DCHECK(!spec.json_values.empty())
+       << "GenerateEnum called with empty enum spec for rule: " << rule_name;
++  if (IsXMLKeyContext(ctx)) {
++    std::string body;
++    for (const auto& parsed : spec.parsed_json_values) {
++      if (!parsed.is<std::string>()) {
++        XGRAMMAR_LOG(FATAL) << "non-string enum value in a string-only context";
++      }
++      body += (body.empty() ? "" : " | ") + XMLKeyLiteral(parsed.get<std::string>());
++    }
++    return "(" + body + ")";
++  }
+   if (ctx.framing == GenerationContext::Framing::kBare) {
+     return JSONSchemaConverter::GenerateEnum(spec, rule_name, ctx);
+   }
+diff --git a/cpp/json_schema_converter_ext.h b/cpp/json_schema_converter_ext.h
+--- a/cpp/json_schema_converter_ext.h
++++ b/cpp/json_schema_converter_ext.h
+@@ -186,19 +186,34 @@ class XMLToolCallingConverter : public JSONSchemaConverter {
+   static const std::string kXMLAny;
+   static const std::string kXMLObject;
+   static const std::string kXMLVariableName;
+-  // EBNF terminal for XML parameter names (the body of kXMLVariableName).
+-  static const std::string kXMLVariableNameTerminal;
+-  // The body of kXMLVariableName for this style. A tag-keyed style's key is the
+-  // tag name itself, so it is any tag name the template can write.
++  // The body of kXMLVariableName for this style: any key its template writes
++  // and its readers take back unchanged.
+   std::string KeyNameRuleBody() const;
+-  // A tag-keyed style's key that is none of `excluded`: kXMLVariableName when
+-  // no excluded name is a tag name, else a new rule named after `rule_name`.
+-  std::string TagNameKeyRule(const std::vector<std::string>& excluded, const std::string& rule_name);
+-  // An additional key of a tag-keyed style: any tag name but a declared or
++  // The rule for a run of key characters that ends on one a stripping reader
++  // keeps, added on first use; empty for a style whose readers keep it all.
++  std::string KeyRestRule();
++  std::string key_rest_rule_;
++  // A root key that is none of `excluded`: kXMLVariableName when the style
++  // could spell no excluded name, else a new rule named after `rule_name`.
++  std::string XMLKeyRule(const std::vector<std::string>& excluded, const std::string& rule_name);
++  // An additional root key: any key the style spells but a declared or
+   // forbidden one.
+-  std::string BuildTagNameAdditionalKeyPattern(
++  std::string BuildXMLAdditionalKeyPattern(
+       const std::vector<ObjectSpec::Property>& properties, const std::string& rule_name
+   );
++  // A root key under a propertyNames schema, spelled in the style's alphabet.
++  std::string XMLKeyPropertyNamesRule(
++      const SchemaSpecPtr& property_names, const std::string& rule_name
++  );
++  // Whether `ctx` generates a propertyNames key (see XMLKeyPropertyNamesRule).
++  bool IsXMLKeyContext(const GenerationContext& ctx) const;
++  // A propertyNames const/enum value as a key literal; fatal when the style's
++  // key cannot spell it.
++  std::string XMLKeyLiteral(const std::string& value) const;
++  // A propertyNames string schema in the style's key alphabet.
++  std::string XMLKeyString(const StringSpec& spec);
++  // The cache a propertyNames key generates its $refs in.
++  RuleCache xml_key_cache_;
+ 
+ 
+   // Positions into xml_marker_token_ids_, matching XMLWrapper field order.
+diff --git a/cpp/regex_converter.cc b/cpp/regex_converter.cc
+--- a/cpp/regex_converter.cc
++++ b/cpp/regex_converter.cc
+@@ -175,6 +175,27 @@ void RegexConverter::RaiseWarning(const std::string& message) {
+                         << message;
+ }
+ 
++// Append one member (or escape-built run of members) to a class body. A class
++// body is printed with no separators, so a trailing "\xNN" escape before a hex
++// digit would read back with that digit as part of it ("\xb0" then "A" reads
++// as U+0B0A); widen such an escape (see WidenHexEscapeBefore).
++static void AppendCharClassPiece(std::string* body, const std::string& piece) {
++  const size_t n = body->size();
++  if (n >= 4 && (*body)[n - 4] == '\\' && (*body)[n - 3] == 'x' &&
++      HexCharToInt((*body)[n - 2]) != -1 && HexCharToInt((*body)[n - 1]) != -1) {
++    // The backslash starts an escape only when an even number of backslashes
++    // precede it.
++    size_t backslashes = 0;
++    while (backslashes < n - 4 && (*body)[n - 5 - backslashes] == '\\') ++backslashes;
++    if (backslashes % 2 == 0) {
++      const std::string escape = body->substr(n - 4);
++      body->resize(n - 4);
++      *body += WidenHexEscapeBefore(escape, piece);
++    }
++  }
++  *body += piece;
++}
++
+ std::string RegexConverter::HandleCharacterClass() {
+   std::string char_class = "[";
+   ++current_;
+@@ -183,9 +204,9 @@ std::string RegexConverter::HandleCharacterClass() {
+   }
+   while (*current_ != ']' && current_ != end_) {
+     if (*current_ == '\\') {
+-      char_class += HandleEscapeInCharClass();
++      AppendCharClassPiece(&char_class, HandleEscapeInCharClass());
+     } else {
+-      char_class += CharToUTF8(*current_);
++      AppendCharClassPiece(&char_class, CharToUTF8(*current_));
+       ++current_;
+     }
+   }
+diff --git a/cpp/support/encoding.h b/cpp/support/encoding.h
+--- a/cpp/support/encoding.h
++++ b/cpp/support/encoding.h
+@@ -405,11 +405,26 @@ inline std::string EscapeString(uint8_t raw_char) {
+   return EscapeString(static_cast<TCodepoint>(raw_char));
+ }
+ 
++/*!
++ * \brief Spell a "\xNN" escape as "\u00NN" when the next printed character is
++ * a hex digit. The parser reads every hex digit after "\x", and a grammar is
++ * compiled from its printed form, so "\xb0" before a "C" would read back as
++ * U+0B0C and a literal such as "°C" could never match.
++ */
++inline std::string WidenHexEscapeBefore(const std::string& escaped, const std::string& next) {
++  if (escaped.size() < 2 || escaped[0] != '\\' || escaped[1] != 'x' || next.empty() ||
++      HexCharToInt(next[0]) == -1) {
++    return escaped;
++  }
++  return "\\u" + std::string(6 - escaped.size(), '0') + escaped.substr(2);
++}
++
+ inline std::string EscapeString(std::string raw_str) {
+   std::string res;
+   auto codepoints = ParseUTF8(raw_str.c_str(), true);
+-  for (auto c : codepoints) {
+-    res += EscapeString(c);
++  for (size_t i = 0; i < codepoints.size(); ++i) {
++    const std::string next = i + 1 < codepoints.size() ? EscapeString(codepoints[i + 1]) : "";
++    res += WidenHexEscapeBefore(EscapeString(codepoints[i]), next);
+   }
+   return res;
+ }
