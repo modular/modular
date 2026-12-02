@@ -242,6 +242,7 @@
 /max/tests/tests/test_dim_substitute.py @modular/max-sdk
 /max/tests/tests/test_eager_cold_start_policy.py @modular/max-sdk
 /max/tests/tests/test_eager_usage_validator.py @modular/max-sdk
+/max/tests/tests/test_einsum.py @modular/max-sdk
 /max/tests/tests/test_executor.py @modular/max-sdk
 /max/tests/tests/test_functional_signatures.py @modular/mojo-docs
 /max/tests/tests/test_functional_threading.py @modular/max-sdk

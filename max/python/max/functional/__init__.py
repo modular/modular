@@ -71,6 +71,7 @@ from max.tensor.realization_context import (
 )
 from max.tensor.tensor import Tensor
 
+from ._einsum import einsum
 from .collective_ops import (
     all_to_all,
     allgather,
@@ -272,6 +273,7 @@ __all__ = [
     "dequantize",
     "distributed_broadcast",
     "div",
+    "einsum",
     "elementwise_max",
     "elementwise_min",
     "ensure_context",

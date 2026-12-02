@@ -247,6 +247,9 @@ This version is still a work in progress.
   dtypes differ. `max.nn.Linear` casts its input to the weight's dtype, so a
   float32 input to a bfloat16 `Linear` now gives bfloat16 instead of float32.
 
+- Added `max.functional.einsum()` for expressing tensor contractions with
+  Einstein summation notation in eager code and ModuleV3 models.
+
 - Added `max.driver.Buffer.memset(value)` to fill a contiguous buffer or
   slice in place with a byte value, without allocating a source buffer.
 
