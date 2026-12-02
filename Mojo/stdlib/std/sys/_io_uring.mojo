@@ -47,6 +47,8 @@ comptime __NR_io_uring_setup: c_long = 425
 """The `io_uring_setup(2)` syscall number."""
 comptime __NR_io_uring_enter: c_long = 426
 """The `io_uring_enter(2)` syscall number."""
+comptime __NR_io_uring_register: c_long = 427
+"""The `io_uring_register(2)` syscall number."""
 
 # ===----------------------------------------------------------------------=== #
 # Ring mappings
@@ -69,31 +71,35 @@ comptime IORING_OFF_SQES: off_t = 0x10000000
 # add a public `addr3: UInt64` and shrink `_pad2` to one element. Their new
 # union members at offsets 8, 16, 28, and 44 keep the 5.15 names, so those
 # fields stay as they are.
-# TODO: Conform to `Writable` once `StaticTuple` does.
-struct io_uring_sqe(TrivialRegisterPassable):
+struct io_uring_sqe(TrivialRegisterPassable, Writable):
     """C `struct io_uring_sqe`. All fields zero is an `IORING_OP_NOP`."""
 
     var opcode: UInt8
     var flags: UInt8
     var ioprio: UInt16
     var fd: Int32
-    # TODO: Use a union of `off` and `addr2` once Mojo has unions.
+    # TODO(https://github.com/modular/modular/issues/7503): Use a union of
+    # `off` and `addr2` once Mojo has unions.
     var off: UInt64
-    # TODO: Use a union of `addr` and `splice_off_in` once Mojo has unions.
+    # TODO(https://github.com/modular/modular/issues/7503): Use a union of
+    # `addr` and `splice_off_in` once Mojo has unions.
     var addr: UInt64
     var len: UInt32
 
-    # TODO: Use a union of the per-operation flags once Mojo has unions, and
-    # drop this rename. It names a member for the ABI check, which needs one
-    # with this field's type, and `rw_flags` is a signed `int`.
+    # TODO(https://github.com/modular/modular/issues/7503): Use a union of the
+    # per-operation flags once Mojo has unions, and drop this rename. It names a
+    # member for the ABI check, which needs one with this field's type, and
+    # `rw_flags` is a signed `int`.
     @__annotation(CField(rename="fsync_flags"))
     var op_flags: UInt32
 
     var user_data: UInt64
-    # TODO: Use a union of `buf_index` and `buf_group` once Mojo has unions.
+    # TODO(https://github.com/modular/modular/issues/7503): Use a union of
+    # `buf_index` and `buf_group` once Mojo has unions.
     var buf_index: UInt16
     var personality: UInt16
-    # TODO: Use a union of `splice_fd_in` and `file_index` once Mojo has unions.
+    # TODO(https://github.com/modular/modular/issues/7503): Use a union of
+    # `splice_fd_in` and `file_index` once Mojo has unions.
     var splice_fd_in: Int32
 
     @__annotation(CField(rename="__pad2", c_type=.array("__u64", 2)))
@@ -206,8 +212,7 @@ struct io_cqring_offsets(TrivialRegisterPassable, Writable):
         self = MaybeUninit[Self].zeroed().unsafe_assume_init()
 
 
-# TODO: Conform to `Writable` once `StaticTuple` does.
-struct io_uring_params(TrivialRegisterPassable):
+struct io_uring_params(TrivialRegisterPassable, Writable):
     """C `struct io_uring_params`: the `io_uring_setup` request, which the
     kernel fills in with the ring's sizes, features, and offsets."""
 
@@ -311,6 +316,237 @@ comptime IORING_ENTER_EXT_ARG: UInt32 = 1 << 3
 """`arg` is a `struct io_uring_getevents_arg`, not a signal mask."""
 
 # ===----------------------------------------------------------------------=== #
+# Registering resources
+# ===----------------------------------------------------------------------=== #
+
+comptime IORING_REGISTER_BUFFERS: UInt32 = 0
+"""Register fixed buffers: `arg` is an `iovec` array and `nr_args` its
+length."""
+comptime IORING_UNREGISTER_BUFFERS: UInt32 = 1
+"""Unregister the fixed buffers."""
+comptime IORING_REGISTER_FILES: UInt32 = 2
+"""Register fixed files: `arg` is an `Int32` descriptor array and `nr_args`
+its length."""
+comptime IORING_UNREGISTER_FILES: UInt32 = 3
+"""Unregister the fixed files."""
+comptime IORING_REGISTER_EVENTFD: UInt32 = 4
+"""Signal an eventfd on each completion: `arg` points to its `c_int`
+descriptor and `nr_args` is 1."""
+comptime IORING_UNREGISTER_EVENTFD: UInt32 = 5
+"""Stop signaling the registered eventfd."""
+comptime IORING_REGISTER_FILES_UPDATE: UInt32 = 6
+"""Replace fixed files: `arg` is an `io_uring_rsrc_update` whose `data` is an
+`Int32` descriptor array, and `nr_args` is that array's length."""
+comptime IORING_REGISTER_EVENTFD_ASYNC: UInt32 = 7
+"""Like `IORING_REGISTER_EVENTFD`, but signal only for requests that complete
+asynchronously, not inline during submission."""
+comptime IORING_REGISTER_PROBE: UInt32 = 8
+"""Fill an `io_uring_probe` with the operations the kernel supports:
+`nr_args` is the number of entries the buffer has room for."""
+comptime IORING_REGISTER_PERSONALITY: UInt32 = 9
+"""Register the caller's credentials and return their ID, for
+`io_uring_sqe.personality`."""
+comptime IORING_UNREGISTER_PERSONALITY: UInt32 = 10
+"""Unregister the personality whose ID is `nr_args`."""
+comptime IORING_REGISTER_RESTRICTIONS: UInt32 = 11
+"""Restrict a ring created with `IORING_SETUP_R_DISABLED`: `arg` is an
+`io_uring_restriction` array and `nr_args` its length."""
+comptime IORING_REGISTER_ENABLE_RINGS: UInt32 = 12
+"""Enable a ring created with `IORING_SETUP_R_DISABLED`."""
+comptime IORING_REGISTER_FILES2: UInt32 = 13
+"""Like `IORING_REGISTER_FILES`, with tags: `arg` is an
+`io_uring_rsrc_register` and `nr_args` its size in bytes."""
+comptime IORING_REGISTER_FILES_UPDATE2: UInt32 = 14
+"""Like `IORING_REGISTER_FILES_UPDATE`, with tags: `arg` is an
+`io_uring_rsrc_update2` and `nr_args` its size in bytes."""
+comptime IORING_REGISTER_BUFFERS2: UInt32 = 15
+"""Like `IORING_REGISTER_BUFFERS`, with tags: `arg` is an
+`io_uring_rsrc_register` and `nr_args` its size in bytes."""
+comptime IORING_REGISTER_BUFFERS_UPDATE: UInt32 = 16
+"""Replace fixed buffers, with tags: `arg` is an `io_uring_rsrc_update2` and
+`nr_args` its size in bytes."""
+comptime IORING_REGISTER_IOWQ_AFF: UInt32 = 17
+"""Set the async workers' CPU affinity: `arg` is a CPU mask and `nr_args` its
+size in bytes."""
+comptime IORING_UNREGISTER_IOWQ_AFF: UInt32 = 18
+"""Clear the async workers' CPU affinity."""
+comptime IORING_REGISTER_IOWQ_MAX_WORKERS: UInt32 = 19
+"""Limit the async workers: `arg` is a `UInt32` pair, the bounded then the
+unbounded limit, and `nr_args` is 2. A 0 keeps that limit. The kernel writes
+back the previous limits."""
+
+comptime IORING_REGISTER_FILES_SKIP: Int32 = -2
+"""A descriptor in a fixed-file update that leaves its slot unchanged."""
+
+
+# TODO: Newer kernel headers rename `resv` to `flags`, which takes
+# `IORING_RSRC_REGISTER_SPARSE`. Once `abi_linux` checks against them,
+# replace `_resv` with a public `flags`.
+struct io_uring_rsrc_register(TrivialRegisterPassable, Writable):
+    """C `struct io_uring_rsrc_register`: the `IORING_REGISTER_FILES2` and
+    `IORING_REGISTER_BUFFERS2` argument."""
+
+    var nr: UInt32
+
+    @__annotation(CField(rename="resv"))
+    var _resv: UInt32
+
+    @__annotation(CField(rename="resv2"))
+    var _resv2: UInt64
+
+    var data: UInt64
+    var tags: UInt64
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer, so all-zero bytes are a valid
+        # value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+    def __init__(out self, *, nr: UInt32, data: UInt64, tags: UInt64 = 0):
+        self = Self()
+        self.nr = nr
+        self.data = data
+        self.tags = tags
+
+
+struct io_uring_rsrc_update(TrivialRegisterPassable, Writable):
+    """C `struct io_uring_rsrc_update`: the `IORING_REGISTER_FILES_UPDATE`
+    argument."""
+
+    var offset: UInt32
+
+    @__annotation(CField(rename="resv"))
+    var _resv: UInt32
+
+    var data: UInt64
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer, so all-zero bytes are a valid
+        # value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+    def __init__(out self, *, offset: UInt32, data: UInt64):
+        self = Self()
+        self.offset = offset
+        self.data = data
+
+
+struct io_uring_rsrc_update2(TrivialRegisterPassable, Writable):
+    """C `struct io_uring_rsrc_update2`: the `IORING_REGISTER_FILES_UPDATE2`
+    and `IORING_REGISTER_BUFFERS_UPDATE` argument."""
+
+    var offset: UInt32
+
+    @__annotation(CField(rename="resv"))
+    var _resv: UInt32
+
+    var data: UInt64
+    var tags: UInt64
+    var nr: UInt32
+
+    @__annotation(CField(rename="resv2"))
+    var _resv2: UInt32
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer, so all-zero bytes are a valid
+        # value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+    def __init__(
+        out self, *, offset: UInt32, data: UInt64, nr: UInt32, tags: UInt64 = 0
+    ):
+        self = Self()
+        self.offset = offset
+        self.data = data
+        self.tags = tags
+        self.nr = nr
+
+
+struct io_uring_probe_op(TrivialRegisterPassable, Writable):
+    """C `struct io_uring_probe_op`: one operation in an `io_uring_probe`."""
+
+    var op: UInt8
+
+    @__annotation(CField(rename="resv"))
+    var _resv: UInt8
+
+    var flags: UInt16
+
+    @__annotation(CField(rename="resv2"))
+    var _resv2: UInt32
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer, so all-zero bytes are a valid
+        # value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+
+comptime IO_URING_OP_SUPPORTED: UInt16 = 1 << 0
+"""The kernel supports the operation."""
+
+
+struct io_uring_probe(TrivialRegisterPassable, Writable):
+    """C `struct io_uring_probe`: the `IORING_REGISTER_PROBE` reply.
+
+    C ends it with a flexible array of `io_uring_probe_op`, which the kernel
+    fills right after this header. The buffer must have room for `nr_args`
+    entries, and the kernel rejects it unless it's all zero.
+    """
+
+    var last_op: UInt8
+    var ops_len: UInt8
+
+    @__annotation(CField(rename="resv"))
+    var _resv: UInt16
+
+    @__annotation(CField(rename="resv2", c_type=.array("__u32", 3)))
+    var _resv2: StaticTuple[UInt32, 3]
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer, so all-zero bytes are a valid
+        # value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+
+struct io_uring_restriction(TrivialRegisterPassable, Writable):
+    """C `struct io_uring_restriction`: one `IORING_REGISTER_RESTRICTIONS`
+    rule."""
+
+    var opcode: UInt16
+
+    # TODO(https://github.com/modular/modular/issues/7503): Use a union of
+    # `register_op`, `sqe_op`, and `sqe_flags` once Mojo has unions, and drop
+    # this rename. It names a member for the ABI check.
+    @__annotation(CField(rename="register_op"))
+    var operand: UInt8
+
+    @__annotation(CField(rename="resv"))
+    var _resv: UInt8
+
+    @__annotation(CField(rename="resv2", c_type=.array("__u32", 3)))
+    var _resv2: StaticTuple[UInt32, 3]
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer, so all-zero bytes are a valid
+        # value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+    def __init__(out self, *, opcode: UInt16, operand: UInt8):
+        self = Self()
+        self.opcode = opcode
+        self.operand = operand
+
+
+comptime IORING_RESTRICTION_REGISTER_OP: UInt16 = 0
+"""Allow the `io_uring_register` operation in `operand`."""
+comptime IORING_RESTRICTION_SQE_OP: UInt16 = 1
+"""Allow the `IORING_OP_*` operation in `operand`."""
+comptime IORING_RESTRICTION_SQE_FLAGS_ALLOWED: UInt16 = 2
+"""Allow the `IOSQE_*` flags in `operand`."""
+comptime IORING_RESTRICTION_SQE_FLAGS_REQUIRED: UInt16 = 3
+"""Require the `IOSQE_*` flags in `operand` on every submission."""
+
+# ===----------------------------------------------------------------------=== #
 # Syscalls
 # ===----------------------------------------------------------------------=== #
 
@@ -349,5 +585,24 @@ def io_uring_enter(
             c_long(flags),
             arg,
             argsz,
+        )
+    )
+
+
+def io_uring_register(
+    fd: c_int,
+    opcode: UInt32,
+    arg: Optional[MutPointer[NoneType, _]],
+    nr_args: UInt32,
+) -> c_int:
+    """C `io_uring_register(2)`: registers resources with a ring."""
+    comptime assert CompilationTarget.is_linux(), "io_uring is Linux-only"
+    return c_int(
+        external_call["syscall", c_long, num_fixed_args=1](
+            __NR_io_uring_register,
+            c_long(fd),
+            c_long(opcode),
+            arg,
+            c_long(nr_args),
         )
     )
