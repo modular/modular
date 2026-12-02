@@ -12,8 +12,30 @@
 # ===----------------------------------------------------------------------=== #
 """C ABI manifest: the Linux-specific `std.sys` mirrors."""
 
-from test_utils.cabi_check import AbiConstant, AbiTypedefLike
+from test_utils.cabi_check import AbiConstant, AbiTypedef, AbiTypedefLike
 
+from std.sys._epoll import (
+    EPOLLERR,
+    EPOLLET,
+    EPOLLEXCLUSIVE,
+    EPOLLHUP,
+    EPOLLIN,
+    EPOLLMSG,
+    EPOLLONESHOT,
+    EPOLLOUT,
+    EPOLLPRI,
+    EPOLLRDBAND,
+    EPOLLRDHUP,
+    EPOLLRDNORM,
+    EPOLLWAKEUP,
+    EPOLLWRBAND,
+    EPOLLWRNORM,
+    EPOLL_CLOEXEC,
+    EPOLL_CTL_ADD,
+    EPOLL_CTL_DEL,
+    EPOLL_CTL_MOD,
+    epoll_event,
+)
 from std.sys._io_uring import (
     IORING_CQ_EVENTFD_DISABLED,
     IORING_ENTER_EXT_ARG,
@@ -52,12 +74,30 @@ from std.sys._io_uring import (
     io_uring_params,
     io_uring_sqe,
 )
-from std.sys._libc import MAP_POPULATE
+from std.sys._libc import (
+    CLOCK_BOOTTIME,
+    CLOCK_MONOTONIC,
+    CLOCK_REALTIME,
+    EFD_CLOEXEC,
+    EFD_NONBLOCK,
+    EFD_SEMAPHORE,
+    MAP_POPULATE,
+    TFD_CLOEXEC,
+    TFD_NONBLOCK,
+    TFD_TIMER_ABSTIME,
+    TFD_TIMER_CANCEL_ON_SET,
+    clockid_t,
+    itimerspec,
+)
 
 comptime CABI_INCLUDES: List[StaticString] = [
     "<linux/io_uring.h>",
+    "<sys/epoll.h>",
+    "<sys/eventfd.h>",
     "<sys/mman.h>",
     "<sys/syscall.h>",
+    "<sys/timerfd.h>",
+    "<time.h>",
 ]
 """The headers that declare the C side."""
 
@@ -68,16 +108,31 @@ comptime CABI_STRUCTS = TypeList.of[
     io_sqring_offsets,
     io_cqring_offsets,
     io_uring_params,
+    epoll_event,
+    itimerspec,
 ]()
 """The struct mirrors to check."""
 
-comptime CABI_TYPEDEFS = TypeList.of[Trait=AbiTypedefLike]()
+comptime CABI_TYPEDEFS = TypeList.of[
+    Trait=AbiTypedefLike,
+    AbiTypedef["clockid_t", clockid_t],
+]()
 """The type aliases to check."""
 
 comptime CABI_CONSTANTS = [
     AbiConstant("__NR_io_uring_setup", __NR_io_uring_setup),
     AbiConstant("__NR_io_uring_enter", __NR_io_uring_enter),
     AbiConstant("MAP_POPULATE", MAP_POPULATE),
+    AbiConstant("EFD_SEMAPHORE", EFD_SEMAPHORE),
+    AbiConstant("EFD_CLOEXEC", EFD_CLOEXEC),
+    AbiConstant("EFD_NONBLOCK", EFD_NONBLOCK),
+    AbiConstant("CLOCK_REALTIME", CLOCK_REALTIME),
+    AbiConstant("CLOCK_MONOTONIC", CLOCK_MONOTONIC),
+    AbiConstant("CLOCK_BOOTTIME", CLOCK_BOOTTIME),
+    AbiConstant("TFD_CLOEXEC", TFD_CLOEXEC),
+    AbiConstant("TFD_NONBLOCK", TFD_NONBLOCK),
+    AbiConstant("TFD_TIMER_ABSTIME", TFD_TIMER_ABSTIME),
+    AbiConstant("TFD_TIMER_CANCEL_ON_SET", TFD_TIMER_CANCEL_ON_SET),
     AbiConstant("IORING_OFF_SQ_RING", IORING_OFF_SQ_RING),
     AbiConstant("IORING_OFF_CQ_RING", IORING_OFF_CQ_RING),
     AbiConstant("IORING_OFF_SQES", IORING_OFF_SQES),
@@ -107,5 +162,24 @@ comptime CABI_CONSTANTS = [
     AbiConstant("IORING_ENTER_SQ_WAKEUP", IORING_ENTER_SQ_WAKEUP),
     AbiConstant("IORING_ENTER_SQ_WAIT", IORING_ENTER_SQ_WAIT),
     AbiConstant("IORING_ENTER_EXT_ARG", IORING_ENTER_EXT_ARG),
+    AbiConstant("EPOLL_CLOEXEC", EPOLL_CLOEXEC),
+    AbiConstant("EPOLL_CTL_ADD", EPOLL_CTL_ADD),
+    AbiConstant("EPOLL_CTL_DEL", EPOLL_CTL_DEL),
+    AbiConstant("EPOLL_CTL_MOD", EPOLL_CTL_MOD),
+    AbiConstant("EPOLLIN", EPOLLIN),
+    AbiConstant("EPOLLPRI", EPOLLPRI),
+    AbiConstant("EPOLLOUT", EPOLLOUT),
+    AbiConstant("EPOLLERR", EPOLLERR),
+    AbiConstant("EPOLLHUP", EPOLLHUP),
+    AbiConstant("EPOLLRDNORM", EPOLLRDNORM),
+    AbiConstant("EPOLLRDBAND", EPOLLRDBAND),
+    AbiConstant("EPOLLWRNORM", EPOLLWRNORM),
+    AbiConstant("EPOLLWRBAND", EPOLLWRBAND),
+    AbiConstant("EPOLLMSG", EPOLLMSG),
+    AbiConstant("EPOLLRDHUP", EPOLLRDHUP),
+    AbiConstant("EPOLLEXCLUSIVE", EPOLLEXCLUSIVE),
+    AbiConstant("EPOLLWAKEUP", EPOLLWAKEUP),
+    AbiConstant("EPOLLONESHOT", EPOLLONESHOT),
+    AbiConstant("EPOLLET", EPOLLET),
 ]
 """The constants to check."""

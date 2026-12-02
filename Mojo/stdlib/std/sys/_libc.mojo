@@ -23,6 +23,7 @@ from std.ffi import (
     c_long,
     c_size_t,
     c_pid_t,
+    c_uint,
     external_call,
     CStringSpan,
 )
@@ -413,6 +414,34 @@ struct timespec(TrivialRegisterPassable, Writable):
     var tv_nsec: c_long
 
 
+comptime clockid_t = c_int
+"""C `clockid_t`: the ID of a clock."""
+
+comptime CLOCK_REALTIME: clockid_t = platform_map[
+    T=clockid_t, "CLOCK_REALTIME", linux=clockid_t(0)
+]()
+"""The wall-clock time, which jumps when the system time is set. Linux only."""
+comptime CLOCK_MONOTONIC: clockid_t = platform_map[
+    T=clockid_t, "CLOCK_MONOTONIC", linux=clockid_t(1)
+]()
+"""A clock that never jumps and stops while the system is suspended. Linux
+only."""
+comptime CLOCK_BOOTTIME: clockid_t = platform_map[
+    T=clockid_t, "CLOCK_BOOTTIME", linux=clockid_t(7)
+]()
+"""Like `CLOCK_MONOTONIC`, but it runs while the system is suspended. Linux
+only."""
+
+
+@fieldwise_init
+struct itimerspec(TrivialRegisterPassable, Writable):
+    """C `struct itimerspec`: a timer's interval and its next expiration.
+    Linux only."""
+
+    var it_interval: timespec
+    var it_value: timespec
+
+
 # ===-----------------------------------------------------------------------===#
 # sys/types.h — system data types
 # ===-----------------------------------------------------------------------===#
@@ -492,3 +521,91 @@ def munmap(addr: MutPointer[NoneType, _], length: c_size_t) -> c_int:
     — unmap pages of memory.
     """
     return external_call["munmap", c_int](addr, length)
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/eventfd.h — event notification
+# ===-----------------------------------------------------------------------===#
+
+comptime EFD_SEMAPHORE: c_int = platform_map[
+    T=c_int, "EFD_SEMAPHORE", linux=c_int(0o1)
+]()
+"""Each read takes 1 from the counter, rather than all of it. Linux only."""
+comptime EFD_CLOEXEC: c_int = platform_map[
+    T=c_int, "EFD_CLOEXEC", linux=c_int(0o2000000)
+]()
+"""Set close-on-exec on the new descriptor. Linux only."""
+comptime EFD_NONBLOCK: c_int = platform_map[
+    T=c_int, "EFD_NONBLOCK", linux=c_int(0o4000)
+]()
+"""Make the new descriptor non-blocking. Linux only."""
+
+
+@inline(.always)
+def eventfd(initval: c_uint, flags: c_int) -> c_int:
+    """[`eventfd()`](https://man7.org/linux/man-pages/man2/eventfd.2.html)
+    — create a descriptor that holds a 64-bit counter. A write adds to the
+    counter, and a read returns it and resets it to 0. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "eventfd is Linux-only"
+    return external_call["eventfd", c_int](initval, flags)
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/timerfd.h — timer notification
+# ===-----------------------------------------------------------------------===#
+
+comptime TFD_CLOEXEC: c_int = platform_map[
+    T=c_int, "TFD_CLOEXEC", linux=c_int(0o2000000)
+]()
+"""Set close-on-exec on the new descriptor. Linux only."""
+comptime TFD_NONBLOCK: c_int = platform_map[
+    T=c_int, "TFD_NONBLOCK", linux=c_int(0o4000)
+]()
+"""Make the new descriptor non-blocking. Linux only."""
+
+comptime TFD_TIMER_ABSTIME: c_int = platform_map[
+    T=c_int, "TFD_TIMER_ABSTIME", linux=c_int(1 << 0)
+]()
+"""`it_value` is a time on the timer's clock, not a delay. Linux only."""
+comptime TFD_TIMER_CANCEL_ON_SET: c_int = platform_map[
+    T=c_int, "TFD_TIMER_CANCEL_ON_SET", linux=c_int(1 << 1)
+]()
+"""Fail reads of an absolute `CLOCK_REALTIME` timer with `ECANCELED` when the
+clock is set. Linux only."""
+
+
+@inline(.always)
+def timerfd_create(clockid: clockid_t, flags: c_int) -> c_int:
+    """[`timerfd_create()`](https://man7.org/linux/man-pages/man2/timerfd_create.2.html)
+    — create a timer that reports its expirations through a descriptor. A
+    read returns the number of expirations since the last read, as a
+    `UInt64`. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "timerfd is Linux-only"
+    return external_call["timerfd_create", c_int](clockid, flags)
+
+
+@inline(.always)
+def timerfd_settime(
+    fd: c_int,
+    flags: c_int,
+    new_value: ImmPointer[itimerspec, _],
+    old_value: Optional[MutPointer[itimerspec, _]],
+) -> c_int:
+    """[`timerfd_settime()`](https://man7.org/linux/man-pages/man2/timerfd_settime.2.html)
+    — arm a timer, or disarm it with an `it_value` of 0. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "timerfd is Linux-only"
+    return external_call["timerfd_settime", c_int](
+        fd, flags, new_value, old_value
+    )
+
+
+@inline(.always)
+def timerfd_gettime(fd: c_int, curr_value: MutPointer[itimerspec, _]) -> c_int:
+    """[`timerfd_gettime()`](https://man7.org/linux/man-pages/man2/timerfd_gettime.2.html)
+    — get the time left until a timer expires, and its interval. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "timerfd is Linux-only"
+    return external_call["timerfd_gettime", c_int](fd, curr_value)
