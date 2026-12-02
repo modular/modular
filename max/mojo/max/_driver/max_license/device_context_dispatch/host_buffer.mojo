@@ -332,7 +332,8 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             view_type: Element dtype of the sub-buffer.
 
         Args:
-            offset: Offset in bytes from the start of this buffer.
+            offset: Offset from the start of this buffer, in elements of
+                `view_type`.
             size: Size of the sub-buffer in elements of `view_type`.
 
         Returns:
