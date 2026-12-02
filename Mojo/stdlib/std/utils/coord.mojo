@@ -1639,6 +1639,7 @@ Example:
 """
 
 
+@__transparent_wrapper
 struct _RegTuple[*element_types: CoordLike](
     ImplicitlyCopyable, Sized, TrivialRegisterPassable
 ):

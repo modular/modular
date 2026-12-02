@@ -545,6 +545,7 @@ struct TryCastSIMDError(TrivialRegisterPassable, Writable):
 
 @stable(since="1.1")
 @lldb_formatter_wrapping_type
+@__transparent_wrapper
 struct SIMD[dtype: DType, length: SIMDLength](
     Absable,
     Boolable,

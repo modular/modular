@@ -26,10 +26,6 @@
 namespace M::KGEN::LIT {
 
 struct StructDecl {
-  /// Return true if the struct should be flattened when lowered.
-  /// Single-element register-passable structs are flattened to their element
-  /// type, UNLESS @align is specified with a value > 1 - in that case we
-  /// preserve the struct to maintain the alignment metadata.
   /// True when the struct is unconditionally register-passable (isMemoryOnly
   /// is a concrete false).
   bool isRegisterPassable() const {
@@ -38,15 +34,9 @@ struct StructDecl {
     return false;
   }
 
-  bool isSingleElement() const {
-    if (!isRegisterPassable() || fields.size() != 1)
-      return false;
-    if (!minAlignment)
-      return true;
-    if (auto intAttr = dyn_cast<IntegerAttr>(minAlignment))
-      return intAttr.getInt() == 1;
-    return false;
-  }
+  /// True when the struct is a "transparent wrapper". Lowering replaces such a
+  /// struct with its single field.
+  bool isTransparentWrapper = false;
 
   /// The un-parameterized SourceNameAttr for the struct decl.
   DebugInfo::SourceNameAttr sourceName;

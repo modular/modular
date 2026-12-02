@@ -22,14 +22,14 @@
 # RUN: %mojo-build -I %S/.. -O3 -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/enum-values-O3
 # RUN: %t.dir/enum-values-O3 | FileCheck %s --check-prefix=RUNTIME
 
-# Scalar enum arguments are noundef. Narrow returns are extended on x86-64
-# and Darwin; Linux AArch64 leaves them unextended.
-# EXT-DAG: declare {{(!dbg ![0-9]+ )?}}zeroext i8 @c_enum_two(i8 noundef)
-# EXT-DAG: define dso_local zeroext i8 @forward_enum_two(i8 noundef %{{[0-9]+}})
+# Scalar enum arguments are noundef. Narrow arguments and returns are extended
+# on x86-64 and Darwin; Linux AArch64 leaves them unextended.
+# EXT-DAG: declare {{(!dbg ![0-9]+ )?}}zeroext i8 @c_enum_two(i8 noundef zeroext)
+# EXT-DAG: define dso_local zeroext i8 @forward_enum_two(i8 noundef zeroext %{{[0-9]+}})
 # NOEXT-DAG: declare {{(!dbg ![0-9]+ )?}}i8 @c_enum_two(i8 noundef)
 # NOEXT-DAG: define dso_local i8 @forward_enum_two(i8 noundef %{{[0-9]+}})
-# EXT-DAG: declare {{(!dbg ![0-9]+ )?}}zeroext i16 @c_enum_wide(i16 noundef)
-# EXT-DAG: define dso_local zeroext i16 @forward_enum_wide(i16 noundef %{{[0-9]+}})
+# EXT-DAG: declare {{(!dbg ![0-9]+ )?}}zeroext i16 @c_enum_wide(i16 noundef zeroext)
+# EXT-DAG: define dso_local zeroext i16 @forward_enum_wide(i16 noundef zeroext %{{[0-9]+}})
 # NOEXT-DAG: declare {{(!dbg ![0-9]+ )?}}i16 @c_enum_wide(i16 noundef)
 # NOEXT-DAG: define dso_local i16 @forward_enum_wide(i16 noundef %{{[0-9]+}})
 # RUNTIME: enum values: C calls and callbacks passed

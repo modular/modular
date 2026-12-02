@@ -107,6 +107,7 @@ print(format_string.format("bats", 6))     # => bats: 6
 """
 
 
+@__transparent_wrapper
 struct StringSpan[origin: ImmOrigin](
     Boolable,
     ConvertibleToPython,

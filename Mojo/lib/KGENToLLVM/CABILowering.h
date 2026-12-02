@@ -105,8 +105,7 @@ struct CoercionInfo {
 
   /// Extension of an integer the target ABI requires the producer to widen,
   /// set only on identity classifications. The classifiers take the sign from
-  /// the KGEN dtype; CABIInfo::computeSignatureInfo clears it on the side that
-  /// receives the value.
+  /// the KGEN dtype.
   IntExtKind ext = IntExtKind::None;
 
   /// Default constructor creates NoClass (identity/pass-through)
@@ -201,14 +200,6 @@ struct SignatureClassification {
   mlir::NamedAttrList getResultAttrs(mlir::MLIRContext *ctx) const;
 };
 
-/// The "role" that a given function serves on the caller/callee side of an ABI
-/// boundary. We can either be calling out to an externally defined function
-/// (caller) or defining an exported function that another program will call
-/// (callee).
-/// We lower signatures slightly differently depending on the role. See the
-/// implementation lowering code in computeSignatureInfo for an explanation.
-enum class CABIRole { Caller, Callee };
-
 //===----------------------------------------------------------------------===//
 // Platform ABI Interface
 //===----------------------------------------------------------------------===//
@@ -224,14 +215,14 @@ class CABIInfo {
 public:
   virtual ~CABIInfo() = default;
 
-  /// Classify a whole signature at once, as lowered by `role`. This is the
-  /// entry point for callers. Pass the unconverted types: the classification
-  /// needs the union members, field layout and signedness that only KGEN and
-  /// POP types have. LLVM dialect types are also accepted. Args at index >=
-  /// numFixedArgs are variadic (SIZE_MAX for non-variadic).
+  /// Classify a whole signature at once. This is the entry point for callers.
+  /// Pass the unconverted types: the classification needs the union members,
+  /// field layout and signedness that only KGEN and POP types have. LLVM
+  /// dialect types are also accepted. Args at index >= numFixedArgs are
+  /// variadic (SIZE_MAX for non-variadic).
   SignatureClassification
   computeSignatureInfo(mlir::TypeRange argTypes, mlir::Type retType,
-                       mlir::Location loc, CABIRole role,
+                       mlir::Location loc,
                        size_t numFixedArgs = SIZE_MAX) const;
 
   const LLVMDataLayout &getDataLayout() const { return dataLayout; }
@@ -256,8 +247,8 @@ protected:
   /// struct itself. A member keeps its `@align` alignment.
   int64_t getNaturalTypeABIAlign(mlir::Type type) const;
 
-  /// Classify a whole signature, independent of the role. Internal building
-  /// block for computeSignatureInfo.
+  /// Classify a whole signature. Internal building block for
+  /// computeSignatureInfo.
   ///
   /// The base implementation classifies each argument and the return value
   /// independently. Targets whose register assignment depends on argument

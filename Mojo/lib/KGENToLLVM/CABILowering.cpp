@@ -81,45 +81,9 @@ int64_t CABIInfo::getNaturalTypeABIAlign(mlir::Type type) const {
 
 SignatureClassification
 CABIInfo::computeSignatureInfo(mlir::TypeRange argTypes, mlir::Type retType,
-                               mlir::Location loc, CABIRole role,
-                               size_t numFixedArgs) const {
+                               mlir::Location loc, size_t numFixedArgs) const {
   SignatureClassification result =
       classifySignature(argTypes, retType, loc, numFixedArgs);
-  // FIXME(MOCO-5129) - Here be dragons!
-  // Because we flatten single-element structs early on during LowerLIT, we
-  // can't distinguish between the C equivalents of passing 'char' vs 'struct {
-  // char; }'. These need to be lowered differently - 'i8 signext' vs 'i8'.
-  // As such we must be conservatively correct and strip extension attributes
-  // differently depending on Mojo's role:
-  if (role == CABIRole::Caller) {
-    // If we were to set an extension attr on the *return* we get back from C,
-    // our codegen would be able to assume it's extended when it may not have
-    // been:
-    //   %a = call signext i8 @some_c_fn()
-    //   %b = sext i8 to i64
-    // If, in C, we have defined struct { char c; } some_c_fn() { ... }
-    // then we have not in fact received a sign-extended integer! The code
-    // generator would essentially be able to elide the sext instruction.
-    result.ret.ext = IntExtKind::None;
-  } else {
-    // If we were to set extension attrs on the *arguments* of an exported
-    // function (i.e., we are defining the callee), our codegen could assume
-    // that arguments have been extended by the C-side caller when they may not
-    // have been:
-    //
-    //   define i32 @some_exported_fn(signext i8 %arg) {
-    //     %a = sext i8 to i32
-    //     ret i32 %a
-    //   }
-    //
-    // If a C program was in fact:
-    //   extern int some_exported_fn(struct { char; });
-    //
-    // Then it would not extend arguments before calling into Mojo. Our codegen
-    // would then be able to elide the extension incorrectly!
-    for (CoercionInfo &info : result.args)
-      info.ext = IntExtKind::None;
-  }
 
   // The LLVM type of an `@align` struct has tail padding to the size of the
   // struct, but its alignment is that of its members. Give the struct

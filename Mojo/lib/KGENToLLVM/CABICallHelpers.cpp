@@ -210,8 +210,8 @@ CABICallPrep CABICallHelper::prepareCall(TypeRange argTypes,
     llvmArgTypes.push_back(tc->convertType(t));
   Type llvmRetTy = retType ? tc->convertType(retType) : Type();
 
-  SignatureClassification sigClass = handler->computeSignatureInfo(
-      argTypes, retType, loc, CABIRole::Caller, numFixedArgs);
+  SignatureClassification sigClass =
+      handler->computeSignatureInfo(argTypes, retType, loc, numFixedArgs);
 
   LLVMFunctionType sig = sigClass.getFunctionType(
       ctx, argValues.getTypes(), llvmRetTy, isVariadic, numFixedArgs);
@@ -252,8 +252,11 @@ Value CABICallHelper::finishCall(CallOp call, const CABICallPrep &prep,
         paramAttrs, [&](const NamedAttrList &attrs) -> Attribute {
           return attrs.getDictionary(ctx);
         })));
-  assert(sigClass.getResultAttrs(ctx).empty() &&
-         "Not expecting call-side result attrs");
+  if (NamedAttrList resultAttrs = sigClass.getResultAttrs(ctx);
+      !resultAttrs.empty()) {
+    call.setResAttrsAttr(
+        rewriter.getArrayAttr({resultAttrs.getDictionary(ctx)}));
+  }
 
   // A tail call frees the caller's frame before the callee runs. The sret
   // alloca and the copy behind a plain indirect argument live there; a

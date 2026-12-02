@@ -1339,6 +1339,7 @@ struct VariadicList[
 # ===-----------------------------------------------------------------------===#
 
 
+@__transparent_wrapper
 struct VariadicPack[
     elt_is_mutable: Bool,
     origin: Origin[mut=elt_is_mutable],

@@ -3,23 +3,39 @@
 //===----------------------------------------------------------------------===//
 // Single-element struct flattening
 //===----------------------------------------------------------------------===//
-// Tests that single-element register_passable structs are properly flattened
-// and that struct field access becomes identity operations.
+// Tests that transparent wrapper structs are flattened and that struct field
+// access becomes identity operations, and that other single-element structs
+// stay structs.
 
 // Single-element struct with index field
 lit.struct.decl @SingleElementIndex register_passable {
   lit.struct.field value : index
-}
+} <transparentWrapper>
 
 // Single-element struct with i32 field
 lit.struct.decl @SingleElementI32 register_passable {
   lit.struct.field value : i32
+} <transparentWrapper>
+
+// Single-element struct that is not a transparent wrapper.
+lit.struct.decl @SingleElementStruct register_passable {
+  lit.struct.field value : index
 }
 
 // Multi-element struct for comparison.
 lit.struct.decl @MultiElement register_passable {
   lit.struct.field first : index
   lit.struct.field second : index
+}
+
+// CHECK-LABEL: kgen.generator @single_element_struct_field_access
+// A single-element struct without the attribute keeps its struct type.
+// CHECK-SAME: (%arg0: !kgen.pointer<struct<(index)>>)
+// CHECK-NEXT: kgen.struct.gep %arg0[0]
+lit.fn @single_element_struct_field_access<l: !lit.origin<true>>
+    (%ptr: !lit.ref<@SingleElementStruct, mut l>) {
+  %0 = lit.ref.struct.ger %ptr[value] : <@SingleElementStruct, mut l> -> index
+  hlcf.return
 }
 
 // CHECK-LABEL: kgen.generator @single_element_index_field_access

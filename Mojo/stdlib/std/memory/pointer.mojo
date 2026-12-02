@@ -70,6 +70,7 @@ def _default_invariant[mut: Bool]() -> Bool:
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .generic](
     Defaultable, Intable, TrivialRegisterPassable
 ):
@@ -92,6 +93,7 @@ struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .generic](
         return Int(mlir_value=__mlir_op.`pop.pointer_to_index`(self.address))
 
 
+@__transparent_wrapper
 struct _PointerNicheStorage[
     type: AnyType,
     address_space: AddressSpace,
@@ -318,6 +320,7 @@ def pointer_to_int(pointer: Optional[Pointer[...]]) -> Int:
 
 
 @stable(since="1.0")
+@__transparent_wrapper
 struct Pointer[
     mut: Bool,
     //,

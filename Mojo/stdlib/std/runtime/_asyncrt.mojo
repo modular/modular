@@ -479,6 +479,7 @@ struct TaskGroupContext(TrivialRegisterPassable):
     """Pointer to the TaskGroup that owns or is associated with this context."""
 
 
+@__transparent_wrapper
 struct _TaskGroupBox(Copyable, RegisterPassable):
     """This struct is a type-erased owning box for an opaque coroutine."""
 

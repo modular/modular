@@ -190,6 +190,7 @@ struct Error(Copyable):
         pass
 
 
+@__transparent_wrapper
 struct NoneType(TrivialRegisterPassable):
     comptime _mlir_type = __mlir_type.`!kgen.none`
     """Raw MLIR type of the `None` value."""
@@ -405,6 +406,7 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         return {}
 
 
+@__transparent_wrapper
 struct FloatDyn(TrivialRegisterPassable):
     var _mlir_value: __mlir_type.`!kgen.scalar<f64>`
 
@@ -534,6 +536,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
 comptime StringSlice = StringSpan
 
 
+@__transparent_wrapper
 struct StringSpan[origin: ImmOrigin](TrivialRegisterPassable):
     var _slice: Span[Byte, Self.origin]
 
@@ -648,6 +651,7 @@ struct String(ErrorConversionTrait, ImplicitlyCopyable, KeyElement):
 
 
 @stable
+@__transparent_wrapper
 struct Bool(EnumLike, TrivialRegisterPassable):
     var _mlir_value: __mlir_type.`!kgen.scalar<bool>`
 
@@ -1369,6 +1373,7 @@ struct VariadicList[
         return {0, self}
 
 
+@__transparent_wrapper
 struct VariadicPack[
     elt_is_mutable: Bool,
     origin: Origin[mut=elt_is_mutable],
@@ -1460,6 +1465,7 @@ struct AddressSpace(EnumLike, TrivialRegisterPassable):
         ](self.__mlir_index__(), other.__mlir_index__())
 
 
+@__transparent_wrapper
 struct Pointer[
     mut: Bool,
     //,
@@ -1925,6 +1931,7 @@ trait Intable(Deinitable):
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct DType(TrivialRegisterPassable):
     comptime _mlir_type = __mlir_type.`!kgen.dtype`
     var _mlir_value: Self._mlir_type
@@ -1975,6 +1982,7 @@ struct DType(TrivialRegisterPassable):
 # `SIMD`. It exists to break the circular dependency between `SIMD` and `Int`
 # (which is now an alias for `SIMD[DType.int, 1]`).
 @stable
+@__transparent_wrapper
 struct SIMDLength(TrivialRegisterPassable):
     var _mlir_value: __mlir_type.index
 
@@ -2029,6 +2037,7 @@ comptime UInt32 = SIMD[.uint32, 1]
 
 
 @stable
+@__transparent_wrapper
 struct SIMD[dtype: DType, size: SIMDLength](
     Intable, Stringable, TrivialRegisterPassable
 ):

@@ -61,6 +61,7 @@ def _static_tuple_construction_checks[T: _StaticTupleTraits, size: Int]():
     ), "number of elements in `StaticTuple` must be >= 0"
 
 
+@__transparent_wrapper
 struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
     Defaultable, DevicePassable, Sized, TrivialRegisterPassable
 ):

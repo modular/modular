@@ -16,9 +16,8 @@
 # relies on it. Each value comes from a truncation, so its register keeps
 # nonzero upper bits unless Mojo extends it.
 #
-# Also tests that Mojo does not trust the extension of a narrow integer it
-# receives. C does not extend a struct of one narrow integer, which Mojo can
-# receive as a bare integer or as a struct of one field.
+# Also tests that Mojo does not extend a struct of one narrow integer, and does
+# not trust the extension of one that it receives. C does not extend it.
 #
 # C reference: c_narrow_int.c
 # RUN: mkdir -p %t.dir
@@ -113,14 +112,6 @@ struct I8Box(TrivialRegisterPassable):
     var x: Int8
 
 
-def mojo_widen_u8(x: UInt8) abi("C") -> UInt32:
-    return UInt32(x)
-
-
-def mojo_widen_i8(x: Int8) abi("C") -> Int32:
-    return Int32(x)
-
-
 def mojo_widen_u8_box(b: U8Box) abi("C") -> UInt32:
     return UInt32(b.x)
 
@@ -129,45 +120,24 @@ def mojo_widen_i8_box(b: I8Box) abi("C") -> Int32:
     return Int32(b.x)
 
 
-@fieldwise_init
-struct U8Pair(TrivialRegisterPassable):
-    var a: UInt8
-    var b: UInt8
-
-
-# The pair argument needs coercion, so this definition is rewritten to the C
-# signature, unlike one whose arguments all pass unchanged. A struct of one
-# field does not do that: Mojo passes it as its field.
-def mojo_widen_second_u8(p: U8Pair, x: UInt8) abi("C") -> UInt32:
-    return UInt32(x)
-
-
 # The widened values are summed rather than compared one by one: LLVM narrows
 # a compare of two extended values back to i8, which would hide upper bits
 # that a wrong extension attribute let through.
 def test_received_results():
     var want_u8 = 0
     var want_i8 = 0
-    var got_u8 = 0
-    var got_i8 = 0
     var got_u8_box = 0
     var got_i8_box = 0
     for i in range(N):
         var x = UInt32(i)
         want_u8 += Int(UInt32(UInt8(x * 7)))
         want_i8 += Int(Int32(Int8(x * 7)))
-        got_u8 += Int(UInt32(external_call["c_box_u8", UInt8](x)))
-        got_i8 += Int(Int32(external_call["c_box_i8", Int8](x)))
         got_u8_box += Int(UInt32(external_call["c_box_u8", U8Box](x).x))
         got_i8_box += Int(Int32(external_call["c_box_i8", I8Box](x).x))
-    print("flattened u8 result wrong:", got_u8 != want_u8)
-    print("flattened i8 result wrong:", got_i8 != want_i8)
     print("u8 box result wrong:", got_u8_box != want_u8)
     print("i8 box result wrong:", got_i8_box != want_i8)
 
 
-# CHECK: flattened u8 result wrong: False
-# CHECK: flattened i8 result wrong: False
 # CHECK: u8 box result wrong: False
 # CHECK: i8 box result wrong: False
 
@@ -175,42 +145,22 @@ def test_received_results():
 def test_received_arguments():
     var want_u8 = 0
     var want_i8 = 0
-    var got_u8 = 0
-    var got_i8 = 0
     var got_u8_box = 0
     var got_i8_box = 0
-    var got_u8_mixed = 0
     for i in range(N):
         var x = UInt32(i)
         want_u8 += Int(UInt32(UInt8(x * 7)))
         want_i8 += Int(Int32(Int8(x * 7)))
-        got_u8 += Int(
-            external_call["c_call_box_u8_fn", UInt32](mojo_widen_u8, x)
-        )
-        got_u8_mixed += Int(
-            external_call["c_call_pair_box_u8_fn", UInt32](
-                mojo_widen_second_u8, x
-            )
-        )
-        got_i8 += Int(
-            external_call["c_call_box_i8_fn", Int32](mojo_widen_i8, x)
-        )
         got_u8_box += Int(
             external_call["c_call_box_u8_fn", UInt32](mojo_widen_u8_box, x)
         )
         got_i8_box += Int(
             external_call["c_call_box_i8_fn", Int32](mojo_widen_i8_box, x)
         )
-    print("flattened u8 argument wrong:", got_u8 != want_u8)
-    print("flattened i8 argument wrong:", got_i8 != want_i8)
-    print("flattened u8 after pair wrong:", got_u8_mixed != want_u8)
     print("u8 box argument wrong:", got_u8_box != want_u8)
     print("i8 box argument wrong:", got_i8_box != want_i8)
 
 
-# CHECK: flattened u8 argument wrong: False
-# CHECK: flattened i8 argument wrong: False
-# CHECK: flattened u8 after pair wrong: False
 # CHECK: u8 box argument wrong: False
 # CHECK: i8 box argument wrong: False
 

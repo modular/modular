@@ -1152,6 +1152,7 @@ trait _OptionalRegStorageTraits(TrivialRegisterPassable):
         ...
 
 
+@__transparent_wrapper
 struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
     TrivialRegisterPassable, _OptionalRegStorageTraits
 ):
@@ -1212,6 +1213,7 @@ comptime _CustomNicheStorageOf[
 of a conditional type."""
 
 
+@__transparent_wrapper
 struct _TupleBits[T: TrivialRegisterPassable](TrivialRegisterPassable):
     """The bits of a `Tuple[T]`, for a `TrivialRegisterPassable` struct, which
     cannot have a `Tuple` field."""

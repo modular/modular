@@ -932,10 +932,8 @@ kgen.func @variadic_no_rollback(%a: !kgen.scalar<si64>, %b: !kgen.scalar<si64>, 
 // Group I: Narrow integer extension
 //
 // Rule: clang extends a narrow integer at the producer and
-// relies on it at the consumer. The sign comes from the POP dtype. Only the
-// arguments are marked: a mark on the result would let LLVM assume the callee
-// extended it, but a C struct flattened to a bare Mojo integer comes back with
-// unspecified upper bits.
+// relies on it at the consumer. The sign comes from the POP dtype. The
+// arguments and the result are marked.
 //===----------------------------------------------------------------------===//
 
 // -----
@@ -944,11 +942,11 @@ kgen.func @variadic_no_rollback(%a: !kgen.scalar<si64>, %b: !kgen.scalar<si64>, 
 module attributes {M.target_info = #M.target<triple="x86_64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width=128>} {
 // CHECK-LABEL: @arg_narrow_ints
 kgen.func @arg_narrow_ints(%u8: !kgen.scalar<ui8>, %s16: !kgen.scalar<si16>, %bool: !kgen.scalar<bool>, %s32: !kgen.scalar<si32>) {
-  // CHECK: llvm.call @c_i1(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) : (i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> i8
+  // CHECK: llvm.call @c_i1(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) : (i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> (i8 {llvm.signext})
   %r = pop.external_call @c_i1(%u8, %s16, %bool, %s32) : (!kgen.scalar<ui8>, !kgen.scalar<si16>, !kgen.scalar<bool>, !kgen.scalar<si32>) -> !kgen.scalar<si8>
   hlcf.return
 }
-// CHECK: llvm.func @c_i1(i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> i8
+// CHECK: llvm.func @c_i1(i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> (i8 {llvm.signext})
 }
 
 // -----

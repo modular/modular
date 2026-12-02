@@ -128,6 +128,7 @@ trait RowBound(DevicePassable, TrivialRegisterPassable):
         ...
 
 
+@__transparent_wrapper
 struct RowBoundsPtr(RowBound):
     """Row bounds read from a `[rows]` int32 device buffer."""
 

@@ -2309,6 +2309,7 @@ struct VariadicTensors[
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct _FusionPack[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
     """TrivialRegisterPassable heterogeneous pack for fusion structs.
 
