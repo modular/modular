@@ -455,6 +455,124 @@ def test_random_sample_requests() -> None:
         assert isinstance(request, SampledRequest)
 
 
+@pytest.mark.parametrize("sys_prompt_ratio", [0.0, 0.9])
+def test_random_sample_requests_caps_prompts_with_one_warning(
+    caplog: pytest.LogCaptureFixture, sys_prompt_ratio: float
+) -> None:
+    """Over-length requests are shortened to fit, reported in one warning."""
+    # 0.95 * 100 = 95 usable tokens, so an 80-token prompt with 40 output
+    # tokens is shortened to 55, system prompt included.
+    tok = FakeTokenizer(model_max_length=100)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+    num_requests = 3
+
+    module = "max.benchmark.benchmark_shared.datasets.random"
+    with caplog.at_level(logging.INFO, logger=module):
+        with TokenizerPool(tok, loader=fake_loader) as pool:
+            samples = dataset.sample_requests(
+                num_requests=num_requests,
+                tokenizer=tok,
+                pool=pool,
+                input_len="80",
+                output_len="40",
+                sys_prompt_ratio=sys_prompt_ratio,
+                max_num_unique_sys_prompt=1,
+            )
+
+    prompt_lens = [request.prompt_len for request in samples.requests]
+    output_lens = [request.output_len for request in samples.requests]
+    assert prompt_lens == [55] * num_requests
+    assert output_lens == [40] * num_requests
+    capping_logs = [
+        record
+        for record in caplog.records
+        if "Shortened the prompts" in record.getMessage()
+    ]
+    assert len(capping_logs) == 1
+    assert capping_logs[0].levelno == logging.WARNING
+    expected_count = f"{num_requests} of {num_requests} requests"
+    assert expected_count in capping_logs[0].getMessage()
+
+
+def test_random_sample_requests_rejects_output_that_fills_context() -> None:
+    """An output length that leaves no room for a prompt fails fast."""
+    tok = FakeTokenizer(model_max_length=100)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        with pytest.raises(
+            ValueError,
+            match=(
+                r"Output length 92 \(longest sampled from output_len='92'\)"
+                r" leaves no room for a prompt of at least 4"
+                r" tokens: 92 \+ 4 exceeds the 95-token budget \(0\.95 x"
+                r" model max length 100\)"
+            ),
+        ):
+            dataset.sample_requests(
+                num_requests=2,
+                tokenizer=tok,
+                pool=pool,
+                input_len="80",
+                output_len="92",
+                sys_prompt_ratio=0.0,
+                max_num_unique_sys_prompt=1,
+            )
+
+
+@pytest.mark.parametrize("sys_prompt_ratio", [-0.1, 1.5])
+def test_random_sample_requests_rejects_sys_prompt_ratio_out_of_range(
+    sys_prompt_ratio: float,
+) -> None:
+    """A system-prompt ratio outside [0, 1] fails fast."""
+    tok = FakeTokenizer(model_max_length=100)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        with pytest.raises(
+            ValueError,
+            match=(
+                rf"sys_prompt_ratio must be in \[0, 1\],"
+                rf" got {sys_prompt_ratio}"
+            ),
+        ):
+            dataset.sample_requests(
+                num_requests=2,
+                tokenizer=tok,
+                pool=pool,
+                input_len="20",
+                output_len="10",
+                sys_prompt_ratio=sys_prompt_ratio,
+                max_num_unique_sys_prompt=1,
+            )
+
+
+def test_random_sample_requests_accepts_output_that_leaves_min_input() -> None:
+    """An output length that leaves exactly min_input_len tokens is allowed."""
+    # min_input_len is above FakeTokenizer's 4-token encode floor, so an
+    # empty prompt cannot pass as a full-length one.
+    tok = FakeTokenizer(model_max_length=100)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        samples = dataset.sample_requests(
+            num_requests=2,
+            tokenizer=tok,
+            pool=pool,
+            input_len="80",
+            output_len="89",
+            min_input_len=6,
+            sys_prompt_ratio=0.0,
+            max_num_unique_sys_prompt=1,
+        )
+
+    assert [request.prompt_len for request in samples.requests] == [6, 6]
+
+
 def test_random_sample_requests_with_images() -> None:
     """--random-image-count/--random-image-size still work after the
     _generate_random_image extraction into image_augmentation.py."""

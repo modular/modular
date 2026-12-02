@@ -454,6 +454,10 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
 
         if input_len is None:
             raise ValueError("input_len is required for RandomBenchmarkDataset")
+        if not 0.0 <= sys_prompt_ratio <= 1.0:
+            raise ValueError(
+                f"sys_prompt_ratio must be in [0, 1], got {sys_prompt_ratio}"
+            )
         if sys_prompt_ratio > 0 and max_num_unique_sys_prompt <= 0:
             raise ValueError(
                 "max_num_unique_sys_prompt must be greater than 0 when"
@@ -485,6 +489,20 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             max(round(output_dist.sample_value()), min_output_len)
             for _ in range(num_requests)
         ]
+
+        max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
+        longest_output_len = max(output_lens, default=0)
+        if longest_output_len + min_input_len > max_context_length:
+            raise ValueError(
+                f"Output length {longest_output_len} (longest sampled from"
+                f" output_len={output_len!r}) leaves no room for a"
+                f" prompt of at least {min_input_len} tokens:"
+                f" {longest_output_len} + {min_input_len} exceeds the"
+                f" {max_context_length}-token budget"
+                f" ({MAX_CONTEXT_USAGE_RATIO} x model max length"
+                f" {model_max_length}). Lower the output length or use a"
+                " model with a longer context."
+            )
 
         image_width, image_height = None, None
         if image_size:
@@ -520,8 +538,6 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                 for _ in range(max_num_unique_sys_prompt)
             ]
 
-        max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
-
         # Track longest system prompt per unique idx for prefix-cache warmup.
         # Prompts with the same idx are repetitions of the same base token
         # sequence, so at the token-ID level the shortest is always a prefix of
@@ -539,25 +555,19 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
         pending: list[_PendingRequest] = []
         # `image_token_len` is invariant across requests today; hoist it.
         image_token_len = image_count * 256
+        num_capped_requests = 0
         for i in range(num_requests):
             input_len_cur = input_lens[i]
             output_len_cur = (
                 int(output_lens[i]) if output_lens[i] is not None else 0
             )
             if input_len_cur + output_len_cur > max_context_length:
-                # Cap over-length sequences.
-                logger.info(
-                    f"Capping too long sequences ({input_len_cur} + {output_len_cur})"
-                    f" > {max_context_length})..."
-                )
+                num_capped_requests += 1
                 input_len_cur = max_context_length - output_len_cur
 
             # Calculate per-request system prompt length based on this request's
             # input length multiplied by sys_prompt_ratio.
-            sys_prompt_len_i = min(
-                max_context_length,
-                int(np.floor(input_lens[i] * sys_prompt_ratio)),
-            )
+            sys_prompt_len_i = int(np.floor(input_len_cur * sys_prompt_ratio))
             user_prompt_len = input_len_cur - sys_prompt_len_i
 
             # Generate system prompt tokens for this request.
@@ -625,6 +635,14 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                     images=images,
                     sys_prompt=sys_prompt_draft,
                 )
+            )
+
+        if num_capped_requests:
+            logger.warning(
+                f"Shortened the prompts of {num_capped_requests} of"
+                f" {num_requests} requests so that input + output fits in"
+                f" {max_context_length} tokens ({MAX_CONTEXT_USAGE_RATIO} x"
+                f" model max length {model_max_length})."
             )
 
         # Batch decode in one shared-pool fan-out, then batch the encode
