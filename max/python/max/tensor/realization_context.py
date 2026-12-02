@@ -69,7 +69,7 @@ from max.graph import (
     ops,
 )
 from max.tensor import _passes
-from max.tensor.executor import (
+from max.tensor._executor import (
     CompilingExecutor,
     Executor,
     InterpreterExecutor,
@@ -208,10 +208,10 @@ class EagerRealizationContext(RealizationContext):
         """Initializes the context.
 
         Args:
-            executor: Executor used to run the finalized graph.  ``None``
-                resolves to
-                :func:`~max.tensor.executor.default_executor` at
-                construction time.
+            executor: Object used to run the finalized graph.  ``None`` uses
+                the current process-wide default. Set
+                ``MAX_EAGER_EXECUTOR`` before importing MAX to choose the
+                initial default.
             use_interpreter: Deprecated.  Selects an executor for backward
                 compatibility when ``executor`` is not given: ``True`` forces
                 the interpreter for any graph the interpreter accepts (runtime
@@ -310,9 +310,9 @@ class EagerRealizationContext(RealizationContext):
     async def realize_all(self) -> list[Tensor]:
         """Compiles and executes the computation graph, realizing all tensors.
 
-        Finalizes the computation graph, passes it to the bound
-        :class:`~max.tensor.executor.Executor`, and applies the results
-        to produce concrete values for all pending (unrealized) tensors.
+        Finalizes the computation graph, hands it to the executor the
+        context was constructed with, and applies the results to produce
+        concrete values for all pending (unrealized) tensors.
 
         Returns:
             list[Tensor]: The tensors this call realized, excluding the

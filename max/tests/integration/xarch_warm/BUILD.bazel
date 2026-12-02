@@ -260,16 +260,6 @@ modular_eager_py_test(
     ],
 )
 
-# compile_on_gpu swaps one test's interpreter-only executor for compile on
-# refusal.
-modular_eager_py_test(
-    name = "test_eager_warm_plugin",
-    srcs = ["test_eager_warm_plugin.py"],
-    cpu_only = True,
-    target_compatible_with = _MACOS_INCOMPATIBLE,
-    deps = ["//max/python/max:tensor"],
-)
-
 # The CPU-only warm on a box with its GPUs hidden.
 modular_eager_py_test(
     name = "test_cpu_warm_cache",
@@ -286,5 +276,20 @@ modular_eager_py_test(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         requirement("torch"),
+    ],
+)
+
+# The compile_on_gpu marker's replacement test: it drives the real autouse
+# fixture for marked and unmarked nodes. The macro's interpreter default is
+# the base the marker swaps away from.
+modular_eager_py_test(
+    name = "test_compile_on_gpu_marker",
+    srcs = ["test_compile_on_gpu_marker.py"],
+    cpu_only = True,
+    target_compatible_with = _MACOS_INCOMPATIBLE,
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
     ],
 )

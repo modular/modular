@@ -55,7 +55,6 @@ from max.pipelines.lib.module_registration import (
     decoder_input_types,
 )
 from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.executor import CompilingExecutor, set_default_executor
 from max.tensor.sharding import DeviceMesh
 from mimo_v3_runner import kv_params
 from replica_probe import (
@@ -254,13 +253,12 @@ def test_replica_trace_loads_and_preserves_production_fusion(
     hf = PretrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
-    with set_default_executor(CompilingExecutor()):
-        model, config = _tiny_fixture_model(hf, monkeypatch)
-        staged, registry = stage_replica_trace(
-            MiMoReplicaTrace(model), list(config.devices)
-        )
-        assert all(value.real for value in registry.values())
-        ir = _load_post_fusion_ir(staged.graph, registry, tmp_path)
+    model, config = _tiny_fixture_model(hf, monkeypatch)
+    staged, registry = stage_replica_trace(
+        MiMoReplicaTrace(model), list(config.devices)
+    )
+    assert all(value.real for value in registry.values())
+    ir = _load_post_fusion_ir(staged.graph, registry, tmp_path)
     ops = allreduce_ops(ir)
     assert len(ops) == ALLREDUCES_PER_LAYER * len(config.layer_types), ops
     assert_allreduce_form(ir)

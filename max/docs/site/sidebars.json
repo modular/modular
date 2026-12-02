@@ -1133,17 +1133,6 @@
             },
             {
               "type": "category",
-              "label": "executor",
-              "link": {
-                "type": "doc",
-                "id": "api/python/tensor.executor"
-              },
-              "items": [
-                "__AUTOGEN:max.tensor.executor__"
-              ]
-            },
-            {
-              "type": "category",
               "label": "realization_context",
               "link": {
                 "type": "doc",

@@ -22,7 +22,7 @@ from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.graph import BufferValue, DeviceRef, Graph, ops
 from max.tensor import realization_context as rc
-from max.tensor.executor import CompilingExecutor, default_executor
+from max.tensor._executor import CompilingExecutor, default_executor
 from max.tensor.support import _session
 from max.tensor.tensor import (
     Tensor,
