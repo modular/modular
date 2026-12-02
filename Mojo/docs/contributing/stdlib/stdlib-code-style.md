@@ -468,6 +468,29 @@ def binary_search(items: List[Int], target: Int) -> Int:
     ...
 ```
 
+### Unsafe code
+
+#### ℹ️ Explain `unsafe_` calls with a `# SAFETY:` comment
+
+A function or method whose name starts with `unsafe_`, such as
+`unsafe_assume_init()`, `unsafe_load()`, or `unsafe_bitcast()`, skips a check
+and relies on a precondition that the compiler can't verify. Each time you call
+one, write a `# SAFETY:` comment above the call that explains why the
+precondition holds at that call site. One comment can cover several consecutive
+calls when the same facts make all of them safe.
+
+State the facts that make the call safe, not what the function does. If you
+can't state them, use a safe API instead.
+
+```mojo
+# 🔴 Avoid
+self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+# 🟢 Prefer
+# SAFETY: Every field is an integer, so all-zero bytes are a valid value.
+self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+```
+
 ### Target-specific code
 
 When writing code that uses `comptime if` to tailor logic based on the target
