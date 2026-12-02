@@ -1135,6 +1135,10 @@ ADAPTER = TargetAdapter(
     batch_trailing_buffers=batch_trailing_buffers,
     extra=extra,
     verify_takes_prefill_rows=_takes_prefill_rows,
+    # The only recurrent leaf is the Engram lookback history, which
+    # `_record_lookback` writes from each row's own length: a prompt row's
+    # window ends at its last real token, its drafts zeroed by the accept.
+    verify_commits_long_rows=True,
     per_row_verify_methods=frozenset({"dspark"}),
     head_score_methods=frozenset({"dspark"}),
 )
