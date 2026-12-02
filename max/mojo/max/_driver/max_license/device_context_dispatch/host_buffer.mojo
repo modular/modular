@@ -16,10 +16,9 @@ from std.format import Writer
 from std.memory import ArcPointer, Pointer
 from std.sys import is_gpu, size_of
 
-from max._driver.max_license.hal import Buffer, Context
+from max._driver.max_license.hal import Buffer
 from max.gpu.host._legacy.device_context import LegacyHostBuffer
 from .device_context import use_legacy_backend
-from max.gpu.host.info import default_accelerator
 from .host_types import Device
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
@@ -34,13 +33,12 @@ from max._driver.max_license.device_context_dispatch.device_buffer import (
 struct _HostBufferInner(Movable):
     """Refcountable wrapper around a pinned-host HAL `Buffer`.
 
-    Owns the pinned `Buffer` and the parent `Context` so destruction can
+    Owns the pinned `Buffer`, which holds its `Context`, so destruction can
     call `Context.free_host_pinned`. Caches the host pointer up front so
     `unsafe_ptr` / `__getitem__` / `__setitem__` are non-raising.
     """
 
-    var _buffer: Buffer[default_accelerator()]
-    var _context: Context[default_accelerator()]
+    var _buffer: Buffer.Unknown
     var _host_ptr: Pointer[UInt8, MutUntrackedOrigin]
     # For sub-buffer views: keeps the parent allocation alive for the view's
     # lifetime. A view's `_buffer` is a non-owning wrapper over the parent's
@@ -48,16 +46,17 @@ struct _HostBufferInner(Movable):
     var _parent: Optional[ArcPointer[_HostBufferInner]]
 
     def __deinit__(deinit self):
+        var context = self._buffer._context
         if self._parent:
             try:
-                self._context[].free_sync(self._buffer^)
+                context[].free_sync(self._buffer^)
             except e:
                 print("warning: free_sync failed:", e)
             # Release the parent only after the view's wrapper is freed.
             _ = self._parent^
             return
         try:
-            self._context[].free_host_pinned(self._buffer^)
+            context[].free_host_pinned(self._buffer^)
         except e:
             print("warning: free_host_pinned failed:", e)
 
@@ -127,7 +126,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         self._impl = Self._HAL(
             ctx.into_unknown_target(),
             ArcPointer(
-                _HostBufferInner(buffer^, ctx._impl._context, host_ptr, None)
+                _HostBufferInner(buffer^.into_unknown_target(), host_ptr, None)
             ),
         )
 
@@ -363,7 +362,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         # memory. The plugin rejects wrapping a null address, so an empty
         # parent's view uses a zero-byte allocation instead, as `DeviceBuffer`
         # does; both are released with `free_sync`.
-        var context = self._impl._inner[]._context
+        var context = self._impl._inner[]._buffer._context
         var buffer = context[].alloc_sync(
             0
         ) if addr == 0 else context[].wrap_memory(addr, UInt64(byte_size))
@@ -371,9 +370,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             _impl=_HALHostBuffer[view_type](
                 self._impl._ctx,
                 ArcPointer(
-                    _HostBufferInner(
-                        buffer^, context, host_ptr, self._impl._inner
-                    )
+                    _HostBufferInner(buffer^, host_ptr, self._impl._inner)
                 ),
             )
         )
