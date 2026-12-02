@@ -921,7 +921,10 @@ struct IntervalTree[
                     if left[].max_end > interval.start:
                         work_list.append(left)
                 if case .some(right) = node[].right():
-                    if right[].max_end >= interval.start:
+                    if (
+                        node[].interval.start < interval.end
+                        and right[].max_end > interval.start
+                    ):
                         work_list.append(right)
 
         return result^
