@@ -42,6 +42,7 @@
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S21 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S22 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S23 < %t.mlir
+# RUN: FileCheck %s --enable-var-scope --check-prefixes=S24 < %t.mlir
 # COM: Verify generated storage-struct structure. The closure's signature lives
 # COM: in the bindings of the one parametric closure trait, not in a
 # COM: per-signature trait, and no bridging wrapper is emitted.
@@ -642,3 +643,15 @@ def s23_copyable_only(var c: S23CopyOnly):
         return c.x
 
     s19_takeIt(count)
+
+
+# COM: The storage's `Copyable` conformance has a `copy()` witness that forwards
+# COM: to the trait's default body, as a struct's does.
+# S24: lit.struct.decl @"closure$s24_copy_witness{{.*}}::addX::__storage"
+# S24: kgen.conformance @{{.*}}::@Copyable {
+# S24: kgen.witness "copy($0)" : {{.*}} = @{{.*}}::@"copy$closure({{.*}}::addX::__storage)Copyable"
+def s24_copy_witness(x: Int):
+    def addX(y: Int) {var x} -> Int:
+        return x + y
+
+    s19_takeIt(addX)
