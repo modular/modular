@@ -11,24 +11,43 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Distributed functional ops with explicit per-op SPMD dispatch.
+"""Provides the operations that compute on :class:`~max.tensor.Tensor` values.
 
-Usage::
+The functions in this module compute on :class:`~max.tensor.Tensor` values:
+arithmetic, activations, reductions, shape changes, indexing, and the
+collectives that move a tensor between devices. The module also defines the
+functions that create tensors, such as :func:`full`, and :func:`lazy`, which
+defers running the ops called in a block.
+
+Tensor operators call these functions. ``a + b`` calls :func:`add`, and
+``a @ b`` calls :func:`matmul`.
+
+Import the module as ``F``, create a tensor, and pass it to an op:
+
+.. code-block:: python
 
     from max import functional as F
+    from max.tensor import Tensor
 
-    y = F.matmul(a, b)
-    z = F.add(x, y)
-    w = F.transfer_to(z, new_mapping)
+    x = Tensor([[1.0, -2.0], [3.0, -4.0]])
+    y = F.relu(F.matmul(x, x))
+    # y is [[0.0, 6.0], [0.0, 10.0]].
 
-Layout:
+.. invisible-code-block: python
 
-- :mod:`.dispatch` -- :func:`call_on_mesh`, which runs a function per device.
-- :mod:`.spmd_ops` -- per-op functions and their sharding rules.
-- :mod:`.collective_ops` -- collectives and ``transfer_to``.
-- :mod:`.creation_ops` -- ``full`` / ``ones`` / ``zeros`` and friends.
-- :func:`custom` / :func:`inplace_custom` live here because they
-  combine graph ops with extension loading.
+    import numpy as np
+    from max.dtype import DType
+
+    np.testing.assert_allclose(
+        F.cast(y, DType.float32).to_numpy(), [[0.0, 6.0], [0.0, 10.0]]
+    )
+
+Ops that create a tensor, such as :func:`full` and :func:`ones`, take
+``device`` and ``dtype`` arguments. Without them, the tensor goes on the
+device that :func:`~max.tensor.default_device` sets, or else on an
+accelerator when one is available, or else on the CPU. Its dtype is the one
+that :func:`~max.tensor.default_dtype` sets, or else ``bfloat16`` on an
+accelerator and ``float32`` on the CPU.
 """
 
 from __future__ import annotations
@@ -413,20 +432,42 @@ def custom(
     parameters: Mapping[str, bool | int | float | str | DType] | None = None,
     custom_extensions: str | Path | Sequence[str | Path] | None = None,
 ) -> list[Tensor]:
-    """Calls a custom op, optionally loading custom Mojo extensions first.
+    """Calls a Mojo kernel from Python and returns its outputs as tensors.
+
+    Loads the kernels in ``custom_extensions``, if any, then adds a call to
+    the kernel registered as ``name``. As MAX adds the call, it checks the
+    call's inputs, ``out_types``, and ``parameters`` against that kernel's
+    signature. The call follows the same context rules as every other op in
+    this module: outside any context it runs before ``custom()`` returns.
+    ``custom()`` takes the output types with each call. For an op whose
+    inputs and outputs you declare once, see
+    :mod:`max.functional.custom_op`, and for a complete kernel and its
+    Python call, see `Build custom ops for GPUs
+    </develop/build-custom-ops>`_.
 
     Args:
-        name: The registered name of the custom op.
-        device: The device on which to execute the op.
-        values: The input values passed to the op.
-        out_types: The expected output types.
-        parameters: Optional compile-time parameters for the op.
-        custom_extensions: Optional path or sequence of paths to custom
-            Mojo extensions (``.mojoc`` or ``.mojo`` sources) to load
-            before invoking the op.
+        name: The name given to ``@extensibility.register`` in the kernel's
+            Mojo source.
+        device: The device to run the op on.
+        values: The op's inputs, in the order the kernel takes them.
+        out_types: The type of each output, such as ``[x.type]`` for one
+            output shaped like the tensor ``x``.
+        parameters: Compile-time parameters for the kernel, by name.
+            Defaults to ``None``, which passes none.
+        custom_extensions: A path, or a sequence of paths, to the Mojo
+            kernels to load before the call: ``.mojo`` sources, a source
+            package directory, or ``.mojoc`` archives. Defaults to ``None``,
+            which loads nothing.
 
     Returns:
-        A list of tensors produced by the custom op.
+        One tensor per entry of ``out_types``, in the same order.
+
+    Raises:
+        TypeError: If a value in ``values`` is a
+            :class:`~max.graph.BufferValue` or an opaque value, which only an
+            in-place op takes. Call :func:`inplace_custom` for that op.
+        KernelRegistrationError: If no kernel is registered as ``name``, or
+            the call doesn't match the kernel's signature.
     """
     with ensure_context():
         _load_custom_extensions(custom_extensions)
@@ -450,24 +491,35 @@ def inplace_custom(
     parameters: Mapping[str, bool | int | float | str | DType] | None = None,
     custom_extensions: str | Path | Sequence[str | Path] | None = None,
 ) -> list[Tensor]:
-    """Calls an in-place custom op that mutates one or more of its inputs.
+    """Runs a custom Mojo op that writes to one or more of its inputs.
 
-    Like :func:`custom`, but for ops that mutate buffer values rather
-    than returning new tensors.
+    Takes the same arguments as :func:`custom`, for a kernel that writes
+    its results into one or more of its input buffers.
 
     Args:
-        name: The registered name of the custom op.
-        device: The device on which to execute the op.
-        values: The input values; one or more are mutated in place.
-        out_types: Optional expected output types. Most in-place ops
-            return no outputs and can leave this as :obj:`None`.
-        parameters: Optional compile-time parameters for the op.
-        custom_extensions: Optional path or sequence of paths to custom
-            Mojo extensions to load before invoking the op.
+        name: The name given to ``@extensibility.register`` in the kernel's
+            Mojo source.
+        device: The device to run the op on.
+        values: The op's inputs, in the order the kernel takes them. The
+            kernel writes to one or more of them.
+        out_types: The type of each output the op returns. Defaults to
+            ``None``, for an op that returns nothing.
+        parameters: Compile-time parameters for the kernel, by name.
+            Defaults to ``None``, which passes none.
+        custom_extensions: A path, or a sequence of paths, to the Mojo
+            kernels to load before the call. Defaults to ``None``, which
+            loads nothing.
 
     Returns:
-        A list of tensors produced by the custom op, or an empty list
-        when the op produces no outputs.
+        One tensor per entry of ``out_types``, or an empty list when the op
+        returns nothing.
+
+    Raises:
+        TypeError: If no value in ``values`` is a
+            :class:`~max.graph.BufferValue` or an opaque value for the kernel
+            to write to.
+        KernelRegistrationError: If no kernel is registered as ``name``, or
+            the call doesn't match the kernel's signature.
     """
     with ensure_context():
         _load_custom_extensions(custom_extensions)
