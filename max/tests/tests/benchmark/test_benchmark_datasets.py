@@ -31,6 +31,7 @@ from huggingface_hub import errors as hf_hub_errors
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.datasets import (
     DATASET_REGISTRY,
+    AgenticCodeBenchmarkDataset,
     ArtificialAnalysisBenchmarkDataset,
     ArxivSummarizationBenchmarkDataset,
     AxolotlBenchmarkDataset,
@@ -2429,3 +2430,62 @@ def test_fitted_output_ceiling_precedes_context_budget(
             if message.source == "assistant"
         ]
         assert outputs == [64, 64, 64]
+
+
+def _agentic_code_dataset(
+    tmp_path: Path, num_turns: int
+) -> AgenticCodeBenchmarkDataset:
+    """Writes a one-session agentic_code file with ``num_turns`` valid turns."""
+    turns = [
+        {
+            "messages": [{"role": "user", "content": f"turn {turn_index}"}],
+            "input_tokens": 10,
+            "output_tokens": 5,
+        }
+        for turn_index in range(num_turns)
+    ]
+    dataset_file = tmp_path / "agentic_code.json"
+    dataset_file.write_text(json.dumps({"sessions": [{"turns": turns}]}))
+    dataset = AgenticCodeBenchmarkDataset()
+    dataset.dataset_path = str(dataset_file)
+    return dataset
+
+
+def test_agentic_code_pinned_output_lengths_cover_only_sampled_requests(
+    tmp_path: Path,
+) -> None:
+    """Pinned output lengths need one entry per sampled request.
+
+    ``--output-lengths N`` builds a list exactly ``num_requests`` long, which
+    is shorter than the dataset's valid turns whenever a run samples a subset.
+    """
+    pinned_output_lengths = [100, 200]
+    dataset = _agentic_code_dataset(
+        tmp_path, num_turns=len(pinned_output_lengths) + 1
+    )
+
+    samples = dataset.sample_requests(
+        num_requests=len(pinned_output_lengths),
+        tokenizer=FakeTokenizer(),
+        output_lengths=pinned_output_lengths,
+        shuffle=False,
+    )
+
+    assert [
+        request.output_len for request in samples.requests
+    ] == pinned_output_lengths
+    assert all(request.ignore_eos for request in samples.requests)
+
+
+def test_agentic_code_rejects_too_few_pinned_output_lengths(
+    tmp_path: Path,
+) -> None:
+    dataset = _agentic_code_dataset(tmp_path, num_turns=3)
+
+    with pytest.raises(ValueError, match="2 requests will be sampled"):
+        dataset.sample_requests(
+            num_requests=2,
+            tokenizer=FakeTokenizer(),
+            output_lengths=[100],
+            shuffle=False,
+        )
