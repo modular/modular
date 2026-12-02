@@ -38,15 +38,8 @@ Then start an endpoint with the MAX container:
 1. Make sure you have [Docker
 installed](https://docs.docker.com/get-started/get-docker/).
 
-2. Agree to the [Gemma 3 license on Hugging
-Face](https://huggingface.co/google/gemma-3-27b-it) and set the `HF_TOKEN`
-environment variable:
-
-    ```bash
-    export HF_TOKEN="hf_..."
-    ```
-
-3. Start the container and an endpoint for Gemma 3:
+2. Start the container and an endpoint for
+   [`Qwen/Qwen3.8-27B`](https://huggingface.co/Qwen/Qwen3.8-27B):
 
    <Tabs>
    <TabItem value="nvidia" label="NVIDIA">
@@ -57,7 +50,7 @@ environment variable:
           -v ~/.cache/max_cache:/opt/venv/share/max/.max_cache \
           -p 8000:8000 \
           modular/max-nvidia-full:latest \
-          --model google/gemma-3-27b-it
+          --model Qwen/Qwen3.8-27B
         ```
 
    </TabItem>
@@ -67,13 +60,12 @@ environment variable:
         docker run \
           -v ~/.cache/huggingface:/root/.cache/huggingface \
           -v ~/.cache/max_cache:/opt/venv/share/max/.max_cache \
-          --env "HF_TOKEN=${HF_TOKEN}" \
           -p 8000:8000 \
           --group-add keep-groups \
           --device /dev/kfd \
           --device /dev/dri \
           modular/max-amd:latest \
-          --model google/gemma-3-27b-it
+          --model Qwen/Qwen3.8-27B
         ```
 
    </TabItem>
@@ -88,7 +80,7 @@ environment variable:
         🚀 Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
         ```
 
-4. Open a new terminal and send a request using the `openai` Python API or
+3. Open a new terminal and send a request using the `openai` Python API or
 `curl`:
 
    <Tabs>
@@ -122,30 +114,27 @@ environment variable:
             )
 
             completion = client.chat.completions.create(
-                model="google/gemma-3-27b-it",
+                model="Qwen/Qwen3.8-27B",
                 messages=[
                     {
                       "role": "user",
                       "content": "Who won the world series in 2020?"
                     },
                 ],
+                extra_body={"reasoning": {"enabled": False}},
             )
 
             print(completion.choices[0].message.content)
             ```
 
-        4. Run it and you should see results like this:
+            Qwen3.8 reasons before it answers unless the request turns
+            reasoning off, as this one does. To read the model's reasoning,
+            see [Reasoning](/serve/reasoning).
+
+        4. Run the script to print the model's reply:
 
             ```sh
             python generate-text.py
-            ```
-
-            ```output
-            The **Los Angeles Dodgers** won the World Series in 2020!
-
-            They defeated the Tampa Bay Rays 4 games to 2. It was their first World Series title since 1988.
-
-            It was a unique World Series as it was played in a neutral site (Globe Life Field in Arlington, Texas) due to the COVID-19 pandemic.
             ```
 
    </TabItem>
@@ -157,23 +146,17 @@ environment variable:
         curl -N http://0.0.0.0:8000/v1/chat/completions \
         -H "Content-Type: application/json" \
         -d '{
-            "model": "google/gemma-3-27b-it",
+            "model": "Qwen/Qwen3.8-27B",
             "stream": true,
             "messages": [
                 {"role": "user", "content": "Who won the World Series in 2020?"}
-            ]
+            ],
+            "reasoning": {"enabled": false}
         }' | grep -o '"content":"[^"]*"' | sed 's/"content":"//g' | sed 's/"//g' | tr -d '\n' | sed 's/\\n/\n/g'
         ```
 
-   You should see results like this:
-
-        ```output
-        The **Los Angeles Dodgers** won the World Series in 2020!
-
-        They defeated the Tampa Bay Rays 4 games to 2. It was their first World Series title since 1988.
-
-        It was a unique World Series as it was played in a neutral site (Globe Life Field in Arlington, Texas) due to the COVID-19 pandemic.
-        ```
+   The commands after `curl` join the streamed `content` strings and print them
+   as plain text.
 
    </TabItem>
    </Tabs>
@@ -232,7 +215,7 @@ You also might need some environment variables (set with `--env`):
     # highlight-end
     -p 8000:8000 \
     modular/max-nvidia-full:latest \
-    --model google/gemma-3-27b-it
+    --model Qwen/Qwen3.8-27B
   ```
 
   Learn more about
@@ -291,7 +274,7 @@ You can run the container on either NVIDIA or AMD as follows:
       --env "HF_TOKEN=${HF_TOKEN}" \
       -p 8000:8000 \
       modular/max-full:latest \
-      --model google/gemma-3-27b-it
+      --model Qwen/Qwen3.8-27B
     ```
 
   </TabItem>
@@ -307,7 +290,7 @@ You can run the container on either NVIDIA or AMD as follows:
       --device /dev/dri \
       -p 8000:8000 \
       modular/max-full:latest \
-      --model google/gemma-3-27b-it
+      --model Qwen/Qwen3.8-27B
     ```
 
   </TabItem>
@@ -349,7 +332,7 @@ docker run \
   --device /dev/dri \
   -p 8000:8000 \
   modular/max-amd:latest \
-  --model google/gemma-3-27b-it
+  --model Qwen/Qwen3.8-27B
 ```
 
 Or, to use the base container, replace `max-amd` with
@@ -377,7 +360,7 @@ docker run --gpus=1 \
   --env "HF_TOKEN=${HF_TOKEN}" \
   -p 8000:8000 \
   modular/max-nvidia-full:latest \
-  --model google/gemma-3-27b-it
+  --model Qwen/Qwen3.8-27B
 ```
 
 Or, to use the base container, replace `max-nvidia-full` with
@@ -470,7 +453,7 @@ docker run --gpus=1 \
   --env "MODULAR_STRUCTURED_LOGGING=0" \
   # highlight-end
   modular/max-nvidia-full:latest \
-  --model google/gemma-3-27b-it
+  --model Qwen/Qwen3.8-27B
 ```
 
 ## Metrics
