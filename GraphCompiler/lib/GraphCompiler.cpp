@@ -224,16 +224,13 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
   auto kernelLibraryPaths =
       llvm::to_vector_of<std::string>(opts.kernelLibraryPaths);
 
-  // Skipped when the caller already seeded decls and
-  // `mogg.opaque_type_mapping` via `MOGG::copyKernelDecls`. RewriteOpaqueTypes
-  // still runs so freshly-cloned `!mo.opaque<"simple">` uses get rewritten.
+  // Skipped when the caller already seeded decls via `MOGG::copyKernelDecls`.
   if (!opts.kernelDeclsPrePopulated) {
     pm.addPass(MOGG::createImportPackages(
         {.mojoPkgPaths = kernelLibraryPaths, .litMlirPaths = {}}));
     pm.addPass(MOGG::createVerifyKernels());
   }
 
-  pm.addPass(MOGG::createRewriteOpaqueTypes());
   pm.addPass(KGEN::createVerifyParameters());
 
   if (opts.debugPrintAllTensors)

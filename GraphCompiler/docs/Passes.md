@@ -108,9 +108,8 @@ the kernel during lowering. Custom ops can target these using
 `mo.custom [symbol = "MyOp"]` (see <ExtensibilityUserGuide.md>).
 
 The analysis parses Mojo packages/bytecode into MLIR, walks every
-function/struct, and builds multiple lookup tables with registered kernels,
-execute/shape/view functions, opaque-type map. By default, the main two
-components are loaded:
+function/struct, and builds lookup tables of the registered kernels and their
+execute/shape/view functions. By default, the main two components are loaded:
 
 - MOGGKernelAPI - a registry of hand‑fused/high‑level kernels and helpers.
   Normally, accessed via `mo.custom` and targeted in the PatternFusion pass.

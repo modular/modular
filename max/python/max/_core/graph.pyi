@@ -187,7 +187,7 @@ class Analysis:
 
     def seed_kernel_decls(self, arg: max._mlir.ir.Operation, /) -> None:
         """
-        Copies kernel decl ops and the opaque-type mapping attribute into the given target module. Called by the compile path to seed a model module so the GC pipeline can skip ``mogg-import-packages``.
+        Copies kernel decl ops and the ``mogg.kernel_decls_seeded`` attribute into the given target module. Called by the compile path to seed a model module so the GC pipeline can skip ``mogg-import-packages``.
         """
 
     def kernel_torch_info(self, name: str) -> KernelTorchInfo:

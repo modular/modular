@@ -1154,9 +1154,8 @@ class InferenceSession:
                     for name, weight in model._weights.items()
                 }
 
-            # Seed the model module with kernel decls + the opaque-type
-            # mapping from the graph's KernelLibrary. The GC pipeline
-            # detects the mapping attribute and skips
+            # Seed the model module with kernel decls from the graph's
+            # KernelLibrary. The GC pipeline detects the seeded marker and skips
             # `mogg-import-packages`, so the expensive package-loading
             # step (run once at KernelLibrary construction) doesn't
             # repeat on every compile.

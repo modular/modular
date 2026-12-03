@@ -192,7 +192,8 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   ErrorOr<MOGG::KernelDeclOperandMapping> mapping =
       MOGG::mapMOOpToKernelImplementation(op, *adaptor.executeFunction);
   if (mapping.isError()) {
-    op->emitOpError("MOToMAP: failed to map operands to kernel");
+    op->emitOpError("MOToMAP: failed to map operands to kernel: ")
+        << mapping.getError();
     return failure();
   }
 
@@ -228,15 +229,7 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   if (!device)
     device = MO::getDeviceOrDefaultAny(op);
 
-  // Parameters named only by opaque types (e.g.
-  // `MakeSimdPair.execute[P0, P1]() -> SIMDPair[P0, P1]`).
   DictionaryAttr params = inferParameters(op, builder);
-  if (adaptor.executeFunction && adaptor.executeFunction->attr) {
-    SmallVector<NamedAttribute> withOpaque(params.begin(), params.end());
-    MOGG::inferOpaqueParameters(withOpaque, op, *adaptor.executeFunction,
-                                adaptor.executeFunction->attr.getParams());
-    params = builder.getDictionaryAttr(withOpaque);
-  }
 
   FailureOr<Value> workspace =
       createWorkspaceBuffer(builder, op, adaptor, *mapping, device, params);

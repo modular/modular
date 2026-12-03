@@ -582,17 +582,6 @@ def ImportPackages : Pass<"mogg-import-packages", "ModuleOp"> {
   ];
 }
 
-def RewriteOpaqueTypes : Pass<"mogg-rewrite-opaque-types", "ModuleOp"> {
-  let summary = "Rewrite !mo.opaque<\"simple\"> to !mo.opaque<\"fully.qualified\">";
-  let description = [{
-    Rewrites each `!mo.opaque<"simple_name">` to its fully-qualified name using
-    the module's `mogg.opaque_type_mapping` (written by `mogg-import-packages`).
-    Unmapped types are unchanged. Kept separate so callers that loaded packages
-    elsewhere (e.g. `MAXG_addKernelPackage`) can copy the mapping and run only
-    this step; see the `kernel-decls-pre-populated` pipeline option.
-  }];
-}
-
 def StripKernelDecls : Pass<"mogg-strip-kernel-decls", "ModuleOp"> {
   let summary = "Remove mogg.kernel.decl and mogg.primitive.decl ops from a module";
   let description = [{

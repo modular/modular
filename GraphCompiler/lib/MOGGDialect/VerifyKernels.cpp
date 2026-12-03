@@ -694,40 +694,6 @@ LogicalResult declVerifyWorkspace(KernelDeclOp decl,
   return success();
 }
 
-LogicalResult declVerifyOpaqueArgumentsArePassedByReference(
-    KernelDeclOp decl, KernelDeclAdaptor &adaptor,
-    std::optional<KernelDeclFunctionAdaptor> shapeFunction) {
-  auto opaquesByReference =
-      [&decl](std::optional<KernelDeclFunctionAdaptor> &func) -> LogicalResult {
-    if (!func.has_value())
-      return success();
-    auto allArgs = llvm::concat<const KernelDeclOperandAdaptor>(
-        func->outputArguments, func->inputArguments);
-    for (const auto &arg : allArgs) {
-      // Copy sig to call the non-const getArgConvention.
-      auto sig = func->attr.getSignature();
-      auto convention = sig.getArgConvention(arg.sourceDescriptor->position);
-      if (arg.isOpaqueType() && (convention == KGEN::ArgConvention::OwnedMem ||
-                                 convention == KGEN::ArgConvention::DeinitMem ||
-                                 convention == KGEN::ArgConvention::OwnedReg)) {
-        decl->emitError()
-            << "Argument convention for argument at position "
-            << arg.sourceDescriptor->position
-            << " is invalid: Owned arguments not supported for custom types "
-               "in kernels";
-        return failure();
-      }
-    }
-    return success();
-  };
-
-  if (opaquesByReference(adaptor.executeFunction).failed() ||
-      opaquesByReference(shapeFunction).failed() ||
-      opaquesByReference(adaptor.buildGraphFunction).failed())
-    return failure();
-  return success();
-}
-
 // Trait-bound tensor arguments carry their role and mutability in the distilled
 // contract, not the calling convention, so they must be borrowed
 // (`read`/`read_mem`).
@@ -847,28 +813,6 @@ LogicalResult declVerifyAtMostOneVariadicInputAndOutput(
   if (atMostOneVariadic(adaptor.executeFunction).failed() ||
       atMostOneVariadic(shapeFunction).failed() ||
       atMostOneVariadic(adaptor.buildGraphFunction).failed())
-    return failure();
-  return success();
-}
-
-LogicalResult
-declVerifyExecuteNotReturningOpaqueAndThrows(KernelDeclOp decl,
-                                             KernelDeclAdaptor &adaptor) {
-  auto notOpaqueAndThrows =
-      [&decl](std::optional<KernelDeclFunctionAdaptor> &func) -> LogicalResult {
-    if (!func.has_value() || !func->outputResult.has_value())
-      return success();
-    auto sig = func->attr.getSignature();
-    if (func->outputResult->isOpaqueType() && sig.isThrows()) {
-      decl->emitError() << "Functions that raise and return a custom type are "
-                           "not yet supported";
-      return failure();
-    }
-    return success();
-  };
-
-  if (notOpaqueAndThrows(adaptor.executeFunction).failed() ||
-      notOpaqueAndThrows(adaptor.buildGraphFunction).failed())
     return failure();
   return success();
 }
@@ -1094,8 +1038,8 @@ LogicalResult declVerifyElementwiseFunction(KernelDeclOp decl,
     const KernelDeclOperandAdaptor &arg = elemwiseFn.inputArguments[i];
     // A trailing `IndexList` is the index's old type: name the fix rather
     // than report a non-SIMD operand.
-    if (i + 1 == inputsCount &&
-        arg.isOpaqueWithTypeName(kMojoInternalDpsIndexListTypeQualifiedName))
+    if (i + 1 == inputsCount && arg.isUnsupportedStructNamed(
+                                    kMojoInternalDpsIndexListTypeQualifiedName))
       return decl->emitError()
              << "Elementwise kernels take the element's index as a trailing "
                 "`Coord`, not an `IndexList`";
@@ -1492,11 +1436,6 @@ struct VerifyKernelsPass : public impl::VerifyKernelsBase<VerifyKernelsPass> {
               .failed())
         continue;
 
-      if (setFlagIfFailed(failed, declVerifyOpaqueArgumentsArePassedByReference,
-                          decl, adaptor, shapeFnAdaptor)
-              .failed())
-        continue;
-
       if (setFlagIfFailed(failed, declVerifyTensorArgsAreBorrowed, decl,
                           adaptor, shapeFnAdaptor)
               .failed())
@@ -1509,11 +1448,6 @@ struct VerifyKernelsPass : public impl::VerifyKernelsBase<VerifyKernelsPass> {
 
       if (setFlagIfFailed(failed, declVerifyAtMostOneVariadicInputAndOutput,
                           decl, adaptor, shapeFnAdaptor)
-              .failed())
-        continue;
-
-      if (setFlagIfFailed(failed, declVerifyExecuteNotReturningOpaqueAndThrows,
-                          decl, adaptor)
               .failed())
         continue;
 

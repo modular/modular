@@ -13,7 +13,7 @@
 from std.builtin.device_passable import DevicePassable
 from std.collections import Array, Optional
 from std.collections.string import StaticString
-from std.math import ceildiv, iota
+from std.math import ceildiv
 from std.ffi import external_call
 from max.gpu import global_idx
 from std.sys import align_of
@@ -74,137 +74,27 @@ def export() abi("Mojo"):
 
 
 # ===-----------------------------------------------------------------------===#
-# Opaque Reg Types
+# Unsupported Argument Types
 # ===-----------------------------------------------------------------------===#
 
 
-struct MyCustomScalarRegTrivialSI32(TrivialRegisterPassable):
+@fieldwise_init
+struct UnsupportedStruct(TrivialRegisterPassable):
     var val: Int32
 
-    @implicit
-    def __init__(out self, val: Int32):
-        print("MyCustomScalarRegTrivialSI32.__init__", val)
-        self.val = val
 
-
-@extensibility.register("tensor_to_custom_scalar_si32_reg_trivial")
-struct OpaqueToCustomScalarSI32RegTrivial:
+@extensibility.register("kernel_with_struct_argument")
+struct KernelWithStructArgument:
     @staticmethod
-    def execute(
-        x: Some[Input & TileTensorable],
-    ) -> MyCustomScalarRegTrivialSI32:
-        return MyCustomScalarRegTrivialSI32(
-            x.to_tile_tensor[.int32]().as_imm().load[width=1](Coord(0))
-        )
+    def execute(outp: Some[Output & Tensor], x: UnsupportedStruct):
+        pass
 
 
-struct MyCustomScalarRegSI32(ImplicitlyCopyable, RegisterPassable):
-    var val: Int32
-
-    @implicit
-    def __init__(out self, val: Int32):
-        print("MyCustomScalarRegSI32.__init__", val)
-        self.val = val
-
-    def __deinit__(deinit self):
-        print("MyCustomScalarRegSI32.__deinit__", self.val)
-
-
-# It is intentional there are no methods which consume this.
-# It is here to support some level of type checking.
-struct MyCustomScalarRegF32(ImplicitlyCopyable, RegisterPassable):
-    var val: Float32
-
-    @implicit
-    def __init__(out self, val: Float32):
-        print("MyCustomScalarRegF32.__init__", val)
-        self.val = val
-
-    def __deinit__(deinit self):
-        print("MyCustomScalarRegF32.__deinit__", self.val)
-
-
-@extensibility.register("tensor_to_custom_scalar_si32_reg")
-struct OpaqueToCustomScalarSI32Reg:
+@extensibility.register("kernel_returning_struct")
+struct KernelReturningStruct:
     @staticmethod
-    def execute(x: Some[Input & TileTensorable]) -> MyCustomScalarRegSI32:
-        return MyCustomScalarRegSI32(
-            x.to_tile_tensor[.int32]().as_imm().load[width=1](Coord(0))
-        )
-
-
-# Adds two custom scalar types (one of which is register passable) and writes
-# to a tensor
-@extensibility.register("opaque_add_to_tensor_si32_reg")
-struct OpaqueAddToTensorSI32Reg:
-    @staticmethod
-    def execute(
-        outp: Some[Output & TileTensorable],
-        x: MyCustomScalarRegSI32,
-        y: MyCustomScalarRegSI32,
-    ):
-        outp.to_tile_tensor[.int32]().store(Coord(0), x.val + y.val)
-
-
-@extensibility.register("opaque_add_to_tensor_f32_reg")
-struct OpaqueAddToTensorF32:
-    @staticmethod
-    def execute(
-        outp: Some[Output & TileTensorable],
-        x: MyCustomScalarRegF32,
-        y: MyCustomScalarRegF32,
-    ):
-        outp.to_tile_tensor[.float32]().store(Coord(0), x.val + y.val)
-
-
-# ===-----------------------------------------------------------------------===#
-# Opaque Mem. Types
-# ===-----------------------------------------------------------------------===#
-
-
-struct MyCustomScalarSI32(ImplicitlyCopyable):
-    var val: Int32
-
-    @implicit
-    def __init__(out self, val: Int32):
-        print("MyCustomScalarSI32.__init__", val)
-        self.val = val
-
-    def __deinit__(deinit self):
-        print("MyCustomScalarSI32.__deinit__", self.val)
-
-
-@extensibility.register("tensor_to_custom_scalar_si32")
-struct OpaqueToCustomScalarSI32:
-    @staticmethod
-    def execute(x: Some[Input & TileTensorable]) -> MyCustomScalarSI32:
-        return MyCustomScalarSI32(
-            x.to_tile_tensor[.int32]().as_imm().load[width=1](Coord(0))
-        )
-
-
-# Adds two custom scalar types (one of which is register passable) and writes
-# to a tensor
-@extensibility.register("opaque_add_to_tensor_si32")
-struct OpaqueAddToTensorSI32:
-    @staticmethod
-    def execute(
-        outp: Some[Output & TileTensorable],
-        x: MyCustomScalarSI32,
-        y: MyCustomScalarSI32,
-    ):
-        outp.to_tile_tensor[.int32]().store(Coord(0), x.val + y.val)
-
-
-@extensibility.register("opaque_add_to_tensor_si32_raises")
-struct OpaqueAddToTensorSI32Raises:
-    @staticmethod
-    def execute(
-        outp: Some[Output & TileTensorable],
-        x: MyCustomScalarSI32,
-        y: MyCustomScalarSI32,
-    ) raises:
-        outp.to_tile_tensor[.int32]().store(Coord(0), x.val + y.val)
+    def execute(outp: Some[Output & Tensor]) -> UnsupportedStruct:
+        return UnsupportedStruct(0)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -2512,39 +2402,6 @@ struct BasicTarget:
         print("hello from kernel on", ctx.target.device_kind_label())
 
 
-struct MyCustomScalarReg[dtype: DType](ImplicitlyCopyable, RegisterPassable):
-    var val: Scalar[Self.dtype]
-
-    @implicit
-    def __init__(out self, val: Scalar[Self.dtype]):
-        print("MyCustomScalarReg.__init__", val)
-        self.val = val
-
-    def __deinit__(deinit self):
-        print("MyCustomScalarReg.__deinit__", self.val)
-
-
-@extensibility.register("buff_to_my_custom_scalar_reg")
-struct BuffToMyCustomScalarReg:
-    @staticmethod
-    def execute(
-        x: Some[Input & TileTensorable],
-    ) -> MyCustomScalarReg[DType.int32]:
-        return MyCustomScalarReg(
-            x.to_tile_tensor[.int32]().as_imm().load[width=1](Coord(0))
-        )
-
-
-@extensibility.register("my_custom_scalar_reg_to_buff")
-struct CustomScalarRegToBuff:
-    @staticmethod
-    def execute(
-        input: Some[Output & TileTensorable],
-        x: MyCustomScalarReg[.int32],
-    ):
-        input.to_tile_tensor[.int32]().store(Coord(0), x.val)
-
-
 @extensibility.register("test_custom_op")
 struct TestCustomOp:
     @staticmethod
@@ -2785,18 +2642,6 @@ struct PrintVectorSize:
         return x
 
 
-@extensibility.register("tensor_opaque_tensor_kernel")
-struct TensorOpaqueTensorKernel:
-    @staticmethod
-    def execute(
-        output1: Some[Output & Tensor],
-        output2: Some[Output & Tensor],
-        opaque: MyCustomScalarSI32,
-        input: Some[Input & Tensor],
-    ) raises:
-        pass
-
-
 @extensibility.register("test_simd_input_size_1")
 struct TestSIMDInputSize1:
     @staticmethod
@@ -2875,82 +2720,6 @@ def custom_op_with_mixed_bound_shape_func_shape(
     return IndexList[2](Int(num_rows), cols[1])
 
 
-comptime _WrapperLayout = Layout[
-    shape_types=Coord[Int64, Int64].element_types,
-    stride_types=Coord[Int64, Int64].element_types,
-]
-
-
-@fieldwise_init
-struct TensorWrapper(RegisterPassable):
-    var buffer: TileTensor[
-        .float32, origin=MutUntrackedOrigin, LayoutType=_WrapperLayout
-    ]
-
-
-@extensibility.register("to_tensor_wrapper")
-struct ToTensorWrapper:
-    @inline(.always)
-    @staticmethod
-    def execute(tensor: Some[Input & TileTensorable]) -> TensorWrapper:
-        var tile = tensor.to_tile_tensor[.float32]()
-        var shape_coord = Coord[Int64, Int64]()
-        var stride_coord = Coord[Int64, Int64]()
-        shape_coord[0] = Int64(tile.dim[0]())
-        shape_coord[1] = Int64(tile.dim[1]())
-        stride_coord[0] = Int64(tile.layout.stride[0]().value())
-        stride_coord[1] = Int64(tile.layout.stride[1]().value())
-        return TensorWrapper(
-            TileTensor(
-                tile.unsafe_ptr()
-                .unsafe_mut_cast[True]()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
-                _WrapperLayout(shape_coord, stride_coord),
-            )
-        )
-
-
-@extensibility.register("print_tensor_wrapper")
-struct TensorWrapperPrinter:
-    @inline(.always)
-    @staticmethod
-    def execute(
-        tw: TensorWrapper,
-    ):
-        print(tw.buffer)
-
-
-@extensibility.register("fused_write_to_tensor_wrapper")
-struct MutableStore:
-    @staticmethod
-    def execute[
-        _trace_name: StaticString,
-    ](
-        tw: TensorWrapper,
-        tensor: Some[Input & Fused & LoadAccess & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        comptime assert conforms_to(
-            type_of(tensor), Loadable & TrivialRegisterPassable
-        )
-        var buffer = tw.buffer
-
-        @inline(.always)
-        def out_func[
-            width: Int, alignment: Int = 1
-        ](index: Coord) {var tensor, var buffer}:
-            var val = rebind[SIMD[.float32, width]](tensor.load[width](index))
-            var idx = coord_to_index_list(index)
-            idx[0] += 1
-            idx[1] += 1
-            buffer.store[width=width](Coord(idx), val)
-
-        elementwise[
-            simd_width=get_kernel_simd_width[.float32, ctx.target](),
-            _trace_description=_trace_name,
-        ](out_func, tensor.shape(), ctx)
-
-
 @extensibility.register("my_square_compute_out_fusion")
 struct MySquareComputeOutFusion:
     @staticmethod
@@ -3014,37 +2783,6 @@ struct InplaceNoOutFunc:
         ](func, output.shape(), ctx)
 
 
-@fieldwise_init
-struct SIMDPair[S0: Int, S1: Int](RegisterPassable):
-    var x: SIMD[.int32, Self.S0]
-    var y: SIMD[.int32, Self.S1]
-
-
-@extensibility.register("make_simd_pair")
-struct MakeSimdPair:
-    @staticmethod
-    def execute[P0: Int, P1: Int]() -> SIMDPair[P0, P1]:
-        return SIMDPair[P0, P1](iota[.int32, P0](), iota[.int32, P1](Int32(P0)))
-
-
-@extensibility.register("kernel_with_parameterized_opaque")
-struct ParameterizedOpaqueType:
-    @staticmethod
-    def execute[
-        P0: Int
-    ](output: Some[Output & TileTensorable], x: SIMDPair[P0, _],):
-        var out = output.to_tile_tensor[.int32]()
-        out.store[width=P0](Coord(0), x.x)
-        out.store[width=x.S1](Coord(P0), x.y)
-
-
-@extensibility.register_shape_function("kernel_with_parameterized_opaque")
-def kernel_with_parameterized_opaque_shape[
-    P0: Int
-](x: SIMDPair[P0, _]) -> IndexList[1]:
-    return IndexList[1](x.S0 + x.S1)
-
-
 @extensibility.register("kernel_with_default_parameter")
 struct KernelWithDefaultParameter:
     @staticmethod
@@ -3084,26 +2822,6 @@ struct TraitKernelWithStructParamDefault[negate: Bool]:
             comptime if Self.negate:
                 v = -v
             zf.store((i,), v)
-
-
-@extensibility.register("unique-parameters")
-struct UniqueParameters:
-    @inline(.always)
-    @staticmethod
-    def execute[
-        num_heads: Int,
-        head_dim: Int,
-        page_size: Int,
-    ](
-        blocks: Some[Input & Tensor],
-        cache_lengths: Some[Input & Tensor],
-        lookup_table: Some[Input & Tensor],
-        max_lengths: Some[Input & Tensor],
-    ) -> MyCustomScalarRegTrivialSI32:
-        comptime if page_size:
-            return MyCustomScalarRegTrivialSI32(0)
-        else:
-            return MyCustomScalarRegTrivialSI32(1)
 
 
 @extensibility.register("shape_func_with_mutable")
