@@ -671,7 +671,8 @@ def launch[
             `row.reduce` phases before a final per-element write).
             Asserted `> 0`.
         computationally_expensive: GPU author hint — flips the block tier's
-            SIMD-full threshold for compute-heavy bodies. CPU ignores.
+            SIMD-full threshold for compute-heavy bodies, and lowers a
+            reduce-shaped body's warp-tier chunk cap. CPU ignores.
         dtype_size: Normalize-shaped (`num_phases > 1`) only. Byte size
             of the body's primary dtype (`size_of[dtype]()`), used by the
             GPU phase-aware split-K byte gate; any value `> 0` also opts
@@ -1203,7 +1204,7 @@ struct Row[
         """Runs one reduction phase: folds `contribute(tile, idx)` into
         `M` across the row, cross-thread-joins, and returns the joined
         state. The body reads `M`'s result fields (e.g. `ReduceSum.acc[0]`,
-        `Welford.mean[0]`, `ArgMin.best_idx`).
+        `Welford.mean[0]`, `ArgMin.acc_indices[0]`).
 
         `contribute` is a value closure (its copy-captured state rides the
         value); the tier loop's `reduce_tile` captures it directly.

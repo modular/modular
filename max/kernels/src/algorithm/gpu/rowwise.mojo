@@ -217,12 +217,19 @@ but past ~16 chunks the per-warp serial work — amplified by phases — loses
 badly for multi-phase ops (softmax 4096x8192 1.84x -> 0.71x), so the cap keeps
 longer rows on the block tier."""
 
+comptime _WARP_TIER_CHUNK_CAP_EXPENSIVE = 4
+"""`_WARP_TIER_CHUNK_CAP` for a reduce-shaped body whose per-element work is
+heavy (`computationally_expensive`, e.g. a value-and-index fold). Each chunk
+costs more per lane, so one block per row wins from 4 chunks on (B200: argmax
+1x1024 0.75x on the warp tier at 8 chunks). Normalize-shaped bodies keep
+`_WARP_TIER_CHUNK_CAP`: at 1 row the lower cap costs them 0.91-0.96x."""
+
 comptime _WARP_SHUFFLE_MAX_WORDS = 4
 """ReduceOp states up to this many `uint32` words use the register-only
 warp-shuffle butterfly inside `generic`; larger states fall back to the shmem
 tree, where the per-word shuffle + register pressure would dominate. `ReduceOp`
 is `TrivialRegisterPassable`, so any state is byte-shuffle-safe; this is purely
-a size cutoff (Welford = 3 words → shuffle; ArgMax/ArgMin → tree)."""
+a size cutoff (Welford = 3 words, float32 ArgMax = 4 words → shuffle)."""
 
 
 @inline(.always)
@@ -882,16 +889,8 @@ def pjoin[
                 # then one block-wide combine folds them.
                 #
                 # Goes through `join_parallel`, not `BlockReducer.generic`
-                # directly: `generic` is only the *default* implementation of
-                # the cross-thread step, and a monoid that overrides it does
-                # so because a field-wise `join` alone does not finish the
-                # combine. `ArgMax`/`ArgMin` are the case in point -- their
-                # override publishes the winning index into `acc_indices[0]`,
-                # which is the field the body's emit reads, after resetting
-                # the SIMD acc that `join` compares. Calling `generic` here
-                # skipped that publish and left every partial's acc tied at
-                # the identity, so the lowest per-block index won the
-                # tie-break instead of the row's argmax.
+                # directly: `generic` is only the default cross-thread step,
+                # and a monoid may override it.
                 var local = State.Single()
                 if tid_ < blocks_per_row_:
                     local = ctx.row_partial[State.Single](tid_)[0]
@@ -1536,8 +1535,10 @@ def _launch[
             address math is in the noise. When `True`, the inner-axis
             block tier picks SIMD-full as soon as alignment permits,
             bypassing the `iters_full` threshold that amortizes
-            address math for cheap reductions. Softmax / log-softmax
-            / layernorm set this; plain sum / max do not.
+            address math for cheap reductions. A reduce-shaped body
+            (`supports_splitk`) also leaves the warp tier sooner
+            (`_WARP_TIER_CHUNK_CAP_EXPENSIVE`). Softmax / log-softmax /
+            layernorm and argmax / argmin set this; plain sum / max do not.
         BLOCK_SIZE: Threads per block for the inner-axis block tier.
         COOPERATIVE_BLOCK_SIZE: Threads per block for the non-inner
             cooperative tier.
@@ -1809,9 +1810,13 @@ def _launch[
     # a two-field fold a whole tier at cols=129 (0.87x vs legacy; the
     # cols=128 divisible neighbor won 2.44x) — see
     # `Kernels/claude_kb/entries/known-limitations/rowwise-gpu-warp-tier-simd-divisibility-cliffs.md`.
+    comptime warp_chunk_cap = (
+        _WARP_TIER_CHUNK_CAP_EXPENSIVE if computationally_expensive
+        and supports_splitk else _WARP_TIER_CHUNK_CAP
+    )
     var warp_max = (
-        warp_size * effective_simd * _WARP_TIER_CHUNK_CAP
-    ) if warp_simd else warp_size * _WARP_TIER_CHUNK_CAP
+        warp_size * effective_simd * warp_chunk_cap
+    ) if warp_simd else warp_size * warp_chunk_cap
     if row_size <= warp_max:
         comptime WARP_BLOCK_SIZE = warp_size * WARP_BLOCK_WARPS
         var num_blocks = min(

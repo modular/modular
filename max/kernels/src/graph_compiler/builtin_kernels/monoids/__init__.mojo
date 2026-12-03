@@ -25,7 +25,7 @@ compiler.
 from std.math import exp
 from std.sys.info import simd_width_of
 
-from std.utils.numerics import isfinite, max_finite, min_finite, neg_inf
+from std.utils.numerics import inf, isfinite, max_finite, min_finite, neg_inf
 
 import extensibility
 
@@ -937,46 +937,39 @@ struct ReduceProduct[
 
 
 # ===-----------------------------------------------------------------------===#
-# `ArgMax[dtype]` — running argmax (value + index)
+# `ArgMax[dtype]` / `ArgMin[dtype]` — running arg-extremum (value + index)
 # ===-----------------------------------------------------------------------===#
 
 
 @inline(.always)
-def _in_range_index(idx: Int64) -> Int64:
-    """Folds the `Int64.max` identity index to an in-range value.
-
-    `ArgMax`/`ArgMin` use `Int64.max` as the identity so a padded or empty
-    lane loses every tie-break, but the identity survives whenever no
-    candidate ever wins: an empty row, a row of pure identity values, or an
-    all-NaN row (every ordered compare against NaN is false). Emitting it
-    hands a downstream consumer a `2**63-1` index -- a `gather` on that index
-    is an out-of-bounds device access, which turns a numerical problem into a
-    dead worker. Report index 0 instead, which is the contract
-    `nn/argmaxmin_gpu` already documents and tests for an all-NaN row, so the
-    identity never escapes as a tensor value.
-    """
-    return 0 if idx == Int64.max else idx
+def _has_inf[dtype: DType]() -> Bool:
+    """Returns whether `dtype` is a float dtype with infinities."""
+    return (
+        dtype == .float16
+        or dtype == .bfloat16
+        or dtype == .float32
+        or dtype == .float64
+    )
 
 
 @inline(.always)
-def _argmax_identity[dtype: DType]() -> Scalar[dtype]:
-    """Returns the ArgMax identity — `-inf` for floating dtypes, `min`
-    for integer dtypes. Never wins against any finite value under the
-    `>` rule."""
-    comptime if dtype.is_floating_point():
+def _lowest[dtype: DType]() -> Scalar[dtype]:
+    """Returns the lowest value of `dtype`: `-inf` where the dtype has one,
+    else its lowest finite value."""
+    comptime if _has_inf[dtype]():
+        return neg_inf[dtype]()
+    else:
         return min_finite[dtype]()
-    else:
-        return Scalar[dtype].min
 
 
 @inline(.always)
-def _argmin_identity[dtype: DType]() -> Scalar[dtype]:
-    """Returns the ArgMin identity — `+inf` for floating dtypes, `max`
-    for integer dtypes."""
-    comptime if dtype.is_floating_point():
-        return max_finite[dtype]()
+def _highest[dtype: DType]() -> Scalar[dtype]:
+    """Returns the highest value of `dtype`: `+inf` where the dtype has one,
+    else its highest finite value."""
+    comptime if _has_inf[dtype]():
+        return inf[dtype]()
     else:
-        return Scalar[dtype].max
+        return max_finite[dtype]()
 
 
 @extensibility.register("reduction.arg_max.tmp")
@@ -985,57 +978,41 @@ struct ArgMax[
     W: Int = simd_width_of[dtype](),
 ](ReduceOp):
     """Argmax reduction monoid: tracks the (value, axis-index) pair with
-    the largest value. Ties break to the lower index.
+    the largest value. Ties break to the lower index, and NaN candidates
+    are skipped.
 
-    Per-tile work is two `select`s into SIMD-wide
-    `acc_values`/`acc_indices` (no per-tile horizontal reduce); the
-    horizontal reduce + lane-find happens once at `reduce`. Partial
-    tiles get identity-padded via `Self.pad` — `-inf` (or `min`) for
-    values, `Int64.max` for indices — so padded lanes never win the
-    tie-break.
+    The identity is `(-inf, 0)` (`min` for integer dtypes). A real value
+    replaces it only when strictly greater, so a row whose maximum is the
+    identity value (an empty row, an all-NaN row, a row of `-inf`) keeps
+    index 0 with no finalize step. Index 0 is the first position of the
+    row, so it is also the right answer for a row of identity values, and
+    the identity's index wins every tie it takes part in.
 
-    `W` defaults to `1` on GPU because ArgMax storage scales as
-    `(value_size + 8) * W` per thread (int64 indices), and GPU's
-    BLOCK_SIZE multiplier turns large `W` into severe register pressure.
-    CPU defaults to `simd_width_of[dtype]` for full bulk-path SIMD
-    parallelism.
+    Per-tile work is two `select`s into the SIMD-wide state; the
+    horizontal reduce and lane-find happen once in `reduce`.
 
     Parameters:
         dtype: The value dtype.
-        W: SIMD width of the per-lane accumulator. Defaults to `1`
-            on GPU (low register pressure) and `simd_width_of[dtype]`
-            on CPU (full SIMD parallelism).
+        W: SIMD width of the per-lane state.
     """
 
     comptime Single = ArgMax[Self.dtype, 1]
     comptime width = Self.W
 
-    var best: Scalar[Self.dtype]
-    """Final scalar best value. Body reads this after `join_parallel`."""
-
-    var best_idx: Int
-    """Final scalar best index. Body reads this after `join_parallel`."""
-
     var acc_values: SIMD[Self.dtype, Self.W]
-    """Per-lane running max during SIMD-wide tile accumulation."""
+    """Per-lane running max."""
 
     var acc_indices: SIMD[.int64, Self.W]
-    """Per-lane axis indices corresponding to `acc_values`."""
+    """Per-lane axis indices of `acc_values`."""
 
     @inline(.always)
     def __init__(out self):
-        """Identity: scalars at `-inf`/`min` and `Int.max`; SIMD accs at
-        the same identities. First real `(value, idx)` always wins under
-        the lower-idx tie-break."""
+        """Initializes every lane to the `(-inf, 0)` identity."""
         comptime assert (
             Self.dtype.is_numeric()
         ), "ArgMax requires a numeric dtype"
-        self.best = _argmax_identity[Self.dtype]()
-        self.best_idx = Int.max
-        self.acc_values = SIMD[Self.dtype, Self.W](
-            _argmax_identity[Self.dtype]()
-        )
-        self.acc_indices = SIMD[.int64, Self.W](Int64.max)
+        self.acc_values = SIMD[Self.dtype, Self.W](_lowest[Self.dtype]())
+        self.acc_indices = SIMD[.int64, Self.W](0)
 
     @inline(.always)
     def accumulate[
@@ -1045,15 +1022,11 @@ struct ArgMax[
         val: SIMD[val_dtype, w],
         idx: SIMD[.int64, w] = SIMD[.int64, w](0),
     ):
-        """Folds a SIMD tile via lane-wise compare-and-select. `val` and
-        `idx` are padded to width `Self.W` via `Self.pad` — padded value
-        lanes `-inf`/`min`, padded index lanes `Int64.max` — so they
-        always lose to any real candidate.
+        """Folds a SIMD tile via lane-wise compare-and-select.
 
-        `le` (not `lt`) preserves the lower-idx tie-break: a tied value
-        with a higher idx keeps the current (lower-idx) acc. `idx` is the
-        scaffolder-built per-lane axis-position vector — the monoid never
-        adds an `iota`.
+        Strict `gt` keeps the lower index on a tie and skips a NaN
+        candidate (every ordered compare against NaN is false). Padded
+        lanes hold the identity, so they never win.
 
         Parameters:
             val_dtype: The tile's source dtype.
@@ -1063,54 +1036,33 @@ struct ArgMax[
             val: The SIMD tile to fold.
             idx: Per-lane axis positions of `val`'s lanes.
         """
-        var val_padded = Self.pad[
-            Self.W,
-            Self.dtype,
-            _argmax_identity[Self.dtype](),
-        ](val)
-        var idx_padded = Self.pad[Self.W, .int64, Int64.max](idx)
-        # Strict `gt` (not `!le`): the two agree for every ordered pair, but
-        # for a NaN candidate `gt` is false, so the accumulator is kept and
-        # the NaN is skipped. `le` took it, poisoning the accumulator and
-        # making every later compare false. Skipping matches the contract
-        # `nn/argmaxmin_gpu` already documents and tests (`TopK_2.insert`).
+        var val_padded = Self.pad[Self.W, Self.dtype, _lowest[Self.dtype]()](
+            val
+        )
+        var idx_padded = Self.pad[Self.W, .int64, 0](idx)
         var take = val_padded.gt(self.acc_values)
         self.acc_values = take.select(val_padded, self.acc_values)
         self.acc_indices = take.select(idx_padded, self.acc_indices)
 
     @inline(.always)
     def join(mut self, other: Self):
-        """Sequential combine. Element-wise SIMD merge of the acc;
-        scalar merge of the `(best, best_idx)` tail.
-
-        Tie-symmetric: when values tie, the smaller index wins regardless
-        of which side it came from — required for correctness under
-        cross-thread tree reduction, where the pair-ordering isn't
-        index-ordered.
+        """Combines lane by lane. On a tie the lower index wins whichever
+        side holds it, since cross-thread trees do not combine in index
+        order.
 
         Args:
             other: The state to combine into `self`.
         """
-        # `keep` = self wins: strictly greater value, or a tie with self
-        # holding the lower index.
         var self_greater = self.acc_values.gt(other.acc_values)
         var tie = self.acc_values.eq(other.acc_values)
-        var tie_self_lower_idx = tie & self.acc_indices.lt(other.acc_indices)
-        var keep = self_greater | tie_self_lower_idx
+        var keep = self_greater | (tie & self.acc_indices.lt(other.acc_indices))
         self.acc_values = keep.select(self.acc_values, other.acc_values)
         self.acc_indices = keep.select(self.acc_indices, other.acc_indices)
-        if other.best > self.best or (
-            other.best == self.best and other.best_idx < self.best_idx
-        ):
-            self.best = other.best
-            self.best_idx = other.best_idx
 
     @inline(.always)
     def __getitem__(self, j: Int) -> Self.Single:
         """Returns lane `j` as a width-1 monoid."""
         var r = Self.Single()
-        r.best = self.best
-        r.best_idx = self.best_idx
         r.acc_values[0] = self.acc_values[j]
         r.acc_indices[0] = self.acc_indices[j]
         return r
@@ -1120,64 +1072,19 @@ struct ArgMax[
         """Writes width-1 monoid `s` into lane `j`."""
         self.acc_values[j] = s.acc_values[0]
         self.acc_indices[j] = s.acc_indices[0]
-        self.best = s.best
-        self.best_idx = s.best_idx
 
     @inline(.always)
     def reduce(self) -> Self.Single:
-        """SIMD-tree collapse (faster than the default lane-fold for a
-        value+index select): max value in lane 0, lowest index among the
-        max lanes. `join_parallel` folds lane 0 into `(best, best_idx)`."""
+        """Collapses the lanes with one tree max and one tree min: the max
+        value, and the lowest index among the lanes that hold it."""
         var acc_max = self.acc_values.reduce_max()
         var max_mask = self.acc_values.eq(SIMD[Self.dtype, Self.W](acc_max))
-        var masked_idx = max_mask.select(
-            self.acc_indices, SIMD[.int64, Self.W](Int64.max)
-        )
         var r = Self.Single()
-        r.best = self.best
-        r.best_idx = self.best_idx
         r.acc_values[0] = acc_max
-        r.acc_indices[0] = _in_range_index(masked_idx.reduce_min())
+        r.acc_indices[0] = max_mask.select(
+            self.acc_indices, SIMD[.int64, Self.W](Int64.max)
+        ).reduce_min()
         return r
-
-    @inline(.always)
-    def join_parallel[R: Reducer](mut self, reducer: R):
-        """Folds the within-thread acc at lane 0 into the scalar
-        `(best, best_idx)`, resets the SIMD acc so the cross-thread
-        `join` can't double-count it, combines `(best, best_idx)` across
-        participants via `reducer.generic`, and leaves the winning value
-        and index in `acc_values[0]` / `acc_indices[0]` so the body's emit
-        reads `acc_*.slice[tile_width]` uniformly (cooperative: lane 0;
-        tiled: per-column, where `join_parallel` is skipped).
-
-        At `W == 1` lane 0 is the running argmax directly; at `W > 1`
-        `reduce` reduced it there first.
-
-        Parameters:
-            R: The parallel reducer.
-
-        Args:
-            reducer: The reducer instance.
-        """
-        var acc_max = self.acc_values[0]
-        var acc_idx = Int(self.acc_indices[0])
-        if acc_max > self.best or (
-            acc_max == self.best and acc_idx < self.best_idx
-        ):
-            self.best = acc_max
-            self.best_idx = acc_idx
-        self.acc_values = SIMD[Self.dtype, Self.W](
-            _argmax_identity[Self.dtype]()
-        )
-        self.acc_indices = SIMD[.int64, Self.W](Int64.max)
-        reducer.generic(self)
-        self.acc_values[0] = self.best
-        self.acc_indices[0] = _in_range_index(Int64(self.best_idx))
-
-
-# ===-----------------------------------------------------------------------===#
-# `ArgMin[dtype]` — running argmin (value + index)
-# ===-----------------------------------------------------------------------===#
 
 
 @extensibility.register("reduction.arg_min.tmp")
@@ -1185,43 +1092,31 @@ struct ArgMin[
     dtype: DType,
     W: Int = simd_width_of[dtype](),
 ](ReduceOp):
-    """Argmin reduction monoid: mirrors `ArgMax` with `<`/`ge`
-    comparison (see `ArgMax` for the algorithm + design notes).
+    """Argmin reduction monoid: mirrors `ArgMax` with `lt` and a `(+inf, 0)`
+    identity (`max` for integer dtypes).
 
     Parameters:
         dtype: The value dtype.
-        W: SIMD width of the per-lane accumulator. Same GPU/CPU
-            default rationale as `ArgMax`.
+        W: SIMD width of the per-lane state.
     """
 
     comptime Single = ArgMin[Self.dtype, 1]
     comptime width = Self.W
 
-    var best: Scalar[Self.dtype]
-    """Final scalar best value."""
-
-    var best_idx: Int
-    """Final scalar best index."""
-
     var acc_values: SIMD[Self.dtype, Self.W]
-    """Per-lane running min during SIMD-wide tile accumulation."""
+    """Per-lane running min."""
 
     var acc_indices: SIMD[.int64, Self.W]
-    """Per-lane axis indices corresponding to `acc_values`."""
+    """Per-lane axis indices of `acc_values`."""
 
     @inline(.always)
     def __init__(out self):
-        """Identity: `best = +inf`/`max`, `best_idx = Int.max`, SIMD
-        accs at the same identity."""
+        """Initializes every lane to the `(+inf, 0)` identity."""
         comptime assert (
             Self.dtype.is_numeric()
         ), "ArgMin requires a numeric dtype"
-        self.best = _argmin_identity[Self.dtype]()
-        self.best_idx = Int.max
-        self.acc_values = SIMD[Self.dtype, Self.W](
-            _argmin_identity[Self.dtype]()
-        )
-        self.acc_indices = SIMD[.int64, Self.W](Int64.max)
+        self.acc_values = SIMD[Self.dtype, Self.W](_highest[Self.dtype]())
+        self.acc_indices = SIMD[.int64, Self.W](0)
 
     @inline(.always)
     def accumulate[
@@ -1231,12 +1126,8 @@ struct ArgMin[
         val: SIMD[val_dtype, w],
         idx: SIMD[.int64, w] = SIMD[.int64, w](0),
     ):
-        """Folds a SIMD tile via lane-wise compare-and-select. Mirrors
-        `ArgMax.accumulate` with the `>=` rule: padded value lanes
-        `+inf`/`max`, padded index lanes `Int64.max`, so they always
-        lose to any real candidate. `ge` (not `gt`) preserves the
-        lower-idx tie-break. `idx` is the scaffolder-built per-lane
-        axis-position vector — the monoid never adds an `iota`.
+        """Folds a SIMD tile via lane-wise compare-and-select; see
+        `ArgMax.accumulate`.
 
         Parameters:
             val_dtype: The tile's source dtype.
@@ -1246,48 +1137,31 @@ struct ArgMin[
             val: The SIMD tile to fold.
             idx: Per-lane axis positions of `val`'s lanes.
         """
-        var val_padded = Self.pad[
-            Self.W,
-            Self.dtype,
-            _argmin_identity[Self.dtype](),
-        ](val)
-        var idx_padded = Self.pad[Self.W, .int64, Int64.max](idx)
-        # Strict `lt` (not `!ge`) so a NaN candidate is skipped rather than
-        # taken; see the note in `ArgMax.accumulate`.
+        var val_padded = Self.pad[Self.W, Self.dtype, _highest[Self.dtype]()](
+            val
+        )
+        var idx_padded = Self.pad[Self.W, .int64, 0](idx)
         var take = val_padded.lt(self.acc_values)
         self.acc_values = take.select(val_padded, self.acc_values)
         self.acc_indices = take.select(idx_padded, self.acc_indices)
 
     @inline(.always)
     def join(mut self, other: Self):
-        """Sequential combine. Element-wise SIMD merge of the acc;
-        scalar merge of the `(best, best_idx)` tail. Tie-symmetric:
-        when values tie, the smaller index wins. Mirrors `ArgMax.join`
-        with `<` instead of `>`.
+        """Combines lane by lane; see `ArgMax.join`.
 
         Args:
             other: The state to combine into `self`.
         """
-        # Tie-symmetric: `keep` = self wins (strictly smaller value,
-        # or tie with self holding the lower index).
         var self_smaller = self.acc_values.lt(other.acc_values)
         var tie = self.acc_values.eq(other.acc_values)
-        var tie_self_lower_idx = tie & self.acc_indices.lt(other.acc_indices)
-        var keep = self_smaller | tie_self_lower_idx
+        var keep = self_smaller | (tie & self.acc_indices.lt(other.acc_indices))
         self.acc_values = keep.select(self.acc_values, other.acc_values)
         self.acc_indices = keep.select(self.acc_indices, other.acc_indices)
-        if other.best < self.best or (
-            other.best == self.best and other.best_idx < self.best_idx
-        ):
-            self.best = other.best
-            self.best_idx = other.best_idx
 
     @inline(.always)
     def __getitem__(self, j: Int) -> Self.Single:
         """Returns lane `j` as a width-1 monoid."""
         var r = Self.Single()
-        r.best = self.best
-        r.best_idx = self.best_idx
         r.acc_values[0] = self.acc_values[j]
         r.acc_indices[0] = self.acc_indices[j]
         return r
@@ -1297,56 +1171,19 @@ struct ArgMin[
         """Writes width-1 monoid `s` into lane `j`."""
         self.acc_values[j] = s.acc_values[0]
         self.acc_indices[j] = s.acc_indices[0]
-        self.best = s.best
-        self.best_idx = s.best_idx
 
     @inline(.always)
     def reduce(self) -> Self.Single:
-        """SIMD-tree collapse (faster than the default lane-fold for a
-        value+index select): min value in lane 0, lowest index among the
-        min lanes. `join_parallel` folds lane 0 into `(best, best_idx)`."""
+        """Collapses the lanes: the min value, and the lowest index among
+        the lanes that hold it."""
         var acc_min = self.acc_values.reduce_min()
         var min_mask = self.acc_values.eq(SIMD[Self.dtype, Self.W](acc_min))
-        var masked_idx = min_mask.select(
-            self.acc_indices, SIMD[.int64, Self.W](Int64.max)
-        )
         var r = Self.Single()
-        r.best = self.best
-        r.best_idx = self.best_idx
         r.acc_values[0] = acc_min
-        r.acc_indices[0] = _in_range_index(masked_idx.reduce_min())
+        r.acc_indices[0] = min_mask.select(
+            self.acc_indices, SIMD[.int64, Self.W](Int64.max)
+        ).reduce_min()
         return r
-
-    @inline(.always)
-    def join_parallel[R: Reducer](mut self, reducer: R):
-        """Folds the within-thread acc at lane 0 into the scalar
-        `(best, best_idx)`, resets the SIMD acc, combines across
-        participants via `reducer.generic`, and leaves the winning value
-        and index in `acc_values[0]` / `acc_indices[0]`. Mirrors
-        `ArgMax.join_parallel` with the
-        `<` tie-break. Works at any `W` (collapse pre-reduces to lane 0
-        when `W > 1`).
-
-        Parameters:
-            R: The parallel reducer.
-
-        Args:
-            reducer: The reducer instance.
-        """
-        var acc_min = self.acc_values[0]
-        var acc_idx = Int(self.acc_indices[0])
-        if acc_min < self.best or (
-            acc_min == self.best and acc_idx < self.best_idx
-        ):
-            self.best = acc_min
-            self.best_idx = acc_idx
-        self.acc_values = SIMD[Self.dtype, Self.W](
-            _argmin_identity[Self.dtype]()
-        )
-        self.acc_indices = SIMD[.int64, Self.W](Int64.max)
-        reducer.generic(self)
-        self.acc_values[0] = self.best
-        self.acc_indices[0] = _in_range_index(Int64(self.best_idx))
 
 
 # ===-----------------------------------------------------------------------===#
