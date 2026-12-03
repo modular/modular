@@ -50,6 +50,7 @@ from ._hal_launch import (
 )
 from max._driver.max_license.hal import (
     Buffer,
+    BufferView,
     Context,
     Device as _HALDevice,
     Driver,
@@ -405,15 +406,24 @@ def _enqueue_copy_device_to_device[
     dst_buf: _HALDeviceBuffer[dtype],
     src_buf: _HALDeviceBuffer[dtype],
 ) raises:
-    var src_context = src_buf._inner[]._buffer._context
-    var dst_view = dst_buf._inner[]._buffer.view()
-    var src_view = src_buf._inner[]._buffer.view()
-    if src_context[].device_id() == ctx._device[]._core[].id:
-        ctx._stream[].copy_intra_device(dst_view, src_view)
+    ref src = src_buf._inner[]._buffer
+    _enqueue_copy_device_to_device(
+        ctx, dst_buf._inner[]._buffer.view(), src.view(), src._context[]
+    )
+
+
+def _enqueue_copy_device_to_device[
+    target: CompilationTarget, src_target: CompilationTarget
+](
+    ctx: _HALDeviceContext[target],
+    dst: BufferView,
+    src: BufferView,
+    src_context: Context[src_target],
+) raises:
+    if src_context.device_id() == ctx._device[]._core[].id:
+        ctx._stream[].copy_intra_device(dst, src)
     else:
-        ctx._stream[].copy_inter_device(
-            dst_view, src_view, src_context[]._core[]._handle
-        )
+        ctx._stream[].copy_inter_device(dst, src, src_context._core[]._handle)
 
 
 def use_legacy_backend() -> Bool:

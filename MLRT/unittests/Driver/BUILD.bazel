@@ -923,6 +923,32 @@ modular_cc_test(
     ],
 )
 
+# Device-to-device copies reach the plugin's inter- or intra-device copy.
+# HAL-only, like HALBridgeErrorTest.
+modular_cc_test(
+    name = "HALPeerCopyTest",
+    size = "small",
+    srcs = [
+        "HALPeerCopyTest.cpp",
+        "ScopedEnvVar.h",
+    ],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
 modular_cc_test(
     name = "HALContextEqualityTest",
     size = "small",
