@@ -20,11 +20,8 @@ modular_py_library(
     ],
     data = ["//max/tests/integration/architectures/deepseekV41/testdata"],
     imports = ["."],
-    # The Mach contract recorder wraps this library's staging; the package
-    # default stays //max/tests-only.
     visibility = [
         "//:__pkg__",
-        "//max/mach/tools/deepseek-v41-contract:__pkg__",
         "//max/tests:__subpackages__",
         "//oss/modular/max/tests:__subpackages__",
     ],
@@ -331,8 +328,8 @@ modular_py_test(
 
 # The vision_preprocess graph max export ships: its outputs are the
 # encoder's inputs for one image, bit for bit what MAX serve packs (the RoPE
-# tables are the correctly rounded ones Mach's registry preprocessing pins),
-# and the span codes read the rows the old span gather did. CPU only.
+# tables are the correctly rounded ones), and the span codes read the rows the
+# old span gather did. CPU only.
 modular_py_test(
     name = "test_vision_preprocess",
     size = "medium",

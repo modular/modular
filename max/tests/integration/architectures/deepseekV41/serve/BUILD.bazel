@@ -15,15 +15,13 @@ _PARENT = "//max/tests/integration/architectures/deepseekV41"
 
 _ARCH = "//max/python/max/pipelines/architectures/deepseekV41"
 
-# The inputs the pipeline model compiles with; the Mach contract recorder
-# stages the stub through them.
+# The inputs the pipeline model compiles with.
 modular_py_library(
     name = "pipeline_inputs",
     testonly = True,
     srcs = ["pipeline_inputs.py"],
     imports = ["."],
     visibility = [
-        "//max/mach/tools/deepseek-v41-contract:__pkg__",
         "//max/tests:__subpackages__",
     ],
     deps = [

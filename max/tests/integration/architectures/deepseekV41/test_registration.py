@@ -309,9 +309,8 @@ def test_a_weight_load_the_mode_did_not_ask_for_is_refused(raw: bool) -> None:
         config.finalize(NonCallableMock(), state_dict, ModelOutputConfig())
 
 
-# The bare-MEF extras after the KV leaves, in order: what Mach's bare
-# contract (max/mach/crates/engine-core/src/deepseek_v41_dspark_full_contract.rs,
-# pinned by max/mach/tools/deepseek-v41-contract) expects of the full checkpoint.
+# The bare-MEF extras after the KV leaves, in order, as a bare (non-artifact)
+# export of the full checkpoint declares them.
 _BARE_EXTRAS = [
     "swa_begin",
     "global_write_floor",
