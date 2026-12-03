@@ -3567,10 +3567,9 @@ def generic_fused_qk_rope_bshd_paged_ragged[
 ) raises:
     """Performs a fused RoPE projection for Q and K projections.
 
-    We have a manually fused QKV projection with mo.opaque dtypes in our Llama model.
-    Due to a limitation in custom op definitions, we can't declare both a tensor
-    and opaque dtype as output from a custom kernel. This requires us to only note
-    Q_proj as an output from the QKV projection. If we immediately follow the
+    The manually fused QKV projection in our Llama model writes K and V into the
+    KV cache, which is not an output of its custom op, so only Q_proj is noted as
+    an output from the QKV projection. If we immediately follow the
     QKV proj kernel with a RoPE kernel applied to K, we'll get a race condition
     because the graph compiler doesn't know about the dependency between these
     kernels in the graph definition. Here we fuse the RoPE kernel applied to

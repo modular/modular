@@ -40,8 +40,6 @@ MOTypeToKernelDeclOperand(Type type) {
     return KernelDeclTensorAdaptor{MOGG::IOSpec::MutableInputTensor};
   case MO::KernelOperandKind::Scalar:
     return KernelDeclScalarAdaptor{};
-  case MO::KernelOperandKind::Opaque:
-    return std::nullopt;
   }
   return std::nullopt;
 }

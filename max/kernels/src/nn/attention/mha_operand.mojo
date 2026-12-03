@@ -1060,7 +1060,7 @@ struct SparseRowsMHAOperand[
 struct KVCacheMHAOperand[
     cache_t: KVCacheT,
 ](MHAOperand, TrivialRegisterPassable):
-    """An implementation for `mo.opaque` KVCacheT arguments to MHA kernels.
+    """An `MHAOperand` backed by a `KVCacheT` argument to an MHA kernel.
 
     We can eventually remove this trait and just add it as a sub-trait in the
     KVCacheT type, but we need to solve some cyclic dependencies first.

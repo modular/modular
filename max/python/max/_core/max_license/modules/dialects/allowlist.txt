@@ -206,7 +206,6 @@ MO_NegativeOp                                        # NegativeOp
 MO_NonMaximumSuppressionOp                           # NonMaximumSuppressionOp
 MO_NotEqualOp                                        # NotEqualOp
 MO_NotOp                                             # NotOp
-MO_Opaque                                            # OpaqueType
 MO_OrOp                                              # OrOp
 MO_OutputOp                                          # OutputOp
 MO_PadConstantOp                                     # PadConstantOp
