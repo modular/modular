@@ -49,6 +49,7 @@ from ..model_config import Glm5NextConfig
 __all__ = [
     "Glm5NextExpertParallelMoE",
     "Glm5NextMLP",
+    "Glm5NextMTPExpertParallelMoE",
     "Glm5NextTensorParallelMoE",
     "Glm5NextTopKRouter",
     "build_mlp",
@@ -172,6 +173,22 @@ class Glm5NextExpertParallelMoE(ExpertParallelMoE):
         # their tiles from that. The base keeps the sum so that no other
         # model's kernel choice changes with this one.
         return F.shape_to_tensor(x_shards[0].shape)[0]
+
+
+class Glm5NextMTPExpertParallelMoE(Glm5NextExpertParallelMoE):
+    """The MTP layer's expert-parallel MoE, with an inline shared expert.
+
+    The fused MTP graph runs this layer once per draft step. On the base
+    class's side stream, an unfused shared expert at the second step reads
+    weight values defined inside the first step's region, and the graph
+    fails to verify.
+    """
+
+    @override
+    def _compute_shared_experts(
+        self, x: Tensor, devices: Sequence[int]
+    ) -> list[Tensor]:
+        return self._shared_experts_inline(x, devices)
 
 
 class Glm5NextTopKRouter(MoEGate):
@@ -341,7 +358,8 @@ def build_mlp(
     Dense below ``first_k_dense_replace``, MoE from there on, quantized as
     the checkpoint stores the layer: the NVFP4 checkpoint's MTP layer is
     bf16. The dense blocks are replicated: the decoder layer runs them on
-    each device's share of the tokens.
+    each device's share of the tokens. The MTP layer, at
+    ``num_hidden_layers``, takes :class:`Glm5NextMTPExpertParallelMoE`.
     """
     scheme = config.quant_scheme
     quant_config = scheme.mlp_config(layer_idx) if scheme else None
@@ -375,9 +393,14 @@ def build_mlp(
         swiglu_limit=config.swiglu_limit,
     )
     if ep_config is not None:
+        moe_cls = (
+            Glm5NextMTPExpertParallelMoE
+            if layer_idx == config.num_hidden_layers
+            else Glm5NextExpertParallelMoE
+        )
         # Under the all-reduce exchange, each rank runs its share of the
         # shared expert instead of rank 0 all of it while the others wait.
-        return Glm5NextExpertParallelMoE(
+        return moe_cls(
             **moe_kwargs,
             ep_config=ep_config,
             shard_shared_expert=True,
