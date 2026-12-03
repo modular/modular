@@ -953,6 +953,155 @@ def match_starred_list(values: List[Int]):
         case_callee[1]()
 
 
+@fieldwise_init
+struct ListElement(Copyable):
+    var f0: Int
+    var f1: Int
+
+
+# Subpatterns of a list pattern match against the type `__getitem__` returns.
+# CHECK-LABEL: lit.fn @"match_list_structured_elements
+def match_list_structured_elements(values: List[ListElement]):
+    # CHECK:       [[ZERO:%.*]] = kgen.param.constant: !Int = <{:scalar<index> 0}>
+    # CHECK:       [[ELT:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%values, [[ZERO]])
+    # CHECK:       lit.ref.struct.ger [[ELT]][f0]
+    # CHECK:       lit.ref.struct.ger [[ELT]][f1]
+    match values:
+    case [{f0 = 1, f1 = x}]:
+        _ = x
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
+# CHECK-LABEL: lit.fn @"match_starred_list_structured_elements
+def match_starred_list_structured_elements(
+    values: List[Tuple[Int, Int]], nested: List[List[Int]]
+):
+    # CHECK:       lit.call {{.*}}@List::@"__len__
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__
+    match values:
+    case [(a, _), *_, (_, b)]:
+        _ = a + b
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__{{.*}}(%nested,
+    # CHECK:       lit.call {{.*}}@"list_length_matches
+    match nested:
+    case [[x, y], *_]:
+        _ = x + y
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
+struct LengthOnly(Sized):
+    def __len__(self) -> Int:
+        return 2
+
+
+# Wildcard elements are never read, so the subject needs no `__getitem__`.
+# CHECK-LABEL: lit.fn @"match_list_wildcards_without_getitem
+def match_list_wildcards_without_getitem(value: LengthOnly):
+    # CHECK:       lit.call {{.*}}@"list_length_matches
+    # CHECK-NOT:   __getitem__
+    # CHECK:       lit.end_fn
+    match value:
+    case [_, _]:
+        case_callee[0]()
+    case [_, *_]:
+        case_callee[1]()
+    case _:
+        case_callee[2]()
+
+
+@fieldwise_init
+struct CustomElement(Copyable):
+    var value: Int
+
+
+@fieldwise_init
+struct CustomSlice(Copyable):
+    var start: Int
+    var end: Int
+
+
+struct CustomCollection(Sized):
+    def __len__(self) -> Int:
+        return 3
+
+    def __getitem__(self, index: Int) -> CustomElement:
+        return CustomElement(index)
+
+    def __getitem__(self, slice: ContiguousSlice) -> CustomSlice:
+        return CustomSlice(0, 0)
+
+
+# Element and slice subpatterns match the types the collection's own
+# `__getitem__` overloads return.
+# CHECK-LABEL: lit.fn @"match_custom_collection_projections
+def match_custom_collection_projections(value: CustomCollection):
+    # CHECK:       lit.call {{.*}}@CustomCollection::@"__getitem__(match::CustomCollection,::SIMD{{.*}}"[imm *"value`", mut *"[[FIRST:__call_result_tmp__`[0-9]+]]"]
+    # CHECK:       lit.ref.struct.ger %{{.*}}[value] : <!CustomElement, mut *"[[FIRST]]">
+    # CHECK:       lit.call {{.*}}@CustomCollection::@"__getitem__(match::CustomCollection,::ContiguousSlice)"[imm *"value`", mut *"[[SLICE:__call_result_tmp__`[0-9]+]]"]
+    # CHECK:       lit.ref.struct.ger %{{.*}}[start] : <!CustomSlice, mut *"[[SLICE]]">
+    # CHECK:       lit.call {{.*}}@CustomCollection::@"__len__
+    # CHECK:       lit.call {{.*}}@CustomCollection::@"__getitem__(match::CustomCollection,::SIMD
+    match value:
+    case [CustomElement(value=0), *CustomSlice(start=s, end=_), CustomElement(value=e)]:
+        _ = s + e
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
+# CHECK-LABEL: lit.fn @"match_nested_list_bindings
+def match_nested_list_bindings(mut nested: List[List[String]]):
+    # CHECK:       [[INNER:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%nested,
+    # CHECK:       lit.call {{.*}}@"list_length_matches{{.*}}"[muttoimm *"nested`"["element"]]
+    # CHECK:       [[FIRST:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}([[INNER]],
+    # CHECK:       [[SECOND:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}([[INNER]],
+    # CHECK:       %first = lit.var.decl "first" ref : !lit.ref<!lit.ref<!String, mut *"nested`"["element"]["element"]>
+    # CHECK:       lit.ref.store [[FIRST]], %first
+    # CHECK:       %second = lit.var.decl "second" var : !lit.ref<!String
+    # CHECK:       [[SECOND_IMM:%.*]] = lit.ref.immut [[SECOND]]
+    # CHECK:       lit.call @std::@builtin::@stubs::@String::@"__init__(copy:::String)"{{.*}}([[SECOND_IMM]], %second)
+    match nested:
+    case [[ref first, var second], *_]:
+        first = second
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
+# CHECK-LABEL: lit.fn @"list_patterns_in_statements
+def list_patterns_in_statements(
+    nested: List[List[Int]], values: List[ListElement]
+) -> Int:
+    # CHECK:       [[IF_INNER:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%nested,
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__{{.*}}([[IF_INNER]],
+    # CHECK:       %x = lit.var.decl "x" ref
+    # CHECK:       lit.loop {
+    # CHECK:       [[WHILE_ELT:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%values,
+    # CHECK:       lit.ref.struct.ger [[WHILE_ELT]][f0]
+    # CHECK:       lit.ref.struct.ger [[WHILE_ELT]][f1]
+    # CHECK:       %z = lit.var.decl "z" ref
+    # CHECK:       [[GUARD_INNER:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}(%nested,
+    # CHECK:       [[Z:%.*]] = lit.call {{.*}}@List::@"__getitem__{{.*}}([[GUARD_INNER]],
+    # CHECK:       [[Z_REF:%.*]] = kgen.rebind [[Z]]
+    # CHECK:       lit.ref.store [[Z_REF]], %z
+    if case [[x, _], *_] = nested:
+        _ = x
+    while case [{f0 = 1, f1 = y}, *_] = values:
+        _ = y
+        break
+    guard case [_, [z]] = nested else:
+        return 0
+    return z
+
+
 # CHECK-LABEL: lit.fn @"match_optional_refined_payload
 def match_optional_refined_payload(opt: Optional[Int]):
     # `some(0)` only covers one payload value; the following `some(n)` remains

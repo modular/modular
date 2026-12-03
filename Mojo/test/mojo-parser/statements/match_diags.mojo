@@ -910,6 +910,23 @@ def match_list_requires_sized(value: Int):
         pass
 
 
+struct LengthOnly(Sized):
+    def __len__(self) -> Int:
+        return 1
+
+
+# Only a subpattern that inspects the element subscripts the subject.
+def match_list_element_requires_getitem(value: LengthOnly):
+    match value:
+    case [_]:
+        pass
+    # expected-error @+1 {{'LengthOnly' is not subscriptable}}
+    case [(a, b)]:
+        _ = a + b
+    case _:
+        pass
+
+
 def deprecated_dunder_match(value: Int):
     # expected-warning @+1 {{'__match' is deprecated; use 'match'}}
     __match value:
