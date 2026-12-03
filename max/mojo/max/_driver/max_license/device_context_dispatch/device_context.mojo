@@ -552,9 +552,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     comptime default_device_info = get_gpu_info[Self.target._arch()]()
     """`GPUInfo` object for the default accelerator."""
 
-    comptime _PluginExecutionConfigType: ExecutionConfig = MaxPluginForTarget[
-        Self.target
-    ].HalHooks.ExecutionConfigType
+    comptime _PluginExecutionConfigType: ExecutionConfig = (
+        Self.MaxPlugin.ExecutionConfigType
+    )
     comptime _plugin_has_clusters = conforms_to(
         Self._PluginExecutionConfigType, ClusterExecutionConfig
     )

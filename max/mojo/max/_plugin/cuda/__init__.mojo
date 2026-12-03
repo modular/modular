@@ -29,8 +29,12 @@ from max.gpu.sync.sync import (
 
 from .._shuffle import shuffle_words
 from .._trait import MaxPlugin, MaxPluginHooks
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    GPUExecutionConfiguration,
+)
 from max._driver.max_license.hal._plugin.cuda.cuda_plugin import (
     CudaHalPluginHooks,
+    _supports_cluster_launch,
 )
 
 
@@ -89,6 +93,11 @@ struct CudaMaxPlugin(MaxPlugin):
 struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
     comptime warp_size = 32
 
+    comptime ExecutionConfigType = GPUExecutionConfiguration[
+        has_cluster_dim=_supports_cluster_launch[Self.hooks_target](),
+        has_launch_attributes=True,
+        has_constant_memory=True,
+    ]
     comptime HalHooks = CudaHalPluginHooks[Self.hooks_target]
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
     comptime syncwarp_fn: OptionalReg[_SyncwarpPluginHookFnType] = _syncwarp

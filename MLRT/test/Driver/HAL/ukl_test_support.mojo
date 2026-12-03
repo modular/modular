@@ -72,7 +72,7 @@ def item_stride() -> Int:
 
 
 comptime _PluginConfig[target: CompilationTarget]: ExecutionConfig = (
-    Queue[target].MaxPlugin.HalHooks.ExecutionConfigType
+    Queue[target].MaxPlugin.ExecutionConfigType
 )
 
 comptime LaunchConfig[target: CompilationTarget]: ExecutionConfig = (

@@ -34,6 +34,7 @@ from max.gpu.host import (
     DeviceContext,
     DeviceFunction,
     Dim,
+    ExecutionConfig,
     GridBlockLaunchConfig,
     LaunchAttribute,
 )
@@ -48,6 +49,9 @@ from max.gpu.primitives.warp import _FULL_MASK
 from max.gpu.sync.sync import (
     _BarrierPluginHookFnType,
     _SyncwarpPluginHookFnType,
+)
+from max._driver.max_license.hal.execution_config.cpu_execution_config import (
+    CPUExecutionConfiguration,
 )
 from max._driver.max_license.hal._plugin._trait import (
     CPUHalPluginHooks,
@@ -74,9 +78,9 @@ trait MaxPluginHooks:
     comptime HalHooks: HalPluginHooks = DefaultHalPluginHooks
     """The HAL backend's hooks for this target.
 
-    The HAL `DeviceContext` and the HAL client API read their execution
-    configuration, extensions and launcher from here, so a plugin names its
-    HAL behavior in one place instead of in a second registry.
+    The HAL `DeviceContext` and the HAL client API read their extensions and
+    launcher from here, so a plugin names its HAL behavior in one place
+    instead of in a second registry.
     """
 
     # ===-------------------------------------------------------------------===#
@@ -125,6 +129,9 @@ trait MaxPluginHooks:
     # ===-------------------------------------------------------------------===#
     # Kernel Launch Hooks
     # ===-------------------------------------------------------------------===#
+
+    comptime ExecutionConfigType: ExecutionConfig = CPUExecutionConfiguration
+    """The type of execution configuration a launch on this target takes."""
 
     @staticmethod
     def enqueue_function_fn[

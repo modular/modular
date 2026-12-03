@@ -26,6 +26,9 @@ from max.gpu.sync.sync import (
 
 from .._shuffle import shuffle_words
 from .._trait import MaxPlugin, MaxPluginHooks
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    GPUExecutionConfiguration,
+)
 from max._driver.max_license.hal._plugin.hip.hip_plugin import HipHalPluginHooks
 
 comptime _USE_EXPERIMENTAL_AMD_BLOCK_SYNC_LDS_WITHOUT_SYNC_VMEM = get_defined_bool[
@@ -69,6 +72,9 @@ struct HipMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         "gfx9"
     ) else 32
 
+    comptime ExecutionConfigType = GPUExecutionConfiguration[
+        has_constant_memory=True
+    ]
     comptime HalHooks = HipHalPluginHooks
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
     comptime syncwarp_fn: OptionalReg[_SyncwarpPluginHookFnType] = _syncwarp

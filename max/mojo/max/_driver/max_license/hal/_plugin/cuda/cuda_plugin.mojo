@@ -14,7 +14,6 @@
 from std.sys.info import CompilationTarget
 
 from .._trait import HalPluginHooks
-from ...execution_config.gpu_execution_config import GPUExecutionConfiguration
 from ...extensions.cuda import CUDAHALExtensions
 
 
@@ -41,11 +40,4 @@ def _supports_cluster_launch[target: CompilationTarget]() -> Bool:
 
 
 struct CudaHalPluginHooks[target: CompilationTarget](HalPluginHooks):
-    comptime ExecutionConfigType = GPUExecutionConfiguration[
-        has_cluster_dim=_supports_cluster_launch[Self.target](),
-        has_launch_attributes=True,
-        has_constant_memory=True,
-    ]
-    """Returns the execution configuration for the given device."""
-
     comptime extensions = CUDAHALExtensions
