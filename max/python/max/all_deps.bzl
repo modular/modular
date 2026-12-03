@@ -17,6 +17,7 @@ ALL_MAX_PYTHON_DEPS = ALL_ARCHITECTURES + [
     "//max/python/max/driver",
     "//max/python/max/dtype",
     "//max/python/max/engine",
+    "//max/python/max/experimental",
     "//max/python/max/experimental/cascade",
     "//max/python/max/experimental/cascade/deployment:context_config",
     "//max/python/max/experimental/cascade/deployment:routing",

@@ -221,6 +221,7 @@
 /max/tests/tests/benchmark/ @modular/max-sdk
 /max/tests/tests/cascade/ @modular/max-serve @modular/max-sdk
 /max/tests/tests/BUILD.bazel @modular/sdlc
+/max/tests/tests/test_experimental_shim.py @modular/max-sdk
 /max/tests/tests/profiler/ @modular/max-sdk
 /max/tests/tests/driver/ @modular/driver
 /max/tests/tests/_entrypoints/ @modular/max-sdk
