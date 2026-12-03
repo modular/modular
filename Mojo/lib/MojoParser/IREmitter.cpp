@@ -603,11 +603,25 @@ SRValue IREmitter::emitPValueToSRValue(ASTExprAnd<PValue> value,
       << valueType << " to runtime because it is not 'ImplicitlyCopyable'"
       << expr->getRange();
 
-  // Attach the fix it by wrapping materialize[]() around the expression.
   diag.attachNote(expr->getLoc())
-      << "use 'materialize' to explicitly materialize the value"
+      << "use 'materialize' to materialize into a mutable stack object"
       << FixIt::insertBeforeToken(expr->getRangeStart(), "materialize[")
       << FixIt::insertAfterToken(expr->getRangeEnd(), "]()", shared.diags);
+
+  // 'global_constant' requires trivial copy and destroy, so offer it only for
+  // those types.
+  auto isTrivially = [&](SpecialFunctionKind kind) {
+    return valueType
+        .isSpecialFunctionTrivial(expr->getLoc(), kind, shared, declScope)
+        .isTrue();
+  };
+  if (isTrivially(SpecialFunctionKind::kCopyCtor) &&
+      isTrivially(SpecialFunctionKind::kDeinit))
+    diag.attachNote(expr->getLoc())
+        << "or use 'global_constant' to materialize into global constant "
+           "memory"
+        << FixIt::insertBeforeToken(expr->getRangeStart(), "global_constant[")
+        << FixIt::insertAfterToken(expr->getRangeEnd(), "]()", shared.diags);
   return {};
 }
 

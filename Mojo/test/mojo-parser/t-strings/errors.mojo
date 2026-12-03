@@ -127,7 +127,8 @@ def test_multiple_undefined_vars():
 def test_unmaterializable_value_in_tstring():
     comptime l: List[Int] = [1, 2, 3]
     # expected-error @below {{cannot materialize comptime value of type 'List[Int]' to runtime because it is not 'ImplicitlyCopyable'}}
-    # expected-note @below {{use 'materialize' to explicitly materialize the value}}
+    # expected-note @below {{use 'materialize' to materialize into a mutable stack object}}
+    # expected-note @below {{or use 'global_constant' to materialize into global constant memory}}
     _ = t"List: {l}"
 
 def test_runtime_value_in_comptime_tstring():
