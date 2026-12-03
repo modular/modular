@@ -27,6 +27,7 @@ from std.memory import (
     forget_deinit,
     dealloc,
 )
+from std.memory.memory import _memcmp_short_bytes
 from std.testing import TestSuite
 from std.testing import (
     assert_almost_equal,
@@ -285,6 +286,82 @@ def test_memcmp_extensive() raises:
     _test_memcmp_extensive[.float32, "inf"](3)
     _test_memcmp_extensive[.float32, "inf"](99)
     _test_memcmp_extensive[.float32, "inf"](254)
+
+
+def _test_memcmp_every_length_and_position[dtype: DType]() raises:
+    # Lengths up to past two vectors take every window width of the short
+    # path and the overlapping tail of the vector path. Each one gets a
+    # difference at every position in both directions, plus an opposite
+    # difference at the last element that must not decide the result. The
+    # values cross 0x80, so a signed comparison would fail.
+    comptime max_length = 2 * simd_width_of[dtype]() + 1
+    var a = List(
+        length=max_length,
+        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](
+            1 + i * 37 % 254
+        ),
+    )
+    var b = a.copy()
+
+    for length in range(max_length + 1):
+        assert_equal(unsafe_memcmp(a.unsafe_ptr(), b.unsafe_ptr(), length), 0)
+        for pos in range(length):
+            var last = length - 1
+            b[pos] += 1
+            if last > pos:
+                b[last] -= 1
+            var msg = String(t"length {length}, position {pos}")
+            assert_equal(
+                unsafe_memcmp(a.unsafe_ptr(), b.unsafe_ptr(), length), -1, msg
+            )
+            assert_equal(
+                unsafe_memcmp(b.unsafe_ptr(), a.unsafe_ptr(), length), 1, msg
+            )
+            b[pos] = a[pos]
+            b[last] = a[last]
+
+
+def test_memcmp_every_length_and_position() raises:
+    _test_memcmp_every_length_and_position[.uint8]()
+    _test_memcmp_every_length_and_position[.uint32]()
+
+
+def test_memcmp_short_bytes_64_byte_limit() raises:
+    # CI targets CPUs with at most 32-byte vectors, so only this direct call
+    # builds the 32-byte windows that 64-byte vector CPUs take.
+    comptime limit = 64
+    var a = List(
+        length=limit, fill_with=lambda (i: Int) -> Byte: Byte(1 + i * 37 % 254)
+    )
+    var b = a.copy()
+
+    for length in range(4, limit):
+        assert_equal(
+            _memcmp_short_bytes[limit](a.unsafe_ptr(), b.unsafe_ptr(), length),
+            0,
+        )
+        for pos in range(length):
+            var last = length - 1
+            b[pos] += 1
+            if last > pos:
+                b[last] -= 1
+            var msg = String(t"length {length}, position {pos}")
+            assert_equal(
+                _memcmp_short_bytes[limit](
+                    a.unsafe_ptr(), b.unsafe_ptr(), length
+                ),
+                -1,
+                msg,
+            )
+            assert_equal(
+                _memcmp_short_bytes[limit](
+                    b.unsafe_ptr(), a.unsafe_ptr(), length
+                ),
+                1,
+                msg,
+            )
+            b[pos] = a[pos]
+            b[last] = a[last]
 
 
 def test_memcmp_simd_boundary() raises:
