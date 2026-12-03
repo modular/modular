@@ -45,17 +45,18 @@ from max.nn.kv_cache import (
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.data_parallel import (
+    gather_last_tokens,
+    gather_replica_rows,
+    replica_mapping,
+    replica_rows_mapping,
+)
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.driver import slice_requests
 from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.sharding import (
-    DeviceMapping,
-    DeviceMesh,
-    Sharded,
-    Unknown,
-)
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
 
 from .engram_lookback import (
     read_engram_lookback,
@@ -590,7 +591,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                     "data parallelism requires the data_parallel_splits and "
                     "input_row_offsets_i64 graph inputs."
                 )
-            shard_mapping = DeviceMapping(mesh, (Sharded(0),))
+            shard_mapping = replica_rows_mapping(mesh)
             tokens_full, offsets_full = tokens, offsets
             tokens, offsets = split_replicated_batch(
                 tokens,
@@ -776,7 +777,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                 longest=longest,
             )
         assert data_parallel_splits is not None
-        mapping = DeviceMapping(mesh, (Sharded(0),))
+        mapping = replica_rows_mapping(mesh)
         skip = slice_requests(
             skip, data_parallel_splits, mapping, "replay_skip"
         )
@@ -938,7 +939,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                 and b.input_row_offsets_i64 is not None
                 and self.dp > 1
             )
-            mapping = DeviceMapping(self.mesh, (Sharded(0),))
+            mapping = replica_rows_mapping(self.mesh)
             stream, _ = split_replicated_batch(
                 stream,
                 b.row_offsets_full,
@@ -1216,23 +1217,6 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         """Computes each replica's already-normalized rows on that replica."""
         return (hidden @ self.replicated_head_weight().T).cast(DType.float32)
 
-    @staticmethod
-    def _gather_last_tokens(h: Tensor, row_offsets: Tensor) -> Tensor:
-        """Gathers each request's last row from the ragged batch, per shard.
-
-        Under data parallelism ``row_offsets`` is rebased into each rank's
-        local frame, so its values only address that rank's own rows; the
-        gather runs on each device's own rows, never through an
-        auto-sharded ``F.gather`` (the DeepseekV3 ModuleV3 pattern).
-        """
-
-        def _body(hv: TensorValue, offsets: TensorValue) -> TensorValue:
-            return ops.gather(hv, offsets[1:] - 1, axis=0)
-
-        if not h.is_distributed:
-            return F.gather(h, row_offsets[1:] - 1, axis=0)
-        return F.functional(_body)(h, row_offsets).rebind_mapping(h.mapping)
-
     def forward(
         self,
         tokens: Tensor,
@@ -1259,7 +1243,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         # Replicas serve different requests, so their caches vary; under
         # tensor parallelism the devices all store the same latent cache.
         kv_mapping = (
-            DeviceMapping(self.mesh, (Unknown(),))
+            replica_mapping(self.mesh)
             if self.dp > 1
             else DeviceMapping.replicated(self.mesh)
         )
@@ -1323,9 +1307,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
             # construction of the splits -- hands the head every
             # replica's requests.
             normalized = self.norm(hidden)
-            last = F.allgather(
-                self._gather_last_tokens(normalized, offsets), tensor_axis=0
-            )
+            last = gather_replica_rows(gather_last_tokens(normalized, offsets))
             return ModuleV3Outputs(next_token_logits=self._compute_logits(last))
         last_raw = F.gather(hidden, offsets[1:] - 1, axis=0)
         hidden = self.norm(hidden)
