@@ -64,6 +64,7 @@
 // Group G — Variadic functions
 //   G1  variadic_scalars          variadic call, scalar args  → func has ...
 //   G2  variadic_large_struct     variadic large struct arg   → byval on call
+//   G3  variadic_promotions       variadic f32, si8/ui16/bool → f64, i32
 //
 // Group H — Attribute remapping
 //   H1  func_attrs_passthrough    funcAttrs = ["noinline"]    → passthrough on llvm.func
@@ -483,6 +484,28 @@ kgen.func @variadic_large_struct(%fixed: !kgen.scalar<si32>,
 // The function declaration does NOT have byval — only the call does.
 // CHECK: llvm.func @c_g2(i32, ...)
 // CHECK-NOT: llvm.byval
+}
+
+// -----
+
+// G3: variadic args get the C default argument promotions. f32 becomes f64,
+// and an integer narrower than i32 is extended to i32 by the sign of its
+// dtype, with no extension attribute. A struct of one f32 or one si8 is
+// coerced to a scalar, and va_arg reads it as the struct, so it is not
+// promoted. A fixed si8 keeps its extension attribute.
+module attributes {M.target_info = #M.target<triple="x86_64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width=128>} {
+// CHECK-LABEL: @variadic_promotions
+kgen.func @variadic_promotions(%fixed: !kgen.scalar<si8>, %f: !kgen.scalar<f32>, %fs: !kgen.struct<(scalar<f32>)>, %c: !kgen.scalar<si8>, %u: !kgen.scalar<ui16>, %b: !kgen.scalar<bool>, %cs: !kgen.struct<(scalar<si8>)>) {
+  // CHECK-DAG: [[F:%.*]] = llvm.fpext %{{.*}} : f32 to f64
+  // CHECK-DAG: [[C:%.*]] = llvm.sext %{{.*}} : i8 to i32
+  // CHECK-DAG: [[U:%.*]] = llvm.zext %{{.*}} : i16 to i32
+  // CHECK-DAG: [[B:%.*]] = llvm.zext %{{.*}} : i1 to i32
+  // CHECK: llvm.call @c_g3(%{{[^,]*}}, [[F]], %{{[^,]*}}, [[C]], [[U]], [[B]], %{{[^,]*}}) vararg(!llvm.func<void (i8, ...)>) : (i8 {llvm.signext}, f64, f32, i32, i32, i32, i8) -> ()
+  pop.external_call @c_g3(%fixed, %f, %fs, %c, %u, %b, %cs)
+    : (!kgen.scalar<si8>, !kgen.scalar<f32>, !kgen.struct<(scalar<f32>)>, !kgen.scalar<si8>, !kgen.scalar<ui16>, !kgen.scalar<bool>, !kgen.struct<(scalar<si8>)>) -> () <numFixedArgs = 1 : index>
+  hlcf.return
+}
+// CHECK: llvm.func @c_g3(i8 {llvm.signext}, ...)
 }
 
 //===----------------------------------------------------------------------===//

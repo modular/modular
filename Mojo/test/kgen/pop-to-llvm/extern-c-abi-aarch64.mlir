@@ -42,11 +42,9 @@
 //        starts at the 16-byte boundary that va_arg reads.
 //      Linux AAPCS64: LLVM places the array in SIMD registers, and va_arg
 //        reads it from the VR save area.
-//   5. Variadic float args < 64 bits — Darwin vs Linux split:
-//      Darwin: bitcast to integer to prevent LLVM float->double promotion
-//        in the stack slot.
-//      Linux: no bitcast; LLVM places floats in SIMD registers and va_arg
-//        reads from the VR save area correctly.
+//   5. Variadic scalar args get the C default argument promotions on both
+//      Darwin and Linux: f32 becomes f64, and an integer narrower than i32
+//      is extended to i32. f16 is not promoted.
 //
 // TEST TABLE:
 // Group A — Small struct args (1–8 bytes): Integer coercion (same as x86-64)
@@ -79,9 +77,9 @@
 //
 // Group G — Variadic functions: ARM64 Darwin vs Linux split
 //   G1  variadic_hfa_linux        Linux:  variadic HFA arg  -> [2 x f32] (VR save area)
-//   G2  variadic_float_linux      Linux:  variadic f32 arg  → no bitcast (SIMD reg)
+//   G2  variadic_float_linux      Linux:  variadic f32, si8 -> f64, i32
 //   G3  variadic_hfa_darwin       Darwin: variadic HFA arg  -> [2 x f32] (stack)
-//   G4  variadic_float_darwin     Darwin: variadic f32 arg  → bitcast to i32 (stack)
+//   G4  variadic_float_darwin     Darwin: variadic f32, ui8 -> f64, i32 (stack)
 //   G5  variadic_pair_early_darwin  Darwin: i32, ... {i32,i32,i32} -> [2 x i64]
 //   G6  variadic_pair_late_darwin   Darwin: 7 x i64, ... {i32,i32,i32} -> [2 x i64]
 //   G7  variadic_align16_darwin     Darwin: i32, ... {i128}  -> i128
@@ -420,14 +418,14 @@ kgen.func @ret_sret() {
 //   type, as a fixed HFA arg is, which keeps all of it in the stack slots. The
 //   backend puts the array at an 8-byte slot, but va_arg reads a
 //   16-byte-aligned HFA from a 16-byte boundary, so that HFA is one i128 for
-//   each 16 bytes. The lowering bitcasts a lone f32 to i32 to prevent LLVM
-//   float->double promotion.
+//   each 16 bytes.
 //
 // Linux AAPCS64: va_list has separate GP (__gr_top) and VR (__vr_top) save
-//   areas. HFA variadic args and float args land in SIMD/VR registers, and
-//   va_arg for HFA structs reads from the VR save area. The lowering
-//   classifies HFAs as for fixed args and does not bitcast floats, so LLVM
-//   places them in SIMD registers.
+//   areas. HFA variadic args land in SIMD/VR registers, and va_arg for HFA
+//   structs reads from the VR save area. The lowering classifies HFAs as for
+//   fixed args, so LLVM places them in SIMD registers.
+//
+// On both, a variadic f32 is promoted to f64, as C promotes float to double.
 //
 // References:
 //   AAPCS64 spec IHI0055 §B.4 — va_list structure definition
@@ -455,21 +453,21 @@ kgen.func @variadic_hfa_linux(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(scal
 
 // -----
 
-// G2: Linux ARM64 — variadic f32 arg, no bitcast.
-// On Linux, LLVM places f32 in SIMD registers for variadic calls. Linux va_arg
-// for float structs reads from the VR save area, so the bits arrive correctly
-// without any bitcast. No applyARM64VariadicFloatBitcast on Linux.
+// G2: Linux ARM64 — a variadic f32 arg is promoted to f64, and a variadic
+// si8 to i32. AAPCS64 does not extend a fixed narrow integer, but C promotes a
+// variadic one. A fixed f32 arg is not promoted. A variadic f16 is not
+// promoted, as clang does not promote _Float16.
 module attributes {M.target_info = #M.target<triple="aarch64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 // CHECK-LABEL: @variadic_float_linux
-kgen.func @variadic_float_linux(%fixed: !kgen.scalar<si32>, %f: !kgen.scalar<f32>) {
-  // No bitcast on Linux — f32 is passed as f32 directly.
-  // CHECK-NOT: llvm.bitcast %{{.*}} : f32 to i32
-  // CHECK: llvm.call @c_g2(%{{.*}}, %{{.*}}) : (i32, f32) -> ()
-  pop.external_call @c_g2(%fixed, %f)
-    : (!kgen.scalar<si32>, !kgen.scalar<f32>) -> () <numFixedArgs = 1 : index>
+kgen.func @variadic_float_linux(%fixed: !kgen.scalar<f32>, %f: !kgen.scalar<f32>, %h: !kgen.scalar<f16>, %c: !kgen.scalar<si8>) {
+  // CHECK-DAG: [[EXT:%.*]] = llvm.fpext %{{.*}} : f32 to f64
+  // CHECK-DAG: [[C:%.*]] = llvm.sext %{{.*}} : i8 to i32
+  // CHECK: llvm.call @c_g2(%{{[^,]*}}, [[EXT]], %{{[^,]*}}, [[C]]) vararg(!llvm.func<void (f32, ...)>) : (f32, f64, f16, i32) -> ()
+  pop.external_call @c_g2(%fixed, %f, %h, %c)
+    : (!kgen.scalar<f32>, !kgen.scalar<f32>, !kgen.scalar<f16>, !kgen.scalar<si8>) -> () <numFixedArgs = 1 : index>
   hlcf.return
 }
-// CHECK: llvm.func @c_g2(i32, ...)
+// CHECK: llvm.func @c_g2(f32, ...)
 }
 
 // -----
@@ -490,17 +488,19 @@ kgen.func @variadic_hfa_darwin(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(sca
 
 // -----
 
-// G4: Darwin ARM64 — variadic f32 arg bitcast to i32.
-// On Darwin, the backend converts a variadic f32 to f64 in its stack slot. The
-// applyARM64VariadicFloatBitcast helper bitcasts f32 to i32, so the slot keeps
-// the f32 bits.
+// G4: Darwin ARM64 — a variadic f32 arg is promoted to f64, and a variadic
+// ui8 to i32 with no extension attribute. The backend passes them on the
+// stack, where va_arg reads them. A variadic f16 is not promoted and not
+// bitcast.
 module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 // CHECK-LABEL: @variadic_float_darwin
-kgen.func @variadic_float_darwin(%fixed: !kgen.scalar<si32>, %f: !kgen.scalar<f32>) {
-  // CHECK: [[BITS:%.*]] = llvm.bitcast %{{.*}} : f32 to i32
-  // CHECK: llvm.call @c_g4(%{{.*}}, [[BITS]])
-  pop.external_call @c_g4(%fixed, %f)
-    : (!kgen.scalar<si32>, !kgen.scalar<f32>) -> () <numFixedArgs = 1 : index>
+kgen.func @variadic_float_darwin(%fixed: !kgen.scalar<si32>, %f: !kgen.scalar<f32>, %h: !kgen.scalar<f16>, %u: !kgen.scalar<ui8>) {
+  // CHECK-NOT: llvm.bitcast
+  // CHECK-DAG: [[EXT:%.*]] = llvm.fpext %{{.*}} : f32 to f64
+  // CHECK-DAG: [[U:%.*]] = llvm.zext %{{.*}} : i8 to i32
+  // CHECK: llvm.call @c_g4(%{{[^,]*}}, [[EXT]], %{{[^,]*}}, [[U]]) vararg(!llvm.func<void (i32, ...)>) : (i32, f64, f16, i32) -> ()
+  pop.external_call @c_g4(%fixed, %f, %h, %u)
+    : (!kgen.scalar<si32>, !kgen.scalar<f32>, !kgen.scalar<f16>, !kgen.scalar<ui8>) -> () <numFixedArgs = 1 : index>
   hlcf.return
 }
 // CHECK: llvm.func @c_g4(i32, ...)

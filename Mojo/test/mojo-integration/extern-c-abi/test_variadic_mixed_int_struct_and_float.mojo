@@ -16,10 +16,9 @@
 # RUN: %t.dir/test_variadic_mixed_int_struct_and_float | FileCheck %s
 
 # Regression test: when a multi-field struct forces the ABI coercion path,
-# a single-field RegisterPassable float struct (flattened to bare f32 at
-# the POP level) must still be passed correctly as a variadic argument.
-# On ARM64, this requires float→int bitcast to prevent LLVM's float→double
-# promotion.
+# a single-field float struct must still be passed correctly as a variadic
+# argument. C does not promote a struct, so the float in it is not promoted
+# to double.
 
 
 @fieldwise_init
@@ -36,7 +35,6 @@ struct FloatStruct4(TrivialRegisterPassable):
 def test_variadic_mixed_int_struct_and_float():
     var s_int = IntStruct8(10, 20)
     var s_float = FloatStruct4(5.5)
-    # IntStruct8 forces ABI coercion; FloatStruct4 is flattened to f32
     var result = __mlir_op.`pop.external_call`[
         func="c_func_variadic_mixed_int_struct_and_float".value,
         numFixedArgs=__mlir_attr[`1 : index`],

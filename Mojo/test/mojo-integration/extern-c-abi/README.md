@@ -64,6 +64,8 @@ than regular functions:
 - `test_variadic_mixed_int_struct_and_float.mojo` - Regression test for
   flattened float struct when another arg forces ABI coercion
 - `test_variadic_prototype.mojo` - Integer variadic functions
+- `test_variadic_promoted_ints.mojo` - Integers narrower than C `int`,
+  promoted to `int`
 
 ## Test Design
 
@@ -99,6 +101,7 @@ This validates both argument passing AND return value ABI.
 - `c_abi_test_multi_args.c` - Cross-argument allocation
 - `c_abi_variadic_prototype.c` - Integer variadic functions
 - `c_abi_variadic_floats.c` - Float variadic functions
+- `c_abi_variadic_ints.c` - Promoted integer variadic functions
 
 **Mojo Tests:**
 
@@ -119,6 +122,7 @@ Variadic function tests:
 - `test_variadic_mixed_int_struct_and_float.mojo` - Flattened float
   regression
 - `test_variadic_prototype.mojo` - Integer variadic
+- `test_variadic_promoted_ints.mojo` - Promoted integer variadic
 
 Error tests (compile-failure):
 

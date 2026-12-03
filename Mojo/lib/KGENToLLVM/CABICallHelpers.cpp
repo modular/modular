@@ -217,6 +217,32 @@ CABICallPrep CABICallHelper::prepareCall(TypeRange argTypes,
       ctx, argValues.getTypes(), llvmRetTy, isVariadic, numFixedArgs);
   auto [callArgs, sretPtr] = buildCallArgs(sigClass.args, sigClass.ret,
                                            argValues, llvmRetTy, loc, rewriter);
+
+  // C applies the default argument promotions to a variadic argument: 'float'
+  // becomes 'double', and an integer narrower than 'int' becomes 'int'. C does
+  // not promote an aggregate, also when it is coerced to one of these types.
+  // Thus, only an identity argument changes.
+  for (size_t idx = numFixedArgs; idx < argTypes.size(); ++idx) {
+    CoercionInfo &info = sigClass.args[idx];
+    if (!info.isIdentity())
+      continue;
+    Value &arg = callArgs[sigClass.getLLVMParamIndex(idx)];
+    if (llvmArgTypes[idx].isF32()) {
+      arg = FPExtOp::create(rewriter, loc, rewriter.getF64Type(), arg);
+    } else if (IntExtKind ext =
+                   CabiUtils::classifyExtendedScalar(argTypes[idx], *tc).ext;
+               ext != IntExtKind::None) {
+      Type i32 = rewriter.getI32Type();
+      arg = ext == IntExtKind::SExt
+                ? Value(SExtOp::create(rewriter, loc, i32, arg))
+                : Value(ZExtOp::create(rewriter, loc, i32, arg));
+      // The value is now fully ABI extended, so it needs no extension
+      // attribute.
+      info.ext = IntExtKind::None;
+    }
+    llvmArgTypes[idx] = arg.getType();
+  }
+
   return {sig,       std::move(sigClass), std::move(llvmArgTypes),
           llvmRetTy, std::move(callArgs), sretPtr};
 }
