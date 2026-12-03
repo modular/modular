@@ -43,14 +43,11 @@ from std.ffi import (
 from std.sys import (
     bit_width_of,
     get_defined_bool,
-    get_defined_string,
-    is_defined,
     is_gpu,
     size_of,
 )
 from std.sys.compile import DebugLevel, OptimizationLevel
 from std.sys.info import CompilationTarget
-from std.sys.defines import _is_bool_like
 
 from std.reflection import call_location, SourceLocation
 from std.builtin.rebind import downcast
@@ -81,12 +78,8 @@ from max._plugin import MaxPluginForTarget
 
 from ..info import get_gpu_info, default_accelerator
 
-from ..compile import (
-    _compile_code,
-    _cross_compilation,
-    _ptxas_compile,
-    _to_sass,
-)
+from ..compile import _compile_code, _cross_compilation
+from .._dump import _dump_forms, _KernelDumps
 
 from ._device_context_metal import (
     MetalEnqueueFunctionArgs,
@@ -2329,10 +2322,6 @@ def _enqueue_packed_checked[
         )
 
 
-def _is_path_like(ss: StringSpan) -> Bool:
-    return ss.startswith("/") or ss.startswith("~") or ss.startswith("./")
-
-
 # const char *AsyncRT_DeviceContext_loadFunctionWithDebugName(
 #     const DeviceFunction **result, const DeviceContext *ctx,
 #     const char *moduleName, const char *functionName, const char *data,
@@ -2575,66 +2564,6 @@ struct LegacyDeviceFunction[
             )
         )
 
-    @staticmethod
-    def _dump_q[name: String, val: _DumpPath]() -> Tuple[Bool, _DumpPath]:
-        comptime env_var = "DUMP_GPU_" + name.upper()
-
-        comptime if is_defined[env_var]():
-            comptime env_val = get_defined_string[env_var]()
-
-            comptime if _is_bool_like[env_val]():
-                comptime env_bool_val = get_defined_bool[env_var]()
-                return env_bool_val, _DumpPath(env_bool_val)
-            elif _is_path_like(env_val):
-                return True, _DumpPath(Path(env_val))
-            else:
-                comptime assert False, String(
-                    "the environment variable '",
-                    env_var,
-                    (
-                        "' is not a valid value. The value should either be"
-                        " a boolean value or a path like value, but got '"
-                    ),
-                    env_val,
-                    "'",
-                )
-
-        elif val.isa[Bool]():
-            return val.unsafe_get[Bool](), val
-
-        elif val.isa[Path]():
-            return val.unsafe_get[Path]() != Path(""), val
-
-        elif val.isa[StaticString]():
-            return val.unsafe_get[StaticString]() != "", val
-
-        else:
-            return val.isa[def() thin -> Path](), val
-
-    @staticmethod
-    def _cleanup_asm(s: StringSpan) -> String:
-        return (
-            String(s)
-            .replace("\t// begin inline asm\n", "")
-            .replace("\t// end inline asm\n", "")
-            .replace("\t;;#ASMSTART\n", "")
-            .replace("\t;;#ASMEND\n", "")
-        )
-
-    def _expand_path(imm self, path: Path) -> Path:
-        """If the path contains a `%` character, it is replaced with the module
-        name. This allows one to dump multiple kernels which are disambiguated
-        by the module name.
-        """
-        return String(path).replace("%", self._func_impl.module_name)
-
-    def _expand_path(imm self, path: StaticString) -> Path:
-        """If the path contains a `%` character, it is replaced with the module
-        name. This allows one to dump multiple kernels which are disambiguated
-        by the module name.
-        """
-        return String(path).replace("%", self._func_impl.module_name)
-
     @inline(.never)
     def dump_rep[
         dump_asm: _DumpPath = False,
@@ -2666,97 +2595,34 @@ struct LegacyDeviceFunction[
         When a path contains '%', it will be replaced with the module name to
         help disambiguate multiple kernel dumps.
         """
+        self._dump[
+            _KernelDumps.from_options[
+                Self.target,
+                dump_asm=dump_asm,
+                dump_llvm=dump_llvm,
+                dump_sass=_dump_sass,
+                ptxas_info_verbose=Self._ptxas_info_verbose,
+            ]()
+        ]()
 
-        # Get ASM - either from the pre-compiled func_impl or by compiling now
-        def get_asm() {imm} -> StaticString:
-            comptime if Self._emission_kind == "asm":
-                return self._func_impl.asm
-            return _compile_code[
-                Self.func,
-                emission_kind="asm",
-                target=Self.target,
-                compile_options=Self.compile_options,
-                link_options=Self.link_options,
-            ]().asm
+    @doc_hidden
+    def _dump[dumps: _KernelDumps](imm self) raises:
+        """Dumps the forms of the compiled function that `dumps` and the
+        `DUMP_GPU_*` defines request.
 
-        comptime if Self._ptxas_info_verbose:
-            print(_ptxas_compile[Self.target](String(get_asm()), options="-v"))
+        Parameters:
+            dumps: Where to dump each form.
 
-        comptime dump_asm_tup = Self._dump_q["asm", dump_asm]()
-        comptime do_dump_asm = dump_asm_tup[0]
-        comptime dump_asm_val = dump_asm_tup[1]
-
-        comptime if do_dump_asm:
-            var asm = self._cleanup_asm(get_asm())
-
-            comptime if dump_asm_val.isa[def() thin -> Path]():
-                comptime dump_asm_fn = dump_asm_val.unsafe_get[
-                    def() thin -> Path
-                ]()
-                dump_asm_fn().write_text(asm)
-            elif dump_asm_val.isa[Path]():
-                self._expand_path(dump_asm_val.unsafe_get[Path]()).write_text(
-                    asm
-                )
-            elif dump_asm_val.isa[StaticString]():
-                self._expand_path(
-                    dump_asm_val.unsafe_get[StaticString]()
-                ).write_text(asm)
-            else:
-                print(asm)
-
-        comptime dump_sass_tup = Self._dump_q["sass", _dump_sass]()
-        comptime do_dump_sass = dump_sass_tup[0]
-        comptime dump_sass_val = dump_sass_tup[1]
-
-        comptime if do_dump_sass:
-            var ptx = Self._cleanup_asm(get_asm())
-            var sass = _to_sass[Self.target](ptx)
-
-            comptime if dump_sass_val.isa[def() thin -> Path]():
-                comptime _dump_sass_fn = dump_sass_val.unsafe_get[
-                    def() thin -> Path
-                ]()
-                _dump_sass_fn().write_text(sass)
-            elif dump_sass_val.isa[Path]():
-                self._expand_path(dump_sass_val.unsafe_get[Path]()).write_text(
-                    sass
-                )
-            elif dump_sass_val.isa[StaticString]():
-                self._expand_path(
-                    dump_sass_val.unsafe_get[StaticString]()
-                ).write_text(sass)
-            else:
-                print(sass)
-
-        comptime dump_llvm_tup = Self._dump_q["llvm", dump_llvm]()
-        comptime do_dump_llvm = dump_llvm_tup[0]
-        comptime dump_llvm_val = dump_llvm_tup[1]
-
-        comptime if do_dump_llvm:
-            var llvm = _compile_code[
-                Self.func,
-                emission_kind="llvm-opt",
-                target=Self.target,
-                compile_options=Self.compile_options,
-                link_options=Self.link_options,
-            ]().asm
-
-            comptime if dump_llvm_val.isa[def() thin -> Path]():
-                comptime dump_llvm_fn = dump_llvm_val.unsafe_get[
-                    def() thin -> Path
-                ]()
-                dump_llvm_fn().write_text(llvm)
-            elif dump_llvm_val.isa[Path]():
-                self._expand_path(dump_llvm_val.unsafe_get[Path]()).write_text(
-                    llvm
-                )
-            elif dump_llvm_val.isa[StaticString]():
-                self._expand_path(
-                    dump_llvm_val.unsafe_get[StaticString]()
-                ).write_text(llvm)
-            else:
-                print(llvm)
+        Raises:
+            If a dump file can't be written, or a CUDA toolkit tool fails.
+        """
+        _dump_forms[
+            Self.func,
+            target=Self.target,
+            compile_options=Self.compile_options,
+            link_options=Self.link_options,
+            dumps=dumps,
+        ](self._func_impl.module_name)
 
     @inline(.always)
     def _check_pdl_wait(imm self, attributes: List[LaunchAttribute]) raises:
