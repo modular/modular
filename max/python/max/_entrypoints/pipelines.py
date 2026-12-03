@@ -893,21 +893,27 @@ def cli_pipeline(
 
 @main.command(name="quantize", cls=WithLazyPipelineOptions)
 @click.option(
-    "--export-path",
+    "--output",
     type=click.Path(file_okay=False, path_type=Path),
     required=True,
-    help="Write a quantized checkpoint to this directory.",
+    help=(
+        "Write a checkpoint in --quantization-format (nvfp4, mxfp4, or"
+        " mxfp8) to this directory. Warns up front if the model's serving"
+        " cannot load that format."
+    ),
 )
 def quantize(
-    export_path: Path,
+    output: Path,
     **config_kwargs: Any,
 ) -> None:
     """Quantize the specified model and write a quantized checkpoint.
 
-    Requires ``--export-path`` and ``--targets``. On-the-fly settings
+    Requires ``--output`` and ``--targets``. On-the-fly settings
     (``--quantization-format``, ``--targets``, ``--error-report-dir``,
     ``--verbose``, ``--mse-sweep-scales``) come from the pipeline's
-    quantization config; the format defaults to ``nvfp4`` when unset.
+    quantization config; the format is NVFP4, MXFP4, or MXFP8 and defaults
+    to ``nvfp4`` when unset. Logs a warning if the model's architecture
+    could not serve a checkpoint in that format.
     For graph-level error measurement without a checkpoint export, use
     ``max export``.
     """
@@ -930,7 +936,7 @@ def quantize(
             "which only a compiled graph keeps, so it can't be combined with "
             "--eager.",
         )
-    quantize_pipeline(pipeline_args, export_path=export_path)
+    quantize_pipeline(pipeline_args, output=output)
 
 
 @main.command(name="quantize-report")
