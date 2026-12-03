@@ -16,6 +16,7 @@ The weight rules run against one name per pattern of the published
 checkpoint's index.
 """
 
+from types import SimpleNamespace
 from unittest.mock import NonCallableMock
 
 import numpy as np
@@ -73,6 +74,29 @@ _DROPPED = [
 ]
 
 
+# The FP8 checkpoint stores the fused expert stacks as bare parameters.
+_FP8_KEPT = {
+    _L + "mlp.experts.gate_up_proj": _T + "mlp.experts.gate_up_proj.weight",
+    _L + "mlp.experts.gate_up_proj_scale_inv": (
+        _T + "mlp.experts.gate_up_proj.weight_scale_inv"
+    ),
+    _L + "mlp.experts.down_proj": _T + "mlp.experts.down_proj.weight",
+    _L + "mlp.experts.down_proj_scale_inv": (
+        _T + "mlp.experts.down_proj.weight_scale_inv"
+    ),
+    _L + "self_attn.o_proj.weight_scale_inv": (
+        _T + "self_attn.o_proj.weight_scale_inv"
+    ),
+}
+
+
+def _config(fp8: bool) -> SimpleNamespace:
+    quantization = {"quant_method": "fp8"} if fp8 else None
+    return SimpleNamespace(
+        text_config=SimpleNamespace(quantization_config=quantization)
+    )
+
+
 def _weights(names: list[str]) -> dict[str, NonCallableMock]:
     out = {}
     for name in names:
@@ -88,6 +112,15 @@ def _weights(names: list[str]) -> dict[str, NonCallableMock]:
 
 
 def test_the_weight_rules_keep_the_decoders_tensors_and_drop_the_rest() -> None:
-    transform = WeightTransform(hy_v4_flash_weight_rules(NonCallableMock()))
+    transform = WeightTransform(hy_v4_flash_weight_rules(_config(fp8=False)))
     adapted = transform(_weights([*_KEPT, *_DROPPED]))
     assert sorted(adapted) == sorted(_KEPT.values())
+
+
+def test_the_fp8_checkpoint_names_the_expert_stacks_as_quantized_weights() -> (
+    None
+):
+    transform = WeightTransform(hy_v4_flash_weight_rules(_config(fp8=True)))
+    kept = {**_KEPT, **_FP8_KEPT}
+    adapted = transform(_weights([*kept, *_DROPPED]))
+    assert sorted(adapted) == sorted(kept.values())

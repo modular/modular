@@ -32,7 +32,6 @@ from max.dtype import DType
 from max.nn import Linear, Module
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.common_layers.linear import col_parallel, row_parallel
 from max.nn.common_layers.mesh_axis import TP
 from max.nn.kernels import mla_prefill_decode_graph
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
@@ -41,6 +40,7 @@ from max.tensor import Tensor
 from max.tensor.sharding import NamedMapping
 
 from ..model_config import DSA, HYV4FlashConfig
+from ..quant import FP8BlockLinear, shard_projection
 from .indexer import HYV4FlashIndexer, IndexCaches
 
 __all__ = ["HYV4FlashAttention", "window_indices", "window_lengths"]
@@ -116,10 +116,23 @@ class HYV4FlashAttention(Module[..., Tensor]):
 
         hidden = config.hidden_size
         o_dim = self.n_heads * self.v_head_dim
+        quant = config.quant
+        scale_dtype = (
+            quant.scale_dtype
+            if quant is not None and layer_idx in quant.attention_layers
+            else None
+        )
+
+        def projection(in_dim: int, out_dim: int) -> Linear | FP8BlockLinear:
+            """Declares the checkpoint's FP8 projection or the bf16 one."""
+            if scale_dtype is None:
+                return Linear(in_dim, out_dim, bias=False)
+            return FP8BlockLinear(in_dim, out_dim, scale_dtype)
+
         self.q_a_proj = Linear(hidden, self.q_lora_rank, bias=False)
         self.q_a_layernorm = RMSNorm(self.q_lora_rank, eps=self.eps)
-        self.q_b_proj = Linear(
-            self.q_lora_rank, self.n_heads * self.qk_head_dim, bias=False
+        self.q_b_proj = projection(
+            self.q_lora_rank, self.n_heads * self.qk_head_dim
         )
         self.kv_a_proj_with_mqa = Linear(
             hidden, self.cache_head_dim, bias=False
@@ -131,8 +144,8 @@ class HYV4FlashAttention(Module[..., Tensor]):
             self.n_heads * (self.qk_nope_head_dim + self.v_head_dim),
             bias=False,
         )
-        self.linear_gate = Linear(hidden, o_dim, bias=False)
-        self.o_proj = Linear(o_dim, hidden, bias=False)
+        self.linear_gate = projection(hidden, o_dim)
+        self.o_proj = projection(o_dim, hidden)
         self.post_proj_norm = RMSNorm(hidden, eps=self.eps)
         self.learnable_sink_param = Tensor.zeros(
             [self.n_heads], dtype=DType.float32
@@ -150,8 +163,8 @@ class HYV4FlashAttention(Module[..., Tensor]):
         and reads the whole selection.
         """
         for linear in (self.q_b_proj, self.kv_b_proj, self.linear_gate):
-            col_parallel(linear)
-        row_parallel(self.o_proj)
+            shard_projection(linear, axis=0)
+        shard_projection(self.o_proj, axis=1)
         self.learnable_sink_param = self.learnable_sink_param.to(
             NamedMapping(self.learnable_sink_param.mesh, (TP,))
         )

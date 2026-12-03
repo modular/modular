@@ -302,6 +302,25 @@ def test_fp8_shard_3d_down_proj_shape() -> None:
             ]
 
 
+def test_fp8_stacked_zeros_adds_an_expert_axis() -> None:
+    """A stack gains a leading expert axis on the data and on the scale grid, a
+    grid that does not divide evenly rounds up, and the scales take the dtype
+    they are asked to be stored in."""
+    with F.lazy():
+        qt = FP8BlockTensor.stacked_zeros(4, (256, 512))
+        assert qt.weight.dtype == DType.float8_e4m3fn
+        assert list(qt.weight.shape) == [4, 256, 512]
+        assert qt.weight_scale_inv.dtype == DType.float32
+        assert list(qt.weight_scale_inv.shape) == [4, 2, 4]
+        assert qt.block_size == (128, 128)
+
+        ragged = FP8BlockTensor.stacked_zeros(
+            3, (130, 100), scale_dtype=DType.bfloat16
+        )
+        assert list(ragged.weight_scale_inv.shape) == [3, 2, 1]
+        assert ragged.weight_scale_inv.dtype == DType.bfloat16
+
+
 # --------------------------------------------------------------------------- #
 # NVFP4Tensor
 # --------------------------------------------------------------------------- #

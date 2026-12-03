@@ -23,6 +23,7 @@ sandwich norm over the sum of both branches.
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 
 from max import functional as F
 from max.driver import CPU
@@ -37,10 +38,12 @@ from max.nn._graph_ops import (
 )
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.mesh_axis import TP
+from max.nn.common_layers.quant_tensor import FP8BlockTensor
 from max.nn.common_layers.stacked_quant_moe import StackedExperts
 from max.nn.kernels import (
     moe_create_indices,
     moe_finalize,
+    moe_fp8_host_usage_stats,
     moe_router_group_limited,
     moe_sigmoid_gemv_router,
 )
@@ -153,6 +156,25 @@ class HYV4FlashRouter(Module[[Tensor], tuple[Tensor, Tensor]]):
         )
 
 
+def _each_field(
+    stack: quant_ops.QuantAwareTensor, fn: Callable[[Tensor], Tensor]
+) -> quant_ops.QuantAwareTensor:
+    """Applies ``fn`` to an expert stack and to its FP8 scale grid alike.
+
+    A grid has one row and one column per 128 of the weight's, so a reshape
+    or an even split by width keeps each scale with its block as long as
+    every share is whole blocks, which ``apply_runtime`` checks.
+    """
+    if isinstance(stack, FP8BlockTensor):
+        return FP8BlockTensor(
+            weight=fn(stack.weight),
+            weight_scale_inv=fn(stack.weight_scale_inv),
+            block_size=stack.block_size,
+        )
+    assert isinstance(stack, Tensor)
+    return fn(stack)
+
+
 class HYV4FlashMoE(Module[[Tensor], Tensor]):
     """The routed and shared experts of one decoder layer.
 
@@ -165,12 +187,11 @@ class HYV4FlashMoE(Module[[Tensor], Tensor]):
         self.num_experts = config.n_routed_experts
         self.top_k = config.num_experts_per_tok
         self.swiglu_limit = config.swiglu_limit
-        self.latent_dim = config.routed_expert_hidden_size
-        self.moe_dim = config.moe_intermediate_size
         self.gate = HYV4FlashRouter(config)
         self.routed_expert_down_proj = Linear(
             config.hidden_size, config.routed_expert_hidden_size, bias=False
         )
+        quant = config.quant
         _, mesh = defaults()
         # On several devices the stacks load on the host. A split of the
         # fused gate/up axis would give a device gate rows without their up
@@ -184,7 +205,10 @@ class HYV4FlashMoE(Module[[Tensor], Tensor]):
                 config.n_routed_experts,
                 config.routed_expert_hidden_size,
                 config.moe_intermediate_size,
-                None,
+                quant.experts if quant is not None else None,
+                scale_storage_dtype=quant.scale_dtype
+                if quant is not None
+                else None,
             )
         self.routed_expert_up_proj = Linear(
             config.routed_expert_hidden_size, config.hidden_size, bias=False
@@ -217,6 +241,12 @@ class HYV4FlashMoE(Module[[Tensor], Tensor]):
         order, start, restore, expert_ids, usage = moe_create_indices(
             F.cast(F.reshape(idx, [-1]), DType.int32), self.num_experts
         )
+        if isinstance(gate_up, FP8BlockTensor):
+            # The FP8 grouped matmul takes the stats on the host. A copy from
+            # the device would break device graph capture.
+            usage = moe_fp8_host_usage_stats(
+                usage, order.shape[0], expert_ids.shape[0]
+            )
         permuted = F.gather(
             latent, F.cast(order // self.top_k, DType.int32), axis=0
         )
@@ -240,8 +270,8 @@ class HYV4FlashMoE(Module[[Tensor], Tensor]):
         latent: Tensor,
         idx: Tensor,
         weight: Tensor,
-        halves: Tensor,
-        down: Tensor,
+        halves: quant_ops.QuantAwareTensor,
+        down: quant_ops.QuantAwareTensor,
         up_proj: Tensor,
     ) -> Tensor:
         """Returns one device's share of the routed output, in hidden.
@@ -250,10 +280,12 @@ class HYV4FlashMoE(Module[[Tensor], Tensor]):
         moe_dim / devices, latent]``, and ``down`` the matching columns.
         Both projections back to hidden are linear, so the shares add up.
         """
-        gate_up = halves.reshape([self.num_experts, -1, self.latent_dim])
-        # routed_experts_tp runs only on SM100, and F.cond compiles both
-        # arms.
-        if not _is_sm10x_gpu():
+        gate_up = _each_field(
+            halves, lambda t: t.reshape([self.num_experts, -1, t.shape[-1]])
+        )
+        # routed_experts_tp takes bf16 weights and runs only on SM100, and
+        # F.cond compiles both arms.
+        if isinstance(gate_up, FP8BlockTensor) or not _is_sm10x_gpu():
             return self._routed(latent, idx, weight, gate_up, down) @ up_proj.T
 
         def decode() -> Tensor:
@@ -306,12 +338,16 @@ class HYV4FlashMoE(Module[[Tensor], Tensor]):
             )
             return self.combine_output_norm(routed + self.shared_experts(x))
 
-        gate_up, down = self.experts.gate_up_proj, self.experts.down_proj
-        assert isinstance(gate_up, Tensor) and isinstance(down, Tensor)
-        halves = gate_up.reshape(
-            [self.num_experts, 2, self.moe_dim, self.latent_dim]
-        ).to(NamedMapping(mesh, (None, None, TP, None)))
-        down = down.to(NamedMapping(mesh, (None, None, TP)))
+        halves = _each_field(
+            self.experts.gate_up(),
+            lambda t: t.reshape([self.num_experts, 2, -1, t.shape[-1]]).to(
+                NamedMapping(mesh, (None, None, TP, None))
+            ),
+        )
+        down = _each_field(
+            self.experts.down(),
+            lambda t: t.to(NamedMapping(mesh, (None, None, TP))),
+        )
         routed = F.call_on_mesh(
             self._routed_slice,
             mesh,

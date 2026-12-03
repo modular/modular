@@ -24,6 +24,8 @@ from collections.abc import Sequence
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
 from transformers import PretrainedConfig
 
+from .quant import quantization_config
+
 
 def hy_v4_flash_weight_rules(
     huggingface_config: PretrainedConfig,
@@ -33,7 +35,22 @@ def hy_v4_flash_weight_rules(
     Args:
         huggingface_config: The checkpoint's config.
     """
-    del huggingface_config
+    # The FP8 checkpoint stores the fused expert stacks as bare parameters and
+    # their scales beside them; the modules declare each as a quantized tensor.
+    experts = (
+        (
+            WeightRenaming(
+                r"\.mlp\.experts\.(gate_up_proj|down_proj)$",
+                r".mlp.experts.\1.weight",
+            ),
+            WeightRenaming(
+                r"\.mlp\.experts\.(gate_up_proj|down_proj)_scale_inv$",
+                r".mlp.experts.\1.weight_scale_inv",
+            ),
+        )
+        if quantization_config(huggingface_config) is not None
+        else ()
+    )
     return (
         Ignore(r"^vit\.", reason="the vision tower, which stage 2 serves"),
         Ignore(
@@ -55,6 +72,7 @@ def hy_v4_flash_weight_rules(
             r"\.engram_layer\.unified_per_hc_scales\.(\d+)$",
             r".engram_layer.unified_per_hc_scales.\1.weight",
         ),
+        *experts,
         WeightRenaming(
             r"^model\.hc_head\.hc_head_", "language_model.hc_head.hc_"
         ),

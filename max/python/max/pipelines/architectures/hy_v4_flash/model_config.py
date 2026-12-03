@@ -50,6 +50,7 @@ from transformers import AutoConfig, PretrainedConfig
 from typing_extensions import Self, override
 
 from .engram_init import build_engram_static_inputs
+from .quant import FP8_BLOCK, HYV4FlashQuantScheme, parse_quant_scheme
 
 DSA = "deepseek_sparse_attention"
 """The layer type of the layers that run the compressed indexer."""
@@ -72,12 +73,17 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
     expert_parallel_communication: ClassVar[bool] = False
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
-    SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
+    SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
+        "bfloat16",
+        "float8_e4m3fn",
+    }
 
     dtype: DType
     kv_params: KVCacheParamInterface
     devices: list[DeviceRef]
     quantization_encoding: SupportedEncoding | None = None
+    quant: HYV4FlashQuantScheme | None = None
+    """What the FP8 checkpoint quantizes, or ``None`` for bfloat16."""
     max_seq_len: int
     pipeline_config: PipelineConfig | None = field(default=None, repr=False)
     engram_lookup_table: np.ndarray | None = field(
@@ -236,6 +242,16 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
                 raise ValueError(
                     f"{name} ({width}) must be divisible by the {n} devices"
                 )
+        # An FP8 weight's scales split with it only on whole blocks. Each
+        # device takes a multiple of 8 heads, which is whole blocks, so only
+        # the expert width can miss.
+        share = self.moe_intermediate_size // n
+        if self.quant is not None and share % FP8_BLOCK:
+            raise ValueError(
+                f"Hy4-flash FP8 splits each expert into {share} rows a device"
+                f" over {n} devices, which is not whole {FP8_BLOCK}-row scale"
+                " blocks"
+            )
         return self
 
     def finalize(
@@ -250,6 +266,21 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
         it comes from the checkpoint files.
         """
         del huggingface_config
+        if self.quant is not None:
+            # The graph declares each scale in this dtype and a load reads the
+            # checkpoint's bytes as they are, so a different one would be
+            # misread rather than converted.
+            wrong = sorted(
+                name
+                for name, weight in state_dict.items()
+                if name.endswith("scale_inv")
+                and weight.dtype != self.quant.scale_dtype
+            )
+            if wrong:
+                raise ValueError(
+                    f"{len(wrong)} FP8 scales are not"
+                    f" {self.quant.scale_dtype}, such as {wrong[0]}"
+                )
         tables = self._read_lookup_tables()
         for i, table in zip(self.engram_layers[1:], tables[1:], strict=True):
             if not np.array_equal(table, tables[0]):
@@ -400,6 +431,13 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
         quantization_encoding = select_quantization_encoding(
             model_config, cls.DEFAULT_ENCODING
         )
+        quant = parse_quant_scheme(hf, tuple(text.mlp_layer_types))
+        if (quantization_encoding == "float8_e4m3fn") != (quant is not None):
+            raise ValueError(
+                f"The {quantization_encoding} encoding does not match the"
+                " checkpoint: only the FP8 checkpoint declares a"
+                " quantization_config, and it needs float8_e4m3fn."
+            )
         devices = [
             DeviceRef(spec.device_type, spec.id)
             for spec in model_config.device_specs
@@ -419,6 +457,7 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
             kv_params=kv_params,
             devices=devices,
             quantization_encoding=quantization_encoding,
+            quant=quant,
             max_seq_len=max_seq_len,
             pipeline_config=pipeline_config,
             vocab_size=text.vocab_size,

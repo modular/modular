@@ -143,6 +143,56 @@ class FP8BlockTensor(_QuantizedWeight):
             block_size=block_size,
         )
 
+    @classmethod
+    def stacked_zeros(
+        cls,
+        num_experts: int,
+        shape: tuple[int, int],
+        *,
+        block_size: tuple[int, int] = (128, 128),
+        scale_dtype: DType = DType.float32,
+        device: DeviceMapping | None = None,
+    ) -> FP8BlockTensor:
+        """Builds a zero-filled stack of ``num_experts`` weights of ``shape``.
+
+        ``weight`` and ``weight_scale_inv`` gain a leading expert axis on
+        ``device``. ``scale_dtype`` is the dtype the scales are stored in, which
+        a checkpoint may pick differently from the ``float32`` the kernels read;
+        :meth:`with_scale_dtype` casts them.
+        """
+        rows, cols = int(shape[0]), int(shape[1])
+        block_m, block_k = block_size
+        return cls(
+            weight=new_parameter(
+                (num_experts, rows, cols),
+                dtype=DType.float8_e4m3fn,
+                device=device,
+            ),
+            weight_scale_inv=new_parameter(
+                (
+                    num_experts,
+                    _ceildiv(rows, block_m),
+                    _ceildiv(cols, block_k),
+                ),
+                dtype=scale_dtype,
+                device=device,
+            ),
+            block_size=block_size,
+        )
+
+    def with_scale_dtype(self, dtype: DType) -> FP8BlockTensor:
+        """Returns this tensor with its scales cast to ``dtype``.
+
+        Returns ``self`` when the scales already have ``dtype``.
+        """
+        if self.weight_scale_inv.dtype == dtype:
+            return self
+        return FP8BlockTensor(
+            weight=self.weight,
+            weight_scale_inv=self.weight_scale_inv.cast(dtype),
+            block_size=self.block_size,
+        )
+
     @property
     def block_size(self) -> tuple[int, int]:
         """Quantization block shape as ``(rows, cols)``."""
