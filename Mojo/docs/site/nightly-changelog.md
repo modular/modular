@@ -327,6 +327,9 @@ This version is still a work in progress.
     `error`, and `critical`.
   - `TestResult` in `std.testing.suite`: `pass`, `fail`, and `skip`.
   - `Mode` in `std.benchmark`: `benchmark` and `test`.
+  - `BenchMetric` in `std.benchmark`: `defaults`.
+  - `BenchConfig` in `std.benchmark`: `verbose_timing_labels`.
+  - `BlockingSpinLock` in `std.utils`: `unlocked`.
   - `PrefetchLocality`, `PrefetchRW`, and `PrefetchCache` in `std.sys`:
     `none`, `low`, `medium`, `high`, `read`, `write`, `instruction`, and
     `data`.

@@ -245,7 +245,7 @@ struct TypeList[
     # Reductions
     # ===-------------------------------------------------------------------===#
 
-    comptime _DiscardIndexWrapper[
+    comptime _discard_index_wrapper[
         FromAndTo: AnyType,
         ToWrap: __generator_type[Prev: FromAndTo, From: Self.Trait] FromAndTo,
         PrevV: FromAndTo,
@@ -254,7 +254,7 @@ struct TypeList[
     ] = ToWrap[PrevV, TypeList[VA].__getitem_param__[idx]]
     """Adapts a (prev, element) reducer to the variadic reduce index signature."""
 
-    comptime _IndexToIntWrap[
+    comptime _index_to_int_wrap[
         ReduceT: AnyType,
         ToWrap: __generator_type[
             Prev: ReduceT, From: _MLIR.KGENParamListType[Self.Trait], Idx: Int
@@ -276,9 +276,9 @@ struct TypeList[
         `,`,
         Self.values,
         `,`,
-        Self._IndexToIntWrap[
+        Self._index_to_int_wrap[
             FromAndTo,
-            Self._DiscardIndexWrapper[FromAndTo, Reducer, ...],
+            Self._discard_index_wrapper[FromAndTo, Reducer, ...],
             ...,
         ],
         `> : `,
@@ -293,7 +293,7 @@ struct TypeList[
             `[prev: FromAndTo, element: Self.Trait] -> FromAndTo`.
     """
 
-    comptime _PassIndexReducerWrapper[
+    comptime _pass_index_reducer_wrapper[
         FromAndTo: AnyType,
         ToWrap: __generator_type[
             Prev: FromAndTo, From: Self.Trait, Idx: Int
@@ -321,9 +321,9 @@ struct TypeList[
         `,`,
         Self.values,
         `,`,
-        Self._IndexToIntWrap[
+        Self._index_to_int_wrap[
             FromAndTo,
-            Self._PassIndexReducerWrapper[FromAndTo, Reducer, ...],
+            Self._pass_index_reducer_wrapper[FromAndTo, Reducer, ...],
             ...,
         ],
         `> : `,
@@ -341,7 +341,7 @@ struct TypeList[
             `[prev: FromAndTo, element: Self.Trait, idx: Int] -> FromAndTo`.
     """
 
-    comptime _AnySatisfiesReducer[
+    comptime _any_satisfies_reducer[
         predicate: __generator_type[Type: Self.Trait] Bool,
         last_value: Bool,
         this_element: Self.Trait,
@@ -363,10 +363,10 @@ struct TypeList[
 
         return Self.reduce[
             False,
-            Self._AnySatisfiesReducer[predicate, ...],
+            Self._any_satisfies_reducer[predicate, ...],
         ]
 
-    comptime _AllSatisfiesReducer[
+    comptime _all_satisfies_reducer[
         predicate: __generator_type[Type: Self.Trait] Bool,
         last_value: Bool,
         this_element: Self.Trait,
@@ -402,10 +402,10 @@ struct TypeList[
         """
         return Self.reduce[
             True,
-            Self._AllSatisfiesReducer[predicate, ...],
+            Self._all_satisfies_reducer[predicate, ...],
         ]
 
-    comptime _ContainsTypePredicate[
+    comptime _contains_type_predicate[
         search: AnyType,
         element: Self.Trait,
     ] = element == search
@@ -421,7 +421,7 @@ struct TypeList[
         Returns:
             True if the type is contained in this type list, False otherwise.
         """
-        return Self.any[Self._ContainsTypePredicate[type, ...],]()
+        return Self.any[Self._contains_type_predicate[type, ...],]()
 
     # ===-------------------------------------------------------------------===#
     # Mappings
@@ -486,7 +486,7 @@ struct TypeList[
         A `TypeList` of the same trait containing the kept elements in order.
     """
 
-    comptime _MapToValuesIntTabulator[
+    comptime _map_to_values_int_tabulator[
         ValueType: AnyType,
         //,
         Mapper: __generator_type[Elt: Self.Trait] ValueType,
@@ -500,7 +500,7 @@ struct TypeList[
     ] = ParameterList.tabulate[
         type=ValueType,
         Self.length,
-        Self._MapToValuesIntTabulator[
+        Self._map_to_values_int_tabulator[
             ValueType=ValueType, Mapper=Mapper, idx=_
         ],
     ]
@@ -771,7 +771,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         ```
     """
 
-    comptime _IndexToIntTabulateWrap[
+    comptime _index_to_int_tabulate_wrap[
         ToT: AnyType,
         //,
         ToWrap: __generator_type[Idx: Int] ToT,
@@ -789,7 +789,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
             `#kgen.param_list.tabulate<`,
             count.__mlir_index__(),
             `,`,
-            Self._IndexToIntTabulateWrap[Mapper, ...],
+            Self._index_to_int_tabulate_wrap[Mapper, ...],
             `> : `,
             _MLIR.KGENParamListType[type],
         ],
@@ -834,7 +834,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
     # Reductions
     # ===-------------------------------------------------------------------===#
 
-    comptime _DiscardIndexWrapper[
+    comptime _discard_index_wrapper[
         FromAndTo: AnyType,
         ToWrap: __generator_type[Prev: FromAndTo, From: Self.type] FromAndTo,
         PrevV: FromAndTo,
@@ -859,7 +859,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         `,`,
         Self.values,
         `,`,
-        Self._DiscardIndexWrapper[FromAndTo, Reducer, ...],
+        Self._discard_index_wrapper[FromAndTo, Reducer, ...],
         `> : `,
         +FromAndTo,
     ]
@@ -872,7 +872,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         Reducer: A `[BaseVal: FromAndTo, T: Self.type] -> FromAndTo` that does the reduction.
     """
 
-    comptime _AnySatisfiesReducer[
+    comptime _any_satisfies_reducer[
         predicate: __generator_type[Elt: Self.type] Bool,
         last_value: Bool,
         this_element: Self.type,
@@ -892,10 +892,10 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         """
         return Self.reduce[
             False,
-            Self._AnySatisfiesReducer[predicate, ...],
+            Self._any_satisfies_reducer[predicate, ...],
         ]
 
-    comptime _AllSatisfiesReducer[
+    comptime _all_satisfies_reducer[
         predicate: __generator_type[Elt: Self.type] Bool,
         last_value: Bool,
         this_element: Self.type,
@@ -915,11 +915,11 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         """
         return Self.reduce[
             True,
-            Self._AllSatisfiesReducer[predicate, ...],
+            Self._all_satisfies_reducer[predicate, ...],
         ]
 
     # TODO(MOCO-3531): Remove downcasts here.
-    comptime _ContainsValuePredicate[
+    comptime _contains_value_predicate[
         search_value: Self.type,
         element_value: Self.type,
     ] where conforms_to(Self.type, Equatable) = rebind[
@@ -946,7 +946,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         Returns:
             True if the value is contained in the list, False otherwise.
         """
-        return Self.any[Self._ContainsValuePredicate[value, ...]]()
+        return Self.any[Self._contains_value_predicate[value, ...]]()
 
     # ===-------------------------------------------------------------------===#
     # Mappings
