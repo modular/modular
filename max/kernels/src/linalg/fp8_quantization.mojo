@@ -33,7 +33,7 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.primitives.grid_controls import PDL, pdl_launch_attributes
-from max.gpu.host import DeviceContext, GridBlockLaunchConfig
+from max.gpu.host import DeviceContext, Dim, GridBlockLaunchConfig
 from max.gpu.host.info import GPUInfo, MI355X, _is_sm10x_gpu
 from layout import (
     Coord,
@@ -478,6 +478,7 @@ def quantize_dynamic_scaled_fp8[
 
             comptime num_groups = num_cols // group_size
             var grid_rows = ceildiv(num_rows, rows_per_block)
+            var grid = Dim(grid_rows, num_groups)
             comptime if row_bounded:
                 # Cover the device several times over so a bounded launch still
                 # saturates it, while keeping the decode shape (a few live rows
@@ -494,10 +495,16 @@ def quantize_dynamic_scaled_fp8[
                     ),
                 )
                 grid_rows = min(grid_rows, grid_row_cap)
-
+                # The column groups go in grid x and the row blocks in y.
+                # Blocks dispatch in grid order, x fastest, so this starts the
+                # live rows of every group first and leaves the blocks past
+                # the live count, which only read it and exit, to the end.
+                # With the row blocks in x, a group's live blocks would queue
+                # behind every block of the groups before it.
+                grid = Dim(num_groups, grid_rows)
             ctx.enqueue_closure(
                 kernel,
-                grid_dim=(grid_rows, num_groups, 1),
+                grid_dim=grid,
                 block_dim=num_threads,
                 attributes=pdl_launch_attributes(pdl_level),
             )
@@ -600,6 +607,35 @@ struct _QuantizeFp8Kernel[
         else:
             return compute_dynamic_fp8_scale[Self.out_type](group_max, scale_ub)
 
+    @staticmethod
+    @inline(.always)
+    def _row_block() -> Int:
+        """Returns this block's row-block index.
+
+        A row-bounded launch puts the column groups in grid x and the row
+        blocks in y (see `quantize_dynamic_scaled_fp8`); an unbounded one the
+        other way around.
+        """
+        comptime if Self.row_bounded:
+            return block_idx.y
+        return block_idx.x
+
+    @staticmethod
+    @inline(.always)
+    def _row_blocks() -> Int:
+        """Returns the number of row blocks in the grid."""
+        comptime if Self.row_bounded:
+            return grid_dim.y
+        return grid_dim.x
+
+    @staticmethod
+    @inline(.always)
+    def _group() -> Int:
+        """Returns this block's column-group index."""
+        comptime if Self.row_bounded:
+            return block_idx.x
+        return block_idx.y
+
     @inline(.always)
     def _quantize_warp_groups(self):
         """Quantizes with a warp per several groups, one row per lane slice.
@@ -630,7 +666,7 @@ struct _QuantizeFp8Kernel[
         var scale_ub = self.scale_ub
         var amax_floor = self.amax_floor
 
-        var group_idx = block_idx.y
+        var group_idx = Self._group()
         var lane = lane_id()
         var lane_in_group = lane % lanes_per_group
         var row_in_block = warp_id() * groups_per_warp + lane // lanes_per_group
@@ -647,9 +683,9 @@ struct _QuantizeFp8Kernel[
                 )
 
             for tile in range(
-                block_idx.x * rows_per_block,
+                Self._row_block() * rows_per_block,
                 row_end,
-                grid_dim.x * rows_per_block,
+                Self._row_blocks() * rows_per_block,
             ):
                 var row = tile + row_in_block
                 var live = row < row_end
@@ -708,12 +744,12 @@ struct _QuantizeFp8Kernel[
         )
 
         var tid = thread_idx.x
-        var group_idx = block_idx.y
+        var group_idx = Self._group()
 
         # Both bounds are block-uniform, so every thread runs the same trip
         # count and the `block.max` barrier below stays convergent. Unbounded
         # launches keep one row per block, exactly as before.
-        var row_start = block_idx.x
+        var row_start = Self._row_block()
 
         with PDL[Self.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING]():
             var row_end: Int
@@ -726,7 +762,7 @@ struct _QuantizeFp8Kernel[
                 row_end = min(
                     Int(self.row_limit.value()[]), Int(output.dim[0]())
                 )
-                row_step = grid_dim.x
+                row_step = Self._row_blocks()
             else:
                 row_end = row_start + 1
                 row_step = 1
