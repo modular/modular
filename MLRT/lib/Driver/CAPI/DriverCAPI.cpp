@@ -1819,6 +1819,9 @@ M_DriverStatus enqueueDeviceToDevice(const char *what,
       ctx.createBufferOwning(dst, byte_size, /*owning=*/false);
   DeviceBufferRef srcBuffer = ctx.createBufferOwning(
       const_cast<void *>(src), byte_size, /*owning=*/false);
+  if (!dstBuffer || !srcBuffer)
+    return fail(M_DRIVER_RUNTIME_ERROR,
+                Twine(what) + ": the copy could not be wrapped");
   return reportIfError(
       ctx.enqueueCopyDeviceToDevice(*dstBuffer, *srcBuffer, /*srcByteOffset=*/0,
                                     byte_size, /*crossStreamSync=*/true),
