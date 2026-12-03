@@ -101,7 +101,6 @@ MODELS: Mapping[str, set[str]] = {
     "meta-models/Muse-Spark-Open-816B-A42B-NVFP4": NIGHTLY | MACH | _8xB200,
     "meta-models/Muse-Spark-Open-816B-A42B-NVFP4__dspark": NIGHTLY | VARIANT | MACH | _8xB200,
     "MiniMaxAI/MiniMax-M3-MXFP8": NIGHTLY | _8xMI355,  # TODO(MODELS-1611)
-    "MiniMaxAI/MiniMax-M3-MXFP8__mtp": NIGHTLY | VARIANT | PRIVATE | _8xB200,
     "mistralai/Mistral-Large-4-1T-A52B-NVFP4": NIGHTLY | MACH | _8xB200,
     "modularai/Llama-3.1-405B-Instruct-autofp8": _4xMI355 | _8xB200,
     "moonshotai/Kimi-K3": NIGHTLY | _8xMI355,
