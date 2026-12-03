@@ -1835,12 +1835,18 @@ ParseResult StmtParser::parseConditionalClause(ConditionalClause &clause,
 /// later clause can refer to bindings introduced by an earlier pattern clause.
 ParseResult StmtParser::parseConditionalClauseList(
     SmallVectorImpl<ConditionalClause> &clauses, size_t curIndent) {
+  SMLoc semicolonLoc;
   do {
     ConditionalClause clause;
     if (failed(parseConditionalClause(clause, curIndent)))
       return failure();
     clauses.push_back(clause);
-  } while (consumeIf(Token::semi));
+  } while (consumeIf(Token::semi, &semicolonLoc));
+  if (semicolonLoc.isValid()) {
+    emitWarning(semicolonLoc)
+        << "semicolon-separated clauses in 'if' and 'guard' statements are "
+           "deprecated";
+  }
   return success();
 }
 

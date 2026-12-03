@@ -174,31 +174,36 @@ def take_if_case_optional_reg() -> Int:
 
 
 def classify_if_clauses(enabled: Bool, opt: Optional[Int]) -> String:
-    if enabled; case .some(value) = opt; value > 0:
-        return String("positive:", value)
-    elif enabled; case .some(value) = opt; value <= 0:
-        return String("nonpositive:", value)
-    else:
-        return "unavailable"
+    if enabled:
+        if case .some(value) = opt:
+            if value > 0:
+                return String("positive:", value)
+            return String("nonpositive:", value)
+    return "unavailable"
 
 
 def describe_guard_clauses(enabled: Bool, opt: Optional[Int]) -> String:
-    guard enabled; case .some(value) = opt; value > 0 else:
+    guard enabled else:
+        return "unavailable"
+    guard case .some(value) = opt else:
+        return "unavailable"
+    guard value > 0 else:
         return "unavailable"
     return String("positive:", value)
 
 
 def guard_irrefutable_later_clause(enabled: Bool, value: Int) -> Int:
-    guard enabled; case var result = value else:
+    guard enabled else:
         return -1
+    var result = value
     return result + 1
 
 
 def if_irrefutable_later_clause(enabled: Bool, value: Int) -> Int:
-    if enabled; case var result = value:
-        return result + 1
-    else:
-        return -1
+    if enabled:
+        if case var result = value:
+            return result + 1
+    return -1
 
 
 def handle_multiple_errors(first: Bool) -> String:
@@ -399,14 +404,16 @@ def classify_if_case_type[T: AnyType]() -> String:
 
 
 def classify_comptime_if_clauses[T: AnyType, enabled: Bool]() -> String:
-    comptime if enabled; case == Int = T:
-        return "integer"
-    else:
-        return "other"
+    comptime if enabled:
+        comptime if case == Int = T:
+            return "integer"
+    return "other"
 
 
 def classify_comptime_guard_clauses[T: AnyType, enabled: Bool]() -> String:
-    comptime guard enabled; case == Int = T else:
+    comptime guard enabled else:
+        return "other"
+    comptime guard case == Int = T else:
         return "other"
     return "integer"
 
@@ -480,21 +487,24 @@ def take_if_case_tuple_linear_payload() -> Int:
 
 
 def take_guard_tuple_linear_payload(enabled: Bool) -> Int:
-    guard enabled; case (var payload, _) = make_linear_payload_pair() else:
+    guard enabled else:
         abort("unreachable")
+    var (payload, _) = make_linear_payload_pair()
     return payload^.take()
 
 
 @no_inline
 def take_guard_register_pair(enabled: Bool) -> Int:
-    guard enabled; case (var value, _) = make_register_pair() else:
+    guard enabled else:
         return -1
+    var (value, _) = make_register_pair()
     return value
 
 
 @no_inline
 def take_if_case_register_pair(enabled: Bool) -> Int:
-    if enabled; case (var value, _) = make_register_pair():
+    if enabled:
+        var (value, _) = make_register_pair()
         return value
     return -1
 

@@ -175,15 +175,17 @@ match x:
 var kind = "even" if x % 2 == 0 else "odd"
 
 # Early exit
-guard case .some(value) = maybe_value; count > 0 else:
+guard case .some(value) = maybe_value else:
+    return # or continue or break, etc.
+guard count > 0 else:
     return # or continue or break, etc.
 ```
 
 With `match`, cases are checked top to bottom. Only the first match runs.
 
-`guard` statements use pattern matching and/or boolean conditions. Separate
-conditions with semicolons. The `else` clause must leave the enclosing
-scope.
+`guard` statements use pattern matching and/or boolean conditions. Use nested
+statements when multiple conditions are needed. The `else` clause must leave
+the enclosing scope.
 
 </Panel>
 

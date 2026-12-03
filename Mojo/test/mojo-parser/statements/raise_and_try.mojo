@@ -54,6 +54,15 @@ def eatError(err: Error):
     pass
 
 
+def deprecatedConditionalClauses(value: Bool):
+    # expected-warning @+1 {{semicolon-separated clauses in 'if' and 'guard' statements are deprecated}}
+    if value; value:
+        pass
+    # expected-warning @+1 {{semicolon-separated clauses in 'if' and 'guard' statements are deprecated}}
+    guard value; value else:
+        return
+
+
 # CHECK-LABEL: lit.fn @"tryExceptArgDef
 def tryExceptArgDef():
     try:
