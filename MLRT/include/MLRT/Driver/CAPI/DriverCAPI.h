@@ -470,6 +470,11 @@ M_DRIVER_API M_DriverStatus M_DriverAllPeerAccessEnabled(bool *out);
 ///
 /// Opaque: valid only as an identity to hand back to MAX, never to dereference
 /// or to pass to a vendor API.
+///
+/// In a HAL device context build the handle is the one MAX passes to Mojo
+/// code, so it is valid for entry points that build a Mojo `DeviceContext`
+/// from it, but `M_DriverStreamFromContextHandle` cannot adopt it. A virtual
+/// device returns `M_DRIVER_NOT_SUPPORTED`.
 M_DRIVER_API M_DriverStatus
 M_DriverDeviceContextHandle(const M_DriverDevice *device, void **out);
 

@@ -238,15 +238,9 @@ TEST(DriverCApi, CpuDeviceReportsIdentity) {
       M_DRIVER_INVALID_ARGUMENT);
 
   void *context_handle = nullptr;
-#if MODULAR_HAL_DEVICE_CONTEXT
-  // The HAL context has no stable address to hand out.
-  EXPECT_EQ(M_DriverDeviceContextHandle(device.get(), &context_handle),
-            M_DRIVER_NOT_SUPPORTED);
-#else
   EXPECT_EQ(M_DriverDeviceContextHandle(device.get(), &context_handle),
             M_DRIVER_OK);
   EXPECT_NE(context_handle, nullptr);
-#endif
 }
 
 TEST(DriverCApi, PciBusIdIsEitherReportedOrExplained) {
@@ -723,11 +717,9 @@ TEST(DriverCApi, StreamsReportTheirDeviceAndContext) {
   ASSERT_GT(M_DriverDeviceApi(fromStream.get(), api, sizeof(api)), 1u);
   EXPECT_STREQ(api, "cpu");
 
-#if !MODULAR_HAL_DEVICE_CONTEXT
   // The device a stream reports names the process-wide context, the one the
   // device handle holds, and not the stream's own, so synchronizing it drains
-  // the device rather than the stream. The HAL build hands out no context
-  // address to compare.
+  // the device rather than the stream.
   void *deviceContext = nullptr;
   void *fromStreamContext = nullptr;
   ASSERT_EQ(M_DriverDeviceContextHandle(device.get(), &deviceContext),
@@ -735,7 +727,6 @@ TEST(DriverCApi, StreamsReportTheirDeviceAndContext) {
   ASSERT_EQ(M_DriverDeviceContextHandle(fromStream.get(), &fromStreamContext),
             M_DRIVER_OK);
   EXPECT_EQ(fromStreamContext, deviceContext);
-#endif
 
   // A fresh stream is ordered behind the device's own work, and a device
   // handle can be waited on directly.
@@ -2013,7 +2004,7 @@ TEST(DriverCApi, DeviceStreamIsMaxsSharedQueue) {
   EXPECT_EQ(id, 0u);
 
 #if MODULAR_HAL_DEVICE_CONTEXT
-  // The HAL build hands out no context address, so the classic adoption this
+  // The HAL build cannot adopt a context handle, so the classic adoption this
   // compares against does not exist there; the ordering test covers it.
   GTEST_SKIP() << "the HAL build cannot adopt a context by address";
 #else

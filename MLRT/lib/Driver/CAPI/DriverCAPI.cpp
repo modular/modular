@@ -686,15 +686,18 @@ M_DriverStatus M_DriverDeviceContextHandle(const M_DriverDevice *device,
   if (device == nullptr || out == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
 #if MODULAR_HAL_DEVICE_CONTEXT
-  // The HAL context is a box owned by the Mojo side, with no stable address a
-  // caller could hand back; identity has to come from the HAL itself.
-  return fail(M_DRIVER_NOT_SUPPORTED,
-              "M_DriverDeviceContextHandle is not available in a "
-              "HAL device context build");
+  // The boxed Mojo context, the handle graph ops and Python's
+  // `_device_context_ptr` pass to Mojo. A virtual device has none.
+  DeviceContext &ctx = contextOf(*device);
+  if (ctx.device().isVirtual())
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverDeviceContextHandle: a virtual device has no context "
+                "to hand out");
+  *out = ctx.mojoHandle();
 #else
   *out = device->ctx.getPointer();
-  return succeed();
 #endif
+  return succeed();
 }
 
 M_DriverStatus M_DriverDeviceBindToCurrentThread(const M_DriverDevice *device) {
@@ -763,8 +766,8 @@ M_DriverStatus M_DriverDeviceStream(const M_DriverDevice *device,
                 "M_DriverDeviceStream: MAX does not run CPU work on the "
                 "device's shared context");
   // The device's process-wide context is the one MAX enqueues on, so a stream
-  // over it is MAX's queue. Unlike adopting the context by address, this
-  // needs no stable context address, which the HAL build cannot give.
+  // over it is MAX's queue. Unlike adopting the context by its handle, which
+  // the HAL build cannot do, this works on both builds.
   *out = new M_DriverStream{DeviceContextRef::copy(device->ctx.getPointer()),
                             DeviceStreamRef(),
                             DeviceContextRef::copy(device->ctx.getPointer())};
