@@ -33,7 +33,6 @@ from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
 )
-from max._driver.max_license.hal._plugin._trait import HalPluginHooks
 
 
 @inline(.always)
@@ -88,10 +87,6 @@ struct CudaMaxPlugin(MaxPlugin):
     comptime HookFor[target: CompilationTarget] = CudaMaxPluginHooks[target]
 
 
-struct CudaHalPluginHooks(HalPluginHooks):
-    pass
-
-
 struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
     comptime warp_size = 32
 
@@ -101,7 +96,6 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         has_constant_memory=True,
     ]
     comptime extensions = CUDAHALExtensions
-    comptime HalHooks = CudaHalPluginHooks
 
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
     comptime syncwarp_fn: OptionalReg[_SyncwarpPluginHookFnType] = _syncwarp

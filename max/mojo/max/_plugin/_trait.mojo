@@ -67,8 +67,6 @@ from max._driver.max_license.hal.extensions.traits import (
 from max._driver.max_license.hal._plugin._trait import (
     HalArgPacker,
     HalKernelArgs,
-    DefaultHalPluginHooks,
-    HalPluginHooks,
 )
 
 
@@ -86,14 +84,6 @@ trait MaxPlugin(Plugin):
 
 trait MaxPluginHooks:
     """Defines compile-time hooks for target-specific MAX behavior."""
-
-    comptime HalHooks: HalPluginHooks = DefaultHalPluginHooks
-    """The HAL backend's hooks for this target.
-
-    The HAL `DeviceContext` and the HAL client API read their extensions and
-    launcher from here, so a plugin names its HAL behavior in one place
-    instead of in a second registry.
-    """
 
     comptime extensions: HALExtensions = DefaultHALExtensions
     """The extensions the HAL driver exposes on this target's devices,

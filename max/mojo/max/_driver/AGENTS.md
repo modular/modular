@@ -17,9 +17,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()]:
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 ```
 
-`MaxPluginForTarget` (`max/_plugin`) is the one place the selection rule lives,
-and its `HalHooks` member holds the HAL half of a plugin. Always pass it the
-type's own target. Don't add a helper that supplies the
+`MaxPluginForTarget` (`max/_plugin`) is the one place the selection rule lives.
+Always pass it the type's own target. Don't add a helper that supplies the
 target for you (eg, one keyed on `default_accelerator()`). It hides which
 target a lookup is keyed on, and reads like a global even when it isn't one.
 

@@ -23,12 +23,6 @@ from ..kernel_args import KernelArgSlotKind
 from ..status import HALError
 
 
-trait HalPluginHooks:
-    """Compile-time hook interface for pluggable HAL behavior."""
-
-    pass
-
-
 trait HalArgPacker:
     """Packs a launch's arguments into the slots the plugin's runtime reads.
 
@@ -125,14 +119,3 @@ trait HalKernelArgs(Deinitable, Movable):
         return Array[KernelArgSlotKind, Self.max_slots](
             fill=KernelArgSlotKind.VALUE
         )
-
-
-# ===-----------------------------------------------------------------------===#
-# Plugin Default Structs
-# ===-----------------------------------------------------------------------===#
-
-
-struct DefaultHalPluginHooks(HalPluginHooks):
-    """The HAL hooks of a plugin that overrides none of them."""
-
-    pass

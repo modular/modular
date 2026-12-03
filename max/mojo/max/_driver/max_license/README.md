@@ -305,11 +305,11 @@ fails when a struct and its manifest group list different symbols.
 ### Plugin hooks
 
 Plugin hooks are compile-time Mojo implementations of behavior specific to a
-device or vendor behind a common API. Each backend declares a `HalPluginHooks`
+device or vendor behind a common API. Each backend declares a `MaxPluginHooks`
 struct (see
-[`hal/_plugin/_trait.mojo`](hal/_plugin/_trait.mojo)) with its
-execution configuration type and its extension set. Optional hooks left as
-`None` add no cost.
+[`_plugin/_trait.mojo`](../../_plugin/_trait.mojo)) with its
+execution configuration type, extension set, argument packer and launcher.
+Optional hooks left as `None` add no cost.
 
 Hooks overlap with standard library plugins: a vendor can use a hook point to
 override functions such as `exp()`, `tanh()`, or `abort()`, or to pick the

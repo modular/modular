@@ -27,7 +27,6 @@ from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
 )
-from max._driver.max_license.hal._plugin._trait import HalPluginHooks
 
 
 @inline(.always)
@@ -115,10 +114,6 @@ struct MetalMaxPlugin(MaxPlugin):
     comptime HookFor[target: CompilationTarget] = MetalMaxPluginHooks
 
 
-struct MetalHalPluginHooks(HalPluginHooks):
-    pass
-
-
 struct MetalMaxPluginHooks(MaxPluginHooks):
     comptime warp_size = 32
 
@@ -126,7 +121,6 @@ struct MetalMaxPluginHooks(MaxPluginHooks):
         has_constant_memory=True
     ]
     comptime extensions = MetalHALExtensions
-    comptime HalHooks = MetalHalPluginHooks
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
     comptime syncwarp_fn: OptionalReg[_SyncwarpPluginHookFnType] = _syncwarp
 
