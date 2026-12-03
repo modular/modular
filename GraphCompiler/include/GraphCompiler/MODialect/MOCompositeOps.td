@@ -466,8 +466,9 @@ def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"com
     `scale` holds one element, broadcast over `intermediate`. Returns `output`
     and, as `outResidual`, `intermediate`.
 
-    Both norms take `epsilon`, `weight_offset` and `multiply_before_cast` as
-    `mo.composite.reduce.rms_norm` defines them.
+    The first norm takes `epsilon1` and the second `epsilon2`.
+    Both take `weight_offset` and `multiply_before_cast`.
+    All four are as `mo.composite.reduce.rms_norm` defines them.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -476,7 +477,8 @@ def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"com
     Variadic<MO_Tensor>:$gamma1,
     Variadic<MO_Tensor>:$gamma2,
     Variadic<MO_Tensor>:$scale,
-    F32Attr:$epsilon,
+    F32Attr:$epsilon1,
+    F32Attr:$epsilon2,
     F32Attr:$weight_offset,
     BoolAttr:$multiply_before_cast,
     MO_Chain:$inChain
@@ -488,7 +490,8 @@ def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"com
   );
   let assemblyFormat = [{
     `(` operands `)`
-    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
+    `{` `epsilon1` `=` $epsilon1 `,` `epsilon2` `=` $epsilon2 `,`
+    `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
     functional-type(operands, results)
   }];
@@ -512,8 +515,9 @@ def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite
 
     Returns `output` and, as `outResidual`, `intermediate`.
 
-    Both norms take `epsilon`, `weight_offset` and `multiply_before_cast` as
-    `mo.composite.reduce.rms_norm` defines them.
+    The first norm takes `epsilon1` and the second `epsilon2`.
+    Both take `weight_offset` and `multiply_before_cast`.
+    All four are as `mo.composite.reduce.rms_norm` defines them.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -521,7 +525,8 @@ def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite
     Variadic<MO_Tensor>:$residual,
     Variadic<MO_Tensor>:$gamma1,
     Variadic<MO_Tensor>:$gamma2,
-    F32Attr:$epsilon,
+    F32Attr:$epsilon1,
+    F32Attr:$epsilon2,
     F32Attr:$weight_offset,
     BoolAttr:$multiply_before_cast,
     MO_Chain:$inChain
@@ -533,7 +538,8 @@ def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite
   );
   let assemblyFormat = [{
     `(` operands `)`
-    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
+    `{` `epsilon1` `=` $epsilon1 `,` `epsilon2` `=` $epsilon2 `,`
+    `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
     functional-type(operands, results)
   }];
