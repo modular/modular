@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.dtype import DType
-from max.graph import TensorType, TensorValue, ops
+from max.graph import TensorValue, ops
 
 # Pure reductions: true reductions defined on an arbitrary axis.
 PURE_REDUCTIONS = (
@@ -89,14 +89,8 @@ def build_reduction(
     if op in _SIMPLE_OPS:
         return _SIMPLE_OPS[op](x, axis=axis)
     if op == "row_mean_of_squares":
-        return ops.custom(
-            "reduction.row_mean_of_squares",
-            device=x.device,
-            values=[x],
-            out_types=[
-                TensorType(DType.float32, [x.shape[0], 1], device=x.device)
-            ],
-        )[0].tensor
+        xf = ops.cast(x, DType.float32)
+        return ops.mean(xf * xf, axis=-1)
     if op == "layer_norm":
         gamma, beta = weights
         return ops.layer_norm(x, gamma, beta, epsilon=LAYER_NORM_EPS)

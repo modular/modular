@@ -40,7 +40,6 @@ from builtin_kernels.rowwise_normalization import (
     layer_norm_rope_ragged,
     rms_norm_residual_add,
     row_mean_of_squares_qk,
-    row_mean_of_squares,
 )
 from nn.topk import _top_k_cpu, top_k, top_k_shape_impl, topk_gpu
 from nn.topk_per_row import TOPK_PER_ROW_MAX_K, topk_per_row_gpu
@@ -128,95 +127,6 @@ def arg_nonzero_shape(input_buffer: Some[TileTensorable]) -> Coord[Int, Int]:
     return arg_nonzero.arg_nonzero_shape(input_buffer.to_tile_tensor())
 
 
-@extensibility.register("reduction.row_mean_of_squares")
-struct RowMeanOfSquares:
-    """Per-row mean of squares over the last axis, accumulated in float32.
-
-    For input `x` of shape `[M, N]` computes `out[m, 0] = sum_n(x[m,n]^2) / N`
-    and writes a `[M, 1]` `output.dtype` result (typically float32). The square
-    and accumulation always run in the input's accumulation type (float32 for
-    bfloat16/float16/float32 inputs), independent of the output dtype.
-    """
-
-    @staticmethod
-    def execute(
-        output: Some[Output & Tensor],
-        input: Some[Input & Fused & LoadAccess & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        """Executes the `reduction.row_mean_of_squares` graph op.
-
-        Args:
-            output: Output tensor of shape `[M, 1]` receiving the per-row
-                mean of squares.
-            input: Input tensor of shape `[M, N]` to compute over.
-            ctx: Device context used to enqueue the kernel.
-
-        Raises:
-            Error: If `output` does not have shape `[input_rows, 1]`.
-        """
-        comptime assert conforms_to(type_of(output), TileTensorable)
-        comptime in_dtype = type_of(input).dtype
-        comptime out_dtype = type_of(output).dtype
-        comptime assert type_of(output).rank == 2
-        comptime assert type_of(input).rank == 2
-
-        if (
-            Int(output.shape()[0].value()) != Int(input.shape()[0].value())
-            or Int(output.shape()[1].value()) != 1
-        ):
-            raise Error("output must have shape [input_rows, 1]")
-
-        # Project the host proxy to its access-enabled view so the closure can
-        # load on the GPU lane.
-        comptime assert conforms_to(type_of(input), UnsafeFusedView)
-        var input_view = unsafe_fused_view(input)
-        comptime assert conforms_to(type_of(input_view), Loadable)
-        var output_tile = output.to_tile_tensor()
-
-        @inline(.always)
-        def input_fn[
-            width: Int, alignment: Int
-        ](coords: Coord) {var input_view} -> SIMD[in_dtype, width]:
-            return rebind[SIMD[in_dtype, width]](
-                input_view.load[width=width, element_alignment=alignment](
-                    coords
-                )
-            )
-
-        @inline(.always)
-        def output_fn[
-            width: SIMDLength
-        ](coords: Coord, val: SIMD[out_dtype, width]) {var output_tile}:
-            # `output` is `[M, 1]`, so `width` adjacent rows (tiled tier) at
-            # column 0 sit contiguously -- one vector store, no lane splitting.
-            output_tile.store[width=width, alignment=align_of[out_dtype]()](
-                Coord(Int(coords[0]), 0),
-                rebind[SIMD[output_tile.dtype, width]](val),
-            )
-
-        row_mean_of_squares[in_dtype, out_dtype, 2](
-            input_fn, output_fn, input.shape().flatten(), ctx
-        )
-
-
-@extensibility.register_shape_function("reduction.row_mean_of_squares")
-def reduce_row_mean_of_squares_shape(input: Some[Tensor]) -> IndexList[2]:
-    """Computes the output shape for the `reduction.row_mean_of_squares` graph op.
-
-    Args:
-        input: Two-dimensional input tensor of shape `[M, N]` whose
-            per-row mean of squares produces a `[M, 1]` output.
-
-    Returns:
-        The output shape `[M, 1]` after computing the per-row
-        mean of squares.
-    """
-    comptime assert type_of(input).rank == 2, "input must be rank 2"
-    var input_shape = coord_to_index_list(input.shape())
-    return Index(input_shape[0], 1)
-
-
 @extensibility.register("reduction.row_mean_of_squares_qk")
 struct RowMeanOfSquaresQK:
     """Fused per-row mean of squares for two operands Q and K.
@@ -225,7 +135,7 @@ struct RowMeanOfSquaresQK:
     possibly different column counts), computes `out[m, 0] = mean_n(q[m,n]^2)`
     and `out[m, 1] = mean_n(k[m,n]^2)` into a `[M, 2]` output. The square and
     accumulation always run in float32. This is a single-launch fusion of two
-    `reduction.row_mean_of_squares` ops plus a concat, used for cross-head
+    `row_mean_of_squares` reductions plus a concat, used for cross-head
     QK-RMSNorm statistics under tensor parallelism.
     """
 
