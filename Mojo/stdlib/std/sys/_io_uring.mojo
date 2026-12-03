@@ -141,6 +141,21 @@ struct io_uring_sqe(TrivialRegisterPassable, Writable):
         self.splice_fd_in = splice_fd_in
 
 
+comptime IOSQE_FIXED_FILE: UInt8 = 1 << 0
+"""`fd` is an index into the fixed files."""
+comptime IOSQE_IO_DRAIN: UInt8 = 1 << 1
+"""Start the request only after every earlier request completes."""
+comptime IOSQE_IO_LINK: UInt8 = 1 << 2
+"""Start the next request only after this one completes, and cancel the next
+request if this one fails."""
+comptime IOSQE_IO_HARDLINK: UInt8 = 1 << 3
+"""Like `IOSQE_IO_LINK`, but start the next request even if this one fails."""
+comptime IOSQE_ASYNC: UInt8 = 1 << 4
+"""Run the request in an async worker, without trying it inline first."""
+comptime IOSQE_BUFFER_SELECT: UInt8 = 1 << 5
+"""Pick the buffer from the buffer group in `buf_index`."""
+
+
 @fieldwise_init
 struct io_uring_cqe(TrivialRegisterPassable, Writable):
     """C `struct io_uring_cqe`."""
@@ -150,8 +165,133 @@ struct io_uring_cqe(TrivialRegisterPassable, Writable):
     var flags: UInt32
 
 
+comptime IORING_CQE_F_BUFFER: UInt32 = 1 << 0
+"""The upper 16 bits of `flags` hold the ID of the buffer the kernel picked."""
+comptime IORING_CQE_F_MORE: UInt32 = 1 << 1
+"""The request will post more completions."""
+comptime IORING_CQE_BUFFER_SHIFT: UInt32 = 16
+"""The shift that moves the buffer ID out of `flags`."""
+
+# ===----------------------------------------------------------------------=== #
+# Operations
+# ===----------------------------------------------------------------------=== #
+
 comptime IORING_OP_NOP: UInt8 = 0
 """Complete immediately, doing nothing."""
+comptime IORING_OP_READV: UInt8 = 1
+"""Read into an `iovec` array, like `preadv2(2)`."""
+comptime IORING_OP_WRITEV: UInt8 = 2
+"""Write from an `iovec` array, like `pwritev2(2)`."""
+comptime IORING_OP_FSYNC: UInt8 = 3
+"""Sync a file, like `fsync(2)`."""
+comptime IORING_OP_READ_FIXED: UInt8 = 4
+"""Read into a fixed buffer, like `pread(2)`."""
+comptime IORING_OP_WRITE_FIXED: UInt8 = 5
+"""Write from a fixed buffer, like `pwrite(2)`."""
+comptime IORING_OP_POLL_ADD: UInt8 = 6
+"""Wait for events on a descriptor, like `poll(2)`."""
+comptime IORING_OP_POLL_REMOVE: UInt8 = 7
+"""Cancel or update an `IORING_OP_POLL_ADD` request."""
+comptime IORING_OP_SYNC_FILE_RANGE: UInt8 = 8
+"""Sync part of a file, like `sync_file_range(2)`."""
+comptime IORING_OP_SENDMSG: UInt8 = 9
+"""Send a message, like `sendmsg(2)`."""
+comptime IORING_OP_RECVMSG: UInt8 = 10
+"""Receive a message, like `recvmsg(2)`."""
+comptime IORING_OP_TIMEOUT: UInt8 = 11
+"""Complete after a timeout, or once `off` other requests complete."""
+comptime IORING_OP_TIMEOUT_REMOVE: UInt8 = 12
+"""Cancel or update an `IORING_OP_TIMEOUT` request."""
+comptime IORING_OP_ACCEPT: UInt8 = 13
+"""Accept a connection, like `accept4(2)`."""
+comptime IORING_OP_ASYNC_CANCEL: UInt8 = 14
+"""Cancel the request whose `user_data` is `addr`."""
+comptime IORING_OP_LINK_TIMEOUT: UInt8 = 15
+"""Cancel the previous, linked request if it doesn't complete before a
+timeout."""
+comptime IORING_OP_CONNECT: UInt8 = 16
+"""Connect a socket, like `connect(2)`."""
+comptime IORING_OP_FALLOCATE: UInt8 = 17
+"""Allocate file space, like `fallocate(2)`."""
+comptime IORING_OP_OPENAT: UInt8 = 18
+"""Open a file, like `openat(2)`."""
+comptime IORING_OP_CLOSE: UInt8 = 19
+"""Close a descriptor, like `close(2)`."""
+comptime IORING_OP_FILES_UPDATE: UInt8 = 20
+"""Replace fixed files, like `IORING_REGISTER_FILES_UPDATE`."""
+comptime IORING_OP_STATX: UInt8 = 21
+"""Get a file's status, like `statx(2)`."""
+comptime IORING_OP_READ: UInt8 = 22
+"""Read into a buffer, like `pread(2)`."""
+comptime IORING_OP_WRITE: UInt8 = 23
+"""Write from a buffer, like `pwrite(2)`."""
+comptime IORING_OP_FADVISE: UInt8 = 24
+"""Declare a file access pattern, like `posix_fadvise(2)`."""
+comptime IORING_OP_MADVISE: UInt8 = 25
+"""Declare a memory access pattern, like `madvise(2)`."""
+comptime IORING_OP_SEND: UInt8 = 26
+"""Send data, like `send(2)`."""
+comptime IORING_OP_RECV: UInt8 = 27
+"""Receive data, like `recv(2)`."""
+comptime IORING_OP_OPENAT2: UInt8 = 28
+"""Open a file, like `openat2(2)`."""
+comptime IORING_OP_EPOLL_CTL: UInt8 = 29
+"""Change an epoll interest list, like `epoll_ctl(2)`."""
+comptime IORING_OP_SPLICE: UInt8 = 30
+"""Move data between a pipe and a descriptor, like `splice(2)`."""
+comptime IORING_OP_PROVIDE_BUFFERS: UInt8 = 31
+"""Add buffers to a buffer group, for `IOSQE_BUFFER_SELECT`."""
+comptime IORING_OP_REMOVE_BUFFERS: UInt8 = 32
+"""Remove buffers from a buffer group."""
+comptime IORING_OP_TEE: UInt8 = 33
+"""Copy data between pipes without consuming it, like `tee(2)`."""
+comptime IORING_OP_SHUTDOWN: UInt8 = 34
+"""Shut down a socket, like `shutdown(2)`."""
+comptime IORING_OP_RENAMEAT: UInt8 = 35
+"""Rename a file, like `renameat2(2)`."""
+comptime IORING_OP_UNLINKAT: UInt8 = 36
+"""Remove a file or directory, like `unlinkat(2)`."""
+comptime IORING_OP_MKDIRAT: UInt8 = 37
+"""Create a directory, like `mkdirat(2)`."""
+comptime IORING_OP_SYMLINKAT: UInt8 = 38
+"""Create a symbolic link, like `symlinkat(2)`."""
+comptime IORING_OP_LINKAT: UInt8 = 39
+"""Create a hard link, like `linkat(2)`."""
+
+comptime IORING_FSYNC_DATASYNC: UInt32 = 1 << 0
+"""Sync like `fdatasync(2)`."""
+
+comptime IORING_TIMEOUT_ABS: UInt32 = 1 << 0
+"""The timeout is an absolute time, not a duration."""
+comptime IORING_TIMEOUT_UPDATE: UInt32 = 1 << 1
+"""Update the timeout instead of removing it, with
+`IORING_OP_TIMEOUT_REMOVE`."""
+comptime IORING_TIMEOUT_BOOTTIME: UInt32 = 1 << 2
+"""Measure the timeout on `CLOCK_BOOTTIME`."""
+comptime IORING_TIMEOUT_REALTIME: UInt32 = 1 << 3
+"""Measure the timeout on `CLOCK_REALTIME`."""
+comptime IORING_LINK_TIMEOUT_UPDATE: UInt32 = 1 << 4
+"""Update a linked timeout, with `IORING_OP_TIMEOUT_REMOVE`."""
+comptime IORING_TIMEOUT_CLOCK_MASK: UInt32 = (
+    IORING_TIMEOUT_BOOTTIME | IORING_TIMEOUT_REALTIME
+)
+"""The flags that pick the timeout's clock."""
+comptime IORING_TIMEOUT_UPDATE_MASK: UInt32 = (
+    IORING_TIMEOUT_UPDATE | IORING_LINK_TIMEOUT_UPDATE
+)
+"""The flags that make `IORING_OP_TIMEOUT_REMOVE` update a timeout."""
+
+comptime SPLICE_F_FD_IN_FIXED: UInt32 = 1 << 31
+"""`splice_fd_in` is an index into the fixed files."""
+
+# The poll command flags go in `len`, because `op_flags` holds the poll events.
+comptime IORING_POLL_ADD_MULTI: UInt32 = 1 << 0
+"""Keep reporting events until canceled, with `IORING_CQE_F_MORE` set on every
+completion but the last."""
+comptime IORING_POLL_UPDATE_EVENTS: UInt32 = 1 << 1
+"""Update a poll request's events, with `IORING_OP_POLL_REMOVE`."""
+comptime IORING_POLL_UPDATE_USER_DATA: UInt32 = 1 << 2
+"""Update a poll request's `user_data`, with `IORING_OP_POLL_REMOVE`."""
 
 # ===----------------------------------------------------------------------=== #
 # Ring setup
