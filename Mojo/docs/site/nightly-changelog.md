@@ -290,28 +290,34 @@ This version is still a work in progress.
   d.keep_if(keep_even)  # {"b": 2, "d": 4}
   ```
 
-- `assert_raises()` can now check the type of the raised error, and compare
-  the raised error with an expected value. `assert_raises[T]()` passes when
-  the block raises an error of type `T`. `assert_raises(error=...)` passes
-  when the block raises an `Equatable` error equal to the expected one. An
-  error that doesn't match propagates out of the `with` block:
+- `assert_raises()` can now check the type and the value of the raised
+  error. `assert_raises[T]()` passes when the block raises an error of type
+  `T`. `assert_raises(error=...)` passes when the block raises an `Equatable`
+  error equal to the expected one. `assert_raises(check=...)` passes when the
+  block raises an error of the type `check` takes, and `check` returns `True`
+  for it, so the error type doesn't need to be `Equatable`. An error that
+  doesn't match propagates out of the `with` block:
 
   ```mojo
   @fieldwise_init
   struct ParseError(Copyable, Equatable, Writable):
-      var message: String
+      var position: Int
 
   # Passes: the error type matches.
   with assert_raises[ParseError]():
-      raise ParseError("unexpected token")
+      raise ParseError(position=2)
 
   # Passes: the error type and value match.
-  with assert_raises(error=ParseError("unexpected token")):
-      raise ParseError("unexpected token")
+  with assert_raises(error=ParseError(position=2)):
+      raise ParseError(position=2)
+
+  # Passes: the error type matches and `check` returns `True`.
+  with assert_raises(check=lambda (e: ParseError) -> Bool: e.position == 2):
+      raise ParseError(position=2)
 
   # Fails: the error value differs, so the `ParseError` propagates.
-  with assert_raises(error=ParseError("unexpected token")):
-      raise ParseError("unexpected end of input")
+  with assert_raises(error=ParseError(position=2)):
+      raise ParseError(position=5)
   ```
 
 - The following types now use `snake_case` member names. The uppercase names

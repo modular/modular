@@ -370,10 +370,10 @@ def test_file_seek() raises:
         assert_equal(pos, 945)
         assert_equal(f.read(7), "rhoncus")
 
-        try:
+        with assert_raises(
+            check=lambda (e: IOError) -> Bool: e.kind() == .invalid_input
+        ):
             _ = f.seek(-12)
-        except e:
-            assert_equal(e.kind(), .invalid_input)
 
 
 def test_file_open_nodir() raises:
@@ -781,17 +781,20 @@ def test_file_invalid_mode() raises:
     """Test that invalid file mode strings raise proper error."""
     var temp_file = Path(gettempdir().value()) / "test_file_invalid_mode"
 
+    def is_invalid_input(e: IOError) -> Bool:
+        return e.kind() == .invalid_input
+
     # Test various invalid mode strings
-    with assert_raises(contains="invalid mode"):
+    with assert_raises(check=is_invalid_input):
         _ = open(temp_file, "x")
 
-    with assert_raises(contains="invalid mode"):
+    with assert_raises(check=is_invalid_input):
         _ = open(temp_file, "rb")
 
-    with assert_raises(contains="invalid mode"):
+    with assert_raises(check=is_invalid_input):
         _ = open(temp_file, "w+")
 
-    with assert_raises(contains="invalid mode"):
+    with assert_raises(check=is_invalid_input):
         _ = open(temp_file, "")
 
 
@@ -809,7 +812,9 @@ def test_file_read_nonexistent() raises:
         pass
 
     # Should raise error when file doesn't exist
-    with assert_raises(contains="No such file or directory"):
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .not_found
+    ):
         _ = open(nonexistent_file, "r")
 
 

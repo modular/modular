@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.ffi import c_int
-from std.io import IOError, IOErrorKind
+from std.io import IOError
 from std.sys._libc import FcntlCommands, FcntlFDFlags, fcntl
 from std.testing import (
     TestSuite,
@@ -164,16 +164,6 @@ def test_send_to_wrong_version_raises() raises:
         )
 
 
-def or_raise[
-    T: Movable & Deinitable
-](var o: Optional[T], error: Error) raises -> T:
-    # TODO(https://github.com/modular/modular/issues/7418): `match o^` with
-    # `case .some(var value)` destroys the value it moves out.
-    if not o:
-        raise error
-    return o.take()
-
-
 def start_connect(sock: Socket, addr: SocketAddr) raises:
     """Starts connecting `sock` to `addr` without waiting for the connection,
     which leaves it as a `connect` that a signal interrupts does."""
@@ -205,23 +195,18 @@ def test_finish_connect_raises_the_connect_error() raises:
     var addr = closed.socket.local_addr()
     var client = AutoClose(Socket(domain=AF_INET, type=SOCK_STREAM))
     start_connect(client.socket, addr)
-    var error: Optional[IOError] = None
-    try:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .connection_refused
+    ):
         client.socket.finish_connect(addr)
-    except e:
-        error = e^
-    var e = or_raise(error^, "the connect to a closed port succeeded")
-    assert_equal(e.kind(), .connection_refused)
 
 
 def test_non_ip_address_raises() raises:
     var sock = AutoClose(Socket(domain=AF_UNIX, type=SOCK_STREAM))
-    var kind = IOErrorKind.uncategorized
-    try:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .invalid_input
+    ):
         _ = sock.socket.local_addr()
-    except e:
-        kind = e.kind()
-    assert_equal(kind, .invalid_input)
 
 
 def test_option_round_trip() raises:

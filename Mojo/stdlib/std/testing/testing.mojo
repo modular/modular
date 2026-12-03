@@ -616,21 +616,23 @@ def assert_raises[
 
 @inline(.always)
 def assert_raises[
-    T: Movable & Deinitable & Equatable
+    E: Equatable, origin: ImmOrigin, //
 ](
-    *, var error: T, location: Optional[SourceLocation] = None
-) -> AssertRaisesWithError[T]:
+    *, ref[origin] error: E, location: Optional[SourceLocation] = None
+) -> AssertRaisesWithCheckedError[E, _ErrorEquals[E, origin]]:
     """Asserts that the `with` block raises an error equal to `error`.
 
-    The raised error must have type `T` and compare equal to `error`. Any other
-    error propagates out of the `with` block.
+    The raised error must have type `E` and compare equal to `error`. Any other
+    error propagates out of the `with` block. For an error type that isn't
+    `Equatable`, use `assert_raises(check=...)`.
 
     The check uses the block's static error type. A function declared with
-    plain `raises` raises `Error`, so an error of type `T` that it raises
+    plain `raises` raises `Error`, so an error of type `E` that it raises
     reaches the block as `Error` and doesn't match.
 
     Parameters:
-        T: The expected error type.
+        E: The expected error type.
+        origin: The origin of `error`.
 
     Args:
         error: The error the raised error must equal.
@@ -638,7 +640,7 @@ def assert_raises[
             (defaults to the call location).
 
     Returns:
-        An `AssertRaisesWithError` context manager.
+        An `AssertRaisesWithCheckedError` context manager.
 
     Examples:
 
@@ -647,13 +649,60 @@ def assert_raises[
 
     @fieldwise_init
     struct MyError(Copyable, Equatable, Writable):
-        var message: String
+        var code: Int
 
-    with assert_raises(error=MyError("something broke")):
-        raise MyError("something broke")
+    with assert_raises(error=MyError(42)):
+        raise MyError(42)
     ```
     """
-    return AssertRaisesWithError[T](error^, location.or_else(call_location()))
+    return assert_raises(
+        check=_ErrorEquals(error), location=location.or_else(call_location())
+    )
+
+
+@inline(.always)
+def assert_raises[
+    E: AnyType, F: def(E) -> Bool
+](
+    *, var check: F, location: Optional[SourceLocation] = None
+) -> AssertRaisesWithCheckedError[E, F]:
+    """Asserts that the `with` block raises an error that passes `check`.
+
+    The raised error must have type `E`, and `check` must return `True` for it.
+    Any other error propagates out of the `with` block. Use it to check the
+    fields of an error, including one whose type isn't `Equatable`.
+
+    The check uses the block's static error type. A function declared with
+    plain `raises` raises `Error`, so an error of type `E` that it raises
+    reaches the block as `Error` and doesn't match.
+
+    Parameters:
+        E: The expected error type, inferred from the argument type of `check`.
+        F: The type of `check`.
+
+    Args:
+        check: A function that returns `True` when the raised error is the
+            expected one.
+        location: The source location reported when the block doesn't raise
+            (defaults to the call location).
+
+    Returns:
+        An `AssertRaisesWithCheckedError` context manager.
+
+    Examples:
+
+    ```mojo
+    from std.testing import assert_raises
+
+    @fieldwise_init
+    struct MyError(Copyable, Writable):
+        var code: Int
+
+    with assert_raises(check=lambda (e: MyError) -> Bool: e.code == 42):
+        raise MyError(42)
+    ```
+    """
+    return {check^, location.or_else(call_location())}
 
 
 def _no_raise_error(location: SourceLocation) -> Error:
@@ -806,26 +855,28 @@ struct AssertRaisesWithType[T: AnyType]:
         return Self.T == CaughtError
 
 
-struct AssertRaisesWithError[T: Movable & Deinitable & Equatable]:
-    """Asserts that the `with` block raises an error equal to an expected one.
+struct AssertRaisesWithCheckedError[T: AnyType, F: def(T) -> Bool]:
+    """Asserts that the `with` block raises an error that passes a check.
 
-    Construct it with `assert_raises(error=...)`.
+    Construct it with `assert_raises(check=...)`.
 
     Parameters:
         T: The expected error type.
+        F: The type of the check function.
     """
 
-    var _error: Self.T
+    var _check: Self.F
     var _call_location: SourceLocation
 
-    def __init__(out self, var error: Self.T, location: SourceLocation):
-        """Constructs a context manager that matches a specific error value.
+    def __init__(out self, var check: Self.F, location: SourceLocation):
+        """Constructs a context manager that matches errors that pass `check`.
 
         Args:
-            error: The error the raised error must equal.
+            check: A function that returns `True` when the raised error is the
+                expected one.
             location: The location reported when the block doesn't raise.
         """
-        self._error = error^
+        self._check = check^
         self._call_location = location
 
     def __enter__(self):
@@ -841,7 +892,7 @@ struct AssertRaisesWithError[T: Movable & Deinitable & Equatable]:
         raise _no_raise_error(self._call_location)
 
     def __exit__[CaughtError: AnyType](self, error: CaughtError) -> Bool:
-        """Checks whether the error has type `T` and equals the expected error.
+        """Checks whether the error has type `T` and passes the check.
 
         Parameters:
             CaughtError: The error type.
@@ -850,10 +901,26 @@ struct AssertRaisesWithError[T: Movable & Deinitable & Equatable]:
             error: The error raised.
 
         Returns:
-            `True` if the error has type `T` and equals the expected error.
-            `False` lets the error propagate.
+            `True` if the error has type `T` and the check returns `True` for
+            it. `False` lets the error propagate.
         """
         comptime if Self.T == CaughtError:
-            return self._error == rebind[Self.T](error)
+            return self._check(rebind[Self.T](error))
         else:
             return False
+
+
+struct _ErrorEquals[E: Equatable, origin: ImmOrigin](def(E) -> Bool, Movable):
+    """Checks that an error equals the expected error it points to.
+
+    `assert_raises(error=...)` must name its check's type in its return type,
+    and a lambda's type has no name, so this struct stands in for one.
+    """
+
+    var _expected: Pointer[Self.E, Self.origin]
+
+    def __init__(out self, ref[Self.origin] expected: Self.E):
+        self._expected = Pointer(to=expected)
+
+    def __call__(self, error: Self.E) -> Bool:
+        return error == self._expected[]

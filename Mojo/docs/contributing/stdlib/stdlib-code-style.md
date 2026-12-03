@@ -392,8 +392,8 @@ message. A caller can't tell one failure from another without parsing that
 message, and a test can only match on its text.
 
 A typed error lets a caller handle each failure by its type and fields, and
-lets a test check it with `assert_raises[T]()` or `assert_raises(error=...)`
-(see [Testing](#testing)).
+lets a test check it with `assert_raises[T]()`, `assert_raises(error=...)` or
+`assert_raises(check=...)` (see [Testing](#testing)).
 
 Use plain `raises` only at the top level of a program, such as
 `def main() raises` and test functions.
@@ -577,6 +577,9 @@ Test a raising API with the typed `assert_raises` overloads:
 - `assert_raises(error=...)` also checks that the raised error equals an
   expected value. Use it when the error type is `Equatable` and its fields
   identify the failure.
+- `assert_raises(check=...)` also passes the raised error to a function that
+  returns whether it is the expected one. Use it when the error type isn't
+  `Equatable`, or when only some of its fields identify the failure.
 
 Avoid `assert_raises(contains=...)`. A message match breaks when someone
 rewords the message, and it passes when a different failure produces matching

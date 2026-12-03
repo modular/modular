@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.testing import TestSuite, assert_equal
+from std.testing import TestSuite, assert_equal, assert_raises
 from test_utils import MoveOnly
 
 
@@ -65,12 +65,10 @@ def test_fold_non_raising_folder_does_not_raise() raises:
 
 def test_fold_propagates_typed_error() raises:
     var nums = [1, -2, -3]
-    try:
+    with assert_raises(
+        check=lambda (e: NegativeElement) -> Bool: e.value == -2
+    ):
         _ = iter(nums).fold(0, add_non_negative)
-    except e:
-        assert_equal(e.value, -2)
-        return
-    raise Error("expected `fold` to raise")
 
 
 def main() raises:
