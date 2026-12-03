@@ -20,7 +20,9 @@ device.
 from typing import TYPE_CHECKING, Any
 
 from max import functional as F
+from max.nn._graph_ops import cp_merge_partials as _cp_merge_partials
 from max.nn._graph_ops import cp_merge_topk as _cp_merge_topk
+from max.nn._graph_ops import cp_pack_partials as _cp_pack_partials
 from max.nn._graph_ops import flare_mla_prefill_plan as _flare_mla_prefill_plan
 from max.nn._graph_ops import hisparse_gather_group as _hisparse_gather_group
 from max.nn._graph_ops import hisparse_resolve as _hisparse_resolve
@@ -104,6 +106,8 @@ mla_kpool_pool_store = F.functional(_mla_kpool_pool_store)
 mla_kpool_ring_close = F.functional(_mla_kpool_ring_close)
 mla_kpool_seed_tail = F.functional(_mla_kpool_seed_tail)
 cp_merge_topk = F.functional(_cp_merge_topk)
+cp_pack_partials = F.functional(_cp_pack_partials)
+cp_merge_partials = F.functional(_cp_merge_partials)
 indexer_k_norm_quant_store = F.functional(_indexer_k_norm_quant_store)
 indexer_k_quantize_store = F.functional(_indexer_k_quantize_store)
 indexer_q_rope_quantize = F.functional(_indexer_q_rope_quantize)
@@ -281,7 +285,9 @@ def kv_cache_row_bytes(kv_collection: "PagedCacheValues") -> int:
 
 
 __all__ = [
+    "cp_merge_partials",
     "cp_merge_topk",
+    "cp_pack_partials",
     "flare_mla_prefill_plan",
     "hisparse_gather_group",
     "hisparse_resolve",

@@ -113,6 +113,29 @@ modular_py_test(
     ],
 )
 
+# A decode step under decode context parallelism: the CP decode op, the
+# indexer's CP top-k, the DCP-group head shard and the packed all-to-all
+# merge, plus every DCP configuration this architecture refuses at boot.
+# Staged on virtual gfx950 devices, which is why it is its own target (a
+# process that has opened a real device cannot switch to virtual).
+modular_py_test(
+    name = "dsa_dcp_tests_cpu",
+    srcs = ["test_dsa_dcp.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+    ],
+)
+
 modular_py_test(
     name = "dsa_indexer_key_store_gate_tests_cpu",
     srcs = ["test_dsa_indexer_key_store_gate.py"],

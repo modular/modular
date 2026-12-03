@@ -5415,6 +5415,294 @@ def cp_merge_topk(
     return selection[0].tensor
 
 
+_CP_LSE_FLOOR = -1e30
+"""A finite stand-in for the ``-inf`` LSE of a rank with no keys, so the
+packed lanes stay finite and the rank's merge weight is exactly 0."""
+
+_CP_LN2 = math.log(2.0)
+"""The LSE is base 2; ``exp`` is not."""
+
+
+def _cp_pack_partials_unfused(
+    out: TensorValue, lse: TensorValue, dcp_size: int, lanes: int
+) -> TensorValue:
+    """The packing as graph ops, the CPU arm of :func:`cp_pack_partials`.
+
+    The reference the GPU kernel must match byte for byte: the LSE clamp,
+    the lane split, the head-minor row permute and the concat.
+    """
+    lse = ops.cast(lse, DType.float32)
+    lse = ops.max(
+        lse, ops.constant(_CP_LSE_FLOOR, DType.float32, device=lse.device)
+    )
+    tokens = out.shape[0]
+    heads, depth = int(out.shape[1]), int(out.shape[2])
+    h = heads // dcp_size
+    rows = ops.permute(
+        ops.reshape(out, [tokens, dcp_size, h, depth]), [0, 1, 3, 2]
+    )
+    if lanes == 1:
+        lane_tensors = [lse]
+    else:
+        lane_tensors = []
+        rest = lse
+        for _ in range(lanes):
+            lane = ops.cast(rest, out.dtype)
+            lane_tensors.append(lane)
+            rest = rest - ops.cast(lane, DType.float32)
+    packed = ops.concat(
+        [
+            rows,
+            *[
+                ops.reshape(lane, [tokens, dcp_size, 1, h])
+                for lane in lane_tensors
+            ],
+        ],
+        axis=2,
+    )
+    return ops.reshape(packed, [tokens, dcp_size, (depth + lanes) * h])
+
+
+def _cp_merge_partials_unfused(
+    received: TensorValue, heads: int, depth: int, dcp_size: int, lanes: int
+) -> TensorValue:
+    """The merge as graph ops, the CPU arm of :func:`cp_merge_partials`.
+
+    The reference the GPU kernel must match byte for byte: the lane sum,
+    the max-shift, the exp2 weights over their sum and the weighted output
+    sum, all in float32.
+    """
+    tokens = received.shape[0]
+    width = depth + lanes
+    split = ops.reshape(received, [tokens, dcp_size, width, heads])
+    outs = ops.cast(split[:, :, :depth, :], DType.float32)
+    lane_tensors = ops.cast(split[:, :, depth:, :], DType.float32)
+    lse = ops.sum(lane_tensors, axis=2)  # [T, dcp, 1, h]
+    # Max-shift before exponentiating.
+    peak = ops.max(lse, axis=1)  # [T, 1, 1, h]
+    weight = ops.exp((lse - peak) * _CP_LN2)
+    weight = weight / ops.sum(weight, axis=1)
+    merged = ops.squeeze(ops.sum(outs * weight, axis=1), 1)  # [T, D, h]
+    return ops.cast(ops.permute(merged, [0, 2, 1]), received.dtype)
+
+
+def cp_pack_partials(
+    out: TensorValue,
+    lse: TensorValue,
+    dcp_size: int,
+    lanes: int,
+) -> TensorValue:
+    """Packs one rank's partial attention and LSE per destination rank.
+
+    Under decode context parallelism every rank of a group attends all the
+    group's heads over its own keys; the group merges the ranks' partial
+    outputs by their log-sum-exp through one packed all-to-all. This packs
+    this rank's ``out`` ``[T, H, D]`` and per-head base-2 LSE ``lse``
+    ``[T, H]`` (float32) into ``[T, dcp_size, (D + lanes) * h]``, ``h = H /
+    dcp_size``: chunk ``r`` holds destination ``r``'s heads as ``[D +
+    lanes, h]`` rows, the output's ``D`` features and then the LSE lanes,
+    each row one value per head. A bfloat16 output carries each float32 LSE
+    as three bfloat16 lanes (``lanes = 3``), a float32 output as itself
+    (``lanes = 1``). An LSE of ``-inf`` (a rank with no keys) is clamped to
+    ``-1e30`` first, so the lanes stay finite and the rank's merge weight
+    is 0.
+
+    On the GPU this is one fused kernel; on the CPU it is the graph-op
+    chain above, which the kernel matches byte for byte.
+
+    Args:
+        out: The partial attention output, ``[T, H, D]``, bfloat16 or
+            float32.
+        lse: The per-head base-2 LSE, ``[T, H]``, float32, on ``out``'s
+            device.
+        dcp_size: Ranks in the decode context-parallel group.
+        lanes: LSE lanes per head: 3 beside a bfloat16 output, 1 beside a
+            float32 one.
+
+    Returns:
+        The packed partials, ``[T, dcp_size, (D + lanes) * h]`` in
+        ``out``'s dtype.
+
+    Raises:
+        ValueError: If a shape, dtype or device disagrees, ``dcp_size``
+            does not divide the heads, or ``lanes`` is not 1 or 3.
+    """
+    _validate_argument_tensor("out", out, rank=3)
+    _validate_argument_tensor(
+        "lse", lse, dtype=DType.float32, rank=2, device=out.device
+    )
+    # The rows are a served graph's symbolic `total_seq_len` and the heads are
+    # static, so the two leading extents are compared as dims.
+    if lse.shape[0] != out.shape[0] or lse.shape[1] != out.shape[1]:
+        raise ValueError(
+            "lse must hold one value a head for out's rows and heads:"
+            f" out is {out.shape[0]}x{out.shape[1]}, lse is"
+            f" {lse.shape[0]}x{lse.shape[1]}"
+        )
+    if out.dtype not in (DType.bfloat16, DType.float32):
+        raise ValueError(
+            f"the packed partials are bfloat16 or float32, got {out.dtype}"
+        )
+    if dcp_size < 1:
+        raise ValueError(f"dcp_size must be positive, got {dcp_size}")
+    if lanes not in (1, 3):
+        raise ValueError(f"lanes must be 1 or 3, got {lanes}")
+    heads, depth = int(out.shape[1]), int(out.shape[2])
+    if heads % dcp_size:
+        raise ValueError(
+            f"dcp_size must divide out's {heads} heads, got {dcp_size}"
+        )
+    if out.device == DeviceRef.CPU():
+        return _cp_pack_partials_unfused(out, lse, dcp_size, lanes)
+    h = heads // dcp_size
+    results = ops.custom(
+        "attention.mla.cp_pack_partials",
+        device=out.device,
+        values=[out, lse],
+        out_types=[
+            TensorType(
+                dtype=out.dtype,
+                shape=(out.shape[0], dcp_size, (depth + lanes) * h),
+                device=out.device,
+            )
+        ],
+        parameters={
+            "dcp_size": dcp_size,
+            "lanes": lanes,
+            "dtype": out.dtype,
+        },
+    )
+    return results[0].tensor
+
+
+def cp_merge_partials(
+    received: TensorValue,
+    heads: int,
+    depth: int,
+    dcp_size: int,
+    lanes: int,
+    output_gate: TensorValue | None = None,
+) -> TensorValue:
+    """Merges the packed partials a rank received for its own heads.
+
+    ``received`` is ``[T, dcp_size, (D + lanes) * h]``: chunk ``s`` holds
+    source rank ``s``'s ``[D + lanes, h]`` partials for this rank's ``h``
+    heads, as :func:`cp_pack_partials` packed them. Returns ``[T, h, D]``:
+    the log-sum-exp weighted sum of the chunks -- sum each chunk's LSE
+    lanes in float32, take the peak LSE over the ranks, weight each rank by
+    ``exp2(lse - peak)`` over their sum, and sum the weighted outputs in
+    float32 before the one cast to the output dtype.
+
+    On the GPU this is one fused kernel; on the CPU it is the graph-op
+    chain above, which the kernel matches byte for byte.
+
+    Args:
+        received: The received packed partials, ``[T, dcp_size, (D +
+            lanes) * h]``, bfloat16 or float32.
+        heads: This rank's heads ``h``, the merged output's head count.
+        depth: The output's feature width ``D``.
+        dcp_size: Ranks in the decode context-parallel group.
+        lanes: LSE lanes per head: 3 beside a bfloat16 output, 1 beside a
+            float32 one.
+        output_gate: The per-token output gate, `[T, h * D]` in
+            ``received``'s dtype, in any row stride -- or the wider row it is
+            the last ``h * D`` columns of, which is the contiguous form the
+            layer's fused input projection already has, so no copy of a
+            column slice has to run ahead of this op. Beside it the merge
+            also scales its output by ``sigmoid(output_gate)``, as
+            ``merged * sigmoid(output_gate)`` would, so the caller needs no
+            second pass over the ``[T, h, D]`` output. The arithmetic is the
+            same one, so the gated merge is byte-identical to the product.
+
+    Returns:
+        The merged output, ``[T, heads, depth]`` in ``received``'s dtype.
+
+    Raises:
+        ValueError: If a shape, dtype or device disagrees, or ``lanes`` is
+            not 1 or 3.
+    """
+    _validate_argument_tensor("received", received, rank=3)
+    if received.dtype not in (DType.bfloat16, DType.float32):
+        raise ValueError(
+            f"the packed partials are bfloat16 or float32, got {received.dtype}"
+        )
+    if dcp_size < 1:
+        raise ValueError(f"dcp_size must be positive, got {dcp_size}")
+    if lanes not in (1, 3):
+        raise ValueError(f"lanes must be 1 or 3, got {lanes}")
+    if heads < 1 or depth < 1:
+        raise ValueError(
+            f"heads and depth must be positive, got {heads} and {depth}"
+        )
+    if (
+        int(received.shape[1]) != dcp_size
+        or int(received.shape[2]) != (depth + lanes) * heads
+    ):
+        raise ValueError(
+            f"received must be [T, {dcp_size}, {(depth + lanes) * heads}],"
+            f" got {received.shape}"
+        )
+    if output_gate is not None:
+        _validate_argument_tensor("output_gate", output_gate, rank=2)
+        # A served ragged decode graph's row extent is the symbolic
+        # `total_seq_len`, so the two rows are compared as dims: reading
+        # either as an int fails the graph build.
+        if (
+            output_gate.shape[0] != received.shape[0]
+            or int(output_gate.shape[1]) < heads * depth
+        ):
+            raise ValueError(
+                f"output_gate must be [T, {heads * depth}] or a wider row it"
+                f" ends, got {output_gate.shape}"
+            )
+        if output_gate.dtype != received.dtype:
+            raise ValueError(
+                "output_gate must share the output dtype, got"
+                f" {output_gate.dtype} and {received.dtype}"
+            )
+        if output_gate.device != received.device:
+            raise ValueError(
+                "output_gate must be on the output's device, got"
+                f" {output_gate.device} and {received.device}"
+            )
+    if received.device == DeviceRef.CPU():
+        merged = _cp_merge_partials_unfused(
+            received, heads, depth, dcp_size, lanes
+        )
+        if output_gate is None:
+            return merged
+        # The chain's arithmetic, in the chain's order: the merged output in
+        # its own dtype, times the gate's sigmoid. The gate is the operand's
+        # row suffix when it is wider than the gate.
+        gate = output_gate[:, int(output_gate.shape[1]) - heads * depth :]
+        flat = ops.reshape(merged, [merged.shape[0], heads * depth])
+        return ops.reshape(flat * ops.sigmoid(gate), merged.shape)
+    results = ops.custom(
+        "attention.mla.cp_merge_partials",
+        device=received.device,
+        # The kernel reads the gate only beside `has_output_gate`; the merge's
+        # own input stands in for it otherwise, and costs nothing.
+        values=[
+            received,
+            received if output_gate is None else output_gate,
+        ],
+        out_types=[
+            TensorType(
+                dtype=received.dtype,
+                shape=(received.shape[0], heads, depth),
+                device=received.device,
+            )
+        ],
+        parameters={
+            "dcp_size": dcp_size,
+            "lanes": lanes,
+            "dtype": received.dtype,
+            "has_output_gate": output_gate is not None,
+        },
+    )
+    return results[0].tensor
+
+
 def mla_kpool_compress(
     k: TensorValue,
     gate: TensorValue,

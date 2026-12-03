@@ -145,13 +145,20 @@ def test_both_attention_leaves_record_the_context_parallel_split() -> None:
 
     The indexer scores the keys of the positions its own leaf holds, so a
     leaf that held every position while the latent held half would select
-    rows the attention cannot read.
+    rows the attention cannot read. The artifact's page stays one device's
+    (the tree is built at one page, one slot a token per rank), and the engine
+    derives the scheduler page the group schedules in from it and the split.
     """
-    records = _records()
+    layout = pipeline_kv_cache(_tree())
+    assert layout.page_size == 128
+    records = {cache.name: cache for cache in layout.caches}
     for name in (ATTN_CACHE_KEY, INDEXER_CACHE_KEY):
-        split = records[name].context_parallel
+        cache = records[name]
+        assert isinstance(cache, MLAKVCache), name
+        split = cache.context_parallel
         assert split is not None, name
         assert (split.degree, split.interleave) == (_DCP_DEGREE, 128)
+        assert cache.slots_per_page == 128
 
 
 def test_a_dense_tree_records_no_indexer() -> None:

@@ -43,13 +43,11 @@ across groups and replicated within one, is ``Unknown`` on the model mesh.
 
 from __future__ import annotations
 
-import math
-
 from max import functional as F
 from max.driver import Device
 from max.dtype import DType
 from max.nn.common_layers.mesh_axis import DCP, TP, dcp_axis
-from max.nn.kernels import cp_merge_topk
+from max.nn.kernels import cp_merge_partials, cp_merge_topk, cp_pack_partials
 from max.tensor import Tensor
 from max.tensor.sharding import (
     DeviceMapping,
@@ -59,12 +57,6 @@ from max.tensor.sharding import (
     Unknown,
 )
 from max.tensor.sharding.action import PerShard
-
-_LN2 = math.log(2.0)
-# A finite stand-in for the ``-inf`` LSE of a rank with no keys. Weights stay
-# exactly 0 next to any real LSE, and a row no rank has keys for merges to 0
-# instead of NaN (``-inf - -inf``).
-_LSE_FLOOR = -1e30
 
 PCP_MIN_ROWS_PER_REQUEST = 8
 """A step takes the PCP path when its rows average more than this per
@@ -325,7 +317,12 @@ def split_selection(selection: Tensor, width: int) -> tuple[Tensor, Tensor]:
     return F.call_on_mesh(_unpack_selection, selection.mesh)(selection, width)
 
 
-def combine_partial_attention(out: Tensor, lse: Tensor, dcp: int) -> Tensor:
+def combine_partial_attention(
+    out: Tensor,
+    lse: Tensor,
+    dcp: int,
+    output_gate: Tensor | None = None,
+) -> Tensor:
     """Merges each rank's partial attention and returns its own heads.
 
     Every rank attended all ``H`` heads of its DCP group over its own keys,
@@ -343,6 +340,11 @@ def combine_partial_attention(out: Tensor, lse: Tensor, dcp: int) -> Tensor:
             (:func:`dcp_group_heads`).
         lse: Each rank's base-2 log-sum-exp per token and head, ``[T, H]``.
         dcp: The DCP group size, a divisor of the ``tp`` axis's size.
+        output_gate: The layer's per-token output gate logits over this
+            rank's heads, ``[T, H / dcp * D]``, in any row stride. Beside it
+            the merge also scales its output by ``sigmoid(output_gate)``, in
+            the merge kernel, so the caller applies no
+            ``attn * sigmoid(gate)`` of its own.
 
     Returns:
         The merged output on ``out``'s mesh, sharded over its head axis
@@ -353,12 +355,15 @@ def combine_partial_attention(out: Tensor, lse: Tensor, dcp: int) -> Tensor:
     """
     mesh = out.mesh
     view = dcp_view(mesh, dcp)
-    merged = _combine_a2a(to_dcp_mesh(out, view), to_dcp_mesh(lse, view), dcp)
+    gate = None if output_gate is None else to_dcp_mesh(output_gate, view)
+    merged = _combine_a2a(
+        to_dcp_mesh(out, view), to_dcp_mesh(lse, view), dcp, gate
+    )
     return to_dcp_mesh(merged, mesh)
 
 
-def _lse_lanes(lse: Tensor, dtype: DType) -> list[Tensor]:
-    """Encodes a float32 LSE exactly as ``dtype`` lanes beside the output.
+def _lse_lanes(dtype: DType) -> int:
+    """The LSE lanes beside an output of ``dtype``: 3 for bfloat16, 1 for f32.
 
     The graph has no bitcast, so a bfloat16 output carries each LSE as three
     bfloat16 lanes, ``hi + mid + lo``: each lane takes the next 8 of
@@ -367,18 +372,12 @@ def _lse_lanes(lse: Tensor, dtype: DType) -> list[Tensor]:
     carries it as itself.
     """
     if dtype == DType.float32:
-        return [lse]
+        return 1
     if dtype != DType.bfloat16:
         raise NotImplementedError(
             f"the a2a DCP merge packs bfloat16 or float32 outputs, got {dtype}"
         )
-    lanes = []
-    rest = lse
-    for _ in range(3):
-        lane = F.cast(rest, dtype)
-        lanes.append(lane)
-        rest = rest - F.cast(lane, DType.float32)
-    return lanes
+    return 3
 
 
 def _pack_partials(out: Tensor, lse: Tensor, dcp: int) -> Tensor:
@@ -390,54 +389,36 @@ def _pack_partials(out: Tensor, lse: Tensor, dcp: int) -> Tensor:
     (:func:`_lse_lanes`), each row one value per head. Splitting axis 1
     gives each destination its heads' partials in one piece.
 
-    Head-minor rows keep the pack a concat of whole rows: the output moves
+    Head-minor rows keep the pack a copy of whole rows: the output moves
     as row vectors and each lane is one more row. Appending 1-wide lanes to
     every head's 512-wide row instead left the concat one element per
     thread: 19 us per layer at batch 64 on B200.
     """
-    lse = F.cast(lse, DType.float32)
-    # A rank with no keys returns a -inf LSE and zero output; the floor gives
-    # it weight 0, or an equal share of zeros when no rank has keys, and
-    # keeps the lane split finite.
-    lse = F.max(lse, F.constant(_LSE_FLOOR, DType.float32, device=lse.device))
-    tokens = out.shape[0]
-    heads, depth = int(out.shape[1]), int(out.shape[2])
-    h = heads // dcp
-    rows = F.permute(F.reshape(out, [tokens, dcp, h, depth]), [0, 1, 3, 2])
-    lanes = [
-        F.reshape(lane, [tokens, dcp, 1, h])
-        for lane in _lse_lanes(lse, out.dtype)
-    ]
-    packed = F.concat([rows, *lanes], axis=2)
-    return F.reshape(packed, [tokens, dcp, (depth + len(lanes)) * h])
+    return cp_pack_partials(out, lse, dcp, _lse_lanes(out.dtype))
 
 
-def _merge_received(received: Tensor, partial: Tensor, dcp: int) -> Tensor:
+def _merge_received(
+    received: Tensor, partial: Tensor, dcp: int, gate: Tensor | None = None
+) -> Tensor:
     """Merges the ``dcp`` partials of this rank's heads.
 
     ``received`` is ``[T, dcp, (D + lanes) * h]``: chunk ``s`` holds source
     rank ``s``'s ``[D + lanes, h]`` partials for this rank's ``h = H / dcp``
     heads (:func:`_pack_partials`). ``partial`` is this rank's own
-    ``[T, H, D]`` output, for ``H``, ``D`` and the dtype. Returns
+    ``[T, H, D]`` output, for ``H``, ``D`` and the dtype. ``gate`` is the
+    optional ``[T, h * D]`` output gate the merge applies. Returns
     ``[T, h, D]``.
     """
-    tokens = received.shape[0]
     depth = int(partial.shape[2])
     heads = int(partial.shape[1]) // dcp
-    width = int(received.shape[2]) // heads
-    split = F.reshape(received, [tokens, dcp, width, heads])
-    outs = F.cast(split[:, :, :depth, :], DType.float32)
-    lanes = F.cast(split[:, :, depth:, :], DType.float32)
-    lse = F.sum(lanes, axis=2)  # [T, dcp, 1, h]
-    # Max-shift before exponentiating.
-    peak = F.max(lse, axis=1)  # [T, 1, 1, h]
-    weight = F.exp((lse - peak) * _LN2)
-    weight = weight / F.sum(weight, axis=1)
-    merged = F.squeeze(F.sum(outs * weight, axis=1), 1)  # [T, D, h]
-    return F.cast(F.permute(merged, [0, 2, 1]), partial.dtype)
+    return cp_merge_partials(
+        received, heads, depth, dcp, _lse_lanes(partial.dtype), gate
+    )
 
 
-def _combine_a2a(out: Tensor, lse: Tensor, dcp: int) -> Tensor:
+def _combine_a2a(
+    out: Tensor, lse: Tensor, dcp: int, gate: Tensor | None = None
+) -> Tensor:
     """Merges by one packed all-to-all, as vLLM's and SGLang's a2a do.
 
     ``out`` and ``lse`` are on a DCP view (:func:`dcp_view`). Each rank
@@ -447,6 +428,9 @@ def _combine_a2a(out: Tensor, lse: Tensor, dcp: int) -> Tensor:
     the group's heads ``[j * H / dcp, (j + 1) * H / dcp)``, and merges them
     locally (:func:`_merge_received`). One collective per layer, where an
     LSE all-gather plus an output reduce-scatter would take two.
+
+    ``gate``, beside it, is the ``[T, h * D]`` output gate the merge applies
+    on the way out.
     """
     mesh = out.mesh
     axis = dcp_axis(mesh)
@@ -472,11 +456,19 @@ def _combine_a2a(out: Tensor, lse: Tensor, dcp: int) -> Tensor:
             for i, p in enumerate(out.placements)
         ),
     )
+    if gate is None:
+        return F.call_on_mesh(
+            lambda received, partial: _merge_received(received, partial, dcp),
+            mesh,
+            out_specs=merged,
+        )(received, out)
     return F.call_on_mesh(
-        lambda received, partial: _merge_received(received, partial, dcp),
+        lambda received, partial, gate: _merge_received(
+            received, partial, dcp, gate
+        ),
         mesh,
         out_specs=merged,
-    )(received, out)
+    )(received, out, gate)
 
 
 def gather_topk_scores(scores: Tensor, dcp: int) -> Tensor:

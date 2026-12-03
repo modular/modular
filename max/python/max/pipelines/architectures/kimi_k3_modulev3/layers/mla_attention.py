@@ -640,7 +640,10 @@ def _require_mla_cache_field(value: Tensor | None, name: str) -> Tensor:
 
 
 def tensor_parallel_mla_attention(
-    layer: KimiK3MLAAttention, mesh: DeviceMesh
+    layer: KimiK3MLAAttention,
+    mesh: DeviceMesh,
+    *,
+    projection_mapping: NamedMapping | None = None,
 ) -> KimiK3MLAAttention:
     """Shards an MLA layer by head along the ``tp`` mesh axis.
 
@@ -650,6 +653,16 @@ def tensor_parallel_mla_attention(
     output dim, and ``o_proj`` is sharded on its input dim, so the caller
     must allreduce the output. The head-sharded output gate joins the
     latent projections in one GEMM (``input_projections``).
+
+    Args:
+        layer: The layer to shard in place.
+        mesh: The model mesh.
+        projection_mapping: Where ``q_b_proj`` and ``kv_b_proj`` shard, when
+            that is not the model mesh's ``tp`` axis: under decode context
+            parallelism with a replicated query they shard by DCP group on
+            the mesh's DCP view (see :func:`tensor_parallel_dsa_attention`).
+            The gate and ``o_proj`` always follow the model mesh's ``tp``
+            axis, since the merge hands each rank back its own of those.
     """
     tp_size = mesh.axis_size(TP)
     if tp_size == 1:
@@ -658,7 +671,8 @@ def tensor_parallel_mla_attention(
 
     row_mapping = NamedMapping(mesh, (TP, None))
     layer.g_proj.weight = layer.g_proj.weight.to(row_mapping)
-    layer.q_b_proj.weight = layer.q_b_proj.weight.to(row_mapping)
-    layer.kv_b_proj.weight = layer.kv_b_proj.weight.to(row_mapping)
+    head_mapping = projection_mapping or row_mapping
+    layer.q_b_proj.weight = layer.q_b_proj.weight.to(head_mapping)
+    layer.kv_b_proj.weight = layer.kv_b_proj.weight.to(head_mapping)
     layer.o_proj.weight = layer.o_proj.weight.to(NamedMapping(mesh, (None, TP)))
     return layer

@@ -45,17 +45,29 @@ on top of any defect -- compare decode steps, where both engines select.
 
 from __future__ import annotations
 
+import logging
+import os
+
 from max import functional as F
-from max.driver import CPU
+from max.driver import CPU, accelerator_architecture_name, accelerator_count
 from max.dtype import DType
 from max.nn.attention_mask import MHAMaskVariant
+from max.nn.common_layers.context_parallel import (
+    combine_partial_attention,
+    dcp_group_heads,
+    dcp_ranks,
+    dcp_view,
+    split_selection,
+    to_dcp_mesh,
+)
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.mesh_axis import TP
 from max.nn.common_layers.multi_latent_attention import MLAPrefillMetadata
-from max.nn.kernels import mla_decode_graph
+from max.nn.kernels import mla_decode_graph, mla_decode_graph_cp
 from max.nn.kv_cache import KVCacheParams, MLAKVCacheParams
 from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMesh
+from max.tensor.sharding import DeviceMesh, NamedMapping
 
 from ...deepseekV3_2.layers.sparse_mla import sparse_selection_width
 from ...deepseekV3_2_modulev3.layers.indexer import Indexer
@@ -63,11 +75,55 @@ from ...deepseekV3_2_modulev3.layers.sparse_mla import (
     _sparse_prefill_head_count_supported,
 )
 from .mla_attention import (
+    _FUSED_MLA_GATE_ARCH,
     _KIMI_QKV_A_LAYERNORM_EPS,
     KimiK3MLAAttention,
+    _folds_output_gate,
     _require_mla_cache_field,
     tensor_parallel_mla_attention,
 )
+
+_FOLDS_CP_OUTPUT_GATE = (
+    os.environ.get("MAX_KIMI_K3_FOLD_CP_OUTPUT_GATE", "1") != "0"
+)
+"""Whether the DCP merge applies the layer's output gate.
+
+On by default, where the target and the merge kernel support it: the fold is
+one launch per layer saved, and the decode step it lands in is the one place
+it shows up. ``MAX_KIMI_K3_FOLD_CP_OUTPUT_GATE=0`` opts out.
+"""
+
+logger = logging.getLogger(__name__)
+
+_SAID_WHY_THE_GATE_FOLD_FELL_BACK = False
+"""Whether this process has already reported a gate fold that did not arm."""
+
+
+def _say_why_the_gate_fold_fell_back() -> None:
+    """Reports, once per process, why the DCP merge is not folding the gate.
+
+    The fold is on by default, and a process whose accelerator is not the
+    validated target runs the gate's own ``sigmoid`` pass instead, the launch
+    the fold was meant to remove. Say so once, with what the process saw, so
+    the box's log answers what the trace shows.
+    """
+    global _SAID_WHY_THE_GATE_FOLD_FELL_BACK
+    if _SAID_WHY_THE_GATE_FOLD_FELL_BACK:
+        return
+    _SAID_WHY_THE_GATE_FOLD_FELL_BACK = True
+    seen = (
+        accelerator_architecture_name()
+        if accelerator_count() > 0
+        else "no accelerator"
+    )
+    logger.warning(
+        "MAX_KIMI_K3_FOLD_CP_OUTPUT_GATE asks the DCP merge to apply the"
+        " output gate, but it cannot arm: the fold is enabled on %s only and"
+        " this process sees %s. Every layer runs the gate's own sigmoid pass"
+        " instead.",
+        _FUSED_MLA_GATE_ARCH,
+        seen,
+    )
 
 
 class KimiK3DSAAttention(KimiK3MLAAttention):
@@ -95,6 +151,9 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
         index_topk: int,
         index_rope_dim: int,
         indexer_quant_config: QuantConfig | None,
+        dcp_size: int = 1,
+        dcp_interleave: int = 1,
+        dcp_q_replicate: bool = True,
     ) -> None:
         """Builds the gated DSA layer.
 
@@ -137,13 +196,28 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
                 indexer dynamically quantizes its own query and keys to FP8 in
                 128-element blocks; the config only decides whether its
                 weights are FP8 too.
+            dcp_size: Decode context-parallel group size: attention ranks
+                that split each request's cache positions (1 = off). Every
+                rank of a group then attends all its replica's heads over
+                its own share of the keys and the partial results merge by
+                their log-sum-exp. See
+                :meth:`~.dsa_attention.KimiK3DSAAttention.forward_sparse_latent_ragged`.
+            dcp_interleave: Consecutive positions a rank owns before the next
+                rank's turn: 1 stripes tokens, the page size stripes whole
+                pages.
+            dcp_q_replicate: Whether every rank computes all its group's
+                query heads itself. Only ``True`` is implemented -- see
+                :meth:`_check_dcp`.
 
         Raises:
             ValueError: If the layer has no cache parameters to serve over, or
                 if ``kv_params`` describes a dense MLA cache (its sparse
-                dispatch fields unset).
+                dispatch fields unset), or if a DCP layer's cache does not
+                shard positions the way this layer attends them.
             NotImplementedError: If the MLA head count is one the sparse MLA
-                *prefill* kernel binds -- see :meth:`_reject_prefill_arm`.
+                *prefill* kernel binds -- see :meth:`_reject_prefill_arm` -- or
+                if DCP asks for the one query layout this layer does not
+                build.
         """
         super().__init__(
             hidden_size=hidden_size,
@@ -188,6 +262,7 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
                 " config does."
             )
         self._reject_prefill_arm(kv_params)
+        self._check_dcp(kv_params, dcp_size, dcp_interleave, dcp_q_replicate)
 
         self.indexer = Indexer(
             dim=hidden_size,
@@ -201,7 +276,64 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
             # projection dtype; DeepSeek-V3.2 and GLM-5.x keep that product
             # in float32.
             index_weights_in_projection_dtype=True,
+            # Under DCP each rank stores the indexer keys of the positions it
+            # owns and scores only those, then the group merges the top-k.
+            dcp_size=dcp_size,
+            dcp_interleave=dcp_interleave,
         )
+
+    def _check_dcp(
+        self,
+        kv_params: KVCacheParams,
+        dcp_size: int,
+        dcp_interleave: int,
+        dcp_q_replicate: bool,
+    ) -> None:
+        """Records this layer's decode context-parallel geometry, or refuses it.
+
+        The layer and its cache must agree about the split: a rank that
+        attends only its own positions while the cache stores every position
+        would silently attend each key ``dcp_size`` times over in the wrong
+        slots, so the leaf's own ``context_parallel`` is checked against what
+        the layer was built with rather than trusted to match.
+
+        Raises:
+            ValueError: If the degree is not positive, if the cache does not
+                shard positions by the same degree and interleave, or if the
+                interleave does not divide the cache's page size.
+            NotImplementedError: If DCP asks for a gathered (not replicated)
+                query, which this layer does not build.
+        """
+        if dcp_size < 1:
+            raise ValueError(f"dcp_size must be positive (got {dcp_size}).")
+        self.dcp_size = dcp_size
+        self.dcp_interleave = dcp_interleave
+        self.dcp_q_replicate = dcp_q_replicate
+        if dcp_size == 1:
+            return
+        if not dcp_q_replicate:
+            raise NotImplementedError(
+                "Kimi K3.1's gated DSA layer builds the replicated-query"
+                " decode context-parallel path only (dcp_q_replicate=True):"
+                " a gathered query needs the absorbed latent query the"
+                " non-replicated arm forms, which this layer does not build."
+            )
+        leaf = kv_params.context_parallel
+        if leaf is None or (
+            leaf.degree != dcp_size or leaf.interleave != dcp_interleave
+        ):
+            raise ValueError(
+                "Kimi K3.1's gated DSA layer attends its own positions when"
+                f" dcp_size={dcp_size} with interleave {dcp_interleave}, but"
+                f" its MLA cache leaf carries context_parallel={leaf}. Build"
+                " the cache tree with the same DCP degree and interleave."
+            )
+        if kv_params.page_size % dcp_interleave:
+            raise ValueError(
+                f"dcp_interleave={dcp_interleave} must divide the MLA cache's"
+                f" page size ({kv_params.page_size}): a logical page then"
+                " lands in one physical page on every rank."
+            )
 
     def _reject_prefill_arm(self, kv_params: KVCacheParams) -> None:
         """Refuses a head count that would route prefill to the combined op.
@@ -316,13 +448,25 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
         layer_idx = F.constant(self.layer_idx, DType.uint32, device=CPU())
         # `kv` stays UNNORMALIZED, as on K3's dense path: the kernel
         # normalizes the latent half in place in the cache after storing it.
-        q_a, kv, gate_pre, _fused = self.input_projections(x)
+        q_a, kv, gate_pre, fused = self.input_projections(x)
+        fuse_output_gate = self._folds_cp_output_gate()
 
         q_lat = self.q_a_layernorm(q_a)
-        query = F.reshape(
-            self.q_b_proj(q_lat),
-            [total_seq_len, self.num_heads, self.q_head_dim],
+        # Under decode context parallelism with a replicated query, ``q_b``
+        # shards by DCP group on the mesh's DCP view, where each device
+        # computes its group's heads; back on the model mesh they are
+        # ``Unknown`` unless one group spans TP. Without DCP the projection's
+        # mesh is the model mesh, so both moves are no-ops.
+        q_b_mesh = self.q_b_proj.weight.mesh
+        query = to_dcp_mesh(
+            self.q_b_proj(to_dcp_mesh(q_lat, q_b_mesh)), q_lat.mesh
         )
+        num_heads = self.num_heads
+        if self.dcp_size > 1:
+            num_heads = dcp_group_heads(
+                query.mesh, self.num_heads, self.dcp_size
+            )
+        query = F.reshape(query, [total_seq_len, num_heads, self.q_head_dim])
 
         # The indexer runs first -- it scores this step's keys too, which it
         # writes to its own cache -- and hands the attention the rows to read.
@@ -343,6 +487,24 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
 
         kv_b = self.kv_b_by_head()
         nope = self.qk_nope_head_dim
+        if self.dcp_size > 1:
+            attn = self._dcp_attention(
+                query=query,
+                kv=kv,
+                kv_collection=kv_collection,
+                input_row_offsets=input_row_offsets,
+                freqs_cis=freqs_cis,
+                layer_idx=layer_idx,
+                selection=selection,
+                kv_b=kv_b,
+                # Folded by the DCP merge on the accelerators that do; see
+                # `_folds_cp_output_gate` for why the operand is the whole
+                # fused projection rather than the gate's column slice of it.
+                output_gate=fused if fuse_output_gate else None,
+            )
+            return self.gate_and_project(
+                attn, gate_pre, gate_folded=fuse_output_gate
+            )
         selection_width = sparse_selection_width(
             self.kv_params, self.index_topk
         )
@@ -390,6 +552,133 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
         )
         return self.gate_and_project(attn, gate_pre)
 
+    def _folds_cp_output_gate(self) -> bool:
+        """Whether the DCP merge applies this layer's output gate.
+
+        The merge kernel's fold is target-generic; only gfx950 enables it
+        because that is where it is validated and measured, as the MLA
+        kernel's own gate fold is (:func:`~.mla_attention._folds_output_gate`).
+        Beside it the layer runs no ``attn * sigmoid(gate)`` of its own, and
+        saves that launch per layer per step -- the gate is one
+        ``[total_seq_len, heads * v_head_dim]`` elementwise pass.
+
+        The gate operand is the fused input projection itself, not the
+        gate's column slice of it: the slice is a strided view, and codegen
+        materializes it in a copy kernel ahead of the merge, a launch that
+        cancels the sigmoid this saves. The kernel reads the projection's
+        row suffix -- its last ``h * D`` columns -- so the contiguous
+        operand needs no copy.
+
+        Only decode context parallelism folds it: the merged output is the
+        first point where this rank holds exactly its own heads' gate
+        columns, the shape the gate operand has.
+
+        Returns:
+            Whether the DCP branch folds the gate into the merge.
+        """
+        if not (_FOLDS_CP_OUTPUT_GATE and self.dcp_size > 1):
+            return False
+        if not _folds_output_gate():
+            _say_why_the_gate_fold_fell_back()
+            return False
+        return True
+
+    def _dcp_attention(
+        self,
+        *,
+        query: Tensor,
+        kv: Tensor,
+        kv_collection: PagedCacheValues,
+        input_row_offsets: Tensor,
+        freqs_cis: Tensor,
+        layer_idx: Tensor,
+        selection: Tensor,
+        kv_b: Tensor,
+        output_gate: Tensor | None = None,
+    ) -> Tensor:
+        """Attends this rank's share of the selected keys and merges the group.
+
+        Each rank of a DCP group holds only its own positions of the latent
+        cache (the fused store in the op keeps that true) and of the indexer's
+        K cache (the indexer's own stores), and ``selection`` packs the rows
+        this rank owns of the group-wide top-k with their count, so the split
+        here is what makes the selection exact.
+
+        The attention itself is K3's decode op with the CP latent store and,
+        per head, the same ``q_nope @ w_uk`` absorption and ``w_uv``
+        projection: every rank attends all of its group's heads over its own
+        rows and returns partial outputs with their per-head log-sum-exp, which
+        :func:`~max.nn.common_layers.context_parallel.combine_partial_attention`
+        merges in one packed all-to-all. The merge leaves each rank its
+        tensor-parallel heads, exactly the heads its ``o_proj`` rows cover, so
+        the layer's allreduce and output gate are unchanged.
+
+        Args:
+            query: ``[total_seq_len, group heads, q_head_dim]``, this rank's
+                group's heads on the model mesh.
+            kv: The unnormalized latent projection, every position on every
+                rank; the op stores its own.
+            kv_collection: The MLA latent cache handle for this batch.
+            input_row_offsets: ``[batch_size + 1]`` exclusive prefix sums.
+            freqs_cis: The identity rotation.
+            layer_idx: This layer's cache slot.
+            selection: The merged top-k, packed: this rank's rows then their
+                count.
+            kv_b: ``kv_b_proj``'s rows per head, ``[heads, nope + v, rank]``,
+                head-sharded on the mesh's DCP view.
+            output_gate: The output gate logits the merge applies, or
+                ``None``.
+
+        Returns:
+            ``[total_seq_len, group heads / dcp, v_head_dim]`` -- this rank's
+            tensor-parallel heads of every token.
+        """
+        assert self.kv_params is not None  # enforced in __init__
+        width = sparse_selection_width(self.kv_params, self.index_topk)
+        rows, lengths = split_selection(selection, width)
+        nope = self.qk_nope_head_dim
+        # The decode op runs on the model mesh with the caches, where a
+        # replicated query's weights are ``Unknown``: each device's shard is
+        # its group's heads, which is what the query's own shard is too.
+        out, lse = mla_decode_graph_cp(
+            q=query,
+            kv=kv,
+            input_row_offsets=input_row_offsets,
+            freqs_cis=F.cast(freqs_cis, query.dtype),
+            kv_norm_gamma=self.kv_a_layernorm.weight,
+            w_uk=to_dcp_mesh(F.transpose(kv_b[:, :, :nope], 0, 1), query.mesh),
+            w_uv=to_dcp_mesh(
+                F.permute(kv_b[:, :, nope:], [1, 2, 0]), query.mesh
+            ),
+            kv_params=self.kv_params,
+            kv_collection=kv_collection,
+            layer_idx=layer_idx,
+            mask_variant=MHAMaskVariant.CAUSAL_MASK,
+            scale=float(self.q_head_dim**-0.5),
+            epsilon=_KIMI_QKV_A_LAYERNORM_EPS,
+            v_head_dim=self.v_head_dim,
+            scalar_args=_require_mla_cache_field(
+                kv_collection.attention_dispatch_metadata,
+                "attention_dispatch_metadata",
+            ),
+            sparse_indices=rows,
+            sparse_lengths=lengths,
+            sparse_indices_stride=width,
+            # Each rank holds about 1/dcp of the selected rows; the split-K
+            # grid only needs a bound, correctness comes from the lengths.
+            split_len_bound=-(-self.index_topk // self.dcp_size) + 16,
+            # Physical rows: a rank stores a position at its local slot, so a
+            # logical position would read another position's row.
+            physical_indices=True,
+            dcp_size=self.dcp_size,
+            dcp_interleave=self.dcp_interleave,
+            dcp_rank=dcp_ranks(query.mesh, self.dcp_size),
+            q_absorbed=False,
+            latent_output=False,
+        )
+        merged = combine_partial_attention(out, lse, self.dcp_size, output_gate)
+        return merged
+
 
 def tensor_parallel_dsa_attention(
     layer: KimiK3DSAAttention, mesh: DeviceMesh
@@ -403,6 +692,22 @@ def tensor_parallel_dsa_attention(
     projections, ``q_b_proj``, ``kv_b_proj`` by head, ``o_proj`` on its input
     axis), so this is :func:`tensor_parallel_mla_attention` with that
     invariant written down.
+
+    Under decode context parallelism with a replicated query the two head
+    projections shard by DCP group instead: every rank of a group computes
+    all of the group's queries, so it holds the group's rows of
+    ``q_b_proj`` and ``kv_b_proj`` -- replicated within the group, sharded
+    across groups along the ``tp`` axis of the mesh's DCP view, the way
+    DeepSeek-V3.2's ``tensor_parallel_sparse_latent_attention_with_rope``
+    places them. With one group spanning TP they stay whole. The merge hands
+    each rank back its tensor-parallel heads, so the gate and ``o_proj`` keep
+    their ordinary TP split.
     """
+    if layer.dcp_size > 1:
+        view = dcp_view(mesh, layer.dcp_size)
+        tensor_parallel_mla_attention(
+            layer, mesh, projection_mapping=NamedMapping(view, (TP, None))
+        )
+        return layer
     tensor_parallel_mla_attention(layer, mesh)
     return layer

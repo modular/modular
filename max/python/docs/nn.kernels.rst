@@ -66,7 +66,9 @@ Multi-head latent attention
    :toctree: generated
    :template: autosummary/function.rst
 
+   cp_merge_partials
    cp_merge_topk
+   cp_pack_partials
    flare_mla_prefill_plan
    hisparse_gather_group
    hisparse_resolve

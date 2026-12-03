@@ -41,7 +41,9 @@ from .hyper_connection import (
 )
 from .linalg import row_invariant_matmul
 from .mla import (
+    cp_merge_partials,
     cp_merge_topk,
+    cp_pack_partials,
     flare_mla_prefill_plan,
     hisparse_gather_group,
     hisparse_resolve,
@@ -138,7 +140,9 @@ from .vision import spatial_merge
 
 __all__ = [
     "block_scales_interleave",
+    "cp_merge_partials",
     "cp_merge_topk",
+    "cp_pack_partials",
     "dynamic_block_scaled_matmul",
     "dynamic_block_scaled_matmul_amd",
     "dynamic_scaled_matmul",

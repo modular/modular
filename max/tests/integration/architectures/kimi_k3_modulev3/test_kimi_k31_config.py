@@ -355,6 +355,10 @@ def _pipeline_configs(*, dsa: bool) -> tuple[Any, Any, Any]:
         data_parallel_degree=1,
         # The knobs `MAXModelConfig` carries that the cache tree reads, so a
         # fixture without them is not a `MAXModelConfig`.
+        decode_context_parallel_degree=1,
+        decode_context_parallel_interleave=1,
+        dcp_q_replicate=None,
+        prefill_context_parallel=None,
         huggingface_config=huggingface_config,
         max_length=_TINY_MAX_LENGTH,
         model_path="kimi-k3-modulev3-tiny",

@@ -440,6 +440,9 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         quant_config: QuantConfig | None = None,
         ep_config: EPConfig | None = None,
         max_tokens_per_expert: int = 8192,
+        decode_context_parallel_degree: int = 1,
+        decode_context_parallel_interleave: int = 1,
+        dcp_q_replicate: bool = True,
     ) -> None:
         """Builds the model's layers and weights.
 
@@ -487,6 +490,16 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             max_tokens_per_expert: Rows one forward can route to an expert
             (``KimiK3Config.max_tokens_per_expert``), a serving-time bound
             like ``mla_buffer_size``.
+            decode_context_parallel_degree: Attention ranks that split each
+            request's cache positions under decode context parallelism
+            (``KimiK3Config.decode_context_parallel_degree``, 1 = off). Like
+            ``mla_buffer_size`` a deployment choice, not a checkpoint shape.
+            Only a gated DSA layer builds it: :class:`KimiK3MLAAttention`
+            attends the whole context and would need every position resident.
+            decode_context_parallel_interleave: Consecutive positions a rank
+            owns before the next rank's turn.
+            dcp_q_replicate: Whether every DCP rank computes all its group's
+            query heads; only ``True`` is built.
         """
         super().__init__()
         self.config = config
@@ -515,6 +528,12 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         # K3.1's parsed `dsa_config` block, or `None` on dense K3. It carries
         # the gated-DSA layers' indexer knobs and the cache leaf's geometry.
         self.dsa = config.dsa
+        if decode_context_parallel_degree > 1 and self.dsa is None:
+            raise NotImplementedError(
+                "Kimi K3 builds decode context parallelism for its gated DSA"
+                " layers only: a dense MLA layer attends the whole context,"
+                " so it would need every position resident on every rank."
+            )
         attn_params = attn_cache(kv_params) if kv_params is not None else None
         self.embed_tokens = Embedding(
             vocab_size=config.vocab_size, dim=config.hidden_size
@@ -554,6 +573,9 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                     index_topk=self.dsa.index_topk,
                     index_rope_dim=self.dsa.index_rope_dim,
                     indexer_quant_config=quant_config,
+                    dcp_size=decode_context_parallel_degree,
+                    dcp_interleave=decode_context_parallel_interleave,
+                    dcp_q_replicate=dcp_q_replicate,
                 )
             else:
                 attention = KimiK3MLAAttention(

@@ -241,6 +241,29 @@ class K3DSparkDraftArchConfig:
         # narrows it for the type checker and pins the leaf kind the fused
         # kernels' dispatch metadata depends on.
         assert isinstance(params, MLAKVCacheParams)
+        # Every position on every rank. The drafter's block call is
+        # `mla_prefill_decode_graph` (yarn rope, dual-source latent, its own
+        # block mask), which takes no context-parallel store and returns no
+        # log-sum-exp to merge partials with, so a sharded drafter leaf would
+        # store only one rank's positions and attend them as if they were the
+        # whole context -- a silently wrong draft. A decode-context-parallel
+        # build therefore serves the target alone, and the target's config
+        # refuses the pairing at DCP > 1 before this leaf is built
+        # (`_check_decode_context_parallel`).
+        assert params.context_parallel is None, (
+            "the K3 DSpark drafter's KV leaf must hold every position on"
+            f" every rank, but it carries context_parallel="
+            f"{params.context_parallel}. Its block attention has no"
+            " context-parallel arm."
+        )
+        # One row per position of a page: a dense drafter has to hold each
+        # position it attends, and a share of the page is not addressable.
+        assert params.slots_per_page == params.page_size, (
+            "the K3 DSpark drafter's KV leaf holds a whole page on every"
+            f" rank, but it declares {params.slots_per_page} slots per"
+            f" {params.page_size}-position page. Its block store is not"
+            " position-sharded, so a share of the page is not addressable."
+        )
         return params
 
 
