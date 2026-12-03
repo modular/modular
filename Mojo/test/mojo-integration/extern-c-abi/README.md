@@ -17,14 +17,13 @@ conventions when calling C functions that:
 
 Tests struct coercion for integer-only fields across different sizes:
 
-- Small structs (1-8 bytes) → single register (10 tests, all passing)
+- Small structs (1-8 bytes) → single register
 - Medium structs (9-16 bytes) → two registers
 - Large structs (>16 bytes) → pointer passing (MEMORY class)
 
 ### Float Structs (`test_struct_arguments_floats.mojo`)
 
-Tests SSE register classification for pure float/double structs (8 tests,
-all passing):
+Tests SSE register classification for pure float/double structs:
 
 - ≤8 bytes → SSE registers
 - 9-16 bytes → SSE pair or mixed classification
@@ -33,17 +32,16 @@ all passing):
 ### Mixed Int/Float Structs (`test_struct_arguments_mixed.mojo`)
 
 Tests multi-eightbyte classification when struct contains both integer and
-floating point fields (5 tests, all passing).
+floating point fields.
 
 ### Pointer Structs (`test_struct_arguments_pointers.mojo`)
 
-Tests struct coercion for structs containing pointer fields (3 tests, all
-passing).
+Tests struct coercion for structs containing pointer fields.
 
 ### Multiple Arguments (`test_struct_arguments_multi.mojo`)
 
 Tests register allocation *across* arguments rather than classification of a
-single one — every other file here passes exactly one struct (6 tests):
+single one — every other file here passes exactly one struct:
 
 - A scalar preceding a MEMORY-class struct, and preceding a sub-eightbyte
   struct with tail padding
@@ -59,13 +57,13 @@ single one — every other file here passes exactly one struct (6 tests):
 Tests C variadic functions (`printf`-style) which have different ABI rules
 than regular functions:
 
-- `test_variadic_floats_basic.mojo` - Basic float/double variadic (3 tests)
-- `test_variadic_floats_many.mojo` - Many float arguments (1 test)
-- `test_variadic_float_structs.mojo` - Float struct variadic (6 tests)
-- `test_variadic_mixed_structs.mojo` - Mixed int/float structs (2 tests)
+- `test_variadic_floats_basic.mojo` - Basic float/double variadic
+- `test_variadic_floats_many.mojo` - Many float arguments
+- `test_variadic_float_structs.mojo` - Float struct variadic
+- `test_variadic_mixed_structs.mojo` - Mixed int/float structs
 - `test_variadic_mixed_int_struct_and_float.mojo` - Regression test for
-  flattened float struct when another arg forces ABI coercion (1 test)
-- `test_variadic_prototype.mojo` - Integer variadic functions (5 tests)
+  flattened float struct when another arg forces ABI coercion
+- `test_variadic_prototype.mojo` - Integer variadic functions
 
 ## Test Design
 
@@ -95,33 +93,32 @@ This validates both argument passing AND return value ABI.
 
 **C Reference Implementations:**
 
-- `c_abi_test_int_structs.c` - Integer struct functions (10 functions)
-- `c_abi_test_float_structs.c` - Float and mixed int/float functions (13
-  functions)
-- `c_abi_test_ptr_structs.c` - Pointer struct functions (2 functions)
-- `c_abi_test_multi_args.c` - Cross-argument allocation (6 functions)
-- `c_abi_variadic_prototype.c` - Integer variadic functions (5 functions)
-- `c_abi_variadic_floats.c` - Float variadic functions (13 functions)
+- `c_abi_test_int_structs.c` - Integer struct functions
+- `c_abi_test_float_structs.c` - Float and mixed int/float functions
+- `c_abi_test_ptr_structs.c` - Pointer struct functions
+- `c_abi_test_multi_args.c` - Cross-argument allocation
+- `c_abi_variadic_prototype.c` - Integer variadic functions
+- `c_abi_variadic_floats.c` - Float variadic functions
 
-**Mojo Tests (12 files):**
+**Mojo Tests:**
 
 Struct argument tests (consolidated):
 
-- `test_struct_arguments_integers.mojo` - Integer-only structs (10 tests)
-- `test_struct_arguments_floats.mojo` - Float/double structs (8 tests)
-- `test_struct_arguments_mixed.mojo` - Mixed int/float structs (5 tests)
-- `test_struct_arguments_pointers.mojo` - Pointer structs (3 tests)
-- `test_struct_arguments_multi.mojo` - Cross-argument allocation (6 tests)
+- `test_struct_arguments_integers.mojo` - Integer-only structs
+- `test_struct_arguments_floats.mojo` - Float/double structs
+- `test_struct_arguments_mixed.mojo` - Mixed int/float structs
+- `test_struct_arguments_pointers.mojo` - Pointer structs
+- `test_struct_arguments_multi.mojo` - Cross-argument allocation
 
 Variadic function tests:
 
-- `test_variadic_floats_basic.mojo` - Basic float/double variadic (3 tests)
-- `test_variadic_floats_many.mojo` - Many float arguments (1 test)
-- `test_variadic_float_structs.mojo` - Float struct variadic (6 tests)
-- `test_variadic_mixed_structs.mojo` - Mixed int/float struct variadic (2 tests)
+- `test_variadic_floats_basic.mojo` - Basic float/double variadic
+- `test_variadic_floats_many.mojo` - Many float arguments
+- `test_variadic_float_structs.mojo` - Float struct variadic
+- `test_variadic_mixed_structs.mojo` - Mixed int/float struct variadic
 - `test_variadic_mixed_int_struct_and_float.mojo` - Flattened float
-  regression (1 test)
-- `test_variadic_prototype.mojo` - Integer variadic (5 tests)
+  regression
+- `test_variadic_prototype.mojo` - Integer variadic
 
 Error tests (compile-failure):
 
@@ -134,7 +131,7 @@ Each test file includes a comment indicating which C file(s) it uses.
 ## Running Tests
 
 ```bash
-# Run all ABI tests (12 test files, all passing)
+# Run all ABI tests
 ./bazelw test //Mojo/test/mojo-integration/extern-c-abi:test
 
 # Run specific subset
@@ -145,11 +142,6 @@ Each test file includes a comment indicating which C file(s) it uses.
 ./bazelw test //Mojo/test/mojo-integration/extern-c-abi:test \
   --test_filter="*variadic*"
 ```
-
-**Test Status Summary:**
-
-- **Total test files:** 12 (all passing via Bazel)
-- **All tests passing** on both ARM64 and x86-64
 
 ## How to Reproduce / Run Standalone
 

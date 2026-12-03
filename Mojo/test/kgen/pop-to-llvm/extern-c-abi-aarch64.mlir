@@ -35,14 +35,16 @@
 //      field types. There is no SSEPair or Mixed class on ARM64.
 //   3. Large struct args (>16 bytes) are passed indirectly WITHOUT byval.
 //      x86-64 sets byval; ARM64 does not.
-//   4. Variadic HFA args — Darwin vs Linux split:
-//      Darwin (macOS/iOS): not classified as an HFA; struct coerced to
-//        integer so va_arg reads from the GP save area (flat va_list).
-//      Linux AAPCS64: classified as an HFA, as a fixed argument is, so LLVM
-//        places it in SIMD registers and va_arg reads from the VR save area.
+//   4. Variadic HFA args are classified as fixed HFA args are:
+//      Darwin (macOS/iOS): every variadic arg goes on the stack, and the
+//        array keeps all of the HFA in the stack slots that va_arg reads. A
+//        16-byte-aligned HFA is one i128 for each 16 bytes instead, so it
+//        starts at the 16-byte boundary that va_arg reads.
+//      Linux AAPCS64: LLVM places the array in SIMD registers, and va_arg
+//        reads it from the VR save area.
 //   5. Variadic float args < 64 bits — Darwin vs Linux split:
-//      Darwin: bitcast to integer to prevent LLVM float→double promotion
-//        (Darwin va_list reads from GP only, so bits must be in GPRs).
+//      Darwin: bitcast to integer to prevent LLVM float->double promotion
+//        in the stack slot.
 //      Linux: no bitcast; LLVM places floats in SIMD registers and va_arg
 //        reads from the VR save area correctly.
 //
@@ -78,12 +80,15 @@
 // Group G — Variadic functions: ARM64 Darwin vs Linux split
 //   G1  variadic_hfa_linux        Linux:  variadic HFA arg  -> [2 x f32] (VR save area)
 //   G2  variadic_float_linux      Linux:  variadic f32 arg  → no bitcast (SIMD reg)
-//   G3  variadic_hfa_darwin       Darwin: variadic HFA arg  → integer coercion (GP)
-//   G4  variadic_float_darwin     Darwin: variadic f32 arg  → bitcast to i32 (GP)
+//   G3  variadic_hfa_darwin       Darwin: variadic HFA arg  -> [2 x f32] (stack)
+//   G4  variadic_float_darwin     Darwin: variadic f32 arg  → bitcast to i32 (stack)
 //   G5  variadic_pair_early_darwin  Darwin: i32, ... {i32,i32,i32} -> [2 x i64]
 //   G6  variadic_pair_late_darwin   Darwin: 7 x i64, ... {i32,i32,i32} -> [2 x i64]
 //   G7  variadic_align16_darwin     Darwin: i32, ... {i128}  -> i128
 //   G8  variadic_pair_linux         Linux:  i32, ... {i32,i32,i32} -> (i64, i32)
+//   G9  variadic_hfa_large_darwin   Darwin: i32, ... {f64,f64,f64} -> [3 x f64]
+//   G10 variadic_hfa_align16_darwin Darwin: i32, ... {f64,f64} align(16) -> i128
+//   G11 variadic_hva_large_darwin   Darwin: i32, ... {<4xf32>,<4xf32>} -> {i128,i128}
 //
 // Group I - Narrow integer extension (MOCO-5051): Darwin vs Linux split
 //   I1  arg_narrow_ints_darwin    Darwin: ui8, si16, bool args -> zeroext, signext, zeroext
@@ -172,8 +177,6 @@ kgen.func @arg_8byte_int_struct(%arg0: !kgen.struct<(scalar<si32>, scalar<si32>)
 //   - All members must be the same float type (f16, f32, or f64)
 //   - At most 4 members (5+ is not HFA)
 //   - Mixed int+float or different float types -> not HFA
-//
-// On Darwin, a variadic HFA arg is not treated as an HFA (see Group G).
 //===----------------------------------------------------------------------===//
 
 // -----
@@ -412,10 +415,13 @@ kgen.func @ret_sret() {
 //
 // ARM64 has two different va_list layouts depending on the OS:
 //
-// Darwin (macOS/iOS): va_list is a flat pointer into a contiguous GP/stack
-//   area. All variadic args — including HFA structs and floats — must land in
-//   GPRs. The lowering coerces HFA structs to integer and bitcasts f32→i32 to
-//   prevent LLVM float→double promotion from putting them in SIMD registers.
+// Darwin (macOS/iOS): va_list is a flat pointer into the stack, and every
+//   variadic arg goes on the stack. An HFA struct is an array of its float
+//   type, as a fixed HFA arg is, which keeps all of it in the stack slots. The
+//   backend puts the array at an 8-byte slot, but va_arg reads a
+//   16-byte-aligned HFA from a 16-byte boundary, so that HFA is one i128 for
+//   each 16 bytes. The lowering bitcasts a lone f32 to i32 to prevent LLVM
+//   float->double promotion.
 //
 // Linux AAPCS64: va_list has separate GP (__gr_top) and VR (__vr_top) save
 //   areas. HFA variadic args and float args land in SIMD/VR registers, and
@@ -468,17 +474,13 @@ kgen.func @variadic_float_linux(%fixed: !kgen.scalar<si32>, %f: !kgen.scalar<f32
 
 // -----
 
-// G3: Darwin ARM64 — variadic HFA arg coerced to integer.
-// {f32, f32} is HFA. On Darwin, variadic HFA args must use GPRs because
-// Darwin's flat va_list has no separate VR save area. The isVariadicArg +
-// isDarwin flag suppresses the HFA classification, and the struct falls
-// through to size classification: 8 bytes → i64.
+// G3: Darwin ARM64 - variadic HFA arg is an HFA.
+// {f32, f32} is HFA. On Darwin, a variadic HFA arg is an array of its float
+// type, as clang emits. The arg goes on the stack, where va_arg reads it.
 module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 // CHECK-LABEL: @variadic_hfa_darwin
 kgen.func @variadic_hfa_darwin(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(scalar<f32>, scalar<f32>)>) {
-  // HFA struct coerced to i64 on Darwin so va_arg reads from GP save area.
-  // CHECK: llvm.call @c_g3(%{{.*}}, %{{.*}}) : (i32, i64) -> ()
-  // CHECK-NOT: llvm.call @c_g3(%{{.*}}, %{{.*}}) : (i32, !llvm.struct
+  // CHECK: llvm.call @c_g3(%{{.*}}, %{{.*}}) : (i32, !llvm.array<2 x f32>) -> ()
   pop.external_call @c_g3(%fixed, %s)
     : (!kgen.scalar<si32>, !kgen.struct<(scalar<f32>, scalar<f32>)>) -> () <numFixedArgs = 1 : index>
   hlcf.return
@@ -489,10 +491,9 @@ kgen.func @variadic_hfa_darwin(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(sca
 // -----
 
 // G4: Darwin ARM64 — variadic f32 arg bitcast to i32.
-// On Darwin, LLVM would otherwise promote f32 to f64 for variadic calls
-// (standard C float→double promotion), placing the value in a SIMD register.
-// Darwin's flat va_list reads from GPRs only, so bits would be lost. The
-// applyARM64VariadicFloatBitcast helper bitcasts f32→i32 to force bits into GPR.
+// On Darwin, the backend converts a variadic f32 to f64 in its stack slot. The
+// applyARM64VariadicFloatBitcast helper bitcasts f32 to i32, so the slot keeps
+// the f32 bits.
 module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 // CHECK-LABEL: @variadic_float_darwin
 kgen.func @variadic_float_darwin(%fixed: !kgen.scalar<si32>, %f: !kgen.scalar<f32>) {
@@ -564,6 +565,52 @@ kgen.func @variadic_pair_linux(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(sca
   hlcf.return
 }
 // CHECK: llvm.func @c_g8(i32, ...)
+}
+
+// -----
+
+// G9: Darwin ARM64 - variadic HFA over 16 bytes. The array keeps all of the
+// aggregate in the stack slots, where va_arg reads it. Only a struct that is
+// not an HFA goes by pointer above 16 bytes.
+module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
+// CHECK-LABEL: @variadic_hfa_large_darwin
+kgen.func @variadic_hfa_large_darwin(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(scalar<f64>, scalar<f64>, scalar<f64>)>) {
+  // CHECK: llvm.call @c_g9(%{{.*}}, %{{.*}}) : (i32, !llvm.array<3 x f64>) -> ()
+  pop.external_call @c_g9(%fixed, %s)
+    : (!kgen.scalar<si32>, !kgen.struct<(scalar<f64>, scalar<f64>, scalar<f64>)>) -> () <numFixedArgs = 1 : index>
+  hlcf.return
+}
+// CHECK: llvm.func @c_g9(i32, ...)
+}
+
+// -----
+
+// G10: Darwin ARM64 - a 16-byte-aligned variadic HFA is an i128, which starts
+// at a 16-byte boundary as va_arg requires. An array starts at an 8-byte slot.
+module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
+// CHECK-LABEL: @variadic_hfa_align16_darwin
+kgen.func @variadic_hfa_align16_darwin(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(scalar<f64>, scalar<f64>) align(16)>) {
+  // CHECK: llvm.call @c_g10(%{{.*}}, %{{.*}}) : (i32, i128) -> ()
+  pop.external_call @c_g10(%fixed, %s)
+    : (!kgen.scalar<si32>, !kgen.struct<(scalar<f64>, scalar<f64>) align(16)>) -> () <numFixedArgs = 1 : index>
+  hlcf.return
+}
+// CHECK: llvm.func @c_g10(i32, ...)
+}
+
+// -----
+
+// G11: Darwin ARM64 - a 16-byte-aligned variadic HVA over 16 bytes is one i128
+// for each 16 bytes, so it starts at a 16-byte boundary and stays contiguous.
+module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
+// CHECK-LABEL: @variadic_hva_large_darwin
+kgen.func @variadic_hva_large_darwin(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(simd<4, f32>, simd<4, f32>)>) {
+  // CHECK: llvm.call @c_g11(%{{.*}}, %{{.*}}) : (i32, !llvm.struct<(i128, i128)>) -> ()
+  pop.external_call @c_g11(%fixed, %s)
+    : (!kgen.scalar<si32>, !kgen.struct<(simd<4, f32>, simd<4, f32>)>) -> () <numFixedArgs = 1 : index>
+  hlcf.return
+}
+// CHECK: llvm.func @c_g11(i32, ...)
 }
 
 //===----------------------------------------------------------------------===//

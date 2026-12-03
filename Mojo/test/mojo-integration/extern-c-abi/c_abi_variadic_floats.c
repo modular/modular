@@ -194,6 +194,101 @@ struct FloatStruct17 c_func_variadic_float_17byte(int marker, ...) {
   return s;
 }
 
+// 24-byte: three doubles in variadic context. An HFA over 16 bytes is passed
+// whole, not by pointer.
+struct DoubleStruct24 {
+  double a;
+  double b;
+  double c;
+};
+
+// Variadic inputs: DoubleStruct24, then a double that follows it.
+struct DoubleStruct24 c_func_variadic_double_24byte(int marker, ...) {
+  va_list args;
+  va_start(args, marker);
+
+  struct DoubleStruct24 s = va_arg(args, struct DoubleStruct24);
+  double tail = va_arg(args, double);
+  s.a += tail;
+  s.b += tail;
+  s.c += tail;
+
+  va_end(args);
+  return s;
+}
+
+// 32-byte: four doubles in variadic context.
+struct DoubleStruct32 {
+  double a;
+  double b;
+  double c;
+  double d;
+};
+
+// Variadic inputs: DoubleStruct32, then a double that follows it.
+struct DoubleStruct32 c_func_variadic_double_32byte(int marker, ...) {
+  va_list args;
+  va_start(args, marker);
+
+  struct DoubleStruct32 s = va_arg(args, struct DoubleStruct32);
+  double tail = va_arg(args, double);
+  s.a += tail;
+  s.b += tail;
+  s.c += tail;
+  s.d += tail;
+
+  va_end(args);
+  return s;
+}
+
+typedef float VariadicFloat4 __attribute__((vector_size(16)));
+
+// 32-byte: two 128-bit vectors (an HVA) in variadic context. The HVA is
+// 16-byte aligned, so it starts at a 16-byte boundary after the leading double.
+struct VectorStruct32 {
+  VariadicFloat4 a;
+  VariadicFloat4 b;
+};
+
+// Variadic inputs: a double, VectorStruct32, then a double.
+struct VectorStruct32 c_func_variadic_vector_32byte(int marker, ...) {
+  va_list args;
+  va_start(args, marker);
+
+  float head = (float)va_arg(args, double);
+  struct VectorStruct32 s = va_arg(args, struct VectorStruct32);
+  float tail = (float)va_arg(args, double);
+  for (int i = 0; i < 4; ++i) {
+    s.a[i] += head + tail;
+    s.b[i] += head + tail;
+  }
+
+  va_end(args);
+  return s;
+}
+
+// 16-byte: a 16-byte-aligned HFA of two doubles. It starts at a 16-byte
+// boundary after the leading double.
+struct AlignedDoublePair {
+  double a;
+  double b;
+} __attribute__((aligned(16)));
+
+// Variadic inputs: a double, AlignedDoublePair, then a double.
+struct AlignedDoublePair c_func_variadic_aligned_double_pair(int marker, ...) {
+  va_list args;
+  va_start(args, marker);
+
+  double head = va_arg(args, double);
+  struct AlignedDoublePair s = va_arg(args, struct AlignedDoublePair);
+  double tail = va_arg(args, double);
+  s.a += head + tail;
+  s.b += head + tail;
+
+  va_end(args);
+  return s;
+}
+
 // ============================================================================
 // Variadic Mixed Int/Float Structs
 // ============================================================================
