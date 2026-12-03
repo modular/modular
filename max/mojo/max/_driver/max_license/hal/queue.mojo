@@ -167,9 +167,9 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         `UInt` are a compile-time error, since their width differs between
         host and device.
 
-        The plugin's `ArgPacker` packs the arguments and its `Launcher`
-        launches them. The default launcher takes grid/block configs whose
-        dimensions are all in `[1, Int32.max]`; a plugin's own launcher
+        The plugin's `ArgPacker` packs the arguments and its `enqueue`
+        launches them. The default `enqueue` takes grid/block configs whose
+        dimensions are all in `[1, Int32.max]`; a plugin's own `enqueue`
         decides what else it takes, and a config it can't launch fails to
         compile. A grid/block config that can hold constant memory mappings
         is a compile-time error too, since they don't reach the launch, and
@@ -300,7 +300,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         var packed = Self.MaxPlugin.HalHooks.ArgPacker.pack[
             Wrapper, declared_arg_types
         ](self._context[], *args, host_args=host_args)
-        Self.MaxPlugin.Launcher.enqueue(
+        Self.MaxPlugin.enqueue(
             self,
             func,
             packed,

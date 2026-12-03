@@ -12,23 +12,15 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.sys.info import CompilationTarget
-from std.collections import OptionalReg
 from max.gpu.host._launch_args import (
     DenseArgs,
     DeviceFunctionWrapper,
     _IdentityWrapper,
 )
-from max.gpu.host._legacy.dim import Dim
-from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 
 from ..context import Context
 from ..kernel_args import DenseArgPacker, KernelArgSlotKind
-from ..plugins import FunctionHandle
-from ..status import STATUS_INVALID_ARG, HALError
-from ..queue import Queue
-
-from std.builtin.rebind import downcast
-from max.gpu.host import ExecutionConfig, GridBlockExecutionConfig
+from ..status import HALError
 
 
 trait HalPluginHooks:
@@ -36,40 +28,7 @@ trait HalPluginHooks:
 
     comptime ArgPacker: HalArgPacker = DenseArgPacker
     """Packs a launch's arguments into the slots the plugin's runtime reads,
-    before the MAX plugin's `Launcher` launches them."""
-
-
-trait HalLauncher:
-    """Launches a kernel with arguments packed by the plugin's `ArgPacker`.
-
-    `DefaultHalLauncher` launches grid/block configs. A plugin with its own
-    launch ABI supplies a launcher that launches the configs it supports, can
-    forward grid/block configs to `DefaultHalLauncher.enqueue`, and rejects
-    any other config. The launcher also decides which grid and block
-    dimensions are valid.
-
-    The caller keeps the packed arguments alive until `enqueue` returns.
-    """
-
-    @staticmethod
-    def enqueue[
-        target: CompilationTarget,
-        ExecutionConfigType: ExecutionConfig,
-        Args: HalKernelArgs,
-        o: ImmOrigin,
-        //,
-    ](
-        queue: Queue[target],
-        func: FunctionHandle,
-        args: Args,
-        execution_config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
-    ) raises HALError:
-        """Launches `func` on `queue` with the packed `args` as
-        `execution_config` describes, applying the caller's launch
-        `attributes`, such as a cluster dimension or programmatic dependent
-        launch. A launcher that can't apply them raises."""
-        ...
+    before the MAX plugin's `enqueue` launches them."""
 
 
 trait HalArgPacker:
@@ -175,82 +134,7 @@ trait HalKernelArgs(Deinitable, Movable):
 # ===-----------------------------------------------------------------------===#
 
 
-struct DefaultHalLauncher(HalLauncher):
-    """Launches grid/block configs with the packed argument slots.
-
-    A launch whose grid or block has a component outside `[1, Int32.max]`
-    raises. Any other kind of config fails to compile.
-    """
-
-    @staticmethod
-    def enqueue[
-        target: CompilationTarget,
-        ExecutionConfigType: ExecutionConfig,
-        Args: HalKernelArgs,
-        o: ImmOrigin,
-        //,
-    ](
-        queue: Queue[target],
-        func: FunctionHandle,
-        args: Args,
-        execution_config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
-    ) raises HALError:
-        comptime assert conforms_to(
-            ExecutionConfigType, GridBlockExecutionConfig
-        ), "the active HAL plugin's launcher only takes grid/block configs"
-        ref config = rebind[
-            downcast[ExecutionConfigType, GridBlockExecutionConfig]
-        ](execution_config)
-        _check_dims_in_range(config.get_grid_dim(), "grid_dim")
-        _check_dims_in_range(config.get_block_dim(), "block_dim")
-        var slots = args.slots()
-        var attribute_ptr = OptionalReg[OpaquePointer[MutUntrackedOrigin]](None)
-        if len(attributes) != 0:
-            attribute_ptr = (
-                attributes.unsafe_ptr()
-                .unsafe_bitcast[NoneType]()
-                .unsafe_mut_cast[True]()
-                .unsafe_origin_cast[MutUntrackedOrigin]()
-            )
-        queue.execute(
-            func,
-            config,
-            args=slots.addrs.unsafe_ptr(),
-            arg_sizes=slots.sizes.unsafe_ptr(),
-            num_args=UInt32(args.num_slots()),
-            attributes=attribute_ptr,
-            num_attributes=UInt32(len(attributes)),
-        )
-        _ = slots^
-
-
 struct DefaultHalPluginHooks(HalPluginHooks):
     """The HAL hooks of a plugin that overrides none of them."""
 
     pass
-
-
-# ===-----------------------------------------------------------------------===#
-# Helpers
-# ===-----------------------------------------------------------------------===#
-
-
-def _check_dims_in_range(dim: Dim, name: StaticString) raises HALError:
-    # Drivers take launch dims as 32-bit values, so a larger one would be
-    # truncated.
-    _check_dim_in_range(dim.x(), name, "x")
-    _check_dim_in_range(dim.y(), name, "y")
-    _check_dim_in_range(dim.z(), name, "z")
-
-
-def _check_dim_in_range(
-    value: Int, name: StaticString, axis: StaticString
-) raises HALError:
-    if value <= 0 or value > Int(Int32.max):
-        raise HALError(
-            STATUS_INVALID_ARG,
-            message=String(
-                name, ".", axis, " must be in [1, Int32.max], but it is ", value
-            ),
-        )

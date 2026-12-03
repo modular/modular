@@ -15,6 +15,7 @@ from std.bit import count_trailing_zeros
 from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
+from std.builtin.rebind import downcast
 from std.reflection import SourceLocation
 from std.utils.coord import Coord
 from std._gpu import lane_id
@@ -35,6 +36,7 @@ from max.gpu.host import (
     DeviceFunction,
     Dim,
     ExecutionConfig,
+    GridBlockExecutionConfig,
     GridBlockLaunchConfig,
     LaunchAttribute,
 )
@@ -50,6 +52,9 @@ from max.gpu.sync.sync import (
     _BarrierPluginHookFnType,
     _SyncwarpPluginHookFnType,
 )
+from max._driver.max_license.hal.plugins import FunctionHandle
+from max._driver.max_license.hal.queue import Queue
+from max._driver.max_license.hal.status import STATUS_INVALID_ARG, HALError
 from max._driver.max_license.hal.execution_config.cpu_execution_config import (
     CPUExecutionConfiguration,
 )
@@ -59,8 +64,7 @@ from max._driver.max_license.hal.extensions.traits import (
     HALExtensions,
 )
 from max._driver.max_license.hal._plugin._trait import (
-    DefaultHalLauncher,
-    HalLauncher,
+    HalKernelArgs,
     DefaultHalPluginHooks,
     HalPluginHooks,
 )
@@ -143,8 +147,79 @@ trait MaxPluginHooks:
     comptime ExecutionConfigType: ExecutionConfig = CPUExecutionConfiguration
     """The type of execution configuration a launch on this target takes."""
 
-    comptime Launcher: HalLauncher = DefaultHalLauncher
-    """Launches every typed launch once its arguments are packed."""
+    @staticmethod
+    def enqueue[
+        target: CompilationTarget,
+        ExecutionConfigType: ExecutionConfig,
+        Args: HalKernelArgs,
+        o: ImmOrigin,
+        //,
+    ](
+        queue: Queue[target],
+        func: FunctionHandle,
+        args: Args,
+        execution_config: ExecutionConfigType,
+        attributes: Span[LaunchAttribute, o],
+    ) raises HALError:
+        """Launches `func` on `queue` with the packed `args` as
+        `execution_config` describes, applying the caller's launch
+        `attributes`, such as a cluster dimension or programmatic dependent
+        launch.
+
+        The default takes grid/block configs. A launch whose grid or block
+        has a component outside `[1, Int32.max]` raises, and any other kind of
+        config fails to compile. A plugin with its own launch ABI overrides
+        this to launch the configs it supports, can forward grid/block
+        configs to `DefaultMaxPluginHooks.enqueue`, and rejects any other
+        config. The override also decides which grid and block dimensions are
+        valid.
+
+        The caller keeps the packed arguments alive until `enqueue` returns.
+
+        Parameters:
+            target: The queue's target.
+            ExecutionConfigType: The type of the execution configuration.
+            Args: The packed arguments, from the plugin's `ArgPacker`.
+            o: The origin of `attributes`.
+
+        Args:
+            queue: The queue to launch on.
+            func: The loaded function.
+            args: The packed arguments.
+            execution_config: How to launch it.
+            attributes: Launch attributes to apply.
+
+        Raises:
+            If a grid or block dimension is out of range, or the launch
+            fails.
+        """
+        comptime assert conforms_to(
+            ExecutionConfigType, GridBlockExecutionConfig
+        ), "the active HAL plugin's launcher only takes grid/block configs"
+        ref config = rebind[
+            downcast[ExecutionConfigType, GridBlockExecutionConfig]
+        ](execution_config)
+        _check_dims_in_range(config.get_grid_dim(), "grid_dim")
+        _check_dims_in_range(config.get_block_dim(), "block_dim")
+        var slots = args.slots()
+        var attribute_ptr = OptionalReg[OpaquePointer[MutUntrackedOrigin]](None)
+        if len(attributes) != 0:
+            attribute_ptr = (
+                attributes.unsafe_ptr()
+                .unsafe_bitcast[NoneType]()
+                .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutUntrackedOrigin]()
+            )
+        queue.execute(
+            func,
+            config,
+            args=slots.addrs.unsafe_ptr(),
+            arg_sizes=slots.sizes.unsafe_ptr(),
+            num_args=UInt32(args.num_slots()),
+            attributes=attribute_ptr,
+            num_attributes=UInt32(len(attributes)),
+        )
+        _ = slots^
 
     @staticmethod
     def enqueue_function_fn[
@@ -690,3 +765,23 @@ struct DefaultTargets(TargetAcceleratorCollection):
         # The placeholder isn't a supported architecture, so the
         # unsupported-arch error doesn't list it.
         return ""
+
+
+def _check_dims_in_range(dim: Dim, name: StaticString) raises HALError:
+    # Drivers take launch dims as 32-bit values, so a larger one would be
+    # truncated.
+    _check_dim_in_range(dim.x(), name, "x")
+    _check_dim_in_range(dim.y(), name, "y")
+    _check_dim_in_range(dim.z(), name, "z")
+
+
+def _check_dim_in_range(
+    value: Int, name: StaticString, axis: StaticString
+) raises HALError:
+    if value <= 0 or value > Int(Int32.max):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=String(
+                name, ".", axis, " must be in [1, Int32.max], but it is ", value
+            ),
+        )

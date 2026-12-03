@@ -14,7 +14,7 @@
 `DeviceStream`.
 
 An external launch goes to the stream directly, never to the plugin's
-`Launcher`, so its dims are checked here.
+`enqueue`, so its dims are checked here.
 """
 
 from std.collections.optional import OptionalReg
