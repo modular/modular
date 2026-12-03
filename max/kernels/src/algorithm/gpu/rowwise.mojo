@@ -110,10 +110,12 @@ comptime _SIMD_FULL_ITERS_SAT = 2
 # when `num_rows < sm_count`; split-K only pays off (over its
 # cross-block atomic-finish overhead) on narrow-SIMD dtypes
 # (fp32 / int32, simd_width <= 4), where one-block-per-row leaves
-# the row bandwidth-bound. Gated on:
+# the row bandwidth-bound, and on few long rows of a body whose
+# per-element work keeps one block per row compute-bound. Gated on:
 #   - `num_rows < sm_count` (block-per-row would leave SMs idle),
 #   - `row_size >= _SPLITK_MIN_ROW` (amortizes the atomic finish),
-#   - `effective_simd <= _SPLITK_MAX_SIMD` (narrow-SIMD dtype).
+#   - `effective_simd <= _SPLITK_MAX_SIMD` (narrow-SIMD dtype), or few long
+#     rows for a body with heavy per-element work (`_SPLITK_WIDE_MAX_ROWS`).
 comptime _SPLITK_MIN_ROW = 32768
 
 # Per-element-output split-K (normalize-shaped bodies) engages only when the row's
@@ -134,6 +136,15 @@ comptime _SPLITK_MIN_ROW = 32768
 comptime _SPLITK_MIN_ROW_BYTES = 224 * 1024
 comptime _SPLITK_MAX_SIMD = 4
 
+# A reduce-shaped body whose per-element work is heavy may split above
+# `_SPLITK_MAX_SIMD` on at most `_SPLITK_WIDE_MAX_ROWS` rows of at least
+# `_SPLITK_WIDE_MIN_ROW` elements: one block per row is then too little
+# parallelism even at full width (B200: bf16 argmax 1x262144 0.67x on the
+# block tier). On more rows (64x128256: 2.9x over split-K) or shorter rows
+# (bf16 sum(exp) 8x128256: 1.44x) the block tier wins.
+comptime _SPLITK_WIDE_MAX_ROWS = 16
+comptime _SPLITK_WIDE_MIN_ROW = 196608
+
 # Threads per block for the PER-ELEMENT-OUTPUT split-K tier. Matches the
 # legacy `twophase_reduce_kernel`'s `unsaturated_block_size`. Smaller than
 # `BLOCK_SIZE = 256` so more blocks fit per SM under the scattered
@@ -144,7 +155,10 @@ comptime _SPLITK_BLOCK_SIZE = 128
 # row, wide stripe — was measured on MI355X only. Other targets keep the
 # pre-tuning path until swept there; the sibling per-element tier's own B200
 # A/B (see `_SPLITK_TOTAL_BLOCKS_TARGET`) changes sign past ~20 rows, so the
-# direction does not transfer for free.
+# direction does not transfer for free. The one exception is a heavy body
+# above `_SPLITK_MAX_SIMD` (`_SPLITK_WIDE_MAX_ROWS`), which takes the tuned
+# blocks per row and wide stripe on every target, keeping its block size and
+# finish ordering.
 comptime _SPLITK_ROW_TIER_TUNED = default_accelerator().is_amd_gpu()
 
 # Threads per block for the PER-ROW split-K tier — each block pays a fixed
@@ -219,10 +233,15 @@ longer rows on the block tier."""
 
 comptime _WARP_TIER_CHUNK_CAP_EXPENSIVE = 4
 """`_WARP_TIER_CHUNK_CAP` for a reduce-shaped body whose per-element work is
-heavy (`computationally_expensive`, e.g. a value-and-index fold). Each chunk
-costs more per lane, so one block per row wins from 4 chunks on (B200: argmax
-1x1024 0.75x on the warp tier at 8 chunks). Normalize-shaped bodies keep
-`_WARP_TIER_CHUNK_CAP`: at 1 row the lower cap costs them 0.91-0.96x."""
+heavy (`computationally_expensive`, e.g. a value-and-index fold). Normalize-shaped bodies keep `_WARP_TIER_CHUNK_CAP`:
+at 1 row the lower cap costs them 0.91-0.96x."""
+
+comptime _WARP_TIER_LANE_ELEMENTS_EXPENSIVE = 16
+"""The warp-tier cap of such a body on a SIMD row, in elements per lane, and
+at most `_WARP_TIER_CHUNK_CAP_EXPENSIVE` chunks: 4 chunks at width 4 or
+less, 2 at width 8. Each element costs more per lane, so one
+block per row wins past it (B200: bf16 argmax 1x1024 0.78x on the warp tier
+at width 8 and 4 chunks)."""
 
 comptime _WARP_SHUFFLE_MAX_WORDS = 4
 """ReduceOp states up to this many `uint32` words use the register-only
@@ -1537,8 +1556,10 @@ def _launch[
             bypassing the `iters_full` threshold that amortizes
             address math for cheap reductions. A reduce-shaped body
             (`supports_splitk`) also leaves the warp tier sooner
-            (`_WARP_TIER_CHUNK_CAP_EXPENSIVE`). Softmax / log-softmax /
-            layernorm and argmax / argmin set this; plain sum / max do not.
+            (`_WARP_TIER_LANE_ELEMENTS_EXPENSIVE`), may split above
+            `_SPLITK_MAX_SIMD` on few rows, and halves its block-tier width
+            rather than dropping to scalar. Softmax / log-softmax / layernorm
+            and argmax / argmin set this; plain sum / max do not.
         BLOCK_SIZE: Threads per block for the inner-axis block tier.
         COOPERATIVE_BLOCK_SIZE: Threads per block for the non-inner
             cooperative tier.
@@ -1575,6 +1596,9 @@ def _launch[
     comptime sm_count = ctx.default_device_info.sm_count
     comptime warp_size = ctx.default_device_info.warp_size
     comptime effective_simd = simd_width
+    # A reduce-shaped body with heavy per-element work: the warp, split-K and
+    # block tiers each adjust for it below.
+    comptime heavy_reduce = computationally_expensive and supports_splitk
 
     # One wave per block: the smallest tiled block that leaves no lane idle.
     comptime tiled_block_size = warp_size
@@ -1810,13 +1834,19 @@ def _launch[
     # a two-field fold a whole tier at cols=129 (0.87x vs legacy; the
     # cols=128 divisible neighbor won 2.44x) — see
     # `Kernels/claude_kb/entries/known-limitations/rowwise-gpu-warp-tier-simd-divisibility-cliffs.md`.
-    comptime warp_chunk_cap = (
-        _WARP_TIER_CHUNK_CAP_EXPENSIVE if computationally_expensive
-        and supports_splitk else _WARP_TIER_CHUNK_CAP
+    comptime simd_chunk_cap = max(
+        1,
+        min(
+            _WARP_TIER_CHUNK_CAP_EXPENSIVE,
+            _WARP_TIER_LANE_ELEMENTS_EXPENSIVE // effective_simd,
+        ),
+    ) if heavy_reduce else _WARP_TIER_CHUNK_CAP
+    comptime scalar_chunk_cap = (
+        _WARP_TIER_CHUNK_CAP_EXPENSIVE if heavy_reduce else _WARP_TIER_CHUNK_CAP
     )
     var warp_max = (
-        warp_size * effective_simd * warp_chunk_cap
-    ) if warp_simd else warp_size * warp_chunk_cap
+        warp_size * effective_simd * simd_chunk_cap
+    ) if warp_simd else warp_size * scalar_chunk_cap
     if row_size <= warp_max:
         comptime WARP_BLOCK_SIZE = warp_size * WARP_BLOCK_WARPS
         var num_blocks = min(
@@ -1884,19 +1914,33 @@ def _launch[
     # tier is correct, just single-block on an under-saturated shape.
     # TODO(KERN-3391): re-enable when backend supports coherent(device)
     # buffer plus atomic_thread_fence with thread_scope_device
+    comptime wide_splitk = effective_simd > _SPLITK_MAX_SIMD
+    # A wide body splits with the tuned stripes: scalar stripes leave a
+    # bandwidth-bound body slower than the block tier.
+    comptime tuned_splitk = _SPLITK_ROW_TIER_TUNED or wide_splitk
     comptime if (
         supports_splitk
-        and effective_simd <= _SPLITK_MAX_SIMD
+        and (not wide_splitk or heavy_reduce)
         and not ctx.target.is_apple_gpu()
     ):
-        if num_rows < sm_count and row_size >= _SPLITK_MIN_ROW:
+        if (
+            num_rows < sm_count
+            and row_size >= _SPLITK_MIN_ROW
+            and (
+                not wide_splitk
+                or (
+                    num_rows <= _SPLITK_WIDE_MAX_ROWS
+                    and row_size >= _SPLITK_WIDE_MIN_ROW
+                )
+            )
+        ):
             # Cap `blocks_per_row` at `_SPLITK_ROW_BLOCK_SIZE`: the
             # last-arriving block folds one partial per thread, so past
             # `BLOCK_SIZE` the reduce silently drops partials. Below the cap,
             # keep splitting while the rows alone cannot fill the device — a
             # single huge row needs every block it can get.
             var blocks_per_row: Int
-            comptime if _SPLITK_ROW_TIER_TUNED:
+            comptime if tuned_splitk:
                 blocks_per_row = min(
                     _SPLITK_ROW_BLOCK_SIZE,
                     max(
@@ -1971,7 +2015,7 @@ def _launch[
             # `unswitch` instantiates both arms, so gate it comptime rather than
             # folding the tier flag into the predicate: off the tuned path the
             # wide-stripe kernel could never launch but would still be compiled.
-            comptime if _SPLITK_ROW_TIER_TUNED:
+            comptime if tuned_splitk:
                 unswitch(use_simd_full, dispatch_splitk)
             else:
                 dispatch_splitk[False]()
@@ -2049,8 +2093,7 @@ def _launch[
             )
         )
 
-        def dispatch[use_simd: Bool]() raises {imm}:
-            comptime sw = effective_simd if use_simd else 1
+        def dispatch_width[sw: Int]() raises {imm}:
             comptime block_params = ContextParams(
                 axis=axis,
                 emit_tile_width=1,
@@ -2067,7 +2110,23 @@ def _launch[
                 attributes=pdl_launch_attributes(pdl_level),
             )
 
-        unswitch(use_simd_full, dispatch)
+        # A heavy reduce-shaped body too short for one full-width pass halves
+        # the width instead of dropping to scalar, as the warp tier does.
+        comptime half_simd = effective_simd // 2
+        comptime if heavy_reduce and half_simd > 1:
+            if use_simd_full:
+                dispatch_width[effective_simd]()
+            elif row_size % half_simd == 0 and (
+                row_size >= BLOCK_SIZE * half_simd
+            ):
+                dispatch_width[half_simd]()
+            else:
+                dispatch_width[1]()
+        else:
+            if use_simd_full:
+                dispatch_width[effective_simd]()
+            else:
+                dispatch_width[1]()
 
     def dispatch_bs_large[
         BS: Int
