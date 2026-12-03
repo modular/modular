@@ -1196,6 +1196,11 @@ bool M::isKnownTargetFeature(StringRef feature, StringRef targetTriple) {
 
   if (check(targetTriple))
     return true;
+  // No LLVM backend is registered for this triple, so there is no table to
+  // validate against. The host union below covers other architectures and
+  // would reject this target's own feature names.
+  if (!anyTableAvailable)
+    return true;
   for (StringLiteral triple : kUnionTriples) {
     if (check(triple))
       return true;
