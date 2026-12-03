@@ -40,7 +40,6 @@ family.
    pipelines.architectures.eagle_llama3
    pipelines.architectures.flint
    pipelines.architectures.flux2
-   pipelines.architectures.gemma3
    pipelines.architectures.gemma3multimodal
    pipelines.architectures.gemma4
    pipelines.architectures.gemma4_assistant
@@ -82,7 +81,6 @@ family.
    pipelines.architectures.pixtral
    pipelines.architectures.qwen2
    pipelines.architectures.qwen2_5vl
-   pipelines.architectures.qwen3
    pipelines.architectures.qwen3_5
    pipelines.architectures.qwen3_embedding
    pipelines.architectures.qwen3vl_moe
@@ -118,7 +116,6 @@ Text generation
    ~max.pipelines.architectures.eagle3_deepseekV3
    ~max.pipelines.architectures.eagle_llama3
    ~max.pipelines.architectures.flint
-   ~max.pipelines.architectures.gemma3
    ~max.pipelines.architectures.gemma3multimodal
    ~max.pipelines.architectures.gemma4
    ~max.pipelines.architectures.gemma4_assistant
@@ -157,7 +154,6 @@ Text generation
    ~max.pipelines.architectures.pixtral
    ~max.pipelines.architectures.qwen2
    ~max.pipelines.architectures.qwen2_5vl
-   ~max.pipelines.architectures.qwen3
    ~max.pipelines.architectures.qwen3_5
    ~max.pipelines.architectures.qwen3vl_moe
    ~max.pipelines.architectures.ricursiveforcausallm

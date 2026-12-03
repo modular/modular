@@ -45,12 +45,12 @@ from max.nn.legacy.transformer.distributed_transformer import (
 )
 from max.nn.legacy.transformer.transformer import extract_hs
 from max.nn.outputs import ReturnHiddenStates
-from max.pipelines.architectures.gemma3.layers.scaled_word_embedding import (
-    ScaledWordEmbedding,
-)
 from max.pipelines.architectures.gemma4.layers.rms_norm import Gemma4RMSNorm
 from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
     ProportionalRotaryEmbedding,
+)
+from max.pipelines.architectures.gemma_common.layers.scaled_word_embedding import (
+    ScaledWordEmbedding,
 )
 
 from .model_config import Gemma4AssistantConfig

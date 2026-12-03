@@ -23,7 +23,7 @@ from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
 from max.nn.outputs import ReturnLogits
 from max.nn.quant_config import QuantConfig
-from max.pipelines.architectures.gemma3.model_config import Gemma3Config
+from max.pipelines.architectures.gemma_common.model_config import Gemma3Config
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
     KVCacheConfig,

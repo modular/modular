@@ -151,7 +151,6 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/phi3_modulev3",
         "//max/python/max/pipelines/architectures/qwen2",
         "//max/python/max/pipelines/architectures/qwen2_5vl",
-        "//max/python/max/pipelines/architectures/qwen3",
         "//max/python/max/pipelines/architectures/qwen3_5",
         "//max/python/max/pipelines/architectures/qwen3_embedding",
         "//max/python/max/pipelines/architectures/qwen3_embedding_modulev3",

@@ -63,9 +63,7 @@ class Gemma4Config(Gemma4ForConditionalGenerationConfig, DeploymentConfig):
             if isinstance(return_logits, ModelOutputConfig)
             else ModelOutputConfig(return_logits=return_logits)
         )
-        # Finalizes a copy so the planning config stays unchanged. Not
-        # dataclasses.replace: it reads every field, and Gemma4TextConfig
-        # overrides the rope_theta field with a property that raises.
+        # Finalizes a copy so the planning config stays unchanged.
         self.text_config = copy.copy(self.text_config)
         super().finalize(
             huggingface_config, dict(state_dict), outputs.return_logits

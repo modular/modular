@@ -130,6 +130,7 @@
           ]
         },
         "develop/serve-custom-model-architectures",
+        "develop/contrib-models",
         "develop/max-pipeline-bring-your-own-model",
         {
           "label": "Graphs",
@@ -522,7 +523,6 @@
                 "api/python/pipelines.architectures.eagle_llama3",
                 "api/python/pipelines.architectures.flint",
                 "api/python/pipelines.architectures.flux2",
-                "api/python/pipelines.architectures.gemma3",
                 "api/python/pipelines.architectures.gemma3multimodal",
                 "api/python/pipelines.architectures.gemma4",
                 "api/python/pipelines.architectures.gemma4_assistant",
@@ -564,7 +564,6 @@
                 "api/python/pipelines.architectures.pixtral",
                 "api/python/pipelines.architectures.qwen2",
                 "api/python/pipelines.architectures.qwen2_5vl",
-                "api/python/pipelines.architectures.qwen3",
                 "api/python/pipelines.architectures.qwen3_5",
                 "api/python/pipelines.architectures.qwen3_embedding",
                 "api/python/pipelines.architectures.qwen3vl_moe",

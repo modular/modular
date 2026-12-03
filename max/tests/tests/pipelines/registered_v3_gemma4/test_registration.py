@@ -186,7 +186,7 @@ def _finalize(
 def test_finalize_completes_a_copy_of_the_text_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The text config's rope_theta raises when read, as a full copy reads it.
+    # Finalizing copies the text config, leaving the planning config alone.
     planning = _planning_text_config()
     config = _finalize(planning, monkeypatch)
     assert config.text_config is not planning

@@ -1,0 +1,171 @@
+---
+title: Contribute a model to MAX Contrib
+description: Install the max[contrib] package, lay out a community model architecture, and register it so max serve finds it.
+---
+
+`max[contrib]` installs the `max_contrib` package, the home for model
+architectures that MAX supports as community contributions rather than as part
+of the built-in model tree. Qwen3 and Gemma 3 text generation are the first
+entries.
+
+## Install and serve
+
+```bash
+pip install "max[contrib]"
+max serve --model Qwen/Qwen3-8B
+```
+
+You don't pass a flag. When MAX builds its architecture registry it imports
+`max_contrib` by module name, if it is importable, and records the
+architectures the package declares. `max serve` resolves `Qwen3ForCausalLM`
+from the community package from then on. The model code loads the first time a
+request resolves that architecture, not when MAX starts.
+
+A community architecture with the same `SupportedArchitecture.name` and task as
+a built-in one replaces the built-in for that request.
+
+Qwen3 embedding checkpoints such as `Qwen/Qwen3-Embedding-8B` share the
+`Qwen3ForCausalLM` name with the text model, so pass
+`--task embeddings_generation` to serve them. With no task, `max serve` takes
+the text task and, without the extra installed, stops with an error naming
+`max[contrib]` rather than serving embeddings.
+
+## Lay out an architecture
+
+The package mirrors `max/pipelines/architectures`, one directory per model
+family, and holds the family's own files:
+
+```text
+max/contrib/python/max_contrib/
+├── __init__.py                 # LAZY_ARCHITECTURES, ARCHITECTURES
+└── architectures/
+    ├── __init__.py             # builds ARCHITECTURES on access
+    ├── gemma3/
+    │   ├── __init__.py
+    │   ├── arch.py
+    │   ├── gemma3.py
+    │   └── weight_adapters.py
+    └── qwen3/
+        ├── __init__.py
+        ├── arch.py
+        ├── batch_processor.py
+        ├── decoder.py
+        ├── inputs.py
+        ├── model.py
+        ├── qwen3.py
+        └── weight_adapters.py
+```
+
+`arch.py` declares the `SupportedArchitecture` objects, and the family's
+`__init__.py` re-exports them. The model itself lives beside it: the graph, the
+weight adapters that map a checkpoint onto it, the batching, and any recipes.
+
+`max_contrib/architectures/__init__.py` imports no family. Importing a family
+module runs its parent package first, so a family imported from that
+initializer would load every other family with it, and a broken Qwen3 build
+would fail a Gemma 3 request. `_architectures()` imports the families only when
+`ARCHITECTURES` is read.
+
+### Shared modules live in neutral built-in packages
+
+The text architecture lives in the community package, but the config and
+layers that built-in architectures also read stay in the built-in tree, in
+neutral packages that both trees import:
+
+- `max/python/max/pipelines/architectures/gemma_common/` holds `Gemma3Config`
+  and `layers/`, which Gemma 4, Gemma 4 Assistant, Gemma 3 multimodal, and the
+  layer benchmarks read.
+- `max/python/max/pipelines/architectures/qwen3_common/` holds `Qwen3Config`,
+  `layers/`, and `text_encoder/`, which InternVL, FLUX.2, and the layer
+  benchmarks read.
+
+Core code must never import `max_contrib`: a distribution that core imports
+would make `max-contrib` a requirement of `max`. That is why these modules are
+neutral rather than community, and why a built-in consumer that only needs the
+text field set, such as Gemma 4, declares those fields itself instead of
+subclassing `Gemma3Config`.
+
+To add a family:
+
+1. Create `architectures/<family>/` with the family's model code and an
+   `arch.py` that declares its `SupportedArchitecture` objects, and re-export
+   the declarations from that directory's `__init__.py`.
+2. Add a `(name, module, symbol)` entry per architecture to
+   `LAZY_ARCHITECTURES` in `max/contrib/python/max_contrib/__init__.py`. The
+   `name` must match the `SupportedArchitecture.name` exactly.
+3. List the declarations in `_architectures()` in
+   `max/contrib/python/max_contrib/architectures/__init__.py`.
+4. Add the family's Bazel target to
+   `max/contrib/python/max_contrib/all_deps.bzl` so the `max-contrib` wheel
+   and conda package ship it.
+
+### Register the names MAX resolves
+
+MAX resolves an architecture by name and task. It asks for the newer name for a
+checkpoint first and falls back to the checkpoint's base name, and a lookup that
+names a task accepts only a declaration registered for that task. When neither
+name serves the task, the lookup raises an error naming the architecture the
+caller asked for instead of running another task's implementation.
+
+Qwen3 text relies on the fallback. The built-in embeddings architecture
+registers under the newer name for the embeddings task, so a text lookup finds
+nothing registered for its task there and resolves `Qwen3ForCausalLM`.
+
+See [Serve your custom model](/develop/serve-custom-model-architectures/) for
+the fields of a `SupportedArchitecture` and
+[Model bring-up workflow](/develop/model-bringup-workflow/) for implementing
+the model behind it.
+
+## Out-of-tree packages
+
+A package that isn't installed as a distribution, such as one under
+development in another directory, registers through
+`max serve --custom-architectures`:
+
+```bash
+max serve --model Qwen/Qwen3-8B \
+  --custom-architectures path/to/my_arch_package
+```
+
+The two paths consume different representations. Automatic discovery records
+the package's `LAZY_ARCHITECTURES` entries and imports a family on first use.
+`--custom-architectures` imports the module immediately and registers the
+`SupportedArchitecture` objects in its `ARCHITECTURES` list. `max_contrib`
+provides both. An architecture passed on the command line takes precedence
+over a built-in or community declaration of the same name.
+
+## Run after MAX 27.1
+
+MAX 27.1 removes the Python engine. The Rust engine boots a pipeline artifact
+instead of a Python architecture: `max export` writes the architecture's
+compiled graphs and engine configuration to a `.m` file, and the Rust engine
+starts from it. The export reads the same `SupportedArchitecture`, so a
+community architecture crosses over without a second definition.
+
+That is the route, not a guarantee. The artifact carries only what the
+architecture compiles, and the Rust engine serves a supported configuration,
+so each checkpoint and configuration needs a verified export and Rust boot.
+Qwen3 MoE has a separate expert-parallel MEF route in Mach today; that does not
+establish that the `.m` artifact route serves MoE.
+
+The other condition is that the architecture should not build on code MAX
+removes. `max.nn.legacy` goes away in MAX 27.1, and it is a graph API, not a
+registration detail: an architecture can declare `SupportedArchitecture.modules`
+and still name a legacy decoder, which the registry accepts. The community
+Qwen3 text and Qwen3 MoE implementations do exactly that today, so both need
+migration with a verified export before 27.1. Gemma 3's community
+implementation has the same dependency.
+
+## Test a community architecture
+
+The package's own tests run with Bazel from the repository:
+
+```bash
+./bazelw test //max/contrib/python/max_contrib/...
+```
+
+They check that an installed `max_contrib` registers its architectures with
+MAX, that a no-flag lookup resolves the community declarations, that Qwen3's
+embeddings route survives, and that resolving one family does not import
+another. To check a model end to end, serve it and compare logits as described
+in [Model bring-up workflow](/develop/model-bringup-workflow/).

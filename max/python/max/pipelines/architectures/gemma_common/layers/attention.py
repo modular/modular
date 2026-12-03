@@ -35,7 +35,9 @@ from max.nn.legacy.linear import Linear
 from max.nn.legacy.rotary_embedding import Llama3RotaryEmbedding
 from max.nn.legacy.stacked_linear import StackedLinear
 from max.nn.quant_config import QuantConfig
-from max.pipelines.architectures.gemma3.layers.rms_norm import Gemma3RMSNorm
+from max.pipelines.architectures.gemma_common.layers.rms_norm import (
+    Gemma3RMSNorm,
+)
 
 
 class Gemma3Attention(Module, Shardable):

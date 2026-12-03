@@ -28,7 +28,9 @@ from max.nn.legacy.transformer.distributed_transformer import (
     ShardableCallable,
     forward_sharded_layers,
 )
-from max.pipelines.architectures.gemma3.layers.attention import Gemma3Attention
+from max.pipelines.architectures.gemma_common.layers.attention import (
+    Gemma3Attention,
+)
 
 
 class Gemma3TransformerBlock(Module):

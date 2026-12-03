@@ -30,15 +30,22 @@ from max.nn.legacy.transformer.distributed_transformer import (
     DistributedLogitsPostprocessMixin,
 )
 from max.nn.rope_scaling import Llama3RopeScalingParams
+from max.pipelines.architectures.gemma_common.layers.attention import (
+    Gemma3Attention,
+)
+from max.pipelines.architectures.gemma_common.layers.rms_norm import (
+    Gemma3RMSNorm,
+)
+from max.pipelines.architectures.gemma_common.layers.scaled_word_embedding import (
+    ScaledWordEmbedding,
+)
+from max.pipelines.architectures.gemma_common.layers.transformer_block import (
+    Gemma3TransformerBlock,
+)
+from max.pipelines.architectures.gemma_common.model_config import Gemma3Config
 from max.pipelines.lib.registration_graph_api import decoder_outputs
 from max.pipelines.lib.role_contracts import DecoderInputs
 from max.pipelines.lib.role_contracts import DecoderOutputs as RoleOutputs
-
-from .layers.attention import Gemma3Attention
-from .layers.rms_norm import Gemma3RMSNorm
-from .layers.scaled_word_embedding import ScaledWordEmbedding
-from .layers.transformer_block import Gemma3TransformerBlock
-from .model_config import Gemma3Config
 
 
 class Gemma3TextModel(DistributedLogitsPostprocessMixin, Module):

@@ -65,6 +65,10 @@ def register_all_models() -> None:
     symbol it is defined by. A module may appear more than once when it defines
     several architectures.
 
+    The community architectures that :mod:`max_contrib` declares are recorded
+    the same way when ``max[contrib]`` is installed. A community architecture
+    takes precedence over a built-in one with the same name.
+
     This function is called automatically when :mod:`max.pipelines` is imported,
     so you typically don't need to call it manually. It uses an internal flag to
     ensure architectures are only registered once, making repeated calls safe but
@@ -209,7 +213,6 @@ def register_all_models() -> None:
             ".flux2_modulev3",
             "flux2_modulev3_arch",
         ),
-        _LazyArch("Gemma3ForCausalLM", ".gemma3", "gemma3_arch"),
         _LazyArch(
             "Gemma3ForCausalLM_ModuleV3",
             ".gemma3_modulev3",
@@ -492,8 +495,6 @@ def register_all_models() -> None:
             ".qwen2_5vl",
             "qwen2_5_vl_arch",
         ),
-        _LazyArch("Qwen3ForCausalLM", ".qwen3", "qwen3_arch"),
-        _LazyArch("Qwen3MoeForCausalLM", ".qwen3", "qwen3_moe_arch"),
         _LazyArch(
             "Qwen3_5ForConditionalGeneration", ".qwen3_5", "qwen3_5_arch"
         ),
@@ -538,6 +539,18 @@ def register_all_models() -> None:
         _LazyArch("WanImageToVideoPipeline", ".wan", "wan_i2v_arch"),
         _LazyArch("ZImagePipeline", ".z_image_modulev3", "z_image_arch"),
     ]
+
+    # Community architectures, when `max[contrib]` is installed. They are
+    # recorded before the built-in table so `materialize` imports them first
+    # and keeps a community declaration over the built-in one of the same name.
+    try:
+        import max_contrib  # type: ignore[import-not-found]
+    except ModuleNotFoundError as error:
+        if error.name != "max_contrib":
+            raise
+    else:
+        for name, module, symbol in max_contrib.LAZY_ARCHITECTURES:
+            PIPELINE_REGISTRY.register_lazy(name, module, symbol)
 
     for entry in lazy_architectures:
         PIPELINE_REGISTRY.register_lazy(

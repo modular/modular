@@ -10,6 +10,17 @@ This version is still a work in progress.
 
 ## Models
 
+- Qwen3 text generation (`Qwen3ForCausalLM`, `Qwen3MoeForCausalLM`) and
+  Gemma 3 text generation (`Gemma3ForCausalLM`) moved out of the built-in
+  model tree into `max[contrib]`. Install the extra, `pip install
+  "max[contrib]"`, and `max serve --model Qwen/Qwen3-8B` serves Qwen3 without a
+  flag. Gemma 3 text still serves from the built-in
+  `Gemma3ForCausalLM_ModuleV3` unless ModuleV3 is not preferred
+  (`--no-prefer-module-v3`) or cannot serve the checkpoint's encoding. Without
+  the extra, `max serve` reports that the model needs `max[contrib]` instead of
+  loading another task's architecture. See [Contribute a model to MAX
+  Contrib](/develop/contrib-models/).
+
 - LiquidAI LFM2-VL checkpoints now serve through the new
   `Lfm2VlForConditionalGeneration` architecture.
 

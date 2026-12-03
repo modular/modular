@@ -66,7 +66,7 @@ from max.nn.legacy.transformer.transformer import forward_sequential_layers
 from max.pipelines.architectures.llama3.model_config import (
     Llama3Config as Qwen2Config,
 )
-from max.pipelines.architectures.qwen3.model_config import Qwen3Config
+from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
 from max.pipelines.lib.interfaces.batch_processor import (
     ragged_batch_inputs,
     signal_inputs,

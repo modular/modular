@@ -10,14 +10,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Gemma 3 transformer architecture for text generation."""
+
+"""Gemma 3 community architectures for text generation."""
 
 from .arch import gemma3_arch
 from .gemma3 import Gemma3
-from .model_config import Gemma3Config
 
-__all__ = [
-    "Gemma3",
-    "Gemma3Config",
-    "gemma3_arch",
-]
+__all__ = ["Gemma3", "gemma3_arch"]

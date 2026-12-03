@@ -41,7 +41,7 @@ import transformers
 import transformers.integrations.peft as peft_integration
 from max import driver, pipelines
 from max.pipelines import TextGenerationPipelineInterface
-from max.pipelines.architectures.qwen3.text_encoder import (
+from max.pipelines.architectures.qwen3_common.text_encoder import (
     Qwen3TextEncoderKleinModel,
 )
 from max.pipelines.diffusion.config import DenoisingCacheSettings

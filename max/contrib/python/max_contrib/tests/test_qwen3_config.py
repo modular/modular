@@ -15,17 +15,17 @@
 
 from __future__ import annotations
 
-from max.pipelines.architectures.qwen3 import (
-    Qwen3Config,
-    Qwen3Decoder,
-    Qwen3Model,
-    qwen3_arch,
-    qwen3_moe_arch,
-)
+from max.pipelines.architectures.qwen3_common import Qwen3Config
 from max.pipelines.lib import GraphRole
 from max.pipelines.lib.registration_graph_api import (
     GraphApiDecoderPipelineModel,
     supports_data_parallel,
+)
+from max_contrib.architectures.qwen3 import (
+    Qwen3Decoder,
+    Qwen3Model,
+    qwen3_arch,
+    qwen3_moe_arch,
 )
 
 

@@ -35,6 +35,7 @@ from max.pipelines.lib._model_components import (
 from max.pipelines.lib.arch_lookup import (
     SupportedArchitecture,
     find_architecture,
+    find_architecture_task,
     import_custom_architectures,
 )
 from max.pipelines.lib.graph_specs import GraphRole
@@ -1634,11 +1635,16 @@ class PipelineConfig(ConfigFileModel):
                 exc_info=True,
             )
             denoising_arch_name = None
-        resolved_task = (
-            args.task
-            if args.task != PipelineTask.UNDEFINED
-            else PipelineTask.TEXT_GENERATION
-        )
+        # An unset ``--task`` constrains lookups by the task the checkpoint's
+        # architecture actually serves, because a task-specific lookup rejects
+        # a declaration registered for another one. Text generation is the
+        # fallback for a name that registers no task yet.
+        resolved_task = args.task
+        if resolved_task == PipelineTask.UNDEFINED:
+            resolved_task = (
+                find_architecture_task(denoising_arch_name)
+                or PipelineTask.TEXT_GENERATION
+            )
         # Resolve the preference before the first lookup, so the denoising
         # arch, the arch below, and the registry all select the same variant.
         prefer_module_v3 = _resolve_prefer_module_v3(

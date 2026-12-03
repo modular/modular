@@ -185,7 +185,8 @@ declare -a PIPELINES=(
   "Qwen/Qwen2.5-VL-3B-Instruct|gpu||Qwen2.5 VL 3B bfloat16"
   "Qwen/Qwen2.5-VL-7B-Instruct|gpu|nvidia-multi|Qwen2.5 VL 7B bfloat16"
   "Qwen/Qwen2.5-VL-32B-Instruct|gpu|nvidia-multi|Qwen2.5 VL 32B bfloat16"
-  "Qwen/Qwen3-8B|gpu|big,nvidia-only|Qwen3 8B bfloat16"
+  # Qwen3 text generation lives in max[contrib], which this binary does not
+  # depend on, so `max warm-cache` refuses it by design.
 
   # Other models
   "allenai/olmOCR-2-7B-1025-FP8|gpu|nvidia-only|OLMoOCR 7B FP8"

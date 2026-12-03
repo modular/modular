@@ -13,15 +13,15 @@
 """Registers Qwen3 with the pipeline registry."""
 
 from max.graph.weights import WeightsFormat
+from max.pipelines.architectures.llama3 import weight_adapters
+from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
-from ..llama3 import weight_adapters
 from .batch_processor import Qwen3BatchProcessor
 from .decoder import Qwen3Decoder
 from .model import Qwen3Model
-from .model_config import Qwen3Config
 from .weight_adapters import convert_qwen3_moe_state_dict
 
 qwen3_arch = SupportedArchitecture(

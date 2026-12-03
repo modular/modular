@@ -58,9 +58,11 @@ from max.nn.legacy.transformer.distributed_transformer import (
     forward_sharded_layers,
 )
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.qwen3.layers.attention import Qwen3Attention
-from max.pipelines.architectures.qwen3.layers.moe import Qwen3MoEGate
-from max.pipelines.architectures.qwen3.model_config import Qwen3Config
+from max.pipelines.architectures.qwen3_common.layers.attention import (
+    Qwen3Attention,
+)
+from max.pipelines.architectures.qwen3_common.layers.moe import Qwen3MoEGate
+from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
 
 
 class Qwen3TransformerBlock(Module):

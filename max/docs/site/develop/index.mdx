@@ -165,13 +165,17 @@ comparison](/develop/logit-comparison/).
 
 ### Contribute to MAX
 
-To make your architecture available to all MAX users:
+A model that ships with MAX registers in `architectures/__init__.py` and is
+served by every installation. A model that ships as a community contribution
+lives in `max_contrib`, which `max[contrib]` installs, and users who want it add
+the extra to their install.
 
-1. Register the architecture in `architectures/__init__.py`.
-2. Submit a pull request.
-
+To contribute either one, register the architecture and submit a pull request.
 After your changes are merged, users can serve compatible models by specifying
 their Hugging Face repository ID with `max serve`.
+
+Learn more in [Contribute a model to MAX
+Contrib](/develop/contrib-models/).
 
 For details, see
 [Contributing new model architectures](https://github.com/modular/modular/blob/main/max/docs/contributing-models.md).

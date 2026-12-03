@@ -15,26 +15,25 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
 
 from max.driver import Buffer
 from max.nn.kv_cache import KVCacheInputs
 from max.pipelines.architectures.llama3.batch_processor import (
-    Llama3EpBatchProcessor,
+    Llama3EpBatchProcessorBase,
 )
 from max.pipelines.context import TextContext
 
-if TYPE_CHECKING:
-    from ..llama3.model import Llama3Inputs
-    from .model import Qwen3Inputs
+from .inputs import Qwen3Inputs
 
 
-class Qwen3BatchProcessor(Llama3EpBatchProcessor):
+class Qwen3BatchProcessor(Llama3EpBatchProcessorBase[Qwen3Inputs]):
     """Ragged batching with optional DP attention and EP MoE for Qwen3."""
 
     def _host_input_row_offsets_for_dp(
         self, host_row_offsets: Buffer, dp: int
     ) -> Buffer | None:
+        # The data-parallel graph reads the offsets from the host, so the copy
+        # outlives the staging buffer the base implementation keeps.
         if dp <= 1:
             return None
         return Buffer.from_numpy(host_row_offsets.to_numpy().copy())
@@ -44,10 +43,8 @@ class Qwen3BatchProcessor(Llama3EpBatchProcessor):
         replica_batches: Sequence[Sequence[TextContext]],
         kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = None,
         return_n_logits: int = 1,
-    ) -> Llama3Inputs | Qwen3Inputs:
+    ) -> Qwen3Inputs:
         """Builds the first step's inputs from the replica batches."""
-        from .model import Qwen3Inputs
-
         dp = self.runtime.pipeline_config.model.data_parallel_degree
         if dp <= 1:
             return super().prepare_initial_token_inputs(
@@ -74,4 +71,23 @@ class Qwen3BatchProcessor(Llama3EpBatchProcessor):
             signal_buffers=list(self.runtime.signal_buffers),
             kv_cache_inputs=kv_cache_inputs,
             ep_inputs=ep_inputs,
+        )
+
+    def _make_inputs(
+        self,
+        *,
+        tokens: Buffer,
+        input_row_offsets: Buffer,
+        return_n_logits: Buffer,
+        signal_buffers: list[Buffer],
+        kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None,
+        data_parallel_splits: Buffer | None,
+    ) -> Qwen3Inputs:
+        return Qwen3Inputs(
+            tokens=tokens,
+            input_row_offsets=input_row_offsets,
+            return_n_logits=return_n_logits,
+            signal_buffers=signal_buffers,
+            kv_cache_inputs=kv_cache_inputs,
+            data_parallel_splits=data_parallel_splits,
         )

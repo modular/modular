@@ -14,12 +14,12 @@
 """Register the Gemma 3 text-only architecture."""
 
 from max.graph.weights import WeightsFormat
+from max.pipelines.architectures.gemma_common.model_config import Gemma3Config
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
 from .gemma3 import Gemma3
-from .model_config import Gemma3Config
 from .weight_adapters import gemma3_weight_rules
 
 gemma3_arch = SupportedArchitecture(

@@ -15,17 +15,20 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from collections.abc import Sequence
 from typing import Any, ClassVar, Literal
 
-import numpy as np
-from max import tree
 from max._core.engine import Model
 from max.driver import Buffer, is_virtual_device_mode
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
+from max.nn.kv_cache import KVCacheInputs
 from max.nn.legacy.comm.ep.ep_manager import EPBatchManager
+from max.pipelines.architectures.llama3.model import LlamaModelBase
+from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
+from max.pipelines.context import TextContext
+from max.pipelines.lib import ModelInputs, ModelOutputs
 from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
 )
@@ -35,56 +38,11 @@ from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from max.pipelines.weights.quant import parse_quant_config
 from typing_extensions import override
 
-from ..llama3.model import Llama3Inputs, LlamaModelBase
 from .batch_processor import Qwen3BatchProcessor
-from .model_config import Qwen3Config
+from .inputs import Qwen3Inputs
 from .qwen3 import Qwen3
 
 logger = logging.getLogger("max.pipelines")
-
-
-@dataclass
-class Qwen3Inputs(Llama3Inputs):
-    """Inputs for Qwen3 models in DP+EP mode.
-
-    Extends Llama3Inputs with host_input_row_offsets and EP-specific buffers
-    needed for the hybrid DP-attention + EP-MoE strategy.
-    """
-
-    host_input_row_offsets: Buffer | None = None
-    ep_inputs: tuple[Buffer, ...] = field(default_factory=tuple)
-
-    @property
-    def buffers(self) -> tuple[Buffer, ...]:
-        """The step's buffers, in the graph's input order."""
-        base = [self.tokens, self.input_row_offsets, self.return_n_logits]
-        if (
-            self.host_input_row_offsets is not None
-            and self.data_parallel_splits is not None
-        ):
-            if isinstance(self.data_parallel_splits, Buffer):
-                splits_tensor = self.data_parallel_splits
-            else:
-                splits_array = np.concatenate(
-                    [
-                        np.array(split, dtype=np.int64)
-                        for split in self.data_parallel_splits
-                    ]
-                )
-                splits_tensor = Buffer.from_numpy(splits_array).to(
-                    self.tokens.device
-                )
-            base.extend([self.host_input_row_offsets, splits_tensor])
-        return (
-            *base,
-            *self.signal_buffers,
-            *(
-                tree.leaves(self.kv_cache_inputs)
-                if self.kv_cache_inputs
-                else ()
-            ),
-            *self.ep_inputs,
-        )
 
 
 class Qwen3Model(AlwaysSignalBuffersMixin, LlamaModelBase):
@@ -103,6 +61,53 @@ class Qwen3Model(AlwaysSignalBuffersMixin, LlamaModelBase):
     norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm"
     attention_bias: bool = False
     state_dict: dict[str, Any]
+
+    @override
+    def prepare_initial_token_inputs(
+        self,
+        replica_batches: Sequence[Sequence[TextContext]],
+        kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = None,
+        return_n_logits: int = 1,
+    ) -> Qwen3Inputs:
+        """Delegates to the batch processor and narrows to ``Qwen3Inputs``.
+
+        :meth:`LlamaModelBase.prepare_initial_token_inputs` narrows to
+        :class:`Llama3Inputs`; Qwen3's batch processor returns
+        :class:`Qwen3Inputs`, which carries the expert-parallel buffers.
+
+        Args:
+            replica_batches: The contexts of each data-parallel replica.
+            kv_cache_inputs: The KV cache inputs to execute with.
+            return_n_logits: How many logits to return per sequence.
+
+        Returns:
+            The step's inputs.
+        """
+        assert self.batch_processor is not None
+        inputs = self.batch_processor.prepare_initial_token_inputs(
+            replica_batches,
+            kv_cache_inputs=kv_cache_inputs,
+            return_n_logits=return_n_logits,
+        )
+        assert isinstance(inputs, Qwen3Inputs)
+        return inputs
+
+    @override
+    def execute(self, model_inputs: ModelInputs) -> ModelOutputs:
+        """Runs the model and returns its outputs.
+
+        Args:
+            model_inputs: The step's inputs, which are :class:`Qwen3Inputs`.
+
+        Returns:
+            The step's outputs.
+        """
+        assert isinstance(model_inputs, Qwen3Inputs)
+        assert model_inputs.kv_cache_inputs is not None
+        model_outputs = self.model.execute(*model_inputs.buffers)
+
+        assert self.batch_processor is not None
+        return self.batch_processor.process_outputs(model_outputs)
 
     def _create_ep_config(
         self,

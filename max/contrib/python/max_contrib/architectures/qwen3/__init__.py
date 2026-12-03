@@ -10,15 +10,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Qwen3 transformer architecture for text generation."""
+
+"""Qwen3 community architectures for text generation."""
 
 from .arch import qwen3_arch, qwen3_moe_arch
 from .decoder import Qwen3Decoder
-from .model import Qwen3Inputs, Qwen3Model
-from .model_config import Qwen3Config
+from .inputs import Qwen3Inputs
+from .model import Qwen3Model
 
 __all__ = [
-    "Qwen3Config",
     "Qwen3Decoder",
     "Qwen3Inputs",
     "Qwen3Model",

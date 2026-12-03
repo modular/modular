@@ -142,12 +142,13 @@ def _is_image_generation_model(pipeline_args: PipelineArgs) -> bool:
     except ValueError:
         # Leave a missing architecture to the text path.
         return False
-    # The lookup falls back to an architecture of another task, so the task
-    # it found decides.
+    # This asks whether the model serves image generation, so another task's
+    # registration answers no rather than raising.
     arch = PIPELINE_REGISTRY.retrieve_architecture(
         name,
         prefer_module_v3=pipeline_args.runtime.prefer_module_v3,
         task=PipelineTask.PIXEL_GENERATION,
+        tolerate_other_task=True,
     )
     return arch is not None and arch.task == PipelineTask.PIXEL_GENERATION
 
