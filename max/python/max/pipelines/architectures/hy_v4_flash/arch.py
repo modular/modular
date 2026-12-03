@@ -47,5 +47,7 @@ hy_v4_flash_arch = SupportedArchitecture(
     reasoning_parser="hy_v4",
     # Hy4-flash writes Hy4's tool-call and reasoning format.
     format_spec=Path(__file__).parent.parent / "hy_v4" / "formatspec.json",
+    # The checkpoint ships its DFly drafter as model.dfly_layers.*.
+    checkpoint_drafts={"dfly": "DFlyHYV4FlashDraftModel"},
     mach_only=True,
 )

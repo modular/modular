@@ -30,7 +30,7 @@ from .moe import HYV4FlashMoE
 __all__ = ["HYV4FlashDecoderLayer"]
 
 
-class HYV4FlashDecoderLayer(Module[..., tuple[Tensor, Tensor, Tensor]]):
+class HYV4FlashDecoderLayer(Module[..., tuple[Tensor, ...]]):
     """An optional Engram block, then attention and an MLP or MoE.
 
     Each of the two sublayers sits inside an iHC residual site:
@@ -47,11 +47,12 @@ class HYV4FlashDecoderLayer(Module[..., tuple[Tensor, Tensor, Tensor]]):
 
     def __init__(self, config: HYV4FlashConfig, layer_idx: int) -> None:
         super().__init__()
+        self.returns_selection = layer_idx in config.selection_layers
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = RMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
-        self.self_attn = HYV4FlashAttention(config, layer_idx)
+        self.self_attn = HYV4FlashAttention.for_layer(config, layer_idx)
         self.mlp: HYV4FlashMoE | HYV4FlashMLP = (
             HYV4FlashMoE(config)
             if config.mlp_layer_types[layer_idx] == "sparse"
@@ -91,7 +92,7 @@ class HYV4FlashDecoderLayer(Module[..., tuple[Tensor, Tensor, Tensor]]):
         position: Tensor,
         engram: EngramBatch | None,
         engram_table: Tensor | None,
-    ) -> tuple[Tensor, Tensor, Tensor]:
+    ) -> tuple[Tensor, ...]:
         """Returns ``(streams, y, gates)``, with ``y`` not yet written back.
 
         ``pending`` is the previous layer's ``(y, gates)``, which this layer
@@ -100,7 +101,9 @@ class HYV4FlashDecoderLayer(Module[..., tuple[Tensor, Tensor, Tensor]]):
         slots, and ``window`` the sliding-window layers' shared selection, as
         :meth:`HYV4FlashAttention.forward` takes them.
         ``engram`` is the batch the Engram kernel hashes and ``engram_table``
-        the layer's table, for a layer with an Engram block.
+        the layer's table, for a layer with an Engram block. A layer in
+        ``config.selection_layers`` also returns the positions its attention
+        read.
         """
         if self.engram_layer is not None:
             assert engram is not None and engram_table is not None
@@ -110,7 +113,7 @@ class HYV4FlashDecoderLayer(Module[..., tuple[Tensor, Tensor, Tensor]]):
             h = self.engram_layer(h, engram, engram_table)
 
         h, gates, x = self.hc_attn(h, self.input_layernorm, pending)
-        y = self.self_attn(
+        y, selected = self.self_attn(
             x,
             layer_slot,
             index_slot,
@@ -126,4 +129,6 @@ class HYV4FlashDecoderLayer(Module[..., tuple[Tensor, Tensor, Tensor]]):
         y = self.mlp(x)
         if self.post_mlp_layernorm is not None:
             y = self.post_mlp_layernorm(y)
+        if self.returns_selection:
+            return h, y, gates, selected
         return h, y, gates

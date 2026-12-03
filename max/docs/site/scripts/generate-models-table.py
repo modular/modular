@@ -69,7 +69,14 @@ ARCH_LABEL_OVERRIDES: dict[str, list[str]] = {
 # Registered architectures kept out of the public docs until they are ready
 # to announce, by module directory.
 UNLISTED_MODULES: frozenset[str] = frozenset(
-    {"hy_v4", "hy_v4_flash", "inkling2", "mtp_hy_v4", "muse_spark"}
+    {
+        "dfly_hy_v4_flash",
+        "hy_v4",
+        "hy_v4_flash",
+        "inkling2",
+        "mtp_hy_v4",
+        "muse_spark",
+    }
 )
 
 # ModuleV3 architectures that replaced their graph-API build under its name,

@@ -37,9 +37,18 @@ from max.pipelines.modeling.types import RequestID
 
 from .model_config import HYV4FlashConfig
 
-__all__ = ["HYV4FlashEngramLookback"]
+__all__ = ["HYV4FlashEngramLookback", "lookback_type"]
 
 _BATCH_SYMBOL = "replica_0_batch_size"
+
+
+def lookback_type(config: HYV4FlashConfig) -> TensorType:
+    """Returns the type of the tokens before each request's chunk."""
+    return TensorType(
+        DType.int64,
+        [_BATCH_SYMBOL, config.engram_max_ngram_size - 1],
+        device=config.devices[0],
+    )
 
 
 def _lookback_row(
@@ -71,7 +80,6 @@ class HYV4FlashEngramLookback(RequestStateStore):
     ) -> None:
         self._config = config
         self._device = devices[0]
-        self._device_ref = config.devices[0]
         self._max_batch_size = max_batch_size
         assert config.pipeline_config is not None
         self._artifact = config.pipeline_config.artifact_export
@@ -79,9 +87,7 @@ class HYV4FlashEngramLookback(RequestStateStore):
 
     def input_types(self) -> tuple[tree.Tree[TensorType | BufferType], ...]:
         """The one input: the tokens before each request's chunk."""
-        lookback = TensorType(
-            DType.int64, [_BATCH_SYMBOL, self._depth], device=self._device_ref
-        )
+        lookback = lookback_type(self._config)
         if self._artifact:
             return (BatchContext(lookback_tokens=lookback),)
         return (lookback,)

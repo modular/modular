@@ -105,6 +105,8 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
         name = f"{attention}_{config.mlp_layer_types[layer_idx]}_layer"
         if layer_idx in config.engram_layers:
             name += f"_engram{layer_idx}"
+        if layer_idx in config.selection_layers:
+            name += "_selection"
         return name
 
     def forward(
@@ -120,6 +122,33 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
     ) -> ModuleV3Outputs:
         """Runs the decoder stack and projects to logits.
 
+        The arguments are :meth:`streams`'.
+        """
+        streams, _ = self.streams(
+            tokens,
+            input_row_offsets,
+            batch_context_length,
+            dsa_cache,
+            swa_cache,
+            index_caches,
+            engram_lookback,
+            engram_tables,
+        )
+        return self._outputs(streams, input_row_offsets)
+
+    def streams(
+        self,
+        tokens: Tensor,
+        input_row_offsets: Tensor,
+        batch_context_length: Tensor,
+        dsa_cache: PagedCacheValues,
+        swa_cache: PagedCacheValues,
+        index_caches: IndexCaches,
+        engram_lookback: Tensor,
+        engram_tables: Sequence[Tensor],
+    ) -> tuple[Tensor, dict[int, Tensor]]:
+        """Runs the decoder stack.
+
         Args:
             tokens: The batch's ragged token ids.
             input_row_offsets: ``[batch + 1]`` uint32 row offsets.
@@ -131,13 +160,18 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
             engram_lookback: ``[requests, max_ngram - 1]`` int64 tokens
                 before each request's chunk, for the Engram layers.
             engram_tables: Each Engram layer's table, in layer order.
+
+        Returns:
+            The ``[tokens, hc_mult, hidden]`` streams, and the
+            ``[tokens, index_topk]`` selection of each layer in
+            ``config.selection_layers``, by layer.
         """
         config = self.config
         h = self.embed_tokens(tokens)
         streams = F.broadcast_to(
             h.unsqueeze(1), [h.shape[0], config.hc_mult, h.shape[1]]
         )
-        dsa_freqs = _round_through_bfloat16(self.rope_dsa.freqs_cis.to(h.mesh))
+        dsa_freqs = self.dsa_freqs_cis()
         swa_freqs = _round_through_bfloat16(self.rope_swa.freqs_cis.to(h.mesh))
         batch_idx, position = ragged_positions(
             tokens, input_row_offsets, dsa_cache.cache_lengths
@@ -157,11 +191,10 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
         )
         tables = dict(zip(config.engram_layers, engram_tables, strict=True))
         pending: tuple[Tensor, Tensor] | None = None
+        selections: dict[int, Tensor] = {}
         for idx, layer in enumerate(self.layers):
             indexed = config.layer_types[idx] == DSA
-            streams, y, gates = as_subgraph(
-                layer, name=self._subgraph_name(idx)
-            )(
+            out = as_subgraph(layer, name=self._subgraph_name(idx))(
                 streams,
                 pending,
                 _slot(config.kv_slot(idx)),
@@ -176,9 +209,17 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
                 engram if idx in tables else None,
                 tables.get(idx),
             )
+            streams, y, gates, *selection = out
+            if selection:
+                selections[idx] = selection[0]
             pending = (y, gates)
         assert pending is not None
-        return self._outputs(write_back(streams, *pending), input_row_offsets)
+        return write_back(streams, *pending), selections
+
+    def dsa_freqs_cis(self) -> Tensor:
+        """Returns the DSA layers' rotary table, on the model's mesh."""
+        mesh = self.embed_tokens.weight.mesh
+        return _round_through_bfloat16(self.rope_dsa.freqs_cis.to(mesh))
 
     def _outputs(
         self, streams: Tensor, input_row_offsets: Tensor

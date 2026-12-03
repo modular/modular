@@ -28,7 +28,7 @@ from max.nn.kv_cache import (
     KVCacheQuantizationConfig,
     MultiKVCacheParams,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import select_quantization_encoding
@@ -93,6 +93,9 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
         default=None, repr=False, compare=False
     )
     return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
+    selection_layers: tuple[int, ...] = ()
+    """The DSA layers whose selection the text model also returns, for a
+    speculative draft that reads them."""
 
     vocab_size: int
     hidden_size: int
@@ -263,7 +266,12 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
         """Reads the Engram lookup table, which the hash derives from.
 
         The weight rules drop the table, since the graph does not read it, so
-        it comes from the checkpoint files.
+        it comes from the checkpoint files. A speculative draft that reads
+        selected layers reads their DSA selections.
+
+        Raises:
+            ValueError: If an FP8 scale is not the config's scale dtype, or a
+                selected layer is not a DSA layer.
         """
         del huggingface_config
         if self.quant is not None:
@@ -280,6 +288,14 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
                 raise ValueError(
                     f"{len(wrong)} FP8 scales are not"
                     f" {self.quant.scale_dtype}, such as {wrong[0]}"
+                )
+        selection_layers: tuple[int, ...] = ()
+        if outputs.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS:
+            selection_layers = tuple(outputs.target_layer_ids or ())
+            if any(self.layer_types[i] != DSA for i in selection_layers):
+                raise ValueError(
+                    "Hy4-flash returns the selections of DSA layers only,"
+                    f" got layers {selection_layers}"
                 )
         tables = self._read_lookup_tables()
         for i, table in zip(self.engram_layers[1:], tables[1:], strict=True):
@@ -299,6 +315,7 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
                 state_dict,
             ),
             return_logits=outputs.return_logits,
+            selection_layers=selection_layers,
         )
 
     def _read_lookup_tables(self) -> list[np.ndarray]:

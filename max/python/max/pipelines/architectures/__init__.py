@@ -155,6 +155,11 @@ def register_all_models() -> None:
             "mimo_v2_dflash_draft_arch",
         ),
         _LazyArch(
+            "DFlyHYV4FlashDraftModel",
+            ".dfly_hy_v4_flash",
+            "dfly_hy_v4_flash_draft_arch",
+        ),
+        _LazyArch(
             "DSparkDeepseekV4DraftModel",
             ".dspark_deepseekV4",
             "dspark_deepseekV4_draft_arch",

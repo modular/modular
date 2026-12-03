@@ -39,6 +39,8 @@ class HYV4FlashDecoder(Module[[DecoderInputs], DecoderOutputs]):
     """Runs Hy4-flash with the shared decoder input and output trees."""
 
     graph_name: ClassVar[str] = "HYV4Flash"
+    # A fused speculative graph passes the Engram lookback past its own tail.
+    composes_request_state: ClassVar[bool] = True
 
     def __init__(self, config: HYV4FlashConfig) -> None:
         super().__init__()

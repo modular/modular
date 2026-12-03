@@ -24,6 +24,7 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/dflash_kimi_k25",
     "//max/python/max/pipelines/architectures/dflash_laguna_modulev3",
     "//max/python/max/pipelines/architectures/dflash_llama3",
+    "//max/python/max/pipelines/architectures/dfly_hy_v4_flash",
     "//max/python/max/pipelines/architectures/diffusion_gemma",
     "//max/python/max/pipelines/architectures/dspark_deepseekV4",
     "//max/python/max/pipelines/architectures/dspark_deepseekV41",
