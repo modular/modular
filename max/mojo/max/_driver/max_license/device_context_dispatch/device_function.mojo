@@ -30,7 +30,7 @@ from std.memory import ArcPointer, Pointer
 from std.builtin.rebind import downcast
 from std.reflection import SourceLocation, reflect
 from std.sys import get_defined_bool, size_of
-from std.sys.info import CompilationTarget
+from std.sys.info import CompilationTarget, _TargetType
 
 from max._driver.max_license.hal.execution_config import (
     GPUExecutionConfiguration,
@@ -113,12 +113,20 @@ trait _DispatchEnqueuer:
     launch to the backend that is linked.
     """
 
+    comptime _enqueuer_target_mlir_value: _TargetType
+
+    comptime enqueuer_target = CompilationTarget[
+        _mlir_value=Self._enqueuer_target_mlir_value
+    ]()
+
     comptime _LegacyEnqueuer: _FunctionEnqueuer & Deinitable
 
     def _legacy_enqueuer(self) -> Self._LegacyEnqueuer:
         ...
 
-    def _hal_stream(self) -> ArcPointer[Stream[default_accelerator()]]:
+    def _hal_stream(
+        self,
+    ) -> ArcPointer[Stream[Self.enqueuer_target]]:
         ...
 
 
@@ -370,8 +378,19 @@ struct DeviceFunction[
                 location=location,
             )
         else:
+            # Note: This is the one place where we still need to use
+            #   `_DispatchEnqueuer`, but can't easily tell the compiler that
+            #   the trait target and `Self.target` need to match.
+            comptime assert type_of(ContextT.enqueuer_target) == type_of(
+                Self.target
+            )
+            var enqueuer_stream0: ArcPointer[_] = ctx._hal_stream()
+            var enqueuer_stream: ArcPointer[Stream[Self.target]] = rebind_var[
+                ArcPointer[Stream[Self.target]]
+            ](enqueuer_stream0^)
+
             self._call_with_pack_checked_hal(
-                ctx._hal_stream(),
+                enqueuer_stream,
                 *args,
                 host_args=host_args,
                 grid_dim=grid_dim,
@@ -391,7 +410,7 @@ struct DeviceFunction[
         *Ts: DevicePassable,
     ](
         imm self,
-        stream: ArcPointer[Stream[default_accelerator()]],
+        stream: ArcPointer[Stream[Self.target]],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
@@ -530,7 +549,7 @@ struct DeviceFunction[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
     ](
         self,
-        stream: ArcPointer[Stream[default_accelerator()]],
+        stream: ArcPointer[Stream[Self.target]],
         closure: FuncType,
         *,
         grid_dim: Dim,
@@ -573,7 +592,7 @@ struct DeviceFunction[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
     ](
         self,
-        stream: ArcPointer[Stream[default_accelerator()]],
+        stream: ArcPointer[Stream[Self.target]],
         execution_config: ExecutionConfigType,
         closure: FuncType,
         location: Optional[SourceLocation],
@@ -602,7 +621,7 @@ struct DeviceFunction[
         *Ts: DevicePassable,
     ](
         self,
-        stream: ArcPointer[Stream[default_accelerator()]],
+        stream: ArcPointer[Stream[Self.target]],
         execution_config: ExecutionConfigType,
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
@@ -908,7 +927,7 @@ struct DeviceExternalFunction[
         *Ts: AnyType,
     ](
         self,
-        stream: ArcPointer[Stream[default_accelerator()]],
+        stream: ArcPointer[Stream[Self.target]],
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
@@ -983,7 +1002,7 @@ struct DeviceExternalFunction[
         *Ts: AnyType,
     ](
         self,
-        stream: ArcPointer[Stream[default_accelerator()]],
+        stream: ArcPointer[Stream[Self.target]],
         execution_config: ExecutionConfigType,
         *args: *Ts,
         location: Optional[SourceLocation] = None,

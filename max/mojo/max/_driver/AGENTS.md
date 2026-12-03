@@ -24,10 +24,10 @@ target for you (eg, one keyed on `default_accelerator()`). It hides which
 target a lookup is keyed on, and reads like a global even when it isn't one.
 
 Code without a target parameter of its own gets one from the context it's
-handed. `DeviceFunction`'s launch path is generic over a
-`_HALFunctionEnqueuer`, so it reads the enqueuer's `_target_value`. That's a
-raw `_TargetType` rather than a `CompilationTarget`, because each target is its
-own `CompilationTarget` type and a trait member can't be typed as any of them.
+handed. `DeviceFunction`'s launch path is generic over a `_DispatchEnqueuer`,
+so it reads the enqueuer's `_enqueuer_target_mlir_value`. That's a raw
+`_TargetType` rather than a `CompilationTarget`, because each target is its own
+`CompilationTarget` type and a trait member can't be typed as any of them.
 A type that should carry a target takes it as a parameter, as `DeviceStream`
 does. Its default is the default accelerator, so `DeviceStream[]` is that
 accelerator's stream, and a bare `DeviceStream` in a signature accepts any.

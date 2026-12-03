@@ -36,7 +36,7 @@ from std.reflection import (
 )
 from std.memory.unsafe import bitcast
 from std.sys import bit_width_of, size_of
-from std.sys.info import CompilationTarget
+from std.sys.info import CompilationTarget, _TargetType
 
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
@@ -62,6 +62,7 @@ from max._driver.max_license.hal.extensions.traits import (
     SupportsPeerAccessV1,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
+from max._driver.max_license.hal.stream import _is_same_stream
 from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagResetV1,
 )
@@ -484,6 +485,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     comptime _Legacy = LegacyDeviceContext[Self.target]
     comptime _HAL = _HALDeviceContext[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
+
+    comptime _enqueuer_target_mlir_value: _TargetType = Self.target._mlir_value
+    comptime enqueuer_target = Self.target
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
     """The MAX plugin selected for this context's target."""
@@ -931,14 +935,11 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         ), "this context is not on the legacy backend"
         return self._impl
 
-    def _hal_stream(self) -> ArcPointer[Stream[default_accelerator()]]:
+    def _hal_stream(self) -> ArcPointer[Stream[Self.target]]:
         comptime assert (
             not use_legacy_backend()
         ), "this context is not on the HAL backend"
-        # FIXME(DRIV-829): Return `Stream[Self.target]` and drop this rebind.
-        return rebind_var[ArcPointer[Stream[default_accelerator()]]](
-            self._impl._stream
-        )
+        return self._impl._stream
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders
@@ -1844,7 +1845,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         # stream can't overwrite or free it until the copy has read it.
         _check_device_to_device_copy(self._impl, dst_buf._impl, src_buf._impl)
         var src_ctx = src_buf._impl._ctx
-        var sync = not (src_ctx._hal_stream() is self._hal_stream())
+        var sync = not _is_same_stream(
+            src_ctx._hal_stream(), self._hal_stream()
+        )
         if sync:
             self.enqueue_wait_for(src_ctx)
         _enqueue_copy_device_to_device(self._impl, dst_buf._impl, src_buf._impl)

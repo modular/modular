@@ -528,3 +528,21 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         """Returns the backend stream/queue handle, or None if the underlying
         queue has none (a device with no OS-level stream object)."""
         return self._queue[].native_handle()
+
+
+def _is_same_stream(
+    first: ArcPointer[Stream[_]], second: ArcPointer[Stream[_]]
+) -> Bool:
+    """Returns whether two `ArcPointer`s of streams, of any targets, share one
+    `Stream` object.
+
+    Args:
+        first: The first stream.
+        second: The second stream.
+
+    Returns:
+        True when both point at the same object.
+    """
+    # Compares the addresses of the shared objects, which are stable. The
+    # address of an `ArcPointer` argument, or of a `Stream` argument, is not.
+    return Int(Pointer(to=first[])) == Int(Pointer(to=second[]))

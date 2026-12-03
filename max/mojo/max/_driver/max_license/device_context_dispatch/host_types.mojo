@@ -24,7 +24,7 @@ from std.format import Writer
 from std.memory import ArcPointer
 from std.os import abort
 from std.reflection import SourceLocation, call_location
-from std.sys.info import CompilationTarget
+from std.sys.info import CompilationTarget, _TargetType
 
 from max._driver.max_license.hal import Event, Stream
 from max._driver.max_license.hal.extensions.completion_flag import FlagCondition
@@ -138,6 +138,9 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
     comptime _HAL = _HALDeviceStream[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
 
+    comptime _enqueuer_target_mlir_value: _TargetType = Self.target._mlir_value
+    comptime enqueuer_target = Self.target
+
     # ===-------------------------------------------------------------------===#
     # Fields
     # ===-------------------------------------------------------------------===#
@@ -208,14 +211,11 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         ), "this stream is not on the legacy backend"
         return self._impl
 
-    def _hal_stream(self) -> ArcPointer[Stream[default_accelerator()]]:
+    def _hal_stream(self) -> ArcPointer[Stream[Self.target]]:
         comptime assert (
             not use_legacy_backend()
         ), "this stream is not on the HAL backend"
-        # FIXME(DRIV-829): Return `Stream[Self.target]` and drop this rebind.
-        return rebind_var[ArcPointer[Stream[default_accelerator()]]](
-            self._impl._stream
-        )
+        return self._impl._stream
 
     def _native_stream[
         origin: Origin, //

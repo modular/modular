@@ -20,6 +20,7 @@ An external launch goes to the stream directly, never to the plugin's
 from std.collections.optional import OptionalReg
 from std.memory import ArcPointer
 from std.reflection import SourceLocation
+from std.sys import CompilationTarget
 
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
@@ -46,11 +47,13 @@ def _check_grid_block_dims[
 
 @inline(.always)
 def _hal_enqueue_external[
+    target: CompilationTarget,
+    //,
     func_name: StringLiteral,
     *Ts: AnyType,
 ](
-    stream: ArcPointer[Stream[default_accelerator()]],
-    f: DeviceExternalFunction,
+    stream: ArcPointer[Stream[target]],
+    f: DeviceExternalFunction[target=target, ...],
     *args: *Ts,
     grid_dim: Dim,
     block_dim: Dim,
@@ -81,14 +84,15 @@ def _hal_enqueue_external[
 
 @inline(.always)
 def _hal_enqueue_external[
+    target: CompilationTarget,
     ExecutionConfigType: GridBlockExecutionConfig,
     //,
     func_name: StringLiteral,
     *Ts: AnyType,
 ](
-    stream: ArcPointer[Stream[default_accelerator()]],
+    stream: ArcPointer[Stream[target]],
     execution_config: ExecutionConfigType,
-    f: DeviceExternalFunction,
+    f: DeviceExternalFunction[target=target, ...],
     *args: *Ts,
     location: SourceLocation,
 ) raises where not use_legacy_backend():
