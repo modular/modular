@@ -73,21 +73,21 @@ def exit(status: c_int) -> Never:
 # stdio.h — input/output operations
 # ===-----------------------------------------------------------------------===#
 
-comptime FILE_ptr = Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+comptime FilePtr = Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
 
 
 @inline(.always)
-def fdopen(fd: c_int, mode: CStringSpan[_]) -> FILE_ptr:
-    return external_call["fdopen", FILE_ptr](fd, mode)
+def fdopen(fd: c_int, mode: CStringSpan[_]) -> FilePtr:
+    return external_call["fdopen", FilePtr](fd, mode)
 
 
 @inline(.always)
-def fclose(stream: FILE_ptr) -> c_int:
+def fclose(stream: FilePtr) -> c_int:
     return external_call["fclose", c_int](stream)
 
 
 @inline(.always)
-def fflush(stream: FILE_ptr) -> c_int:
+def fflush(stream: FilePtr) -> c_int:
     return external_call["fflush", c_int](stream)
 
 
@@ -95,18 +95,18 @@ def fflush(stream: FILE_ptr) -> c_int:
 def popen(
     command: CStringSpan[_],
     type: CStringSpan[_],
-) -> FILE_ptr:
-    return external_call["popen", FILE_ptr](command, type)
+) -> FilePtr:
+    return external_call["popen", FilePtr](command, type)
 
 
 @inline(.always)
-def pclose(stream: FILE_ptr) -> c_int:
+def pclose(stream: FilePtr) -> c_int:
     return external_call["pclose", c_int](stream)
 
 
 @inline(.always)
 def setvbuf(
-    stream: FILE_ptr,
+    stream: FilePtr,
     buffer: Optional[Pointer[c_char, MutUntrackedOrigin]],
     mode: c_int,
     size: c_size_t,

@@ -217,10 +217,10 @@ def _supported_archs_line[C: TargetAcceleratorCollection]() -> String:
         comptime if idx != 0:
             string.write(", ")
 
-        comptime entry = C.TARGETS[idx]
+        comptime Target = C.TARGETS[idx]
 
-        comptime arch_name = entry.gpu_info.arch_name
-        comptime name = entry.gpu_info.name
+        comptime arch_name = Target.gpu_info.arch_name
+        comptime name = Target.gpu_info.name
 
         string.write(t"{arch_name} ({name})")
 

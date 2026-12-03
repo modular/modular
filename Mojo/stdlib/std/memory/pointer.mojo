@@ -761,7 +761,7 @@ struct Pointer[
             base_origin: The origin of the value that owns the interior storage.
         """
         comptime res_origin = base_origin._get_owned_interior[name]
-        comptime ref_type = __mlir_type[
+        comptime RefType = __mlir_type[
             `!lit.ref<`,
             Self.T,
             `, `,
@@ -772,7 +772,7 @@ struct Pointer[
         ]
         return __get_litref_as_mvalue(
             __mlir_op.`lit.ref.from_pointer`[
-                _type=ref_type, name="(pointer pointee)".value
+                _type=RefType, name="(pointer pointee)".value
             ](self._mlir_value)
         )
 
@@ -800,7 +800,7 @@ struct Pointer[
             A reference to this pointer's pointee with the interior origin.
         """
         comptime res_origin = origin_of(base)._get_owned_interior[name]
-        comptime ref_type = __mlir_type[
+        comptime RefType = __mlir_type[
             `!lit.ref<`,
             Self.T,
             `, `,
@@ -811,7 +811,7 @@ struct Pointer[
         ]
         return __get_litref_as_mvalue(
             __mlir_op.`lit.ref.from_pointer`[
-                _type=ref_type, name="(pointer pointee)".value
+                _type=RefType, name="(pointer pointee)".value
             ](self._mlir_value)
         )
 

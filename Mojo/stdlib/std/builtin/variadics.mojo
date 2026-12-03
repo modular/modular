@@ -1457,14 +1457,14 @@ struct VariadicPack[
 
         comptime if Self.is_owned:
             comptime for i in reversed(range(Self.__len__())):
-                comptime element_type = Self.Ts[i]
+                comptime ElementType = Self.Ts[i]
                 _constrained_conforms_to[
-                    conforms_to(element_type, Deinitable),
+                    conforms_to(ElementType, Deinitable),
                     Parent=Self,
-                    Element=element_type,
+                    Element=ElementType,
                     parent_conforms_to="Deinitable",
                 ]()
-                comptime assert conforms_to(element_type, Deinitable)
+                comptime assert conforms_to(ElementType, Deinitable)
 
                 # Safety: We own the elements in this pack.
                 Pointer(to=self[i]).unsafe_mut_cast[

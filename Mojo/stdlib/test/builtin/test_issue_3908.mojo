@@ -13,13 +13,13 @@
 # RUN: echo -n | %mojo %s
 
 import std.sys
-from std.io.io import _fdopen
+from std.io.io import _FDOpen
 
 from std.testing import testing, TestSuite
 
 
 def test_read_until_delimiter_raises_eof() raises:
-    var stdin = _fdopen["r"](std.sys.stdin)
+    var stdin = _FDOpen["r"](std.sys.stdin)
     with testing.assert_raises(contains="EOF"):
         _ = stdin.read_until_delimiter("\n")
 

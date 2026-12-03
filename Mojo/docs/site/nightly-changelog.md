@@ -343,6 +343,8 @@ This version is still a work in progress.
   - `Bool`: `max` and `min`.
   - `String`: `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`,
     `digits`, `hex_digits`, `oct_digits`, `punctuation`, and `printable`.
+  - `ErrNo` in `std.ffi`: `success`. The error members keep their C
+    `errno.h` names, such as `ENOENT`.
 
 - The following value parameters now use `snake_case` names, as the stdlib
   style guide requires for value and origin parameters. A caller that passes
