@@ -1164,7 +1164,14 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
         "max.media.items_per_request",
         unit="items",
         description=(
-            "Media items of one `media_kind` carried by a single request, counted before any media is downloaded and before the per-request count caps, so a request refused for carrying too many items is still sampled. Requests carrying none of that kind aren't sampled, so the distribution starts at one."
+            "Media items of one `media_kind` carried by a single request, counted before any media is downloaded and before the per-request count caps, so a request refused for carrying too many items is still sampled. Carries a `turn` label: `first` when the conversation has no assistant message yet, `later` when it resends earlier turns. Requests carrying none of that kind aren't sampled, so the distribution starts at one."
+        ),
+    ),  # type: ignore
+    "max.media.new_items_per_request": _meter.create_histogram(
+        "max.media.new_items_per_request",
+        unit="items",
+        description=(
+            "Media items of one `media_kind` after a chat request's last assistant message, leaving out items resent with the history. Counted at the same point as `max_media_items_per_request_items` and carries the same `turn` label. Requests with no new items of that kind aren't sampled."
         ),
     ),  # type: ignore
     "max.media.preprocess_cache_evictions": _meter.create_counter(
@@ -2265,12 +2272,31 @@ class _AsyncMetrics:
             ),
         )
 
-    def media_items_per_request(self, items: int, media_kind: str) -> None:
+    def media_items_per_request(
+        self,
+        items: int,
+        media_kind: str,
+        turn: ConversationTurn | None = None,
+    ) -> None:
         self.client.send_measurement(
             MaxMeasurement(
                 "max.media.items_per_request",
                 items,
-                {**self.extra_attributes, "media_kind": media_kind},
+                {**self._with_turn(turn), "media_kind": media_kind},
+            ),
+        )
+
+    def media_new_items_per_request(
+        self,
+        items: int,
+        media_kind: str,
+        turn: ConversationTurn | None = None,
+    ) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.media.new_items_per_request",
+                items,
+                {**self._with_turn(turn), "media_kind": media_kind},
             ),
         )
 
