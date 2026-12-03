@@ -62,7 +62,7 @@ from stub import (
 TP_DEGREES = (1, 2, 4, 8)
 # The recorded layouts. The F1 fixture's ABI is recorded once, in the
 # engine-side golden the graph-contract recorder writes
-# (mach/crates/engine-core/tests/testdata/v41_contract.json, in the M3
+# (max/mach/crates/engine-core/tests/testdata/v41_contract.json, in the M3
 # recorder's format), so it is not duplicated here.
 MODELS = ("full",)
 
@@ -306,7 +306,7 @@ COMMENT = (
     "virtual-device mode (cuda sm_100a). Regenerate with "
     "//max/tests/integration/architectures/deepseekV41:"
     "record_abi_contract, never by hand. The F1 fixture's ABI is recorded "
-    "separately, in mach/crates/engine-core/tests/testdata/"
+    "separately, in max/mach/crates/engine-core/tests/testdata/"
     "v41_contract.json, which the graph-contract recorder writes in the M3 "
     "format the engine's contract test reads."
 )

@@ -29,7 +29,7 @@ __all__ = [
     "unverified_draft_placeholders",
 ]
 
-# Must equal SCORE_LIMIT in mach/crates/engine-sched/src/spec_calibrator.rs;
+# Must equal SCORE_LIMIT in max/mach/crates/engine-sched/src/spec_calibrator.rs;
 # the host fit skips a NaN score where the graph bounds it.
 SCORE_LIMIT = 64.0
 

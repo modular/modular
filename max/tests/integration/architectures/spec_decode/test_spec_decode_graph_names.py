@@ -15,7 +15,7 @@
 
 Mach looks the fused graph up by name and reads its inputs by layout, so a
 rename on this side breaks Mach serving with no Python test failing. Mach
-hard-codes these names in ``mach/crates/engine-core/src/model_registry.rs``
+hard-codes these names in ``max/mach/crates/engine-core/src/model_registry.rs``
 and the per-model contract files beside it; change both together.
 """
 

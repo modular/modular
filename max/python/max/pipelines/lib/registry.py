@@ -545,7 +545,7 @@ class PipelineRegistry:
             raise ValueError(
                 f"{arch.name} is served on Mach only: max serve does not serve it."
                 " Export it with `max export` and serve the artifact on Mach"
-                " (mach/docs/serving.md#serving-a-pipeline-artifact)."
+                " (max/mach/docs/serving.md#serving-a-pipeline-artifact)."
             )
 
     def get_active_huggingface_config(

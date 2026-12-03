@@ -1475,7 +1475,7 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
     # transformers cannot load ML4's consolidated NVFP4 checkpoint, so the
     # reference has to be a vLLM golden. ep_size stays at its default
     # (TP-sharded routed experts), the layout Mach serves by default
-    # (mach/docs/models/mistral-large-4.md).
+    # (max/mach/docs/models/mistral-large-4.md).
     # TODO(CENG-1443): that golden also needs the Mistral-format load arguments
     # (`config_format`, `load_format` and `tokenizer_mode` set to "mistral",
     # passed as `vllm_extra_kwargs`) and a tokenizer from the base repo.

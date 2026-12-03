@@ -151,7 +151,7 @@ modular_shared_library(
     }),
     visibility = [
         ":consumers",
-        "//mach/crates/max-sys-internal:__pkg__",
+        "//max/mach/crates/max-sys-internal:__pkg__",
     ],
     # Shared by CompilerRT and //MLRT:Driver/Compilation, which can load
     # without each other.

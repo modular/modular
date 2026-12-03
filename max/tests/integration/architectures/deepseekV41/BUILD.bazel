@@ -24,7 +24,7 @@ modular_py_library(
     # default stays //max/tests-only.
     visibility = [
         "//:__pkg__",
-        "//mach/tools/deepseek-v41-contract:__pkg__",
+        "//max/mach/tools/deepseek-v41-contract:__pkg__",
         "//max/tests:__subpackages__",
         "//oss/modular/max/tests:__subpackages__",
     ],

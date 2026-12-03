@@ -12,8 +12,8 @@ package_group(
         "//GraphCompiler/...",
         "//MLRT/...",
         "//SDK/...",
-        "//mach/...",
         "//max/...",
+        "//max/mach/...",
         "//oss/modular/max/...",
         "//utils/...",
     ],
@@ -1756,7 +1756,7 @@ modular_shared_library(
     exports_filter = ["@abseil-cpp//:__subpackages__"],
     visibility = [
         ":consumers",
-        "//mach/crates/max-sys-internal:__pkg__",
+        "//max/mach/crates/max-sys-internal:__pkg__",
     ],
     exports = [
         ":Support",

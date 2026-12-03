@@ -9,8 +9,8 @@ package_group(
     packages = [
         "//GraphCompiler/...",
         "//Kernels/...",
-        "//mach/...",
         "//max/...",
+        "//max/mach/...",
     ],
 )
 

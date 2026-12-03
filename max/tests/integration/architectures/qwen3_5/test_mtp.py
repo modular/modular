@@ -21,7 +21,7 @@ ship. None of those raise, so they are pinned here.
 
 The numerical gate -- the draft's hidden state against a hand-written torch
 reference, and the embedding-first ``fc`` concat order -- needs a GPU and the
-real checkpoint; it lives in ``mach/docs/qwen38_27b/mtp-spec.md``.
+real checkpoint; it lives in ``max/mach/docs/qwen38_27b/mtp-spec.md``.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ EPS = 1e-6
 
 # The 15 `mtp.*` tensors the checkpoint ships, with the `mtp.` prefix stripped
 # the way a weight adapter would. Verified against the checkpoint inventory in
-# `mach/docs/qwen38_27b/checkpoint-audit.md`.
+# `max/mach/docs/qwen38_27b/checkpoint-audit.md`.
 CHECKPOINT_MTP_WEIGHTS = {
     "pre_fc_norm_embedding.weight",
     "pre_fc_norm_hidden.weight",

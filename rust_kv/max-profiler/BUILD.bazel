@@ -1,7 +1,7 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//rust_kv:test_compat.bzl", "TEST_COMPATIBLE_WITH")
 
-# Open source and consumed by //mach and kv-tier-connector, so public; the
+# Open source and consumed by //max/mach and kv-tier-connector, so public; the
 # directive overrides the //rust_kv default for gazelle.
 # gazelle:default_visibility //visibility:public
 

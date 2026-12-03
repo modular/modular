@@ -17,7 +17,7 @@ and so do the ``pipelines/lib`` files that set it up for them. Everything
 else this test scans must not import it: the ModuleV3 architectures,
 ``max.nn`` outside ``max.nn.legacy``, ``max.pipelines.lib`` and the tests
 and fixtures of the ModuleV3 expert-parallel families. The ``internal``
-package scans ``mach/tools/gen-mef``, which is not public. The MiniMax-M3
+package scans ``max/mach/tools/gen-mef``, which is not public. The MiniMax-M3
 ModuleV3 model in ``max_private`` stays on the legacy exchange by decision,
 so no test scans it.
 """

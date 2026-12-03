@@ -17,7 +17,7 @@ package(default_visibility = [
 exports_files(
     ["testdata/zlab_dflash2_config.json"],
     visibility = [
-        "//mach/tools/gen-mef:__pkg__",
+        "//max/mach/tools/gen-mef:__pkg__",
         "//max/tests/integration/architectures/dspine_modulev3:__pkg__",
     ],
 )
