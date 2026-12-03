@@ -20,7 +20,6 @@ from .plugin import (
     ContextHandle,
 )
 from max._plugin import MaxPluginForTarget
-from ._plugin._trait import HalPluginHooks
 from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
@@ -222,7 +221,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
 
         try:
             self._pack_and_launch[
-                Self.MaxPlugin.HalHooks,
                 Self.MaxPlugin.FunctionWrapper,
                 declared_arg_types,
                 "HAL `Queue.execute`",
@@ -239,11 +237,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
-        # TODO(DRIV-4): Get the hooks from `Self.target`. Until each
-        # device has its own spec, a CPU context's queue has device 0's spec,
-        # which names the accelerator's plugin, so the caller passes the hooks
-        # of its own target.
-        Hooks: HalPluginHooks,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
         api_name: StringLiteral,
@@ -266,8 +259,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Parameters:
             ExecutionConfigType: The type of `execution_config`.
             HostArgs: The types of the host-layout arguments.
-            Hooks: The plugin hooks of the target the launch was compiled
-                for.
             Wrapper: The wrapper `func`'s kernel was compiled behind.
             declared_arg_types: The kernel's declared argument types.
             api_name: The launch API, for error messages.
@@ -286,6 +277,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             If an argument can't be packed, or the plugin's launcher refuses
             the config or fails to launch.
         """
+        comptime Hooks = Self.MaxPlugin.HalHooks
         comptime if conforms_to(ExecutionConfigType, GridBlockExecutionConfig):
             check_config_fields_launchable[ExecutionConfigType, api_name]()
         comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):

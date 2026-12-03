@@ -667,7 +667,6 @@ struct DeviceFunction[
             self._check_pdl_wait(execution_config.get_launch_attributes())
         try:
             stream[]._pack_and_launch_chained[
-                Self._MaxPlugin.HalHooks,
                 Self.Wrapper,
                 Self.declared_arg_types,
                 "HAL DeviceContext.enqueue_function",

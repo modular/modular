@@ -14,7 +14,6 @@
 from std.sys.info import CompilationTarget
 from .plugin import OpaquePointer, FunctionHandle, OutParam, ContextHandle
 from max._plugin import MaxPluginForTarget
-from ._plugin._trait import HalPluginHooks
 from std.collections import OptionalReg
 from .buffer import Buffer, BufferView
 from .context import Context
@@ -141,9 +140,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
-        # TODO(DRIV-4): Get the hooks from `Self.target`, as
-        # `Queue._pack_and_launch` explains.
-        Hooks: HalPluginHooks,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
         api_name: StringLiteral,
@@ -159,9 +155,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         """Packs and launches as `Queue._pack_and_launch` does, after all
         previous Stream ops."""
         self._chain_wait()
-        self._queue[]._pack_and_launch[
-            Hooks, Wrapper, declared_arg_types, api_name
-        ](
+        self._queue[]._pack_and_launch[Wrapper, declared_arg_types, api_name](
             func,
             execution_config,
             *args,
