@@ -714,7 +714,7 @@ def test_pointer_refitem_pair() raises:
 
 
 def test_address_space_str() raises:
-    assert_equal(String(AddressSpace.generic), "AddressSpace.GENERIC")
+    assert_equal(String(AddressSpace.generic), "AddressSpace.generic")
     assert_equal(String(AddressSpace(17)), "AddressSpace(17)")
 
 

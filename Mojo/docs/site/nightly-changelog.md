@@ -336,8 +336,8 @@ This version is still a work in progress.
   - `AddressSpace`: `generic`, `global`, `shared`, `constant`, `local`,
     `shared_cluster`, and `buffer_resource`. Although `global` is a
     keyword, you can write `AddressSpace.global` and `.global` without
-    backticks. Match patterns still use the uppercase names, as in
-    `case .SHARED:`.
+    backticks. Match patterns, `String()`, and `repr()` use the new names
+    too, so a pattern such as `case .SHARED:` must become `case .shared:`.
   - `SIMD`: `max`, `min`, `max_finite`, and `min_finite`. Every scalar alias
     has them too, as in `Int.max` and `Float32.max_finite`.
   - `Bool`: `max` and `min`.

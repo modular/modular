@@ -269,7 +269,7 @@ trait PluginHooks:
     # ===------------------------------------------------------------------=== #
 
     comptime has_generic_address_space: Bool = True
-    """Whether a `GENERIC` pointer can reach memory in every address space.
+    """Whether a `generic` pointer can reach memory in every address space.
 
     NVIDIA and AMD GPUs resolve a generic pointer's address space at run time.
     A target without a generic address space, such as Metal, cannot: a pointer
@@ -333,7 +333,7 @@ trait PluginHooks:
     """Target-specific named address-space lookup.
 
     Resolves an address-space *name* that has no built-in constant on
-    `AddressSpace` (the GPU spaces `GENERIC`/`GLOBAL`/`SHARED`/...) to its
+    `AddressSpace` (the GPU spaces `generic`/`global`/`shared`/...) to its
     target-specific value — for example an accelerator-specific scratchpad
     space. `AddressSpace.<NAME>` consults this hook for any such name; leaving it
     `None` (the default) makes the name a compile-time error. This keeps the

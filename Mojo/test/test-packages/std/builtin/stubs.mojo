@@ -1420,24 +1420,24 @@ struct AddressSpace(EnumLike, TrivialRegisterPassable):
         self._value = value
 
     # CPU address space
-    comptime GENERIC = AddressSpace(0)
+    comptime generic = AddressSpace(0)
 
     # GPU address spaces
-    comptime GLOBAL = AddressSpace(1)
-    comptime SHARED = AddressSpace(2)
-    comptime CONSTANT = AddressSpace(3)
-    comptime LOCAL = AddressSpace(4)
-    comptime SHARED_CLUSTER = AddressSpace(5)
-    comptime BUFFER_RESOURCE = AddressSpace(6)
+    comptime `global` = AddressSpace(1)
+    comptime shared = AddressSpace(2)
+    comptime constant = AddressSpace(3)
+    comptime local = AddressSpace(4)
+    comptime shared_cluster = AddressSpace(5)
+    comptime buffer_resource = AddressSpace(6)
 
     comptime _enum_case_names = ParameterList.of[
-        "GENERIC".value,
-        "GLOBAL".value,
-        "SHARED".value,
-        "CONSTANT".value,
-        "LOCAL".value,
-        "SHARED_CLUSTER".value,
-        "BUFFER_RESOURCE".value,
+        "generic".value,
+        "global".value,
+        "shared".value,
+        "constant".value,
+        "local".value,
+        "shared_cluster".value,
+        "buffer_resource".value,
     ].values
     comptime _enum_case_types: _MLIR.KGENParamListType[
         AnyType
@@ -1472,7 +1472,7 @@ struct Pointer[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ](Defaultable, TrivialRegisterPassable):
     comptime type = Self.T
 
@@ -1583,11 +1583,11 @@ struct Pointer[
         self,
     ) -> Self.T where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
         return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         )
 
     @always_inline("builtin")
@@ -1694,7 +1694,7 @@ struct Tuple[*element_types: Movable](
 comptime MutOpaquePointer[
     origin: Origin[mut=True],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[NoneType, origin, address_space=address_space]
 
 

@@ -115,11 +115,11 @@ def _prefetch[
     # spaces, such as shared memory, have no form, and dropping a hint keeps
     # the program correct.
     comptime match address_space:
-        case .GLOBAL:
+        case .global:
             _prefetch_l2["prefetch.global.L2 [$0];", "l,~{memory}"](addr)
-        case .LOCAL:
+        case .local:
             _prefetch_l2["prefetch.local.L2 [$0];", "r,~{memory}"](addr)
-        case .GENERIC:
+        case .generic:
             _prefetch_l2["prefetch.L2 [$0];", "l,~{memory}"](addr)
         case _:
             pass

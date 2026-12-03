@@ -27,7 +27,7 @@
 def end_of_scope[
     T: ImplicitlyCopyable & Deinitable
 ](value: T) where conforms_to(T, TrivialRegisterPassable):
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = value
     _ = s
 
@@ -44,7 +44,7 @@ def end_of_scope[
 def reassign[
     T: ImplicitlyCopyable & Deinitable
 ](value: T) where conforms_to(T, TrivialRegisterPassable):
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = value
     s = value
     _ = s
