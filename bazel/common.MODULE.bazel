@@ -45,7 +45,7 @@ bazel_dep(name = "buildifier_prebuilt", version = "8.2.1", dev_dependency = True
 
 archive_override(
     module_name = "rules_mojo",
-    integrity = "sha256-hN3p8io1Of4cjK6WuUGyhSc2FZcetc3G/TjZ15ZE5dg=",
+    integrity = "sha256-bN6y1u+AB9hHhb+aJpMCLEC2sygMVPae4e/KZJkrQDM=",
     patch_strip = 1,
     patches = [
         # Left as a patch for now since it may not be worth upstreaming.
@@ -54,9 +54,9 @@ archive_override(
         # Lets tools/bazel invalidate the detected GPU set when the host reboots.
         "//bazel/public-patches:rules_mojo_host_fingerprint.patch",
     ],
-    strip_prefix = "rules_mojo-11d2897b37811f6e8884a5d573f48b3a48f47272",
+    strip_prefix = "rules_mojo-3c0f2f26c23877b63e4d56a601571e38e3193d67",
     urls = [
-        "https://github.com/modular/rules_mojo/archive/11d2897b37811f6e8884a5d573f48b3a48f47272.tar.gz",
+        "https://github.com/modular/rules_mojo/archive/3c0f2f26c23877b63e4d56a601571e38e3193d67.tar.gz",
     ],
 )
 

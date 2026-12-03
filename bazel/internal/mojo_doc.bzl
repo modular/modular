@@ -2,7 +2,7 @@
 
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_mojo//mojo:providers.bzl", "MojoInfo")
-load("@rules_mojo//mojo/private:utils.bzl", "MOJO_EXTENSIONS", "collect_mojoinfo", "format_import")  # buildifier: disable=bzl-visibility
+load("@rules_mojo//mojo/private:utils.bzl", "MOJO_EXTENSIONS", "collect_mojoinfo", "env_shim_attrs", "format_import", "shim_args")  # buildifier: disable=bzl-visibility
 
 def _format_include(file):
     return ["-I", file.dirname]
@@ -51,12 +51,13 @@ def _mojo_doc_implementation(ctx):
 
     mojodoc_output = ctx.actions.declare_file(ctx.label.name + ".mojodoc.json")
     ctx.actions.run(
-        executable = mojo_toolchain.mojo,
+        executable = ctx.executable._env_shim,
         inputs = depset(ctx.files.srcs, transitive = [transitive_mojodeps]),
-        tools = mojo_toolchain.all_tools,
+        tools = mojo_toolchain.precompile_tools,
         outputs = [mojodoc_output],
         mnemonic = "MojoDoc",
         arguments = [
+                        shim_args(ctx, mojo_toolchain.mojo, mojo_toolchain.preprocessed_precompile_env),
                         "doc",
                         "-Werror",
                         "-o",
@@ -69,7 +70,7 @@ def _mojo_doc_implementation(ctx):
         progress_message = "%{label} generating mojodoc.json",
         env = {
             "MODULAR_HOME": ".",  # Make sure any cache files are written to somewhere bazel will cleanup
-        } | getattr(toolchain, "build_env", {}),
+        },
         use_default_shell_env = True,
     )
 
@@ -163,6 +164,6 @@ mojo_doc = rule(
             cfg = "exec",
             executable = True,
         ),
-    },
+    } | env_shim_attrs(),
     toolchains = ["@rules_mojo//:toolchain_type"],
 )

@@ -113,7 +113,7 @@ def _mojo_merged_precompile_impl(ctx):
     ctx.actions.run(
         executable = script,
         inputs = depset(all_inputs, transitive = [transitive_mojodeps]),
-        tools = mojo_toolchain.all_tools,
+        tools = mojo_toolchain.precompile_tools,
         outputs = [mojoc],
         arguments = [args],
         mnemonic = "MojoMergedPrecompile",
