@@ -10,8 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C ABI variadic function tests for integers narrower than int.
-// Mojo tests: test_variadic_promoted_ints.mojo
 
 #include <stdarg.h>
 #include <stdint.h>
