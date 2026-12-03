@@ -200,6 +200,9 @@ VARIANT_REPOS: Mapping[str, tuple[str, ...]] = {
         "Inferact/Muse-Spark-Open-DSpark",
     ),
     "moonshotai/Kimi-K3__dspark": ("Inferact/Kimi-K3-DSpark",),
+    "moonshotai/Kimi-K3.1-Pro__dspark": (
+        "Inferact/Kimi-K3.1-Pro-DSpark-preview",
+    ),
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark_mixed": (
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark",
     ),
