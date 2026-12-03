@@ -138,12 +138,12 @@ comptime OriginSet = __mlir_type.`!lit.origin.set`
 """A set of origin parameters."""
 
 
-comptime _lit_origin_type_of_mut[mut: Bool] = __mlir_type[
+comptime _LitOriginTypeOfMut[mut: Bool] = __mlir_type[
     `!lit.origin<`, mut._mlir_value, `>`
 ]
 
 
-struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
+struct Origin[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //](
     TrivialRegisterPassable
 ):
     """This represents a origin reference for a memory value.

@@ -1254,14 +1254,14 @@ def chain[
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _map_iterable_iterator[origin: Origin, T: Iterable] = T.IteratorType[
+comptime _MapIterableIterator[origin: Origin, T: Iterable] = T.IteratorType[
     origin
 ]
 comptime _iterable_to_iterator[origin: Origin, *Ts: Iterable] = TypeList[
     Trait=Iterable, Ts.values
-]().map[_map_iterable_iterator[origin, ...]]()
+]().map[_MapIterableIterator[origin, ...]]()
 
-comptime _map_iterable_owned_iterator[T: IterableOwned] = T.IteratorOwnedType
+comptime _MapIterableOwnedIterator[T: IterableOwned] = T.IteratorOwnedType
 comptime _iterable_owned_to_iterator[*Ts: IterableOwned] = TypeList[
     Trait=IterableOwned, Ts.values
-]().map[_map_iterable_owned_iterator]()
+]().map[_MapIterableOwnedIterator]()

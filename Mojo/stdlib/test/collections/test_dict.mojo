@@ -20,7 +20,7 @@ from std.collections.dict import (
 )
 from std.collections._swisstable import GROUP_WIDTH
 
-from std.hash import Hasher, default_comp_time_hasher, default_hasher
+from std.hash import DefaultComptimeHasher, DefaultHasher, Hasher
 
 from test_utils import (
     CopyCounter,
@@ -895,8 +895,8 @@ def test_dict_get_or_insert() raises:
 def test_compile_time_dict() raises:
     comptime N = 10
 
-    def _get_dict() -> Dict[String, Int32, default_comp_time_hasher]:
-        var res = Dict[String, Int32, default_comp_time_hasher]()
+    def _get_dict() -> Dict[String, Int32, DefaultComptimeHasher]:
+        var res = Dict[String, Int32, DefaultComptimeHasher]()
         for i in range(N):
             res[String(i)] = Int32(i)
         return res^
@@ -1313,11 +1313,11 @@ def test_inplace_rehash_all_deleted() raises:
 def test_compile_time_dict_with_rehash() raises:
     """Compile-time dict that triggers in-place rehash."""
 
-    def _build_dict() -> Dict[String, Int32, default_comp_time_hasher]:
+    def _build_dict() -> Dict[String, Int32, DefaultComptimeHasher]:
         var capacity = 16
         var max_load = capacity * 7 // 8  # 14
         var keep = 4
-        var d = Dict[String, Int32, default_comp_time_hasher](capacity=capacity)
+        var d = Dict[String, Int32, DefaultComptimeHasher](capacity=capacity)
         # Fill to max_load
         for i in range(max_load):
             d[String(i)] = Int32(i)
@@ -1832,9 +1832,7 @@ def test_dict_clear_with_linear() raises:
         value^.destroy()
 
     def dispose_entry(
-        var entry: DictEntry[
-            ExplicitDestroyKey, ExplicitDestroy, default_hasher
-        ]
+        var entry: DictEntry[ExplicitDestroyKey, ExplicitDestroy, DefaultHasher]
     ) {mut}:
         entry^.deinit_with(dispose_kv)
 
@@ -1898,9 +1896,7 @@ def test_dict_insert_linear_key_and_value() raises:
         value^.destroy()
 
     def dispose_entry(
-        var entry: DictEntry[
-            ExplicitDestroyKey, ExplicitDestroy, default_hasher
-        ]
+        var entry: DictEntry[ExplicitDestroyKey, ExplicitDestroy, DefaultHasher]
     ) {mut}:
         entry^.deinit_with(dispose_kv)
 
@@ -1994,7 +1990,7 @@ def _test_taking_owned_kwargs_dict_linear_insert_pop(
         value^.destroy()
 
     def dispose_entry(
-        var entry: DictEntry[String, ExplicitDestroy, default_comp_time_hasher]
+        var entry: DictEntry[String, ExplicitDestroy, DefaultComptimeHasher]
     ) {mut}:
         entry^.deinit_with(dispose_kwarg)
 
@@ -2024,7 +2020,7 @@ def test_owned_kwargs_dict_linear() raises:
         value^.destroy()
 
     def dispose_val(
-        var entry: DictEntry[String, ExplicitDestroy, default_comp_time_hasher]
+        var entry: DictEntry[String, ExplicitDestroy, DefaultComptimeHasher]
     ) {mut}:
         entry^.deinit_with(dispose_kwarg)
 

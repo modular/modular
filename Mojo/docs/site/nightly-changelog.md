@@ -359,6 +359,14 @@ This version is still a work in progress.
   - `assert_equal()` for lists of `StringSpan`: `lhs_origin` and
     `rhs_origin` (were `O1` and `O2`).
 
+- These module-level type aliases now use `PascalCase` names, like other
+  type aliases. The old names remain as deprecated aliases:
+
+  - `std.hash`: `default_hasher` is now `DefaultHasher`, and
+    `default_comp_time_hasher` is now `DefaultComptimeHasher`.
+  - `std.python.bindings`: `MOJO_PYTHON_TYPE_OBJECTS` is now
+    `MojoPythonTypeObjects`.
+
 - The `Optional` and `OptionalReg` cases are now `some` and `none`, following
   the snake_case naming of other stdlib members. This is a breaking change:
   patterns that spell `.Some` or `.None` no longer compile. Update each

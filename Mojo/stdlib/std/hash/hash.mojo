@@ -30,7 +30,7 @@ from std.builtin.variadics import ParameterList, TypeList
 from std.os import abort
 from std.reflection import reflect
 
-from .hasher import Hasher, default_hasher
+from .hasher import DefaultHasher, Hasher
 
 # ===----------------------------------------------------------------------=== #
 # Implementation
@@ -143,7 +143,7 @@ def _enum_payload_hash[
 def hash[
     T: Hashable,
     //,
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher,
+    HasherType: Hasher & Defaultable & Deinitable = DefaultHasher,
 ](hashable: T) -> UInt64:
     """Hash a Hashable type using its underlying hash implementation.
 
@@ -164,7 +164,7 @@ def hash[
 
 
 def hash_bytes[
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher
+    HasherType: Hasher & Defaultable & Deinitable = DefaultHasher
 ](bytes: ImmSpan[Byte, _]) -> UInt64:
     """Hash a sequence of bytes using the specified hasher.
 

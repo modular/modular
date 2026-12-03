@@ -41,7 +41,7 @@ See the `Dict` docs for more details.
 """
 
 from std.builtin.rebind import downcast
-from std.hash import Hasher, default_comp_time_hasher, default_hasher
+from std.hash import DefaultComptimeHasher, DefaultHasher, Hasher
 import std.format._utils as fmt
 
 from std.memory import alloc, dealloc, unsafe_memset
@@ -466,7 +466,7 @@ struct _DictValueIter[
 struct Dict[
     K: KeyElement,
     V: Movable,
-    H: Hasher & Defaultable & Deinitable = default_hasher,
+    H: Hasher & Defaultable & Deinitable = DefaultHasher,
 ](
     Boolable,
     Copyable where conforms_to(K, Copyable) and conforms_to(V, Copyable),
@@ -2091,7 +2091,7 @@ struct StringDict[V: Movable](
     ]: Iterator = _DictKeyIter[
         Self.key_type,
         downcast[Self.V, Copyable],
-        default_comp_time_hasher,
+        DefaultComptimeHasher,
         iterable_origin,
     ]
     """The iterator type for this dictionary.
@@ -2101,7 +2101,7 @@ struct StringDict[V: Movable](
         iterable_origin: The origin of the iterable.
     """
 
-    var _dict: Dict[Self.key_type, Self.V, default_comp_time_hasher]
+    var _dict: Dict[Self.key_type, Self.V, DefaultComptimeHasher]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -2109,7 +2109,7 @@ struct StringDict[V: Movable](
 
     def __init__(out self):
         """Initialize an empty keyword dictionary."""
-        self._dict = Dict[Self.key_type, Self.V, default_comp_time_hasher]()
+        self._dict = Dict[Self.key_type, Self.V, DefaultComptimeHasher]()
 
     def deinit_with(
         deinit self, deinit_func: Some[def(var String, var Self.V)], /
@@ -2166,7 +2166,7 @@ struct StringDict[V: Movable](
         """
 
         return self._dict._find_ref_matching(
-            hash[default_comp_time_hasher](key),
+            hash[DefaultComptimeHasher](key),
             lambda (stored_key: Self.key_type) {imm key} -> Bool: (
                 stored_key == key
             ),
@@ -2272,7 +2272,7 @@ struct StringDict[V: Movable](
     @inline(.always)
     def insert(
         mut self, var key: Self.key_type, var value: Self.V
-    ) -> Optional[DictEntry[Self.key_type, Self.V, default_comp_time_hasher]]:
+    ) -> Optional[DictEntry[Self.key_type, Self.V, DefaultComptimeHasher]]:
         """Insert a key/value pair, returning the displaced entry if the key was
         already present.
 
@@ -2295,7 +2295,7 @@ struct StringDict[V: Movable](
     def popitem(
         mut self,
     ) raises EmptyDictError -> DictEntry[
-        Self.key_type, Self.V, default_comp_time_hasher
+        Self.key_type, Self.V, DefaultComptimeHasher
     ]:
         """Remove and return a (key, value) pair from the dictionary.
 
@@ -2366,7 +2366,7 @@ struct StringDict[V: Movable](
     ) -> _DictKeyIter[
         Self.key_type,
         downcast[Self.V, Copyable],
-        default_comp_time_hasher,
+        DefaultComptimeHasher,
         origin_of(self._dict),
     ]:
         """Iterate over the keyword dict's keys as immutable references.
@@ -2381,7 +2381,7 @@ struct StringDict[V: Movable](
     ) -> _DictValueIter[
         Self.key_type,
         Self.V,
-        default_comp_time_hasher,
+        DefaultComptimeHasher,
         origin_of(self._dict),
     ] where conforms_to(Self.V, Copyable):
         """Iterate over the keyword dict's values as references.
@@ -2396,7 +2396,7 @@ struct StringDict[V: Movable](
     ) -> _DictEntryIter[
         Self.key_type,
         Self.V,
-        default_comp_time_hasher,
+        DefaultComptimeHasher,
         origin_of(self._dict),
     ] where conforms_to(Self.V, Copyable):
         """Iterate over the keyword dictionary's entries as immutable
