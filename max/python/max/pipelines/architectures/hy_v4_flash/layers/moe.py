@@ -27,7 +27,14 @@ import contextlib
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
+from max.graph import BufferType, DeviceRef, TensorType, TensorValue, ops
 from max.nn import Linear, Module
+from max.nn._graph_ops import (
+    _is_sm10x_gpu,
+    moe_sigmoid_gemv_router_supports,
+    routed_experts_tp,
+    routed_experts_tp_workspace_bytes,
+)
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.mesh_axis import TP
 from max.nn.common_layers.stacked_quant_moe import StackedExperts
@@ -35,6 +42,7 @@ from max.nn.kernels import (
     moe_create_indices,
     moe_finalize,
     moe_router_group_limited,
+    moe_sigmoid_gemv_router,
 )
 from max.nn.norm import RMSNorm
 from max.tensor import Tensor, default_device, defaults
@@ -45,13 +53,46 @@ from .mlp import HYV4FlashMLP
 
 __all__ = ["HYV4FlashMoE"]
 
+# The routed-expert decode op sorts at most 1024 slots, 64 tokens at top-16.
+_DECODE_MAX_TOKENS = 64
+
+
+def _routed_decode_graph(
+    x: TensorValue,
+    topk_ids: TensorValue,
+    w_gate_up: TensorValue,
+    w_down: TensorValue,
+    swiglu_limit: float,
+) -> TensorValue:
+    """Runs :func:`routed_experts_tp` with a scratch workspace of its own."""
+    num_experts, n1, _ = (int(d) for d in w_gate_up.shape)
+    top_k = int(topk_ids.shape[1])
+    size = routed_experts_tp_workspace_bytes(
+        _DECODE_MAX_TOKENS, num_experts=num_experts, top_k=top_k, inter=n1 // 2
+    )
+    workspace = ops.buffer_create(BufferType(DType.uint8, [size], x.device))
+    return routed_experts_tp(
+        x,
+        topk_ids,
+        w_gate_up,
+        w_down,
+        workspace,
+        max_tokens=_DECODE_MAX_TOKENS,
+        swiglu_limit=swiglu_limit,
+    )
+
+
+_routed_decode = F.functional(_routed_decode_graph)
+
 
 class HYV4FlashRouter(Module[[Tensor], tuple[Tensor, Tensor]]):
     """Sigmoid router with a learned selection bias, scored in float32.
 
     The reference casts the hidden state and the bfloat16 gate weight to
     float32 before the matmul. Their products are exact in float32, so the
-    bfloat16 matmul with a float32 accumulator gives the same logits.
+    bfloat16 matmul with a float32 accumulator gives the same logits. On
+    SM100 one op computes that GEMV on tensor cores, the sigmoid, the bias
+    and the top-k; elsewhere a float32-out matmul feeds the router op.
     """
 
     def __init__(self, config: HYV4FlashConfig) -> None:
@@ -66,8 +107,34 @@ class HYV4FlashRouter(Module[[Tensor], tuple[Tensor, Tensor]]):
             [self.num_experts], dtype=DType.float32
         )
 
+    def _fused(self, x: Tensor) -> bool:
+        return (
+            self.n_group == 1
+            and not any(device.is_host for device in x.mesh.devices)
+            and _is_sm10x_gpu()
+            and moe_sigmoid_gemv_router_supports(
+                self.num_experts,
+                self.top_k,
+                int(x.shape[1]),
+                hidden_dtype=x.dtype,
+                weight_dtype=self.weight.dtype,
+                scores_dtype=DType.float32,
+                tensor_cores=True,
+            )
+        )
+
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
         """Returns the chosen experts and their scaled weights, per token."""
+        if self._fused(x):
+            return moe_sigmoid_gemv_router(
+                x,
+                self.weight,
+                self.e_score_correction_bias,
+                self.top_k,
+                norm_weights=True,
+                routed_scaling_factor=self.routed_scaling_factor,
+                scores_dtype=DType.float32,
+            )
         logits = F.matmul(x, self.weight.T, out_dtype=DType.float32)
         scores = F.sigmoid(logits)
         idx, weight = moe_router_group_limited(
@@ -184,7 +251,46 @@ class HYV4FlashMoE(Module[[Tensor], Tensor]):
         Both projections back to hidden are linear, so the shares add up.
         """
         gate_up = halves.reshape([self.num_experts, -1, self.latent_dim])
-        return self._routed(latent, idx, weight, gate_up, down) @ up_proj.T
+        # routed_experts_tp runs only on SM100, and F.cond compiles both
+        # arms.
+        if not _is_sm10x_gpu():
+            return self._routed(latent, idx, weight, gate_up, down) @ up_proj.T
+
+        def decode() -> Tensor:
+            # Rows come back in slot order t * top_k + k, so the finalize
+            # reads them in place.
+            slots = _routed_decode(
+                latent,
+                F.cast(idx, DType.int32),
+                gate_up,
+                down,
+                self.swiglu_limit,
+            )
+            n = F.shape_to_tensor(slots.shape)[0]
+            order = F.range(
+                0,
+                n,
+                1,
+                out_dim=slots.shape[0],
+                dtype=DType.uint32,
+                device=latent.device,
+            )
+            return moe_finalize(slots, order, weight, latent.dtype)
+
+        tokens = F.shape_to_tensor(latent.shape)[0]
+        (routed,) = F.cond(
+            tokens <= _DECODE_MAX_TOKENS,
+            [
+                TensorType(
+                    latent.dtype,
+                    latent.shape,
+                    DeviceRef.from_device(latent.device),
+                )
+            ],
+            lambda: [decode()],
+            lambda: [self._routed(latent, idx, weight, gate_up, down)],
+        )
+        return routed @ up_proj.T
 
     def forward(self, x: Tensor) -> Tensor:
         """Runs the routed and shared experts over ``x``."""

@@ -25,14 +25,48 @@ from __future__ import annotations
 from max import functional as F
 from max.dtype import DType
 from max.nn import Module
-from max.nn._graph_ops import ihc_pre_supports
-from max.nn.kernels.hyper_connection import ihc_pre
+from max.nn._graph_ops import ihc_pre_fused_supports, ihc_pre_supports
+from max.nn.kernels.hyper_connection import (
+    ihc_pre,
+    ihc_pre_fused,
+    ihc_pre_write_back,
+)
 from max.nn.norm import RMSNorm
 from max.tensor import Tensor
 
 from ..model_config import HYV4FlashConfig
 
-__all__ = ["HYV4FlashHyperConnection", "HYV4FlashHyperHead"]
+__all__ = ["HYV4FlashHyperConnection", "HYV4FlashHyperHead", "write_back"]
+
+
+def write_back(streams: Tensor, y: Tensor, gates: Tensor) -> Tensor:
+    """Adds a sublayer output into every stream, scaled by ``post``.
+
+    Args:
+        streams: The ``[tokens, hc_mult, hidden_size]`` streams the site read.
+        y: The sublayer output, ``[tokens, hidden_size]``.
+        gates: The site's float32 ``[tokens, 2 * hc_mult]`` gates; ``post``
+            is the second half.
+
+    Returns:
+        The updated streams, same shape and dtype as ``streams``.
+    """
+    post = gates[:, int(streams.shape[1]) :]
+    updated = post.unsqueeze(-1) * y.cast(DType.float32).unsqueeze(
+        1
+    ) + streams.cast(DType.float32)
+    return updated.cast(streams.dtype)
+
+
+def _fused(streams: Tensor, fn: Tensor) -> bool:
+    _, hc_mult, hidden = streams.shape
+    return ihc_pre_fused_supports(
+        int(hc_mult),
+        int(hidden),
+        int(fn.shape[0]),
+        streams.dtype,
+        streams.mesh.devices[0],
+    )
 
 
 def _collapse_norm(
@@ -49,12 +83,27 @@ def _collapse_norm(
     """Returns ``(norm(sum_j pre_j * streams[:, j]), gates)``.
 
     ``gates`` is float32 ``[rows, len(fn)]``: ``pre``, then ``post`` when
-    ``fn`` has ``2 * hc_mult`` rows. Where :func:`ihc_pre_supports` accepts
-    the site, the fused op reads the streams in their own dtype and applies
-    the norm; elsewhere, as on a host that does not see the target GPU, the
-    same math runs in graph ops.
+    ``fn`` has ``2 * hc_mult`` rows. Where :func:`ihc_pre_fused_supports` or
+    :func:`ihc_pre_supports` accepts the site, a fused op reads the streams
+    in their own dtype and applies the norm; elsewhere, as on a host that
+    does not see the target GPU, the same math runs in graph ops.
     """
     rows, hc_mult, hidden = streams.shape
+    if _fused(streams, fn):
+        x, gates = ihc_pre_fused(
+            streams,
+            fn,
+            base,
+            scale,
+            norm.weight.cast(streams.dtype),
+            hc_magnitude=hc_magnitude,
+            hc_eps=hc_eps,
+            rms_eps=rms_norm_eps,
+            norm_eps=norm.eps,
+        )
+        return x.rebind_mapping(streams.mapping), gates.rebind_mapping(
+            streams.mapping
+        )
     if ihc_pre_supports(
         int(hc_mult),
         int(hidden),
@@ -98,19 +147,18 @@ def _collapse_norm(
     return norm(x.cast(streams.dtype)), gates
 
 
-class HYV4FlashHyperConnection(
-    Module[[Tensor, RMSNorm], tuple[Tensor, Tensor]]
-):
+class HYV4FlashHyperConnection(Module[..., tuple[Tensor, Tensor, Tensor]]):
     """One iHC site, wrapped around a decoder sublayer.
 
     Weights are ``fn [2 * hc_mult, hc_mult * hidden_size]``,
     ``base [2 * hc_mult]`` and ``scale [2]``, all float32; the first half of
-    ``fn`` and ``base`` drives ``pre``, the second half ``post``. A site is
-    used as::
+    ``fn`` and ``base`` drives ``pre``, the second half ``post``. A site
+    takes the previous site's pending write-back, so one kernel can write it
+    and run this site's gates::
 
-        post, x = hc(streams, norm)
+        streams, gates, x = hc(streams, norm, (y_prev, gates_prev))
         y = sublayer(x)
-        streams = hc.write_back(streams, y, post)
+        # (y, gates) is the next site's pending write-back.
 
     Args:
         config: The model config; ``hc_mult``, ``hidden_size``,
@@ -134,19 +182,50 @@ class HYV4FlashHyperConnection(
         self.base = Tensor.zeros([2 * self.hc_mult], dtype=DType.float32)
         self.scale = Tensor.zeros([2], dtype=DType.float32)
 
-    def forward(self, streams: Tensor, norm: RMSNorm) -> tuple[Tensor, Tensor]:
-        """Computes the gates and the normalized sublayer input.
+    def forward(
+        self,
+        streams: Tensor,
+        norm: RMSNorm,
+        pending: tuple[Tensor, Tensor] | None = None,
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Writes back ``pending``, then computes the gates and sublayer input.
 
         Args:
             streams: ``[total_seq_len, hc_mult, hidden_size]``.
             norm: The sublayer's input norm, applied to the collapsed
                 streams.
+            pending: The previous site's sublayer output and gates, not yet
+                written into ``streams``.
 
         Returns:
-            ``(post, x)``: ``post`` is float32 ``[total_seq_len, hc_mult]``
-            and ``x`` is ``norm`` of the collapse, ``[total_seq_len,
-            hidden_size]`` in ``streams``' dtype.
+            ``(streams, gates, x)``: the streams with ``pending`` written
+            back, the float32 ``[total_seq_len, 2 * hc_mult]`` gates, and
+            ``norm`` of the collapse, ``[total_seq_len, hidden_size]`` in
+            ``streams``' dtype.
         """
+        if pending is not None and _fused(streams, self.fn):
+            y, prev_gates = pending
+            mapping = streams.mapping
+            streams, x, gates = ihc_pre_write_back(
+                streams,
+                y,
+                prev_gates,
+                self.fn,
+                self.base,
+                self.scale,
+                norm.weight.cast(streams.dtype),
+                hc_magnitude=self.hc_magnitude,
+                hc_eps=self.hc_eps,
+                rms_eps=self.rms_norm_eps,
+                norm_eps=norm.eps,
+            )
+            return (
+                streams.rebind_mapping(mapping),
+                gates.rebind_mapping(mapping),
+                x.rebind_mapping(mapping),
+            )
+        if pending is not None:
+            streams = write_back(streams, *pending)
         x, gates = _collapse_norm(
             streams,
             self.fn,
@@ -157,23 +236,7 @@ class HYV4FlashHyperConnection(
             hc_eps=self.hc_eps,
             rms_norm_eps=self.rms_norm_eps,
         )
-        return gates[:, self.hc_mult :], x
-
-    def write_back(self, streams: Tensor, y: Tensor, post: Tensor) -> Tensor:
-        """Adds the sublayer output into every stream, scaled by ``post``.
-
-        Args:
-            streams: The streams passed to :meth:`forward`.
-            y: The sublayer output, ``[total_seq_len, hidden_size]``.
-            post: The gate :meth:`forward` returned.
-
-        Returns:
-            The updated streams, same shape and dtype as ``streams``.
-        """
-        updated = post.unsqueeze(-1) * y.cast(DType.float32).unsqueeze(
-            1
-        ) + streams.cast(DType.float32)
-        return updated.cast(streams.dtype)
+        return streams, gates, x
 
 
 class HYV4FlashHyperHead(Module[[Tensor, RMSNorm], Tensor]):

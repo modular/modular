@@ -22,7 +22,7 @@ from max.tensor import Tensor
 from ..model_config import HYV4FlashConfig
 from .attention import HYV4FlashAttention
 from .engram import EngramBatch, HYV4FlashEngram
-from .hyper_connection import HYV4FlashHyperConnection
+from .hyper_connection import HYV4FlashHyperConnection, write_back
 from .indexer import IndexCaches
 from .mlp import HYV4FlashMLP
 from .moe import HYV4FlashMoE
@@ -30,12 +30,14 @@ from .moe import HYV4FlashMoE
 __all__ = ["HYV4FlashDecoderLayer"]
 
 
-class HYV4FlashDecoderLayer(Module[..., Tensor]):
+class HYV4FlashDecoderLayer(Module[..., tuple[Tensor, Tensor, Tensor]]):
     """An optional Engram block, then attention and an MLP or MoE.
 
     Each of the two sublayers sits inside an iHC residual site:
     ``hc -> norm -> sublayer -> write_back`` over
-    ``[tokens, hc_mult, hidden]`` streams.
+    ``[tokens, hc_mult, hidden]`` streams. A site's write-back runs in the
+    next site's kernel, so the layer takes the previous layer's last
+    sublayer output and gates and returns its own.
 
     Args:
         config: The model config.
@@ -77,6 +79,7 @@ class HYV4FlashDecoderLayer(Module[..., Tensor]):
     def forward(
         self,
         h: Tensor,
+        pending: tuple[Tensor, Tensor] | None,
         layer_slot: Tensor,
         index_slot: Tensor,
         kv_collection: PagedCacheValues,
@@ -84,23 +87,29 @@ class HYV4FlashDecoderLayer(Module[..., Tensor]):
         freqs_cis: Tensor,
         row_offsets: Tensor,
         buffer_length: Tensor,
-        batch_idx: Tensor,
+        window: tuple[Tensor, Tensor] | None,
         position: Tensor,
         engram: EngramBatch | None,
         engram_table: Tensor | None,
-    ) -> Tensor:
-        """Returns the updated ``[tokens, hc_mult, hidden]`` streams.
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Returns ``(streams, y, gates)``, with ``y`` not yet written back.
 
+        ``pending`` is the previous layer's ``(y, gates)``, which this layer
+        writes into ``h``; :func:`write_back` writes the returned pair.
         ``layer_slot`` and ``index_slot`` are the layer's host-side cache
-        slots, as :meth:`HYV4FlashAttention.forward` takes them.
+        slots, and ``window`` the sliding-window layers' shared selection, as
+        :meth:`HYV4FlashAttention.forward` takes them.
         ``engram`` is the batch the Engram kernel hashes and ``engram_table``
         the layer's table, for a layer with an Engram block.
         """
         if self.engram_layer is not None:
             assert engram is not None and engram_table is not None
+            if pending is not None:
+                h = write_back(h, *pending)
+                pending = None
             h = self.engram_layer(h, engram, engram_table)
 
-        post, x = self.hc_attn(h, self.input_layernorm)
+        h, gates, x = self.hc_attn(h, self.input_layernorm, pending)
         y = self.self_attn(
             x,
             layer_slot,
@@ -110,13 +119,11 @@ class HYV4FlashDecoderLayer(Module[..., Tensor]):
             freqs_cis,
             row_offsets,
             buffer_length,
-            batch_idx,
+            window,
             position,
         )
-        h = self.hc_attn.write_back(h, y, post)
-
-        post, x = self.hc_mlp(h, self.post_attention_layernorm)
+        h, gates, x = self.hc_mlp(h, self.post_attention_layernorm, (y, gates))
         y = self.mlp(x)
         if self.post_mlp_layernorm is not None:
             y = self.post_mlp_layernorm(y)
-        return self.hc_mlp.write_back(h, y, post)
+        return h, y, gates

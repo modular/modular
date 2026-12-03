@@ -30,9 +30,10 @@ from max.pipelines.lib import ModuleV3Outputs
 from max.tensor import Tensor
 from max.tensor.compilation import as_subgraph
 
+from .layers.attention import window_indices, window_lengths
 from .layers.decoder import HYV4FlashDecoderLayer
 from .layers.engram import EngramBatch
-from .layers.hyper_connection import HYV4FlashHyperHead
+from .layers.hyper_connection import HYV4FlashHyperHead, write_back
 from .layers.indexer import IndexCaches, ragged_positions
 from .model_config import DSA, HYV4FlashConfig
 
@@ -141,6 +142,13 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
         batch_idx, position = ragged_positions(
             tokens, input_row_offsets, dsa_cache.cache_lengths
         )
+        selected = window_indices(position, config.sliding_window)
+        window = (
+            selected,
+            window_lengths(
+                selected, input_row_offsets, batch_idx, swa_cache.cache_lengths
+            ),
+        )
         engram = EngramBatch(
             ids=tokens.cast(DType.int32),
             positions=position.cast(DType.int64),
@@ -148,10 +156,14 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
             lookback=engram_lookback.cast(DType.int32),
         )
         tables = dict(zip(config.engram_layers, engram_tables, strict=True))
+        pending: tuple[Tensor, Tensor] | None = None
         for idx, layer in enumerate(self.layers):
             indexed = config.layer_types[idx] == DSA
-            streams = as_subgraph(layer, name=self._subgraph_name(idx))(
+            streams, y, gates = as_subgraph(
+                layer, name=self._subgraph_name(idx)
+            )(
                 streams,
+                pending,
                 _slot(config.kv_slot(idx)),
                 _slot(config.index_slot(idx) if indexed else 0),
                 dsa_cache if indexed else swa_cache,
@@ -159,12 +171,14 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
                 dsa_freqs if indexed else swa_freqs,
                 input_row_offsets,
                 batch_context_length,
-                batch_idx,
+                None if indexed else window,
                 position,
                 engram if idx in tables else None,
                 tables.get(idx),
             )
-        return self._outputs(streams, input_row_offsets)
+            pending = (y, gates)
+        assert pending is not None
+        return self._outputs(write_back(streams, *pending), input_row_offsets)
 
     def _outputs(
         self, streams: Tensor, input_row_offsets: Tensor

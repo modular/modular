@@ -11058,11 +11058,11 @@ def _moe_sigmoid_gemv_router_unsupported(
 ) -> str | None:
     """Returns why the fused sigmoid GEMV router can't run a shape, or None.
 
-    The router runs one thread per routed expert in a single block, and warp
-    0 sorts the last top-k round, so the survivors of the round before it
-    must fit one warp. The gate GEMV reads ``hidden_size`` in 4-wide vectors
-    and stages a slice of it for 32 rows in shared memory, which must fit in
-    48 KiB.
+    The router runs one warp per token, whose lanes each hold
+    ``n_routed_experts / warp_size`` experts, at most 32, and write one
+    selected expert each. The gate GEMV reads ``hidden_size`` in 4-wide
+    vectors and stages a slice of it for 32 rows in shared memory, which must
+    fit in 48 KiB.
 
     Args:
         n_routed_experts: The number of routed experts.
@@ -11088,15 +11088,6 @@ def _moe_sigmoid_gemv_router_unsupported(
         return (
             f"n_experts_per_tok must be in [1, {warp_size}] but got"
             f" {n_experts_per_tok}"
-        )
-    num_warps = n_routed_experts // warp_size
-    phase2_warps = -(-(num_warps * n_experts_per_tok) // warp_size)
-    if phase2_warps * n_experts_per_tok > warp_size:
-        return (
-            f"{n_routed_experts} routed experts with n_experts_per_tok"
-            f" {n_experts_per_tok} leaves"
-            f" {phase2_warps * n_experts_per_tok} top-k survivors, which"
-            f" exceeds the target's warp width of {warp_size}"
         )
     if hidden_size % 4:
         return f"hidden_size must be a multiple of 4 but got {hidden_size}"
@@ -11131,9 +11122,10 @@ def _moe_sigmoid_gemv_router(
     gate projection accumulates in ``scores_dtype``.
 
     The op requires an NVIDIA or AMD GPU. In the limits below, the warp
-    width ``W`` is 32 on NVIDIA GPUs and 64 on AMD GPUs.
-    ``n_routed_experts`` must be a multiple of ``W`` and at most 1024.
-    ``hidden_size`` must be a multiple of 4.
+    width ``W`` is 32 on NVIDIA GPUs and 64 on AMD GPUs. The router runs one
+    warp per token, each lane holding ``n_routed_experts / W`` experts, at
+    most 32. ``n_routed_experts`` must be a multiple of ``W`` and at most
+    1024. ``hidden_size`` must be a multiple of 4.
 
     Args:
         hidden_states: The floating-point token hidden states,
@@ -11327,6 +11319,15 @@ def _moe_sigmoid_gemv_group_limited_router_unsupported(
         return (
             f"the {n_groups} groups' 2 scores each must fit the shared memory"
             f" of the {candidates} candidates"
+        )
+    num_warps = n_routed_experts // warp_size
+    phase2_warps = -(-(num_warps * n_experts_per_tok) // warp_size)
+    if phase2_warps * n_experts_per_tok > warp_size:
+        return (
+            f"{n_routed_experts} routed experts with n_experts_per_tok"
+            f" {n_experts_per_tok} leaves"
+            f" {phase2_warps * n_experts_per_tok} top-k survivors, which"
+            f" exceeds the target's warp width of {warp_size}"
         )
     return _moe_sigmoid_gemv_router_unsupported(
         n_routed_experts=n_routed_experts,

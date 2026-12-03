@@ -31,9 +31,11 @@ from max import functional as F
 from max import tree
 from max.dtype import DType
 from max.nn import Linear, Module
+from max.nn._graph_ops import _is_sm10x_gpu
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kernels import (
+    indexer_q_rope_weights_quantize,
     mla_fp8_index_top_k,
     mla_kpool_expand_topk,
     mla_kpool_pool_store,
@@ -211,6 +213,7 @@ class HYV4FlashIndexer(Module[..., Tensor]):
         caches: IndexCaches,
         index_slot: Tensor,
         position: Tensor,
+        cache_lengths: Tensor,
     ) -> Tensor:
         """Returns ``[tokens, index_topk]`` int32 logical positions.
 
@@ -226,6 +229,8 @@ class HYV4FlashIndexer(Module[..., Tensor]):
             caches: The indexer's cache leaves.
             index_slot: ``[]`` uint32 host scalar, this layer's slot in them.
             position: ``[tokens]`` int32, each row's absolute position.
+            cache_lengths: ``[batch]`` uint32 tokens cached before this step,
+                the ones ``position`` counts from.
         """
         # One GEMM gives the token key and the scoring weights.
         stacked = F.concat(
@@ -259,25 +264,39 @@ class HYV4FlashIndexer(Module[..., Tensor]):
             self.eps,
         )
 
-        cos, sin = _cos_sin(freqs_cis, position)
-        query = rope_interleaved(
-            self.query_projection(q_resid).reshape(
-                [x.shape[0], self.n_heads, self.head_dim]
-            ),
-            cos,
-            sin,
+        query = self.query_projection(q_resid).reshape(
+            [x.shape[0], self.n_heads, self.head_dim]
         )
-        weights = head_weights.cast(DType.float32) * (
-            self.n_heads**-0.5 * self.head_dim**-0.5
-        )
-        # Copies of the real heads take a zero weight, so the sum over the
-        # scorer's heads is the sum over the real ones.
-        copies = _SCORER_HEADS // self.n_heads
-        q_fp8, q_scale = _quantize_rows(F.concat([query] * copies, axis=1))
-        weights = (
-            F.concat([weights] + [weights * 0.0] * (copies - 1), axis=1)
-            * q_scale
-        )
+        weight_scale = self.n_heads**-0.5 * self.head_dim**-0.5
+        if _is_sm10x_gpu():
+            # One launch for the rope, the quantization and the weights,
+            # rounding where the chain below rounds. Gated like the MoE
+            # kernels: only SM100 GPUs have run it.
+            q_fp8, weights = indexer_q_rope_weights_quantize(
+                query,
+                head_weights,
+                freqs_cis,
+                row_offsets,
+                cache_lengths,
+                weight_scale=weight_scale,
+                rope_dim=int(freqs_cis.shape[-1]),
+                rope_tail=True,
+                scorer_heads=_SCORER_HEADS,
+            )
+            q_fp8 = q_fp8.rebind_mapping(x.mapping)
+            weights = weights.rebind_mapping(x.mapping)
+        else:
+            cos, sin = _cos_sin(freqs_cis, position)
+            query = rope_interleaved(query, cos, sin)
+            weights = head_weights.cast(DType.float32) * weight_scale
+            # Copies of the real heads take a zero weight, so the sum over
+            # the scorer's heads is the sum over the real ones.
+            copies = _SCORER_HEADS // self.n_heads
+            q_fp8, q_scale = _quantize_rows(F.concat([query] * copies, axis=1))
+            weights = (
+                F.concat([weights] + [weights * 0.0] * (copies - 1), axis=1)
+                * q_scale
+            )
 
         pool_ids = mla_fp8_index_top_k(
             q_fp8,

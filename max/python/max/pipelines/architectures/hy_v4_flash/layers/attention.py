@@ -43,7 +43,7 @@ from max.tensor.sharding import NamedMapping
 from ..model_config import DSA, HYV4FlashConfig
 from .indexer import HYV4FlashIndexer, IndexCaches
 
-__all__ = ["HYV4FlashAttention"]
+__all__ = ["HYV4FlashAttention", "window_indices", "window_lengths"]
 
 
 def window_indices(position: Tensor, window: int) -> Tensor:
@@ -58,6 +58,32 @@ def window_indices(position: Tensor, window: int) -> Tensor:
         0, window, dtype=DType.int32, device=position.mesh
     ).unsqueeze(0)
     return F.where(indices <= position.unsqueeze(1), indices, -1)
+
+
+def window_lengths(
+    selected: Tensor,
+    row_offsets: Tensor,
+    batch_idx: Tensor,
+    cache_lengths: Tensor,
+) -> Tensor:
+    """Returns each window row's valid count, for the decode kernel.
+
+    A decode step's kernel stops at the row's valid entries, which is why
+    they come first. A step with several rows per request reads one length
+    per request, so those rows keep the full width, and the kernel masks
+    the `-1` suffix itself.
+    """
+    valid = F.sum((selected >= 0).cast(DType.int32), axis=-1).squeeze(1)
+    tokens = F.rebind(
+        (row_offsets[1:] - row_offsets[:-1]).cast(DType.int32),
+        cache_lengths.shape,
+    )
+    lengths = F.where(
+        F.gather(tokens, batch_idx, axis=0) == 1,
+        valid,
+        int(selected.shape[1]),
+    )
+    return lengths.rebind_mapping(selected.mapping)
 
 
 class HYV4FlashAttention(Module[..., Tensor]):
@@ -86,7 +112,6 @@ class HYV4FlashAttention(Module[..., Tensor]):
         self.v_head_dim = config.v_head_dim
         self.cache_head_dim = config.cache_head_dim
         self.eps = config.rms_norm_eps
-        self.sliding_window = config.sliding_window
         self.scale = 1.0 / math.sqrt(self.qk_head_dim)
 
         hidden = config.hidden_size
@@ -157,32 +182,6 @@ class HYV4FlashAttention(Module[..., Tensor]):
             .reshape([-1, self.kv_lora_rank])
         )
 
-    def _window_lengths(
-        self,
-        selected: Tensor,
-        row_offsets: Tensor,
-        batch_idx: Tensor,
-        kv_collection: PagedCacheValues,
-    ) -> Tensor:
-        """Returns each window row's valid count, for the decode kernel.
-
-        A decode step's kernel stops at the row's valid entries, which is why
-        they come first. A step with several rows per request reads one length
-        per request, so those rows keep the full width, and the kernel masks
-        the `-1` suffix itself.
-        """
-        valid = F.sum((selected >= 0).cast(DType.int32), axis=-1).squeeze(1)
-        tokens = F.rebind(
-            (row_offsets[1:] - row_offsets[:-1]).cast(DType.int32),
-            kv_collection.cache_lengths.shape,
-        )
-        lengths = F.where(
-            F.gather(tokens, batch_idx, axis=0) == 1,
-            valid,
-            int(selected.shape[1]),
-        )
-        return lengths.rebind_mapping(selected.mapping)
-
     def forward(
         self,
         x: Tensor,
@@ -193,7 +192,7 @@ class HYV4FlashAttention(Module[..., Tensor]):
         freqs_cis: Tensor,
         row_offsets: Tensor,
         buffer_length: Tensor,
-        batch_idx: Tensor,
+        window: tuple[Tensor, Tensor] | None,
         position: Tensor,
     ) -> Tensor:
         """Returns the block output, normed, before the residual write.
@@ -212,7 +211,9 @@ class HYV4FlashAttention(Module[..., Tensor]):
             buffer_length: ``[1]`` int32 on the host, the batch's prefill
                 buffer length. The sparse kernels do not read it; the op
                 takes it.
-            batch_idx: ``[tokens]`` int32, each row's request.
+            window: For a sliding-window layer, the step's
+                :func:`window_indices` and :func:`window_lengths`, which
+                every such layer shares.
             position: ``[tokens]`` int32, each row's absolute position.
         """
         qkv_a = (
@@ -235,15 +236,14 @@ class HYV4FlashAttention(Module[..., Tensor]):
                 index_caches,
                 index_slot,
                 position,
+                kv_collection.cache_lengths,
             )
             topk_lengths = None
             kpool = self.compressed_indexer.kpool
             pool_topk = self.compressed_indexer.pools_selected
         else:
-            selected = window_indices(position, self.sliding_window)
-            topk_lengths = self._window_lengths(
-                selected, row_offsets, batch_idx, kv_collection
-            )
+            assert window is not None
+            selected, topk_lengths = window
             kpool = 1
             pool_topk = 0
         selected = selected.rebind_mapping(x.mapping)
@@ -280,6 +280,9 @@ class HYV4FlashAttention(Module[..., Tensor]):
             index_pool_topk=pool_topk,
             index_kpool_select_tail=True,
             index_kpool_own_group=self.indexed,
+            # Window rows are valid-first, the layout the packed prefill
+            # kernel needs.
+            sparse_indices_window=not self.indexed,
             buffer_row_offsets=unused_offsets,
             cache_offsets=unused_offsets,
             buffer_length=buffer_length,
