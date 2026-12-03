@@ -84,6 +84,7 @@ dependencies = [
   "ruamel.yaml",
   "safetensors",
   "setuptools",
+  "sqlglot",
   "slack-sdk",
   "tiktoken",
   "simpy",
