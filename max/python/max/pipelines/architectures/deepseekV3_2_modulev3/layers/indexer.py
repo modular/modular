@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from typing import Any
 
 from max import functional as F
@@ -30,6 +32,7 @@ from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.quant_linear import QuantizedLinear
 from max.nn.kernels import (
     hisparse_resolve,
+    indexer_k_norm_quant_store,
     indexer_k_quantize_store,
     indexer_q_rope_quantize,
     mla_fp8_index_top_k_physical,
@@ -55,6 +58,40 @@ from max.tensor.sharding.placements import Sharded
 
 from ..model_config import HiSparseInputs
 from .prefill_context_parallel import PrefillContextParallel
+
+logger = logging.getLogger(__name__)
+
+_FUSED_INDEXER_Q_ON_AMD = (
+    os.environ.get("MAX_INDEXER_FUSED_Q_ON_AMD", "1") != "0"
+)
+"""Whether a non-CUDA accelerator fuses the indexer's query tail.
+
+On by default: the fold is one launch per layer per step, and only the query
+tail is warp-generic enough to take it there (see
+:meth:`Indexer._fused_tails`). ``MAX_INDEXER_FUSED_Q_ON_AMD=0`` opts out.
+"""
+
+_SAID_WHY_THE_QUERY_FOLD_FELL_BACK = False
+"""Whether this process has already reported a query fold that did not arm."""
+
+
+def _say_why_the_query_fold_fell_back(reason: str) -> None:
+    """Reports, once per process, why the fused query fold is not arming.
+
+    The fold is on by default, and a run that takes the chain silently
+    pays the launch it was meant to remove. Say it once, with the
+    precondition that refused, so the box's log answers what the trace shows.
+    """
+    global _SAID_WHY_THE_QUERY_FOLD_FELL_BACK
+    if _SAID_WHY_THE_QUERY_FOLD_FELL_BACK:
+        return
+    _SAID_WHY_THE_QUERY_FOLD_FELL_BACK = True
+    logger.warning(
+        "MAX_INDEXER_FUSED_Q_ON_AMD asks for the indexer's fused query tail,"
+        " but it cannot arm: %s. Every layer runs the unfolded rope +"
+        " quantize chain instead.",
+        reason,
+    )
 
 
 def _scales_mapping(mapping: DeviceMapping) -> DeviceMapping:
@@ -128,14 +165,19 @@ def act_quant(
     return x, x_scales
 
 
-def indexer_act_quant_config(quant_config: QuantConfig) -> QuantConfig:
+def indexer_act_quant_config(quant_config: QuantConfig | None) -> QuantConfig:
     """Returns the quant config used for dynamic FP8 activation quant in the indexer.
 
     Full FP8 checkpoints reuse the model quant config. Mixed-precision paths
     (for example NVFP4 MoE with bf16 MLA) still dynamic-quantize indexer
-    activations with block size 128.
+    activations with block size 128, and a layer with no quant config at all
+    (bf16 weights) gets that same block-128 config: the indexer's activation
+    quantization does not depend on how its weights are stored.
     """
-    if quant_config.format == QuantFormat.BLOCKSCALED_FP8:
+    if (
+        quant_config is not None
+        and quant_config.format == QuantFormat.BLOCKSCALED_FP8
+    ):
         return quant_config
     return QuantConfig(
         input_scale=InputScaleSpec(
@@ -181,11 +223,42 @@ class Indexer(
         qk_rope_head_dim: int,
         index_topk: int,
         q_lora_rank: int,
-        quant_config: QuantConfig,
+        quant_config: QuantConfig | None,
         rope_interleaved: bool = False,
         dcp_size: int = 1,
         dcp_interleave: int = 1,
+        index_weights_in_projection_dtype: bool = False,
     ) -> None:
+        """Builds the indexer.
+
+        Args:
+            dim: Width of the activations the key and the scoring weights
+                project from.
+            index_n_heads: Heads the scoring weights fan out to.
+            index_head_dim: Width of one indexer key and query, and its
+                FP8 quantization group.
+            qk_rope_head_dim: Rotated width per indexer head; 0 for a
+                checkpoint without indexer RoPE, else half of
+                ``index_head_dim``.
+            index_topk: Keys each query selects.
+            q_lora_rank: Width of the query latent the query projects from.
+            quant_config: The language model's quant config, the source of
+                the FP8 activation quantization the indexer always applies.
+                ``None`` for a layer whose weights are not quantized at all
+                (a bf16 checkpoint): the indexer then keeps its weights in
+                the activation dtype and still quantizes its activations.
+            rope_interleaved: Whether the rotation pairs adjacent elements.
+            dcp_size: Decode context-parallel group size.
+            dcp_interleave: Positions a rank owns in turn under DCP.
+            index_weights_in_projection_dtype: Whether to form the per-head
+                scoring weights in the projection's own dtype -- projecting
+                through the module and rounding ``w' * n_heads**-0.5`` back
+                into that dtype before the float32 dequant and head-dim
+                scales. K3.1's engine does, and the rounding moves the
+                selection wherever two candidates sit within a bf16 ulp of
+                each other; DeepSeek-V3.2's and GLM-5.x's references keep the
+                whole product in float32, which is the default here.
+        """
         super().__init__()
         self.dcp_size = dcp_size
         self.dcp_interleave = dcp_interleave
@@ -205,9 +278,15 @@ class Indexer(
         self.index_topk = index_topk
         self.q_lora_rank = q_lora_rank
         self.softmax_scale = self.head_dim**-0.5
+        self.index_weights_in_projection_dtype = (
+            index_weights_in_projection_dtype
+        )
         self.quant_config = indexer_act_quant_config(quant_config)
 
-        indexer_weights_fp8 = quant_config.format == QuantFormat.BLOCKSCALED_FP8
+        indexer_weights_fp8 = (
+            quant_config is not None
+            and quant_config.format == QuantFormat.BLOCKSCALED_FP8
+        )
         linear_quant_config = quant_config if indexer_weights_fp8 else None
 
         self.wq_b = QuantizedLinear(
@@ -231,35 +310,86 @@ class Indexer(
             bias=False,
         )  # DS casts to f32
 
+    def _fuses_norm_quant_store(
+        self, key_dtype: DType, granularity: int
+    ) -> bool:
+        """Whether the key tail without RoPE runs as one fused launch.
+
+        :func:`indexer_k_norm_quant_store` takes exactly 128-wide BF16 keys
+        with one scale per key and rejects anything else at graph build, so
+        any other checkpoint keeps the unfused chain.
+        """
+        return (
+            self.rope_head_dim == 0
+            and self.head_dim == 128
+            and granularity == 128
+            and key_dtype == DType.bfloat16
+            and self.k_norm.weight is not None
+            and self.k_norm.bias is not None
+        )
+
+    def _query_tail_refusal(self, q: Tensor, freqs_cis: Tensor) -> str | None:
+        """Why the fused query tail cannot arm, or ``None`` if it can.
+
+        The predicates of :meth:`_fused_tails`' query half, in the order it
+        applies them, each answering in words: a caller that asked for the
+        fold reports the one that refused.
+        """
+        if not (self.rope_interleaved or not self.rope_head_dim):
+            return "the rotation is not interleaved"
+        if self.head_dim != 128:
+            return f"the index head is {self.head_dim} wide, not 128"
+        if freqs_cis.dtype != DType.bfloat16:
+            return (
+                f"the rope table is {freqs_cis.dtype}, and the fused tail"
+                " reads a bfloat16 one"
+            )
+        if q.dtype != DType.bfloat16:
+            return f"the query is {q.dtype}, not bfloat16"
+        if self.rope_head_dim and int(freqs_cis.shape[1]) != self.rope_head_dim:
+            return (
+                f"the rope table is {int(freqs_cis.shape[1])} wide for a"
+                f" {self.rope_head_dim}-wide rotation"
+            )
+        return None
+
     def _fused_tails(
         self, q: Tensor, k: Tensor, freqs_cis: Tensor
     ) -> tuple[bool, bool]:
         """Whether the query's and the key's tails each run as one launch.
 
         :func:`indexer_q_rope_quantize` and :func:`indexer_k_quantize_store`
-        rotate interleaved pairs only, take one scale per 128-channel head or
-        key, and are built for a 32-lane warp. The query op reads a rope table
-        exactly as wide as the rotation. The key op also normalizes with a
-        weight and a bias, needs the cache's scale granularity to be 128
-        channels, and stores every position, which decode context parallelism
-        does not.
+        rotate interleaved pairs only and take one scale per 128-channel head
+        or key. The query op reads a rope table exactly as wide as the
+        rotation. The key op also normalizes with a weight and a bias, needs
+        the cache's scale granularity to be 128 channels, and stores every
+        position, which decode context parallelism does not.
+
+        Only the key op is built for a 32-lane warp, in its LayerNorm's
+        cross-lane tree; the query op is warp-generic (one warp per head,
+        ``WARP_SIZE`` lanes, so four values per lane on CUDA and two on a
+        64-lane gfx9 wave) and is byte-exact against its chain on gfx950
+        (``max/kernels/test/gpu/nn/test_indexer_q_rope_quantize.mojo``). A
+        non-CUDA GPU therefore fuses the query tail unless
+        ``MAX_INDEXER_FUSED_Q_ON_AMD=0`` opts out, and never the key tail.
         """
         fusable = (
             (self.rope_interleaved or not self.rope_head_dim)
             and self.head_dim == 128
             and freqs_cis.dtype == DType.bfloat16
-            and accelerator_api() == "cuda"
         )
-        fuse_q = (
-            fusable
-            and q.dtype == DType.bfloat16
-            and (
-                not self.rope_head_dim
-                or int(freqs_cis.shape[1]) == self.rope_head_dim
-            )
-        )
+        api = accelerator_api()
+        cuda = api == "cuda"
+        # The fused op asserts a GPU target when it compiles, so a CPU graph
+        # keeps the chain whatever the flag says.
+        gpu = cuda or api == "hip"
+        refusal = self._query_tail_refusal(q, freqs_cis)
+        fuse_q = gpu and refusal is None and (cuda or _FUSED_INDEXER_Q_ON_AMD)
+        if _FUSED_INDEXER_Q_ON_AMD and gpu and not cuda and refusal is not None:
+            _say_why_the_query_fold_fell_back(refusal)
         fuse_k = (
             fusable
+            and cuda
             and k.dtype == DType.bfloat16
             and self.quant_config.scales_granularity_mnk[2] == 128
             and self.dcp_size == 1
@@ -361,6 +491,24 @@ class Indexer(
         assert isinstance(selected, tuple)
         return selected
 
+    def _head_weights(self, x: Tensor) -> Tensor:
+        """Per-head index weights ``[tokens, n_heads]`` in float32.
+
+        Shared by the dense and PCP selections so both score identically.
+        """
+        if not self.index_weights_in_projection_dtype:
+            proj = self.weights_proj.weight
+            assert isinstance(proj, Tensor)
+            return (
+                F.cast(x, DType.float32) @ F.cast(proj, DType.float32).T
+            ) * self.n_heads**-0.5
+        # The head-count scale is taken in float32; rounding it back into the
+        # projection dtype is a bf16 ulp of the score -- enough to decide a
+        # near tie.
+        projection = self.weights_proj(x)
+        weights = F.cast(projection, DType.float32) * self.n_heads**-0.5
+        return F.cast(F.cast(weights, projection.dtype), DType.float32)
+
     def _select(
         self,
         x: Tensor,
@@ -427,22 +575,6 @@ class Indexer(
                 rope_dim=self.rope_head_dim,
             )
         else:
-            k = self.k_norm(k)
-            if self.rope_head_dim:
-                k_pe, k_nope = F.chunk(k, chunks=2, axis=-1)
-                k_pe = F.squeeze(
-                    rope_ragged(
-                        F.unsqueeze(k_pe, axis=-2),
-                        input_row_offsets,
-                        indexer_k_collection.cache_lengths,
-                        freqs_cis,
-                        interleaved=self.rope_interleaved,
-                    ).rebind_mapping(k_pe.mapping),
-                    axis=-2,
-                )
-                k = F.concat([k_pe, k_nope], axis=-1)
-            k_fp8, k_scale = act_quant(k, self.quant_config)
-
             # Under decode context parallelism each rank stores only the
             # positions it owns; ``dcp_rank`` is a host scalar per device.
             dcp_kwargs: dict[str, Any] = {}
@@ -452,28 +584,57 @@ class Indexer(
                     dcp_interleave=self.dcp_interleave,
                     dcp_rank=dcp_ranks(q.mesh, self.dcp_size),
                 )
-            store_k_cache_ragged(
-                indexer_k_collection,
-                F.unsqueeze(k_fp8, axis=1),
-                input_row_offsets,
-                layer_idx,
-                **dcp_kwargs,
-            )
-            store_k_scale_cache_ragged(
-                indexer_k_collection,
-                F.unsqueeze(k_scale, axis=1),
-                input_row_offsets,
-                layer_idx,
-                quantization_granularity=granularity,
-                **dcp_kwargs,
-            )
+            # The fused op asserts a GPU target when it compiles, so a CPU
+            # graph keeps the chain, as the query tail's fold does.
+            if accelerator_api() in ("cuda", "hip") and (
+                self._fuses_norm_quant_store(k.dtype, granularity)
+            ):
+                # One launch for the norm, the quantize, the FP8 key store and
+                # the float32 scale store; the same bytes as the chain below.
+                indexer_k_norm_quant_store(
+                    indexer_k_collection,
+                    k,
+                    self.k_norm.weight,
+                    self.k_norm.bias,
+                    self.k_norm.eps,
+                    input_row_offsets,
+                    layer_idx,
+                    granularity,
+                    **dcp_kwargs,
+                )
+            else:
+                k = self.k_norm(k)
+                if self.rope_head_dim:
+                    k_pe, k_nope = F.chunk(k, chunks=2, axis=-1)
+                    k_pe = F.squeeze(
+                        rope_ragged(
+                            F.unsqueeze(k_pe, axis=-2),
+                            input_row_offsets,
+                            indexer_k_collection.cache_lengths,
+                            freqs_cis,
+                            interleaved=self.rope_interleaved,
+                        ).rebind_mapping(k_pe.mapping),
+                        axis=-2,
+                    )
+                    k = F.concat([k_pe, k_nope], axis=-1)
+                k_fp8, k_scale = act_quant(k, self.quant_config)
+                store_k_cache_ragged(
+                    indexer_k_collection,
+                    F.unsqueeze(k_fp8, axis=1),
+                    input_row_offsets,
+                    layer_idx,
+                    **dcp_kwargs,
+                )
+                store_k_scale_cache_ragged(
+                    indexer_k_collection,
+                    F.unsqueeze(k_scale, axis=1),
+                    input_row_offsets,
+                    layer_idx,
+                    quantization_granularity=granularity,
+                    **dcp_kwargs,
+                )
 
-        # DeepSeek projects the scoring weights in float32.
-        proj = self.weights_proj.weight
-        assert isinstance(proj, Tensor)
-        weights = (
-            F.cast(x, DType.float32) @ F.cast(proj, DType.float32).T
-        ) * self.n_heads**-0.5  # dim -> n_heads
+        weights = self._head_weights(x)
         weights = F.unsqueeze(weights, axis=-1) * q_scale * self.softmax_scale
 
         if self.dcp_size > 1:
@@ -654,11 +815,7 @@ class Indexer(
         )
 
         q_fp8, q_scale = act_quant(q, self.quant_config)
-        proj = self.weights_proj.weight
-        assert isinstance(proj, Tensor)
-        weights = (
-            F.cast(x, DType.float32) @ F.cast(proj, DType.float32).T
-        ) * self.n_heads**-0.5
+        weights = self._head_weights(x)
         weights = F.unsqueeze(weights, axis=-1) * q_scale * self.softmax_scale
         return mla_fp8_index_top_k_physical(
             q_fp8,

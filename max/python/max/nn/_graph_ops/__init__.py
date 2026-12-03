@@ -1163,6 +1163,109 @@ def store_k_scale_cache_ragged(
 
 
 @_rejects_split_head_dims
+def indexer_k_norm_quant_store(
+    kv_collection: PagedCacheValues,
+    keys: TensorValue,
+    k_norm_weight: TensorValue,
+    k_norm_bias: TensorValue,
+    k_norm_epsilon: float,
+    input_row_offsets: TensorValue,
+    layer_idx: TensorValue,
+    quantization_granularity: int,
+    *,
+    dcp_size: int = 1,
+    dcp_interleave: int = 1,
+    dcp_rank: TensorValue | int = 0,
+) -> None:
+    """Normalizes, FP8-quantizes and stores index keys, in one launch.
+
+    One launch replaces, bit for bit, this chain: a biased LayerNorm (bias and
+    epsilon as given, ``keep_dtype=False``) over each 128-wide key,
+    :func:`quantize_dynamic_scaled_float8` of it with one E8M0 scale per key,
+    :func:`store_k_cache_ragged` of the FP8 keys and
+    :func:`store_k_scale_cache_ragged` of those scales as float32.
+
+    With ``dcp_size > 1`` this device is rank ``dcp_rank`` of a decode
+    context-parallel group and stores only the positions it owns; see
+    :func:`store_k_cache_ragged`.
+
+    Args:
+        kv_collection: The indexer's FP8 key cache, with float32 scales.
+        keys: ``[rows, 128]`` BF16 keys.
+        k_norm_weight: ``[128]`` LayerNorm scale weight.
+        k_norm_bias: ``[128]`` LayerNorm bias weight.
+        k_norm_epsilon: The LayerNorm epsilon.
+        input_row_offsets: ``[batch + 1]`` ragged row offsets.
+        layer_idx: The layer's slot in the cache.
+        quantization_granularity: Channels per stored scale; the kernel stores
+            one scale per key, so this must be 128.
+        dcp_size: Ranks in the decode context-parallel group.
+        dcp_interleave: Consecutive positions a rank owns before the next
+            rank's turn.
+        dcp_rank: This device's rank in the group, as a Python int or an
+            ``int32`` scalar on the host.
+
+    Raises:
+        ValueError: If an operand is the wrong rank, dtype or width, or if the
+            cache carries no scales.
+    """
+    _check_rank(2, keys=keys)
+    _check_dtype(DType.bfloat16, keys=keys)
+    _check_rank(1, k_norm_weight=k_norm_weight, k_norm_bias=k_norm_bias)
+    _check_dtype(DType.uint32, input_row_offsets=input_row_offsets)
+    if isinstance(keys.shape[1], StaticDim) and int(keys.shape[1]) != 128:
+        raise ValueError(
+            f"an index key is 128 channels; got {int(keys.shape[1])}"
+        )
+    if quantization_granularity != 128:
+        raise ValueError(
+            "the indexer stores one scale per 128-wide key; got"
+            f" quantization_granularity={quantization_granularity}"
+        )
+    if (
+        kv_collection.kv_scales is None
+        or kv_collection.scales_page_stride is None
+        or kv_collection.scales_lookup_table is None
+    ):
+        raise ValueError("indexer_k_norm_quant_store needs a cache with scales")
+    values: MutableSequence[Value[Any]] = [
+        keys,
+        kv_collection.kv_blocks,
+        kv_collection.page_stride,
+        kv_collection.cache_lengths,
+        kv_collection.lookup_table,
+        input_row_offsets,
+        kv_collection.max_prompt_length,
+        kv_collection.max_cache_length,
+        kv_collection.kv_scales,
+        kv_collection.scales_page_stride,
+        kv_collection.scales_lookup_table,
+        layer_idx,
+        k_norm_weight,
+        k_norm_bias,
+        ops.constant(k_norm_epsilon, DType.float32, device=DeviceRef.CPU()),
+    ]
+    parameters: dict[str, Any] = {
+        "quantization_granularity": quantization_granularity,
+    }
+    op_name = "indexer.k.norm_quant_store.fp8.paged.ragged"
+    _decode_context_parallel_operands(
+        op_name,
+        parameters,
+        values,
+        dcp_size=dcp_size,
+        dcp_interleave=dcp_interleave,
+        dcp_rank=dcp_rank,
+    )
+    ops.inplace_custom(
+        op_name,
+        device=keys.device,
+        values=values,
+        parameters=parameters,
+    )
+
+
+@_rejects_split_head_dims
 def indexer_k_quantize_store(
     kv_collection: PagedCacheValues,
     keys: TensorValue,

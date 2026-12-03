@@ -25,6 +25,9 @@ from max.nn._graph_ops import flare_mla_prefill_plan as _flare_mla_prefill_plan
 from max.nn._graph_ops import hisparse_gather_group as _hisparse_gather_group
 from max.nn._graph_ops import hisparse_resolve as _hisparse_resolve
 from max.nn._graph_ops import (
+    indexer_k_norm_quant_store as _indexer_k_norm_quant_store,
+)
+from max.nn._graph_ops import (
     indexer_k_quantize_store as _indexer_k_quantize_store,
 )
 from max.nn._graph_ops import (
@@ -101,6 +104,7 @@ mla_kpool_pool_store = F.functional(_mla_kpool_pool_store)
 mla_kpool_ring_close = F.functional(_mla_kpool_ring_close)
 mla_kpool_seed_tail = F.functional(_mla_kpool_seed_tail)
 cp_merge_topk = F.functional(_cp_merge_topk)
+indexer_k_norm_quant_store = F.functional(_indexer_k_norm_quant_store)
 indexer_k_quantize_store = F.functional(_indexer_k_quantize_store)
 indexer_q_rope_quantize = F.functional(_indexer_q_rope_quantize)
 indexer_q_rope_weights_quantize = F.functional(_indexer_q_rope_weights_quantize)

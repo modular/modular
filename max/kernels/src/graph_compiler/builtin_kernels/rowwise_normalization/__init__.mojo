@@ -719,6 +719,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
     num_cols: Int,
     reduce_dim: Int = rank - 1,
     pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
+    pow2_scales: Bool = False,
 ](
     input_fn: InputFn,
     fp8_fn: Fp8Fn,
@@ -769,6 +770,13 @@ def layer_norm_quantize_dynamic_scaled_fp8[
         num_cols: The row width.
         reduce_dim: The reduced axis.
         pdl_level: The tier kernels' programmatic dependent launch level.
+        pow2_scales: Whether the scales are UE8M0 power-of-two values, as
+            `quantize_dynamic_scaled_fp8` derives them for its `float8_e8m0fnu`
+            scales: the row max over `fp8_max` rounded to a power of two, with
+            no `scale_ub` bound and a `1e-10` floor, and the quantized bytes
+            taking that rounded scale's reciprocal. Requires `scales_dtype ==
+            float32`, which holds the rounded scale widened, so `scale_fn`
+            stores the value the `float8_e8m0fnu` bytes decode to.
 
     Args:
         input_fn: Loads a tile of the unnormalized input.
@@ -810,6 +818,12 @@ def layer_norm_quantize_dynamic_scaled_fp8[
     comptime assert (
         num_cols % group_size == 0
     ), "the row must tile whole scale groups"
+    comptime assert (
+        not pow2_scales or scales_dtype == .float32
+    ), "power-of-two scales are written widened to float32"
+    comptime assert (
+        not pow2_scales or out_dtype == .float8_e4m3fn
+    ), "power-of-two scales are the float8_e4m3fn dynamic quantize's"
     var scale_ub_scaled = Scalar[scales_dtype](scale_ub)
 
     @inline(.always)
@@ -979,9 +993,27 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             )
             var scale: Scalar[scales_dtype]
             var recip: Scalar[accum]
-            scale, recip = compute_dynamic_fp8_scale[out_dtype](
-                group_max, scale_ub_scaled
-            )
+            comptime if pow2_scales:
+                # `quantize_dynamic_scaled_fp8`'s UE8M0 branch: the scale is
+                # the row max over `fp8_max` rounded to a power of two, floored
+                # at 1e-10 and not bounded by `scale_ub`, and the bytes take
+                # the rounded scale's reciprocal rather than the row max's.
+                scale = (
+                    max(
+                        group_max / Scalar[accum](Scalar[out_dtype].max_finite),
+                        Scalar[accum](1e-10),
+                    )
+                    .cast[.float8_e8m0fnu]()
+                    .cast[scales_dtype]()
+                )
+                recip = (
+                    Scalar[accum](0.0) if group_max
+                    == 0.0 else 1.0 / scale.cast[accum]()
+                )
+            else:
+                scale, recip = compute_dynamic_fp8_scale[out_dtype](
+                    group_max, scale_ub_scaled
+                )
             if live and lane_in_group == 0:
                 scale_fn(Coord(group, row_idx), scale)
             if live:

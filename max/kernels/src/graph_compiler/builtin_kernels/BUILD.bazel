@@ -24,6 +24,7 @@ _DEPS = {
         ":_checks",
         ":concat_shapes",
     ],
+    "indexer_k_norm_quant_store": [":rowwise_normalization"],
     "kernels": [
         ":_checks",
         ":_coords",

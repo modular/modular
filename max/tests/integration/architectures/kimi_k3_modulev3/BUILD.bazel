@@ -94,6 +94,15 @@ modular_py_test(
 )
 
 modular_py_test(
+    name = "dsa_indexer_key_store_gate_tests_cpu",
+    srcs = ["test_dsa_indexer_key_store_gate.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+    ],
+)
+
+modular_py_test(
     name = "kda_prefill_routing_layer_tests_cpu",
     srcs = ["test_kda_prefill_routing_layer.py"],
     # Traces a layer whose prefill routes to kda_chunk, registered only by
