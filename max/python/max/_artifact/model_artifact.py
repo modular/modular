@@ -33,6 +33,7 @@ from .sampling_defaults import SamplingDefaults
 from .tokenizer import Tokenizer
 from .value_types import ArtifactComponent, ArtifactError, HuggingFaceRef
 from .vision import VisionMetadata
+from .weight_census import WeightCensus
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class ModelArtifact:
     sampling_defaults: SamplingDefaults | None = None
     block_diffusion: BlockDiffusionMetadata | None = None
     weight_loader: WeightNaming | None = None
+    weight_census: WeightCensus | None = None
 
     @classmethod
     def component_slots(cls) -> tuple[str, ...]:

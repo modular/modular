@@ -68,7 +68,11 @@ from max.pipelines.lib.pipeline_variants.text_generation import (
 )
 from max.pipelines.lib.registry import PIPELINE_REGISTRY
 from max.pipelines.lib.tokenizer import resolve_token_id_bound
-from max.pipelines.lib.weight_transform import WeightEntry, WeightNaming
+from max.pipelines.lib.weight_transform import (
+    CheckpointRole,
+    WeightEntry,
+    WeightNaming,
+)
 from max.pipelines.modeling.types import InputModality, PipelineTokenizer
 from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
@@ -120,6 +124,7 @@ from .value_types import (
     HuggingFaceRef,
     treedef_to_json,
 )
+from .weight_census import CheckpointCensus, WeightCensus
 
 logger = logging.getLogger("max.pipelines")
 
@@ -239,6 +244,7 @@ def model_artifact(
     tokenizer: Tokenizer | None = None,
     sampling_defaults: SamplingDefaults | None = None,
     weight_loader: WeightNaming | None = None,
+    weight_census: WeightCensus | None = None,
 ) -> ModelArtifact:
     """Assembles the artifact of a built pipeline's graphs.
 
@@ -257,6 +263,7 @@ def model_artifact(
         tokenizer: The tokenizer the checkpoint is served with.
         sampling_defaults: The sampling a request that sets none gets.
         weight_loader: The entries that name each graph's weights.
+        weight_census: The census of each checkpoint those entries name.
 
     Returns:
         The artifact to serialize.
@@ -301,6 +308,7 @@ def model_artifact(
         kv_cache=kv_cache,
         batch_processor=batch_processor,
         weight_loader=weight_loader,
+        weight_census=weight_census,
         vision=vision,
         sampling_defaults=sampling_defaults,
         block_diffusion=block_diffusion,
@@ -1207,6 +1215,59 @@ def checkpoint_tokenizer(
     )
 
 
+def pipeline_weight_census(
+    pipeline_config: PipelineConfig, naming: WeightNaming
+) -> WeightCensus | None:
+    """Returns the census of each checkpoint the artifact's weights come from.
+
+    The target is the pipeline's model. The draft is the speculative-decoding
+    draft model's own checkpoint, when an entry names the draft and its files
+    are not the target's. Only the safetensors headers are read. A checkpoint
+    that is not all safetensors files is left out, since a serving engine
+    loads none other; with none left there is no census, and the engine
+    serves the artifact unchecked.
+
+    Args:
+        pipeline_config: The pipeline's configuration, its weights resolved.
+        naming: The entries that name each graph's weights.
+
+    Returns:
+        The census, or ``None`` when no checkpoint can be recorded.
+
+    Raises:
+        ArtifactError: If a checkpoint's headers cannot be read.
+    """
+    named = {
+        entry.checkpoint
+        for entries in naming.graphs.values()
+        for entry in entries
+    }
+    sources: dict[CheckpointRole, list[Path]] = {}
+    if CheckpointRole.TARGET in named:
+        sources[CheckpointRole.TARGET] = (
+            pipeline_config.model.resolved_weight_paths()
+        )
+    draft = pipeline_config.draft_model
+    if draft is not None and CheckpointRole.DRAFT in named:
+        paths = draft.resolved_weight_paths()
+        if paths and sorted(paths) != sorted(
+            sources.get(CheckpointRole.TARGET, [])
+        ):
+            sources[CheckpointRole.DRAFT] = paths
+    checkpoints: dict[CheckpointRole, CheckpointCensus] = {}
+    for role, paths in sources.items():
+        if not paths or any(p.suffix != ".safetensors" for p in paths):
+            logger.warning(
+                "The %s checkpoint is not all safetensors files, so the"
+                " artifact records no census of it and a serving engine does"
+                " not check the checkpoint it serves against it.",
+                role.value,
+            )
+            continue
+        checkpoints[role] = CheckpointCensus.from_safetensors(paths)
+    return WeightCensus(checkpoints) if checkpoints else None
+
+
 def _check_batch_context_window(
     memory_plan: MemoryPlan, page_size: int
 ) -> None:
@@ -1409,6 +1470,11 @@ def export_pipeline(
         ),
         sampling_defaults=pipeline_sampling_defaults(pipeline_config),
         weight_loader=WeightNaming(named_graphs) if named_graphs else None,
+        weight_census=pipeline_weight_census(
+            pipeline_config, WeightNaming(named_graphs)
+        )
+        if named_graphs
+        else None,
     )
     written = serialize(artifact, dest)
     assert artifact.model is not None

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
+import struct
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -57,6 +59,7 @@ from max._artifact.export import (
     pipeline_kv_cache,
     pipeline_modules,
     pipeline_sampling_defaults,
+    pipeline_weight_census,
     serves_prefix_caching,
     ships_overlap_helpers,
     verify_step_prefill_budget,
@@ -87,6 +90,7 @@ from max._artifact.vision import (
     Span,
     VisionMetadata,
 )
+from max._artifact.weight_census import TensorRecord
 from max.driver import CPU, Device, DeviceSpec
 from max.dtype import DType
 from max.engine import InferenceSession, Model
@@ -137,6 +141,12 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
+)
+from max.pipelines.lib.weight_transform import (
+    CheckpointRole,
+    WeightEntry,
+    WeightNaming,
+    WeightTransform,
 )
 from max.pipelines.sampling import SamplingConfig
 from max.pipelines.speculative import SpeculativeConfig, spec_adapters
@@ -2024,3 +2034,93 @@ def test_fused_export_preserves_the_targets_unbounded_dim_error() -> None:
     )
     with pytest.raises(ValueError, match="target cannot bound model_rows"):
         batch_processor_dims(model, decoder)
+
+
+def _safetensors(
+    path: Path, tensors: Mapping[str, tuple[str, list[int]]]
+) -> Path:
+    """Writes a safetensors file of one-byte zero-filled tensors."""
+    header: dict[str, Any] = {}
+    offset = 0
+    for name, (dtype, shape) in tensors.items():
+        size = math.prod(shape)
+        header[name] = {
+            "dtype": dtype,
+            "shape": shape,
+            "data_offsets": [offset, offset + size],
+        }
+        offset += size
+    raw = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + bytes(offset))
+    return path
+
+
+def _census_config(
+    target: list[Path], draft: list[Path] | None = None
+) -> PipelineConfig:
+    def model(paths: list[Path]) -> SimpleNamespace:
+        return SimpleNamespace(resolved_weight_paths=lambda: paths)
+
+    return cast(
+        PipelineConfig,
+        SimpleNamespace(
+            model=model(target),
+            draft_model=model(draft) if draft is not None else None,
+        ),
+    )
+
+
+def _naming(*roles: CheckpointRole) -> WeightNaming:
+    return WeightNaming(
+        {"decoder": [WeightEntry(role, WeightTransform([])) for role in roles]}
+    )
+
+
+def test_weight_census_records_the_targets_headers(tmp_path: Path) -> None:
+    """The census holds every tensor of the target's files, by header."""
+    files = [
+        _safetensors(tmp_path / "a.safetensors", {"w": ("BF16", [4, 2])}),
+        _safetensors(tmp_path / "b.safetensors", {"b": ("F32", [2])}),
+    ]
+    census = pipeline_weight_census(
+        _census_config(files), _naming(CheckpointRole.TARGET)
+    )
+    assert census is not None
+    assert list(census.checkpoints) == [CheckpointRole.TARGET]
+    assert census.checkpoints[CheckpointRole.TARGET].tensors == {
+        "w": TensorRecord("BF16", (4, 2)),
+        "b": TensorRecord("F32", (2,)),
+    }
+
+
+def test_weight_census_records_a_named_draft_of_its_own(tmp_path: Path) -> None:
+    """A draft is recorded when an entry names it and its files are its own."""
+    target = [_safetensors(tmp_path / "t.safetensors", {"w": ("BF16", [4])})]
+    draft = [_safetensors(tmp_path / "d.safetensors", {"fc": ("BF16", [2])})]
+    both = _naming(CheckpointRole.TARGET, CheckpointRole.DRAFT)
+    census = pipeline_weight_census(_census_config(target, draft), both)
+    assert census is not None
+    assert census.checkpoints[CheckpointRole.DRAFT].tensors == {
+        "fc": TensorRecord("BF16", (2,))
+    }
+    # Unnamed, or read from the target's own files: no draft census.
+    for config, naming in [
+        (_census_config(target, draft), _naming(CheckpointRole.TARGET)),
+        (_census_config(target, target), both),
+    ]:
+        census = pipeline_weight_census(config, naming)
+        assert census is not None
+        assert list(census.checkpoints) == [CheckpointRole.TARGET]
+
+
+def test_weight_census_skips_a_checkpoint_that_is_not_safetensors(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A GGUF checkpoint is not recorded, and the artifact has no census."""
+    gguf = tmp_path / "model.gguf"
+    gguf.write_bytes(b"GGUF")
+    census = pipeline_weight_census(
+        _census_config([gguf]), _naming(CheckpointRole.TARGET)
+    )
+    assert census is None
+    assert "records no census" in caplog.text
