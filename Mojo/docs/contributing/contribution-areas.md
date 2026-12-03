@@ -38,7 +38,7 @@ To find a place to start, see the
 
 For technical details on working in the compiler codebase, see the
 [compiler contributor docs](compiler/README.md). Compiler changes follow the
-[compiler style guide](compiler/Style.md).
+[compiler style guide](compiler/code-style.md).
 
 ## Standard library
 

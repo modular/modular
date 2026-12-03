@@ -4,8 +4,8 @@
 
 - `Mojo/stdlib/REVIEW.md`, for every changed `.mojo` file. Apply its rules to
   those files.
-- `Mojo/docs/contributing/compiler/Style.md`, for changes to the compiler in
-  `Mojo/lib/`, `Mojo/include/`, `Mojo/tools/` and `Mojo/test/`. Flag every
+- `Mojo/docs/contributing/compiler/code-style.md`, for changes to the compiler
+  in `Mojo/lib/`, `Mojo/include/`, `Mojo/tools/` and `Mojo/test/`. Flag every
   violation of its rules, citing the rule.
 
 ## PR Submission Checklist

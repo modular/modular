@@ -53,7 +53,7 @@ guide on GitHub](https://github.com/modular/modular/blob/main/CONTRIBUTING.md).
   MLIR target configuration and the `data_layout` string format.
 - [Compiler contributor docs](./compiler/README.md): Where to
   find the documentation you need to work on the compiler.
-- [Compiler style guide](./compiler/Style.md): Rules that compiler PRs must
+- [Compiler style guide](./compiler/code-style.md): Rules that compiler PRs must
   follow.
 
 If you're reading this page on GitHub, you might find it easier to explore all

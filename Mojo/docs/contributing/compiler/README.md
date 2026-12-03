@@ -9,9 +9,9 @@ page.
 
 ## Style Guide
 
-Changes to the compiler follow the [compiler style guide](./Style.md). C++
+Changes to the compiler follow the [compiler style guide](./code-style.md). C++
 code in the compiler also follows the
-[C++ coding standard](./CPPCodingStandard.md). Run `./bazelw run //:format`
+[C++ coding standard](./cpp-coding-standard.md). Run `./bazelw run //:format`
 before you open a PR. Otherwise, follow the rest of the
 [Mojo contributor guide](../README.md).
 
