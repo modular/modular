@@ -167,7 +167,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         `UInt` are a compile-time error, since their width differs between
         host and device.
 
-        The plugin's `ArgPacker` packs the arguments and its `enqueue`
+        The MAX plugin's `ArgPacker` packs the arguments and its `enqueue`
         launches them. The default `enqueue` takes grid/block configs whose
         dimensions are all in `[1, Int32.max]`; a plugin's own `enqueue`
         decides what else it takes, and a config it can't launch fails to
@@ -297,9 +297,9 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 LaunchAttributeHolderExecutionConfig,
             ), "this target does not support launch attributes"
 
-        var packed = Self.MaxPlugin.HalHooks.ArgPacker.pack[
-            Wrapper, declared_arg_types
-        ](self._context[], *args, host_args=host_args)
+        var packed = Self.MaxPlugin.ArgPacker.pack[Wrapper, declared_arg_types](
+            self._context[], *args, host_args=host_args
+        )
         Self.MaxPlugin.enqueue(
             self,
             func,

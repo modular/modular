@@ -19,16 +19,14 @@ from max.gpu.host._launch_args import (
 )
 
 from ..context import Context
-from ..kernel_args import DenseArgPacker, KernelArgSlotKind
+from ..kernel_args import KernelArgSlotKind
 from ..status import HALError
 
 
 trait HalPluginHooks:
     """Compile-time hook interface for pluggable HAL behavior."""
 
-    comptime ArgPacker: HalArgPacker = DenseArgPacker
-    """Packs a launch's arguments into the slots the plugin's runtime reads,
-    before the MAX plugin's `enqueue` launches them."""
+    pass
 
 
 trait HalArgPacker:
@@ -92,7 +90,7 @@ trait HalKernelArgs(Deinitable, Movable):
     """The packed arguments of one launch, as the plugin's runtime reads them.
 
     Holds the bytes its slots point at, so it must outlive the enqueue that
-    reads them. The core packs the arguments with the plugin's `ArgPacker`
+    reads them. The core packs the arguments with the MAX plugin's `ArgPacker`
     and hands them to the plugin's launcher, or to the queue's raw `execute`.
     """
 

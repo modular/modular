@@ -52,6 +52,7 @@ from max.gpu.sync.sync import (
     _BarrierPluginHookFnType,
     _SyncwarpPluginHookFnType,
 )
+from max._driver.max_license.hal.kernel_args import DenseArgPacker
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.status import STATUS_INVALID_ARG, HALError
@@ -64,6 +65,7 @@ from max._driver.max_license.hal.extensions.traits import (
     HALExtensions,
 )
 from max._driver.max_license.hal._plugin._trait import (
+    HalArgPacker,
     HalKernelArgs,
     DefaultHalPluginHooks,
     HalPluginHooks,
@@ -146,6 +148,10 @@ trait MaxPluginHooks:
 
     comptime ExecutionConfigType: ExecutionConfig = CPUExecutionConfiguration
     """The type of execution configuration a launch on this target takes."""
+
+    comptime ArgPacker: HalArgPacker = DenseArgPacker
+    """Packs a launch's arguments into the slots the plugin's runtime reads,
+    before `enqueue` launches them."""
 
     @staticmethod
     def enqueue[
