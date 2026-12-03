@@ -142,7 +142,7 @@ def refined_scores(
     gram = write.T @ write
     raw_sq = F.sum(state * state, axis=-1).unsqueeze(2)
     cross = F.sum(projected_state.unsqueeze(2) * message, axis=-1)
-    quad = F.sum((message @ gram) * message, axis=-1)
+    quad = F.einsum("...i,ij,...j->...", message, gram, message).unsqueeze(-1)
     msq = (raw_sq + 2.0 * rms_row * cross + rms_row * rms_row * quad) / int(
         hidden
     )
