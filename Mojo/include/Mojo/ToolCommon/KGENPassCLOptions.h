@@ -69,7 +69,11 @@ class KGENPassCLOptions {
 #endif // !MODULAR_PRODUCTION
 public:
   /// Register all options
-  static void registerOptions() { *passOptions; }
+  ///
+  /// Defined out of line so the shared library always has code. A production
+  /// build has no other code, and stripping a dylib with an empty `__TEXT`
+  /// leaves load commands that dyld refuses to load.
+  MODULAR_CXX_EXPORT static void registerOptions();
 
   DEFINE_CL_OPTION_GETTER(uint64_t, automaticInlineThreshold);
   DEFINE_CL_OPTION_GETTER(uint64_t, parametricInlineThreshold);
