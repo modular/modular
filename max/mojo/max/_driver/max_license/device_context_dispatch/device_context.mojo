@@ -1846,7 +1846,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         _check_device_to_device_copy(self._impl, dst_buf._impl, src_buf._impl)
         var src_ctx = src_buf._impl._ctx
         var sync = not _is_same_stream(
-            src_ctx._hal_stream(), self._hal_stream()
+            src_ctx._impl._stream, self._impl._stream
         )
         if sync:
             self.enqueue_wait_for(src_ctx)
@@ -2505,7 +2505,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             return
 
         _hal_enqueue_external["DeviceContext.enqueue_function"](
-            self._hal_stream(),
+            self._impl._stream,
             f,
             *args,
             grid_dim=grid_dim,
@@ -2604,7 +2604,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             return
 
         f._call_with_pack_checked_hal(
-            self._hal_stream(),
+            self._impl._stream,
             *args,
             grid_dim=grid_dim,
             block_dim=block_dim,
@@ -2667,7 +2667,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             " HAL DeviceContext"
         )
         f._do_call_with_pack_checked(
-            self._hal_stream(),
+            self._impl._stream,
             execution_config,
             *args,
             location=location.or_else(call_location()),
@@ -2925,7 +2925,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 HostArgs[idx], encoded_types.length + idx
             ]()
         gpu_kernel._do_call_with_pack_checked(
-            self._hal_stream(),
+            self._impl._stream,
             execution_config,
             *encoded_args,
             host_args=host_args,
@@ -3235,7 +3235,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             self, func_attribute=func_attribute
         )
         gpu_kernel._call_closure_checked(
-            self._hal_stream(),
+            self._impl._stream,
             func,
             grid_dim=grid_dim,
             block_dim=block_dim,
@@ -3285,7 +3285,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         )
 
         gpu_kernel._do_call_closure_checked(
-            self._hal_stream(),
+            self._impl._stream,
             execution_config,
             func,
             location=location.or_else(call_location()),
