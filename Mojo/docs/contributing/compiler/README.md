@@ -9,7 +9,8 @@ page.
 
 ## Style Guide
 
-C++ code in the compiler follows the
+Changes to the compiler follow the [compiler style guide](./Style.md). C++
+code in the compiler also follows the
 [C++ coding standard](./CPPCodingStandard.md). Run `./bazelw run //:format`
 before you open a PR. Otherwise, follow the rest of the
 [Mojo contributor guide](../README.md).
