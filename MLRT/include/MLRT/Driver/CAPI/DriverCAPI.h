@@ -470,6 +470,11 @@ M_DRIVER_API M_DriverStatus M_DriverAllPeerAccessEnabled(bool *out);
 ///
 /// Opaque: valid only as an identity to hand back to MAX, never to dereference
 /// or to pass to a vendor API.
+///
+/// In a HAL device context build the handle is the one MAX passes to Mojo
+/// code, so it is valid for entry points that build a Mojo `DeviceContext`
+/// from it, but `M_DriverStreamFromContextHandle` cannot adopt it. A virtual
+/// device returns `M_DRIVER_NOT_SUPPORTED`.
 M_DRIVER_API M_DriverStatus
 M_DriverDeviceContextHandle(const M_DriverDevice *device, void **out);
 
@@ -1222,18 +1227,22 @@ M_DriverCopyBufferPeerUnordered(const M_DriverStream *stream,
 /// Enqueues `count` device-to-device copies, `srcs[i]` to `dsts[i]`, on
 /// `stream`, and returns without waiting for them.
 ///
-/// One vendor submission where the driver has a batched copy (CUDA 12.8+ and
-/// recent HIP), otherwise the equivalent sequence of single copies. Each
-/// `dsts[i]` is on `stream`'s device, each `srcs[i]` is on that device or a
-/// peer it can access with access enabled (`M_DriverDeviceEnablePeerAccess`),
-/// a source it cannot reach fails in the driver as `M_DRIVER_RUNTIME_ERROR`,
-/// and `dsts[i].size` equals `srcs[i].size`. Unlike `M_DriverCopyBufferPeer`,
-/// nothing waits for the source device, so the caller orders `stream` after
-/// the sources' producer, for example with `M_DriverStreamWaitForDevice`.
+/// Each `dsts[i]` is on `stream`'s device, each `srcs[i]` is on that device or
+/// a peer of it, and `dsts[i].size` equals `srcs[i].size`. The pieces whose
+/// source is on that device or on a peer it can access
+/// (`M_DriverDeviceCanAccess`) go in one vendor submission where the driver
+/// has a batched copy (CUDA 12.8+ and recent HIP), otherwise the equivalent
+/// sequence of single copies; a peer source there needs access enabled
+/// (`M_DriverDeviceEnablePeerAccess`). A source on a device that `stream`'s
+/// device cannot access is copied as `M_DriverCopyBufferPeerUnordered` copies
+/// it, after that submission. Unlike `M_DriverCopyBufferPeer`, nothing waits
+/// for the source device, so the caller orders `stream` after the sources'
+/// producer, for example with `M_DriverStreamWaitForDevice`.
 ///
 /// A `count` of 0 succeeds. A null array with a non zero count, or a bad
 /// piece, is `M_DRIVER_INVALID_ARGUMENT`, the message names the piece's
-/// index, and nothing is enqueued.
+/// index, and nothing is enqueued. A runtime error from the driver can leave
+/// earlier pieces enqueued.
 M_DRIVER_API M_DriverStatus M_DriverCopyBufferBatch(
     const M_DriverStream *stream, const M_DriverBufferView *dsts,
     const M_DriverBufferView *srcs, size_t count);

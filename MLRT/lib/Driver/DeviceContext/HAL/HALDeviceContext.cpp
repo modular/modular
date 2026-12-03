@@ -654,7 +654,8 @@ ErrorOrSuccess DeviceContext::enqueueCopyDeviceToDevice(DeviceBuffer &dst,
                                                         size_t srcByteOffset,
                                                         size_t srcByteSize,
                                                         bool crossStreamSync) {
-  if (srcByteOffset + srcByteSize > src.byteSize())
+  if (srcByteOffset > src.byteSize() ||
+      srcByteSize > src.byteSize() - srcByteOffset)
     return Error("not enough data in src");
   if (srcByteSize != dst.byteSize())
     return Error("size mismatch with dst");
@@ -705,8 +706,10 @@ ErrorOrSuccess DeviceContext::enqueueCopyDeviceToDevice(DeviceBuffer &dst,
     if (wait.isError())
       return wait;
   }
-  if (const char *err = MojoHAL_DeviceContext_enqueueCopy(mojoCtx_, dst.ptr_,
-                                                          srcAt, srcByteSize))
+  // The buffers, not their addresses: a source on another device needs its
+  // own context for the plugin's peer copy.
+  if (const char *err = MojoHAL_DeviceContext_enqueueCopyDeviceToDevice(
+          mojoCtx_, dst.mojoBox_, src.mojoBox_, srcByteOffset, srcByteSize))
     return takeError(err);
   if (!needsSync)
     return {};

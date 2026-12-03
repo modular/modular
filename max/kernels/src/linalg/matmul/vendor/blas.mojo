@@ -1326,7 +1326,11 @@ def _cublasLt_matmul[
     if algorithm_count == 0:
         raise Error("No algorithm was found!")
 
-    var matmul_workspace = ctx.enqueue_create_buffer[.uint8](workspace_size)
+    # cuBLASLt requires at least 1 byte of workspace.
+    var algo_workspace_size = heuristic_result.workspaceSize
+    var matmul_workspace = ctx.enqueue_create_buffer[.uint8](
+        max(algo_workspace_size, 1)
+    )
 
     var d_void = _ffi_void_ptr(d.ptr)
     if c_row_major:
@@ -1356,7 +1360,7 @@ def _cublasLt_matmul[
                 matmul_workspace.unsafe_ptr()
                 .unsafe_bitcast[NoneType]()
                 .as_unsafe_any_origin(),  # workspace
-                workspace_size,  # workspace_size_in_bytes
+                algo_workspace_size,  # workspace_size_in_bytes
                 cuda_stream.value()[],  # stream
             ),
             msg="failed to cublasLtMatmul for c_row_major=True",
@@ -1388,7 +1392,7 @@ def _cublasLt_matmul[
                 matmul_workspace.unsafe_ptr()
                 .unsafe_bitcast[NoneType]()
                 .as_unsafe_any_origin(),  # workspace
-                workspace_size,  # workspace_size_in_bytes
+                algo_workspace_size,  # workspace_size_in_bytes
                 cuda_stream.value()[],  # stream
             ),
             msg="failed to cublasLtMatmul for c_row_major=False",

@@ -399,17 +399,18 @@ def _exp2_float32(x: SIMD[.float32, _]) -> type_of(x):
 
 @inline(.always)
 def _ldexp_impl[
-    dtype: DType, width: SIMDLength, //
+    dtype: DType, width: SIMDLength, //, exp_offset: Int = 0
 ](x: SIMD[dtype, width], exp: SIMD[dtype, width]) -> SIMD[dtype, width]:
     """Computes elementwise ldexp function.
 
     The ldexp function multiplies a floating point value x by the number 2
-    raised to the exp power. I.e. $ldexp(x,exp)$ calculate the value of $x *
-    2^{exp}$ and is used within the $erf$ function.
+    raised to the exp + exp_offset power. I.e. $ldexp(x,exp)$ calculate the
+    value of $x * 2^{exp + exp_offset}$ and is used within the $erf$ function.
 
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector.
         width: The width of the input and output SIMD vector.
+        exp_offset: Compile-time offset added to the exponent.
 
     Args:
         x: SIMD vector of floating point values.
@@ -428,6 +429,9 @@ def _ldexp_impl[
     ):
         var res: SIMD[dtype, width] = 0
         var zero: SIMD[dtype, hardware_width] = 0
+        var adjusted_exp = exp
+        comptime if exp_offset != 0:
+            adjusted_exp += Scalar[dtype](exp_offset)
 
         comptime for idx in range(width // hardware_width):
             comptime i = idx * hardware_width
@@ -439,7 +443,7 @@ def _ldexp_impl[
                 has_side_effect=False,
             ](
                 x.slice[hardware_width, offset=i](),
-                exp.slice[hardware_width, offset=i](),
+                adjusted_exp.slice[hardware_width, offset=i](),
                 zero,
                 Int16(-1),
                 Int32(4),
@@ -450,7 +454,7 @@ def _ldexp_impl[
 
     comptime integral_type = FPUtils[dtype].integral_type
     var m = exp.cast[integral_type]() + SIMD[integral_type, width](
-        FPUtils[dtype].exponent_bias()
+        FPUtils[dtype].exponent_bias() + exp_offset
     )
 
     return x * type_of(x)(
@@ -508,6 +512,7 @@ def _exp_taylor[
         2.7557319223985890653e-7,
         2.5052108385441718775e-8,
         2.0876756987868098979e-9,
+        1.6059043836821614599e-10,
     ]
     return polynomial_evaluate[
         coefficients[:] if dtype == .float64 else coefficients[:8],
@@ -2013,14 +2018,50 @@ def cosh[
         The `cosh` of the input.
     """
 
-    # Compute exponential of absolute value: e^|x|
-    # Using |x| exploits the even symmetry of cosh
-    var e = exp(abs(x))
+    _assert_float64_supported[dtype, "cosh"]()
 
-    # Compute cosh(x) = (e^|x| + e^-|x|) / 2
-    # Rearranged as: 0.5 * e^|x| + 0.5 / e^|x|
-    # This form is more efficient than (e + 1/e) / 2
-    return 0.5 * e + 0.5 / e
+    # Computing the whole function in float32 and rounding once is more
+    # accurate than 16-bit arithmetic.
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](cosh(x.cast[.float32]()))
+
+    var q = _quarter_exp(abs(x))
+    return q.fma(2.0, 0.125 / _clamp_quarter_exp(q))
+
+
+@inline(.always)
+def _clamp_quarter_exp[
+    dtype: DType, width: SIMDLength, //
+](q: SIMD[dtype, width]) -> type_of(q):
+    """Returns `q` clamped so that `0.125 / q` is not subnormal.
+
+    A subnormal quotient is slow on x86. At the clamp, `0.125 / q` is already
+    too small to change `2 * q +- 0.125 / q`.
+    """
+    return min(q, Scalar[dtype](1 << 29))
+
+
+@inline(.always)
+def _quarter_exp[
+    dtype: DType, width: SIMDLength, //
+](ax: SIMD[dtype, width]) -> type_of(ax) where dtype.is_floating_point():
+    """Returns `e^ax / 4` for `ax >= 0`.
+
+    Dividing by 4 through the exponent keeps the result finite where `e^ax`
+    itself overflows, so callers can recover `e^ax / 2` via `fma(q, 2, ...)`
+    without branching at the overflow threshold.
+    """
+    comptime f64 = dtype == .float64
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if f64 else _ln2_hi_f32)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if f64 else _ln2_lo_f32)
+    # k must be finite and small for the integer conversion in ldexp; `min`
+    # lowers to `minnum`, which maps both inf and NaN to `k_clamp`, while `r`
+    # keeps them so the result overflows to inf or stays NaN.
+    comptime k_clamp = Scalar[dtype](710.5 if f64 else 89.5)
+    var k = round(min(ax, k_clamp) * log2e)
+    var r = k.fma(-ln2_hi, ax)
+    r = k.fma(-ln2_lo, r)
+    return _ldexp_impl[exp_offset=-2](_exp_taylor(r), k)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -2046,25 +2087,34 @@ def sinh[
     Returns:
         The `sinh` of the input.
     """
+    _assert_float64_supported[dtype, "sinh"]()
 
-    # Compute e = expm1(|x|) = e^|x| - 1
-    # Using |x| since we'll apply sign later (sinh is odd)
-    # expm1 is more accurate than exp(x) - 1 for small x
-    var e = expm1(abs(x))
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](sinh(x.cast[.float32]()))
 
-    # Compute sinh(|x|) using the formula: e * (e+2) / (2(e+1))
-    # This is derived from sinh(x) = (e^x - e^-x) / 2
-    # Step 1: Compute (e + 2) / (e + 1)
-    var y = (e + 2.0) / (e + 1.0)
-
-    # Step 2: Multiply by 0.5 * e to complete the formula
-    y = y * 0.5 * e
-
-    # Apply the sign of the original input
-    # sinh is an odd function: sinh(-x) = -sinh(x)
-    y = copysign(y, x)
-
-    return y
+    var ax = abs(x)
+    var q = _quarter_exp(ax)
+    var y = q.fma(2.0, (-0.125) / _clamp_quarter_exp(q))
+    # 2 * q - 0.125 / q cancels for small |x|, where the Taylor series
+    # converges fast instead.
+    var x2 = ax * ax
+    var x3 = x2 * ax
+    # The first term left out is below half an ulp of sinh for |x| <= 1.
+    comptime coefficients = [
+        Scalar[dtype](1.0 / 6.0),
+        1.0 / 120.0,
+        1.0 / 5040.0,
+        1.0 / 362880.0,
+        1.0 / 39916800.0,
+        1.0 / 6227020800.0,
+        1.0 / 1307674368000.0,
+        1.0 / 355687428096000.0,
+    ]
+    var p = polynomial_evaluate[
+        coefficients[:] if dtype == .float64 else coefficients[:4],
+    ](x2)
+    y = ax.le(1).select(p.fma(x3, ax), y)
+    return copysign(y, x)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -3680,10 +3730,14 @@ comptime _SQRT2 = 1.41421356237309504880168872420969807856967187537694
 
 comptime _LN2 = 0.69314718055994530941723212145817656807550013436026
 
-# ln2 = _LN2_HI_F64 + _LN2_LO_F64, where _LN2_HI_F64 has 32 significant bits
-# (21 trailing zero bits), so k * _LN2_HI_F64 is exact for |k| < 2^21.
-comptime _LN2_HI_F64 = 6.93147180369123816490e-01
-comptime _LN2_LO_F64 = 1.90821492927058770002e-10
+# ln2 = _ln2_hi_f64 + _ln2_lo_f64, where _ln2_hi_f64 has 32 significant bits
+# (21 trailing zero bits), so k * _ln2_hi_f64 is exact for |k| < 2^21.
+comptime _ln2_hi_f64 = 6.93147180369123816490e-01
+comptime _ln2_lo_f64 = 1.90821492927058770002e-10
+# float32 split: _ln2_hi_f32 has 15 significant bits (9 trailing zero bits),
+# so k * _ln2_hi_f32 is exact for |k| < 512.
+comptime _ln2_hi_f32 = 0.693145751953125
+comptime _ln2_lo_f32 = 1.42860682030941723212e-6
 
 comptime _F32_ABS_MASK = 0x7FFFFFFF
 
@@ -3943,8 +3997,8 @@ def _erfc_exp[
     # ln2_hi has 21 (float64) or 9 (float32) trailing zero bits, so k * ln2_hi
     # is exact over the clamped range of k.
     comptime is_f64 = dtype == .float64
-    comptime ln2_hi = Scalar[dtype](_LN2_HI_F64 if is_f64 else 6.9314575195e-01)
-    comptime ln2_lo = Scalar[dtype](_LN2_LO_F64 if is_f64 else 1.4286067653e-06)
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if is_f64 else _ln2_hi_f32)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if is_f64 else _ln2_lo_f32)
     # For float32, |k| <= 245 here, within the 2 * 126 that `_scale_pow2`
     # handles.
     comptime bound = Scalar[dtype](1200.0 if is_f64 else 170.0)
@@ -5026,8 +5080,8 @@ def _expm1_accurate[
     comptime mant_bits = Scalar[uint_t](23 if is_f32 else 52)
     comptime bias = Scalar[int_t](127 if is_f32 else 1023)
     # x - k*ln2 = xr + c, with k * ln2_hi exact for every k reached here.
-    comptime ln2_hi = Scalar[dtype](6.9313812256e-01 if is_f32 else _LN2_HI_F64)
-    comptime ln2_lo = Scalar[dtype](9.0580006145e-06 if is_f32 else _LN2_LO_F64)
+    comptime ln2_hi = Scalar[dtype](6.9313812256e-01 if is_f32 else _ln2_hi_f64)
+    comptime ln2_lo = Scalar[dtype](9.0580006145e-06 if is_f32 else _ln2_lo_f64)
     # Largest x with a finite result: log(max_finite) rounded down.
     comptime o_threshold = Scalar[dtype](
         88.72283172607421875 if is_f32 else 7.09782712893383973096e02
@@ -6079,8 +6133,8 @@ def _log_combine[
     """Returns `k*ln2 + log(1 + f) + c` for small `c`; ln2 is split so that
     `k * ln2_hi` is exact."""
     comptime is_f64 = dtype == .float64
-    comptime ln2_hi = Scalar[dtype](_LN2_HI_F64 if is_f64 else 6.9313812256e-01)
-    comptime ln2_lo = Scalar[dtype](_LN2_LO_F64 if is_f64 else 9.0580006145e-06)
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if is_f64 else 6.9313812256e-01)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if is_f64 else 9.0580006145e-06)
     var hfsq = 0.5 * f * f
     return k.fma(ln2_hi, -((hfsq - (_log_kernel(f) + k.fma(ln2_lo, c))) - f))
 
@@ -7283,10 +7337,10 @@ def _erfc_f64[width: SIMDLength, //](x: SIMD[.float64, width]) -> type_of(x):
     var zz = zh * zh
     var a = _two_sum(ax.lt(split).select(ra, rb), (zh - ax) * (zh + ax))
     var k = floor((a[0] - zz - 0.5625).clamp(-1200.0, 1200.0) * log2e + 0.5)
-    var b = _two_sum(-zz - k * _LN2_HI_F64, type_of(x)(-0.5625))
+    var b = _two_sum(-zz - k * _ln2_hi_f64, type_of(x)(-0.5625))
     var c = _two_sum(b[0], a[0])
     var e_hi = c[0]
-    var e_lo = k * _LN2_LO_F64 - ((b[1] + c[1]) + a[1])
+    var e_lo = k * _ln2_lo_f64 - ((b[1] + c[1]) + a[1])
     # fdlibm e_exp.c kernel: exp(e_hi - e_lo) = 1 - q.
     var r = e_hi - e_lo
     var t = r * r

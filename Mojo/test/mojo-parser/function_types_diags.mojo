@@ -61,7 +61,7 @@ def nested_origins_read_none(x: Int):
     pass
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def requires_nested_origins_read_none(
     f: def(Int) thin __accesses("__unsafe_nested_origins_read_none"),
 ):
@@ -395,7 +395,7 @@ struct issue3_DeviceFunction[*ArgTypes: TrivialRegisterPassable]:
     pass
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def issue3_compile[
     ArgTypes: TypeList[Trait=TrivialRegisterPassable, ...],
     //,

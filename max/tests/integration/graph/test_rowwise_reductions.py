@@ -33,10 +33,11 @@ weight offset.
 
 Every case runs on both the CPU and the GPU -- the GPU is where the cooperative
 tiers, the cross-thread combine and the split-K path live, so it is the priority
-target rather than an afterthought. Two further inner-axis groups are GPU-only:
-the ops whose monoid state is narrower than the 4-byte word that combine
-exchanges (:data:`GPU_SUBWORD_SPECS`) and the split-K cross-block join
-(:data:`GPU_SPLITK_SPECS`), neither of which any CPU case can reach.
+target rather than an afterthought. Three further inner-axis groups are
+GPU-only: the ops whose monoid state is narrower than the 4-byte word that
+combine exchanges (:data:`GPU_SUBWORD_SPECS`), the split-K cross-block join
+(:data:`GPU_SPLITK_SPECS`), and static-shape argmax/argmin, whose 32-bit index
+runs each GPU tier at width 8 (:data:`GPU_STATIC_ARG_SPECS`).
 
 These are small, fast CI shapes. The bandwidth-oriented perf grid for the same
 ops lives in the manual benchmark at
@@ -58,6 +59,7 @@ import torch
 from _rowwise_reduction_specs import (
     FUSED_OPS,
     GPU_SPLITK_SPECS,
+    GPU_STATIC_ARG_SPECS,
     GPU_SUBWORD_SPECS,
     INNER_SPECS,
     LAYER_NORM_SPECS,
@@ -408,6 +410,19 @@ def test_rowwise_inner_gpu_splitk(
     )
     _reference_and_check(
         spec.op, spec.dtype, model, x, -1, inputs, f"cols={_SPLITK_COLS}"
+    )
+
+
+@pytest.mark.parametrize("spec", GPU_STATIC_ARG_SPECS, ids=lambda s: s.name)
+def test_rowwise_inner_gpu_static_arg(
+    session: InferenceSession, spec: RowwiseSpec
+) -> None:
+    assert spec.shape is not None
+    rows, cols = spec.shape
+    model = session.load(build_graph(spec))
+    x = _make_input(spec.op, rows, cols, spec.dtype)
+    _reference_and_check(
+        spec.op, spec.dtype, model, x, -1, [], f"{rows}x{cols}"
     )
 
 

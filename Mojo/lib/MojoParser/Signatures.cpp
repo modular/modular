@@ -2590,24 +2590,13 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
 
   // Remember the user-declared result type.
   tcSignature.resultType = resultType;
+  tcSignature.definesInteriorOrigins =
+      typeMentionsInteriorOrigins(resultType, shared.cachedOriginFinder);
 
   // Process any origins in the result type.
   if (auto resultOrigins =
           shared.cachedOriginFinder.findOriginsIn({resultType});
       !resultOrigins.empty()) {
-
-    // Function result types containing an interior origin establish those
-    // origins when called.
-    //
-    // TODO: Instead of treating this as binary, we should actually capture
-    // which indirect origins are being defined.  A binary flag is not the right
-    // answer, because parametric types can be substituted in that contain
-    // indirect origins, but should be sufficient for now.
-    for (TypedAttr origin : resultOrigins)
-      origin.walk([&](Attribute nested) {
-        if (isa<InteriorOriginAttr, OriginSubtreeAttr>(nested))
-          tcSignature.definesInteriorOrigins = true;
-      });
 
     // Check to see if the result type has any embedded origins that refer to
     // in-memory argument origins of generic type, e.g.:

@@ -35,7 +35,9 @@ from max._driver.max_license.device_context_dispatch.device_buffer import (
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
+    _check_device_to_device_copy,
     _DeviceContextScope,
+    _enqueue_copy_device_to_device,
     use_legacy_backend,
 )
 from max._driver.max_license.device_context_dispatch.host_buffer import (
@@ -360,22 +362,32 @@ def MojoHAL_HostBuffer_release(buf: _DeviceBufferBoxPtr) abi("C"):
 
 
 @export
-def MojoHAL_DeviceContext_enqueueCopy(
+def MojoHAL_DeviceContext_enqueueCopyDeviceToDevice(
     ctx: _DeviceContextBoxPtr,
-    dst: _RawMemoryPtr,
-    src: _RawMemoryPtr,
+    dst: _DeviceBufferBoxPtr,
+    src: _DeviceBufferBoxPtr,
+    src_byte_offset: UInt64,
     byte_size: UInt64,
 ) abi("C") -> _CString[]:
-    # Direction-agnostic, mirroring the legacy two-pointer copy (DtoD under
-    # unified virtual addressing). Only used for genuine device-to-device
-    # copies; host<->device dispatch happens in the C++ shim via the
-    # direction-specific entries below.
-    # Zero-sized copies are no-ops (legacy semantics); the pointers may be
-    # null, which the plugin rejects.
+    # `src` keeps its own context, so a source on another device takes the
+    # plugin's inter-device copy. The C++ shim orders the copy against the
+    # source's stream unless its caller opted out; host<->device copies use
+    # the entries below.
+    # Zero-sized copies are no-ops (legacy semantics).
     if byte_size == 0:
         return None
     try:
-        ctx[].enqueue_copy(dst, src, Int(byte_size))
+        var hal_ctx = ctx[].unwrap_hal()
+        var dst_buf = dst[].unwrap_hal()
+        var src_buf = src[].unwrap_hal()
+        _check_device_to_device_copy(hal_ctx, dst_buf, src_buf)
+        ref src_hal = src_buf._inner[]._buffer
+        _enqueue_copy_device_to_device(
+            hal_ctx,
+            dst_buf._inner[]._buffer.view(byte_offset=0, byte_size=byte_size),
+            src_hal.view(byte_offset=src_byte_offset, byte_size=byte_size),
+            src_hal._context[],
+        )
         return None
     except e:
         return _err_cstr(String(e))

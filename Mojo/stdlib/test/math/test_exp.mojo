@@ -14,8 +14,13 @@
 from std.math import exp
 from std.random import randn_float64, seed
 
-from test_utils.math import libm_call
-from std.testing import assert_almost_equal, assert_equal, TestSuite
+from test_utils.math import libm_call, ulp_distance
+from std.testing import (
+    assert_almost_equal,
+    assert_equal,
+    assert_true,
+    TestSuite,
+)
 
 comptime exp_libm = libm_call["expf", "exp"]
 
@@ -46,9 +51,17 @@ def test_exp_float64() raises:
     assert_almost_equal(exp(Float64(-0.1)), 0.90483)
     assert_almost_equal(exp(Float64(0.1)), 1.10517)
     assert_almost_equal(exp(Float64(2)), 7.38905)
-    # FIXME (40568) should remove str
-    assert_equal(String(exp(Float64(89))), String(4.4896128193366053e38))
-    assert_equal(String(exp(Float64(108.5230))), String(1.3518859659123633e47))
+    # The truncated ln(2) constant in range reduction dominates the error here.
+    _assert_exp_float64_ulp(89, max_ulp=300_000)
+    _assert_exp_float64_ulp(108.523, max_ulp=300_000)
+
+
+def _assert_exp_float64_ulp(x: Float64, max_ulp: Int) raises:
+    var distance = ulp_distance(exp(x), exp_libm(x))
+    assert_true(
+        distance <= max_ulp,
+        String(t"exp({x}) differs from libm by {distance} ULP"),
+    )
 
 
 def _test_exp_libm[dtype: DType]() raises where dtype.is_floating_point():

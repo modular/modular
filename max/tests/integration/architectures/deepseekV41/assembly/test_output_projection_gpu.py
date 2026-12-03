@@ -491,6 +491,7 @@ class _Boundary(Module[[Tensor], tuple[Tensor, Tensor, Tensor, Tensor]]):
         Module.__init__(layer)
         layer.hc_mult = 4
         layer.norm_eps = 1e-20
+        layer.data_parallel = False
         layer.plan = LayerPlan((), {}, "")
         layer.attn_norm = RMSNorm(_BOUNDARY_HIDDEN)
         layer.ffn_norm = RMSNorm(_BOUNDARY_HIDDEN)

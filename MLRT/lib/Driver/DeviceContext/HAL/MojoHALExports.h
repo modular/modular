@@ -95,9 +95,9 @@ void MojoHAL_MmapBuffer_release(MojoHALBufferBox *buf);
 
 // ===-- Copies / memset -------------------------------------------------=== //
 
-const char *MojoHAL_DeviceContext_enqueueCopy(MojoHALContextBox *ctx, void *dst,
-                                              const void *src,
-                                              uint64_t byte_size);
+const char *MojoHAL_DeviceContext_enqueueCopyDeviceToDevice(
+    MojoHALContextBox *ctx, MojoHALBufferBox *dst, MojoHALBufferBox *src,
+    uint64_t src_byte_offset, uint64_t byte_size);
 const char *MojoHAL_DeviceContext_enqueueCopyToDevice(MojoHALContextBox *ctx,
                                                       void *dst,
                                                       const void *src,

@@ -18,4 +18,6 @@ namespace M::KGEN {
 llvm::ManagedStatic<KGENPassCLOptions::PassOptions>
     KGENPassCLOptions::passOptions;
 
+void KGENPassCLOptions::registerOptions() { *passOptions; }
+
 } // namespace M::KGEN

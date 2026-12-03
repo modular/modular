@@ -23,6 +23,7 @@ tensor's mapping, so a decoder layer needs no case per layout.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 from max import functional as F
@@ -97,7 +98,11 @@ def _own_rows(y: Tensor, like: Tensor) -> Tensor:
 
 
 def moe_forward(
-    mlp: Module[..., Tensor], h: Tensor, *args: object, **kwargs: object
+    mlp: Module[..., Tensor],
+    h: Tensor,
+    *args: object,
+    call: Callable[..., Tensor] | None = None,
+    **kwargs: object,
 ) -> Tensor:
     """Runs a feed-forward block on ``h`` and returns its output placed as ``h``.
 
@@ -118,6 +123,8 @@ def moe_forward(
         mlp: The feed-forward block, dense or MoE.
         h: The normalized hidden states, ``(rows, hidden)``.
         *args: Passed to ``mlp`` after the hidden states.
+        call: Runs in place of ``mlp``, for example its shared subgraph.
+            Whether the block sums over devices is still read from ``mlp``.
         **kwargs: Passed to ``mlp``, for example an expert-parallel MoE's
             ``ep`` buffers.
 
@@ -129,12 +136,13 @@ def moe_forward(
             to move, on a mesh of more than one axis.
         TypeError: If a block that runs per row returns partial sums.
     """
+    run = mlp if call is None else call
     mesh = h.mesh
     replicated = all(isinstance(p, Replicated) for p in h.mapping.placements)
     summing = _needs_every_row(mlp)
 
     if not replicated and not summing:
-        return _per_row_output(mlp, mlp(h, *args, **kwargs))
+        return _per_row_output(mlp, run(h, *args, **kwargs))
     if len(mesh.axis_names) != 1:
         # TODO(MXSERV-1102): Move rows, and sum partials, over a (dp, tp)
         # mesh. A summing block's partials span every device there, and one
@@ -145,14 +153,14 @@ def moe_forward(
         )
     if replicated and summing:
         assert isinstance(mlp, SumsOverDevices)
-        return mlp.complete_rows(mlp(h, *args, **kwargs))
+        return mlp.complete_rows(run(h, *args, **kwargs))
 
     if replicated:
         # A per-row block needs each row on one device only. Sharing the rows
         # out also keeps a device's expert dispatch under its cap.
         rows = h.shape[0]
         y = _per_row_output(
-            mlp, mlp(h.to(DeviceMapping(mesh, (Sharded(0),))), *args, **kwargs)
+            mlp, run(h.to(DeviceMapping(mesh, (Sharded(0),))), *args, **kwargs)
         )
         # Gathering the shards back gives a row count the compiler cannot
         # prove equal to the input's; it is, by construction.
@@ -164,5 +172,5 @@ def moe_forward(
     # TODO(MXSERV-1102): A reduce-scatter over uneven replica rows would move
     # half the bytes of the all-gather, all-reduce and cut.
     gathered = F.allgather(h, tensor_axis=0, mesh_axis=0)
-    y = mlp.complete_rows(mlp(gathered, *args, **kwargs))
+    y = mlp.complete_rows(run(gathered, *args, **kwargs))
     return _own_rows(y, h)

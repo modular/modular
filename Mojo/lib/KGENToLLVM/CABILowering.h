@@ -357,10 +357,9 @@ mlir::IntegerType getIntegerTypeForSize(int64_t size, mlir::MLIRContext *ctx);
 /// Classify a 1-8 byte struct as an integer type for register passing.
 CoercionInfo classifySmallIntegerStruct(int64_t size, mlir::MLIRContext *ctx);
 
-/// Classify the unconverted non-aggregate `type` on a target whose C ABI
-/// requires the producer to extend narrow integers. The result is an identity
-/// coercion, with `ext` set for an integer that needs extension: SExt for a
-/// signed KGEN dtype, otherwise ZExt.
+/// Classify the unconverted non-aggregate `type` as an identity coercion. For
+/// an integer narrower than C `int`, `ext` is set: SExt for a signed KGEN
+/// dtype, otherwise ZExt. The result is the same on all targets.
 CoercionInfo
 classifyExtendedScalar(mlir::Type type,
                        const POPToLLVMTypeConverter &typeConverter);

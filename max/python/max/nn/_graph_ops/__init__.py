@@ -180,6 +180,22 @@ def _check_same_device(**tensors: TensorValue | BufferValue) -> None:
             )
 
 
+def _check_scale_operands(op: str, kv_collection: PagedCacheValues) -> None:
+    """Raises ``ValueError`` unless the collection has all its scale operands.
+
+    The flattened collection drops the scales unless all three are set, which
+    would give a ``.scaled`` op too few operands.
+    """
+    if (
+        kv_collection.kv_scales is None
+        or kv_collection.scales_page_stride is None
+        or kv_collection.scales_lookup_table is None
+    ):
+        raise ValueError(
+            f"{op} needs the scale operands of a scaled quantized KV cache"
+        )
+
+
 def _mask_str(mask_variant: MHAMaskVariant) -> str:
     return _MHA_MASK_VARIANT_TO_ATTENTION_MASK[mask_variant].value
 
@@ -845,13 +861,18 @@ def rope_split_store_ragged(
             only with ``q_norm_weight``. When ``False`` (the default),
             ``qkv`` is ``[q|k|v]``.
 
+    A scaled quantized cache takes the fused qk-norm op with a ``.scaled``
+    suffix, which quantizes K and V and stores their per-block scales too.
+    Only a target that registers that op runs it.
+
     Returns:
         The roped Q output, ``[total_seq_len, n_heads * head_dim]``.
 
     Raises:
         ValueError: If a rank or dtype is unsupported. This includes when
-            the KV cache is a scaled quantized cache, ``mrope_section`` comes
-            without ``position_ids`` or its length differs from
+            a scaled quantized KV cache comes without the fused qk-norm or
+            without its scale operands, ``mrope_section`` comes without
+            ``position_ids`` or its length differs from
             ``position_ids.shape[0]``, only one of ``q_norm_weight`` and
             ``k_norm_weight`` is given, ``q_norm_weight`` comes with
             ``position_ids``, or ``rms_norm_eps`` is missing with
@@ -863,13 +884,17 @@ def rope_split_store_ragged(
         DType.uint32, input_row_offsets=input_row_offsets, layer_idx=layer_idx
     )
 
-    if kv_params.quantized_kv_cache:
+    scaled_cache = kv_params.quantized_kv_cache
+    if scaled_cache:
         assert kv_params.kvcache_quant_config is not None
-        raise ValueError(
-            "rope_split_store_ragged does not support a scaled quantized KV"
-            f" cache (dtype={kv_params.dtype},"
-            f" scale_dtype={kv_params.kvcache_quant_config.scale_dtype})."
-        )
+        if q_norm_weight is None or not fuse:
+            raise ValueError(
+                "rope_split_store_ragged stores to a scaled quantized KV cache"
+                f" (dtype={kv_params.dtype},"
+                f" scale_dtype={kv_params.kvcache_quant_config.scale_dtype})"
+                " only through the fused qk-norm op."
+            )
+        _check_scale_operands("rope_split_store_ragged", kv_collection)
 
     _check_rank(2, freqs_cis=freqs_cis)
 
@@ -936,6 +961,8 @@ def rope_split_store_ragged(
         if rms_norm_eps is None:
             raise ValueError("rms_norm_eps is required with q_norm_weight")
         op_name = "kv_cache.rope_split_store.ragged.paged.with_qk_norm"
+        if scaled_cache:
+            op_name += ".scaled"
         parameters["epsilon"] = float(rms_norm_eps)
         # When `k_eq_v`, V has no projection: `qkv` is `[q|k]` and the kernel
         # reads the K region for both K and V (sharing one norm reduction)
@@ -7066,10 +7093,17 @@ def flash_attention_ragged(
     separate routes into one output. A call with ``rel_logits`` runs as one
     launch.
 
+    A scaled quantized cache takes ``attention.mha.ragged.paged.scaled``,
+    which reads the per-block scales after the cache's own operands and
+    dequantizes K and V on read. Its queries stay in the activation dtype
+    instead of the cache dtype. Only a target that registers that op runs it,
+    and it takes no sink weights, relative logits, or split head dims.
+
     Args:
         kv_params: The KV cache parameters.
         input: The queries, ``[total_seq_len, num_heads, head_dim]``, in the
-            cache's dtype.
+            cache's dtype, or in the activation dtype over a scaled quantized
+            cache.
         input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
         kv_collection: The paged KV cache. Its
             ``attention_dispatch_metadata`` must be set.
@@ -7112,6 +7146,9 @@ def flash_attention_ragged(
             ``sink_weights`` and ``rel_logits`` are both given, ``token_sink``
             comes without ``rel_logits`` or on a CPU, or ``rel_logits`` comes
             with an unsupported mask, window, or split cache.
+            A scaled quantized cache takes ``input`` in any dtype, and raises
+            when it has split head dims or no scale operands, or comes with
+            ``sink_weights`` or ``rel_logits``.
     """
     input_rank_expected = 3
     if input.rank != input_rank_expected:
@@ -7119,7 +7156,20 @@ def flash_attention_ragged(
             f"expected input of rank {input_rank_expected} but got {input.rank}"
         )
 
-    if input.dtype != kv_params.dtype:
+    scaled = kv_params.quantized_kv_cache
+    if scaled:
+        if sink_weights is not None or rel_logits is not None:
+            raise ValueError(
+                "flash_attention_ragged over a scaled quantized KV cache takes"
+                " no sink_weights or rel_logits"
+            )
+        if kv_params.has_split_head_dims:
+            raise ValueError(
+                "flash_attention_ragged over a scaled quantized KV cache does"
+                " not read split key and value head dims"
+            )
+        _check_scale_operands("flash_attention_ragged", kv_collection)
+    elif input.dtype != kv_params.dtype:
         raise ValueError(
             f"expected input to be dtype: {kv_params.dtype}, got {input.dtype}"
         )
@@ -7237,6 +7287,8 @@ def flash_attention_ragged(
         op_name = "attention.mha.ragged.paged"
         if sink_weights is not None:
             op_name = "attention.mha.ragged.paged.sink_weights"
+        if scaled:
+            op_name = "attention.mha.ragged.paged.scaled"
         if v_head_dim is not None:
             parameters["v_head_dim"] = v_head_dim
 

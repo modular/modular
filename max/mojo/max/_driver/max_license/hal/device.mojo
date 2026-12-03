@@ -69,7 +69,7 @@ struct Device[target: CompilationTarget](
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
-    comptime Extensions = Self.MaxPlugin.HalHooks.extensions
+    comptime Extensions = Self.MaxPlugin.extensions
 
     # ===-------------------------------------------------------------------===#
     # Fields

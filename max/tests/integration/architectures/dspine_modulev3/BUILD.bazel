@@ -44,7 +44,7 @@ modular_py_test(
 # `TEST_UNDECLARED_OUTPUTS_DIR` copy is the golden file, which the test also
 # reads back so a stale checked-in copy fails here. The golden lives in the
 # `testdata` package beside this one, which the OSS tree builds too: it has
-# no `mach/`, and the engine's Rust test reads the same copy from there.
+# no `max/mach/`, and the engine's Rust test reads the same copy from there.
 modular_py_test(
     name = "test_dspine_kv_layout_export",
     size = "small",

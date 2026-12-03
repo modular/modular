@@ -56,6 +56,9 @@ class RowwiseSpec:
     device: DeviceRef
     """Device the graph is pinned to."""
 
+    shape: tuple[int, int] | None = None
+    """Static `[rows, cols]` input shape, or `None` for symbolic dimensions."""
+
 
 _DTYPE_TAGS = {
     DType.bfloat16: "bf16",
@@ -235,6 +238,31 @@ _SPLITK_OPS = [
 ]
 
 GPU_SPLITK_SPECS = [_spec(op, DType.float32, -1, "gpu") for op in _SPLITK_OPS]
+
+# Static shapes, so argmax/argmin fold an si32 index (a symbolic axis keeps
+# si64) and the bf16 kernel runs at width 8. One shape per GPU tier that a heavy
+# reduce-shaped body takes at that width: the warp tier at its 2-chunk cap, the
+# block tier at half width (one full-width pass needs 2048 elements), and split
+# K above `_SPLITK_MAX_SIMD` on few long rows.
+_GPU_STATIC_ARG_CASES = [
+    ("argmax", (4, 512)),
+    ("argmax", (1, 1024)),
+    ("argmin", (1, 1536)),
+    ("argmax", (1, 262144)),
+    ("argmin", (16, 196608)),
+]
+
+GPU_STATIC_ARG_SPECS = [
+    RowwiseSpec(
+        f"{op}_bf16_inner_gpu_{rows}x{cols}",
+        op,
+        DType.bfloat16,
+        -1,
+        _DEVICE_REFS["gpu"],
+        (rows, cols),
+    )
+    for op, (rows, cols) in _GPU_STATIC_ARG_CASES
+]
 
 
 @dataclass(frozen=True)
@@ -462,12 +490,14 @@ SPECS_BY_NAME: dict[str, RowwiseSpec] = {
         *WIDE_CPU_SPECS,
         *GPU_SUBWORD_SPECS,
         *GPU_SPLITK_SPECS,
+        *GPU_STATIC_ARG_SPECS,
     )
 }
 
 
 def build_graph(spec: RowwiseSpec) -> Graph:
-    """Builds ``spec``'s single-reduction graph with symbolic dimensions.
+    """Builds ``spec``'s single-reduction graph, with symbolic dimensions
+    unless ``spec.shape`` fixes them.
 
     This is the single construction path the CPU producer compiles and the GPU
     consumer initializes.
@@ -478,7 +508,11 @@ def build_graph(spec: RowwiseSpec) -> Graph:
     Returns:
         The constructed :class:`~max.graph.Graph`, ready to compile.
     """
-    x_t = TensorType(spec.dtype, ["r", "c"], device=spec.device)
+    x_t = TensorType(
+        spec.dtype,
+        list(spec.shape) if spec.shape else ["r", "c"],
+        device=spec.device,
+    )
     w_t = TensorType(spec.dtype, ["c"], device=spec.device)
     # A per-row input: one value per row of the reduction.
     row_t = TensorType(

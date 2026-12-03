@@ -29,6 +29,7 @@ from max.driver import CPU
 from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.moe_exchange import moe_forward
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
 from max.tensor import Tensor
@@ -653,7 +654,13 @@ class DecoderLayer(Module[..., Any]):
             norm_eps=self.norm_eps,
             mxfp8=True,
         )
-        y = self.ffn(x, s.image_token_mask, ep, total_rows, x_rows)
+        if self.data_parallel:
+            y = moe_forward(
+                self.ffn, x, s.image_token_mask, ep, total_rows, x_rows
+            )
+        else:
+            # Tensor parallelism completes the feed-forward inside the block.
+            y = self.ffn(x, s.image_token_mask, ep, total_rows, x_rows)
         return stream, pre, y, post, comb, entry, produced
 
 

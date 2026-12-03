@@ -135,7 +135,7 @@ This version is still a work in progress.
   the `MODULAR_PIPELINE_*` environment variable names change with them
   (`MODULAR_PIPELINE_MAX_BATCH_SIZE`, not
   `MODULAR_PIPELINE_RUNTIME_MAX_BATCH_SIZE`). The experimental cascade
-  serve CLI (`//mach:cascade`) now accepts the full `max serve` flag
+  serve CLI (`//max/mach:cascade`) now accepts the full `max serve` flag
   surface, including `--config-file` recipes and the `--model`,
   `--devices`, and `--use-dummy-weights` aliases.
 

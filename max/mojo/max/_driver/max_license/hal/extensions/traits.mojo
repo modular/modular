@@ -41,7 +41,7 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
 
     Each backend provides a struct conforming to this trait to expose its
     surface of HAL extension functions. A plugin advertises its extension set
-    via the `comptime extensions` member on `HalPluginHooks`, and each
+    via the `comptime extensions` member on `MaxPluginHooks`, and each
     `Device` holds one behind its `extensions()` accessor.
 
     A capability is a `Supports<Name>V<N>` trait; the vendor set holds its

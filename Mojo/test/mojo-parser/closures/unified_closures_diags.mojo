@@ -155,7 +155,7 @@ struct Dog(Mammal, Movable where False):
     def speak(self):
         pass
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def takeClosureMammalParam[W: Mammal, C: def (x: W) -> None](impl: C):
     pass
 

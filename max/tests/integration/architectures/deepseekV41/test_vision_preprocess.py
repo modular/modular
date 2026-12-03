@@ -18,7 +18,7 @@ letterboxed bf16 patches and the host tables ``vision_inputs`` builds. The
 patches, segments, aligner gather and span codes match MAX serve bit for
 bit. The RoPE tables are the float32 angles' correctly rounded cosine and
 sine, which Mach's registry preprocessing pins against
-``mach/crates/vision-preprocess/testdata/deepseek_v41/goldens.json``; MAX
+``max/mach/crates/vision-preprocess/testdata/deepseek_v41/goldens.json``; MAX
 serve's numpy tables are at most one ulp from them. Everything runs on the
 CPU.
 """

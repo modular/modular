@@ -450,9 +450,8 @@ class Glm5NextConfig(
             ),
             n_gpus_per_node=n_devices,
             n_nodes=runtime.ep_size // n_devices,
-            # A bf16 exchange fuses the bf16 shared expert: unfused, its
-            # side-stream matmul fails graph verification when the MTP layer
-            # runs it at a second draft step.
+            # A bf16 exchange's experts share the bf16 shared expert's
+            # weight layout, so it fuses with them.
             fused_shared_expert=self.n_shared_experts == 1
             and (
                 quant_config is None

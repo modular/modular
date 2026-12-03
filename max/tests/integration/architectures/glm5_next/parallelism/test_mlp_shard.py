@@ -22,8 +22,9 @@ tell the two apart. The two-device mesh is two simulated CPUs.
 
 Under the EP all-reduce exchange, the expert-parallel MoE splits its shared
 expert's columns too, so each of the four ranks runs a quarter of it rather
-than rank 0 all of it. That test traces the layer on four stand-in GPUs and
-does not compile it.
+than rank 0 all of it. The MTP layer's MoE runs once per draft step in one
+graph and keeps its shared expert on the main stream. Those tests trace the
+layer on four stand-in GPUs and do not compile it.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from max.nn.ep_config import EPConfig
 from max.pipelines.architectures.glm5_next.layers.mlp import (
     Glm5NextExpertParallelMoE,
     Glm5NextMLP,
+    Glm5NextMTPExpertParallelMoE,
     Glm5NextTensorParallelMoE,
     build_mlp,
 )
@@ -152,6 +154,9 @@ def test_tensor_parallel_moe_returns_the_reduced_sum() -> None:
 _EP_DEVICES = 4
 _EP_HIDDEN = 64
 _EP_MOE_DIM = 128
+_EP_LAYERS = 1
+"""Target layers in :func:`_ep_moe_config`; the MTP layer sits at this
+index."""
 
 
 def _ep_moe_config() -> Glm5NextConfig:
@@ -160,6 +165,7 @@ def _ep_moe_config() -> Glm5NextConfig:
         quant_scheme=None,
         swiglu_limit=_LIMIT,
         first_k_dense_replace=0,
+        num_hidden_layers=_EP_LAYERS,
         hidden_size=_EP_HIDDEN,
         intermediate_size=_EP_MOE_DIM,
         n_routed_experts=8,
@@ -247,3 +253,29 @@ def test_allreduce_ep_moe_runs_a_shared_expert_slice_on_every_rank() -> None:
     region = re.search(r'"mo\.sequence"\(([^)]*)\) <\{streamId = 1', ir)
     assert region is not None
     assert region.group(1).count("%") == _EP_DEVICES
+
+
+def test_mtp_ep_moe_keeps_its_shared_expert_inline_across_draft_steps() -> None:
+    """The MTP layer's MoE runs at every draft step of one graph and keeps
+    its unfused shared expert on the main stream at each call. On the side
+    stream, a served graph reuses weights realized inside the first step's
+    region and fails to verify."""
+    devices = [_fake_gpu(i) for i in range(_EP_DEVICES)]
+    with (
+        patch("max.graph.type.Accelerator", side_effect=devices.__getitem__),
+        F.lazy(),
+    ):
+        mesh = DeviceMesh(tuple(devices), (_EP_DEVICES,), ("tp",))
+        config = _allreduce_ep_config()
+        ep = _placeholder_ep_buffers(config, mesh)
+        with default_device(mesh), default_dtype(DType.bfloat16):
+            moe = build_mlp(_ep_moe_config(), _EP_LAYERS, config)
+            x = Tensor.zeros(
+                [4, _EP_HIDDEN], device=DeviceMapping.replicated(mesh)
+            )
+            outs = [moe(x, ep=ep) for _ in range(2)]
+            ir = str(Graph.current._mlir_op)
+
+        assert isinstance(moe, Glm5NextMTPExpertParallelMoE)
+    assert all(list(out.shape) == [4, _EP_HIDDEN] for out in outs)
+    assert re.search(r'"mo\.sequence"\([^)]*\) <\{streamId = 1', ir) is None

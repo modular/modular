@@ -259,7 +259,7 @@ M::KGEN::createCABIInfo(const llvm::Triple &triple, mlir::MLIRContext *ctx,
   case llvm::Triple::aarch64_32:
     // ARM64: Use AAPCS (Procedure Call Standard for ARM 64-bit)
     // Used on: Linux ARM64, macOS Apple Silicon, iOS
-    // isDarwin controls variadic HFA coercion (Darwin=GP-only va_list).
+    // isDarwin selects the rules of Apple's arm64 ABI.
     return std::make_unique<AAPCSABIInfo>(ctx, typeConverter,
                                           triple.isOSDarwin());
 

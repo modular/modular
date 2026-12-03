@@ -893,6 +893,11 @@ Most code that no longer compiles matches one of these patterns:
 - On Apple GPUs, building a `SIMD` from device-buffer elements in a kernel, as
   in `SIMD[DType.float32, 2](src[i], src[i])`, no longer reads zeros.
 
+- References to enum or union payloads bound by `match` or `if case`, including
+  `Optional`'s, are now invalidated when the subject is reassigned. The
+  compiler now rejects a use of such a reference afterward; before, it compiled
+  and read a destroyed or replaced payload.
+
 - `SIMD.slice()` no longer passes `llvm.vector.extract` an offset that is not
   a multiple of the output width, which LLVM rejects. A wide slice at such an
   offset, like `slice[16, offset=8]()` on a 32-element vector, now takes the
@@ -972,3 +977,7 @@ Most code that no longer compiles matches one of these patterns:
   every iteration and again after the loop, so later iterations wrote into a
   destroyed value, and a struct that owns memory, such as one with a `List`
   field, was freed more than once.
+
+- Fixed `sinh()` and `cosh()` returning NaN or infinity for large finite
+  inputs, and improved their accuracy for `float16`, `bfloat16`, `float32`,
+  and `float64` inputs.

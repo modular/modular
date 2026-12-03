@@ -686,15 +686,18 @@ M_DriverStatus M_DriverDeviceContextHandle(const M_DriverDevice *device,
   if (device == nullptr || out == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
 #if MODULAR_HAL_DEVICE_CONTEXT
-  // The HAL context is a box owned by the Mojo side, with no stable address a
-  // caller could hand back; identity has to come from the HAL itself.
-  return fail(M_DRIVER_NOT_SUPPORTED,
-              "M_DriverDeviceContextHandle is not available in a "
-              "HAL device context build");
+  // The boxed Mojo context, the handle graph ops and Python's
+  // `_device_context_ptr` pass to Mojo. A virtual device has none.
+  DeviceContext &ctx = contextOf(*device);
+  if (ctx.device().isVirtual())
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverDeviceContextHandle: a virtual device has no context "
+                "to hand out");
+  *out = ctx.mojoHandle();
 #else
   *out = device->ctx.getPointer();
-  return succeed();
 #endif
+  return succeed();
 }
 
 M_DriverStatus M_DriverDeviceBindToCurrentThread(const M_DriverDevice *device) {
@@ -763,8 +766,8 @@ M_DriverStatus M_DriverDeviceStream(const M_DriverDevice *device,
                 "M_DriverDeviceStream: MAX does not run CPU work on the "
                 "device's shared context");
   // The device's process-wide context is the one MAX enqueues on, so a stream
-  // over it is MAX's queue. Unlike adopting the context by address, this
-  // needs no stable context address, which the HAL build cannot give.
+  // over it is MAX's queue. Unlike adopting the context by its handle, which
+  // the HAL build cannot do, this works on both builds.
   *out = new M_DriverStream{DeviceContextRef::copy(device->ctx.getPointer()),
                             DeviceStreamRef(),
                             DeviceContextRef::copy(device->ctx.getPointer())};
@@ -1816,6 +1819,9 @@ M_DriverStatus enqueueDeviceToDevice(const char *what,
       ctx.createBufferOwning(dst, byte_size, /*owning=*/false);
   DeviceBufferRef srcBuffer = ctx.createBufferOwning(
       const_cast<void *>(src), byte_size, /*owning=*/false);
+  if (!dstBuffer || !srcBuffer)
+    return fail(M_DRIVER_RUNTIME_ERROR,
+                Twine(what) + ": the copy could not be wrapped");
   return reportIfError(
       ctx.enqueueCopyDeviceToDevice(*dstBuffer, *srcBuffer, /*srcByteOffset=*/0,
                                     byte_size, /*crossStreamSync=*/true),
@@ -1824,14 +1830,17 @@ M_DriverStatus enqueueDeviceToDevice(const char *what,
 
 enum class CopyDirection { HostToDevice, DeviceToHost, DeviceToDevice };
 
+/// `pieces` holds the caller's index of each piece, for the messages.
 M_DriverStatus enqueueBatch(const char *what, const M_DriverStream &stream,
                             CopyDirection direction,
                             llvm::ArrayRef<void *> dsts,
                             llvm::ArrayRef<const void *> srcs,
-                            llvm::ArrayRef<uint64_t> sizes) {
+                            llvm::ArrayRef<uint64_t> sizes,
+                            llvm::ArrayRef<size_t> pieces) {
   // Borrowed wrappers, so dropping them neither frees nor unregisters the
   // caller's memory; on the stream's context, so the batch orders only there.
-  // A device-to-device source on a peer is stamped with the stream's context
+  // A device-to-device source on a peer, which reaches this batch only when
+  // the stream's device can access it, is stamped with the stream's context
   // too: a source on another context would make the driver bracket the batch
   // against that context's stream, and the address reaches the vendor's copy
   // unchanged, where peer access resolves it.
@@ -1855,13 +1864,57 @@ M_DriverStatus enqueueBatch(const char *what, const M_DriverStream &stream,
     DeviceBufferRef src = borrow(srcs[i], sizes[i], srcHost);
     if (!dst || !src)
       return fail(M_DRIVER_RUNTIME_ERROR,
-                  "piece " + Twine(i) + " could not be wrapped");
+                  "piece " + Twine(pieces[i]) + " could not be wrapped");
     dstBuffers.push_back(dst.getPointer());
     srcBuffers.push_back(src.getPointer());
     keepAlive.push_back(std::move(dst));
     keepAlive.push_back(std::move(src));
   }
   return reportIfError(ctx.enqueueBatchCopy(dstBuffers, srcBuffers), what);
+}
+
+/// The context a peer copy stamps its source with, given the context the
+/// source's buffer was allocated on. The ordered copy stamps the source with
+/// that context, which is the context it waits on. The unordered copy orders
+/// nothing there, so it stamps the source with the context this interface
+/// owns on that device and the backend's pending error check on the source
+/// reads that slot instead of MAX's.
+ErrorOr<DeviceContext *> peerSourceContext(DeviceContext &srcContext,
+                                           bool crossStreamSync) {
+  if (crossStreamSync)
+    return &srcContext;
+  ErrorOr<Service *> service = serviceFor(srcContext);
+  if (service.isError())
+    return M::Error(service.getError());
+  return (*service)->ctx.getPointer();
+}
+
+/// The two ends of a peer copy as borrowed wrappers: the destination on
+/// `stream`'s context, which the copy runs on, and the source on a stamp from
+/// `peerSourceContext`. The two contexts sit on different devices, which is
+/// what makes the driver emit a direct peer copy rather than staging through
+/// host memory. An end is empty when the backend refuses to wrap it.
+struct PeerCopyEnds {
+  DeviceBufferRef dst;
+  DeviceBufferRef src;
+
+  bool wrapped() const { return dst && src; }
+};
+
+PeerCopyEnds wrapPeerCopy(const M_DriverStream &stream, void *dst,
+                          DeviceContext &srcCtx, const void *src,
+                          uint64_t byte_size) {
+  return {stream.ctx->createBufferOwning(dst, byte_size, /*owning=*/false),
+          srcCtx.createBufferOwning(const_cast<void *>(src), byte_size,
+                                    /*owning=*/false)};
+}
+
+M::ErrorOrSuccess enqueueWrappedPeerCopy(const M_DriverStream &stream,
+                                         const PeerCopyEnds &ends,
+                                         bool crossStreamSync) {
+  return stream.ctx->enqueueCopyDeviceToDevice(
+      *ends.dst, *ends.src, /*srcByteOffset=*/0, ends.src->byteSize(),
+      crossStreamSync);
 }
 
 /// The peer copy behind `M_DriverCopyBufferPeer` and its unordered variant,
@@ -1871,32 +1924,99 @@ M_DriverStatus enqueuePeerCopy(const char *what, const M_DriverStream &stream,
                                void *dst, DeviceContext &srcContext,
                                const void *src, uint64_t byte_size,
                                bool crossStreamSync) {
-  // The destination is stamped with the copy stream's own context, because
-  // the driver waits for the source and records the copy's completion on the
-  // destination buffer's context, so the device's shared context there would
-  // bracket MAX's compute stream instead of this stream. The ordered variant
-  // stamps the source with its device's shared context, which is the context
-  // it waits on. The unordered variant orders nothing there, so it stamps the
-  // source with the context this interface owns on that device and the
-  // backend's pending error check on the source reads that slot instead of
-  // MAX's. Either way the two contexts sit on different devices, which is
-  // what makes the driver emit a direct peer copy rather than staging
-  // through host memory.
-  DeviceContext *srcCtx = &srcContext;
-  if (!crossStreamSync) {
-    ErrorOr<Service *> service = serviceFor(srcContext);
-    if (service.isError())
-      return fail(service, what);
-    srcCtx = (*service)->ctx.getPointer();
-  }
-  DeviceBufferRef dstBuffer =
-      stream.ctx->createBufferOwning(dst, byte_size, /*owning=*/false);
-  DeviceBufferRef srcBuffer = srcCtx->createBufferOwning(
-      const_cast<void *>(src), byte_size, /*owning=*/false);
-  return reportIfError(stream.ctx->enqueueCopyDeviceToDevice(
-                           *dstBuffer, *srcBuffer, /*srcByteOffset=*/0,
-                           byte_size, crossStreamSync),
+  ErrorOr<DeviceContext *> srcCtx =
+      peerSourceContext(srcContext, crossStreamSync);
+  if (srcCtx.isError())
+    return fail(srcCtx, what);
+  // The ordered copy waits for the source and records its completion on the
+  // destination buffer's context, so stamping the destination with the
+  // device's shared context would bracket MAX's compute stream instead of
+  // this stream.
+  PeerCopyEnds ends = wrapPeerCopy(stream, dst, **srcCtx, src, byte_size);
+  if (!ends.wrapped())
+    return fail(M_DRIVER_RUNTIME_ERROR,
+                Twine(what) + ": the copy could not be wrapped");
+  return reportIfError(enqueueWrappedPeerCopy(stream, ends, crossStreamSync),
                        what);
+}
+
+/// A device-to-device batch of checked pieces, `srcContexts[i]` holding the
+/// context of piece i's source buffer. The batch stamps every source with the
+/// stream's context, which serves a source on another device only when the
+/// stream's device can access it; any other piece takes the unordered peer
+/// copy, after the batch. Every piece is wrapped before anything is enqueued.
+M_DriverStatus enqueueDeviceBatch(const char *what,
+                                  const M_DriverStream &stream,
+                                  llvm::ArrayRef<void *> dsts,
+                                  llvm::ArrayRef<const void *> srcs,
+                                  llvm::ArrayRef<uint64_t> sizes,
+                                  llvm::ArrayRef<DeviceContext *> srcContexts) {
+  const Device &streamDevice = stream.ctx->device();
+  llvm::SmallVector<std::pair<const Device *, DeviceContext *>, 4> peerStamps;
+  auto peerStampFor =
+      [&](DeviceContext &srcContext) -> ErrorOr<DeviceContext *> {
+    const Device &srcDevice = srcContext.device();
+    for (const auto &[peer, stamp] : peerStamps)
+      if (sameDevice(*peer, srcDevice))
+        return stamp;
+    ErrorOr<bool> canAccess = streamDevice.canAccess(srcDevice);
+    if (canAccess.isError())
+      return M::Error(canAccess.getError());
+    DeviceContext *stamp = nullptr;
+    if (!*canAccess) {
+      ErrorOr<DeviceContext *> unordered =
+          peerSourceContext(srcContext, /*crossStreamSync=*/false);
+      if (unordered.isError())
+        return M::Error(unordered.getError());
+      stamp = *unordered;
+    }
+    peerStamps.emplace_back(&srcDevice, stamp);
+    return stamp;
+  };
+  struct PeerPiece {
+    size_t index;
+    PeerCopyEnds ends;
+  };
+  llvm::SmallVector<PeerPiece, 4> peerPieces;
+  llvm::SmallVector<void *, 16> batchDsts;
+  llvm::SmallVector<const void *, 16> batchSrcs;
+  llvm::SmallVector<uint64_t, 16> batchSizes;
+  llvm::SmallVector<size_t, 16> batchPieces;
+  for (size_t i = 0, count = sizes.size(); i < count; ++i) {
+    DeviceContext &srcContext = *srcContexts[i];
+    if (!sameDevice(srcContext.device(), streamDevice)) {
+      ErrorOr<DeviceContext *> stamp = peerStampFor(srcContext);
+      if (stamp.isError())
+        return fail(stamp, what);
+      if (*stamp != nullptr) {
+        PeerCopyEnds ends =
+            wrapPeerCopy(stream, dsts[i], **stamp, srcs[i], sizes[i]);
+        if (!ends.wrapped())
+          return fail(M_DRIVER_RUNTIME_ERROR,
+                      "piece " + Twine(i) + " could not be wrapped");
+        peerPieces.push_back({i, std::move(ends)});
+        continue;
+      }
+    }
+    batchDsts.push_back(dsts[i]);
+    batchSrcs.push_back(srcs[i]);
+    batchSizes.push_back(sizes[i]);
+    batchPieces.push_back(i);
+  }
+  if (!batchPieces.empty())
+    if (M_DriverStatus status =
+            enqueueBatch(what, stream, CopyDirection::DeviceToDevice, batchDsts,
+                         batchSrcs, batchSizes, batchPieces);
+        status != M_DRIVER_OK)
+      return status;
+  for (const PeerPiece &piece : peerPieces) {
+    M::ErrorOrSuccess copied =
+        enqueueWrappedPeerCopy(stream, piece.ends, /*crossStreamSync=*/false);
+    if (copied.isError())
+      return fail(what, "piece " + std::to_string(piece.index) + ": " +
+                            copied.getError());
+  }
+  return succeed();
 }
 
 } // namespace
@@ -2039,12 +2159,16 @@ M_DriverStatus copyViewBatch(const char *what, const M_DriverStream *stream,
     address = addressOf(side.views[i]);
     return M_DRIVER_OK;
   };
+  const bool deviceToDevice = direction == CopyDirection::DeviceToDevice;
   llvm::SmallVector<void *, 16> dstAddresses;
   llvm::SmallVector<const void *, 16> srcAddresses;
   llvm::SmallVector<uint64_t, 16> sizes;
+  llvm::SmallVector<size_t, 16> pieces;
+  llvm::SmallVector<DeviceContext *, 16> srcContexts;
   dstAddresses.reserve(count);
   srcAddresses.reserve(count);
   sizes.reserve(count);
+  pieces.reserve(count);
   for (size_t i = 0; i < count; ++i) {
     const void *dstAddress = nullptr;
     const void *srcAddress = nullptr;
@@ -2063,9 +2187,15 @@ M_DriverStatus copyViewBatch(const char *what, const M_DriverStream *stream,
     srcAddresses.push_back(srcAddress);
     sizes.push_back(dst.views != nullptr ? dst.views[i].size
                                          : src.views[i].size);
+    pieces.push_back(i);
+    if (deviceToDevice)
+      srcContexts.push_back(&contextOf(src.views[i]));
   }
+  if (deviceToDevice)
+    return enqueueDeviceBatch(what, *stream, dstAddresses, srcAddresses, sizes,
+                              srcContexts);
   return enqueueBatch(what, *stream, direction, dstAddresses, srcAddresses,
-                      sizes);
+                      sizes, pieces);
 }
 
 M_DriverStatus copyBufferPeer(const char *what, const M_DriverStream *stream,

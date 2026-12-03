@@ -48,7 +48,7 @@
 # CHECK-NEXT: lit.call @std::@builtin::@_enum::@__Union::@"__get_enum_storage[{{.*}}<:!Union_AnyType_EnumLike !Token, {{.*}}>(%self)
 # CHECK: lit.fn @"_get_enum_discriminant(union_synthesis::Token)__Union"{{.*}}(%self: !lit.ref<!Token, {{.*}}> imm_mem) -> !alias_Int1 always_inline_no_debug attributes {defaultFnRef = @std::@builtin::@_enum::@__Union::@"_get_enum_discriminant($0)", inheritedFrom = #kgen.trait_symbol<@std::@builtin::@_enum::@__Union>
 # CHECK-NEXT: lit.call @std::@builtin::@_enum::@__Union::@"_get_enum_discriminant($0)"{{.*}}<:!Union_AnyType_EnumLike !Token>(%self)
-# CHECK: lit.fn @"_unsafe_get_enum_payload[{{.*}}](union_synthesis::Token%)__Union"<id: !Int, ?, {{.*}}>(%self: !lit.ref<!Token, {{.*}}> ref) refresult {{.*}} always_inline_no_debug attributes {defaultFnRef = @std::@builtin::@_enum::@__Union::@"_unsafe_get_enum_payload[{{.*}}", inheritedFrom = #kgen.trait_symbol<@std::@builtin::@_enum::@__Union>
+# CHECK: lit.fn @"_unsafe_get_enum_payload[{{.*}}](union_synthesis::Token%)__Union"defines_interior_origins<id: !Int, ?, {{.*}}>(%self: !lit.ref<!Token, {{.*}}> ref) refresult {{.*}} always_inline_no_debug attributes {defaultFnRef = @std::@builtin::@_enum::@__Union::@"_unsafe_get_enum_payload[{{.*}}", inheritedFrom = #kgen.trait_symbol<@std::@builtin::@_enum::@__Union>
 # CHECK-NEXT: lit.call @std::@builtin::@_enum::@__Union::@"_unsafe_get_enum_payload[{{.*}}<:!Union_AnyType_EnumLike !Token, :!Int id, {{.*}}>(%self)
 
 # CHECK: kgen.conformance @std::@builtin::@_enum::@__Union {
@@ -64,7 +64,7 @@
 # CHECK-NEXT: kgen.witness "_is_empty_payload"
 # CHECK-NEXT: kgen.witness "_enum_has_no_payloads"
 # CHECK-NEXT: kgen.witness "_get_enum_discriminant($0)" {{.*}} = @union_synthesis::@Token::@"_get_enum_discriminant(union_synthesis::Token)__Union"
-# CHECK-NEXT: kgen.witness "_unsafe_get_enum_payload[{{.*}} = @union_synthesis::@Token::@"_unsafe_get_enum_payload[{{.*}}__Union"
+# CHECK-NEXT: kgen.witness "_unsafe_get_enum_payload[{{.*}} = rebind({{.*}}@"def{{.*}}Token%)"
 __union Token(Copyable):
     case eof()
     case ident(String)

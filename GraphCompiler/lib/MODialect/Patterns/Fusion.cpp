@@ -1371,7 +1371,8 @@ public:
               /*gamma1=*/gamma1Operands,
               /*gamma2=*/gamma2Operands,
               /*scale=*/scaleOperands,
-              /*epsilon=*/builder.getF32FloatAttr(epsilon),
+              /*epsilon1=*/builder.getF32FloatAttr(epsilon1),
+              /*epsilon2=*/builder.getF32FloatAttr(epsilon2),
               /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
               /*multiply_before_cast=*/
               outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
@@ -1391,7 +1392,8 @@ public:
         /*residual=*/residualOperands,
         /*gamma1=*/gamma1Operands,
         /*gamma2=*/gamma2Operands,
-        /*epsilon=*/builder.getF32FloatAttr(epsilon),
+        /*epsilon1=*/builder.getF32FloatAttr(epsilon1),
+        /*epsilon2=*/builder.getF32FloatAttr(epsilon2),
         /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
         /*multiply_before_cast=*/
         outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
@@ -1454,7 +1456,9 @@ private:
       if (candidate.getMultiplyBeforeCast() !=
           innerNorm.getMultiplyBeforeCast())
         continue;
-      if (!dominatesAllReduce(candidate.getWeight()))
+      // A weight's transfer can sit after the collective
+      // without reading its result, so it moves above the collective.
+      if (!makeAvailableBeforeAllReduce(candidate.getWeight()))
         continue;
       if (!outerNorm || candidate->isBeforeInBlock(outerNorm))
         outerNorm = candidate;
@@ -1462,8 +1466,8 @@ private:
     if (!outerNorm)
       return false;
 
-    // The op has one epsilon and one weight_offset for both norms on every
-    // device, so all of them have to be equal constants.
+    // The op has an epsilon per norm and one weight_offset for both, shared
+    // by every device, so all of them have to be constants that agree.
     std::optional<float> e1 =
         toFloat(getConstantScalarFloat(innerNorm.getEpsilon()));
     std::optional<float> e2 =
@@ -1472,11 +1476,13 @@ private:
         toFloat(getConstantScalarFloat(innerNorm.getWeightOffset()));
     std::optional<float> w2 =
         toFloat(getConstantScalarFloat(outerNorm.getWeightOffset()));
-    if (!e1 || !e2 || !w1 || !w2 || *e1 != *e2 || *w1 != *w2)
+    if (!e1 || !e2 || !w1 || !w2 || *w1 != *w2)
       return false;
-    if (scalarsSeen && (*e1 != epsilon || *w1 != weightOffset))
+    if (scalarsSeen &&
+        (*e1 != epsilon1 || *e2 != epsilon2 || *w1 != weightOffset))
       return false;
-    epsilon = *e1;
+    epsilon1 = *e1;
+    epsilon2 = *e2;
     weightOffset = *w1;
     scalarsSeen = true;
 
@@ -1500,14 +1506,6 @@ private:
     return true;
   }
 
-  bool dominatesAllReduce(Value v) const {
-    Operation *def = v.getDefiningOp();
-    if (!def)
-      return true;
-    return def->getBlock() == allReduceOp->getBlock() &&
-           def->isBeforeInBlock(allReduceOp);
-  }
-
   // Makes `v` available before the collective, moving its producer and the
   // effect-free ops that producer reads above the collective when needed.
   // Fails when `v` reads the collective's result, or when a producer has
@@ -1521,7 +1519,9 @@ private:
       return false;
     if (def->isBeforeInBlock(allReduceOp))
       return true;
-    if (def == allReduceOp || !mlir::isMemoryEffectFree(def))
+    // A region can capture values the operand walk below doesn't see.
+    if (def == allReduceOp || def->getNumRegions() != 0 ||
+        !mlir::isMemoryEffectFree(def))
       return false;
     for (Value operand : def->getOperands())
       if (!makeAvailableBeforeAllReduce(operand))
@@ -1539,7 +1539,8 @@ private:
   llvm::DenseMap<DeviceRefAttr, MO::AddOp> addOps;
   llvm::DenseMap<DeviceRefAttr, Value> residualValues;
   llvm::DenseMap<DeviceRefAttr, Value> scaleValues;
-  float epsilon = 0.0f;
+  float epsilon1 = 0.0f;
+  float epsilon2 = 0.0f;
   float weightOffset = 0.0f;
   bool scalarsSeen = false;
   // Set by the first device's match. A later device that disagrees fails the

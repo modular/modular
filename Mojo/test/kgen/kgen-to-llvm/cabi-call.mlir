@@ -1,39 +1,14 @@
 // RUN: kgen-opt -split-input-file -pass-pipeline='builtin.module(lower-kgen-to-llvm,llvm.func(lower-pop-to-llvm))' %s | FileCheck %s
 //
-// Tests for kgen.call / kgen.call_indirect → llvm.call lowering for abi("C")
+// Tests for kgen.call / kgen.call_indirect -> llvm.call lowering for abi("C")
 // callees.
 //
-// TRANSFORM UNDER TEST:
-//   Mojo/lib/KGENToLLVM/LowerKGENToLLVM.cpp  — ConvertKGENCall,
-//                                              ConvertKGENCallIndirect
-//   Mojo/lib/KGENToLLVM/CABICallHelpers.cpp  — CABICallHelper
-//
-// Focus: interaction between TailKind and the sret return convention (T1-T4)
-// and by-memory arguments (T4a-T4b), the extension of narrow integers
-// (T5-T6), and empty structs (T10).
-//
-// The aggregate inputs use KGEN types, as Mojo emits them. The RUN line lowers
-// the pop ops after lower-kgen-to-llvm, in the same order as the Mojo
-// pipeline.
-//
-// On aarch64 AAPCS:
-//   struct<(si64, si64, si64)> (24 bytes) -> sret (hidden pointer in x8)
-//   struct<(si32)>             (4 bytes)  -> integer coercion -> i32 register
-//                                            return
-//
-// A kgen.call marked tail to an abi("C") callee that returns via sret must NOT
-// produce a `tail call` in the lowered LLVM IR.  The sret pointer is a local
-// alloca on the caller's frame; a tail call would free that frame before the
-// callee writes through the pointer, corrupting the return value (MOCO-3841).
+// The RUN line lowers the pop ops after lower-kgen-to-llvm, in the same order
+// as the Mojo pipeline.
 
-//===----------------------------------------------------------------------===//
-// T1: sret return — tail call must be suppressed.
-//
-// struct<(si64, si64, si64)> (24 bytes) is sret on aarch64. A kgen.call with
-// TailKind::Tail to such a callee must lower to a regular llvm.call (no tail
-// keyword), because the sret alloca lives in the caller's frame.
-//===----------------------------------------------------------------------===//
-
+// A 24-byte struct result is sret on aarch64. The sret pointer is an alloca in
+// the frame of the caller, so a tail call would free it before the callee
+// writes through it (MOCO-3841). The call must not be a tail call.
 module attributes {M.target_info = #M.target<triple="aarch64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
 kgen.func @callee_sret(%s: !kgen.struct<(scalar<si64>, scalar<si64>, scalar<si64>)>) cabi -> !kgen.struct<(scalar<si64>, scalar<si64>, scalar<si64>)> {
@@ -51,17 +26,10 @@ kgen.func @caller_sret(%s: !kgen.struct<(scalar<si64>, scalar<si64>, scalar<si64
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T2: register return — tail call must be preserved.
-//
-// struct<(si32)> (4 bytes) is returned in a register on aarch64 (coerced to
-// i32).
-// No sret alloca is created, so TailKind::Tail must flow through to the
-// lowered llvm.call unchanged.
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// A 4-byte struct result is returned in a register, so there is no sret
+// alloca and the tail call stays.
 module attributes {M.target_info = #M.target<triple="aarch64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
 kgen.func @callee_reg(%s: !kgen.struct<(scalar<si32>)>) cabi -> !kgen.struct<(scalar<si32>)> {
@@ -78,15 +46,10 @@ kgen.func @caller_reg(%s: !kgen.struct<(scalar<si32>)>) -> !kgen.struct<(scalar<
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T3: indirect sret return — tail call must be suppressed.
-//
-// This mirrors T1 for a bare abi("C") function pointer. The indirect call path
-// builds the same sret alloca, so it must also drop TailKind::Tail.
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// An indirect call builds the same sret alloca, so it also drops the tail
+// marker.
 module attributes {M.target_info = #M.target<triple="aarch64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
 // CHECK-LABEL: llvm.func internal @caller_indirect_sret
@@ -102,13 +65,6 @@ kgen.func @caller_indirect_sret(
 }
 
 } // module
-
-//===----------------------------------------------------------------------===//
-// T4: indirect register return — tail call must be preserved.
-//
-// This mirrors T2 for a bare abi("C") function pointer. No sret alloca is
-// created, so TailKind::Tail must flow through to the lowered llvm.call.
-//===----------------------------------------------------------------------===//
 
 // -----
 
@@ -127,17 +83,11 @@ kgen.func @caller_indirect_reg(
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T4a: by-memory argument passed as a plain pointer — tail call suppressed.
-//
-// struct<(si64, si64, si64)> (24 bytes) is passed on aarch64 as a pointer to a
-// copy in the caller's frame, with no `byval`, even though the result comes
-// back in a register. The callee reads that copy, so a tail call would free it
-// first.
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// A 24-byte struct argument is passed on aarch64 as a pointer to a copy in the
+// frame of the caller, with no `byval`. The callee reads that copy, so a tail
+// call would free it first.
 module attributes {M.target_info = #M.target<triple="aarch64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
 kgen.func @callee_mem_arg(%s: !kgen.struct<(scalar<si64>, scalar<si64>, scalar<si64>)>) cabi -> !kgen.scalar<si64> {
@@ -171,14 +121,10 @@ kgen.func @caller_indirect_mem_arg(
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T4b: the same argument on x86_64 SystemV, where it is `byval` — tail call
-// kept. `byval` makes the call sequence copy the pointee, so the callee reads
-// that copy rather than the caller's frame.
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// On x86-64 the same argument is `byval`, so the call sequence copies the
+// pointee and the tail call stays.
 module attributes {M.target_info = #M.target<triple="x86_64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width=128>} {
 
 kgen.func @callee_byval_x86(%s: !kgen.struct<(scalar<si64>, scalar<si64>, scalar<si64>)>) cabi -> !kgen.scalar<si64> {
@@ -186,8 +132,6 @@ kgen.func @callee_byval_x86(%s: !kgen.struct<(scalar<si64>, scalar<si64>, scalar
   hlcf.return %r : !kgen.scalar<si64>
 }
 
-// Same `alloca`-and-store shape as T4a; the `llvm.byval` on the call argument
-// is the whole difference, so the CHECK pins it.
 // CHECK-LABEL: llvm.func internal @caller_byval_x86
 // CHECK:         %[[SLOT:.*]] = llvm.alloca %{{.*}} x !llvm.struct<(i64, i64, i64)>
 // CHECK:         llvm.store %arg0, %[[SLOT]]
@@ -199,17 +143,12 @@ kgen.func @caller_byval_x86(%s: !kgen.struct<(scalar<si64>, scalar<si64>, scalar
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T5: narrow integer extension on Darwin arm64 (MOCO-5051).
-//
-// Apple's arm64 ABI requires the producer to extend a narrow integer, and
-// clang relies on it at the consumer. The sign comes from the KGEN dtype;
-// Bool is zero-extended. A definition and a call both mark the parameters and
-// the result, as clang does.
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// Apple's arm64 ABI requires the producer to extend a narrow integer, and
+// clang relies on it at the consumer (MOCO-5051). The sign comes from the KGEN
+// dtype; Bool is zero-extended. A definition and a call both mark the
+// parameters and the result, as clang does.
 module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
 // CHECK-LABEL: llvm.func internal @callee_narrow
@@ -256,15 +195,10 @@ kgen.func @caller_single_field(%s: !kgen.struct<(scalar<si8>)>, %u: !kgen.struct
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T6: no narrow integer extension on Linux arm64.
-//
-// AAPCS64 leaves the upper bits unspecified and clang emits no extension, so
-// the T5 signature gets no zeroext/signext.
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// AAPCS64 on Linux leaves the upper bits unspecified and clang emits no
+// extension, so there is no zeroext/signext.
 module attributes {M.target_info = #M.target<triple="aarch64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
 // CHECK-LABEL: llvm.func internal @callee_narrow_linux
@@ -378,16 +312,11 @@ kgen.func @callee_take_vec(%s: !kgen.struct<(simd<4, f32>) align(16)>) cabi -> !
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T7: a call classifies the KGEN types of its operands and result.
-//
-// The LLVM type of a union holds only one member. The si32 member makes the
-// union not homogeneous, so it goes in a GPR. clang: union { double; int; }
-// is i64.
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// A call classifies the KGEN types of its operands and result, because the
+// LLVM type of a union holds only one member. The si32 member makes the union
+// not homogeneous, so it goes in a GPR. clang: union { double; int; } is i64.
 module attributes {M.target_info = #M.target<triple="aarch64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
 // CHECK-LABEL: llvm.func internal @callee_union
@@ -415,16 +344,10 @@ kgen.func @caller_indirect_union(
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T8: several results are packed into one LLVM struct, and the C ABI
-// classifies that struct.
-//
-// Two f32 results pack into {f32, f32}, which is an HFA. The definition and
-// both calls return [2 x f32].
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// Several results are packed into one LLVM struct, and the C ABI classifies
+// that struct. Two f32 results pack into {f32, f32}, which is an HFA.
 module attributes {M.target_info = #M.target<triple="aarch64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
 // CHECK-LABEL: llvm.func internal @callee_two_results
@@ -454,17 +377,11 @@ kgen.func @caller_indirect_two_results(
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T9: rollback-to-stack on the callee side (MOCO-5153).
-//
-// Seven i64 args consume X0-X6, so a 12-byte struct argument cannot fit in
-// the one register that remains and AAPCS64 passes it entirely in memory.
-// The rewritten definition takes a byval pointer and reconstructs the struct
-// with a load; the call passes the byval pointer.
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// Seven i64 args consume X0-X6, so a 12-byte struct argument cannot fit in
+// the one register that remains and AAPCS64 passes it entirely in memory
+// (MOCO-5153).
 module attributes {M.target_info = #M.target<triple="aarch64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
 // CHECK-LABEL: llvm.func internal @callee_rollback
@@ -486,16 +403,11 @@ kgen.func @caller_rollback(%a: !kgen.scalar<si64>, %b: !kgen.scalar<si64>, %c: !
 
 } // module
 
-//===----------------------------------------------------------------------===//
-// T10: an empty struct is not passed (MOCO-5490).
-//
-// As in C, an argument without size takes no register and no stack slot, so
-// the arguments after it keep their registers, and a result without size is
-// void. The definition, the direct call and the indirect call agree.
-//===----------------------------------------------------------------------===//
-
 // -----
 
+// As in C, an argument without size takes no register and no stack slot, so
+// the arguments after it keep their registers, and a result without size is
+// void (MOCO-5490).
 module attributes {M.target_info = #M.target<triple="x86_64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width=128>} {
 
 // CHECK-LABEL: llvm.func internal @callee_empty_arg_x86

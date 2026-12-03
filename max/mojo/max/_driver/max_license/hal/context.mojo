@@ -169,7 +169,7 @@ struct Context[target: CompilationTarget](
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
-    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
+    comptime HALExtensions = Self.MaxPlugin.extensions
 
     comptime Unknown = Context[CompilationTarget._unknown()]
     """`Context` type whose static target is erased."""

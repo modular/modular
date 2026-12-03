@@ -484,11 +484,11 @@ struct LinkedList[ElementType: Movable](
         guard case .some(nn) = current else:
             raise Error("Invalid index for pop: ", idx)
         var node = nn.unsafe_take_pointee()
-        if case .some(prev_node) = node.prev():
+        if case .some(var prev_node) = node.prev():
             prev_node[].next() = node.next()
         else:
             self._head = node.next()
-        if case .some(next_node) = node.next():
+        if case .some(var next_node) = node.next():
             next_node[].prev() = node.prev()
         else:
             self._tail = node.prev()
@@ -546,11 +546,11 @@ struct LinkedList[ElementType: Movable](
         guard case .some(nn) = current else:
             return Optional[Self.ElementType]()
         var node = nn.unsafe_take_pointee()
-        if case .some(prev_node) = node.prev():
+        if case .some(var prev_node) = node.prev():
             prev_node[].next() = node.next()
         else:
             self._head = node.next()
-        if case .some(next_node) = node.next():
+        if case .some(var next_node) = node.next():
             next_node[].prev() = node.prev()
         else:
             self._tail = node.prev()

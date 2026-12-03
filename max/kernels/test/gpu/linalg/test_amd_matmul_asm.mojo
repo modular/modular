@@ -59,8 +59,9 @@ def parse_directive_value(asm: String, directive: String) -> Int:
     Returns:
         The parsed integer value, or 0 if not found.
     """
-    guard case .some(directive_idx) = asm.find(directive);
-      case .some(line_end) = asm.find("\n", directive_idx) else:
+    guard case .some(directive_idx) = asm.find(directive) else:
+        return 0
+    guard case .some(line_end) = asm.find("\n", directive_idx) else:
         return 0
 
     var line = asm[byte=directive_idx:line_end]

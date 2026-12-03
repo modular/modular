@@ -10,9 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C reference for a Mojo __union crossing the C ABI by value.
-// Mojo test: test_union_arguments.mojo
-//
 // A Mojo __union lowers to the struct below: the untagged union storage
 // first, then the uint8 tag. The functions take and return it by value, and
 // invoke Mojo @export abi("C") functions through pointers, so the round trip

@@ -109,7 +109,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
-    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
+    comptime HALExtensions = Self.MaxPlugin.extensions
 
     comptime Unknown = Buffer[CompilationTarget._unknown()]
     """`Buffer` type whose static target is erased."""

@@ -71,7 +71,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
-    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
+    comptime HALExtensions = Self.MaxPlugin.extensions
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -277,14 +277,15 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             If an argument can't be packed, or the plugin's launcher refuses
             the config or fails to launch.
         """
-        comptime Hooks = Self.MaxPlugin.HalHooks
         comptime if conforms_to(ExecutionConfigType, GridBlockExecutionConfig):
             check_config_fields_launchable[ExecutionConfigType, api_name]()
+
         comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
             comptime assert conforms_to(
-                Hooks.ExecutionConfigType,
+                Self.MaxPlugin.ExecutionConfigType,
                 ClusterExecutionConfig,
             ), "cluster launch is not supported on this device"
+
         # A config that can hold constant memory is refused above.
         comptime if conforms_to(
             ExecutionConfigType, LaunchAttributeHolderExecutionConfig
@@ -292,14 +293,14 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             ExecutionConfigType, ConstantMemoryMappingExecutionConfig
         ):
             comptime assert conforms_to(
-                Hooks.ExecutionConfigType,
+                Self.MaxPlugin.ExecutionConfigType,
                 LaunchAttributeHolderExecutionConfig,
             ), "this target does not support launch attributes"
 
-        var packed = Hooks.ArgPacker.pack[Wrapper, declared_arg_types](
-            self._context[], *args, host_args=host_args
-        )
-        Hooks.Launcher.enqueue(
+        var packed = Self.MaxPlugin.HalHooks.ArgPacker.pack[
+            Wrapper, declared_arg_types
+        ](self._context[], *args, host_args=host_args)
+        Self.MaxPlugin.HalHooks.Launcher.enqueue(
             self,
             func,
             packed,

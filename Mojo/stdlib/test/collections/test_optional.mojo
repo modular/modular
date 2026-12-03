@@ -785,5 +785,46 @@ def test_large_nested_optional_moves() raises:
         assert_equal(moved.b.value().words[i], 9 + i)
 
 
+def test_payload_references_alias() raises:
+    # Every payload accessor and pattern binding references the same storage,
+    # and obtaining one does not invalidate an earlier one.
+    var opt = Optional(10)
+    ref a = opt.value()
+    ref b = opt.unsafe_value()
+    ref c = opt[]
+    a += 1
+    b += 1
+    c += 1
+    match opt:
+        case .some(ref payload):
+            payload += 1
+        case _:
+            pass
+    if case .some(ref payload) = opt:
+        payload += 1
+    assert_equal(a, 15)
+    assert_equal(b, 15)
+    assert_equal(c, 15)
+    assert_equal(opt.value(), 15)
+
+
+def test_guard_case_binding() raises:
+    var opt = Optional(5)
+    guard case .some(payload) = opt else:
+        raise Error("expected a payload")
+    assert_equal(payload, 5)
+    # Reassigning the subject after the binding's last use is allowed.
+    opt = Optional(9)
+    assert_true(opt)
+    assert_equal(opt.value(), 9)
+
+
+def test_optional_reg_guard_case_binding() raises:
+    var opt = OptionalReg[Int](90)
+    guard case .some(payload) = opt else:
+        raise Error("expected a payload")
+    assert_equal(payload, 90)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

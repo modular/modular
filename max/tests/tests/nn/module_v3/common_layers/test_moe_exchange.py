@@ -173,6 +173,18 @@ def test_replicated_rows_that_do_not_divide_evenly_come_back_whole() -> None:
     _assert_placed_as(out, h)
 
 
+def test_call_runs_in_place_of_the_block_it_declares_for() -> None:
+    h, block, runner = _replica_rows(), _SummingBlock(), _Block()
+    with F.lazy():
+        out = moe_forward(block, h, "arg", call=runner)
+    assert block.seen is None
+    assert runner.seen is not None
+    assert runner.seen.placements == (Replicated(),)
+    assert runner.extra == ("arg",)
+    assert block.completed == 1
+    _assert_placed_as(out, h)
+
+
 @pytest.mark.parametrize("rows", [_replica_rows, _replicated_rows])
 def test_a_block_that_returns_undeclared_partials_is_refused(
     rows: Callable[[], Tensor],

@@ -72,12 +72,22 @@ static int g_function_sentinel;
 
 static _Thread_local bool g_stall_armed = false;
 
+// One entry point a test counts the calls of, set by M_driver_mock_count_calls
+// rather than the environment, which a test cannot change safely while other
+// threads read it.
+static _Atomic(const char *) g_counted_call = NULL;
+static _Atomic int64_t g_call_count = 0;
+
 static long mock_stall_ms(void) {
   const char *env = getenv("MOCK_STALL_MS");
   return env != NULL ? atol(env) : 5000;
 }
 
+/// Called on entry by every entry point, so it also counts calls.
 static void mock_maybe_stall(const char *name) {
+  const char *counted = atomic_load(&g_counted_call);
+  if (counted != NULL && strcmp(counted, name) == 0)
+    atomic_fetch_add(&g_call_count, 1);
   if (!g_stall_armed)
     return;
   const char *target = getenv("MOCK_STALL_CALL");
@@ -94,6 +104,19 @@ static void mock_maybe_stall(const char *name) {
 /// to resolve out of this plugin; the runtime never calls it.
 M_DRIVER_API_EXPORT
 void M_driver_mock_arm_stall(void) { g_stall_armed = true; }
+
+/// Counts the calls to the entry point `name`, from zero, on every thread;
+/// null stops counting. `name` must outlive the count. Exported for tests.
+M_DRIVER_API_EXPORT
+void M_driver_mock_count_calls(const char *name) {
+  atomic_store(&g_counted_call, NULL);
+  atomic_store(&g_call_count, 0);
+  atomic_store(&g_counted_call, name);
+}
+
+/// The calls counted since the last M_driver_mock_count_calls.
+M_DRIVER_API_EXPORT
+int64_t M_driver_mock_call_count(void) { return atomic_load(&g_call_count); }
 
 /// Whether MOCK_FAIL_CALL names `name`, the entry point being called.
 static bool mock_refuses(const char *name) {

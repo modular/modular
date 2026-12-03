@@ -23,7 +23,7 @@ modular_py_library(
     srcs = ["pipeline_inputs.py"],
     imports = ["."],
     visibility = [
-        "//mach/tools/deepseek-v41-contract:__pkg__",
+        "//max/mach/tools/deepseek-v41-contract:__pkg__",
         "//max/tests:__subpackages__",
     ],
     deps = [

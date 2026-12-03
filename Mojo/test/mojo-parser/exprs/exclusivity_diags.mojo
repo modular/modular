@@ -442,7 +442,7 @@ def test_array_pointer_exclusivity():
 
     # FIXME: This should work after exclusivity checking understands that each
     # loop iteration accesses only one element of the union.
-    # expected-error @below {{aliasing values passed mutably to 'elements' argument and passed mutably to 'elements' argument in 'Array[Pointer[Int, origin_of(lhs, rhs)], Int(2)]' initializer call}}
+    # expected-error @below @times(2) {{aliasing values passed mutably to 'elements' argument and passed mutably to 'elements' argument in 'Array[Pointer[Int, origin_of(lhs, rhs)], Int(2)]' initializer call}}
     # expected-note @below {{'origin_of(lhs)' memory accessed through reference embedded in value of type 'Pointer[Int, origin_of(lhs, rhs)]'}}
     # expected-note @below {{'origin_of(rhs)' memory accessed through reference embedded in value of type 'Pointer[Int, origin_of(lhs, rhs)]'}}
     for element in [Pointer(to=lhs), Pointer(to=rhs)]:

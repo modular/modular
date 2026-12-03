@@ -62,6 +62,7 @@ from max.pipelines.architectures.deepseekV41.replay import (
 from max.pipelines.context import TextContext
 from max.pipelines.context.tokens import TokenBuffer
 from max.pipelines.lib import KVCacheConfig
+from max.pipelines.lib.data_parallel import gather_last_tokens
 from max.tensor import Tensor, default_device
 from max.tensor.sharding import DeviceMesh
 
@@ -230,7 +231,7 @@ def test_long_chunk_outputs_gather_at_the_kept_offsets() -> None:
         b = _batch(merged, [0] * len(lengths))
         staged = _replay_batch(b, plan)
         hidden = _t(plan.kept_indices, DType.int32).reshape([-1, 1])
-        got = DeepseekV41._gather_last_tokens(hidden, staged.row_offsets)
+        got = gather_last_tokens(hidden, staged.row_offsets)
     np.testing.assert_array_equal(got.to_numpy().ravel(), np.cumsum(merged) - 1)
     assert staged.row_offsets.to_numpy().tolist() != (
         b.rows.offsets.to_numpy().tolist()

@@ -13,9 +13,12 @@
 
 # RUN: not %mojo %s 2>&1 | FileCheck %s
 
+from std.collections import OptionalReg
+
 # A reference vended by an `Optional` carries an interior origin, so
 # reassigning the `Optional` or calling a `mut self` method on it invalidates
-# the reference at compile time.
+# the reference at compile time. The same holds for pattern bindings on
+# `Optional`, `OptionalReg` and `__union` payloads.
 
 
 def value_then_reassign():
@@ -42,7 +45,94 @@ def unsafe_value_then_take():
     print(s, owned)
 
 
+def unchecked_value_then_reassign():
+    var opt: Optional[Int] = 5
+    ref payload = opt._unsafe_unchecked_value()
+    opt = None
+    # CHECK: use of invalidated interior reference 'opt["value"]'
+    print(payload)
+
+
+def match_then_reassign():
+    var opt: Optional[Int] = 5
+    match opt:
+        case .some(ref payload):
+            payload += 1
+            opt = None
+            # CHECK: use of invalidated interior reference 'opt["value"]'
+            print(payload)
+        case _:
+            pass
+
+
+def if_case_then_reassign():
+    var opt: Optional[Int] = 5
+    if case .some(ref payload) = opt:
+        opt = None
+        # CHECK: use of invalidated interior reference 'opt["value"]'
+        print(payload)
+
+
+def guard_case_then_reassign():
+    var opt: Optional[Int] = 5
+    guard case .some(payload) = opt else:
+        return
+    opt = None
+    # CHECK: use of invalidated interior reference 'opt["value"]'
+    print(payload)
+
+
+def optional_reg_if_case_then_reassign():
+    var opt = OptionalReg[Int](5)
+    if case .some(ref payload) = opt:
+        opt = None
+        # CHECK: use of invalidated interior reference 'opt["value"]'
+        print(payload)
+
+
+__union E:
+    case text(String)
+    case list(List[Int])
+
+
+def enum_match_then_reassign():
+    var subject = E.list(List[Int]([1, 2]))
+    match subject:
+        case .list(ref payload):
+            payload.append(42)
+            subject = E.text("replacement")
+            # CHECK: use of invalidated interior reference 'subject["untagged_union"]'
+            print(len(payload))
+        case _:
+            pass
+
+
+def enum_if_case_then_reassign():
+    var subject = E.list(List[Int]([1, 2]))
+    if case .list(ref payload) = subject:
+        subject = E.text("replacement")
+        # CHECK: use of invalidated interior reference 'subject["untagged_union"]'
+        print(len(payload))
+
+
+def union_guard_case_then_reassign():
+    var subject = E.list(List[Int]([1, 2]))
+    guard case .list(payload) = subject else:
+        return
+    subject = E.text("replacement")
+    # CHECK: use of invalidated interior reference 'subject["untagged_union"]'
+    print(len(payload))
+
+
 def main() raises:
     value_then_reassign()
     getitem_then_reassign()
     unsafe_value_then_take()
+    unchecked_value_then_reassign()
+    match_then_reassign()
+    if_case_then_reassign()
+    guard_case_then_reassign()
+    optional_reg_if_case_then_reassign()
+    enum_match_then_reassign()
+    enum_if_case_then_reassign()
+    union_guard_case_then_reassign()
