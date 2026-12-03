@@ -144,7 +144,7 @@ def test_cast_init() raises:
         Float32(Float64(123456789.123456789)), Float32(123456789.123456789)
     )
 
-    # Float to int/uint floors
+    # Float to int/uint truncates toward zero
     assert_equal(Int64(Float64(42.2)), Int64(42))
 
     # Pass a scalar to initialize a SIMD vector with more elements
