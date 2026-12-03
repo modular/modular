@@ -25,10 +25,12 @@ from std.collections.string._utf8 import (
     _count_utf8_continuation_bytes,
     _is_newline_char_utf8,
     _is_valid_utf8,
+    _validate_utf8,
     _utf8_first_byte_sequence_length,
     _is_utf8_continuation_byte,
     _is_utf8_start_byte,
 )
+from std.collections.string.error import UTF8Error
 from std.collections.string.format import _FormatUtils
 from std.collections.string.iterators import (
     BytesIter,
@@ -280,7 +282,9 @@ struct StringSpan[origin: ImmOrigin](
         """
         self._slice = unsafe_from_utf8.as_bytes()
 
-    def __init__(out self, *, from_utf8: ImmSpan[Byte, Self.origin]) raises:
+    def __init__(
+        out self, *, from_utf8: ImmSpan[Byte, Self.origin]
+    ) raises UTF8Error:
         """Construct a new `StringSpan` from a buffer containing UTF-8 encoded
         data.
 
@@ -288,12 +292,9 @@ struct StringSpan[origin: ImmOrigin](
             from_utf8: A span of bytes containing UTF-8 encoded data.
 
         Raises:
-            An exception is raised if the provided buffer byte values do not
-            form valid UTF-8 encoded codepoints.
+            `UTF8Error` if the bytes are not valid UTF-8.
         """
-        if not _is_valid_utf8(from_utf8.as_imm()):
-            raise Error("StringSpan: buffer is not valid UTF-8")
-
+        _validate_utf8(from_utf8.as_imm())
         self = Self(unsafe_from_utf8=from_utf8)
 
     @implicit

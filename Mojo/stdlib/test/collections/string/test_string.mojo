@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.collections.string import UTF8Error
 from std.collections.string.string import (
     _calc_initial_buffer_size_int32,
     _calc_initial_buffer_size_int64,
@@ -2051,9 +2052,13 @@ def test_from_utf8() raises:
         [Byte(0xC2), 0x00],  # Invalid continuation byte
     ]
 
-    for sequence in invalid_sequences:
-        with assert_raises():
-            _ = String(from_utf8=Span(sequence))
+    var expected_valid_up_to = [0, 4, 2, 1, 1, 1, 0, 1, 0]
+
+    for i in range(len(invalid_sequences)):
+        with assert_raises(
+            error=UTF8Error(valid_up_to=expected_valid_up_to[i])
+        ):
+            _ = String(from_utf8=Span(invalid_sequences[i]))
 
 
 def test_append_codepoint() raises:

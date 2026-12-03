@@ -545,6 +545,10 @@ This version is still a work in progress.
   files now raise `IOError` too. `FileHandle.read()` and `Path.read_text()`
   still raise `Error`, because decoding UTF-8 can fail.
 
+- `String(from_utf8=)` and `StringSpan(from_utf8=)` now raise `UTF8Error`,
+  whose `valid_up_to()` returns the byte index where the invalid UTF-8
+  starts.
+
 - Added `BorrowedFileDescriptor` to `std.io`, a copyable, non-owning view
   of a `FileDescriptor` that carries the owner's origin, so it can be
   passed around without closing the descriptor or outliving its owner.

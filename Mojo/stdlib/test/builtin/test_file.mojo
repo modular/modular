@@ -11,7 +11,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.collections.string import UTF8Error
 from std.ffi import c_int
+from std.io import IOError, IOErrorKind
 from std.os import remove
 from std.pathlib import Path, _dir_of_current_file
 from std.subprocess import run
@@ -312,6 +314,30 @@ def test_file_write_over_int_max() raises:
         f.write_all(bytes)
         f.write_bytes(bytes)
         f._write(bytes.unsafe_ptr(), len(bytes))
+
+
+def test_read_then_decode_handles_each_error_type() raises:
+    var temp_file = Path(gettempdir().value()) / "test_read_then_decode"
+    with open(temp_file, "w") as f:
+        f.write_all([Byte(ord("a")), 0xFF])
+    try:
+        _ = String(from_utf8=open(temp_file, "r").read_bytes())
+    except IOError as error:
+        raise Error("unexpected IOError: ", error)
+    except UTF8Error as error:
+        assert_equal(error, UTF8Error(valid_up_to=1))
+    else:
+        raise Error("decoded invalid UTF-8 without an error")
+
+    remove(temp_file)
+    try:
+        _ = String(from_utf8=open(temp_file, "r").read_bytes())
+    except IOError as error:
+        assert_equal(error.kind(), IOErrorKind.not_found)
+    except UTF8Error as error:
+        raise Error("unexpected UTF8Error: ", error)
+    else:
+        raise Error("read a removed file without an error")
 
 
 def test_file_seek() raises:

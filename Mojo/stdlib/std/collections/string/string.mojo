@@ -16,7 +16,12 @@ from std.builtin.globals import global_constant
 from std.collections import KeyElement, Span, check_slice_bounds
 from std.collections.string import CodepointsIter
 from std.collections.string._parsing_numbers.parsing_floats import _atof
-from std.collections.string._utf8 import UTF8Chunks, _is_valid_utf8
+from std.collections.string._utf8 import (
+    UTF8Chunks,
+    _is_valid_utf8,
+    _validate_utf8,
+)
+from std.collections.string.error import UTF8Error
 from std.collections.string.format import _FormatUtils
 from std.collections.string.string_span import (
     BytesIter,
@@ -542,7 +547,7 @@ struct String(
             if len(chunk.invalid) > 0:
                 self += REPLACEMENT
 
-    def __init__(out self, *, from_utf8: Span[Byte, _]) raises:
+    def __init__(out self, *, from_utf8: Span[Byte, _]) raises UTF8Error:
         """Construct a string from a span of bytes, raising an error if the data
         is not valid UTF-8.
 
@@ -550,10 +555,9 @@ struct String(
             from_utf8: The bytes to convert to a string.
 
         Raises:
-            An error if the data is not valid UTF-8.
+            `UTF8Error` if the bytes are not valid UTF-8.
         """
-        if not _is_valid_utf8(from_utf8):
-            raise Error("Cannot construct a String from invalid UTF-8 data")
+        _validate_utf8(from_utf8)
         self = String(unsafe_from_utf8=from_utf8)
 
     # ===------------------------------------------------------------------=== #
