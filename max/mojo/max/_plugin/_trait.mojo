@@ -71,6 +71,153 @@ trait MaxPlugin(Plugin):
 trait MaxPluginHooks:
     """Defines compile-time hooks for target-specific MAX behavior."""
 
+    comptime HalHooks: HalPluginHooks = DefaultHalPluginHooks
+    """The HAL backend's hooks for this target.
+
+    The HAL `DeviceContext` and the HAL client API read their execution
+    configuration, extensions and launcher from here, so a plugin names its
+    HAL behavior in one place instead of in a second registry.
+    """
+
+    # ===-------------------------------------------------------------------===#
+    # Kernel Offload Hooks
+    # ===-------------------------------------------------------------------===#
+
+    comptime FunctionWrapper: DeviceFunctionWrapper = _IdentityWrapper
+    """Selects the function `compile_function` compiles for a user kernel,
+    such as a generated entry point the plugin's runtime launches.
+
+    Both backends read this one member: the legacy `DeviceContext` through its
+    own `FunctionWrapper`, and the HAL one through its plugin hooks.
+    """
+
+    comptime ClosureKernel[
+        ClosureType: RegisterPassable & def() -> None,
+        closure_target: CompilationTarget,
+    ]: ImplicitlyCopyable & Deinitable = NoneType
+    """The compiled form of a closure kernel, from `compile_closure_fn`."""
+
+    @staticmethod
+    def compile_closure_fn[
+        ctx_target: CompilationTarget,
+        //,
+        ClosureType: RegisterPassable & def() -> None,
+    ](ctx: DeviceContext[ctx_target]) raises -> Self.ClosureKernel[
+        ClosureType, ctx_target
+    ]:
+        """Per-target plugin hook for `DeviceContext.compile_closure`.
+
+        Parameters:
+            ClosureType: The closure's type.
+
+        Args:
+            ctx: The device context to compile for.
+
+        Returns:
+            The compiled kernel.
+
+        Raises:
+            If compilation fails, or always when `_handles_closure_kernels` is
+            `False`.
+        """
+        raise Error("closure kernels are not supported on this target")
+
+    # ===-------------------------------------------------------------------===#
+    # Kernel Launch Hooks
+    # ===-------------------------------------------------------------------===#
+
+    @staticmethod
+    def enqueue_function_fn[
+        ctx_target: CompilationTarget,
+        //,
+        *Ts: DevicePassable,
+    ](
+        ctx: DeviceContext[ctx_target],
+        f: DeviceFunction[target=ctx_target, ...],
+        *args: *Ts,
+        grid_dim: Dim,
+        block_dim: Dim,
+        cluster_dim: OptionalReg[Dim],
+        shared_mem_bytes: OptionalReg[Int],
+        var attributes: List[LaunchAttribute],
+        var constant_memory: List[ConstantMemoryMapping],
+        location: SourceLocation,
+    ) raises:
+        """Per-target plugin hook for launching a compiled `DeviceFunction`.
+
+        Parameters:
+            ctx_target: The target of the device context.
+            Ts: The argument types.
+
+        Args:
+            ctx: The device context to launch on.
+            f: The compiled function, whose target selects this plugin.
+            args: The arguments to pass to `f`.
+            grid_dim: The grid dimensions.
+            block_dim: The block dimensions.
+            cluster_dim: The cluster dimensions.
+            shared_mem_bytes: Per-block memory shared between blocks.
+            attributes: Launch attributes.
+            constant_memory: Constant memory mappings.
+            location: Source location of the launch.
+
+        Only invoked when `_handles_enqueue_function` is `True`; the default
+        is never called and is a no-op.
+
+        Raises:
+            If the launch fails.
+        """
+        pass
+
+    comptime _handles_enqueue_function: Bool = False
+    """Whether this plugin overrides launching a compiled `DeviceFunction`."""
+
+    @staticmethod
+    def enqueue_closure_fn[
+        ctx_target: CompilationTarget,
+        //,
+        ClosureType: RegisterPassable & def() -> None,
+    ](
+        ctx: DeviceContext[ctx_target],
+        kernel: Self.ClosureKernel[ClosureType, ctx_target],
+        closure: ClosureType,
+        grid_dim: Dim,
+        block_dim: Dim,
+        num_cores: OptionalReg[Int],
+        thread_mask: OptionalReg[Int],
+        location: SourceLocation,
+    ) raises:
+        """Per-target plugin hook for launching a closure kernel.
+
+        Parameters:
+            ctx_target: The target of the device context.
+            ClosureType: The closure's type.
+
+        Args:
+            ctx: The device context to launch on.
+            kernel: The kernel `compile_closure_fn` compiled for `ClosureType`.
+            closure: The closure whose captures to launch with.
+            grid_dim: The grid dimensions.
+            block_dim: The block dimensions.
+            num_cores: A core count that only some targets support.
+            thread_mask: A thread mask that only some targets support.
+            location: Source location of the launch.
+
+        Only invoked when `_handles_closure_kernels` is `True`; the default
+        is never called and is a no-op.
+        """
+        pass
+
+    comptime _handles_closure_kernels: Bool = False
+    """Whether this plugin compiles and launches closure kernels."""
+
+    comptime _supports_external_function: Bool = True
+    """Whether a `DeviceExternalFunction` can launch on this target."""
+
+    # ===-------------------------------------------------------------------===#
+    # Algorithms Hooks
+    # ===-------------------------------------------------------------------===#
+
     @staticmethod
     def elementwise_fn[
         rank: Int,
@@ -106,13 +253,9 @@ trait MaxPluginHooks:
     comptime _handles_elementwise: Bool = False
     """Whether this plugin overrides MAX elementwise dispatch."""
 
-    comptime FunctionWrapper: DeviceFunctionWrapper = _IdentityWrapper
-    """Selects the function `compile_function` compiles for a user kernel,
-    such as a generated entry point the plugin's runtime launches.
-
-    Both backends read this one member: the legacy `DeviceContext` through its
-    own `FunctionWrapper`, and the HAL one through its plugin hooks.
-    """
+    # ===-------------------------------------------------------------------===#
+    # Device: Properties Hooks
+    # ===-------------------------------------------------------------------===#
 
     comptime warp_size: Int
     """The number of lanes in a warp on the target, which `WARP_SIZE` reads.
@@ -122,6 +265,10 @@ trait MaxPluginHooks:
     whatever accelerator the build targets, and be wrong. A plugin whose
     targets have no warps of their own uses `_accelerator_warp_size()`.
     """
+
+    # ===-------------------------------------------------------------------===#
+    # Device: Synchronization Hooks
+    # ===-------------------------------------------------------------------===#
 
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = None
     """Lowers `barrier()`, which synchronizes the threads of a block and
@@ -138,6 +285,10 @@ trait MaxPluginHooks:
     Args:
         mask: The lanes taking part; a target without lane masks ignores it.
     """
+
+    # ===-------------------------------------------------------------------===#
+    # Device: Async Copy Hooks
+    # ===-------------------------------------------------------------------===#
 
     comptime async_copy_commit_group_fn: OptionalReg[
         _AsyncCopyGroupPluginHookFnType
@@ -162,6 +313,10 @@ trait MaxPluginHooks:
         _AsyncCopyGroupPluginHookFnType
     ] = None
     """Lowers `async_copy_wait_all()`; see `async_copy_commit_group_fn`."""
+
+    # ===-------------------------------------------------------------------===#
+    # Device: Warp Intrinsic Hooks
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def shuffle_idx_fn[
@@ -372,124 +527,9 @@ trait MaxPluginHooks:
         var active = Self.vote_fn[mask_type](True)
         return matched if matched == active else Scalar[mask_type](0)
 
-    @staticmethod
-    def enqueue_function_fn[
-        ctx_target: CompilationTarget,
-        //,
-        *Ts: DevicePassable,
-    ](
-        ctx: DeviceContext[ctx_target],
-        f: DeviceFunction[target=ctx_target, ...],
-        *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
-        shared_mem_bytes: OptionalReg[Int],
-        var attributes: List[LaunchAttribute],
-        var constant_memory: List[ConstantMemoryMapping],
-        location: SourceLocation,
-    ) raises:
-        """Per-target plugin hook for launching a compiled `DeviceFunction`.
-
-        Parameters:
-            ctx_target: The target of the device context.
-            Ts: The argument types.
-
-        Args:
-            ctx: The device context to launch on.
-            f: The compiled function, whose target selects this plugin.
-            args: The arguments to pass to `f`.
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            cluster_dim: The cluster dimensions.
-            shared_mem_bytes: Per-block memory shared between blocks.
-            attributes: Launch attributes.
-            constant_memory: Constant memory mappings.
-            location: Source location of the launch.
-
-        Only invoked when `_handles_enqueue_function` is `True`; the default
-        is never called and is a no-op.
-
-        Raises:
-            If the launch fails.
-        """
-        pass
-
-    comptime _handles_enqueue_function: Bool = False
-    """Whether this plugin overrides launching a compiled `DeviceFunction`."""
-
-    comptime ClosureKernel[
-        ClosureType: RegisterPassable & def() -> None,
-        closure_target: CompilationTarget,
-    ]: ImplicitlyCopyable & Deinitable = NoneType
-    """The compiled form of a closure kernel, from `compile_closure_fn`."""
-
-    @staticmethod
-    def compile_closure_fn[
-        ctx_target: CompilationTarget,
-        //,
-        ClosureType: RegisterPassable & def() -> None,
-    ](ctx: DeviceContext[ctx_target]) raises -> Self.ClosureKernel[
-        ClosureType, ctx_target
-    ]:
-        """Per-target plugin hook for `DeviceContext.compile_closure`.
-
-        Parameters:
-            ClosureType: The closure's type.
-
-        Args:
-            ctx: The device context to compile for.
-
-        Returns:
-            The compiled kernel.
-
-        Raises:
-            If compilation fails, or always when `_handles_closure_kernels` is
-            `False`.
-        """
-        raise Error("closure kernels are not supported on this target")
-
-    @staticmethod
-    def enqueue_closure_fn[
-        ctx_target: CompilationTarget,
-        //,
-        ClosureType: RegisterPassable & def() -> None,
-    ](
-        ctx: DeviceContext[ctx_target],
-        kernel: Self.ClosureKernel[ClosureType, ctx_target],
-        closure: ClosureType,
-        grid_dim: Dim,
-        block_dim: Dim,
-        num_cores: OptionalReg[Int],
-        thread_mask: OptionalReg[Int],
-        location: SourceLocation,
-    ) raises:
-        """Per-target plugin hook for launching a closure kernel.
-
-        Parameters:
-            ctx_target: The target of the device context.
-            ClosureType: The closure's type.
-
-        Args:
-            ctx: The device context to launch on.
-            kernel: The kernel `compile_closure_fn` compiled for `ClosureType`.
-            closure: The closure whose captures to launch with.
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            num_cores: A core count that only some targets support.
-            thread_mask: A thread mask that only some targets support.
-            location: Source location of the launch.
-
-        Only invoked when `_handles_closure_kernels` is `True`; the default
-        is never called and is a no-op.
-        """
-        pass
-
-    comptime _handles_closure_kernels: Bool = False
-    """Whether this plugin compiles and launches closure kernels."""
-
-    comptime _supports_external_function: Bool = True
-    """Whether a `DeviceExternalFunction` can launch on this target."""
+    # ===-------------------------------------------------------------------===#
+    # Graph Blob Hooks
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def whole_device_launch_config() -> GridBlockLaunchConfig:
@@ -562,13 +602,10 @@ trait MaxPluginHooks:
     comptime _handles_graph_blobs: Bool = False
     """Whether this plugin implements the hooks a graph blob's kernel calls."""
 
-    comptime HalHooks: HalPluginHooks = DefaultHalPluginHooks
-    """The HAL backend's hooks for this target.
 
-    The HAL `DeviceContext` and the HAL client API read their execution
-    configuration, extensions and launcher from here, so a plugin names its
-    HAL behavior in one place instead of in a second registry.
-    """
+# ===-----------------------------------------------------------------------===#
+# Plugin Default Structs
+# ===-----------------------------------------------------------------------===#
 
 
 struct DefaultMaxPlugin(MaxPlugin):

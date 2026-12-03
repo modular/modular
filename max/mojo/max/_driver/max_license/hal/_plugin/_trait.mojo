@@ -13,11 +13,16 @@
 
 from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
-from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
+from max.gpu.host._launch_args import (
+    DenseArgs,
+    DeviceFunctionWrapper,
+    _IdentityWrapper,
+)
 from max.gpu.host._legacy.dim import Dim
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 
-from ..kernel_args import DenseArgPacker, HalArgPacker, HalKernelArgs
+from ..context import Context
+from ..kernel_args import DenseArgPacker, KernelArgSlotKind
 from ..plugins import FunctionHandle
 from ..status import STATUS_INVALID_ARG, HALError
 from ..queue import Queue
@@ -27,6 +32,21 @@ from max.gpu.host import ExecutionConfig, GridBlockExecutionConfig
 from ..execution_config.cpu_execution_config import CPUExecutionConfiguration
 from ..extensions.cpu import CPUHALExtensions
 from ..extensions.traits import DefaultHALExtensions, HALExtensions
+
+
+trait HalPluginHooks:
+    """Compile-time hook interface for pluggable HAL behavior."""
+
+    comptime ExecutionConfigType: ExecutionConfig
+
+    comptime extensions: HALExtensions = DefaultHALExtensions
+
+    comptime Launcher: HalLauncher = DefaultHalLauncher
+    """Launches every typed launch once its arguments are packed."""
+
+    comptime ArgPacker: HalArgPacker = DenseArgPacker
+    """Packs a launch's arguments into the slots the plugin's runtime reads,
+    before the `Launcher` launches them."""
 
 
 trait HalLauncher:
@@ -60,6 +80,109 @@ trait HalLauncher:
         `attributes`, such as a cluster dimension or programmatic dependent
         launch. A launcher that can't apply them raises."""
         ...
+
+
+trait HalArgPacker:
+    """Packs a launch's arguments into the slots the plugin's runtime reads.
+
+    The default suits devices whose runtime takes an array of argument
+    addresses; a plugin with its own argument ABI overrides it.
+    """
+
+    comptime Packed[
+        target: CompilationTarget,
+        Wrapper: DeviceFunctionWrapper,
+        declared_arg_types: TypeList[Trait=AnyType, ...],
+        Ts: TypeList[Trait=AnyType, ...],
+        HostArgs: TypeList[Trait=RegisterPassable, ...],
+    ]: HalKernelArgs
+    """The packed arguments of a launch on `target`'s device of a kernel
+    compiled behind `Wrapper`, declaring `declared_arg_types`, with arguments
+    of types `Ts` followed by host-layout arguments of types `HostArgs`."""
+
+    @staticmethod
+    def pack[
+        target: CompilationTarget,
+        Ts: TypeList[Trait=AnyType, ...],
+        HostArgs: TypeList[Trait=RegisterPassable, ...],
+        //,
+        Wrapper: DeviceFunctionWrapper,
+        declared_arg_types: TypeList[Trait=AnyType, ...],
+    ](
+        context: Context[target],
+        *args: *Ts,
+        host_args: Tuple[*HostArgs] = (),
+    ) raises HALError -> Self.Packed[
+        target, Wrapper, declared_arg_types, Ts, HostArgs
+    ]:
+        """Packs `args` for a launch on `context`'s device.
+
+        Parameters:
+            target: The device the launch runs on.
+            Ts: The argument types.
+            HostArgs: The types of the host-layout arguments.
+            Wrapper: The wrapper the kernel was compiled behind.
+            declared_arg_types: The kernel's declared argument types.
+
+        Args:
+            context: The context of the queue the launch runs on.
+            args: The arguments.
+            host_args: Arguments that follow `args`, passed with their host
+                layout, such as a capturing closure.
+
+        Returns:
+            The packed arguments.
+
+        Raises:
+            If a handle's device address can't be resolved.
+        """
+        ...
+
+
+trait HalKernelArgs(Deinitable, Movable):
+    """The packed arguments of one launch, as the plugin's runtime reads them.
+
+    Holds the bytes its slots point at, so it must outlive the enqueue that
+    reads them. The core packs the arguments with the plugin's `ArgPacker`
+    and hands them to the plugin's launcher, or to the queue's raw `execute`.
+    """
+
+    comptime max_slots: Int
+    """The capacity of the slot arrays `slots` and `slot_kinds` return."""
+
+    def num_slots(self) -> Int:
+        """Returns the number of slots the launch reads."""
+        ...
+
+    def slots[
+        origin: ImmOrigin
+    ](ref[origin] self, out result: DenseArgs[origin, Self.max_slots]):
+        """Returns the address and size of each slot.
+
+        Parameters:
+            origin: The origin of `self`, which the slot addresses point into.
+
+        Returns:
+            The first `num_slots()` addresses and sizes, in the order the
+            kernel reads them.
+        """
+        ...
+
+    def slot_kinds(self) -> Array[KernelArgSlotKind, Self.max_slots]:
+        """Returns how the launch reads each slot.
+
+        Returns:
+            The kind of each of the first `num_slots()` slots; by default
+            every slot is a `VALUE`.
+        """
+        return Array[KernelArgSlotKind, Self.max_slots](
+            fill=KernelArgSlotKind.VALUE
+        )
+
+
+# ===-----------------------------------------------------------------------===#
+# Plugin Default Structs
+# ===-----------------------------------------------------------------------===#
 
 
 struct DefaultHalLauncher(HalLauncher):
@@ -112,6 +235,25 @@ struct DefaultHalLauncher(HalLauncher):
         _ = slots^
 
 
+struct DefaultHalPluginHooks(HalPluginHooks):
+    comptime ExecutionConfigType = CPUExecutionConfiguration
+
+    comptime extensions = DefaultHALExtensions
+
+
+struct CPUHalPluginHooks(HalPluginHooks):
+    """The host CPU's HAL hooks: the default ones plus its own extensions."""
+
+    comptime ExecutionConfigType = CPUExecutionConfiguration
+
+    comptime extensions: HALExtensions = CPUHALExtensions
+
+
+# ===-----------------------------------------------------------------------===#
+# Helpers
+# ===-----------------------------------------------------------------------===#
+
+
 def _check_dims_in_range(dim: Dim, name: StaticString) raises HALError:
     # Drivers take launch dims as 32-bit values, so a larger one would be
     # truncated.
@@ -130,48 +272,3 @@ def _check_dim_in_range(
                 name, ".", axis, " must be in [1, Int32.max], but it is ", value
             ),
         )
-
-
-trait HalPluginHooks:
-    """Compile-time hook interface for pluggable stdlib behavior.
-
-    Most hooks are `comptime OptionalReg[Callable]` fields; call sites invoke
-    `comptime if CurrentPlugin.xxx_fn: return comptime(CurrentPlugin.xxx_fn.value())(...)`,
-    so implementors that leave a hook at `None` add zero cost.
-
-    A few hooks (`abort_fn`, `debug_assert_emit_fn`) are required
-    `@staticmethod` trait methods rather than `OptionalReg` fields, because
-    their dispatch sites lie on `OptionalReg.value()`'s own instantiation
-    path — an `OptionalReg` field would re-enter that template via its own
-    `debug_assert` and deadlock comptime instantiation.
-    """
-
-    comptime ExecutionConfigType: ExecutionConfig
-
-    comptime extensions: HALExtensions = DefaultHALExtensions
-
-    comptime Launcher: HalLauncher = DefaultHalLauncher
-    """Launches every typed launch once its arguments are packed."""
-
-    comptime ArgPacker: HalArgPacker = DenseArgPacker
-    """Packs a launch's arguments into the slots the plugin's runtime reads,
-    before the `Launcher` launches them."""
-
-
-# ===-----------------------------------------------------------------------===#
-# DefaultPlugin
-# ===-----------------------------------------------------------------------===#
-
-
-struct DefaultHalPluginHooks(HalPluginHooks):
-    comptime ExecutionConfigType = CPUExecutionConfiguration
-
-    comptime extensions = DefaultHALExtensions
-
-
-struct CPUHalPluginHooks(HalPluginHooks):
-    """The host CPU's HAL hooks: the default ones plus its own extensions."""
-
-    comptime ExecutionConfigType = CPUExecutionConfiguration
-
-    comptime extensions: HALExtensions = CPUHALExtensions
