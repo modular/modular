@@ -980,3 +980,6 @@ Most code that no longer compiles matches one of these patterns:
 - Fixed `sinh()` and `cosh()` returning NaN or infinity for large finite
   inputs, and improved their accuracy for `float16`, `bfloat16`, `float32`,
   and `float64` inputs.
+
+- Fixed `exp()` for `float64` inputs of large magnitude, which was accurate to
+  only about 10 significant digits.

@@ -51,17 +51,15 @@ def test_exp_float64() raises:
     assert_almost_equal(exp(Float64(-0.1)), 0.90483)
     assert_almost_equal(exp(Float64(0.1)), 1.10517)
     assert_almost_equal(exp(Float64(2)), 7.38905)
-    # The truncated ln(2) constant in range reduction dominates the error here.
-    _assert_exp_float64_ulp(89, max_ulp=300_000)
-    _assert_exp_float64_ulp(108.523, max_ulp=300_000)
-
-
-def _assert_exp_float64_ulp(x: Float64, max_ulp: Int) raises:
-    var distance = ulp_distance(exp(x), exp_libm(x))
-    assert_true(
-        distance <= max_ulp,
-        String(t"exp({x}) differs from libm by {distance} ULP"),
-    )
+    # exp's error grows with |x|, so test large |x| of both signs, up to just
+    # below float64 overflow (709.4) and just above the subnormal range
+    # (-700). 89 is just past float32 overflow (88.7).
+    comptime max_ulp = 1
+    for x in [-700.0, 89.0, 700.0, 709.4]:
+        var distance = ulp_distance(exp(x), exp_libm(x))
+        assert_true(
+            distance <= max_ulp, String(t"exp({x}) differs by {distance} ULP")
+        )
 
 
 def _test_exp_libm[dtype: DType]() raises where dtype.is_floating_point():

@@ -562,8 +562,6 @@ def exp[
 def _exp_impl[
     dtype: DType, width: SIMDLength, //
 ](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
-    comptime neg_ln2 = -0.69314718055966295651160180568695068359375
-
     comptime if dtype not in (DType.float32, DType.float64):
         return exp(x.cast[.float32]()).cast[dtype]()
 
@@ -579,7 +577,9 @@ def _exp_impl[
 
     var xc = x.clamp(min_val, max_val)
     var k = floor(xc.fma(log2e, 0.5))
-    var r = k.fma(neg_ln2, xc)
+    var r = k.fma(-_ln2_hi_f64, xc)
+    comptime if dtype == .float64:
+        r = k.fma(-_ln2_lo_f64, r)
     return max(_ldexp_impl(_exp_taylor(r), k), xc)
 
 
