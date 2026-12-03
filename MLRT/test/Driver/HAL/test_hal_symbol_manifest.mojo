@@ -80,7 +80,7 @@ def _add_bindings[G: HALSymbolGroup](mut entries: Set[String]):
 def _bound_entries() -> Set[String]:
     """Returns the entries of `_manifest_entries` for the Mojo bindings."""
     var entries = Set[String]()
-    _add_bindings[RawPluginBase[]](entries)
+    _add_bindings[RawPluginBase](entries)
     _add_bindings[RawPluginMemoryAsync](entries)
     _add_bindings[RawPluginOccupancy](entries)
     _add_bindings[RawPluginTensorMap](entries)

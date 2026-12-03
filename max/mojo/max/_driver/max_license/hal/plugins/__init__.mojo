@@ -47,7 +47,6 @@ from ..status import (
 )
 
 from .base import RawPluginBase
-from .dcc_graph_capture import RawPluginGraphCapture
 
 # ===-----------------------------------------------------------------------===#
 # Shared plugin structs across FFI
@@ -419,25 +418,7 @@ struct RawPlugin(Movable):
     var name: String
     var so_path: String
 
-    var base: RawPluginBase[]
-    var graph_capture: Optional[RawPluginGraphCapture]
-
-    @staticmethod
-    def _try_init_optional_component[
-        Component: RawPluginComponent
-    ](
-        mut handle: _DLHandle,
-        ref so_path: String,
-        out field: Optional[Component],
-    ) raises HALError:
-        try:
-            var component = Component(handle, so_path)
-            field = Optional(component)
-        except e:
-            if e.status == STATUS_UNKNOWN_SYMBOL:
-                field = Optional[Component]()
-            else:
-                raise e^
+    var base: RawPluginBase
 
     def __init__(
         out self, var lib: OwnedDLHandle, *, name: String, so_path: String
@@ -451,9 +432,6 @@ struct RawPlugin(Movable):
             self.base
         ).manifest_required, "the plugin's base group must be required"
         self.base = type_of(self.base)(handle, so_path)
-        self.graph_capture = Self._try_init_optional_component[
-            RawPluginGraphCapture
-        ](handle, so_path)
 
     def _create_init_driver(mut self) raises HALError -> DriverHandle:
         """Creates the plugin's driver, following the `M_driver_create`

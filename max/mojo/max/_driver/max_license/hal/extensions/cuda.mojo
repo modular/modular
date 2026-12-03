@@ -13,7 +13,6 @@
 from std.collections import OptionalReg
 from std.ffi import _DLHandle
 
-from ..plugins import RawPluginComponent
 from ..status import HALError
 from .completion_flag import (
     FlagCondition,
@@ -35,10 +34,6 @@ from .traits import (
     SupportsPeerAccessV1,
     SupportsTensorMapV1,
 )
-
-
-struct CUDAExtensionFunctions(RawPluginComponent):
-    pass
 
 
 struct CUDAHALExtensions(

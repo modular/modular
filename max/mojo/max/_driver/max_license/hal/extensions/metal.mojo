@@ -13,7 +13,6 @@
 from std.collections import OptionalReg
 from std.ffi import _DLHandle
 
-from ..plugins import RawPluginComponent
 from ..status import HALError
 from .completion_flag import (
     FlagCondition,
@@ -29,10 +28,6 @@ from .traits import (
     SupportsHostPointerV1,
     SupportsTraceCaptureV1,
 )
-
-
-struct MetalExtensionFunctions(RawPluginComponent):
-    pass
 
 
 struct MetalHALExtensions(
