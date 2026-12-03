@@ -1459,9 +1459,6 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
         ],
     ),
-    data = [
-        "@llvm-project//lld:lld",
-    ],
     deps = [
         ":Compiler",
         ":HostBackend",
