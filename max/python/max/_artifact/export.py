@@ -73,7 +73,11 @@ from max.pipelines.lib.weight_transform import (
     WeightEntry,
     WeightNaming,
 )
-from max.pipelines.modeling.types import InputModality, PipelineTokenizer
+from max.pipelines.modeling.types import (
+    InputModality,
+    PipelineTask,
+    PipelineTokenizer,
+)
 from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
 from max.tensor.compilation import CompiledCallable
@@ -127,6 +131,14 @@ from .value_types import (
 from .weight_census import CheckpointCensus, WeightCensus
 
 logger = logging.getLogger("max.pipelines")
+
+
+class _Vocabulary(Protocol):
+    """A Hugging Face tokenizer's token ids."""
+
+    def __len__(self) -> int: ...
+
+    def get_vocab(self) -> dict[str, int]: ...
 
 
 @runtime_checkable
@@ -1201,18 +1213,59 @@ def checkpoint_tokenizer(
     if callable(named):
         named = named(repo)
     family, flavor = named or (None, None)
-    vocab_size = resolve_token_id_bound(delegate, pipeline_config)
+    vocab_size, sampleable = _vocab_bounds(delegate, pipeline_config)
     return Tokenizer(
         family=family,
         flavor=flavor,
         files=files,
         chat_templates=templates,
         vocab_size=vocab_size,
-        sampleable_vocab_size=min(
-            max(delegate.get_vocab().values()) + 1, vocab_size
-        ),
+        sampleable_vocab_size=sampleable,
         eos_token_ids=tuple(sorted(tokenizer.eos_token_ids)),
     )
+
+
+def _vocab_bounds(
+    delegate: _Vocabulary, pipeline_config: PipelineConfig | None
+) -> tuple[int, int]:
+    """Returns the model's token id bound and the ids the tokenizer defines.
+
+    The second value is less than the first when ``lm_head`` has padding rows.
+    """
+    vocab_size = resolve_token_id_bound(delegate, pipeline_config)
+    return vocab_size, min(max(delegate.get_vocab().values()) + 1, vocab_size)
+
+
+def _with_padding_masked(
+    pipeline_config: PipelineConfig, task: PipelineTask
+) -> PipelineConfig:
+    """Returns the config with the bitmask graphs if ``lm_head`` is padded.
+
+    Mach keeps the sampler off the padding rows through the bitmask input,
+    and refuses an artifact whose sampler has none.
+    """
+    if (
+        task is not PipelineTask.TEXT_GENERATION
+        or pipeline_config.needs_bitmask_constraints
+    ):
+        return pipeline_config
+    tokenizer = PIPELINE_REGISTRY.retrieve_tokenizer(pipeline_config, task=task)
+    delegate = getattr(tokenizer, "delegate", None)
+    if delegate is None:
+        return pipeline_config
+    vocab_size, sampleable = _vocab_bounds(delegate, pipeline_config)
+    if sampleable == vocab_size:
+        return pipeline_config
+    logger.info(
+        "lm_head has %d padding rows past the tokenizer's %d ids, so the"
+        " export compiles the structured-output bitmask that masks them.",
+        vocab_size - sampleable,
+        sampleable,
+    )
+    sampling = pipeline_config.sampling.model_copy(
+        update={"enable_structured_output": True}
+    )
+    return pipeline_config.model_copy(update={"sampling": sampling})
 
 
 def pipeline_weight_census(
@@ -1358,6 +1411,7 @@ def export_pipeline(
     )
     architecture = pipeline_config.models.main_architecture_name
     task = PIPELINE_REGISTRY.retrieve_pipeline_task(architecture)
+    pipeline_config = _with_padding_masked(pipeline_config, task)
     arch = PIPELINE_REGISTRY.architecture_for_config(pipeline_config, task)
     # Export records graphs; probing would load and warm the model twice.
     with compile_roles_separately(), memory_ledger.measuring_off():

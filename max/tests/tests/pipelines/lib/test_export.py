@@ -148,6 +148,7 @@ from max.pipelines.lib.weight_transform import (
     WeightNaming,
     WeightTransform,
 )
+from max.pipelines.modeling.types import PipelineTask
 from max.pipelines.sampling import SamplingConfig
 from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.config import VerifyWidthRange
@@ -852,6 +853,47 @@ def test_export_builds_the_pipeline_for_an_artifact(tmp_path: Path) -> None:
         export_module.export_pipeline(config, tmp_path / "pipeline")
     assert built == [True]
     assert not config.artifact_export
+
+
+@pytest.mark.parametrize(("token_ids", "masked"), [(16, False), (13, True)])
+def test_a_padded_vocabulary_is_exported_with_the_bitmask(
+    tmp_path: Path, token_ids: int, masked: bool
+) -> None:
+    """Mach refuses a padded artifact whose sampler takes no bitmask."""
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    config.model._huggingface_config = _fake(vocab_size=16)
+    vocab = {str(i): i for i in range(token_ids)}
+    tokenizer = _fake(delegate=_fake(get_vocab=lambda: vocab))
+    built: list[bool] = []
+
+    class _Stop(Exception):
+        pass
+
+    def retrieve_factory(pipeline_config: PipelineConfig, **_: object) -> None:
+        built.append(pipeline_config.needs_bitmask_constraints)
+        raise _Stop
+
+    registry = export_module.PIPELINE_REGISTRY
+    with (
+        patch.object(
+            ModelManifest,
+            "main_architecture_name",
+            new_callable=PropertyMock,
+            return_value="LlamaForCausalLM",
+        ),
+        patch.object(
+            registry,
+            "retrieve_pipeline_task",
+            return_value=PipelineTask.TEXT_GENERATION,
+        ),
+        patch.object(registry, "retrieve_tokenizer", return_value=tokenizer),
+        patch.object(registry, "architecture_for_config"),
+        patch.object(registry, "retrieve_factory", retrieve_factory),
+        pytest.raises(_Stop),
+    ):
+        export_module.export_pipeline(config, tmp_path / "pipeline")
+    assert built == [masked]
+    assert not config.needs_bitmask_constraints
 
 
 def test_export_refuses_a_window_that_holds_no_max_length_request() -> None:
