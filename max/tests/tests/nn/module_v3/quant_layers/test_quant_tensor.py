@@ -41,7 +41,8 @@ from max.nn.common_layers.quant_tensor import (
     all_nvfp4,
 )
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
+from max.tensor.compilation import stage
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded, TensorLayout
 
 
 def test_init_stores_tensors_and_block_size() -> None:
@@ -694,6 +695,30 @@ def test_nvfp4_quantizer_rejects_a_late_global_scale_pin(
         pinned = Tensor.zeros((), dtype=DType.float32, device=CPU())
         with pytest.raises(RuntimeError, match="before its fused"):
             qt.pin_global_amax(pinned)
+
+
+def test_nvfp4_mse_sweep_stages_a_valid_graph(sm100_arch: None) -> None:
+    """Nothing the sweep's loop body creates escapes into its output.
+
+    ``input_scale`` is cached on first read. A first read inside the loop
+    body would put the cached tensor in the body's region, and the
+    quantization after the loop returns it, which fails graph verification.
+    """
+    del sm100_arch
+
+    def quantize(weight: Tensor) -> tuple[Tensor, ...]:
+        quantized = NVFP4TensorQuantizer(
+            weight, mse_sweep_scales=True
+        ).quant_tensor
+        return (
+            quantized.weight,
+            quantized.weight_scale,
+            quantized.weight_scale_2,
+            quantized.input_scale,
+        )
+
+    spec = TensorLayout(DType.bfloat16, [128, 64], CPU())
+    stage(quantize)(spec)
 
 
 def test_type_guards_narrow_homogeneous_bundles() -> None:

@@ -1299,6 +1299,10 @@ class NVFP4TensorQuantizer(_Quantizer, NVFP4Tensor):
         ):
             mults.append(1.0)
         candidates = F.constant(mults, DType.float32, source.device)
+        # ``input_scale`` is cached on first read. Read it here, because the
+        # first read inside ``step`` would cache a value from the loop body
+        # that the quantization after the loop then returns.
+        _ = self.input_scale
         # One global scale for every candidate. A fused group already pinned
         # its shared amax; otherwise pin this tensor's own for the search.
         pinned = self._pinned_amax
