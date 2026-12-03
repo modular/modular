@@ -47,7 +47,6 @@ from max._driver.max_license.device_context_dispatch.device_function import (
     _DispatchEnqueuer,
 )
 from ._hal_launch import (
-    _hal_enqueue_compiled,
     _hal_enqueue_external,
 )
 from max._driver.max_license.hal import (
@@ -2503,7 +2502,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             return
 
         _hal_enqueue_external["DeviceContext.enqueue_function"](
-            self,
+            self._hal_stream(),
             f,
             *args,
             grid_dim=grid_dim,
@@ -2601,9 +2600,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 )
             return
 
-        _hal_enqueue_compiled(
-            self,
-            f,
+        f._call_with_pack_checked_hal(
+            self._hal_stream(),
             *args,
             grid_dim=grid_dim,
             block_dim=block_dim,
@@ -2665,10 +2663,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config is only available on a"
             " HAL DeviceContext"
         )
-        _hal_enqueue_compiled(
-            self,
+        f._do_call_with_pack_checked(
+            self._hal_stream(),
             execution_config,
-            f,
             *args,
             location=location.or_else(call_location()),
         )
@@ -3235,7 +3232,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             self, func_attribute=func_attribute
         )
         gpu_kernel._call_closure_checked(
-            self,
+            self._hal_stream(),
             func,
             grid_dim=grid_dim,
             block_dim=block_dim,

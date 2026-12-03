@@ -370,40 +370,87 @@ struct DeviceFunction[
                 location=location,
             )
         else:
-            # Launch `attributes` (e.g. PDL / programmatic stream
-            # serialization, cluster dimensions) are forwarded to the plugin
-            # via the attribute array assembled below. `constant_memory`
-            # mappings DO change semantics and are not yet plumbed through, so
-            # refuse them rather than silently dropping them.
-            if case .some(cluster_dim) = cluster_dim:
-                attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-            if constant_memory:
-                raise Error(
-                    "HAL DeviceContext.enqueue_function does not support"
-                    " `constant_memory` mappings."
-                )
-            debug_assert(
-                shared_mem_bytes.or_else(0) >= 0,
-                "shared_mem_bytes must be non-negative",
-            )
-            var config = GPUExecutionConfiguration(
-                grid_dim=grid_dim, block_dim=block_dim
-            )
-            config.set_near_compute_scratchpad_usage(
-                shared_mem_bytes.or_else(0)
-            )
-
-            comptime for idx in range(HostArgs.length):
-                Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
-
-            self._do_call_with_pack_checked[*Ts](
+            self._call_with_pack_checked_hal(
                 ctx._hal_stream(),
-                config,
                 *args,
                 host_args=host_args,
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
                 attributes=attributes^,
+                constant_memory=constant_memory^,
                 location=location,
             )
+
+    @doc_hidden
+    @inline(.always)
+    def _call_with_pack_checked_hal[
+        HostArgs: TypeList[Trait=RegisterPassable, ...],
+        //,
+        *Ts: DevicePassable,
+    ](
+        imm self,
+        stream: ArcPointer[Stream[default_accelerator()]],
+        *args: *Ts,
+        host_args: Tuple[*HostArgs] = (),
+        grid_dim: Dim,
+        block_dim: Dim,
+        cluster_dim: OptionalReg[Dim] = None,
+        shared_mem_bytes: OptionalReg[Int] = None,
+        var attributes: List[LaunchAttribute] = [],
+        var constant_memory: List[ConstantMemoryMapping] = [],
+        location: Optional[SourceLocation] = None,
+    ) raises where not use_legacy_backend():
+        """Encodes `args`, passes `host_args` by host layout, and launches.
+
+        Args:
+            stream: The stream to launch on.
+            args: The device arguments.
+            host_args: The host-only arguments.
+            grid_dim: The grid dimensions.
+            block_dim: The block dimensions.
+            cluster_dim: The cluster dimensions.
+            shared_mem_bytes: The dynamic shared memory in bytes.
+            attributes: The launch attributes.
+            constant_memory: The constant memory mappings.
+            location: The source location of the call.
+
+        Raises:
+            If the launch fails.
+        """
+        # Launch `attributes` (e.g. PDL / programmatic stream
+        # serialization, cluster dimensions) are forwarded to the plugin
+        # via the attribute array assembled below. `constant_memory`
+        # mappings DO change semantics and are not yet plumbed through, so
+        # refuse them rather than silently dropping them.
+        if case .some(cluster_dim) = cluster_dim:
+            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
+        if constant_memory:
+            raise Error(
+                "HAL DeviceContext.enqueue_function does not support"
+                " `constant_memory` mappings."
+            )
+        debug_assert(
+            shared_mem_bytes.or_else(0) >= 0,
+            "shared_mem_bytes must be non-negative",
+        )
+        var config = GPUExecutionConfiguration(
+            grid_dim=grid_dim, block_dim=block_dim
+        )
+        config.set_near_compute_scratchpad_usage(shared_mem_bytes.or_else(0))
+
+        comptime for idx in range(HostArgs.length):
+            Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
+
+        self._do_call_with_pack_checked[*Ts](
+            stream,
+            config,
+            *args,
+            host_args=host_args,
+            attributes=attributes^,
+            location=location,
+        )
 
     # ===-------------------------------------------------------------------===#
     # HAL launch
@@ -481,10 +528,9 @@ struct DeviceFunction[
     @inline(.always)
     def _call_closure_checked[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-        ContextT: _DispatchEnqueuer,
     ](
         self,
-        ctx: ContextT,
+        stream: ArcPointer[Stream[default_accelerator()]],
         closure: FuncType,
         *,
         grid_dim: Dim,
@@ -497,8 +543,8 @@ struct DeviceFunction[
     ) raises where not use_legacy_backend():
         # Encoding makes a captured `DevicePointer` a device address.
         comptime if conforms_to(FuncType, DevicePassable):
-            self._call_with_pack_checked(
-                ctx,
+            self._call_with_pack_checked_hal(
+                stream,
                 rebind[downcast[FuncType, DevicePassable]](closure),
                 grid_dim=grid_dim,
                 block_dim=block_dim,
@@ -509,8 +555,8 @@ struct DeviceFunction[
                 location=location,
             )
         else:
-            self._call_with_pack_checked(
-                ctx,
+            self._call_with_pack_checked_hal(
+                stream,
                 host_args=(closure,),
                 grid_dim=grid_dim,
                 block_dim=block_dim,
