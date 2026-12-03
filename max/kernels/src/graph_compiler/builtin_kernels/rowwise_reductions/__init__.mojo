@@ -62,7 +62,7 @@ def reduce_argmin[
     `ArgMin` phase (native dtype, lower index wins ties) plus a per-row
     `emit` of the int64 index."""
     comptime simd_width = rowwise.pick_simd_width[
-        ArgMin[dtype, 1], context.T.target, 64, dtype
+        ArgMin[dtype, W=1], context.T.target, 64, dtype
     ]()
     comptime assert (
         0 <= reduce_dim < input_shape.rank
@@ -103,7 +103,7 @@ def reduce_argmin[
         ) {} -> SIMD[dtype, width]:
             return tile
 
-        var indices = row.reduce[ArgMin[dtype, params.simd_width]](
+        var indices = row.reduce[ArgMin[dtype, W=params.simd_width]](
             val, load
         ).acc_indices
 
@@ -148,7 +148,7 @@ def reduce_argmax[
     context: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
     comptime simd_width = rowwise.pick_simd_width[
-        ArgMax[dtype, 1], context.T.target, 64, dtype
+        ArgMax[dtype, W=1], context.T.target, 64, dtype
     ]()
     comptime assert (
         0 <= reduce_dim < input_shape.rank
@@ -189,7 +189,7 @@ def reduce_argmax[
         ) {} -> SIMD[dtype, width]:
             return tile
 
-        var indices = row.reduce[ArgMax[dtype, params.simd_width]](
+        var indices = row.reduce[ArgMax[dtype, W=params.simd_width]](
             val, load
         ).acc_indices
 

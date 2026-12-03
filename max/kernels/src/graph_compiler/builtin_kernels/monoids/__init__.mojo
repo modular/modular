@@ -18,7 +18,7 @@ package it scans for registrations.
 
 Each is registered under its MO op's name. Those whose MO op still has a
 hand-written kernel carry a temporary `.tmp` suffix (e.g.
-`reduction.arg_max.tmp`), dropped when the reduction moves to the graph
+`reduction.logsumexp.tmp`), dropped when the reduction moves to the graph
 compiler.
 """
 
@@ -972,9 +972,10 @@ def _highest[dtype: DType]() -> Scalar[dtype]:
         return max_finite[dtype]()
 
 
-@extensibility.register("reduction.arg_max.tmp")
+@extensibility.register("mo.reduce.arg_max")
 struct ArgMax[
     dtype: DType,
+    index_dtype: DType = .int64,
     W: Int = simd_width_of[dtype](),
 ](ReduceOp):
     """Argmax reduction monoid: tracks the (value, axis-index) pair with
@@ -993,16 +994,17 @@ struct ArgMax[
 
     Parameters:
         dtype: The value dtype.
+        index_dtype: The integer dtype of the indices.
         W: SIMD width of the per-lane state.
     """
 
-    comptime Single = ArgMax[Self.dtype, 1]
+    comptime Single = ArgMax[Self.dtype, Self.index_dtype, 1]
     comptime width = Self.W
 
     var acc_values: SIMD[Self.dtype, Self.W]
     """Per-lane running max."""
 
-    var acc_indices: SIMD[.int64, Self.W]
+    var acc_indices: SIMD[Self.index_dtype, Self.W]
     """Per-lane axis indices of `acc_values`."""
 
     @inline(.always)
@@ -1011,8 +1013,11 @@ struct ArgMax[
         comptime assert (
             Self.dtype.is_numeric()
         ), "ArgMax requires a numeric dtype"
+        comptime assert (
+            Self.index_dtype.is_integral()
+        ), "ArgMax requires an integer index dtype"
         self.acc_values = SIMD[Self.dtype, Self.W](_lowest[Self.dtype]())
-        self.acc_indices = SIMD[.int64, Self.W](0)
+        self.acc_indices = SIMD[Self.index_dtype, Self.W](0)
 
     @inline(.always)
     def accumulate[
@@ -1039,7 +1044,9 @@ struct ArgMax[
         var val_padded = Self.pad[Self.W, Self.dtype, _lowest[Self.dtype]()](
             val
         )
-        var idx_padded = Self.pad[Self.W, .int64, 0](idx)
+        var idx_padded = Self.pad[Self.W, Self.index_dtype, 0](
+            idx.cast[Self.index_dtype]()
+        )
         var take = val_padded.gt(self.acc_values)
         self.acc_values = take.select(val_padded, self.acc_values)
         self.acc_indices = take.select(idx_padded, self.acc_indices)
@@ -1082,14 +1089,16 @@ struct ArgMax[
         var r = Self.Single()
         r.acc_values[0] = acc_max
         r.acc_indices[0] = max_mask.select(
-            self.acc_indices, SIMD[.int64, Self.W](Int64.max)
+            self.acc_indices,
+            SIMD[Self.index_dtype, Self.W](Scalar[Self.index_dtype].max),
         ).reduce_min()
         return r
 
 
-@extensibility.register("reduction.arg_min.tmp")
+@extensibility.register("mo.reduce.arg_min")
 struct ArgMin[
     dtype: DType,
+    index_dtype: DType = .int64,
     W: Int = simd_width_of[dtype](),
 ](ReduceOp):
     """Argmin reduction monoid: mirrors `ArgMax` with `lt` and a `(+inf, 0)`
@@ -1097,16 +1106,17 @@ struct ArgMin[
 
     Parameters:
         dtype: The value dtype.
+        index_dtype: The integer dtype of the indices.
         W: SIMD width of the per-lane state.
     """
 
-    comptime Single = ArgMin[Self.dtype, 1]
+    comptime Single = ArgMin[Self.dtype, Self.index_dtype, 1]
     comptime width = Self.W
 
     var acc_values: SIMD[Self.dtype, Self.W]
     """Per-lane running min."""
 
-    var acc_indices: SIMD[.int64, Self.W]
+    var acc_indices: SIMD[Self.index_dtype, Self.W]
     """Per-lane axis indices of `acc_values`."""
 
     @inline(.always)
@@ -1115,8 +1125,11 @@ struct ArgMin[
         comptime assert (
             Self.dtype.is_numeric()
         ), "ArgMin requires a numeric dtype"
+        comptime assert (
+            Self.index_dtype.is_integral()
+        ), "ArgMin requires an integer index dtype"
         self.acc_values = SIMD[Self.dtype, Self.W](_highest[Self.dtype]())
-        self.acc_indices = SIMD[.int64, Self.W](0)
+        self.acc_indices = SIMD[Self.index_dtype, Self.W](0)
 
     @inline(.always)
     def accumulate[
@@ -1140,7 +1153,9 @@ struct ArgMin[
         var val_padded = Self.pad[Self.W, Self.dtype, _highest[Self.dtype]()](
             val
         )
-        var idx_padded = Self.pad[Self.W, .int64, 0](idx)
+        var idx_padded = Self.pad[Self.W, Self.index_dtype, 0](
+            idx.cast[Self.index_dtype]()
+        )
         var take = val_padded.lt(self.acc_values)
         self.acc_values = take.select(val_padded, self.acc_values)
         self.acc_indices = take.select(idx_padded, self.acc_indices)
@@ -1181,7 +1196,8 @@ struct ArgMin[
         var r = Self.Single()
         r.acc_values[0] = acc_min
         r.acc_indices[0] = min_mask.select(
-            self.acc_indices, SIMD[.int64, Self.W](Int64.max)
+            self.acc_indices,
+            SIMD[Self.index_dtype, Self.W](Scalar[Self.index_dtype].max),
         ).reduce_min()
         return r
 

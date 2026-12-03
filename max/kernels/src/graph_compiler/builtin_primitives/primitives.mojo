@@ -2680,7 +2680,8 @@ def _rowwise[
             expensive enough to change the GPU block tier's threshold:
             always for a normalize-shaped body, as every hand-written
             normalization sets it; for a reduce-shaped body, when its
-            per-element cost reaches the compiler's threshold.
+            per-element cost reaches the compiler's threshold or a fold
+            keeps several fields (as argmax).
         dtype_size: For a normalize-shaped body whose folds each keep one
             field (as rms_norm and softmax), the byte size of `dtype`,
             which lets a long row split across blocks; else 0 (as

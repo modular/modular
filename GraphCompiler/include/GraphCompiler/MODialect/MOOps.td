@@ -2029,7 +2029,8 @@ def MO_TanhOp : MO_ElementWiseUnaryFloatMonoTypeOp<"tanh", [MO_ExpensiveElementw
 // Reduction ops
 //===----------------------------------------------------------------------===//
 
-class MO_ReductionOp<string name, list<Trait> traits = []> :
+class MO_ReductionOp<string name, list<Trait> traits = [],
+                     code extraDeclarations = ""> :
   MO_TensorOp<name, traits # [
     MO_ReductionTraits,
     MO_SingleDevice,
@@ -2066,7 +2067,7 @@ class MO_ReductionOp<string name, list<Trait> traits = []> :
       setAxisAttr(::mlir::IntegerAttr::get(
           ::mlir::IndexType::get(getContext()), axis));
     }
-  }];
+  }] # extraDeclarations;
 }
 
 // Reduction operations where the input and result type match
@@ -3783,7 +3784,13 @@ def MO_ArgNonzeroOp : MO_TensorOp<"arg_nonzero", [
 //===----------------------------------------------------------------------===//
 
 class MO_ArgMinMaxOp<string mnemonic, list<Trait> traits = []> :
-  MO_ReductionOp<mnemonic, traits> {
+  MO_ReductionOp<mnemonic, traits, [{
+    /// The fold keeps the extremum next to its index, to compare candidates.
+    ::llvm::SmallVector<::mlir::Type> getFoldTypes() {
+      return {getInput().getType().getElementType(),
+              getResult().getType().getElementType()};
+    }
+  }]> {
   let arguments = (ins
     MO_Tensor:$input,
     IndexAttr:$axis,

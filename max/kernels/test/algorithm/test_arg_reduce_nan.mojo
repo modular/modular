@@ -39,14 +39,14 @@ from std.utils.numerics import inf, max_finite, nan, neg_inf
 
 
 def _argmax_index(values: List[Float32]) -> Int:
-    var acc = ArgMax[.float32, 1]()
+    var acc = ArgMax[.float32, W=1]()
     for i in range(len(values)):
         acc.accumulate[.float32, 1](values[i], Int64(i))
     return Int(acc.reduce().acc_indices[0])
 
 
 def _argmin_index(values: List[Float32]) -> Int:
-    var acc = ArgMin[.float32, 1]()
+    var acc = ArgMin[.float32, W=1]()
     for i in range(len(values)):
         acc.accumulate[.float32, 1](values[i], Int64(i))
     return Int(acc.reduce().acc_indices[0])
