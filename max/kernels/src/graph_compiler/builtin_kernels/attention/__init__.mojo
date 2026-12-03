@@ -123,6 +123,7 @@ from nn.attention.gpu.mla_index_fp8 import (
     mla_indexer_ragged_float8_paged_cp,
 )
 from nn.attention.gpu.cp_merge_topk import cp_merge_topk
+from nn.attention.gpu.cp_partials import cp_merge_partials, cp_pack_partials
 from nn.topk_filtered import FilteredTopk
 from nn.attention.compress_windows import compress_windows_ragged_paged
 from nn.attention.dsv4_attention_prep import dsv4_qkv_prep_ragged_paged
@@ -2683,6 +2684,13 @@ struct MLACPMergeTopk:
     `attention.mla.indexer.ragged.float8.paged.remap.cp.nvfp4`) each row is the
     selections' value rows then their scale-pool rows, and both halves are
     compacted the same way.
+
+    The result is the packed selection the sparse attention layers consume
+    (`split_selection`): one `[T, halves * k + 1]` matrix whose first
+    `halves * k` columns hold the kept rows, then `-1`, and whose last column
+    holds the count. Writing it directly from the kernel saves the concat
+    (and its copies) that packing the rows and the count separately would
+    cost.
     """
 
     @staticmethod
@@ -2692,8 +2700,7 @@ struct MLACPMergeTopk:
         k: Int,
         halves: Int = 1,
     ](
-        rows: Some[Output & Tensor],
-        lengths: Some[Output & Tensor],
+        selection: Some[Output & Tensor],
         local_rows: Some[Input & Tensor],
         scores: Some[Input & Tensor],
         dcp_rank: Some[Input & Tensor],
@@ -2708,32 +2715,142 @@ struct MLACPMergeTopk:
                 scale-pool row `k` columns later (defaults to 1).
 
         Args:
-            rows: `[T, halves * k]` int32 rows of this rank's selections in
-                the group's top-k, compacted to the front, then `-1`; with
-                `halves = 2` their scale rows follow at column `k`.
-            lengths: `[T]` int32 count of `rows`' selected slots (per half).
+            selection: `[T, halves * k + 1]` int32 this rank's packed
+                selection: the kept rows, compacted to the front, then `-1`,
+                with `halves = 2` their scale rows following at column `k`,
+                and the count in the last column.
             local_rows: `[T, halves * k]` int32 this rank's local selections.
             scores: `[T, dcp_size * k]` bf16 every rank's selection scores,
                 rank-major, `-inf` for padding.
             dcp_rank: This rank in `[0, dcp_size)`, int32 `[1]` on the device.
             ctx: Device context for GPU execution.
         """
-        comptime assert conforms_to(type_of(rows), TileTensorable)
-        comptime assert conforms_to(type_of(lengths), TileTensorable)
+        comptime assert conforms_to(type_of(selection), TileTensorable)
         comptime assert conforms_to(type_of(local_rows), TileTensorable)
         comptime assert conforms_to(type_of(scores), TileTensorable)
         comptime assert conforms_to(type_of(dcp_rank), TileTensorable)
-        comptime assert type_of(rows).rank == 2
-        comptime assert type_of(lengths).rank == 1
+        comptime assert type_of(selection).rank == 2
         comptime assert type_of(local_rows).rank == 2
         comptime assert type_of(scores).rank == 2
         comptime assert type_of(dcp_rank).rank == 1
         cp_merge_topk[dcp_size, k, halves](
-            _mut_pointer_tile(rows.to_tile_tensor[.int32]()),
-            _mut_pointer_tile(lengths.to_tile_tensor[.int32]()),
+            _mut_pointer_tile(selection.to_tile_tensor[.int32]()),
             _imm_pointer_tile(local_rows.to_tile_tensor[.int32]()),
             _imm_pointer_tile(scores.to_tile_tensor[.bfloat16]()),
             dcp_rank.to_tile_tensor[.int32]().unsafe_ptr().as_imm(),
+            ctx,
+        )
+
+
+@extensibility.register("attention.mla.cp_pack_partials")
+struct MLACPPackPartials:
+    """Registers the `attention.mla.cp_pack_partials` graph op.
+
+    Packs one rank's partial attention output and per-head LSE into one
+    chunk per destination rank of its decode context-parallel group, for the
+    group's packed all-to-all merge: chunk `r` holds destination `r`'s heads
+    as `[D + lanes, h]` rows, the output's `D` features then the LSE lanes,
+    each row one value per head. A bfloat16 output carries each float32 LSE
+    as three bfloat16 lanes (`lanes = 3`), a float32 output as itself
+    (`lanes = 1`). An LSE of `-inf` (a rank with no keys) is clamped to
+    `-1e30` so the lanes stay finite and the rank's merge weight is 0.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        dcp_size: Int,
+        lanes: Int,
+        dtype: DType,
+    ](
+        packed: Some[Output & Tensor],
+        output: Some[Input & Tensor],
+        lse: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Packs one rank's partials per destination rank.
+
+        Parameters:
+            dcp_size: Ranks in the decode context-parallel group.
+            lanes: LSE lanes per head: 3 beside a bfloat16 output, 1 beside
+                a float32 one.
+            dtype: The output's dtype, bfloat16 or float32.
+
+        Args:
+            packed: `[T, dcp_size, (D + lanes) * H / dcp_size]` the packed
+                partials, in `dtype`.
+            output: `[T, H, D]` the partial attention output, in `dtype`.
+            lse: `[T, H]` float32 the per-head base-2 LSE.
+            ctx: Device context for GPU execution.
+        """
+        comptime assert conforms_to(type_of(packed), TileTensorable)
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(lse), TileTensorable)
+        comptime assert type_of(packed).rank == 3
+        comptime assert type_of(output).rank == 3
+        comptime assert type_of(lse).rank == 2
+        cp_pack_partials[dcp_size, lanes, dtype](
+            _mut_pointer_tile(packed.to_tile_tensor[dtype]()),
+            _imm_pointer_tile(output.to_tile_tensor[dtype]()),
+            _imm_pointer_tile(lse.to_tile_tensor[.float32]()),
+            ctx,
+        )
+
+
+@extensibility.register("attention.mla.cp_merge_partials")
+struct MLACPMergePartials:
+    """Registers the `attention.mla.cp_merge_partials` graph op.
+
+    Merges the packed partials a decode context-parallel rank received for
+    its own heads into their log-sum-exp weighted sum: sum each chunk's LSE
+    lanes in float32, take the peak LSE over the ranks, weight each rank by
+    `exp2(lse - peak)` over their sum, and sum the weighted outputs in
+    float32 before the one cast to the output dtype.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        dcp_size: Int,
+        lanes: Int,
+        dtype: DType,
+        has_output_gate: Bool = False,
+    ](
+        merged: Some[Output & Tensor],
+        received: Some[Input & Tensor],
+        output_gate: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Merges the received partials into this rank's heads.
+
+        Parameters:
+            dcp_size: Ranks in the decode context-parallel group.
+            lanes: LSE lanes per head: 3 beside a bfloat16 output, 1 beside
+                a float32 one.
+            dtype: The output's dtype, bfloat16 or float32.
+            has_output_gate: Whether to scale the merged output by
+                `sigmoid(output_gate)`, so the layer needs no separate
+                elementwise pass.
+
+        Args:
+            merged: `[T, h, D]` the merged output, `h = H / dcp_size` heads,
+                in `dtype`.
+            received: `[T, dcp_size, (D + lanes) * h]` the received packed
+                partials, in `dtype`.
+            output_gate: `[T, h * D]` the per-token output gate, in `dtype`,
+                read only beside `has_output_gate`; a caller that folds no
+                gate passes `received` here.
+            ctx: Device context for GPU execution.
+        """
+        comptime assert conforms_to(type_of(merged), TileTensorable)
+        comptime assert conforms_to(type_of(received), TileTensorable)
+        comptime assert conforms_to(type_of(output_gate), TileTensorable)
+        comptime assert type_of(merged).rank == 3
+        comptime assert type_of(received).rank == 3
+        cp_merge_partials[dcp_size, lanes, dtype, has_output_gate](
+            _mut_pointer_tile(merged.to_tile_tensor[dtype]()),
+            _imm_pointer_tile(received.to_tile_tensor[dtype]()),
+            _imm_pointer_tile(output_gate.to_tile_tensor[dtype]()),
             ctx,
         )
 
@@ -7966,15 +8083,17 @@ struct Struct_mla_decode_graph_paged_fp8_sparse_cp:
             )
 
 
-@extensibility.register("attention.mla.graph.decode.paged.sparse.cp")
-struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
-    """Registers the `attention.mla.graph.decode.paged.sparse.cp` graph op.
+trait _MLADecodeGraphBF16PagedSparseCpOp:
+    """Implements `attention.mla.graph.decode.paged.sparse.cp`.
 
     `attention.mla.graph.decode.paged.sparse` (BF16 weights, BF16 or FP8 latent
     cache) for decode context parallelism; see
     `attention.mla.graph.decode.paged.fp8.sparse.cp` for the per-token lengths, the
-    `lse` output, `split_len_bound` and the CP store. SM100 only.
+    `lse` output, `split_len_bound`, the CP store and the LSE the backends must
+    produce.
     """
+
+    comptime kernels: MLAGraphKernels
 
     @inline(.always)
     @staticmethod
@@ -8117,7 +8236,7 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
                 context,
             )
             mla_decode_branch_bf16[
-                kernels=SM100MLAGraph,
+                kernels=Self.kernels,
                 mask_str=mask_str,
                 sparse_mla=True,
                 physical_indices=physical_indices,
@@ -8151,6 +8270,44 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp:
             )
 
 
+@extensibility.register("attention.mla.graph.decode.paged.sparse.cp")
+struct Struct_mla_decode_graph_bf16_paged_sparse_cp(
+    _MLADecodeGraphBF16PagedSparseCpOp
+):
+    """Registers the op for any device without its own registration."""
+
+    comptime kernels: MLAGraphKernels = SM100MLAGraph
+
+
+@extensibility.register(
+    "attention.mla.graph.decode.paged.sparse.cp", extensibility.HIP
+)
+struct Struct_mla_decode_graph_bf16_paged_sparse_cp_amd(
+    _MLADecodeGraphBF16PagedSparseCpOp
+):
+    """Registers the op for AMD GPUs (gfx950)."""
+
+    comptime kernels: MLAGraphKernels = AMDMLAGraph
+
+
+@extensibility.register("attention.mla.graph.decode.paged.sparse.cp", SM100)
+struct Struct_mla_decode_graph_bf16_paged_sparse_cp_sm100(
+    _MLADecodeGraphBF16PagedSparseCpOp
+):
+    """Registers the op for B100 and B200."""
+
+    comptime kernels: MLAGraphKernels = SM100MLAGraph
+
+
+@extensibility.register("attention.mla.graph.decode.paged.sparse.cp", SM103)
+struct Struct_mla_decode_graph_bf16_paged_sparse_cp_sm103(
+    _MLADecodeGraphBF16PagedSparseCpOp
+):
+    """Registers the op for B300."""
+
+    comptime kernels: MLAGraphKernels = SM100MLAGraph
+
+
 @extensibility.register("attention.mla.graph.decode.paged.sparse.nvfp4.cp")
 struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
     """Registers the `attention.mla.graph.decode.paged.sparse.nvfp4.cp` graph op.
@@ -8161,7 +8318,10 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
     `sparse_indices` is `indices_stride / 2` value rows then as many
     scale-pool rows, and a token's length counts entries of each half: the
     compacted value rows sit at `[0, len)` and their scale rows at
-    `[indices_stride / 2, indices_stride / 2 + len)`. SM100 only.
+    `[indices_stride / 2, indices_stride / 2 + len)`.
+
+    NVIDIA-only: the packed e2m1 latent rows and their scale pool are
+    implemented only by the SM100 sparse decode.
     """
 
     @inline(.always)
@@ -8270,6 +8430,11 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_cp:
         comptime assert type_of(sparse_indices).rank == 2
         comptime assert type_of(sparse_lengths).rank == 1
         comptime assert type_of(kv).dtype == DType.bfloat16
+        comptime assert not context.target.is_amd_gpu(), (
+            "attention.mla.graph.decode.paged.sparse.nvfp4.cp is NVIDIA-only:"
+            " the packed NVFP4 latent rows and their scale pool are"
+            " implemented only by the SM100 sparse decode."
+        )
         var kv_collection = generic_get_paged_cache_with_scales(
             kv_blocks.to_tile_tensor[.uint8](),
             page_stride.to_tile_tensor[.int64](),

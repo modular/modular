@@ -5194,8 +5194,8 @@ def cp_merge_topk(
     dcp_rank: TensorValue,
     dcp_size: int,
     halves: int = 1,
-) -> tuple[TensorValue, TensorValue]:
-    """Merges indexer top-k selections across a context-parallel group.
+) -> TensorValue:
+    """Keeps this rank's indexer selections that are in its group's top-k.
 
     Under decode context parallelism (DCP), each rank of a group stores a
     slice of every request's cache and selects the top-k of its own key slots
@@ -5204,13 +5204,20 @@ def cp_merge_topk(
     ``dcp_size * k`` candidates. It returns the rows of this rank that are
     among them, so the group as a whole keeps its top-k up to ties.
 
+    The result is the packed selection the sparse attention layers consume
+    (:func:`split_selection`): one ``[T, halves * k + 1]`` matrix whose first
+    ``halves * k`` columns hold this rank's selected rows, compacted to the
+    front of each half and then ``-1``, and whose last column holds the count.
+    Writing it directly from the kernel avoids the concat (and its copies) of
+    packing the rows and the count separately.
+
     Ties at the threshold go to the lowest columns, so every rank makes the
     same choice. A score of ``-inf`` marks padding and is never selected. A
     selected candidate whose row is ``-1`` is dropped.
 
-    Over an NVFP4 MLA cache, pass ``halves=2``. Each selection is then a value
-    row plus its scale-pool row ``k`` columns later. A kept value row keeps its
-    scale row, and both halves of the result are compacted the same way.
+    Over an NVFP4 MLA cache each selection is a value row and its scale-pool
+    row ``k`` columns later (``halves=2``); the scale rows move with their
+    value rows, so both halves of the result are compacted the same way.
 
     Args:
         local_rows: The int32 selections of this rank on a GPU,
@@ -5226,10 +5233,9 @@ def cp_merge_topk(
             row and its scale-pool row. Defaults to ``1``.
 
     Returns:
-        A tuple ``(rows, lengths)``. ``rows`` is the int32 selected rows of
-        this rank, ``[T, halves * k]``, packed to the front of each half in
-        column order and padded with ``-1``. ``lengths`` is the int32 count of
-        selected rows in each half, ``[T]``.
+        ``[T, halves * k + 1]`` int32 this rank's packed selection: the
+        selected rows, compacted to the front of each half and then ``-1``,
+        with the count in the last column.
 
     Raises:
         ValueError: If ``local_rows`` is not a rank-2 int32 tensor on a GPU.
@@ -5290,25 +5296,20 @@ def cp_merge_topk(
     # Emitted only when set, so the plain op is unchanged.
     if halves != 1:
         parameters["halves"] = halves
-    rows, lengths = ops.custom(
+    selection = ops.custom(
         "attention.mla.cp_merge_topk",
         device=local_rows.device,
         values=[local_rows, scores, dcp_rank],
         out_types=[
             TensorType(
                 dtype=DType.int32,
-                shape=local_rows.shape,
-                device=local_rows.device,
-            ),
-            TensorType(
-                dtype=DType.int32,
-                shape=(local_rows.shape[0],),
+                shape=(*local_rows.shape[:-1], halves * k + 1),
                 device=local_rows.device,
             ),
         ],
         parameters=parameters,
     )
-    return rows.tensor, lengths.tensor
+    return selection[0].tensor
 
 
 def mla_kpool_compress(

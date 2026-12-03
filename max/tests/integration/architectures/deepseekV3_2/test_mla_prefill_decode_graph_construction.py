@@ -644,10 +644,10 @@ def test_mla_indexer_cp_and_merge_construction(dcp_interleave: int) -> None:
 
     ``mla_fp8_index_top_k_physical_cp`` returns ``[tokens, top_k]`` int32 rows
     and bfloat16 scores; after an all-gather of the scores (stood in for by a
-    concat here), ``cp_merge_topk`` returns ``[tokens, top_k]`` rows and
-    ``[tokens]`` lengths. The interleave, 1 for token striping or the page
-    size for page striping, reaches the op unchanged and does not change any
-    type.
+    concat here), ``cp_merge_topk`` returns the packed ``[tokens, top_k + 1]``
+    selection: the kept rows, then the count in a last column. The interleave,
+    1 for token striping or the page size for page striping, reaches the op
+    unchanged and does not change any type.
     """
     num_heads = 8
     index_head_dim = 128
@@ -714,7 +714,7 @@ def test_mla_indexer_cp_and_merge_construction(dcp_interleave: int) -> None:
             dcp_interleave=dcp_interleave,
         )
         gathered = ops.concat([local_scores] * dcp_size, axis=1)
-        rows, lengths = cp_merge_topk(local_rows, gathered, dcp_rank, dcp_size)
+        selection = cp_merge_topk(local_rows, gathered, dcp_rank, dcp_size)
         with pytest.raises(ValueError, match="must be positive"):
             mla_fp8_index_top_k_physical_cp(
                 q,
@@ -729,14 +729,15 @@ def test_mla_indexer_cp_and_merge_construction(dcp_interleave: int) -> None:
                 dcp_size,
                 dcp_interleave=0,
             )
-        g.output(local_rows, local_scores, rows, lengths)
+        g.output(local_rows, local_scores, selection)
 
     assert local_rows.dtype == DType.int32
     assert local_scores.dtype == DType.bfloat16
-    assert local_rows.shape == local_scores.shape == rows.shape
-    assert int(rows.shape[1]) == top_k
-    assert rows.dtype == lengths.dtype == DType.int32
-    assert lengths.rank == 1 and lengths.shape[0] == local_rows.shape[0]
+    assert local_rows.shape == local_scores.shape
+    assert selection.dtype == DType.int32
+    assert selection.rank == 2
+    assert selection.shape[0] == local_rows.shape[0]
+    assert int(selection.shape[1]) == top_k + 1
     indexer_ops = [
         op
         for op in g._mlir_op.regions[0].blocks[0].operations
@@ -759,7 +760,9 @@ def test_mla_indexer_cp_nvfp4_cache_rows_carry_scale_rows() -> None:
     indexer returns ``[tokens, 2 * top_k]`` rows, value rows then scale-pool
     rows, from the ``.cp.nvfp4`` registration, with ``[tokens, top_k]``
     scores; ``cp_merge_topk`` with ``halves=2`` keeps both halves and passes
-    ``halves`` to its op. A merge that cannot split its rows refuses.
+    ``halves`` to its op, and packs them into a ``[tokens, 2 * top_k + 1]``
+    selection with the count in a last column. A merge that cannot split its
+    rows refuses.
     """
     num_heads = 8
     index_head_dim = 128
@@ -832,17 +835,18 @@ def test_mla_indexer_cp_nvfp4_cache_rows_carry_scale_rows() -> None:
             dcp_interleave=1,
         )
         gathered = ops.concat([local_scores] * dcp_size, axis=1)
-        rows, lengths = cp_merge_topk(
+        selection = cp_merge_topk(
             local_rows, gathered, dcp_rank, dcp_size, halves=2
         )
         with pytest.raises(ValueError, match="halves must be 1 or 2"):
             cp_merge_topk(local_rows, gathered, dcp_rank, dcp_size, halves=3)
-        g.output(local_rows, local_scores, rows, lengths)
+        g.output(local_rows, local_scores, selection)
 
     assert int(local_rows.shape[1]) == 2 * top_k
     assert int(local_scores.shape[1]) == top_k
-    assert rows.shape == local_rows.shape
-    assert lengths.rank == 1 and lengths.shape[0] == local_rows.shape[0]
+    assert selection.dtype == DType.int32
+    assert selection.shape[0] == local_rows.shape[0]
+    assert int(selection.shape[1]) == 2 * top_k + 1
     ir = str(g)
     assert '"attention.mla.indexer.ragged.float8.paged.remap.cp.nvfp4"' in ir
     assert '"attention.mla.cp_merge_topk"' in ir

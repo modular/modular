@@ -14,9 +14,11 @@ _PDL_CONTRACT_GUARD_TESTS = [
 ]
 
 _EXTRA_CONSTRAINTS = {
-    # The decode context-parallel indexer runs on the SM100 FP8 scorer only.
+    # The decode context-parallel indexer runs on the SM100 and gfx950 FP8
+    # scorers.
     "test_mla_index_fp8_cp.mojo": select({
         "//:b200_gpu": [],
+        "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_mla_sparse_sentinel_mask.mojo": select({
@@ -167,9 +169,11 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    # Covers the NVFP4 latent cache too, which needs the SM100 e2m1 convert.
+    # Covers the NVFP4 latent cache too, whose e2m1 convert exists on SM100 and
+    # CDNA4; every case runs on B200 and MI355.
     "test_mla_fused_rope_rmsnorm_cp.mojo": select({
         "//:b200_gpu": [],
+        "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # No SM100/B200-specific code; runs on any GPU. Apple is excluded because
@@ -379,6 +383,10 @@ _EXTRA_CONSTRAINTS = {
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    "test_mla_decode_lse_amd.mojo": select({
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_mla_decode_sparse_bf16_key_amd.mojo": select({
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -432,8 +440,12 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # The merge cases run the backend's own sparse decode: SM10x through the
+    # `.cp` op's kernels, gfx950 through the graph's AMD sparse arm, whose
+    # in-place and gather sub-arms write `lse_out` per S=1 row.
     "test_mla_decode_sparse_cp.mojo": select({
         "//:b200_gpu": [],
+        "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_mla_decode_sparse_qkv_fp8.mojo": select({
@@ -903,6 +915,8 @@ _GPU_MEMORY = {
     "test_mla_decode_sparse_kv_bf16.mojo": "3",
     "test_mla_decode_sparse_kv_fp8_gather.mojo": "4",
     "test_mla_decode_sparse_rows_bf16_amd.mojo": "8",
+    "test_mla_decode_lse_amd.mojo": "8",
+    "test_mla_decode_sparse_cp.mojo": "8",
     "test_mla_decode_split_policy.mojo": "4",
     "test_mla_index_fp8.mojo": "3",
     "test_mla_prefill_blockwise_fp8.mojo": "4",
@@ -3090,6 +3104,41 @@ mojo_test(
         "@mojo//:std",
     ],
 )
+
+# The dense decode LSE test at 8 heads per rank: the narrowest head count the
+# decode writes the LSE plane at, one query row per head.
+[
+    mojo_test(
+        name = "test_mla_decode_lse_amd_h" + heads + ".mojo.test",
+        size = "large",
+        srcs = ["test_mla_decode_lse_amd.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+            "-D",
+            "NUM_HEADS=" + heads,
+        ],
+        enable_assertions = True,
+        exec_properties = {
+            "test.resources:gpu-memory": "8",
+        },
+        main = "test_mla_decode_lse_amd.mojo",
+        tags = ["gpu"],
+        target_compatible_with = ["//:has_gpu"] + select({
+            "//:mi355_gpu": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+        deps = [
+            "//max:algorithm",
+            "//max:internal_utils",
+            "//max:linalg",
+            "//max:nn",
+            "//max:testdata",
+            "@mojo//:std",
+        ],
+    )
+    for heads in [
+        "8",
+    ]
+]
 
 mojo_test(
     name = "test_mla_decode_split_policy_tile128.mojo.test",

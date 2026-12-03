@@ -110,6 +110,7 @@ from nn.attention.gpu.mla import (
 from nn.attention.gpu.mha_decode_partition_heuristic import (
     amd_sparse_mla_bf16_num_partitions,
     amd_sparse_mla_decode_num_partitions,
+    amd_sparse_mla_inplace_decode_num_partitions,
 )
 from nn.attention.mha_operand import KVCacheMHAOperand, SparseRowsMHAOperand
 from nn.attention.gpu.mla_common import (
@@ -2172,6 +2173,37 @@ def quantize_and_bmm_fp8_helper[
 comptime _AMD_SPARSE_MLA_GATHER_VEC = 16
 
 
+def _amd_sparse_mla_split_len(
+    indices_stride: Int, split_len_bound: Int, honor_bound: Bool
+) -> Int:
+    """Returns the selected-row count an AMD sparse arm sizes its split from.
+
+    `indices_stride` is the sparse index row stride, an upper bound on the
+    rows a token attends. A decode context-parallel caller compacts each
+    token's selection to its owned rows and passes the tight count as
+    `split_len_bound`; 0 means no bound.
+
+    The bound applies only when the launch writes `lse_out` (`honor_bound`),
+    as on the dense path (`flare_mla_decoding` sizes its split from the bound
+    under `if not LseOutPtrType.is_null`): the captured decode graph sizes its
+    grid from the stride alone, so a bound that changed the count would change
+    the grid shape of a captured launch.
+
+    Args:
+        indices_stride: The sparse index row stride.
+        split_len_bound: The caller's tight upper bound on a token's selected
+            rows, or 0.
+        honor_bound: Whether this launch writes the LSE and so may honour
+            `split_len_bound`.
+
+    Returns:
+        The row count the arm's partition heuristic should see.
+    """
+    if honor_bound and split_len_bound > 0:
+        return min(indices_stride, split_len_bound)
+    return indices_stride
+
+
 @__name(t"amd_sparse_mla_gather_kv_rows_{k_cache_dim}_{rows_per_block}")
 def _amd_sparse_mla_gather_kv_rows[
     CacheT: KVCacheT,
@@ -2438,6 +2470,8 @@ def _amd_sparse_mla_bf16_rows[
     k_cache_dim: Int,
     kv_latent_dim: Int,
     max_launch_tokens: Int = _AMD_SPARSE_MLA_MAX_LAUNCH_TOKENS,
+    # Presence of the `float32` LSE output; see `mla_splitk_reduce`.
+    LseO: OptionalPointer = NullPointer[DType.float32],
 ](
     output: TileTensor[mut=True, address_space=.generic, ...],
     q: TileTensor[dtype, address_space=.generic, ...],
@@ -2451,12 +2485,18 @@ def _amd_sparse_mla_bf16_rows[
     scale: Float32,
     ctx: DeviceContext,
     scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
+    lse_out: LseO = null_pointer[LseO](),
+    split_len_bound: Int = 0,
 ) raises:
-    """Attends each token's selected rows in place: the AMD BF16 sparse arm.
+    """Attends each token's selected rows in place: the AMD sparse rows arm.
 
     Compacts every token's selection with `_amd_sparse_mla_compact_indices`,
     then decodes over the compacted rows straight from the paged cache, at
     most `max_launch_tokens` tokens per launch.
+
+    `q` and the cache share a dtype in the unit-scale FP8 case, because the
+    AMD decode kernel has no BF16-Q / FP8-KV arm below the 576-wide rotary
+    row; the caller converts the absorbed query (`mla_decode_branch_bf16`).
 
     Parameters:
         dtype: Q element type (inferred).
@@ -2465,6 +2505,7 @@ def _amd_sparse_mla_bf16_rows[
         k_cache_dim: Latent plus RoPE width of a cache row.
         kv_latent_dim: Latent width, the output's last dimension.
         max_launch_tokens: Tokens per decode launch.
+        LseO: `OptionalPointer` type of `lse_out` (inferred, default null).
 
     Args:
         output: `[seq_len, num_heads, kv_latent_dim]` row-major output.
@@ -2479,6 +2520,10 @@ def _amd_sparse_mla_bf16_rows[
         scale: The softmax scale.
         ctx: The device context.
         scalar_args_buf: Precomputed dispatch scalars.
+        lse_out: Optional `[seq_len, num_heads]` float32 attention LSE in base
+            2, or null. Chunk offsets keep the token rows in order.
+        split_len_bound: With `lse_out`, an upper bound on the per-token key
+            count that sizes split-K (0 keeps `indices_stride`).
     """
     var seq_len = Int(q.dim[0]())
     ctx.enqueue_function[
@@ -2527,6 +2572,16 @@ def _amd_sparse_mla_bf16_rows[
                 ),
             ),
         )
+        var lse_chunk = lse_out
+        comptime if not LseO.is_null:
+            # The plane is [token, head], so a chunk starts at its first token.
+            lse_chunk = rebind[LseO](
+                NonNullPointer[LseO.dtype, LseO.address_space](
+                    as_optional_reg(lse_out)
+                    .value()
+                    .unsafe_offset(token0 * num_heads)
+                )
+            )
         var token_valid_lengths = valid_lengths.unsafe_offset(token0)
         var k_rows = SparseRowsMHAOperand[row_width=k_cache_dim](
             KVCacheMHAOperand(k_cache),
@@ -2548,8 +2603,15 @@ def _amd_sparse_mla_bf16_rows[
             ctx,
             scalar_args_buf,
             num_partitions=amd_sparse_mla_bf16_num_partitions(
-                tokens, indices_stride, num_heads, sm_count
+                tokens,
+                _amd_sparse_mla_split_len(
+                    indices_stride, split_len_bound, not LseO.is_null
+                ),
+                num_heads,
+                sm_count,
             ),
+            lse_out=lse_chunk,
+            split_len_bound=split_len_bound,
         )
 
 
@@ -2901,11 +2963,12 @@ def mla_decode_branch_fp8[
                 return
 
     comptime if ctx.target.is_amd_gpu() and sparse_mla:
-        comptime assert (
-            LseOutPtrType.is_null
-        ), "AMD sparse MLA decode does not produce the LSE output"
         # Gather top-k rows into scratch, reuse the dense decode kernel (top-k
         # selection gives causality). Guards reject unsupported features first.
+        # The LSE is produced by both sub-arms: each token is its own S=1
+        # decode row there, so `lse_out[row, head]` needs no re-keying. An
+        # attention sink is refused below unless it is inert, and an inert one
+        # adds nothing to the LSE.
         if d_indices is None:
             raise Error("AMD sparse MLA decode requires d_indices.")
         if extra_k is not None:
@@ -3070,14 +3133,17 @@ def mla_decode_branch_fp8[
     )
 
     comptime if ctx.target.is_amd_gpu() and sparse_mla:
-        comptime assert (
-            LseOutPtrType.is_null
-        ), "AMD sparse MLA decode does not produce the LSE output"
         # Guards for this arm (d_indices presence, extra_k,
         # attn_sink_ptr, logical_indices, fold_shared_index, S=1) already
         # ran above, before the up-projection/RoPE preamble.
         var batch_size = seq_len
         var k_cache = kv_collection.get_key_cache(Int(layer_idx))
+        var sm_count = ctx.device().multiprocessor_count()
+        # Rows this arm may split over: the index row stride, or the caller's
+        # tighter bound when this launch writes the LSE.
+        var sparse_split_len = _amd_sparse_mla_split_len(
+            indices_stride, split_len_bound, not LseOutPtrType.is_null
+        )
 
         # The graph omits `topk_lengths` when every token keeps the full top-k
         # stride. The kernels then cap at the stride and never read the
@@ -3126,6 +3192,16 @@ def mla_decode_branch_fp8[
         # gather-then-decode (+3.6 us per layer on GLM-5.3, MI355X), so keep
         # the gather.
         if case .some(num_partitions) = num_partitions_in:
+            # A caller's bound re-sizes the count it also passed
+            # (`amd_sparse_mla_inplace_decode_num_partitions` over the stride):
+            # the compacted selection is shorter than the stride.
+            var inplace_partitions = num_partitions
+            if sparse_split_len < indices_stride:
+                inplace_partitions = (
+                    amd_sparse_mla_inplace_decode_num_partitions(
+                        batch_size, sparse_split_len, num_heads, sm_count
+                    )
+                )
             var k_rows = SparseRowsMHAOperand[
                 row_width=k_cache_dim, predicated=True
             ](
@@ -3148,7 +3224,9 @@ def mla_decode_branch_fp8[
                 scale,
                 ctx,
                 scalar_args_buf,
-                num_partitions=num_partitions,
+                num_partitions=inplace_partitions,
+                lse_out=lse_out,
+                split_len_bound=split_len_bound,
             )
         else:
             var scratch_buf = ctx.enqueue_create_buffer[mla_decode_input_dtype](
@@ -3217,11 +3295,10 @@ def mla_decode_branch_fp8[
                 ctx,
                 scalar_args_buf,
                 num_partitions=amd_sparse_mla_decode_num_partitions(
-                    batch_size,
-                    indices_stride,
-                    num_heads,
-                    ctx.device().multiprocessor_count(),
+                    batch_size, sparse_split_len, num_heads, sm_count
                 ),
+                lse_out=lse_out,
+                split_len_bound=split_len_bound,
             )
             _ = valid_lengths_buf^
     else:
@@ -4284,6 +4361,66 @@ def convert_bf16_to_fp8_e4m3fn(
 # ===-----------------------------------------------------------------------===#
 
 
+@inline(.always)
+@__allow_legacy_any_origin_fields
+def _mla_q_nope_fp8_w_uk[
+    num_heads: Int, kv_latent_dim: Int, k_cache_dim: Int
+](
+    staging_nope: TileTensor[mut=True, _, address_space=.generic, ...],
+    q_nope_t: TileTensor[.bfloat16, address_space=.generic, ...],
+    w_uk: TileTensor[.bfloat16, address_space=.generic, ...],
+    q_fp8: MutPointer[Scalar[.float8_e4m3fn], MutAnyOrigin],
+    seq_len: Int,
+    ctx: DeviceContext,
+) raises:
+    """Computes the `q_nope @ w_uk` projection straight into FP8 Q.
+
+    The sparse FP8 arm's Q buffer holds `[seq_len, num_heads, k_cache_dim]`
+    FP8; this fills its first `kv_latent_dim` columns per head, which the
+    rope kernel's `out_rope_dtype` output fills the rest of. The matmul's
+    epilogue stores `cast_saturating[float8_e4m3fn]` of its BF16-rounded
+    result -- the same saturating cast the staging pass applied -- so the FP8
+    bytes match a BF16 staging write followed by a convert pass bit for bit.
+    `staging_nope` only lends the output's shape and strides; the epilogue
+    replaces its store, so it is never written.
+
+    Parameters:
+        num_heads: Number of query heads.
+        kv_latent_dim: Latent columns each Q head's projection writes.
+        k_cache_dim: Row width of the FP8 Q buffer.
+
+    Args:
+        staging_nope: `[num_heads, seq_len, kv_latent_dim]` view of the BF16
+            staging, for the output's shape and strides.
+        q_nope_t: `[num_heads, seq_len, qk_nope_head_dim]` transposed Q view.
+        w_uk: `[num_heads, kv_latent_dim, qk_nope_head_dim]` projection.
+        q_fp8: The FP8 Q buffer's base pointer.
+        seq_len: Number of rows.
+        ctx: Device context.
+    """
+    var q_attn_nope = TileTensor(
+        q_fp8,
+        Layout(
+            (Idx[num_heads], seq_len, Idx[kv_latent_dim]),
+            (Idx[k_cache_dim], Idx[num_heads * k_cache_dim], Idx[1]),
+        ),
+    )
+
+    @inline(.always)
+    def store_q_fp8[
+        dtype: DType, width: SIMDLength, *, alignment: Int
+    ](idx: Coord, val: SIMD[dtype, width]) {var}:
+        comptime assert (
+            idx.rank == 3
+        ), "the `w_uk` output is [num_heads, seq_len, kv_latent_dim]"
+        comptime assert dtype == .bfloat16, "the staged Q is bfloat16"
+        q_attn_nope.store(idx, cast_saturating[.float8_e4m3fn](val))
+
+    _batched_matmul_gpu[
+        transpose_b=True, pdl_level=PDLLevel.OVERLAP_AT_BEGINNING
+    ](staging_nope, q_nope_t, w_uk, store_q_fp8, ctx)
+
+
 def _mla_gated_w_uv(
     output_t: TileTensor[mut=True, .bfloat16, address_space=.generic, ...],
     raw_output_t: TileTensor[.bfloat16, address_space=.generic, ...],
@@ -5090,13 +5227,43 @@ def mla_decode_branch_bf16[
             DType.bfloat16 if sparse_mla else collection_t.CacheType.dtype
         )
     )
+
+    # An AMD sparse decode over a unit-scale FP8 cache stages Q in FP8. Rather
+    # than fill the BF16 staging and cast it in a second pass, write each part
+    # of Q in FP8 as it is produced: the rope kernel stores its rotated columns
+    # through `out_rope_dtype`, and the `w_uk` projection below stores its
+    # BF16-rounded result through an epilogue with the same saturating cast.
+    # Both round to BF16 exactly as the staging write did, so the FP8 bytes
+    # match the two-pass cast bit for bit.
+    comptime sparse_fp8_cache = (
+        sparse_mla
+        and ctx.target.is_amd_gpu()
+        and collection_t.CacheType.dtype == .float8_e4m3fn
+        and not collection_t.CacheType.quantization_enabled
+    )
+    comptime assert not (sparse_fp8_cache and q_absorbed), (
+        "AMD sparse MLA over an FP8 cache writes Q in FP8 from its rope and"
+        " w_uk producers; an absorbed query has neither"
+    )
+    comptime fold_q_fp8 = sparse_fp8_cache
+    var q_num_elems = seq_len * num_heads * k_cache_dim
+    # With `fold_q_fp8` the producers write the FP8 buffer directly and this
+    # staging is only a shape for the views below, never written or read, so
+    # it is sized to one element.
     var mla_decode_input_buf = ctx.enqueue_create_buffer[
         mla_decode_input_dtype
-    ](seq_len * num_heads * k_cache_dim)
+    ](1 if fold_q_fp8 else q_num_elems)
     var mla_decode_input = TileTensor(
         mla_decode_input_buf,
         row_major(seq_len, Idx[num_heads], Idx[k_cache_dim]),
     )
+
+    comptime q_attn_dtype = (
+        DType.float8_e4m3fn if sparse_fp8_cache else DType.bfloat16
+    )
+    var q_attn_buf = DeviceBuffer[q_attn_dtype].empty(ctx)
+    comptime if fold_q_fp8:
+        q_attn_buf = ctx.enqueue_create_buffer[q_attn_dtype](q_num_elems)
 
     # =========================================================================#
     # QK RoPE and K cache RMSNorm                                              #
@@ -5126,24 +5293,56 @@ def mla_decode_branch_bf16[
         )
     )
 
-    mla_fused_rope_rmsnorm_quantization[
-        dcp_size=dcp_size,
-        dcp_interleave=dcp_interleave,
-        zero_rope=nope_inputs,
-        kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
-    ](
-        mla_decode_input_rope,
-        q_rope,
-        input_row_offsets,
-        freqs_cis,
-        kv_norm_gamma,
-        kv_collection,
-        layer_idx,
-        epsilon,
-        kv_input_fn,
-        ctx,
-        dcp_rank,
-    )
+    comptime if fold_q_fp8:
+        var q_attn = TileTensor(
+            rebind[MutPointer[Scalar[.float8_e4m3fn], MutAnyOrigin]](
+                q_attn_buf.unsafe_ptr()
+            ),
+            row_major(seq_len, Idx[num_heads], Idx[k_cache_dim]),
+        )
+        var q_attn_rope = q_attn[:, :, Idx[kv_latent_dim] :].reshape(
+            Layout(
+                (seq_len, Idx[num_heads], Idx[qk_rope_head_dim]),
+                (Idx[num_heads * k_cache_dim], Idx[k_cache_dim], Idx[1]),
+            )
+        )
+        mla_fused_rope_rmsnorm_quantization[
+            dcp_size=dcp_size,
+            dcp_interleave=dcp_interleave,
+            zero_rope=nope_inputs,
+            kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+        ](
+            q_attn_rope,
+            q_rope,
+            input_row_offsets,
+            freqs_cis,
+            kv_norm_gamma,
+            kv_collection,
+            layer_idx,
+            epsilon,
+            kv_input_fn,
+            ctx,
+            dcp_rank,
+        )
+    else:
+        mla_fused_rope_rmsnorm_quantization[
+            dcp_size=dcp_size,
+            dcp_interleave=dcp_interleave,
+            zero_rope=nope_inputs,
+            kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+        ](
+            mla_decode_input_rope,
+            q_rope,
+            input_row_offsets,
+            freqs_cis,
+            kv_norm_gamma,
+            kv_collection,
+            layer_idx,
+            epsilon,
+            kv_input_fn,
+            ctx,
+            dcp_rank,
+        )
 
     # =========================================================================#
     # Project the non-rope part of each query head to kv_latent_dim            #
@@ -5171,9 +5370,21 @@ def mla_decode_branch_bf16[
     comptime if q_absorbed:
         _copy_latent_q(mla_decode_input_nope, q_nope_t, ctx)
     else:
-        _batched_matmul_gpu[
-            transpose_b=True, pdl_level=PDLLevel.OVERLAP_AT_BEGINNING
-        ](mla_decode_input_nope, q_nope_t, w_uk, ctx)
+        comptime if fold_q_fp8:
+            _mla_q_nope_fp8_w_uk[num_heads, kv_latent_dim, k_cache_dim](
+                mla_decode_input_nope,
+                q_nope_t,
+                w_uk,
+                rebind[MutPointer[Scalar[.float8_e4m3fn], MutAnyOrigin]](
+                    q_attn_buf.unsafe_ptr()
+                ),
+                seq_len,
+                ctx,
+            )
+        else:
+            _batched_matmul_gpu[
+                transpose_b=True, pdl_level=PDLLevel.OVERLAP_AT_BEGINNING
+            ](mla_decode_input_nope, q_nope_t, w_uk, ctx)
 
     # Perform MLA decode. A latent output is the attention's own output, so
     # it needs no staging buffer.
@@ -5189,12 +5400,13 @@ def mla_decode_branch_bf16[
     )
 
     comptime if ctx.target.is_amd_gpu() and sparse_mla:
+        # A unit-scale FP8 leaf is the other arm; a quantized one (NVFP4) has
+        # no sparse row loader here. `sparse_fp8_cache` is computed before the
+        # RoPE call, which writes the FP8 rope columns directly when
+        # `fold_q_fp8` holds.
         comptime assert (
-            LseOutPtrType.is_null
-        ), "AMD sparse MLA decode does not produce the LSE output"
-        comptime assert (
-            collection_t.CacheType.dtype == DType.bfloat16
-        ), "the BF16 AMD sparse MLA arm requires a BF16 latent cache"
+            collection_t.CacheType.dtype == .bfloat16 or sparse_fp8_cache
+        ), "the AMD sparse MLA arm reads a BF16 or unit-scale FP8 latent cache"
         comptime assert (
             AttnSinkPtrType.is_null
         ), "AMD sparse MLA decode does not consume attention sinks"
@@ -5219,9 +5431,31 @@ def mla_decode_branch_bf16[
             var zero_row_buf = ctx.enqueue_create_buffer[
                 type_of(k_cache).dtype
             ](k_cache_dim)
-            _amd_sparse_mla_bf16_rows[num_heads, k_cache_dim, kv_latent_dim](
+            # An FP8 leaf needs FP8 Q: stage the absorbed query with the same
+            # saturating cast the fused store quantizes the cache rows with,
+            # so both operands share the cache's unit scale. A BF16 leaf
+            # consumes the absorbed query in place. With `fold_q_fp8` the rope
+            # and `w_uk` producers already wrote the FP8 buffer directly, so
+            # each rebind names the dtype its own buffer holds: the staging
+            # one when folded, the absorbed query's otherwise.
+            var q_attn_ptr = rebind[
+                MutPointer[Scalar[q_attn_dtype], MutAnyOrigin]
+            ](q_attn_buf.unsafe_ptr())
+            comptime if not sparse_fp8_cache:
+                q_attn_ptr = rebind[
+                    MutPointer[Scalar[q_attn_dtype], MutAnyOrigin]
+                ](mla_decode_input.ptr.unsafe_origin_cast[MutAnyOrigin]())
+            var q_attn_tt = TileTensor(
+                q_attn_ptr,
+                row_major(seq_len, Idx[num_heads], Idx[k_cache_dim]),
+            )
+            _amd_sparse_mla_bf16_rows[
+                num_heads,
+                k_cache_dim,
+                kv_latent_dim,
+            ](
                 raw_output,
-                mla_decode_input,
+                q_attn_tt,
                 k_cache,
                 indices,
                 topk_lengths_ptr,
@@ -5232,7 +5466,10 @@ def mla_decode_branch_bf16[
                 scale,
                 ctx,
                 scalar_args_buf,
+                lse_out,
+                split_len_bound,
             )
+            _ = q_attn_buf^
             _ = compact_buf^
             _ = valid_lengths_buf^
             _ = zero_row_buf^

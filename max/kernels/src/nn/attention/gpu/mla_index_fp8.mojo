@@ -1458,8 +1458,8 @@ def mla_indexer_ragged_float8_paged_cp[
     `cp_merge_topk`. A token in the group's top-k is in its owner's local
     top-k, so that merge is exact up to ties.
 
-    Requires the SM100 FP8 scorer and `kpool == 1`. With `cp_size == 1` it is
-    `mla_indexer_ragged_float8_paged` plus the scores.
+    Requires the SM100 or gfx950 MFMA FP8 scorer, and `kpool == 1`. With
+    `cp_size == 1` it is `mla_indexer_ragged_float8_paged` plus the scores.
 
     Parameters:
         oi_layout: Layout of the logical index output.
@@ -2129,10 +2129,13 @@ def _mla_indexer_paged_impl[
         " gfx950 tensor-core scorers; the scalar fallback walks token rows"
     )
     comptime assert not emit_scores or (
-        use_sm100_scorer and not FP4 and kpool == 1 and not H.enabled
+        (use_sm100_scorer or use_amd_scorer)
+        and not FP4
+        and kpool == 1
+        and not H.enabled
     ), (
-        "the scored and context-parallel indexer runs on the SM100 FP8 scorer"
-        " only, unpooled and without a score hook"
+        "the scored and context-parallel indexer runs on the SM100 or gfx950"
+        " FP8 scorer only, unpooled and without a score hook"
     )
     comptime assert (
         cp_size == 1 or emit_scores
@@ -2259,6 +2262,8 @@ def _mla_indexer_paged_impl[
                 causal=mask_str == MaskName.CAUSAL.name,
                 kpool=kpool,
                 pool_row_tokens=pool_row_tokens,
+                cp_size=cp_size,
+                cp_interleave=cp_interleave,
             ](
                 scores_tile_f32,
                 q,
@@ -2271,6 +2276,7 @@ def _mla_indexer_paged_impl[
                 max_num_keys,
                 ctx,
                 chunk_begin,
+                cp_rank,
             )
         elif use_sm100_scorer:
             # The split `(block, row_in_block)` descriptor: folding the block

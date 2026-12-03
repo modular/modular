@@ -180,7 +180,10 @@ from nn.attention.gpu.nvidia.sm100.attention_utils import (
     store_global_pred,
 )
 from nn.attention.mha_operand import MHAOperand
-from kv_cache.context_parallel import ContextParallelLayout
+
+# Re-exported: `CPRankPtr` lives beside `ContextParallelLayout` so the merge
+# kernel (`cp_merge_topk`) can take it without importing this NVIDIA-only file.
+from kv_cache.context_parallel import ContextParallelLayout, CPRankPtr
 from kv_cache.types import flat_scale_window, scale_align_elems
 from nn.attention.gpu.nvidia.sm100.attention import SM100_RESERVED_SMEM_BYTES
 
@@ -1063,14 +1066,6 @@ struct _Item(TrivialRegisterPassable):
     var num_keys: Int32
     var tile_begin: Int32
     var n_tiles: Int32
-
-
-comptime CPRankPtr = ImmPointer[Int32, ImmUntrackedOrigin]
-"""Device pointer to a context-parallel rank, one `int32`.
-
-Kernels take it as an argument, so its origin is untracked; host entry points
-take an `ImmPointer[Int32, _]` and convert it once.
-"""
 
 
 @inline(.always)
