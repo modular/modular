@@ -7,7 +7,7 @@ load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain", "use_c
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_mojo//mojo:providers.bzl", "MojoInfo")
-load("@rules_mojo//mojo/private:utils.bzl", "collect_mojoinfo")  # buildifier: disable=bzl-visibility
+load("@rules_mojo//mojo/private:utils.bzl", "collect_mojoinfo", "resolve_env")  # buildifier: disable=bzl-visibility
 load("@rules_python//python:py_info.bzl", "PyInfo")
 
 def _extract_linker_variables(ctx):
@@ -81,8 +81,8 @@ def _mojo_test_environment_implementation(ctx):
 
     # The driver plugins Mojo tests get from the toolchain, so Python tests on
     # the same platform load the same ones.
-    driver_plugins = getattr(toolchain, "runtime_env", {}).get("MODULAR_DRIVER_PLUGINS", "")
-    driver_plugin_runfiles = ctx.runfiles(files = getattr(toolchain, "extra_runfiles", []))
+    driver_plugins = resolve_env(mojo_toolchain.preprocessed_runtime_env, is_runtime = True).get("MODULAR_DRIVER_PLUGINS", "")
+    driver_plugin_runfiles = ctx.runfiles(files = mojo_toolchain.extra_runfiles)
 
     dep_import_paths, transitive_mojodeps, data_ccdeps = collect_mojoinfo(ctx.attr.data)
     if not transitive_mojodeps:
