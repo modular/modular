@@ -27,6 +27,7 @@
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoParser/DeclResolver.h"
 #include "Support/Compiler/OperationUtils.h"
@@ -142,7 +143,9 @@ static FnOp createFunction(
       argListAttrs.getContext(), numImplicitOriginDecls,
       getOriginsAccessibleByParams(paramListAttrs, params, shared,
                                    /*captureOrigins=*/nullptr),
-      /*definesInteriorOrigins=*/false, nestedOriginAccess);
+      typeMentionsInteriorOrigins(adjustedResultType,
+                                  shared.cachedOriginFinder),
+      nestedOriginAccess);
   FunctionType functionType =
       builder.getFunctionType(adjustedArgTypes, {adjustedResultType});
   Location location = shared.translateLocation(loc);

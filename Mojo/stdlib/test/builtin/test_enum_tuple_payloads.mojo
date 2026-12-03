@@ -142,5 +142,17 @@ def test_enum_value_case() raises:
     assert_equal(String(materialize[value]()), "ValueCase.empty")
 
 
+__union Number(ImplicitlyCopyable):
+    case empty()
+    case payload(Int)
+
+
+def test_union_guard_case() raises:
+    var subject = Number.payload(6)
+    guard case .payload(payload) = subject else:
+        raise Error("expected a payload")
+    assert_equal(payload, 6)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

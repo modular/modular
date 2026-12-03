@@ -708,20 +708,18 @@ struct Optional[T: AnyType](
     @inline(.always)
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
+    ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]:
         """Return a reference to the `some` payload.
 
         Only valid when the discriminant is `1` (`some`).
         """
-        # TODO: Return `Self._InteriorOrigin[origin_of(self)]` like `value()`
-        # once `EnumLike` payload accessors can vend interior origins.
         comptime assert id != 0, "cannot get payload for the none case"
         return rebind[TypeList[Trait=AnyType, Self._enum_case_types]()[id]](
-            self._value._unsafe_ptr[Tuple[Self.T]]().unsafe_origin_cast[
-                origin_of(self)
-            ]()[]
+            self._value._unsafe_ptr[
+                Tuple[Self.T]
+            ]()._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
         )
 
     @inline(.always)
@@ -1482,18 +1480,18 @@ struct OptionalReg[T: TrivialRegisterPassable](
     @inline(.always)
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
+    ](ref self) -> ref[origin_of(self)._get_owned_interior["value"]] TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]:
         """Return a reference to the `some` payload.
 
         Only valid when the discriminant is `1` (`some`).
         """
         comptime assert id != 0, "cannot get payload for the none case"
         return rebind[TypeList[Trait=AnyType, Self._enum_case_types]()[id]](
-            self._value._unsafe_payload_ptr[Self.T]().unsafe_origin_cast[
-                origin_of(self)
-            ]()[]
+            self._value._unsafe_payload_ptr[
+                Self.T
+            ]()._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
         )
 
     def or_else(var self, var default: Self.T) -> Self.T:

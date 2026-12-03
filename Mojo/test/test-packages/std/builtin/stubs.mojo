@@ -129,6 +129,8 @@ struct Origin[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //](
         ]
     ]()
 
+    comptime _subtree = Self.subtree
+
 
 trait Iterable:
     comptime IteratorType[
@@ -995,12 +997,13 @@ trait EnumLike:
     def _get_enum_discriminant(self) -> Int:
         ...
 
-    # FIXME: Use an interior origin.
     # Return type uses TypeList directly (not `_enum_elt_type_for_case`) to
     # avoid a recursive alias cycle when specializing this method.
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Self._enum_case_types]()[id]:
+    ](ref self) -> ref[origin_of(self)._subtree] TypeList[
+        Self._enum_case_types
+    ]()[id]:
         ...
 
 
@@ -1852,7 +1855,9 @@ struct Optional[T: Movable](
 
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Self._enum_case_types]()[id]:
+    ](ref self) -> ref[origin_of(self)._get_owned_interior["value"]] TypeList[
+        Self._enum_case_types
+    ]()[id]:
         comptime assert id != 0, "cannot get payload for the none case"
         while True:
             pass

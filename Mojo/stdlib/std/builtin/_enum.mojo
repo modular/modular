@@ -372,7 +372,13 @@ trait __Union(EnumLike):
     @inline(.always)
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        return self.__get_enum_storage().payload_ptr[id]()[]
+    ](ref self) -> ref[
+        origin_of(self)._get_owned_interior["untagged_union"]
+    ] TypeList[Trait=AnyType, Self._enum_case_types]()[id]:
+        return (
+            self.__get_enum_storage()
+            .payload_ptr[id]()
+            ._get_ref_with_unsafe_interior_origin[
+                "untagged_union", origin_of(self)
+            ]()
+        )

@@ -49,6 +49,15 @@ static void collectInteriorOriginsDefinedByType(
   }
 }
 
+bool LIT::typeMentionsInteriorOrigins(Type type,
+                                      CachedOriginFinder &originFinder) {
+  return llvm::any_of(originFinder.findOriginsIn({type}), [](TypedAttr origin) {
+    bool mentions = false;
+    forEachInteriorOrigin(origin, [&](InteriorOriginAttr) { mentions = true; });
+    return mentions;
+  });
+}
+
 // Strip sugar that does not affect whether two access paths overlap.
 static TypedAttr normalizeAccessOrigin(TypedAttr origin) {
   auto result = OriginMutCastAttr::strip(getCanonicalAttr(origin));
@@ -886,6 +895,14 @@ void OperationEffects::analyzeCallOp(Operation &op) {
 
   // If the result of this function is defining an interior origin, then we
   // need to mark the interior origins live.
+  //
+  // TODO: This marks every interior origin in the call's result type live,
+  // including one a type parameter brings in. For example, `List.__getitem__`
+  // returns `ref[Self._InteriorOrigin[origin_of(self)]] Self.T`; when `Self.T`
+  // is a `Span` into another list, the call also marks that list's interior
+  // origin live, though `__getitem__` does not define it. Recording which
+  // interior origins the callee's declared result type names, instead of a
+  // flag, would avoid that.
   if (signature.getDefinesInteriorOrigins())
     collectInteriorOriginsDefinedByType(userResultType, originFinder,
                                         interiorOriginsDefined);
