@@ -4028,7 +4028,8 @@ def _scale_down_bits[
     # Subnormal result: shift the full significand right and round to
     # nearest even; a carry into bit mantissa_width encodes the minimum
     # normal correctly. Shifts past mantissa_width + 1 round to zero.
-    var s = min(TInt(1) - new_e, TInt(mantissa_width + 2))
+    # Clamp below too: the compile-time interpreter rejects negative shifts.
+    var s = (TInt(1) - new_e).clamp(TInt(1), TInt(mantissa_width + 2))
     var sig = (mag & mantissa_mask) | TInt(1 << mantissa_width)
     var q = sig >> s
     var rem = sig & ((TInt(1) << s) - 1)
