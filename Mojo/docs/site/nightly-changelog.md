@@ -965,3 +965,7 @@ Most code that no longer compiles matches one of these patterns:
 - Fixed the lifetime checker to now invalidate uses of an interior reference
   after its owner was mutated through a type holding the origin as a parameter.
   This includes closures which capture `mut` data.
+
+- Fixed `sinh()` and `cosh()` returning NaN or infinity for large finite
+  inputs, and improved their accuracy for `float16`, `bfloat16`, `float32`,
+  and `float64` inputs.
