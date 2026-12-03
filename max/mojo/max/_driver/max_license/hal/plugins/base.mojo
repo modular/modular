@@ -13,8 +13,12 @@
 from . import *
 
 
-struct RawPluginBase[required: Bool = True](RawPluginComponent):
-    # Resolved function pointers.
+struct RawPluginBase[required: Bool = True](HALSymbolGroup):
+    """The required `core` group: every plugin exports all of it."""
+
+    comptime manifest_group = "core"
+    comptime manifest_required = True
+
     var status_message: HALFunction[
         "M_driver_status_message",
         def(
@@ -371,6 +375,18 @@ struct RawPluginBase[required: Bool = True](RawPluginComponent):
         "M_driver_function_unload",
         def(
             context: ContextHandle, function: FunctionHandle
+        ) thin abi("C") -> PluginResultCode,
+        required=Self.required,
+    ]
+    var function_property: HALFunction[
+        "M_driver_function_property",
+        def[
+            value_origin: MutOrigin
+        ](
+            context: ContextHandle,
+            function: FunctionHandle,
+            property_name: CStringSpan[_],
+            value: OpaquePointer[value_origin],
         ) thin abi("C") -> PluginResultCode,
         required=Self.required,
     ]

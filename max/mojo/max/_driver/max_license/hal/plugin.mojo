@@ -857,6 +857,33 @@ struct RawDriver(Movable):
                 ),
             )
 
+    def get_optional_function_property[
+        name: StringLiteral, T: TrivialRegisterPassable
+    ](
+        self, context: ContextHandle, function: FunctionHandle
+    ) raises HALError -> OptionalReg[T]:
+        """Queries a property of a loaded function, returning None when the
+        plugin does not expose it (`UNKNOWN_PROPERTY_NAME`). Any other failure
+        raises."""
+        var value = MaybeUninit[T]()
+        var status = self._raw.base.function_property.get()(
+            context,
+            function,
+            name.as_c_string_span(),
+            OutParam[T](to=value).unsafe_bitcast[NoneType](),
+        )
+        if status == STATUS_UNKNOWN_PROPERTY_NAME:
+            return OptionalReg[T]()
+        if status != STATUS_SUCCESS:
+            var err = self.get_status_message(status)
+            raise HALError(
+                err.status,
+                message=String(
+                    t"failed to get function property '{name}': {err.message}"
+                ),
+            )
+        return OptionalReg[T](value.unsafe_assume_init())
+
     def function_occupancy_max_active_blocks(
         self,
         context: ContextHandle,

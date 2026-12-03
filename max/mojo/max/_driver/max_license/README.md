@@ -295,6 +295,13 @@ device enumeration and context creation, needs no extra ceremony: every plugin
 supports it, and its exported symbols form a base table with the declared
 function prototypes. A shared conformance test suite runs against every plugin.
 
+`SDK/include/HAL/M_driver_hal_symbols.inc` lists every entry point, sorted into
+capability groups. Every plugin exports the whole `core` group. A plugin
+exports an optional group, such as peer access or completion flags, in full or
+not at all, and loads either way. On the Mojo side each group is one
+`HALSymbolGroup` struct (`RawPluginBase` for `core`), and a test fails when a
+struct and its manifest group list different symbols.
+
 ### Plugin hooks
 
 Plugin hooks are compile-time Mojo implementations of behavior specific to a

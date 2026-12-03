@@ -830,6 +830,19 @@ struct Context[target: CompilationTarget](
     def unload_function(self, func: FunctionHandle) raises HALError:
         self._core[]._raw[].unload_function(self._core[]._handle, func)
 
+    def function_native_handle(
+        self, func: FunctionHandle
+    ) raises HALError -> OptionalReg[UInt64]:
+        """Returns the driver-level module handle `func` was loaded from (for
+        example a `CUmodule`), or None when the plugin exposes none."""
+        return (
+            self._core[]
+            ._raw[]
+            .get_optional_function_property["native_handle", UInt64](
+                self._core[]._handle, func
+            )
+        )
+
     def function_occupancy_max_active_blocks(
         self,
         func: FunctionHandle,

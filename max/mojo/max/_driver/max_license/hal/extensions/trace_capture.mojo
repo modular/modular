@@ -17,15 +17,18 @@ from ..plugin import RawDriver
 from ..plugins import (
     ContextHandle,
     HALFunction,
+    HALSymbolGroup,
     PluginResultCode,
-    RawPluginComponent,
 )
 from ..status import STATUS_SUCCESS, HALError
 from .traits import TraceCaptureV1
 
 
-struct RawPluginTraceCapture(RawPluginComponent, TraceCaptureV1):
+struct RawPluginTraceCapture(HALSymbolGroup, TraceCaptureV1):
     """Trace-capture entry points of `M_driver_trace_capture.h`."""
+
+    comptime manifest_group = "trace_capture"
+    comptime manifest_required = False
 
     var trace_capture_start: HALFunction[
         "M_driver_trace_capture_start",

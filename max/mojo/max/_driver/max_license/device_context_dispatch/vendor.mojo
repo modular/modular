@@ -38,7 +38,9 @@ from max.gpu.host._legacy._nvidia_cuda import (
 )
 from std.memory.pointer import unsafe_cast
 from max.gpu.host._vendor_handles import (
+    _CUmod_st,
     _CUstream_st,
+    _ihipModule_t,
     _ihipStream_t,
     CUcontext,
     CUmodule,
@@ -100,14 +102,16 @@ def CUDA_MODULE(func: DeviceFunction) raises -> CUmodule:
         The native `CUmodule`.
 
     Raises:
-        If the function is not a CUDA function.
+        If the function is not a CUDA function, or its plugin exposes no
+            module handle.
     """
     comptime if use_legacy_backend():
         return rebind_var[CUmodule](_legacy_CUDA_MODULE(func._impl))
     else:
-        raise Error(
-            "CUmodule access is not wired for the HAL DeviceContext; the plugin"
-            " exposes it via M_DRIVER_FUNCTION_PROPERTY_NATIVE_HANDLE"
+        # The CUDA plugin answers the function's `"native_handle"` property
+        # with the module (`Target/lib/CUDA/M_driver_function.cpp`).
+        return Pointer[_CUmod_st, MutUntrackedOrigin](
+            unsafe_from_address=_hal_native_module(func, "cuda")
         )
 
 
@@ -159,12 +163,28 @@ def HIP_MODULE(func: DeviceFunction) raises -> hipModule_t:
         The native `hipModule_t`.
 
     Raises:
-        If the function is not a HIP function.
+        If the function is not a HIP function, or its plugin exposes no
+            module handle. The HIP plugin exposes none.
     """
     comptime if use_legacy_backend():
         return rebind_var[hipModule_t](_legacy_HIP_MODULE(func._impl))
     else:
-        raise Error(
-            "hipModule_t access is not wired for the HAL DeviceContext; the HIP"
-            " plugin does not answer M_DRIVER_FUNCTION_PROPERTY_NATIVE_HANDLE"
+        return Pointer[_ihipModule_t, MutUntrackedOrigin](
+            unsafe_from_address=_hal_native_module(func, "hip")
         )
+
+
+def _hal_native_module(func: DeviceFunction, api: StaticString) raises -> Int:
+    """Returns the address of the module the HAL plugin loaded `func` from."""
+    comptime guard not use_legacy_backend() else:
+        raise Error("the legacy DeviceContext has no HAL plugin")
+
+    var func_api = func._impl._ctx.api()
+    if func_api != api:
+        raise Error(t"expected a {api} function, got a {func_api} function")
+    ref inner = func._impl._inner[]
+    if case .some(handle) = inner._context[].function_native_handle(
+        inner._func_handle
+    ):
+        return Int(handle)
+    raise Error("this device's plugin exposes no native module handle")
