@@ -1380,6 +1380,7 @@ struct PagedRowIndices[
         smem_BN: Int = Self.BN,
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
         num_iters: Int = -1,
+        oob_fill_pages: Bool = False,
         fold_chunks: Int = 1,
         row_major: Bool = False,
     ](
@@ -1432,7 +1433,8 @@ struct PagedRowIndices[
         form with `num_iters=_p_k` so the actual TMA issues always
         emit as a straight-line, fully static unroll of exactly
         `k_num_valid_pages` issues. Callers must guarantee
-        `1 <= k_num_valid_pages <= k_pages_per_cta`.
+        `1 <= k_num_valid_pages <= k_pages_per_cta`, or
+        `0 <= k_num_valid_pages` when `oob_fill_pages` is set.
 
         `num_iters` is an internal dispatch knob: `-1` (default) means
         "unroll `k_pages_per_cta` iterations"; any other value fully
@@ -1460,6 +1462,12 @@ struct PagedRowIndices[
             num_iters: Internal dispatch knob controlling the unrolled
                 iteration count; `-1` means unroll all `k_pages_per_cta`
                 entries (defaults to `-1`).
+            oob_fill_pages: When `True` with `needs_partial`, also issue
+                out-of-bounds (zero-filling) TMAs for the page slots past
+                `k_num_valid_pages`, so the copy always delivers the full
+                per-CTA byte count. Callers that set it must expect the full
+                byte count, and may then pass `k_num_valid_pages == 0`
+                (defaults to `False`).
             fold_chunks: Depth-chunk fold factor; `1` emits a per-chunk loop,
                 `>= 2` folds all depth chunks into one rank-4 TMA (defaults to
                 `1`).
@@ -1486,6 +1494,7 @@ struct PagedRowIndices[
             smem_BN=smem_BN,
             eviction_policy=eviction_policy,
             num_iters=num_iters,
+            oob_fill_pages=oob_fill_pages,
             fold_chunks=fold_chunks,
             row_major=row_major,
         ](

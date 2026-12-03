@@ -997,6 +997,8 @@ _FILECHECK_TESTS = [
             # MLA decode fold at M > 64: needs //max:kv_cache; declared
             # explicitly below (MI355 + B200).
             "test_mla_decode_fold.mojo",
+            # Plain and slow-peer builds, declared explicitly below.
+            "attention/test_mha_sm100_d512_pair_cta_k_tail.mojo",
             # Host-only heuristic pins; declared explicitly below at
             # size = "small" so they don't hold a large GPU slot.
             "test_mla_decode_partition_policy_amd.mojo",
@@ -1160,6 +1162,48 @@ mojo_test(
         "@mojo//:std",
     ],
 )
+
+# SM100 depth=512 pair-CTA K ring hand-off on a partial last tile (spec-decode
+# verify shapes, Gemma 4 31B geometry). The `_slow_peer` build delays the peer
+# CTA's load warp before the last tile; before the fix it deadlocked, so the
+# medium size's 300 s timeout keeps a regression from hanging CI. B200-only.
+[
+    mojo_test(
+        name = "attention/test_mha_sm100_d512_pair_cta_k_tail{}.mojo.test".format(suffix),
+        # medium: a 300 s timeout, so a regression fails instead of hanging.
+        size = "medium",
+        srcs = ["attention/test_mha_sm100_d512_pair_cta_k_tail.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        enable_assertions = True,
+        exec_properties = {
+            "test.resources:gpu-memory": "2",
+        },
+        main = "attention/test_mha_sm100_d512_pair_cta_k_tail.mojo",
+        tags = ["gpu"],
+        target_compatible_with = ["//:has_gpu"] + select({
+            "//:b200_gpu": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+        deps = [
+            "//max:internal_utils",
+            "//max:kv_cache",
+            "//max:linalg",
+            "//max:nn",
+            "//max:testdata",
+            "@mojo//:std",
+        ],
+    )
+    for suffix, copts in [
+        ("", []),
+        (
+            "_slow_peer",
+            [
+                "-D",
+                "D512_PEER_LAST_TILE_DELAY_NS=200000",
+            ],
+        ),
+    ]
+]
 
 # SM100 FA4 WS BM=32 `fuse_gqa` for groups 9 and 6 (which do not divide
 # MMA_M=32): poisons shared memory before each launch and checks the fused output
