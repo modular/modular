@@ -59,6 +59,8 @@ from max._driver.max_license.hal.extensions.traits import (
     HALExtensions,
 )
 from max._driver.max_license.hal._plugin._trait import (
+    DefaultHalLauncher,
+    HalLauncher,
     DefaultHalPluginHooks,
     HalPluginHooks,
 )
@@ -140,6 +142,9 @@ trait MaxPluginHooks:
 
     comptime ExecutionConfigType: ExecutionConfig = CPUExecutionConfiguration
     """The type of execution configuration a launch on this target takes."""
+
+    comptime Launcher: HalLauncher = DefaultHalLauncher
+    """Launches every typed launch once its arguments are packed."""
 
     @staticmethod
     def enqueue_function_fn[

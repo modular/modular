@@ -34,12 +34,9 @@ from max.gpu.host import ExecutionConfig, GridBlockExecutionConfig
 trait HalPluginHooks:
     """Compile-time hook interface for pluggable HAL behavior."""
 
-    comptime Launcher: HalLauncher = DefaultHalLauncher
-    """Launches every typed launch once its arguments are packed."""
-
     comptime ArgPacker: HalArgPacker = DenseArgPacker
     """Packs a launch's arguments into the slots the plugin's runtime reads,
-    before the `Launcher` launches them."""
+    before the MAX plugin's `Launcher` launches them."""
 
 
 trait HalLauncher:

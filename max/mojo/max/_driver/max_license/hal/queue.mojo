@@ -300,7 +300,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         var packed = Self.MaxPlugin.HalHooks.ArgPacker.pack[
             Wrapper, declared_arg_types
         ](self._context[], *args, host_args=host_args)
-        Self.MaxPlugin.HalHooks.Launcher.enqueue(
+        Self.MaxPlugin.Launcher.enqueue(
             self,
             func,
             packed,
