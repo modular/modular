@@ -616,7 +616,7 @@ struct SHMEMContext[tcp: Bool = False](ImplicitlyCopyable):
                 "Warning: cooperative launch not supported on at least one PE;"
                 " GPU-side synchronization may cause hang"
             )
-        gpu_kernel._call_with_pack_checked(
+        gpu_kernel._call_with_pack_checked_stream(
             self._priority_stream,
             *args,
             grid_dim=Dim(grid_x, grid_y, grid_z),

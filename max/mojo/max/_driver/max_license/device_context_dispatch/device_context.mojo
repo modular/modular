@@ -36,7 +36,7 @@ from std.reflection import (
 )
 from std.memory.unsafe import bitcast
 from std.sys import bit_width_of, size_of
-from std.sys.info import CompilationTarget, _TargetType
+from std.sys.info import CompilationTarget
 
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
@@ -44,7 +44,6 @@ from max._driver.max_license.device_context_dispatch.backend_selection import (
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
-    _DispatchEnqueuer,
 )
 from ._hal_launch import (
     _hal_enqueue_external,
@@ -448,7 +447,7 @@ struct _HALDeviceContext[target: CompilationTarget](
 
 
 struct DeviceContext[target: CompilationTarget = default_accelerator()](
-    ImplicitlyCopyable, RegisterPassable, _DispatchEnqueuer
+    ImplicitlyCopyable, RegisterPassable
 ):
     """Represents a single stream of execution on a particular accelerator
     (GPU).
@@ -485,9 +484,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     comptime _Legacy = LegacyDeviceContext[Self.target]
     comptime _HAL = _HALDeviceContext[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
-
-    comptime _enqueuer_target_mlir_value: _TargetType = Self.target._mlir_value
-    comptime enqueuer_target = Self.target
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
     """The MAX plugin selected for this context's target."""
@@ -922,24 +918,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             return self._impl._handle
         else:
             return None
-
-    # ===-------------------------------------------------------------------===#
-    # Function enqueuer
-    # ===-------------------------------------------------------------------===#
-
-    comptime _LegacyEnqueuer = Self._Legacy
-
-    def _legacy_enqueuer(self) -> Self._LegacyEnqueuer:
-        comptime assert (
-            use_legacy_backend()
-        ), "this context is not on the legacy backend"
-        return self._impl
-
-    def _hal_stream(self) -> ArcPointer[Stream[Self.target]]:
-        comptime assert (
-            not use_legacy_backend()
-        ), "this context is not on the HAL backend"
-        return self._impl._stream
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders

@@ -30,7 +30,7 @@ from std.memory import ArcPointer, Pointer
 from std.builtin.rebind import downcast
 from std.reflection import SourceLocation, reflect
 from std.sys import get_defined_bool, size_of
-from std.sys.info import CompilationTarget, _TargetType
+from std.sys.info import CompilationTarget
 
 from max._driver.max_license.hal.execution_config import (
     GPUExecutionConfiguration,
@@ -53,6 +53,7 @@ from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
 )
 from .device_context import use_legacy_backend
+from .host_types import DeviceStream
 from max.gpu.host._launch_args import (
     DenseArgs,
     DeviceFunctionWrapper,
@@ -61,7 +62,6 @@ from max.gpu.host._launch_args import (
 from max.gpu.host._legacy.device_context import (
     LegacyDeviceExternalFunction,
     LegacyDeviceFunction,
-    _FunctionEnqueuer,
 )
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.dim import Dim
@@ -104,30 +104,6 @@ def _check_exec_config_launch_support[
     check_config_fields_launchable[
         ExecutionConfigType, "HAL DeviceContext.enqueue_function"
     ]()
-
-
-trait _DispatchEnqueuer:
-    """A context or stream that can launch a compiled function.
-
-    Names the backend's own enqueuer for each backend, so a wrapper can hand the
-    launch to the backend that is linked.
-    """
-
-    comptime _enqueuer_target_mlir_value: _TargetType
-
-    comptime enqueuer_target = CompilationTarget[
-        _mlir_value=Self._enqueuer_target_mlir_value
-    ]()
-
-    comptime _LegacyEnqueuer: _FunctionEnqueuer & Deinitable
-
-    def _legacy_enqueuer(self) -> Self._LegacyEnqueuer:
-        ...
-
-    def _hal_stream(
-        self,
-    ) -> ArcPointer[Stream[Self.enqueuer_target]]:
-        ...
 
 
 @fieldwise_init
@@ -333,10 +309,9 @@ struct DeviceFunction[
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
         *Ts: DevicePassable,
-        ContextT: _DispatchEnqueuer,
     ](
         imm self,
-        ctx: ContextT,
+        ctx: DeviceContext[Self.target],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
@@ -350,7 +325,7 @@ struct DeviceFunction[
         """Encodes `args`, passes `host_args` by host layout, and launches.
 
         Args:
-            ctx: The context or stream to launch on.
+            ctx: The context to launch on.
             args: The device arguments.
             host_args: The host-only arguments.
             grid_dim: The grid dimensions.
@@ -366,7 +341,7 @@ struct DeviceFunction[
         """
         comptime if use_legacy_backend():
             self._impl._call_with_pack_checked(
-                ctx._legacy_enqueuer(),
+                ctx._impl,
                 *args,
                 host_args=host_args,
                 grid_dim=grid_dim,
@@ -378,19 +353,72 @@ struct DeviceFunction[
                 location=location,
             )
         else:
-            # Note: This is the one place where we still need to use
-            #   `_DispatchEnqueuer`, but can't easily tell the compiler that
-            #   the trait target and `Self.target` need to match.
-            comptime assert type_of(ContextT.enqueuer_target) == type_of(
-                Self.target
-            )
-            var enqueuer_stream0: ArcPointer[_] = ctx._hal_stream()
-            var enqueuer_stream: ArcPointer[Stream[Self.target]] = rebind_var[
-                ArcPointer[Stream[Self.target]]
-            ](enqueuer_stream0^)
-
             self._call_with_pack_checked_hal(
-                enqueuer_stream,
+                ctx._impl._stream,
+                *args,
+                host_args=host_args,
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+                location=location,
+            )
+
+    @doc_hidden
+    @inline(.always)
+    def _call_with_pack_checked_stream[
+        HostArgs: TypeList[Trait=RegisterPassable, ...],
+        //,
+        *Ts: DevicePassable,
+    ](
+        imm self,
+        stream: DeviceStream[Self.target],
+        *args: *Ts,
+        host_args: Tuple[*HostArgs] = (),
+        grid_dim: Dim,
+        block_dim: Dim,
+        cluster_dim: OptionalReg[Dim] = None,
+        shared_mem_bytes: OptionalReg[Int] = None,
+        var attributes: List[LaunchAttribute] = [],
+        var constant_memory: List[ConstantMemoryMapping] = [],
+        location: Optional[SourceLocation] = None,
+    ) raises:
+        """Encodes `args`, passes `host_args` by host layout, and launches on
+        a stream.
+
+        Args:
+            stream: The stream to launch on.
+            args: The device arguments.
+            host_args: The host-only arguments.
+            grid_dim: The grid dimensions.
+            block_dim: The block dimensions.
+            cluster_dim: The cluster dimensions.
+            shared_mem_bytes: The dynamic shared memory in bytes.
+            attributes: The launch attributes.
+            constant_memory: The constant memory mappings.
+            location: The source location of the call.
+
+        Raises:
+            If the launch fails.
+        """
+        comptime if use_legacy_backend():
+            self._impl._call_with_pack_checked(
+                stream._impl,
+                *args,
+                host_args=host_args,
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+                location=location,
+            )
+        else:
+            self._call_with_pack_checked_hal(
+                stream._impl._stream,
                 *args,
                 host_args=host_args,
                 grid_dim=grid_dim,

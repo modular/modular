@@ -24,7 +24,7 @@ from std.format import Writer
 from std.memory import ArcPointer
 from std.os import abort
 from std.reflection import SourceLocation, call_location
-from std.sys.info import CompilationTarget, _TargetType
+from std.sys.info import CompilationTarget
 
 from max._driver.max_license.hal import Event, Stream
 from max._driver.max_license.hal.extensions.completion_flag import FlagCondition
@@ -64,7 +64,6 @@ from max.gpu.host.launch_config import (
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
-    _DispatchEnqueuer,
 )
 from ._hal_launch import (
     _hal_enqueue_external,
@@ -99,7 +98,7 @@ struct _HALDeviceStream[target: CompilationTarget = default_accelerator()](
 
 
 struct DeviceStream[target: CompilationTarget = default_accelerator()](
-    ImplicitlyCopyable, _DispatchEnqueuer
+    ImplicitlyCopyable
 ):
     """A single stream of execution within a `DeviceContext`, for asynchronous
     GPU operations.
@@ -137,9 +136,6 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
     comptime _Legacy = LegacyDeviceStream
     comptime _HAL = _HALDeviceStream[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
-
-    comptime _enqueuer_target_mlir_value: _TargetType = Self.target._mlir_value
-    comptime enqueuer_target = Self.target
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -198,24 +194,6 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             not use_legacy_backend()
         ), "unwrap_hal is only available in a HAL DeviceContext build"
         return self._impl
-
-    # ===-------------------------------------------------------------------===#
-    # Function enqueuer
-    # ===-------------------------------------------------------------------===#
-
-    comptime _LegacyEnqueuer = LegacyDeviceStream
-
-    def _legacy_enqueuer(self) -> Self._LegacyEnqueuer:
-        comptime assert (
-            use_legacy_backend()
-        ), "this stream is not on the legacy backend"
-        return self._impl
-
-    def _hal_stream(self) -> ArcPointer[Stream[Self.target]]:
-        comptime assert (
-            not use_legacy_backend()
-        ), "this stream is not on the HAL backend"
-        return self._impl._stream
 
     def _native_stream[
         origin: Origin, //
