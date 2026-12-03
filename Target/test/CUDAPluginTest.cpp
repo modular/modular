@@ -106,6 +106,12 @@ $L__BB0_2:
 }
 )PTX";
 
+TEST_F(DriverPluginTest, OptionalGroups) {
+  EXPECT_TRUE(memory_async_group.present());
+  EXPECT_TRUE(occupancy_group.present());
+  EXPECT_TRUE(tensor_map_group.present());
+}
+
 TEST_F(DriverPluginTest, CustomStatusMessage) {
   char errorMessage[1024];
   ASSERT_EQ(M_DRIVER_STATUS_SUCCESS,

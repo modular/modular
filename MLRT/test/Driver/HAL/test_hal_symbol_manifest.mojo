@@ -29,11 +29,24 @@ from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlagAddress,
     RawPluginCompletionFlagReset,
 )
+from max._driver.max_license.hal.extensions.cpu import CPUHALExtensions
+from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
+from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
+from max._driver.max_license.hal.extensions.memory_async import (
+    RawPluginMemoryAsync,
+)
+from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
+from max._driver.max_license.hal.extensions.occupancy import RawPluginOccupancy
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
 )
+from max._driver.max_license.hal.extensions.tensor_map import RawPluginTensorMap
 from max._driver.max_license.hal.extensions.trace_capture import (
     RawPluginTraceCapture,
+)
+from max._driver.max_license.hal.extensions.traits import (
+    SupportsOccupancyV1,
+    SupportsTensorMapV1,
 )
 from max._driver.max_license.hal.plugins import (
     M_DRIVER_INTERFACE_VERSION_MAJOR,
@@ -68,6 +81,9 @@ def _bound_entries() -> Set[String]:
     """Returns the entries of `_manifest_entries` for the Mojo bindings."""
     var entries = Set[String]()
     _add_bindings[RawPluginBase[]](entries)
+    _add_bindings[RawPluginMemoryAsync](entries)
+    _add_bindings[RawPluginOccupancy](entries)
+    _add_bindings[RawPluginTensorMap](entries)
     _add_bindings[RawPluginPeerAccess](entries)
     _add_bindings[RawPluginCompletionFlag](entries)
     _add_bindings[RawPluginCompletionFlagReset](entries)
@@ -233,6 +249,20 @@ def test_mojo_interface_version_matches_header() raises:
         M_DRIVER_INTERFACE_VERSION_PATCH,
         _header_version("M_DRIVER_INTERFACE_VERSION_PATCH"),
     )
+
+
+def test_extension_sets_load_their_plugins_optional_groups() raises:
+    # Each extension set must load the capability its plugin's optional group
+    # provides, and only that one; the C++ `OptionalGroups` tests pin which
+    # groups each plugin exports.
+    comptime assert conforms_to(CUDAHALExtensions, SupportsTensorMapV1)
+    comptime assert conforms_to(CUDAHALExtensions, SupportsOccupancyV1)
+    comptime assert not conforms_to(HIPHALExtensions, SupportsTensorMapV1)
+    comptime assert conforms_to(HIPHALExtensions, SupportsOccupancyV1)
+    comptime assert not conforms_to(MetalHALExtensions, SupportsTensorMapV1)
+    comptime assert not conforms_to(MetalHALExtensions, SupportsOccupancyV1)
+    comptime assert not conforms_to(CPUHALExtensions, SupportsTensorMapV1)
+    comptime assert not conforms_to(CPUHALExtensions, SupportsOccupancyV1)
 
 
 def main() raises:

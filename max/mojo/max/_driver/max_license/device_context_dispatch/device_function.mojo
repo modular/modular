@@ -49,6 +49,7 @@ from max._driver.max_license.hal import (
     FunctionHandle,
     Stream,
 )
+from max._driver.max_license.hal.extensions.traits import SupportsOccupancyV1
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
 )
@@ -751,22 +752,28 @@ struct DeviceFunction[
             multiprocessor.
 
         Raises:
-            If the occupancy calculation fails.
+            If the device's plugin has no occupancy query, or the calculation
+            fails.
         """
         comptime guard not use_legacy_backend() else:
             return self._impl.occupancy_max_active_blocks_per_multiprocessor(
                 block_size, dynamic_shared_mem_size
             )
 
-        return Int(
-            self._impl._inner[]
-            ._context[]
-            .function_occupancy_max_active_blocks(
-                self._impl._inner[]._func_handle,
-                Int32(block_size),
-                UInt64(dynamic_shared_mem_size),
+        ref ctx = self._impl._inner[]._context[]
+        comptime Ext = type_of(ctx.extensions())
+        comptime if conforms_to(Ext, SupportsOccupancyV1):
+            return Int(
+                ctx.extensions().occupancy_max_active_blocks(
+                    ctx.raw_driver()[],
+                    ctx.handle(),
+                    self._impl._inner[]._func_handle,
+                    Int32(block_size),
+                    UInt64(dynamic_shared_mem_size),
+                )
             )
-        )
+        else:
+            raise Error("this device's plugin has no occupancy query")
 
 
 @fieldwise_init

@@ -348,8 +348,8 @@ TEST_F(DriverPluginContextTest, QueueCopySync) {
 }
 
 TEST_F(DriverPluginContextTest, QueueAsyncAllocSync) {
-  if (api == "HIP")
-    GTEST_SKIP() << "Unimplemented for " << api;
+  if (!memory_async_group.present())
+    GTEST_SKIP() << "plugin does not export queue-ordered allocation";
 
   constexpr size_t size = 128;
   std::array<uint8_t, size> src;

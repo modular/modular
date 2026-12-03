@@ -25,6 +25,13 @@
 
 // CPU-plugin-specific cases beyond the shared ones in PluginTest.cpp.
 
+// The host has no blocks to fit and no TMA engine.
+TEST_F(DriverPluginTest, OptionalGroups) {
+  EXPECT_TRUE(memory_async_group.present());
+  EXPECT_FALSE(occupancy_group.present());
+  EXPECT_FALSE(tensor_map_group.present());
+}
+
 TEST_F(DriverPluginTest, CustomStatusMessage) {
   char errorMessage[1024];
   ASSERT_EQ(M_DRIVER_STATUS_SUCCESS,

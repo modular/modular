@@ -24,7 +24,10 @@ from std.sys import is_gpu, size_of
 from std.utils import Variant
 
 from max._driver.max_license.hal import Buffer
-from max._driver.max_license.hal.extensions.traits import SupportsHostPointerV1
+from max._driver.max_license.hal.extensions.traits import (
+    SupportsHostPointerV1,
+    SupportsTensorMapV1,
+)
 from max.gpu.host._driver_handles import (
     _DeviceBufferPtr as _HALDeviceBufferPtr,
 )
@@ -783,22 +786,29 @@ struct DeviceBuffer[dtype: DType](
             )
             return
 
-        # Same-width reinterpret of the callers' signed arrays to the C ABI's
-        # unsigned element types.
-        self._impl._ctx._impl._context[].tensor_map_encode_tiled(
-            tensor_map,
-            data_type,
-            rank,
-            self._impl._inner[]._device_addr,
-            global_dim.unsafe_bitcast[UInt64](),
-            global_strides.unsafe_bitcast[UInt64](),
-            box_dim.unsafe_bitcast[UInt32](),
-            element_strides.unsafe_bitcast[UInt32](),
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
+        ref ctx = self._impl._ctx._impl._context[]
+        comptime Ext = type_of(ctx.extensions())
+        comptime if conforms_to(Ext, SupportsTensorMapV1):
+            # Same-width reinterpret of the callers' signed arrays to the C
+            # ABI's unsigned element types.
+            ctx.extensions().encode_tensor_map_tiled(
+                ctx.raw_driver()[],
+                ctx.handle(),
+                tensor_map,
+                data_type,
+                rank,
+                self._impl._inner[]._device_addr,
+                global_dim.unsafe_bitcast[UInt64](),
+                global_strides.unsafe_bitcast[UInt64](),
+                box_dim.unsafe_bitcast[UInt32](),
+                element_strides.unsafe_bitcast[UInt32](),
+                interleave,
+                swizzle,
+                l2_promotion,
+                oob_fill,
+            )
+        else:
+            raise Error("this device's plugin has no tensor map encoder")
 
     def _tensor_map_encode_im2col(
         self,
@@ -840,23 +850,30 @@ struct DeviceBuffer[dtype: DType](
             )
             return
 
-        self._impl._ctx._impl._context[].tensor_map_encode_im2col(
-            tensor_map,
-            data_type,
-            rank,
-            self._impl._inner[]._device_addr,
-            global_dim.unsafe_bitcast[UInt64](),
-            global_strides.unsafe_bitcast[UInt64](),
-            pixel_box_lower_corner,
-            pixel_box_upper_corner,
-            channels_per_pixel,
-            pixels_per_column,
-            element_strides.unsafe_bitcast[UInt32](),
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
+        ref ctx = self._impl._ctx._impl._context[]
+        comptime Ext = type_of(ctx.extensions())
+        comptime if conforms_to(Ext, SupportsTensorMapV1):
+            ctx.extensions().encode_tensor_map_im2col(
+                ctx.raw_driver()[],
+                ctx.handle(),
+                tensor_map,
+                data_type,
+                rank,
+                self._impl._inner[]._device_addr,
+                global_dim.unsafe_bitcast[UInt64](),
+                global_strides.unsafe_bitcast[UInt64](),
+                pixel_box_lower_corner,
+                pixel_box_upper_corner,
+                channels_per_pixel,
+                pixels_per_column,
+                element_strides.unsafe_bitcast[UInt32](),
+                interleave,
+                swizzle,
+                l2_promotion,
+                oob_fill,
+            )
+        else:
+            raise Error("this device's plugin has no tensor map encoder")
 
     def map_to_host(
         self,

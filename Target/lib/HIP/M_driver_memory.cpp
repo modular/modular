@@ -91,19 +91,6 @@ M_driver_status_t M_driver_memory_unwrap(M_driver_context_t context,
   return M_DRIVER_STATUS_SUCCESS;
 }
 
-M_driver_status_t
-M_driver_memory_alloc_async([[maybe_unused]] M_driver_queue_t queue,
-                            [[maybe_unused]] uint64_t size,
-                            [[maybe_unused]] M_driver_memory_t *memory) {
-  return M_DRIVER_STATUS_UNIMPLEMENTED;
-}
-
-M_driver_status_t
-M_driver_memory_free_async([[maybe_unused]] M_driver_queue_t queue,
-                           [[maybe_unused]] M_driver_memory_t memory) {
-  return M_DRIVER_STATUS_UNIMPLEMENTED;
-}
-
 M_driver_status_t M_driver_memory_property(M_driver_memory_t memory,
                                            const char *property_name,
                                            void *value) {

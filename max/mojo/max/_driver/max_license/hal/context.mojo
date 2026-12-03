@@ -39,7 +39,6 @@ from std.memory import (
     ImmPointer,
     ArcPointer,
     Layout,
-    MutOpaquePointer,
     ThinAllocation,
     Pointer,
     MaybeUninit,
@@ -841,98 +840,6 @@ struct Context[target: CompilationTarget](
             .get_optional_function_property["native_handle", UInt64](
                 self._core[]._handle, func
             )
-        )
-
-    def function_occupancy_max_active_blocks(
-        self,
-        func: FunctionHandle,
-        block_size: Int32,
-        dynamic_shared_memory_bytes: UInt64,
-    ) raises HALError -> Int32:
-        """Returns the max number of resident blocks per multiprocessor for
-        the function at the given block size and dynamic shared-memory usage.
-        """
-        return (
-            self._core[]
-            ._raw[]
-            .function_occupancy_max_active_blocks(
-                self._core[]._handle,
-                func,
-                block_size,
-                dynamic_shared_memory_bytes,
-            )
-        )
-
-    def tensor_map_encode_tiled(
-        self,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        box_dim: Pointer[mut=False, UInt32, _],
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes a tiled TMA descriptor into `tensor_map` for this
-        context's device."""
-        self._core[]._raw[].tensor_map_encode_tiled(
-            self._core[]._handle,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            box_dim,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
-
-    def tensor_map_encode_im2col(
-        self,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        pixel_box_lower_corner: Pointer[mut=False, Int32, _],
-        pixel_box_upper_corner: Pointer[mut=False, Int32, _],
-        channels_per_pixel: Int32,
-        pixels_per_column: Int32,
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes an im2col TMA descriptor into `tensor_map` for this
-        context's device."""
-        self._core[]._raw[].tensor_map_encode_im2col(
-            self._core[]._handle,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            pixel_box_lower_corner,
-            pixel_box_upper_corner,
-            channels_per_pixel,
-            pixels_per_column,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
         )
 
 

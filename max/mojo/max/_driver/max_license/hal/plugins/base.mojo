@@ -161,23 +161,6 @@ struct RawPluginBase[required: Bool = True](HALSymbolGroup):
         ) thin abi("C") -> PluginResultCode,
         required=Self.required,
     ]
-    var memory_alloc_async: HALFunction[
-        "M_driver_memory_alloc_async",
-        def(
-            queue: QueueHandle,
-            size: UInt64,
-            memory: OutParam[MemoryHandle, _],
-        ) thin abi("C") -> PluginResultCode,
-        required=Self.required,
-    ]
-    var memory_free_async: HALFunction[
-        "M_driver_memory_free_async",
-        def(
-            queue: QueueHandle,
-            memory: MemoryHandle,
-        ) thin abi("C") -> PluginResultCode,
-        required=Self.required,
-    ]
     var queue_create: HALFunction[
         "M_driver_queue_create",
         def(
@@ -397,74 +380,6 @@ struct RawPluginBase[required: Bool = True](HALSymbolGroup):
             function: FunctionHandle,
             attribute: Int32,
             value: Int32,
-        ) thin abi("C") -> PluginResultCode,
-        required=Self.required,
-    ]
-    var function_occupancy_max_active_blocks: HALFunction[
-        "M_driver_function_occupancy_max_active_blocks",
-        def(
-            context: ContextHandle,
-            function: FunctionHandle,
-            block_size: Int32,
-            dynamic_shared_memory_bytes: UInt64,
-            num_blocks: OutParam[Int32, _],
-        ) thin abi("C") -> PluginResultCode,
-        required=Self.required,
-    ]
-    # The array parameters mirror the C header's `const uint64_t *` /
-    # `const uint32_t *` types; the device address is a `uint64_t` like the
-    # other device-address parameters in the ABI.
-    var tensor_map_encode_tiled: HALFunction[
-        "M_driver_tensor_map_encode_tiled",
-        def[
-            tensor_map_origin: MutOrigin,
-            global_dim_origin: ImmOrigin,
-            global_strides_origin: ImmOrigin,
-            box_dim_origin: ImmOrigin,
-            element_strides_origin: ImmOrigin,
-        ](
-            context: ContextHandle,
-            tensor_map: OpaquePointer[tensor_map_origin],
-            data_type: Int32,
-            rank: Int32,
-            global_device_address: UInt64,
-            global_dim: Pointer[UInt64, global_dim_origin],
-            global_strides: Pointer[UInt64, global_strides_origin],
-            box_dim: Pointer[UInt32, box_dim_origin],
-            element_strides: Pointer[UInt32, element_strides_origin],
-            interleave: Int32,
-            swizzle: Int32,
-            l2_promotion: Int32,
-            oob_fill: Int32,
-        ) thin abi("C") -> PluginResultCode,
-        required=Self.required,
-    ]
-    var tensor_map_encode_im2col: HALFunction[
-        "M_driver_tensor_map_encode_im2col",
-        def[
-            tensor_map_origin: MutOrigin,
-            global_dim_origin: ImmOrigin,
-            global_strides_origin: ImmOrigin,
-            lower_corner_origin: ImmOrigin,
-            upper_corner_origin: ImmOrigin,
-            element_strides_origin: ImmOrigin,
-        ](
-            context: ContextHandle,
-            tensor_map: OpaquePointer[tensor_map_origin],
-            data_type: Int32,
-            rank: Int32,
-            global_device_address: UInt64,
-            global_dim: Pointer[UInt64, global_dim_origin],
-            global_strides: Pointer[UInt64, global_strides_origin],
-            pixel_box_lower_corner: Pointer[Int32, lower_corner_origin],
-            pixel_box_upper_corner: Pointer[Int32, upper_corner_origin],
-            channels_per_pixel: Int32,
-            pixels_per_column: Int32,
-            element_strides: Pointer[UInt32, element_strides_origin],
-            interleave: Int32,
-            swizzle: Int32,
-            l2_promotion: Int32,
-            oob_fill: Int32,
         ) thin abi("C") -> PluginResultCode,
         required=Self.required,
     ]

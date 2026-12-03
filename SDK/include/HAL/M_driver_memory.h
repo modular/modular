@@ -151,6 +151,10 @@ typedef M_driver_status_t (*M_driver_memory_unwrap_func_ptr_t)(
 /**
  * Asynchronously allocate memory on the given queue.
  *
+ * Optional extension (the `memory_async` group of M_driver_hal_symbols.inc):
+ * a plugin exports both M_driver_memory_alloc_async and
+ * M_driver_memory_free_async or neither.
+ *
  * @param[in] queue The queue to allocate memory on.
  * @param[in] size Size in bytes of the allocation.
  * @param[out] memory Pointer to the address of the newly allocated memory.

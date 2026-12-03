@@ -69,10 +69,8 @@ M_DRIVER_HAL_SYMBOL(core, context_set_current_driver_context)
 M_DRIVER_HAL_SYMBOL(core, context_memory_info)
 M_DRIVER_HAL_SYMBOL(core, memory_alloc_pinned)
 M_DRIVER_HAL_SYMBOL(core, memory_alloc_sync)
-M_DRIVER_HAL_SYMBOL(core, memory_alloc_async)
 M_DRIVER_HAL_SYMBOL(core, memory_free_pinned)
 M_DRIVER_HAL_SYMBOL(core, memory_free_sync)
-M_DRIVER_HAL_SYMBOL(core, memory_free_async)
 M_DRIVER_HAL_SYMBOL(core, memory_wrap)
 M_DRIVER_HAL_SYMBOL(core, memory_unwrap)
 M_DRIVER_HAL_SYMBOL(core, memory_property)
@@ -107,9 +105,20 @@ M_DRIVER_HAL_SYMBOL(core, function_load)
 M_DRIVER_HAL_SYMBOL(core, function_unload)
 M_DRIVER_HAL_SYMBOL(core, function_property)
 M_DRIVER_HAL_SYMBOL(core, function_set_attribute)
-M_DRIVER_HAL_SYMBOL(core, function_occupancy_max_active_blocks)
-M_DRIVER_HAL_SYMBOL(core, tensor_map_encode_tiled)
-M_DRIVER_HAL_SYMBOL(core, tensor_map_encode_im2col)
+
+// M_driver_memory.h: allocation and free ordered on a queue.
+M_DRIVER_HAL_GROUP(memory_async, 0)
+M_DRIVER_HAL_SYMBOL(memory_async, memory_alloc_async)
+M_DRIVER_HAL_SYMBOL(memory_async, memory_free_async)
+
+// M_driver_function.h: resident blocks per multiprocessor.
+M_DRIVER_HAL_GROUP(occupancy, 0)
+M_DRIVER_HAL_SYMBOL(occupancy, function_occupancy_max_active_blocks)
+
+// M_driver_tma.h
+M_DRIVER_HAL_GROUP(tensor_map, 0)
+M_DRIVER_HAL_SYMBOL(tensor_map, tensor_map_encode_tiled)
+M_DRIVER_HAL_SYMBOL(tensor_map, tensor_map_encode_im2col)
 
 // M_driver_peer.h
 M_DRIVER_HAL_GROUP(peer_access, 0)

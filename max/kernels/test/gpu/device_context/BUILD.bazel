@@ -8,6 +8,7 @@ exports_files([
     "test_cuda_module.mojo",
     "test_enqueue_function_closure_encode.mojo",
     "test_hip_stream.mojo",
+    "test_occupancy_max_active_blocks.mojo",
 ])
 
 _APPLE_GPU_INCOMPATIBLE = select({
