@@ -924,10 +924,11 @@ def test_trace_capture_mock() raises:
 def main() raises:
     test_status_code_values()
 
-    var spec = _get_plugin_spec()
-    if not spec:
-        print("SKIP: MODULAR_DRIVER_PLUGINS not set")
-        return
+    if not _get_plugin_spec():
+        raise Error(
+            "MODULAR_DRIVER_PLUGINS is unset; set it to"
+            " Mock@<path to MockPlugin.so>"
+        )
 
     test_driver_create()
     test_device_host_unified()

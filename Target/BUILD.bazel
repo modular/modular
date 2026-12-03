@@ -21,6 +21,7 @@ modular_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//MLRT:Driver/DeviceContextHeaders",
+        "//MLRT:Driver/DriverPluginSpec",
         "//SDK:HAL",
         "//Support:Base",
         "//Support:SymbolExport",
@@ -80,10 +81,28 @@ modular_cc_library(
     ],
     deps = [
         ":HALSymbolGroup",
+        "//MLRT:Driver/DriverPluginSpec",
         "//SDK:HAL",
+        "@llvm-project//llvm:Support",
         "@llvm-project//third-party/unittest:gtest",
     ],
     alwayslink = True,
+)
+
+modular_cc_test(
+    name = "FixtureTest",
+    size = "small",
+    srcs = [
+        "test/Fixture.h",
+        "test/FixtureTest.cpp",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":HALSymbolGroup",
+        "//MLRT:Driver/DriverPluginSpec",
+        "//SDK:HAL",
+        "@llvm-project//llvm:Support",
+    ],
 )
 
 modular_cc_test(
@@ -159,6 +178,7 @@ modular_cc_test(
     visibility = ["//visibility:private"],
     deps = [
         ":HALSymbolGroup",
+        "//MLRT:Driver/DriverPluginSpec",
         "//SDK:HAL",
         "@llvm-project//llvm:Support",
     ],
@@ -404,7 +424,10 @@ modular_cc_test(
         "LEGACY_STUB_PLUGIN": "$(rootpath :LegacyStubPlugin.so)",
     },
     visibility = ["//visibility:private"],
-    deps = [":DriverPlugin"],
+    deps = [
+        ":DriverPlugin",
+        "//MLRT:Driver/DriverPluginSpec",
+    ],
 )
 
 modular_cc_test(

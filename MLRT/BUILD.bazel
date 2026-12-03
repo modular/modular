@@ -515,6 +515,20 @@ modular_cc_library(
     ],
 )
 
+# The `MODULAR_DRIVER_PLUGINS` parser alone, so the plugin conformance suite
+# can share it without the DeviceContext runtime. Keep its deps to LLVM.
+modular_cc_library(
+    name = "Driver/DriverPluginSpec",
+    hdrs = ["include/MLRT/Driver/DeviceContext/DriverPluginSpec.h"],
+    includes = ["include"],
+    visibility = [
+        "//MLRT:__subpackages__",
+        "//Target:__pkg__",
+        "//plugins:__subpackages__",
+    ],
+    deps = ["@llvm-project//llvm:Support"],
+)
+
 # Listed by both targets below, because layering_check accepts a header only
 # from a target that lists it.
 _DEVICE_CONTEXT_HDRS = [
@@ -522,7 +536,6 @@ _DEVICE_CONTEXT_HDRS = [
     "include/MLRT/Driver/DeviceContext/DeviceAPINames.h",
     "include/MLRT/Driver/DeviceContext/DeviceContext.h",
     "include/MLRT/Driver/DeviceContext/DeviceGraphBuilder.h",
-    "include/MLRT/Driver/DeviceContext/DriverPluginSpec.h",
     "include/MLRT/Driver/DeviceContext/ErrorMacros.h",
     "include/MLRT/Driver/DeviceContext/HALDeviceContext.h",
     "include/MLRT/Driver/DeviceContext/LaunchTraceEntry.h",
@@ -1173,6 +1186,7 @@ modular_cc_library(
     deps = [
         ":Driver/CompilationDeviceImpl",
         ":Driver/DeviceContextHeaders",
+        ":Driver/DriverPluginSpec",
         "//AsyncRT:RuntimeGlobals.static",
         "//SDK:HAL",
         "//Support:Base",
