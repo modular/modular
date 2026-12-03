@@ -1207,6 +1207,7 @@
         "gpu/memory",
         "gpu/memory-management",
         "gpu/block-and-warp",
+        "gpu/tensor-cores",
         "gpu/debugging",
         {
           "label": "TileTensor",

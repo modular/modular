@@ -70,7 +70,8 @@ Each SM contains several essential components:
   arithmetic logic units (ALUs) that perform integer and floating-point
   calculations. A single SM can contain dozens or hundreds of these cores.
 - **Tensor Cores (NVIDIA)/Matrix Cores (AMD):** Specialized units optimized for
-  matrix multiplication and convolution operations.
+  matrix multiplication and convolution operations. For how they execute, see
+  [Matrix units](#matrix-units).
 - **Special Function Units (SFUs):** Handle complex mathematical operations like
   trigonometry, square roots, and exponential functions.
 - **Register Files:** Ultra-fast storage that holds intermediate results and
@@ -202,6 +203,32 @@ Warps deliver several key performance advantages:
   memory.
 - The warp scheduler can hide memory latency by switching between warps,
   maximizing compute resource utilization.
+
+### Matrix units
+
+Matrix units (Tensor Cores on NVIDIA GPUs, Matrix Cores on AMD GPUs) don't
+follow the SIMT model. One instruction multiplies two small matrices and adds
+the product to an accumulator, on a tile of fixed shape such as 16 × 8 × 16.
+The threads of a warp issue it together, and the hardware spreads each operand
+across their registers: each thread holds a few elements, called a *fragment*,
+in an order the hardware fixes. The inputs are usually narrow types such as
+bfloat16 or float8, and the accumulator is usually float32.
+
+The unit of issue varies by GPU:
+
+- **NVIDIA GPUs:** a 32-thread warp issues `mma` instructions.
+- **NVIDIA Hopper GPUs:** a *warpgroup* of four warps can also issue `wgmma`
+  instructions, which read operands from shared memory.
+- **NVIDIA Blackwell GPUs:** a single thread can also issue `tcgen05`
+  instructions on behalf of the whole thread block. The accumulator lives in a
+  dedicated *tensor memory* instead of registers.
+- **AMD GPUs:** a 64-thread wavefront issues MFMA instructions on CDNA GPUs,
+  and a 32-thread wave issues WMMA instructions on RDNA GPUs.
+
+To use matrix units from a Mojo kernel, see
+[Tensor cores and matrix engines](/gpu/tensor-cores/).
+
+## Next steps
 
 So far, we've explained some basic concepts about the GPU hardware and how the
 GPU executes parallel processes using threads, but without showing any code. To
