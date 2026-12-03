@@ -87,7 +87,7 @@ def _mla_buffer_size(
     """The drafter's own one-shot prefill plan cap.
 
     The target's sizing helper with the drafter's numbers: this many
-    query heads per device, and the drafter's own window width. That
+    query heads per device, and the drafter's own block width. That
     window is wider than the block's ``block_size`` query rows: the block
     call runs at ``cache_length = committed + accepted``, and the
     accepted count can reach ``block_size + 1`` (the verify window's whole
@@ -102,6 +102,11 @@ def _mla_buffer_size(
     plan is never read and the wider cap only costs the plan buffer's
     rows. An undersized cap would silently truncate the plan's trailing
     windows into garbage.
+
+    ``block_size`` here is the served block width
+    (:attr:`~.config.K3DSparkDraftConfig.block_size`), not the
+    checkpoint's trained one: every row and accepted token the call
+    handles comes from the served width.
 
     The batch-slot count is the same resolution the target's own cap
     sizes with (``pipeline_model._spec_mla_buffer_size``): the user's
@@ -202,9 +207,12 @@ class K3DSparkDraftArchConfig:
                 at this TP degree -- the drafter has no decompressed path to
                 fall back to.
         """
-        draft = parse_k3_dspark_config(huggingface_config)
         speculative = pipeline_config.speculative
         assert speculative is not None
+        draft = parse_k3_dspark_config(
+            huggingface_config,
+            num_speculative_tokens=speculative.num_speculative_tokens,
+        )
         if not _supports_mla_latent_cache(draft, cache_dtype, len(devices)):
             raise ValueError(
                 "The K3 DSpark draft serves only through the fused MLA"
@@ -245,6 +253,10 @@ class K3DSparkModuleConfig(K3DSparkDraftConfig):
     max_seq_len: int
     mla_buffer_size: int
     """The cap the block call's one-shot prefill plan clamps its window to."""
+    owns_embed_tokens: bool = True
+    """Whether the checkpoint ships its own block embedding. The K3.1 draft
+    does not, and embeds its block through the target's frozen table (the
+    proposer resolves that)."""
 
 
 class K3DSparkDraft(K3DSpark):
@@ -257,6 +269,7 @@ class K3DSparkDraft(K3DSpark):
                 config.kv_params,
                 max_seq_len=config.max_seq_len,
                 mla_buffer_size=config.mla_buffer_size,
+                owns_embed_tokens=config.owns_embed_tokens,
             )
         tensor_parallel_k3_dspark(self, defaults()[1])
 
@@ -269,10 +282,14 @@ def configure_k3_dspark_draft(
     It is the checkpoint's config, with the KV leaf ``context`` carries and
     the plan cap it sizes.
     """
-    del state_dict
-    draft_model = context.pipeline_config.draft_model
-    assert draft_model is not None
-    config = parse_k3_dspark_config(draft_model.huggingface_config)
+    pipeline_config = context.pipeline_config
+    draft_model = pipeline_config.draft_model
+    speculative = pipeline_config.speculative
+    assert draft_model is not None and speculative is not None
+    config = parse_k3_dspark_config(
+        draft_model.huggingface_config,
+        num_speculative_tokens=speculative.num_speculative_tokens,
+    )
     kv_params = context.kv_params
     assert isinstance(kv_params, MLAKVCacheParams)
     return K3DSparkModuleConfig(
@@ -280,6 +297,7 @@ def configure_k3_dspark_draft(
         kv_params=kv_params,
         max_seq_len=context.max_seq_len,
         mla_buffer_size=_mla_buffer_size(context, config, kv_params),
+        owns_embed_tokens="embed_tokens.weight" in state_dict,
     )
 
 

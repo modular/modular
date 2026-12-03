@@ -48,6 +48,9 @@ def test_a_recurrent_target_commits_long_rows(
         ("Glm5NextForConditionalGeneration_ModuleV3", "mtp"),
         ("LlamaForCausalLM", "eagle"),
         ("HYV4ForCausalLM", "mtp"),
+        # Kimi K3's KDA verify takes one token and its drafts, so it records
+        # neither a long row nor a prefill row; its K3.1 post-train does.
+        ("KimiK3ForConditionalGeneration_ModuleV3", "dspark"),
     ],
 )
 def test_other_targets_do_not_declare_long_row_commits(

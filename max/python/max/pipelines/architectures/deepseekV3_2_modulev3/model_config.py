@@ -323,6 +323,26 @@ def check_replica_layout(
         )
 
 
+# K3.1: the indexer's K-cache storage dtypes, shared with any other
+# architecture that reuses :class:`~.layers.indexer.Indexer`.
+def resolve_indexer_cache_dtypes() -> tuple[DType, DType]:
+    """Returns the indexer K cache's ``(values, scales)`` storage dtypes.
+
+    The indexer stores its keys in float8_e4m3fn and one power-of-two E8M0
+    scale per token per layer; the scales ride in a float32 buffer, which is
+    what ``KVCacheParams.quantized_kv_cache``, the runtime ``kv_scales``
+    buffers and ``store_k_scale_cache_ragged`` all expect.
+
+    One function so a second architecture reusing this indexer cannot
+    disagree with :meth:`DeepseekV3_2Config.construct_kv_params` about them:
+    that method builds its leaf from the same two dtypes.
+
+    Returns:
+        The ``(value, scale)`` dtypes of the indexer K cache.
+    """
+    return DType.float8_e4m3fn, DType.float32
+
+
 def resolve_dcp_q_replicate(value: bool | None) -> bool:
     """Returns whether DCP ranks replicate the query, given the export flag.
 

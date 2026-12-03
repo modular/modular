@@ -59,6 +59,17 @@ MARKOV_RANK = 8
 MAX_LENGTH = 512
 DRAFT_WIDTH = 7
 
+# The K3.1 target's lightning indexer, at the published geometry: 32 heads of
+# width 128, the width its FP8 activation quantization blocks on. The
+# selection width is the served one, which the fixture's prompts sit well
+# inside -- so every visible position is selected and the sparse layer equals
+# the dense one by construction, which is what a parity harness wants from it.
+INDEX_NUM_HEADS = 32
+INDEX_HEAD_DIM = 128
+INDEX_TOPK = 2048
+K31_DRAFT_WIDTH = 5
+"""K3.1's served draft width: the 7-slot checkpoint drafts five slots."""
+
 # The drafter's head geometry is the published one: the fused MLA kernels
 # its latent path runs on fix the latent width at 576 (kv_lora 512 + rope
 # 64), so whatever the target's latent width is, the drafter runs the same
@@ -102,8 +113,10 @@ KDA = KdaWidths(heads=KDA_HEADS, head_dim=KDA_HEAD_DIM)
 numerics and parity tests."""
 
 
-def _text_config(geometry: LatentGeometry, kda: KdaWidths) -> dict[str, object]:
-    return {
+def _text_config(
+    geometry: LatentGeometry, kda: KdaWidths, *, dsa: bool = False
+) -> dict[str, object]:
+    config: dict[str, object] = {
         "model_type": "kimi_linear",
         "architectures": ["KimiLinearForCausalLM"],
         "dtype": "bfloat16",
@@ -145,6 +158,20 @@ def _text_config(geometry: LatentGeometry, kda: KdaWidths) -> dict[str, object]:
             "gate_lower_bound": -5.0,
         },
     }
+    if dsa:
+        # Every full-attention layer becomes gated DSA, stated 1-indexed as
+        # the checkpoint states it.
+        config["dsa_config"] = {
+            "dsa_layers": FULL_LAYERS,
+            "index_topk": INDEX_TOPK,
+            "index_head_dim": INDEX_HEAD_DIM,
+            "index_num_heads": INDEX_NUM_HEADS,
+            "index_rope_dim": 0,
+            "index_k_norm_type": "layernorm",
+            "index_topk_freq": 1,
+            "index_skip_topk_offset": 1,
+        }
+    return config
 
 
 _DRAFT_CONFIG = {
@@ -216,6 +243,10 @@ class KimiK3Config(PretrainedConfig):
     def __init__(self, text_config=None, **kwargs):
         super().__init__(**kwargs)
         self.text_config = KimiLinearConfig(**(text_config or {}))
+
+
+class KimiK31Config(KimiK3Config):
+    model_type = "kimi_k31"
 """
 
 
@@ -294,6 +325,8 @@ def _weights(
 def _target_shapes(
     geometry: LatentGeometry,
     kda: KdaWidths,
+    *,
+    dsa: bool = False,
 ) -> dict[str, tuple[int, ...]]:
     """The checkpoint's tensors, under the HF names the adapter reads."""
     kda_inner = kda.heads * kda.head_dim
@@ -353,6 +386,27 @@ def _target_shapes(
                     f"{attn}.o_proj.weight": (HIDDEN, o_inner),
                 }
             )
+            if dsa:
+                # The five tensors a gated DSA layer adds, bf16 and
+                # unquantized like the rest of `self_attn`.
+                shapes.update(
+                    {
+                        f"{attn}.indexer.wq_b.weight": (
+                            INDEX_NUM_HEADS * INDEX_HEAD_DIM,
+                            Q_LORA,
+                        ),
+                        f"{attn}.indexer.wk.weight": (
+                            INDEX_HEAD_DIM,
+                            HIDDEN,
+                        ),
+                        f"{attn}.indexer.weights_proj.weight": (
+                            INDEX_NUM_HEADS,
+                            HIDDEN,
+                        ),
+                        f"{attn}.indexer.k_norm.weight": (INDEX_HEAD_DIM,),
+                        f"{attn}.indexer.k_norm.bias": (INDEX_HEAD_DIM,),
+                    }
+                )
         if i < 1:
             shapes.update(
                 {
@@ -400,7 +454,9 @@ def _target_shapes(
     return shapes
 
 
-def _draft_shapes(draft_layers: int) -> dict[str, tuple[int, ...]]:
+def _draft_shapes(
+    draft_layers: int, *, embed_tokens: bool = True
+) -> dict[str, tuple[int, ...]]:
     q_b = MLA_HEADS * (DRAFT_QK_NOPE + DRAFT_QK_ROPE)
     kv_a = DRAFT_KV_LORA + DRAFT_QK_ROPE
     kv_b = MLA_HEADS * (DRAFT_QK_NOPE + DRAFT_V_DIM)
@@ -408,13 +464,14 @@ def _draft_shapes(draft_layers: int) -> dict[str, tuple[int, ...]]:
     shapes: dict[str, tuple[int, ...]] = {
         "context_proj.weight": (HIDDEN, len(TAPS) * HIDDEN),
         "context_norm.weight": (HIDDEN,),
-        "embed_tokens.weight": (VOCAB, HIDDEN),
         "final_norm.weight": (HIDDEN,),
         "markov_head.markov_w1.weight": (VOCAB, MARKOV_RANK),
         "markov_head.markov_w2.weight": (VOCAB, MARKOV_RANK),
         "confidence_head.proj.weight": (1, HIDDEN + MARKOV_RANK),
         "confidence_head.proj.bias": (1,),
     }
+    if embed_tokens:
+        shapes["embed_tokens.weight"] = (VOCAB, HIDDEN)
     for i in range(draft_layers):
         src = f"layers.{i}"
         shapes.update(
@@ -471,25 +528,54 @@ def build_tiny_pair(
     base: Path,
     prompt_rows: Sequence[Sequence[int]],
     geometry: LatentGeometry = FUSED_LATENT,
+    kda: KdaWidths = KDA,
+    draft_layers: int = DRAFT_LAYERS,
+    *,
+    dsa: bool = False,
+    draft_causal: bool = False,
+    draft_embed_tokens: bool = True,
 ) -> TinyPair:
     """Builds the tiny pair with the given token-id prompt rows.
 
     The weights are drawn from one seeded generator in a fixed order, so
     the same geometry, call path and rows always build byte-identical
-    checkpoints.
+    checkpoints. ``kda`` and ``draft_layers`` widen the KDA state and deepen
+    the drafter for the export-contract fixture, whose validator pins the
+    production KDA widths and the published drafter's five layers.
+
+    ``dsa`` builds the K3.1 target instead: the same tower with every
+    full-attention layer gated DSA and its indexer's five tensors added, under
+    K3.1's own architecture and model type so the registry picks
+    ``KimiK31ForConditionalGeneration_ModuleV3``. It needs the fused latent
+    geometry: the indexer's K leaf only exists beside an MLA latent leaf, and
+    the fused kernels bind that latent's 576-wide form. ``draft_causal`` makes
+    the drafter's block causal inside itself, which is how the published K3.1
+    drafter declares it. ``draft_embed_tokens=False`` drops the drafter's own
+    ``embed_tokens.weight``, the shape the published K3.1 draft ships: its
+    block embeds through the target's frozen table instead.
     """
     rng = np.random.default_rng(0)
     target = _checkpoint(
         base / "target",
         {
-            "architectures": ["KimiK3ForConditionalGeneration"],
-            "auto_map": {"AutoConfig": "configuration.KimiK3Config"},
-            "model_type": "kimi_k3",
+            "architectures": [
+                "KimiK31ForConditionalGeneration"
+                if dsa
+                else "KimiK3ForConditionalGeneration"
+            ],
+            "auto_map": {
+                "AutoConfig": (
+                    "configuration.KimiK31Config"
+                    if dsa
+                    else "configuration.KimiK3Config"
+                )
+            },
+            "model_type": "kimi_k31" if dsa else "kimi_k3",
             "dtype": "bfloat16",
             "tie_word_embeddings": False,
-            "text_config": _text_config(geometry, KDA),
+            "text_config": _text_config(geometry, kda, dsa=dsa),
         },
-        _target_shapes(geometry, KDA),
+        _target_shapes(geometry, kda, dsa=dsa),
         {
             f"language_model.model.layers.{layer - 1}.self_attn.{name}"
             for layer in KDA_LAYERS
@@ -503,10 +589,16 @@ def build_tiny_pair(
         rng,
         configuration_module=_K3_CONFIGURATION,
     )
+    drafter_config: dict[str, object] = {
+        **_DRAFT_CONFIG,
+        "num_hidden_layers": draft_layers,
+    }
+    if draft_causal:
+        drafter_config["dflash_config"] = {"causal": True}
     drafter = _checkpoint(
         base / "drafter",
-        _DRAFT_CONFIG,
-        _draft_shapes(DRAFT_LAYERS),
+        drafter_config,
+        _draft_shapes(draft_layers, embed_tokens=draft_embed_tokens),
         set(),
         rng,
     )

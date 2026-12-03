@@ -646,7 +646,7 @@ def _mla_attention(
 
     # `kv` stays UNNORMALIZED: the kernel normalizes the latent half in the
     # cache after storing it, so normalizing here would apply the gain twice.
-    q_a, kv, _ = layer.input_projections(x)
+    q_a, kv, _, _fused = layer.input_projections(x)
     q_lat = layer.q_a_layernorm(q_a)
     query = F.reshape(
         layer.q_b_proj(q_lat),

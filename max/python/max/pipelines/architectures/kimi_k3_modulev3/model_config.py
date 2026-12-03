@@ -35,6 +35,7 @@ accounting that's inseparable from it.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
@@ -46,6 +47,7 @@ from max.graph import DeviceRef
 from max.nn.common_layers.mesh_axis import EP, TP
 from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
 from max.nn.kv_cache import (
+    CacheLeafParamInterface,
     KVCacheParamInterface,
     KVCacheParams,
     MLAKVCacheParams,
@@ -79,6 +81,7 @@ from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
+from .dsa_config import KimiDSAConfig
 from .model import KimiK3ModelConfig, KimiK3TapMode
 from .spec_mla import (
     kimi_k3_mla_buffer_size,
@@ -87,13 +90,65 @@ from .spec_mla import (
 )
 from .state_cache import (
     ATTN_CACHE_KEY,
+    INDEXER_CACHE_KEY,
     STATE_CACHE_KEY,
     attn_cache,
+    indexer_cache_params,
     kda_state_regions,
+    sparse_mla_cache,
 )
 from .vision_config import KimiK3VisionConfig, has_vision_tower
 
-__all__ = ["KimiK3Config"]
+__all__ = ["KimiK3Config", "KimiK31Config"]
+
+logger = logging.getLogger(__name__)
+
+
+def _check_indexer_cache_format(
+    requested: str | None, dsa: KimiDSAConfig
+) -> None:
+    """Rejects a requested indexer K-cache format this indexer cannot take.
+
+    ``--indexer-kv-cache-format`` picks the sparse indexer's K-cache storage on
+    an architecture whose indexer can trade precision for capacity. This one
+    cannot: the indexer scores against the FP8 quantization of its own keys, so
+    the format is trained numerics rather than a storage choice, and it is
+    resolved once for every architecture reusing this indexer
+    (:attr:`KimiDSAConfig.indexer_cache_dtypes`). Asking for exactly that
+    format is accepted, and asking for any other fails here, by name, instead
+    of building a cache the checkpoint never saw. ``None`` -- the flag unset --
+    leaves the checkpoint's own format in place, which is not the flag's
+    documented "follow the main cache" default because this cache has no choice
+    to make.
+
+    Args:
+        requested: ``kv_cache.indexer_kv_cache_format``, or ``None``.
+        dsa: The checkpoint's parsed DSA block, which carries the dtypes.
+
+    Raises:
+        ValueError: If ``requested`` names a format other than the ones the
+            indexer uses.
+    """
+    if requested is None:
+        return
+    values, _scales = dsa.indexer_cache_dtypes
+    try:
+        requested_dtype = cache_dtype_for_encoding(None, requested)
+    except ValueError as err:
+        raise ValueError(
+            "Kimi K3.1: --indexer-kv-cache-format"
+            f" {requested!r} is not a recognized cache format; this indexer's"
+            f" K cache is {values!r}."
+        ) from err
+    if requested_dtype == values:
+        return
+    raise ValueError(
+        "Kimi K3.1's indexer K cache stores"
+        f" {values!r} keys with one scale per token, which is part of its"
+        " trained numerics and not a storage choice;"
+        f" --indexer-kv-cache-format {requested!r} is not honored. Leave the"
+        f" flag unset, or name {values!r}."
+    )
 
 
 @dataclass(kw_only=True)
@@ -104,6 +159,17 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     weight_prefixes: ClassVar[Mapping[str, str]] = MappingProxyType(
         {GraphRole.VISION: "vision_encoder."}
     )
+
+    SERVES_DSA: ClassVar[bool] = False
+    """Whether this architecture serves a checkpoint with ``dsa_config``.
+
+    ``False`` for Kimi K3: its full-attention layers read every causal key, so
+    a K3.1 checkpoint handed to this architecture would run dense gated MLA
+    over a sparse checkpoint and return fluent, wrong logits with no error.
+    Kimi K3.1's :class:`KimiK31Config` flips it, and
+    :meth:`_check_dsa_checkpoint` makes each architecture refuse the other's
+    checkpoints.
+    """
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
@@ -123,9 +189,12 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     max_batch_context_length: int
     """Cap on context tokens resident across a batch; sizes the MLA layers'
-    one-shot prefill decompression buffer. Required rather than defaulted:
-    ``arch.py``'s ``requires_max_batch_context_length=True`` guarantees the
-    registry always resolves a value before this config is built."""
+    one-shot prefill decompression buffer. Required rather than defaulted
+    because Kimi K3's arch declares ``requires_max_batch_context_length``,
+    which guarantees the registry resolves a value before this config is
+    built. K3.1's base arch declares no such requirement -- its layers are
+    all sparse -- so this is then whatever the runtime resolved (a DSpark
+    pairing re-sizes it for its drafter)."""
 
     quantization_encoding: SupportedEncoding | None = None
     vision_config: KimiK3VisionConfig | None = None
@@ -184,9 +253,17 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     tap_mode: KimiK3TapMode = KimiK3TapMode.MIXTURE
     """Which feature each tap reads off the attention-residual stream; see
-    :class:`~.model.KimiK3TapMode`. The mixture is what the drafter was
-    trained against and the only mode a pairing serves; the running-stream
-    form stays a constructor/config argument for an acceptance A/B."""
+    :class:`~.model.KimiK3TapMode`.
+
+    The two architectures default differently because only one of the two
+    features has evidence behind it. K3.1's acceptance numbers were measured
+    against a reference target that hands its drafter the running stream
+    (``prefix_sum + pending MLP output``) and keeps the consumer-scored
+    mixture behind a flag that ships off, and the running stream is what
+    reproduces that target's per-position agreement. Kimi K3's drafter was
+    never measured against a reference and may have been trained on the
+    mixture, so it keeps ``MIXTURE``. :class:`KimiK31Config` overrides the
+    default."""
 
     spec_num_draft_tokens: int = 0
     """The draft width a speculative pairing verifies, or zero without one.
@@ -385,6 +462,17 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         return isinstance(self.attn_kv_params, MLAKVCacheParams)
 
     @property
+    def dsa(self) -> KimiDSAConfig | None:
+        """Kimi K3.1's gated sparse attention, or ``None`` for dense K3.
+
+        Read off :attr:`model`, which parses it from ``text_config``; a
+        property rather than a second field so the layer and the weight map
+        cannot see two different values. Every DSA decision in this package
+        gates on this being not-``None``, never on the model's name.
+        """
+        return self.model.dsa
+
+    @property
     def tensor_parallel_degree(self) -> int:
         """Devices the tower is split across."""
         return len(self.devices)
@@ -557,8 +645,9 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             num_draft_tokens=num_draft_tokens,
         )
 
-    @staticmethod
+    @classmethod
     def construct_kv_params(
+        cls,
         huggingface_config: AutoConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
@@ -586,9 +675,41 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             cache_dtype,
             allow_kv_head_replication=allow_kv_head_replication,
         )
+        # Kimi K3.1: the gated-DSA layers read the rows a lightning indexer
+        # selects rather than every causal key, so the MLA leaf has to carry
+        # the sparse dispatch (its selection width sizes the split the kernel
+        # partitions over) and the indexer gets a K leaf of its own.
+        dsa = KimiDSAConfig.from_dsa_config(
+            getattr(text_config, "dsa_config", None),
+            text_config=text_config,
+            num_hidden_layers=model.num_hidden_layers,
+            # The checkpoint states these 1-indexed; the model config keeps
+            # them 0-indexed for the layer loop.
+            full_attn_layers=[i + 1 for i in model.full_attn_layer_indices],
+        )
+        indexer = None
+        if dsa is not None:
+            _check_indexer_cache_format(
+                kv_cache_config.indexer_kv_cache_format, dsa
+            )
+        # Only an MLA leaf can carry the sparse key, and a checkpoint whose
+        # cache tree is not MLA builds no DSA layer either; the DSA layer's own
+        # constructor names that pairing when it is asked to.
+        if dsa is not None and isinstance(attn, MLAKVCacheParams):
+            attn = sparse_mla_cache(attn, index_topk=dsa.index_topk)
+            indexer = indexer_cache_params(
+                attn,
+                num_layers=dsa.num_dsa_layers,
+                index_head_dim=dsa.index_head_dim,
+                dtypes=dsa.indexer_cache_dtypes,
+            )
         if not model.kda_layer_indices:
             # A leaf of zero bytes would be a page the pool cannot tile.
-            return attn
+            if indexer is None:
+                return attn
+            return MultiKVCacheParams.from_params(
+                {ATTN_CACHE_KEY: attn, INDEXER_CACHE_KEY: indexer}
+            )
         conv_dtype, recurrent_dtype = KimiK3Config.declared_state_dtypes(
             pipeline_config, kv_cache_config
         )
@@ -607,9 +728,13 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             devices=attn.devices,
             data_parallel_degree=attn.data_parallel_degree,
         )
-        return MultiKVCacheParams.from_params(
-            {ATTN_CACHE_KEY: attn, STATE_CACHE_KEY: state}
-        )
+        leaves: dict[str, CacheLeafParamInterface] = {
+            ATTN_CACHE_KEY: attn,
+            STATE_CACHE_KEY: state,
+        }
+        if indexer is not None:
+            leaves[INDEXER_CACHE_KEY] = indexer
+        return MultiKVCacheParams.from_params(leaves)
 
     def per_request_state_bytes(self) -> int:
         """GPU bytes one request occupies in the KDA state leaves, per device.
@@ -795,4 +920,51 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             ),
         )
         config_instance.validate_tensor_parallel_split()
+        cls._check_dsa_checkpoint(config_instance.dsa)
         return config_instance
+
+    @classmethod
+    def _check_dsa_checkpoint(cls, dsa: KimiDSAConfig | None) -> None:
+        """Raises unless the checkpoint's DSA matches this architecture.
+
+        Args:
+            dsa: The checkpoint's parsed ``dsa_config``, or ``None``.
+
+        Raises:
+            ValueError: If the checkpoint declares ``dsa_config`` and this
+                architecture does not serve DSA, or the reverse.
+        """
+        if dsa is not None and not cls.SERVES_DSA:
+            raise ValueError(
+                "Kimi K3: this checkpoint declares text_config.dsa_config ("
+                f"{dsa.num_dsa_layers} gated-DSA layers), which Kimi K3's"
+                " dense full-attention layers would silently ignore. Serve it"
+                " as KimiK31ForConditionalGeneration_ModuleV3."
+            )
+        if dsa is None and cls.SERVES_DSA:
+            raise ValueError(
+                "Kimi K3.1: this checkpoint declares no text_config.dsa_config,"
+                " so its full-attention layers are dense MLA, not gated DSA."
+                " Serve it as KimiK3ForConditionalGeneration_ModuleV3."
+            )
+
+
+@dataclass(kw_only=True)
+class KimiK31Config(KimiK3Config):
+    """Kimi K3.1's registry config: Kimi K3's, over a gated-DSA checkpoint.
+
+    K3.1 is K3 post-trained with the 24 full-attention layers replaced by
+    gated DSA ones; the decoder, the cache tree's dense half, the KDA state and
+    the MoE are the same code. :attr:`SERVES_DSA` makes :meth:`initialize`
+    require the ``text_config.dsa_config`` block that :attr:`dsa` parses and
+    refuse a checkpoint that has none, and the DSpark pairing's draft tap
+    defaults to the running stream here rather than to K3's mixture, because
+    only K3.1's tap has been measured against its reference target (see
+    :attr:`KimiK3Config.tap_mode`).
+    """
+
+    SERVES_DSA = True
+
+    tap_mode: KimiK3TapMode = KimiK3TapMode.PREFIX
+    """The running stream by default, not K3's mixture; see
+    :attr:`KimiK3Config.tap_mode` for why the two architectures differ."""

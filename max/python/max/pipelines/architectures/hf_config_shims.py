@@ -705,6 +705,38 @@ except ValueError:
     pass
 
 
+class KimiK31HFConfig(KimiK3HFConfig):
+    """Local config class for Kimi K3.1 Pro (``model_type: kimi_k31``).
+
+    K3.1 ships no modeling code, and its ``auto_map.AutoConfig`` points at
+    ``configuration_kimi_k3.KimiK3Config``, so ``AutoConfig.from_pretrained``
+    otherwise demands ``trust_remote_code=True`` and executes repo code. Its
+    text sub-config is K3's field for field -- the checkpoint differs only in
+    adding ``dsa_config`` -- so this is K3's shim under K3.1's model type.
+    ``dsa_config`` stays the plain dict the checkpoint states it as; the
+    architecture's config parses it.
+    """
+
+    model_type = "kimi_k31"
+
+    # Declared, though it only forwards, because `PretrainedConfig` replaces
+    # the init of a subclass that defines none with a dataclass init -- which
+    # would skip `KimiK3HFConfig.__init__`'s sub-config construction and leave
+    # `text_config` a plain dict.
+    def __init__(
+        self,
+        text_config: dict[str, Any] | _KimiK3TextHFConfig | None = None,
+        vision_config: dict[str, Any] | _KimiK3SubHFConfig | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            text_config=text_config, vision_config=vision_config, **kwargs
+        )
+
+
+AutoConfig.register("kimi_k31", KimiK31HFConfig, exist_ok=True)
+
+
 # Register Llama4 config shims if the installed transformers version does not
 # include native ``llama4``/``llama4_text`` support.
 try:

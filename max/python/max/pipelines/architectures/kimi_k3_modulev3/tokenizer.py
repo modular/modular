@@ -11,12 +11,30 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tokenizes Kimi K3 chat segments and expands image embedding spans."""
+"""Tokenizes Kimi K3 chat segments and renders the request's effort.
+
+The tokenizers here expand image embedding spans and render the request's
+``reasoning_effort``.
+
+Neither K3 checkpoint ships a Jinja template. ``tokenization_kimi.py`` overrides
+``apply_chat_template`` to hand the request's chat-template kwargs to the
+checkpoint's own ``encoding_k3.py::build_chat_segments``, which reads
+``thinking_effort`` -- never the OpenAI ``reasoning_effort`` -- and defaults it
+to ``max``. A request's top-level ``reasoning_effort`` therefore reaches the
+model only if something translates it onto ``thinking_effort`` first, which
+:func:`resolve_chat_template_options` does for both tokenizers here.
+
+The mapping matches the one the Rust tokenizer declares for the same
+checkpoints (``K3_REASONING`` in
+``tokenizer/crates/tokenizer-core/src/families/kimi_k3.rs``): ``high`` selects
+K3's native ``high``, ``xhigh`` selects ``max``, and ``medium`` rounds up to
+``high`` because K3 has no middle rung.
+"""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -59,6 +77,68 @@ from .vision_processor import (
 
 if TYPE_CHECKING:
     from max.pipelines.lib.config import PipelineConfig
+
+
+#: Client effort -> the ``thinking_effort`` the checkpoint renders. ``none`` is
+#: absent: it is the off switch, not a rung.
+EFFORT_TO_THINKING_EFFORT: Mapping[str, str] = {
+    "minimal": "low",
+    "low": "low",
+    "medium": "high",
+    "high": "high",
+    "xhigh": "max",
+    "max": "max",
+}
+
+
+def resolve_chat_template_options(
+    chat_template_options: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Translates ``reasoning_effort`` onto the checkpoint's ``thinking_effort``.
+
+    An explicit ``thinking_effort`` -- the checkpoint's own spelling, which a
+    client may send through ``chat_template_kwargs`` -- is left exactly as
+    written, so the translation never overrides a caller that already speaks
+    the checkpoint's language. ``reasoning_effort="none"`` is the off switch:
+    it turns thinking off and leaves the effort unset, which is what the
+    checkpoint does with no effort at all. A falsy effort asks for nothing and
+    the checkpoint's own default (``max``) stands.
+
+    Args:
+        chat_template_options: The request's chat-template kwargs.
+
+    Returns:
+        The kwargs to render with, ``thinking_effort`` filled in.
+
+    Raises:
+        ValueError: If ``reasoning_effort`` is not one of the efforts the
+            client API accepts, naming the field and the accepted values
+            rather than rendering a ladder rung the client did not ask for.
+    """
+    options = dict(chat_template_options)
+    if "thinking_effort" in options:
+        return options
+
+    effort = options.get("reasoning_effort")
+    if not effort:
+        return options
+    if not isinstance(effort, str):
+        raise ValueError(
+            f"reasoning_effort must be a string, got {type(effort).__name__}: "
+            f"{effort!r}."
+        )
+    if effort == "none":
+        options["thinking"] = False
+        return options
+
+    thinking_effort = EFFORT_TO_THINKING_EFFORT.get(effort)
+    if thinking_effort is None:
+        raise ValueError(
+            f"Unsupported reasoning_effort={effort!r} for Kimi K3; supported "
+            f"values are {[*EFFORT_TO_THINKING_EFFORT, 'none']}."
+        )
+    options["thinking_effort"] = thinking_effort
+    return options
 
 
 def expand_image_tokens(
@@ -106,7 +186,26 @@ class _KimiK3ReasoningIds:
 
 
 class KimiK3TextTokenizer(_KimiK3ReasoningIds, TextTokenizer):
-    """Tokenizes text-only K3 checkpoints."""
+    """Tokenizes text-only K3 and K3.1 checkpoints with the request's effort.
+
+    Everything else -- the checkpoint's ``tiktoken.model``, its XTML encoder and
+    its segment encoding -- is the delegate's, so this class only rewrites the
+    chat-template kwargs before the checkpoint's ``apply_chat_template`` sees
+    them.
+    """
+
+    def apply_chat_template(
+        self,
+        messages: list[TextGenerationRequestMessage],
+        tools: list[TextGenerationRequestTool] | None,
+        **chat_template_options: Any,
+    ) -> str:
+        """Renders messages with the request's effort on the checkpoint's ladder."""
+        return super().apply_chat_template(
+            messages,
+            tools,
+            **resolve_chat_template_options(chat_template_options),
+        )
 
 
 class KimiK3VLTokenizer(_KimiK3ReasoningIds, TextAndVisionTokenizer):
@@ -188,7 +287,10 @@ class KimiK3VLTokenizer(_KimiK3ReasoningIds, TextAndVisionTokenizer):
         **chat_template_options: Any,
     ) -> str:
         """Renders a chat for callers that request its text form."""
-        options = {"add_generation_prompt": True, **chat_template_options}
+        options = {
+            "add_generation_prompt": True,
+            **resolve_chat_template_options(chat_template_options),
+        }
         rendered = self.delegate.apply_chat_template(
             [message.model_dump(exclude_none=True) for message in messages],
             tools=tools,
@@ -220,7 +322,9 @@ class KimiK3VLTokenizer(_KimiK3ReasoningIds, TextAndVisionTokenizer):
         # separate segments; rendering and re-encoding loses that boundary.
         options: dict[str, Any] = {
             "add_generation_prompt": True,
-            **(request.chat_template_options or {}),
+            **resolve_chat_template_options(
+                request.chat_template_options or {}
+            ),
         }
         # With image_prompts set, the reference expands every literal
         # placeholder in user text, so a chat without images omits them.
@@ -337,7 +441,7 @@ def kimi_k3_tokenizer(
     **kwargs: object,
 ) -> KimiK3TextTokenizer | KimiK3VLTokenizer:
     """Selects text-only tokenization when the checkpoint has no image tower."""
-    tokenizer_type = (
+    tokenizer_type: type[KimiK3TextTokenizer | KimiK3VLTokenizer] = (
         KimiK3VLTokenizer
         if has_vision_tower(pipeline_config.model.huggingface_config)
         else KimiK3TextTokenizer

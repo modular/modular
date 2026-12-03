@@ -79,6 +79,7 @@ from max.tensor.sharding import (
     NamedMapping,
 )
 
+from .dsa_config import KimiDSAConfig
 from .layers.attn_residual import (
     PendingAttnResStream,
     attn_res_mix_op,
@@ -90,6 +91,7 @@ from .layers.decoder_layer import (
     expert_parallel_decoder_layer,
     tensor_parallel_decoder_layer,
 )
+from .layers.dsa_attention import KimiK3DSAAttention
 from .layers.kda_attention import KimiK3KDAAttention
 from .layers.mla_attention import (
     KimiK3MLAAttention,
@@ -105,6 +107,7 @@ from .layers.output_head import (
 )
 from .state_cache import (
     ATTN_CACHE_KEY,
+    INDEXER_CACHE_KEY,
     STATE_CACHE_KEY,
     VERIFY_RING_LEAF_ID,
     attn_cache,
@@ -153,6 +156,15 @@ class KimiK3ModelConfig:
     routed_scaling_factor: float = 1.0
     num_expert_group: int = 1
     topk_group: int = 1
+    dsa: KimiDSAConfig | None = None
+    """Kimi K3.1's gated sparse attention, or ``None`` for dense K3.
+
+    Parsed from ``text_config.dsa_config`` by :meth:`from_huggingface_config`
+    (see :class:`~.dsa_config.KimiDSAConfig`), which is also where every knob
+    this package does not honor is refused. ``None`` is the whole K3 path:
+    every full-attention layer stays dense gated MLA, with no indexer, no
+    selection and no sparse call.
+    """
     kda_a_log_size: int | None = None
     """The length a checkpoint stores each KDA layer's ``A_log`` at, past
     ``kda_num_heads`` when it pads the coefficients with zeros; ``None`` is
@@ -171,9 +183,10 @@ class KimiK3ModelConfig:
         """
         text = config["text_config"]
         assert isinstance(text, dict)
+
         linear_cfg = text.get("linear_attn_config") or {}
         num_layers = text["num_hidden_layers"]
-        # 1-indexed in the config; see `model_config.py::_layer_indices`.
+        # 1-indexed in the config; this module keeps them 0-indexed.
         kda = sorted(i - 1 for i in linear_cfg.get("kda_layers", []))
         full = sorted(i - 1 for i in linear_cfg.get("full_attn_layers", []))
         if sorted(kda + full) != list(range(num_layers)):
@@ -212,6 +225,14 @@ class KimiK3ModelConfig:
             routed_scaling_factor=text.get("routed_scaling_factor", 1.0),
             num_expert_group=text.get("num_expert_group", 1),
             topk_group=text.get("topk_group", 1),
+            # K3.1 states the sparse-attention knobs under `dsa_config`; a K3
+            # checkpoint has no such key and lands on `None`, the dense path.
+            dsa=KimiDSAConfig.from_dsa_config(
+                text.get("dsa_config"),
+                text_config=text,
+                num_hidden_layers=num_layers,
+                full_attn_layers=linear_cfg.get("full_attn_layers", []),
+            ),
         )
 
 
@@ -257,7 +278,11 @@ def _pins_kda_decode_fma(kv_params: KVCacheParamInterface | None) -> bool:
     """
     if not isinstance(kv_params, MultiKVCacheParams):
         return False
-    state = kv_params.children[STATE_CACHE_KEY]
+    # A tree can hold the attention leaves without any KDA state -- a build
+    # with no KDA layers that still carries the indexer leaf, for one.
+    state = kv_params.children.get(STATE_CACHE_KEY)
+    if state is None:
+        return False
     assert isinstance(state, RecurrentStateParams)
     return any(
         region.leaf_id == VERIFY_RING_LEAF_ID for region in state.regions
@@ -270,17 +295,25 @@ class KimiK3TapMode(str, Enum):
     Under AttnRes the value the next consumer reads is a learned softmax
     mixture over the committed blocks plus the running stream, scored with
     the consumer's own res weights -- so the feature a tap exports is a
-    function of the tap mode, not just of the stream.
+    function of the tap mode, not just of the stream. The reference target
+    (vLLM's Kimi K3.1) exports the same two tensors: the running stream by
+    default, and the consumer-scored mixture under
+    ``VLLM_KIMI_K3_AUX_ATTN_RES_STREAM=1``. Which one a build serves is the
+    architecture config's call -- Kimi K3.1 serves the stream and Kimi K3 keeps
+    the mixture (see :attr:`~.model_config.KimiK3Config.tap_mode`).
     """
 
     MIXTURE = "mixture"
-    """The un-normed mixture the next layer's front-end computes -- what the
-    drafter was trained against."""
+    """The un-normed mixture the next layer's front-end computes, scored with
+    the consumer's ``self_attention_res`` weights -- the reference's
+    ``VLLM_KIMI_K3_AUX_ATTN_RES_STREAM=1`` capture, not its default. What
+    this build serves for Kimi K3, whose tap has no reference measurement."""
 
     PREFIX = "prefix"
     """The running stream alone (``prefix_sum + pending MLP output``) -- one
-    of the mixture's sources rather than a nearby value; kept for an
-    acceptance A/B."""
+    of the mixture's sources rather than a nearby value. What the reference
+    exports by default, and what this build serves for Kimi K3.1; see
+    :attr:`~.model_config.KimiK31Config.tap_mode`."""
 
 
 def _attn_res_mixture(
@@ -401,7 +434,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
         return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
         target_layer_ids: Sequence[int] = (),
-        tap_mode: KimiK3TapMode = KimiK3TapMode.MIXTURE,
+        tap_mode: KimiK3TapMode | None = None,
         mla_buffer_size: int = 16384,
         mla_rope_table_rows: int | None = None,
         quant_config: QuantConfig | None = None,
@@ -431,7 +464,11 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             taps, after each listed layer -- the same post-layer convention
             the DSpark draft's own ``target_layer_ids`` uses, with no shift.
             tap_mode: Which feature each tap reads; see
-            :class:`KimiK3TapMode`.
+            :class:`KimiK3TapMode`. ``None`` takes this checkpoint's
+            architecture default -- the running stream for K3.1's gated-DSA
+            checkpoint, the mixture for dense K3 -- which is what a serving
+            config always passes explicitly
+            (``KimiK3Config.tap_mode``).
             mla_buffer_size: One-shot MLA prefill buffer size. Same reasoning as
             ``return_logits``: a serving-time quantity
             (``KimiK3Config.max_batch_context_length``), not a checkpoint
@@ -456,6 +493,16 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         self.kv_params = kv_params
         self.return_logits = return_logits
         self.return_hidden_states = return_hidden_states
+        if tap_mode is None:
+            # K3.1's reference target feeds its drafter the running stream;
+            # K3's tap has no reference measurement, so it keeps the mixture
+            # (see `model_config.py`). The checkpoint's parsed `dsa_config`
+            # is what tells the two apart.
+            tap_mode = (
+                KimiK3TapMode.PREFIX
+                if config.dsa is not None
+                else KimiK3TapMode.MIXTURE
+            )
         self._tap_mode = tap_mode
         self._capture_after = _tap_layers(
             config, return_hidden_states, target_layer_ids, tap_mode
@@ -465,6 +512,9 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             mla_rope_table_rows = mla_buffer_size
         self.mla_rope_table_rows = mla_rope_table_rows
         self._pin_kda_fma = _pins_kda_decode_fma(kv_params)
+        # K3.1's parsed `dsa_config` block, or `None` on dense K3. It carries
+        # the gated-DSA layers' indexer knobs and the cache leaf's geometry.
+        self.dsa = config.dsa
         attn_params = attn_cache(kv_params) if kv_params is not None else None
         self.embed_tokens = Embedding(
             vocab_size=config.vocab_size, dim=config.hidden_size
@@ -488,6 +538,23 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                     pin_fma=self._pin_kda_fma,
                     a_log_size=config.kda_a_log_size,
                 )
+            elif self.dsa is not None:
+                attention = KimiK3DSAAttention(
+                    hidden_size=config.hidden_size,
+                    num_heads=config.num_attention_heads,
+                    qk_nope_head_dim=config.qk_nope_head_dim,
+                    qk_rope_head_dim=config.qk_rope_head_dim,
+                    v_head_dim=config.v_head_dim,
+                    q_lora_rank=config.q_lora_rank,
+                    kv_lora_rank=config.kv_lora_rank,
+                    kv_params=attn_params,
+                    layer_idx=full_attn_idx,
+                    index_n_heads=self.dsa.index_num_heads,
+                    index_head_dim=self.dsa.index_head_dim,
+                    index_topk=self.dsa.index_topk,
+                    index_rope_dim=self.dsa.index_rope_dim,
+                    indexer_quant_config=quant_config,
+                )
             else:
                 attention = KimiK3MLAAttention(
                     hidden_size=config.hidden_size,
@@ -500,6 +567,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                     kv_params=attn_params,
                     layer_idx=full_attn_idx,
                 )
+            if not is_kda:
                 full_attn_idx += 1
 
             ffn: KimiK3DenseMLP | KimiK3LatentMoE
@@ -596,7 +664,8 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             kv_inputs: This model's flattened cache tree, followed by the host
                 MLA prefill extent when the attention leaf is an MLA cache.
                 Empty runs every MLA layer padded; a KDA layer always needs
-                its state here, since it has no padded form.
+                its state here, since it has no padded form. A K3.1 build's
+                tree also carries the ``indexer`` leaf.
             ep: The routed experts' exchange buffers, under expert
                 parallelism.
             image_embeddings: Optional BF16 image rows in decoder hidden width.
@@ -617,6 +686,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             )
 
         kv_collection = None
+        indexer_collection = None
         state = None
         mla_prefill_plan = None
         mla_freqs_cis = None
@@ -625,10 +695,12 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                 "KimiK3Model needs kv_params to serve a real kv_inputs tensor"
             )
             graph_values = iter(kv_input_values(kv_inputs))
+            indexer_tree = None
             if isinstance(self.kv_params, MultiKVCacheParams):
                 kv_tree = self.kv_params.unflatten_kv_inputs(graph_values)
                 attn_tree = kv_tree[ATTN_CACHE_KEY]
                 state_tree = kv_tree.get(STATE_CACHE_KEY)
+                indexer_tree = kv_tree.get(INDEXER_CACHE_KEY)
             else:
                 attn_tree = self.kv_params.unflatten_kv_inputs(graph_values)
                 state_tree = None
@@ -637,25 +709,55 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                 tree.leaves(attn_tree, leaf=KVCacheInputsPerDevice),
                 hidden_states.mapping,
             )
-            if state_tree is not None:
-                state = _distributed_kda_state(
-                    tree.leaves(state_tree, leaf=RecurrentStateInputsPerDevice),
+            if self.dsa is not None:
+                # One leaf, one slot per DSA layer, written and read by the
+                # layer's indexer through its ``layer_idx``.
+                if indexer_tree is None:
+                    raise ValueError(
+                        "Kimi K3.1's gated DSA layers need the cache tree's"
+                        f" {INDEXER_CACHE_KEY!r} leaf, and this build's tree"
+                        " has none: build it beside the MLA latent leaf with"
+                        " state_cache.indexer_cache_params()."
+                    )
+                indexer_collection = PagedCacheValues.from_upstream(
+                    tree.leaves(indexer_tree, leaf=KVCacheInputsPerDevice),
                     hidden_states.mapping,
+                )
+            if state_tree is not None:
+                state_leaves = tree.leaves(
+                    state_tree, leaf=RecurrentStateInputsPerDevice
+                )
+                state = _distributed_kda_state(
+                    state_leaves, hidden_states.mapping
                 )
 
             attn_params = attn_cache(self.kv_params)
             if isinstance(attn_params, MLAKVCacheParams):
-                mla_prefill_plan = kimi_k3_mla_prefill_plan(
-                    kv_params=attn_params,
-                    kv_collection=kv_collection,
-                    input_row_offsets=input_row_offsets,
-                    buffer_size=self.mla_buffer_size,
-                    buffer_length=cache_tensor([next(graph_values)]),
-                )
+                # The host prefill extent is always an input of this build's
+                # tree, so it is consumed either way; only a dense latent
+                # layer reads the plan it sizes.
+                buffer_length = cache_tensor([next(graph_values)])
+                if self.dsa is None:
+                    mla_prefill_plan = kimi_k3_mla_prefill_plan(
+                        kv_params=attn_params,
+                        kv_collection=kv_collection,
+                        input_row_offsets=input_row_offsets,
+                        buffer_size=self.mla_buffer_size,
+                        buffer_length=buffer_length,
+                    )
+                # A sparse build stages no plan: the sparse attention op
+                # gathers physical cache rows in prefill as well as decode,
+                # so nothing decompresses the cache into a window.
+                # K3 is a NoPE model: the table is the identity, read against
+                # bf16 rows (a Rope table ropes activations, and every op that
+                # takes one casts it to its rows' dtype). Building it in the
+                # cache dtype instead would hand the DSA indexer a table of a
+                # dtype it cannot fold its rope and quantize into one kernel
+                # with, and cost a pass per layer for nothing.
                 mla_freqs_cis = kimi_k3_nope_freqs_cis(
                     max_seq_len=self.mla_rope_table_rows,
                     qk_rope_head_dim=self.config.qk_rope_head_dim,
-                    dtype=attn_params.dtype,
+                    dtype=hidden_states.dtype,
                     device=CPU(),
                 )
                 # A constant every device needs, not one device's value.
@@ -702,6 +804,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                     kv_collection=kv_collection,
                     mla_prefill_plan=mla_prefill_plan,
                     mla_freqs_cis=mla_freqs_cis,
+                    indexer_kv_collection=indexer_collection,
                     ep=ep,
                 )
             if capture_after is not None and layer_idx in capture_after:
@@ -789,6 +892,8 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             # keeps the tap correct if the fold set ever widens.
             stream = stream.materialize()
         if self._tap_mode == KimiK3TapMode.PREFIX:
+            # The reference's default capture: the stream the tapped layer
+            # itself returned, no consumer involved.
             return stream
         # The mixture mode's ids never name the last layer; `_tap_layers`
         # refused them, so the consumer layer exists.
@@ -932,6 +1037,23 @@ def load_kimi_k3_weights(
             ):
                 getattr(attn, name).weight = Tensor(
                     get(f"{attn_src}.{name}.weight"), dtype=DType.float32
+                )
+            if isinstance(attn, KimiK3DSAAttention):
+                # The five per-DSA-layer indexer tensors the checkpoint adds.
+                # This eager loader stores every tensor it reads as float32, so
+                # these follow that convention; serving loads them through the
+                # weight adapter, which keeps the checkpoint's bfloat16, and
+                # that is the dtype the selection numerics are pinned to.
+                indexer = f"{attn_src}.indexer"
+                for name in ("wq_b", "wk", "weights_proj"):
+                    getattr(attn.indexer, name).weight = Tensor(
+                        get(f"{indexer}.{name}.weight"), dtype=DType.float32
+                    )
+                attn.indexer.k_norm.weight = Tensor(
+                    get(f"{indexer}.k_norm.weight"), dtype=DType.float32
+                )
+                attn.indexer.k_norm.bias = Tensor(
+                    get(f"{indexer}.k_norm.bias"), dtype=DType.float32
                 )
 
         ffn = layer.ffn

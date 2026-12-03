@@ -126,6 +126,13 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     "KimiK3ForConditionalGeneration_ModuleV3": (
         ".kimi_k3_modulev3.dspark.spec_adapters"
     ),
+    # K3.1 is K3 post-trained: the same tower, the same drafter and the same
+    # fused graph, with the full-attention layers gated DSA. Its adapter is
+    # K3's with batch preparation on and no mixed-verify records: its fused
+    # verify refuses a prompt row, so it records none.
+    "KimiK31ForConditionalGeneration_ModuleV3": (
+        ".kimi_k3_modulev3.dspark.k31_spec_adapters"
+    ),
     "LagunaForCausalLM_ModuleV3": ".laguna_modulev3.spec_adapters",
     "LlamaForCausalLM": ".llama3.spec_adapters",
     "MiMoV2ForCausalLM": ".mimo_v2_modulev3.spec_adapters",

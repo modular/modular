@@ -347,6 +347,14 @@ def register_all_models() -> None:
             ".kimi_k3_modulev3",
             "kimi_k3_modulev3_arch",
         ),
+        # K3.1 Pro: the same package, over a gated-DSA checkpoint. Both names
+        # are the arch's own, so the checkpoint's `architectures` entry picks
+        # the matching one and no model name is ever inspected.
+        _LazyArch(
+            "KimiK31ForConditionalGeneration_ModuleV3",
+            ".kimi_k3_modulev3",
+            "kimi_k31_modulev3_arch",
+        ),
         _LazyArch(
             "K3DSparkModel",
             ".kimi_k3_modulev3.dspark",

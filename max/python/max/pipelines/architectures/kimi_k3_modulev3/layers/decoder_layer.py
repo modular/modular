@@ -28,6 +28,11 @@ needs ``mla_prefill_plan``/``mla_freqs_cis``, shared across every MLA layer
 this step -- see ``mla_attention.py``'s ``kimi_k3_mla_prefill_plan`` and
 ``kimi_k3_nope_freqs_cis``.
 
+A K3.1 gated DSA layer is an MLA layer that runs its indexer first, so
+its serving form takes the indexer's own K cache
+(``indexer_kv_collection``) and no decompression plan -- see
+``dsa_attention.py``'s ``forward_sparse_latent_ragged``.
+
 Under tensor parallelism both attention forms and the dense MLP return
 partial sums, which ``forward`` reduces. ``KimiK3LatentMoE`` reduces
 internally, so its output is used as is. Under expert parallelism,
@@ -54,6 +59,7 @@ from .attn_residual import (
     kimi_k3_attn_res_post_attention,
     kimi_k3_attn_res_pre_attention,
 )
+from .dsa_attention import KimiK3DSAAttention, tensor_parallel_dsa_attention
 from .kda_attention import KimiK3KDAAttention, tensor_parallel_kda_attention
 from .mla_attention import KimiK3MLAAttention, tensor_parallel_mla_attention
 from .mlp import KimiK3DenseMLP, tensor_parallel_dense_mlp
@@ -128,6 +134,7 @@ class KimiK3DecoderLayer(
         kv_collection: PagedCacheValues | None = None,
         mla_prefill_plan: MLAPrefillMetadata | None = None,
         mla_freqs_cis: Tensor | None = None,
+        indexer_kv_collection: PagedCacheValues | None = None,
     ) -> tuple[Tensor | PendingAttnResStream, list[Tensor]]:
         """Runs the layer over the batch's tokens.
 
@@ -154,6 +161,11 @@ class KimiK3DecoderLayer(
             ``self.attention.kv_params`` is an ``MLAKVCacheParams``.
             mla_freqs_cis: The rotary frequencies that go with
             ``mla_prefill_plan``.
+            indexer_kv_collection: A DSA layer's indexer K cache handle for
+            this batch -- one cache slot per DSA layer, FP8 keys plus their
+            scales.
+            Required by, and only read by, a
+            :class:`~.dsa_attention.KimiK3DSAAttention` layer.
         """
         normed, prefix_sum, stack = kimi_k3_attn_res_pre_attention(
             hidden_states,
@@ -185,7 +197,25 @@ class KimiK3DecoderLayer(
         elif kv_collection is not None:
             assert isinstance(self.attention, KimiK3MLAAttention)
             assert input_row_offsets is not None
-            if isinstance(self.attention.kv_params, MLAKVCacheParams):
+            if isinstance(self.attention, KimiK3DSAAttention):
+                # The DSA layer runs the indexer first and selects, so it
+                # needs its own K cache beside the MLA latent's and no
+                # decompression plan (it gathers physical rows in prefill too).
+                if indexer_kv_collection is None:
+                    raise ValueError(
+                        "Kimi K3.1's gated DSA layers need"
+                        " indexer_kv_collection: pass the cache tree's"
+                        " 'indexer' leaf with the step's inputs."
+                    )
+                assert mla_freqs_cis is not None
+                attn_out = self.attention.forward_sparse_latent_ragged(
+                    normed,
+                    kv_collection,
+                    input_row_offsets,
+                    mla_freqs_cis,
+                    indexer_kv_collection,
+                )
+            elif isinstance(self.attention.kv_params, MLAKVCacheParams):
                 assert (
                     mla_prefill_plan is not None and mla_freqs_cis is not None
                 )
@@ -246,6 +276,8 @@ def tensor_parallel_decoder_layer(
     """
     if isinstance(layer.attention, KimiK3KDAAttention):
         tensor_parallel_kda_attention(layer.attention, mesh)
+    elif isinstance(layer.attention, KimiK3DSAAttention):
+        tensor_parallel_dsa_attention(layer.attention, mesh)
     else:
         tensor_parallel_mla_attention(layer.attention, mesh)
     if isinstance(layer.ffn, KimiK3DenseMLP):
