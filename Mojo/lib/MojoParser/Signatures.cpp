@@ -2378,11 +2378,14 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
     // convention: this allows the callee to consume the pack.
     switch (arg.convention) {
     case ParsedArgument::kConventionRef:
-    case ParsedArgument::kConventionUnspec:
     case ParsedArgument::kConventionByRefResult:
     case ParsedArgument::kConventionOut:
     case ParsedArgument::kConventionDeinit:
       llvm_unreachable("not a variadic arg convention");
+    case ParsedArgument::kConventionUnspec:
+      arg.variadicArgConvention = ArgConvention::Unresolved;
+      arg.kgenConvention = ArgConvention::Unresolved;
+      break;
     case ParsedArgument::kConventionVar:
       arg.variadicArgConvention = ArgConvention::OwnedMem;
       arg.kgenConvention = ArgConvention::OwnedMem;
@@ -2419,39 +2422,45 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   // More special cases for kwVarArg's.
   if (arg.variadicKind == VariadicKind::KwVarArg) {
     // We build StringDict[ValType].
-    ASTType dictType = shared.getStandardCollectionType(arg.loc, "StringDict");
+    if (tcSignature.partial && !arg.typeExpr) {
+      fullType = UnresolvedType::get(shared.getContext());
+    } else {
+      ASTType dictType =
+          shared.getStandardCollectionType(arg.loc, "StringDict");
 
-    auto dictGen = StructTypeGenerator::dynCast(dictType);
-    ArrayRef<Type> dictParamTypes =
-        dictGen ? dictGen.getInputParamTypes() : ArrayRef<Type>();
-    if (dictParamTypes.size() != 1) {
-      shared.emitError(arg.loc)
-          << "internal compiler error: StringDict type has unexpected "
-             "parameter signature; please file a bug";
-      arg.isErroneous = true;
+      auto dictGen = StructTypeGenerator::dynCast(dictType);
+      ArrayRef<Type> dictParamTypes =
+          dictGen ? dictGen.getInputParamTypes() : ArrayRef<Type>();
+      if (dictParamTypes.size() != 1) {
+        shared.emitError(arg.loc)
+            << "internal compiler error: StringDict type has unexpected "
+               "parameter signature; please file a bug";
+        arg.isErroneous = true;
+      }
+
+      // If anything is wrong with the argument, we terminate before emitting a
+      // type for the variadic keyword arguments.
+      if (arg.isErroneous)
+        return;
+
+      auto collectionElement = cast<TraitType>(dictParamTypes[0]);
+      SyntheticNode typeExpr(arg.loc);
+      auto typeExprToUse = arg.typeExpr ? arg.typeExpr : &typeExpr;
+      auto binding = typeEmitter.emitPValue({fullType, typeExprToUse}, EC_Type,
+                                            collectionElement);
+      if (!binding) {
+        arg.isErroneous = true;
+        return;
+      }
+      fullType =
+          dictGen.bindAll({binding.get()}, &shared.getEvaluationContext());
+
+      // StringDict is memory only and since only the callee can access it,
+      // we pass it as owned.
+      arg.kgenConvention = ArgConvention::OwnedMem;
+      fullType = makeImplicitRefTypeForArg(arg, idx, fullType,
+                                           /*isMutable*/ true, tcSignature);
     }
-
-    // If anything is wrong with the argument, we terminate before emitting a
-    // type for the variadic keyword arguments.
-    if (arg.isErroneous)
-      return;
-
-    auto collectionElement = cast<TraitType>(dictParamTypes[0]);
-    SyntheticNode typeExpr(arg.loc);
-    auto typeExprToUse = arg.typeExpr ? arg.typeExpr : &typeExpr;
-    auto binding = typeEmitter.emitPValue({fullType, typeExprToUse}, EC_Type,
-                                          collectionElement);
-    if (!binding) {
-      arg.isErroneous = true;
-      return;
-    }
-    fullType = dictGen.bindAll({binding.get()}, &shared.getEvaluationContext());
-
-    // StringDict is memory only and since only the callee can access it,
-    // we pass it as owned.
-    arg.kgenConvention = ArgConvention::OwnedMem;
-    fullType = makeImplicitRefTypeForArg(arg, idx, fullType, /*isMutable*/ true,
-                                         tcSignature);
   }
   tcSignature.fullArgTypes.push_back(fullType);
 
@@ -2486,7 +2495,7 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
 
   // Having a dedicated UValue for a unresolved arguments makes more logical
   // sense, but just use a SRValue to wrapped the SSA value for simplicity.
-  CValue irValue = arg.kgenConvention == ArgConvention::Unresolved
+  CValue irValue = isa<UnresolvedType>(fullType)
                        ? SRValue(bbArg)
                        : getFunctionArgumentValue(bbArg, arg.kgenConvention);
 

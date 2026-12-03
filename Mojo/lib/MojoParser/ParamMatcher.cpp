@@ -145,6 +145,24 @@ static void addFnTypeMismatchReason(MojoInflightDiag &diag,
             diag << "expected keyword-only argument '" << d.expectedName
                  << "', found '" << d.actualName << "'";
           },
+          [&](const FnMismatch::VariadicKindDiffer &d) {
+            diag << (d.isParam ? "compile-time parameter " : "argument ");
+            addArgName(diag, d.idx, d.name);
+            switch (d.expected) {
+            case VariadicKind::None:
+              diag << " must not be variadic";
+              break;
+            case VariadicKind::PosVarArg:
+              diag << " must be variadic";
+              break;
+            case VariadicKind::PackVarArg:
+              diag << " must be a variadic pack";
+              break;
+            case VariadicKind::KwVarArg:
+              diag << " must be a '**' variadic";
+              break;
+            }
+          },
           [&](const FnMismatch::VariadicElementTypeMismatch &d) {
             diag << "argument ";
             addArgName(diag, d.argIdx, d.argName);
@@ -322,6 +340,14 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
       auto actualType = actual.getInputParamTypes()[a.index()];
       auto expectedType = expected.getInputParamTypes()[e.index()];
 
+      // Reject `[T]` against `[*T]` (and the reverse) here.
+      VariadicKind expectedKind = e.value().getVariadic();
+      if (a.value().getVariadic() != expectedKind) {
+        return error(FnMismatch{FnMismatch::VariadicKindDiffer{
+            a.index(), nameOrEmpty(actual.getParamName(a.index())),
+            /*isParam=*/true, expectedKind}});
+      }
+
       // This and below (when handling non-partially typed sig) should both be
       // tightened up: we should probably ensure name are matched between kwOnly
       // parameters.
@@ -391,6 +417,30 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
       return error(MatchFailure::Unclassified{});
   }
 
+  auto matchPartialType = [&](Type actualTy, Type expectedTy) -> LogicalResult {
+    if (isPartiallyTypedActual && isa<UnresolvedType>(actualTy))
+      return success();
+    return matchTypes(actualTy, expectedTy);
+  };
+  auto matchPartialConv = [&](size_t actualArgIdx, ArgConvention actualConv,
+                              ArgConvention expectedConv) -> LogicalResult {
+    bool matches = [&]() {
+      // If this is a partial match, we don't allow conversion, the user
+      // provided convention (if there is one) must be lined up with the actual
+      // one in the ctx type.
+      if (isPartiallyTypedActual)
+        return actualConv == ArgConvention::Unresolved ||
+               actualConv == expectedConv;
+      return checkConventionsConvertible(expectedConv, actualConv);
+    }();
+
+    if (matches)
+      return success();
+    return error(FnMismatch{FnMismatch::ArgConventionsIncompatible{
+        actualArgIdx, nameOrEmpty(actualFnTp.getArgName(actualArgIdx)),
+        actualConv, expectedConv}});
+  };
+
   auto actualEffects = actualFnTp.getFnEffects();
   auto expectedEffects = expectedFnTp.getFnEffects();
 
@@ -441,8 +491,8 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
 
     // Match the expected error type to Never, but allow this to fail: it may
     // already be some concrete type like Error and that is ok.
-    if (failed(matchTypes(NeverType::get(expectedFnTp.getContext()),
-                          expectedFnTp.getUserThrownType()))) {
+    if (failed(matchPartialType(NeverType::get(expectedFnTp.getContext()),
+                                expectedFnTp.getUserThrownType()))) {
       failableScope.revert();
     }
     actualEffects.setThrows(true);
@@ -451,12 +501,8 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
   // Error arguments are excluded from argument matching, so compare their
   // user-facing types explicitly when both functions throw.
   if (actualMightThrows && expectedFnTp.isThrows()) {
-    // If throw type is unresolved, no need to match, just take it directly
-    // from expected fn tp.
-    if (!isa<UnresolvedType>(actualFnTp.getUserThrownType())) {
-      PROP(matchTypes(actualFnTp.getUserThrownType(),
-                      expectedFnTp.getUserThrownType()));
-    }
+    PROP(matchPartialType(actualFnTp.getUserThrownType(),
+                          expectedFnTp.getUserThrownType()));
   }
 
   // If the actual result type returns a ref result and the expected returns
@@ -514,11 +560,7 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     size_t expectedIndex = *expectedKwVarArgIndex;
     ArgConvention actualConv = actualFnTp.getArgConvention(actualIndex);
     ArgConvention expectedConv = expectedFnTp.getArgConvention(expectedIndex);
-    if (actualConv != ArgConvention::Unresolved &&
-        !checkConventionsConvertible(expectedConv, actualConv))
-      return error(FnMismatch{FnMismatch::ArgConventionsIncompatible{
-          actualIndex, nameOrEmpty(actualFnTp.getArgName(actualIndex)),
-          actualConv, expectedConv}});
+    PROP(matchPartialConv(actualIndex, actualConv, expectedConv));
 
     if (!isa<UnresolvedType>(actualArgTypes[actualIndex])) {
       PROP(matchTypes(
@@ -556,9 +598,36 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     return error(FnMismatch{FnMismatch::ArgCountsDiffer{
         actualPositionalArgCount, expectedPositionalArgCount,
         /*expectedIsMinimum=*/false}});
-  } else if (actualPackIndex != expectedPackIndex) {
+  } else if (!isPartiallyTypedActual && actualPackIndex != expectedPackIndex) {
+    // A partially typed actual has no pack convention on an untyped `*x`;
+    // `matchArg` checks its variadic kind instead.
     return error(MatchFailure::Unclassified{});
   }
+
+  auto matchPartialVAConv = [&](size_t aArgIdx,
+                                size_t eArgIdx) -> LogicalResult {
+    ASTType aType = actualArgTypes[aArgIdx];
+    VariadicKind aVA = actualFnTp.getArgListAttrs().getVariadicKind(aArgIdx);
+    VariadicKind eVA = expectedFnTp.getArgListAttrs().getVariadicKind(eArgIdx);
+    // An untyped `*x` matches both `*x : *T` and `*x: Int`.
+    bool isUntypedVA =
+        aVA == VariadicKind::PosVarArg && isa<UnresolvedType>(aType);
+    if (aVA != eVA && !(isUntypedVA && eVA == VariadicKind::PackVarArg))
+      return error(FnMismatch{FnMismatch::VariadicKindDiffer{
+          aArgIdx, nameOrEmpty(actualFnTp.getArgName(aArgIdx)),
+          /*isParam=*/false, eVA}});
+
+    ArgConvention actualConv = actualFnTp.getArgConvention(aArgIdx);
+    ArgConvention expectedConv = expectedFnTp.getArgConvention(eArgIdx);
+    if (aVA == VariadicKind::PosVarArg || aVA == VariadicKind::PackVarArg) {
+      // If this is a variadic passing kind, the variadic kind has been checked
+      // above, know check the element convention matches.
+      actualConv = actualFnTp.getVariadicConvention(aArgIdx);
+      expectedConv = expectedFnTp.getVariadicConvention(eArgIdx);
+    }
+
+    return matchPartialConv(aArgIdx, actualConv, expectedConv);
+  };
 
   // Check an actual argument that the pack does not receive.
   auto matchArg = [&](size_t actualArgIndex,
@@ -569,11 +638,12 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     ASTType actualAstType = actualArgTypes[actualArgIndex];
     ASTType expectedAstType = expectedArgTypes[expectedArgIndex];
 
-    if (actualConv != ArgConvention::Unresolved &&
-        !checkConventionsConvertible(expectedConv, actualConv))
-      return error(FnMismatch{FnMismatch::ArgConventionsIncompatible{
-          actualArgIndex, nameOrEmpty(actualFnTp.getArgName(actualArgIndex)),
-          actualConv, expectedConv}});
+    // An unresolved argument type cannot reject a variadic mismatch, so check
+    // the variadic kind explicitly.
+    if (isPartiallyTypedActual)
+      PROP(matchPartialVAConv(actualArgIndex, expectedArgIndex));
+    else
+      PROP(matchPartialConv(actualArgIndex, actualConv, expectedConv));
 
     if (!isa<UnresolvedType>(actualAstType)) {
       Type expectedValueAstType =
@@ -634,10 +704,7 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
       auto actualConv = actualFnTp.getArgConvention(actualArgIndex);
       ASTType actualAstType = actualArgTypes[actualArgIndex];
 
-      if (!checkConventionsConvertible(expectedConv, actualConv))
-        return error(FnMismatch{FnMismatch::ArgConventionsIncompatible{
-            actualArgIndex, nameOrEmpty(actualFnTp.getArgName(actualArgIndex)),
-            actualConv, expectedConv}});
+      PROP(matchPartialConv(actualArgIndex, actualConv, expectedConv));
 
       // TODO(MOCO-5418): The elements of a `mut` pack have the same origin, so
       // the conversion thunk cannot pass two of them to `mut` arguments
@@ -695,7 +762,7 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
   if (!isa<UnresolvedType>(actualResultType)) {
     FailableScope failableScope(*this);
     if (failed(matchTypes(actualResultType, expectedResultType))) {
-      if (!allowImplicitConversions)
+      if (!allowImplicitConversions || isPartiallyTypedActual)
         return failure();
 
       // TODO: Do this the right ParamMatcher way.
