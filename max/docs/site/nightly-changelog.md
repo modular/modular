@@ -205,6 +205,10 @@ This version is still a work in progress.
 - `KVConnector.offload()` takes a keyword-only `placement_key`, the same for
   every offload of one request. Custom connectors must accept it.
 
+- `ops.cond()` now infers its result types from the then branch when
+  `out_types` is `None`. A conditional inside another conditional's branch can
+  now read values from outside both.
+
 - `AutoModel(eager=True)`, `AutoPipeline(eager=True)` and `max generate --eager`
   run the decoder op by op instead of as a compiled graph, so `pdb` stopped
   inside a module's `forward()` sees real values on every step. It is for

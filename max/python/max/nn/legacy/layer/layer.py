@@ -365,13 +365,14 @@ class Module(Layer, ABC):
         custom_extensions: Iterable[Path] = (),
         is_device_graph: bool = False,
     ) -> Graph:
-        """Traces this module's ``__call__`` into a graph without compiling it.
+        """Traces this module into a graph without compiling it.
 
         The graph passes one input per entry of ``input_types`` to
-        ``__call__`` positionally, and ``__call__`` returns the graph's
-        outputs: one value, a sequence of values, or ``None``. A subclass
-        whose ``__call__`` takes structured arguments overrides this method
-        to adapt the flat graph inputs to them. Weights keep
+        :meth:`graph_forward` positionally, which returns the graph's
+        outputs: one value, a sequence of values, or ``None``. It defaults to
+        ``__call__``; a subclass whose ``__call__`` takes structured
+        arguments overrides :meth:`graph_forward` to adapt the flat graph
+        inputs to them. Weights keep
         the names they have when tracing starts. :meth:`load_state_dict` and
         :meth:`state_dict` name each weight by its attribute path, so call one
         of them first when the graph's weights registry comes from
@@ -418,12 +419,25 @@ class Module(Layer, ABC):
         """
         return Graph(
             type(self).__qualname__ if name is None else name,
-            self,
+            self.graph_forward(),
             input_types=input_types,
             custom_extensions=list(custom_extensions),
             module=module,
             is_device_graph=is_device_graph,
         )
+
+    def graph_forward(self) -> Callable[..., Any]:
+        """Returns the function :meth:`trace` calls with the graph inputs.
+
+        Defaults to this module's ``__call__``. A subclass whose ``__call__``
+        takes structured arguments overrides this method to adapt the flat
+        graph inputs to them.
+
+        Returns:
+            A function that takes one value per graph input and returns the
+            graph's outputs.
+        """
+        return self
 
     def compile(
         self,
