@@ -510,14 +510,13 @@ TEST_F(DriverMetalPluginFunctionTest, QueueExecuteRejectsLaunchAttributes) {
   }
 }
 
-TEST_F(DriverMetalPluginFunctionTest, OccupancyIsUnsupported) {
-  for (size_t i = 0; i < contexts.size(); i++) {
-    int32_t numBlocks = -1;
-    EXPECT_EQ(M_DRIVER_STATUS_UNSUPPORTED,
-              function_occupancy_max_active_blocks(contexts[i], functions[i],
-                                                   32, 0, &numBlocks));
-    EXPECT_EQ(numBlocks, -1);
-  }
+// Metal publishes no per-core residency limits, and from M3 on (Dynamic
+// Caching) residency depends on run-time register and memory use, so there is
+// no static occupancy answer. Metal has no TMA engine.
+TEST_F(DriverPluginTest, OptionalGroups) {
+  EXPECT_TRUE(memory_async_group.present());
+  EXPECT_FALSE(occupancy_group.present());
+  EXPECT_FALSE(tensor_map_group.present());
 }
 
 // Requesting more dynamic threadgroup (shared) memory than the device supports

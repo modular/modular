@@ -235,7 +235,7 @@ def test_get_type_name_ctor_param_direct() raises:
     var name = reflect[WrapperWithValue[SimpleParam(True)]].name()
     assert_equal(
         name,
-        "test_type_info.WrapperWithValue[test_type_info.SimpleParam, True]",
+        "test_type_info.WrapperWithValue[test_type_info.SimpleParam, {True}]",
     )
 
 

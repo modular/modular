@@ -16,7 +16,6 @@
 from std.collections import OptionalReg
 
 
-@fieldwise_init
 struct SparseRowLayout(TrivialRegisterPassable):
     """Describes how a sparse index producer packs one token's row.
 
@@ -28,9 +27,10 @@ struct SparseRowLayout(TrivialRegisterPassable):
 
     A k-pool producer (`kpool_expand_topk_kernel`) selects up to
     `pool_topk` pools of `kpool` keys, then, with `select_tail`, the
-    `visible % kpool` keys no complete pool covers yet. `kpool = 1` is a
-    plain top-k row; `pool_topk = 0` leaves its length unbounded, since the
-    kernel's slot count already caps it.
+    `visible % kpool` keys no complete pool covers yet. With `own_group` the
+    pools are those strictly before the query's own group and the tail is that
+    group, query included. `kpool = 1` is a plain top-k row; `pool_topk = 0`
+    leaves its length unbounded, since the kernel's slot count already caps it.
     """
 
     var kpool: Int
@@ -39,12 +39,36 @@ struct SparseRowLayout(TrivialRegisterPassable):
     """Maximum number of selected pools; 0 for no bound."""
     var select_tail: Bool
     """Whether the row appends the incomplete trailing pool."""
+    var own_group: Bool
+    """Whether the row selects pools before the query's own group and appends
+    the group itself (`kpool_expand_topk_kernel`'s `own_group`)."""
+
+    def __init__(
+        out self,
+        kpool: Int,
+        pool_topk: Int,
+        select_tail: Bool,
+        own_group: Bool = False,
+    ):
+        """Creates a k-pool layout.
+
+        Args:
+            kpool: Keys per selected pool.
+            pool_topk: Maximum number of selected pools.
+            select_tail: Whether the row appends the incomplete trailing pool.
+            own_group: Whether the row is the own-group selection.
+        """
+        self.kpool = kpool
+        self.pool_topk = pool_topk
+        self.select_tail = select_tail
+        self.own_group = own_group
 
     def __init__(out self):
         """Creates the plain top-k layout, which adds no bound."""
         self.kpool = 1
         self.pool_topk = 0
         self.select_tail = True
+        self.own_group = False
 
     def is_bounded(self) -> Bool:
         """Returns whether `valid_len` can be shorter than its argument.
@@ -69,6 +93,11 @@ struct SparseRowLayout(TrivialRegisterPassable):
             if self.pool_topk == 0:
                 return visible
             return min(visible, self.pool_topk)
+        if self.own_group:
+            if visible <= 0:
+                return 0
+            var pools, offset = divmod(visible - 1, self.kpool)
+            return self.kpool * min(pools, self.pool_topk) + offset + 1
         var pools, tail = divmod(visible, self.kpool)
         var n = self.kpool * min(pools, self.pool_topk)
         if self.select_tail:

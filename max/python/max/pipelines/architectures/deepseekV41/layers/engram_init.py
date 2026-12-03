@@ -12,8 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Initializes the checkpoint's host Engram tables through a compiled graph."""
 
+import functools
+import itertools
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -41,10 +43,19 @@ from max.tensor import Tensor, default_device
 from ..model import _check_engram_host_ram
 from ..model_config import EngramTableFormat
 
-# Rows widened per slice, so the widening temporaries (int32 lookup
-# indices among them) stay about a GiB while the largest table holds
-# hundreds of millions of rows.
-_CHUNK_ROWS = 1 << 20
+# Slices a packed table widens over, so no full-table temporary exists next
+# to the destination. A slice's temporaries (int32 indices and the widened
+# rows) are three times its widened bytes, about 4.6 GiB at the checkpoint's
+# 384M-row tables. The count is fixed rather than growing with the table:
+# every slice is a store chained on its table, and the compiler's chain
+# canonicalization gives up after 750 rewrite iterations.
+_MAX_SLICES = 64
+_MIN_SLICE_ROWS = 1 << 20
+
+
+def _slice_rows(rows: int) -> int:
+    """Rows per widening slice of a ``rows``-row packed table."""
+    return max(_MIN_SLICE_ROWS, -(-rows // _MAX_SLICES))
 
 
 # Each E2M1 code's E4M3 byte. Magnitudes 0..7 are 0, 0.5, 1, 1.5, 2, 3, 4
@@ -54,49 +65,82 @@ _E2M1_AS_E4M3 = np.array(
 )
 _E2M1_AS_E4M3 = np.concatenate([_E2M1_AS_E4M3, _E2M1_AS_E4M3 | 0x80])
 
+# Each packed byte's two E4M3 bytes, low nibble first.
+_PAIR_AS_E4M3 = np.stack(
+    [_E2M1_AS_E4M3[np.arange(256) % 16], _E2M1_AS_E4M3[np.arange(256) // 16]],
+    axis=-1,
+)
 
-def _initialize_table(
+
+def _table_stores(
     destination: BufferValue, source: TensorValue, *, packed: bool
-) -> None:
-    """Writes a table in its own dtype, widening packed E2M1 pairs to E4M3.
+) -> list[Callable[[], None]]:
+    """Returns the stores that write a table, in row order.
 
-    An unpacked source already holds ``destination``'s dtype. Packed pairs
-    widen, low nibble first, by gathering from the 16 E4M3 codes, over row
-    slices, so no full-table temporary exists next to the destination. Only
-    data moves on the host: no op computes in an FP8 type.
+    An unpacked source already holds ``destination``'s dtype and is one
+    store. Packed bytes widen by gathering each byte's two E4M3 codes, low
+    nibble first, one store per row slice. Only data moves on the host: no
+    op computes in an FP8 type.
     """
     if not packed:
-        ops.buffer_store(destination, source)
-        return
+        return [lambda: ops.buffer_store(destination, source)]
     if destination.dtype != DType.float8_e4m3fn:
         raise ValueError(
             f"packed E2M1 codes widen to float8_e4m3fn, not {destination.dtype}"
         )
-    cpu = DeviceRef.CPU()
-    codes = ops.constant(
-        Buffer.from_numpy(_E2M1_AS_E4M3).view(DType.float8_e4m3fn),
-        device=cpu,
+    pairs = ops.constant(
+        Buffer.from_numpy(_PAIR_AS_E4M3).view(DType.float8_e4m3fn),
+        device=DeviceRef.CPU(),
     )
     rows = int(source.shape[0])
-    sixteen = ops.constant(16, DType.uint8, cpu)
-    for begin in range(0, rows, _CHUNK_ROWS):
-        end = min(begin + _CHUNK_ROWS, rows)
-        chunk = source[begin:end]
-        high = ops.floor_div(chunk, sixteen)
-        low = chunk - high * sixteen
-        nibbles = ops.stack([low, high], axis=-1).cast(DType.int32)
+    width = 2 * int(source.shape[1])
+    step = _slice_rows(rows)
+
+    def store(begin: int) -> None:
+        end = min(begin + step, rows)
+        widened = ops.gather(pairs, source[begin:end].cast(DType.int32), axis=0)
         ops.buffer_store_slice(
             destination,
-            ops.gather(
-                codes,
-                nibbles.reshape([end - begin, 2 * int(source.shape[1])]),
-                axis=0,
-            ),
+            widened.reshape([end - begin, width]),
             [slice(begin, end), slice(None)],
         )
 
+    return [functools.partial(store, begin) for begin in range(0, rows, step)]
 
-_initialize_table_op = F.functional(_initialize_table)
+
+def _initialize_tables(
+    destinations: Sequence[BufferValue],
+    sources: Sequence[TensorValue],
+    packed: Sequence[bool],
+) -> None:
+    """Writes each table in its own dtype, widening packed E2M1 pairs to E4M3.
+
+    The tables' stores interleave, one slice of each table in turn. Stores
+    on different tables don't depend on each other, and the compiler's chain
+    canonicalization lifts each one past the other tables' stores ahead of
+    it: two tables of 64 slices in table order exceed its iteration limit,
+    while interleaved they need few iterations.
+    """
+    stores = [
+        _table_stores(destination, source, packed=table_packed)
+        for destination, source, table_packed in zip(
+            destinations, sources, packed, strict=True
+        )
+    ]
+    for round_ in itertools.zip_longest(*stores):
+        for store in round_:
+            if store is not None:
+                store()
+
+
+def _initialize_table(
+    destination: BufferValue, source: TensorValue, *, packed: bool
+) -> None:
+    """Writes one table; see :func:`_initialize_tables`."""
+    _initialize_tables([destination], [source], [packed])
+
+
+_initialize_tables_op = F.functional(_initialize_tables)
 
 
 class _Container(Module[[], None]):
@@ -151,18 +195,16 @@ class EngramStaticInitializer(Module[[Mapping[str, Any]], tuple[()]]):
     def forward(self, inputs: Mapping[str, Any]) -> tuple[()]:
         """Fills every table exactly once during deployment startup."""
         constants = inputs["constants"]
+        destinations, sources, packed = [], [], []
         for ordinal, layer in enumerate(self.layer_ids):
             table = getattr(self.layers, str(layer)).engram.embed
-            _initialize_table_op(
+            destinations += [
                 constants[f"engram_table_{ordinal}_weight"],
-                table.weight,
-                packed=self.packed,
-            )
-            _initialize_table_op(
                 constants[f"engram_table_{ordinal}_scale"],
-                table.scale,
-                packed=False,
-            )
+            ]
+            sources += [table.weight, table.scale]
+            packed += [self.packed, False]
+        _initialize_tables_op(destinations, sources, packed)
         return ()
 
 

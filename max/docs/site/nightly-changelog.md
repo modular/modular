@@ -202,6 +202,10 @@ This version is still a work in progress.
   one device per data-parallel replica. See the
   [pdb guide](/develop/debugging/#step-through-a-model-with-pdb).
 
+- MAX moved the eager `Tensor`, its ops, and its sharding support out of
+  `max.experimental` and into `max.tensor`, `max.functional`, and
+  `max.tensor.sharding`. Update your imports to use these modules.
+
 - The eager `Module` framework moved from `max.experimental.nn` to `max.nn`,
   and the graph-based layers that `max.nn` held moved to `max.nn.legacy`.
   `max.nn.legacy` is deprecated and will be removed in MAX 27.1. Code that
@@ -242,6 +246,9 @@ This version is still a work in progress.
   the result keeps, so `max.nn.legacy.Linear` raises when its input and weight
   dtypes differ. `max.nn.Linear` casts its input to the weight's dtype, so a
   float32 input to a bfloat16 `Linear` now gives bfloat16 instead of float32.
+
+- Added `max.functional.einsum()` for expressing tensor contractions with
+  Einstein summation notation in eager code and ModuleV3 models.
 
 - Added `max.driver.Buffer.memset(value)` to fill a contiguous buffer or
   slice in place with a byte value, without allocating a source buffer.

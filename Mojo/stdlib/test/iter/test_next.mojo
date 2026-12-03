@@ -21,15 +21,15 @@ def test_next() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises():
-        _ = next(it)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it)
     var l2 = ["hi", "hey", "hello"]
     var it2 = iter(l2)
     assert_equal(next(it2), "hi")
     assert_equal(next(it2), "hey")
     assert_equal(next(it2), "hello")
-    with assert_raises():
-        _ = next(it2)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it2)
 
 
 def main() raises:

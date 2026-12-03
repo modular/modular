@@ -1587,10 +1587,37 @@ modular_cc_library(
     ],
 )
 
+# The KGEN pass options, as a shared library so that one process has one copy.
+# Their `llvm::cl::opt` members register with libLLVM's process-wide registry,
+# which every image shares, so a second copy inside a `dlopen`'d compiler
+# plugin aborts with "registered more than once". Every image that can be
+# loaded alongside a compiler plugin takes this in `dynamic_deps`.
+modular_shared_library(
+    name = "KGENPassCLOptions",
+    srcs = ["lib/ToolCommon/KGENPassCLOptions.cpp"],
+    hdrs = ["include/Mojo/ToolCommon/KGENPassCLOptions.h"],
+    dynamic_deps = ["@llvm-project//llvm:LLVM"],
+    includes = ["include"],
+    visibility = [
+        "//Mojo:consumers",
+        "//Mojo:plugin_consumers",
+    ],
+    deps = [
+        "//Support:SymbolExport",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
 modular_cc_library(
     name = "ToolCommon",
-    srcs = glob(["lib/ToolCommon/**/*.cpp"]),
-    hdrs = glob(["include/Mojo/ToolCommon/**/*.h"]),
+    srcs = glob(
+        ["lib/ToolCommon/**/*.cpp"],
+        exclude = ["lib/ToolCommon/KGENPassCLOptions.cpp"],
+    ),
+    hdrs = glob(
+        ["include/Mojo/ToolCommon/**/*.h"],
+        exclude = ["include/Mojo/ToolCommon/KGENPassCLOptions.h"],
+    ),
     visibility = [
         "//Mojo:consumers",
         "//Mojo:plugin_consumers",
@@ -1601,6 +1628,7 @@ modular_cc_library(
         ":ExecutionEngine",
         ":HLCFDialect",
         ":Interpreter",
+        ":KGENPassCLOptions.static",
         ":KGENPassesIncGen",
         ":LITDialect",
         ":POPDialect",

@@ -17,9 +17,8 @@
 #include "GraphCompiler/MODialect/Transforms/MOTransforms.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 
-#include "mlir/IR/OperationSupport.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 
 #define DEBUG_TYPE "mo-hoist-constants-out-of-if"
@@ -164,48 +163,14 @@ static DenseSet<Operation *> constantDerivedOps(GraphOp graph) {
   return constant;
 }
 
-/// Ops in the blocks of an if that compute the same value.
-struct EquivalentOps {
-  Operation *leader;
-  SmallVector<Operation *> members;
-  bool inThen = false;
-  bool inElse = false;
-};
-
-/// Moves in front of `ifOp` each op in `constant` that both of its blocks
-/// compute, as one op that both blocks use. An op that only one block
-/// computes stays in that block.
-static void hoistSharedOps(IfOp ifOp, DenseSet<Operation *> &constant) {
-  // Ops are grouped in dependency order: an op joins a group once each of
-  // its operands is defined outside `ifOp` or by an op already grouped, so
-  // the groups of an op's operands come before its own.
-  SmallVector<EquivalentOps> groups;
-  DenseMap<Operation *, unsigned> groupOf;
-  DenseMap<llvm::hash_code, SmallVector<unsigned, 1>> groupsByHash;
-
-  // The value that stands for `value` in comparisons: the matching result of
-  // its group's leader.
-  auto leaderValue = [&](Value value) -> Value {
-    auto result = dyn_cast<OpResult>(value);
-    if (!result)
-      return value;
-    auto it = groupOf.find(result.getOwner());
-    if (it == groupOf.end())
-      return value;
-    return groups[it->second].leader->getResult(result.getResultNumber());
-  };
+/// Moves each op in `constant` that the blocks of `ifOp` compute in front of
+/// `ifOp`. Equal ops from different blocks each move.
+static void hoistConstantOps(IfOp ifOp, const DenseSet<Operation *> &constant) {
   auto isReady = [&](Operation *op) {
-    return llvm::all_of(op->getOperands(), [&](Value value) {
-      if (!ifOp->isAncestor(value.getParentRegion()->getParentOp()))
-        return true;
-      Operation *def = value.getDefiningOp();
-      return def && groupOf.contains(def);
+    return llvm::none_of(op->getOperands(), [&](Value value) {
+      return ifOp->isAncestor(value.getParentRegion()->getParentOp());
     });
   };
-  auto sameValue = [&](Value lhs, Value rhs) -> LogicalResult {
-    return mlir::success(leaderValue(lhs) == leaderValue(rhs));
-  };
-  auto flags = OperationEquivalence::IgnoreLocations;
 
   SmallVector<Operation *> pending;
   for (Region &region : ifOp->getRegions())
@@ -214,76 +179,48 @@ static void hoistSharedOps(IfOp ifOp, DenseSet<Operation *> &constant) {
         pending.push_back(&op);
 
   // The regions are graph regions, so a use can come before its definition.
-  bool grouped = true;
-  while (grouped) {
-    grouped = false;
+  // An op moves once its operands are outside `ifOp`, so each moved op
+  // follows the moved ops it uses.
+  bool moved = true;
+  while (moved) {
+    moved = false;
     SmallVector<Operation *> waiting;
     for (Operation *op : pending) {
       if (!isReady(op)) {
         waiting.push_back(op);
         continue;
       }
-      llvm::hash_code hash = OperationEquivalence::computeHash(
-          op, [&](Value value) { return hash_value(leaderValue(value)); },
-          OperationEquivalence::ignoreHashValue, flags);
-      SmallVector<unsigned, 1> &candidates = groupsByHash[hash];
-      auto match = llvm::find_if(candidates, [&](unsigned index) {
-        return OperationEquivalence::isEquivalentTo(
-            groups[index].leader, op, sameValue, /*markEquivalent=*/nullptr,
-            flags);
-      });
-      unsigned index;
-      if (match != candidates.end()) {
-        index = *match;
-      } else {
-        index = groups.size();
-        groups.push_back({op, {}});
-        candidates.push_back(index);
-      }
-      EquivalentOps &group = groups[index];
-      group.members.push_back(op);
-      if (op->getParentRegion() == &ifOp.getThenRegion())
-        group.inThen = true;
-      else
-        group.inElse = true;
-      groupOf[op] = index;
-      grouped = true;
+      op->moveBefore(ifOp);
+      moved = true;
     }
     pending = std::move(waiting);
   }
-
-  // The operands of a group in both blocks are defined outside `ifOp` or by
-  // an earlier group in both blocks, which has already moved.
-  for (EquivalentOps &group : groups) {
-    if (!group.inThen || !group.inElse)
-      continue;
-    group.leader->moveBefore(ifOp);
-    for (Operation *member : group.members) {
-      if (member == group.leader)
-        continue;
-      member->replaceAllUsesWith(group.leader);
-      constant.erase(member);
-      member->erase();
-    }
-  }
 }
 
+// TODO(GEX-4696): A moved op is no longer in the block of its users, so a
+// pattern that needs both in one block stops matching. Moving the work to init
+// directly from the branches, later in the pipeline, would avoid this.
 struct HoistConstantsOutOfIfPass
     : public M::MO::impl::HoistConstantsOutOfIfBase<HoistConstantsOutOfIfPass> {
   void runOnOperation() override {
     GraphOp graph = getOperation();
 
     // Post-order: an inner if moves its ops into the enclosing block first,
-    // so the enclosing if can match them against its other block.
+    // so the enclosing if moves them on. An if in a loop is skipped: in front
+    // of it, the ops still run on every iteration and no longer fuse with
+    // their users.
     SmallVector<IfOp> ifOps;
-    graph.walk([&](IfOp ifOp) { ifOps.push_back(ifOp); });
+    graph.walk([&](IfOp ifOp) {
+      if (!ifOp->getParentOfType<LoopLikeOpInterface>())
+        ifOps.push_back(ifOp);
+    });
     if (ifOps.empty())
       return;
 
     DenseSet<Operation *> constant = constantDerivedOps(graph);
     keepExpandedDataInBranches(graph, constant);
     for (IfOp ifOp : ifOps)
-      hoistSharedOps(ifOp, constant);
+      hoistConstantOps(ifOp, constant);
   }
 };
 

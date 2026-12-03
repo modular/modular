@@ -30,6 +30,7 @@ def _validate_bytes(slice: Span[Byte, _]) raises:
         raise Error("CStringSpan has interior nul byte")
 
 
+@__transparent_wrapper
 struct CStringSpan[origin: ImmOrigin](
     Equatable,
     ImplicitlyCopyable,

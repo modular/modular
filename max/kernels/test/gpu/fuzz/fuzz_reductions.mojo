@@ -240,7 +240,7 @@ def _check_arg_outputs(
     Comparing the selected index directly would false-positive on any repeated
     extremum, so this verifies the CONTRACT instead: the index is in range, and
     the value it points at is the reference extremum. When no candidate won,
-    the contract is exactly index 0 (`_in_range_index`'s clamp).
+    the contract is exactly index 0 (the monoid's identity index).
     """
     for o in range(outer):
         for k in range(inner):

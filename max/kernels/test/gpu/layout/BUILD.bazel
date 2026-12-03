@@ -6,6 +6,8 @@ package(default_visibility = ["//max:consumers"])
 exports_files([
     "test_device_pointer_tile_storage_kernel.mojo",
     "test_optional_device_pointer_tile.mojo",
+    "test_tensor_engine_plugin_gpu.mojo",
+    "test_tma_async_tile_tensor.mojo",
 ])
 
 _EXTRA_COPTS = {}

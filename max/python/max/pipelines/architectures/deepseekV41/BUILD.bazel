@@ -55,6 +55,7 @@ modular_py_library(
         "tool_parser.py",
         "vision_encoder.py",
         "vision_inputs.py",
+        "vision_preprocess.py",
         "weight_adapters.py",
     ],
     data = ["formatspec.json"],

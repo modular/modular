@@ -87,6 +87,7 @@ def _coro_resume_noop_callback(null: AnyCoroutine):
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct Coroutine[type: Deinitable, origins: OriginSet](
     not Deinitable,
     RegisterPassable,
@@ -194,6 +195,7 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct RaisingCoroutine[type: AnyType, origins: OriginSet](
     not Deinitable,
     RegisterPassable,

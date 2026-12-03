@@ -1177,6 +1177,23 @@ def _outlier_fits_device[
     return grid[0] * grid[1] * grid[2] <= ctx.device().multiprocessor_count()
 
 
+def _with_weight_prefetch[
+    a_type: DType, b_type: DType, c_type: DType, transpose_b: Bool
+](config: MatmulConfig[a_type, b_type, c_type, transpose_b]) -> MatmulConfig[
+    a_type, b_type, c_type, transpose_b
+]:
+    """Returns `config` with the producer prefetching weight tiles.
+
+    Same depth rule as `choose_config`: at most 4 k-groups, capped by the
+    ring, so a deeper prefetch cannot fill it before any barrier fires.
+    """
+    var prefetch_config = config
+    prefetch_config.prefetch_tiles_n = min(
+        4, config.num_pipeline_stages // config.k_group_size
+    )
+    return prefetch_config
+
+
 def select_and_launch_sm100_config[
     c_type: DType,
     a_type: DType,
@@ -1274,7 +1291,7 @@ def select_and_launch_sm100_config[
                     and m < tuning_config.M_end
                     and _outlier_fits_device[tuning_config](ctx, m, static_N)
                 ):
-                    comptime matmul_config = MatmulConfig[
+                    comptime row_config = MatmulConfig[
                         a_type, b_type, c_type, transpose_b
                     ](
                         mma_shape=tuning_config.mma_shape,
@@ -1294,6 +1311,13 @@ def select_and_launch_sm100_config[
                         use_tma_epilogue_load=has_epilogue_tensor,
                         epilogue_is_1d=epilogue_is_1d,
                     )
+                    comptime matmul_config = _with_weight_prefetch(
+                        row_config
+                    ) if tuning_config.weight_prefetch else row_config
+                    comptime assert (
+                        not tuning_config.weight_prefetch
+                        or matmul_config.prefetch_tiles_n > 0
+                    ), "a weight_prefetch row resolves to no prefetch"
 
                     logger.info(
                         "dispatching to outlier config: ", matmul_config

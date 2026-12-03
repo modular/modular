@@ -348,8 +348,8 @@ TEST_F(DriverPluginContextTest, QueueCopySync) {
 }
 
 TEST_F(DriverPluginContextTest, QueueAsyncAllocSync) {
-  if (api == "HIP")
-    GTEST_SKIP() << "Unimplemented for " << api;
+  if (!memory_async_group.present())
+    GTEST_SKIP() << "plugin does not export queue-ordered allocation";
 
   constexpr size_t size = 128;
   std::array<uint8_t, size> src;
@@ -1489,19 +1489,6 @@ TEST_F(DriverPluginFlagTest, FlagNullArgs) {
 }
 
 namespace {
-// Trace capture is an optional extension, outside the core symbols.
-struct TraceCaptureSymbols {
-  M_driver_trace_capture_start_func_ptr_t trace_capture_start;
-  M_driver_trace_capture_stop_func_ptr_t trace_capture_stop;
-};
-
-TraceCaptureSymbols lookupTraceCapture(void *soHandle) {
-  return {(M_driver_trace_capture_start_func_ptr_t)dlsym(
-              soHandle, "M_driver_trace_capture_start"),
-          (M_driver_trace_capture_stop_func_ptr_t)dlsym(
-              soHandle, "M_driver_trace_capture_stop")};
-}
-
 std::string traceCapturePath() {
   const char *dir = std::getenv("TEST_TMPDIR");
   return std::string(dir ? dir : "/tmp") + "/plugin_test.gputrace";
@@ -1509,8 +1496,7 @@ std::string traceCapturePath() {
 } // namespace
 
 TEST_F(DriverPluginContextTest, TraceCaptureNullArgs) {
-  auto [trace_capture_start, trace_capture_stop] = lookupTraceCapture(soHandle);
-  if (trace_capture_start == nullptr)
+  if (!trace_capture_group.present())
     GTEST_SKIP() << "plugin does not export trace capture";
   EXPECT_EQ(trace_capture_start(nullptr, traceCapturePath().c_str()),
             M_DRIVER_STATUS_BAD_CONTEXT);
@@ -1520,15 +1506,13 @@ TEST_F(DriverPluginContextTest, TraceCaptureNullArgs) {
 }
 
 TEST_F(DriverPluginContextTest, TraceCaptureStopWithoutStartFails) {
-  auto [trace_capture_start, trace_capture_stop] = lookupTraceCapture(soHandle);
-  if (trace_capture_stop == nullptr)
+  if (!trace_capture_group.present())
     GTEST_SKIP() << "plugin does not export trace capture";
   EXPECT_NE(trace_capture_stop(contexts[0]), M_DRIVER_STATUS_SUCCESS);
 }
 
 TEST_F(DriverPluginContextTest, TraceCaptureRoundTrip) {
-  auto [trace_capture_start, trace_capture_stop] = lookupTraceCapture(soHandle);
-  if (trace_capture_start == nullptr)
+  if (!trace_capture_group.present())
     GTEST_SKIP() << "plugin does not export trace capture";
   std::string path = traceCapturePath();
   M_driver_status_t startStatus =

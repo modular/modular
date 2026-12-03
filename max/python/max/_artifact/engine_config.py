@@ -136,10 +136,12 @@ class EngineParallelConfig:
                 f"dcp_interleave {self.dcp_interleave} needs a decode context"
                 " degree above 1"
             )
-        if self.num_devices % self.ep:
+        # A node of a cross-node expert-parallel group records the group's
+        # degree, a multiple of its own devices.
+        if self.num_devices % self.ep and self.ep % self.num_devices:
             raise ArtifactError(
                 f"the expert-parallel degree {self.ep} must divide the"
-                f" {self.num_devices} devices"
+                f" {self.num_devices} devices or be a multiple of them"
             )
 
     @property

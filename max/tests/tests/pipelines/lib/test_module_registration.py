@@ -69,6 +69,7 @@ from max.pipelines.lib.module_registration import (
     bind_decoder_scratch,
     consumes_vision,
     decoder_input_types,
+    decoder_vision_input_types,
     finalize_config,
     graph_name,
     lora_targets,
@@ -109,6 +110,7 @@ from max.pipelines.lib.vision_encoder_cache import (
 from max.pipelines.lora import LoRAManagerV3, LoRATargetModule
 from max.pipelines.modeling.types import PipelineTask
 from max.tensor import Tensor, defaults
+from max.tensor.sharding import DeviceMesh, TensorLayout
 from transformers import AutoConfig
 from typing_extensions import Self
 
@@ -1882,6 +1884,59 @@ def test_the_bound_inputs_keep_a_nested_stage_boundary_last() -> None:
     )
     inputs.stage_boundary = {"skip": (skip,), "h": h}
     assert inputs.buffers[-2:] == (h, skip)
+
+
+class DeclaredVisionDecoder(StagedVisionDecoder):
+    """Declares image inputs on device zero whether or not images are served."""
+
+    @classmethod
+    def vision_input_types(
+        cls, config: StagedConfig, mesh: DeviceMesh
+    ) -> VisionInputs[TensorType]:
+        return VisionInputs(
+            embeddings=TensorType(
+                DType.float32, ["num_image_tokens", 2], device=DeviceRef.CPU()
+            ),
+            scatter_indices=TensorType(
+                DType.int32, ["total_image_tokens"], device=DeviceRef.CPU()
+            ),
+        )
+
+
+class DeclaredVisionLayoutDecoder(StagedVisionDecoder):
+    """Declares image inputs replicated on its mesh."""
+
+    @classmethod
+    def vision_input_types(
+        cls, config: StagedConfig, mesh: DeviceMesh
+    ) -> VisionInputs[TensorLayout]:
+        return decoder_vision_input_types(mesh, DType.float32, 2)
+
+
+@pytest.mark.parametrize(
+    "decoder", [DeclaredVisionDecoder, DeclaredVisionLayoutDecoder]
+)
+def test_declared_vision_inputs_are_fed_while_the_vision_module_is_off(
+    decoder: type[StagedVisionDecoder],
+) -> None:
+    model = _staged_model(decoder, None, vision=DisabledVision)
+    model._batch_processor = _batch_processor(1)
+    specs = model.graph_specs(StagedConfig())
+    assert GraphRole.VISION not in specs
+    assert vision_encoding(model) is None
+    (input_types,) = specs[GraphRole.DECODER].input_types
+    assert "vision" in input_types
+    declared = sum(
+        leaf.mesh.num_devices if isinstance(leaf, TensorLayout) else 1
+        for leaf in tree.leaves(input_types)
+    )
+    inputs = model.prepare_initial_token_inputs(
+        [[_context(1)]],
+        kv_cache_inputs=(Buffer.zeros((2,), dtype=DType.float32),),
+    )
+    assert len(inputs.buffers) == declared
+    assert [tuple(b.shape) for b in inputs.vision_embeddings] == [(0, 2)]
+    assert [tuple(b.shape) for b in inputs.vision_scatter_indices] == [(0,)]
 
 
 class NestedStagedDecoder(StagedDecoder):

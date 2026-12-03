@@ -16,7 +16,12 @@ from std.builtin.globals import global_constant
 from std.collections import KeyElement, Span, check_slice_bounds
 from std.collections.string import CodepointsIter
 from std.collections.string._parsing_numbers.parsing_floats import _atof
-from std.collections.string._utf8 import UTF8Chunks, _is_valid_utf8
+from std.collections.string._utf8 import (
+    UTF8Chunks,
+    _is_valid_utf8,
+    _validate_utf8,
+)
+from std.collections.string.error import UTF8Error
 from std.collections.string.format import _FormatUtils
 from std.collections.string.string_span import (
     BytesIter,
@@ -542,7 +547,7 @@ struct String(
             if len(chunk.invalid) > 0:
                 self += REPLACEMENT
 
-    def __init__(out self, *, from_utf8: Span[Byte, _]) raises:
+    def __init__(out self, *, from_utf8: Span[Byte, _]) raises UTF8Error:
         """Construct a string from a span of bytes, raising an error if the data
         is not valid UTF-8.
 
@@ -550,10 +555,9 @@ struct String(
             from_utf8: The bytes to convert to a string.
 
         Raises:
-            An error if the data is not valid UTF-8.
+            `UTF8Error` if the bytes are not valid UTF-8.
         """
-        if not _is_valid_utf8(from_utf8):
-            raise Error("Cannot construct a String from invalid UTF-8 data")
+        _validate_utf8(from_utf8)
         self = String(unsafe_from_utf8=from_utf8)
 
     # ===------------------------------------------------------------------=== #
@@ -1382,8 +1386,8 @@ struct String(
         assert_equal(next(iter), Byte(ord("a")))
         assert_equal(next(iter), Byte(ord("b")))
         assert_equal(next(iter), Byte(ord("c")))
-        with assert_raises():
-            _ = next(iter) # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = next(iter)
         ```
 
         Multi-byte UTF-8 sequences are yielded as individual bytes:
@@ -1421,8 +1425,8 @@ struct String(
         assert_equal(iter.__next__(), Codepoint("a"))
         assert_equal(iter.__next__(), Codepoint("b"))
         assert_equal(iter.__next__(), Codepoint("c"))
-        with assert_raises():
-            _ = iter.__next__() # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = iter.__next__()
         ```
 
         `codepoints()` iterates over Unicode codepoints, and supports multibyte
@@ -1439,8 +1443,8 @@ struct String(
         assert_equal(iter.__next__(), Codepoint("a"))
          # U+0301 Combining Acute Accent
         assert_equal(iter.__next__().to_u32(), 0x0301)
-        with assert_raises():
-            _ = iter.__next__() # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = iter.__next__()
         ```
         """
         return self._interior_slice().codepoints()
@@ -1468,8 +1472,8 @@ struct String(
         assert_true(iter.__next__() == "a")
         assert_true(iter.__next__() == "b")
         assert_true(iter.__next__() == "c")
-        with assert_raises():
-            _ = iter.__next__() # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = iter.__next__()
         ```
         """
         return self._interior_slice().codepoint_slices()

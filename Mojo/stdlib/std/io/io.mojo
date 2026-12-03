@@ -39,7 +39,7 @@ from std.sys._libc import (
     fclose,
     fdopen,
     fflush,
-    FILE_ptr,
+    FilePtr,
     setvbuf,
 )
 from std.sys.info import CompilationTarget
@@ -48,8 +48,8 @@ from .file_descriptor import BorrowedFileDescriptor, RawFileDescriptor
 
 
 # FIXME(MOCO-3871): Alias is to workaround function type comparison bug.
-comptime _PrintEmitPluginHookFnType = def[O: Origin](
-    cstr: CStringSpan[O],
+comptime _PrintEmitPluginHookFnType = def[origin: Origin](
+    cstr: CStringSpan[origin],
     file_value: RawFileDescriptor,
 ) thin -> None
 """Plugin-hook signature for `PluginHooks.print_emit_fn`; keep in sync with the `print` emit path."""
@@ -70,7 +70,7 @@ comptime _PrintfEmitPluginHookFnType[*types: AnyType] = def(
 # ===----------------------------------------------------------------------=== #
 
 
-struct _fdopen[mode: StaticString = "a"](Movable):
+struct _FDOpen[mode: StaticString = "a"](Movable):
     """Owning C stream over a duplicate of a borrowed descriptor.
 
     The descriptor is duplicated so that closing the stream never closes the
@@ -80,7 +80,7 @@ struct _fdopen[mode: StaticString = "a"](Movable):
     block.
     """
 
-    var handle: FILE_ptr
+    var handle: FilePtr
     """The C stream, or null if the stream could not be opened."""
 
     def __init__(out self, stream: BorrowedFileDescriptor[_]):
@@ -123,10 +123,10 @@ struct _fdopen[mode: StaticString = "a"](Movable):
         Examples:
 
         ```mojo
-        from std.io.io import _fdopen
+        from std.io.io import _FDOpen
         from std.sys import stdin
 
-        var line = _fdopen["r"](stdin).readline()
+        var line = _FDOpen["r"](stdin).readline()
         print(line)
         ```
 
@@ -160,10 +160,10 @@ struct _fdopen[mode: StaticString = "a"](Movable):
         Examples:
 
         ```mojo
-        from std.io.io import _fdopen
+        from std.io.io import _FDOpen
         from std.sys import stdin
 
-        var line = _fdopen["r"](stdin).read_until_delimiter(",")
+        var line = _FDOpen["r"](stdin).read_until_delimiter(",")
         print(line)
         ```
 
@@ -217,7 +217,7 @@ struct _fdopen[mode: StaticString = "a"](Movable):
 
 @inline(.never)
 def _flush(file: BorrowedFileDescriptor[_] = stdout):
-    with _fdopen(file) as fd:
+    with _FDOpen(file) as fd:
         _ = fflush(fd.handle)
 
 
@@ -229,7 +229,7 @@ def _flush(file: BorrowedFileDescriptor[_] = stdout):
 def _printf_cpu[
     fmt: StaticString, *types: AnyType
 ](*args: *types, file: BorrowedFileDescriptor[_] = stdout):
-    with _fdopen(file) as fd:
+    with _FDOpen(file) as fd:
         # int fprintf(FILE *restrict stream, const char *restrict fmt, ...);
         _ = external_call["KGEN_CompilerRT_fprintf", Int32, num_fixed_args=2](
             fd,
@@ -424,7 +424,7 @@ def input(prompt: String = "") raises -> String:
     """
     if prompt != "":
         print(prompt, end="")
-    with _fdopen["r"](stdin) as fd:
+    with _FDOpen["r"](stdin) as fd:
         # Each call opens a fresh stream on stdin, so it must be unbuffered:
         # a buffered stream reads past the newline and those bytes are lost
         # when it closes, starving the next `input()` call.

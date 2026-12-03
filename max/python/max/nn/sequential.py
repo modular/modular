@@ -24,7 +24,7 @@ T = TypeVar("T", bound=Module[..., Any], default=Module[..., Any])
 
 
 class ModuleList(list[T], Module[[Tensor], Tensor]):
-    """A ``Module`` subclass which is locally a list container.
+    """A :class:`~max.nn.Module` subclass which is locally a list container.
 
     ``ModuleList`` instances will use the stringified integer index of their
     submodules as the name of the module for the purposes of
@@ -132,19 +132,20 @@ class ModuleDict(dict[str, T], Module[[Tensor], Tensor]):
 
 
 class Sequential(ModuleList[T]):
-    """A ``Module`` subclass which holds a sequence of unary modules.
+    """A :class:`~max.nn.Module` that applies its children in sequence.
 
-    A unary ``Module`` is one whose ``forward()`` method has the signature::
+    A unary :class:`~max.nn.Module` is one whose ``forward()`` method has the
+    signature::
 
         def forward(self, x: Tensor) -> Tensor: ...
 
-    ``Sequential`` is itself a unary ``Module``. Its ``forward()`` method
-    computes the result of applying each of its child modules
-    in sequence to its input.
+    ``Sequential`` is itself a unary :class:`~max.nn.Module`. Its
+    ``forward()`` method computes the result of applying each of its child
+    modules in sequence to its input.
 
-    For example, this will apply a linear transformation up to a dimension
-    of 10, apply a LayerNorm, and then apply a final linear transformation
-    to reduce back to the input dimension of 5:
+    For example, this applies a linear transformation up to a dimension
+    of 10 and then applies a second linear transformation to reduce back to
+    the input dimension of 5:
 
     .. code-block:: python
 

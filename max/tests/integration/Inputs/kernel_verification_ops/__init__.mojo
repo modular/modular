@@ -222,45 +222,6 @@ struct OpWithoutOutputs:
         print(x.to_tile_tensor().as_imm().load[width=1](Coord(0)))
 
 
-struct MyIntMemory(Movable):
-    var val: Int
-
-    def __init__(out self, val: Int):
-        self.val = val
-
-    def __deinit__(deinit self):
-        print("MyInt ")
-
-
-@extensibility.register("make_my_int_memory")
-struct MakeMyIntMemory:
-    @staticmethod
-    def execute(x: Some[Input & Tensor]) -> MyIntMemory:
-        comptime assert conforms_to(type_of(x), TileTensorable)
-        comptime assert type_of(x).dtype == .int32
-        comptime assert type_of(x).rank == 1
-        return MyIntMemory(
-            Int(x.to_tile_tensor[.int32]().as_imm().load[width=1](Coord(0)))
-        )
-
-
-@fieldwise_init
-struct MyIntReg(TrivialRegisterPassable):
-    var val: Int
-
-
-@extensibility.register("make_my_int_reg")
-struct MakeMyIntReg:
-    @staticmethod
-    def execute(x: Some[Input & Tensor]) -> MyIntReg:
-        comptime assert conforms_to(type_of(x), TileTensorable)
-        comptime assert type_of(x).dtype == .int32
-        comptime assert type_of(x).rank == 1
-        return MyIntReg(
-            Int(x.to_tile_tensor[.int32]().as_imm().load[width=1](Coord(0)))
-        )
-
-
 @extensibility.register("variadic_input_to_output")
 struct VariadicInputToOutput:
     @staticmethod

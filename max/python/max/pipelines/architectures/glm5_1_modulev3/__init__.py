@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""GLM-5.x (GlmMoeDsa) sparse-attention MoE architecture (ModuleV3)."""
+"""GLM-5.x (GlmMoeDsa) sparse-attention MoE architecture."""
 
 from .arch import glm5_1_modulev3_arch, glm5_1_mtp_draft_arch
 from .glm5_1 import Glm5_1Decoder

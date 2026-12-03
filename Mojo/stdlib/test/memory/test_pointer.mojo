@@ -62,7 +62,7 @@ def test_write_repr_to() raises:
         Pointer(to=n),
         contains=(
             "Pointer[mut=True, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.GENERIC](0x"
+            " address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -70,7 +70,7 @@ def test_write_repr_to() raises:
         Pointer(to=n).as_imm(),
         contains=(
             "Pointer[mut=False, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.GENERIC](0x"
+            " address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -79,7 +79,7 @@ def test_write_repr_to() raises:
     check_write_to(
         Pointer(to=s),
         contains=(
-            "Pointer[mut=True, String, address_space=AddressSpace.GENERIC](0x"
+            "Pointer[mut=True, String, address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )

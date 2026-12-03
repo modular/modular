@@ -517,6 +517,7 @@ from std.memory import AddressSpace
 
 
 @fieldwise_init("implicit")
+@__transparent_wrapper
 struct _MoggTensorIO(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     var value: Int
 
@@ -686,7 +687,7 @@ struct _MoggWorkspace[_LayoutType: TensorLayout](Copyable, Movable, Workspace):
         Engine = Self.Engine,
     ]
     var _storage: Self.Engine.StorageType[
-        DType.uint8, MutUntrackedOrigin, AddressSpace.GENERIC
+        DType.uint8, MutUntrackedOrigin, AddressSpace.generic
     ]
     var _layout: Self._LayoutType
 

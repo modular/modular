@@ -570,6 +570,9 @@ private:
   /// Process the @fieldwise_init body decorator on structs.
   void processFieldwiseInitDecorator(SMLoc decoratorLoc, bool isImplicit);
 
+  /// Process the @__transparent_wrapper body decorator on structs.
+  void processTransparentWrapperDecorator(SMLoc decoratorLoc);
+
   /// Match `@__annotation(...)`, returning the call node, or null if
   /// `decorator` is some other decorator. The bare `@__annotation` form is
   /// diagnosed here.
@@ -4407,6 +4410,29 @@ void StructDecorators::processFieldwiseInitDecorator(SMLoc decoratorLoc,
   }
 }
 
+void StructDecorators::processTransparentWrapperDecorator(SMLoc decoratorLoc) {
+  auto fieldsRange = structOp.getFieldDecls();
+  if (std::distance(fieldsRange.begin(), fieldsRange.end()) != 1) {
+    emitError(decoratorLoc, "@__transparent_wrapper is only valid on structs "
+                            "with a single field");
+    return;
+  }
+  if (structOp.getMinAlignmentAttr()) {
+    emitError(decoratorLoc,
+              "@__transparent_wrapper is not valid on a struct with @align");
+    return;
+  }
+  // The memory-only flag of a struct does not stay on its field type, so a
+  // memory-only struct must stay a struct.
+  if (!structOp.isRegisterPassable()) {
+    emitError(decoratorLoc,
+              "@__transparent_wrapper is only valid on structs that "
+              "unconditionally conform to 'RegisterPassable'");
+    return;
+  }
+  structOp.setTransparentWrapper(true);
+}
+
 LogicalResult StructDecorators::processBodyDecorator(ExprNode *decorator) {
   if (auto declRef = dyn_cast<DeclRefNode>(decorator)) {
     if (declRef->spelling == "fieldwise_init") {
@@ -4419,6 +4445,10 @@ LogicalResult StructDecorators::processBodyDecorator(ExprNode *decorator) {
                                           structDecl);
       structDecl.setErroneous();
       return failure();
+    }
+    if (declRef->spelling == "__transparent_wrapper") {
+      processTransparentWrapperDecorator(decorator->getRangeStart());
+      return success();
     }
   }
   if (isAnnotationDecorator(decorator)) {
@@ -4756,6 +4786,12 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
 
   if (isErroneous())
     return success();
+
+  // An enum stores only its discriminant, so lowering replaces the enum with
+  // the discriminant. The conditions are those of `@__transparent_wrapper`.
+  if (structOp.isEnum() && structOp.isRegisterPassable() &&
+      !structOp.getMinAlignmentAttr())
+    structOp.setTransparentWrapper(true);
 
   // Finally, emit empty conformance tables.
   ImplicitLocOpBuilder b = ImplicitLocOpBuilder::atBlockEnd(

@@ -223,8 +223,7 @@ public:
       // defined.
       if (isa_and_nonnull<LLVM::LLVMStructType>(llvmReturnType))
         attrs.erase(LLVM::LLVMDialect::getNoUndefAttrName());
-      assert(sigClass.getResultAttrs(getContext()).empty() &&
-             "Not expecting call-side result attrs");
+      attrs.append(sigClass.getResultAttrs(getContext()));
       if (!attrs.empty()) {
         expectedResAttrs =
             rewriter.getArrayAttr({attrs.getDictionary(getContext())});

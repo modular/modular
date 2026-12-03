@@ -721,7 +721,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
         "beam_modulev3",
         "deepseekV41",
         "gemma4",
-        "glm5_1",
+        "glm5_1_modulev3",
         "inkling",
         "laguna",
         "lfm3",
@@ -899,6 +899,15 @@ def test_prefix_caching_follows_the_checkpoint_architecture() -> None:
     )
     assert not serves_prefix_caching(
         replace(llama_arch, required_arguments={"enable_prefix_caching": False})
+    )
+    # An architecture whose window caches only the artifact's engine
+    # rebuilds on a hit serves prefix caching there alone.
+    assert serves_prefix_caching(
+        replace(
+            llama_arch,
+            required_arguments={"enable_prefix_caching": False},
+            prefix_caching_in_artifacts=True,
+        )
     )
 
 
@@ -1220,13 +1229,13 @@ def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
     )
     facts = SpecGraphFacts(
         verify_takes_prefill_rows=spec_adapters.verify_takes_prefill_rows(
-            "GlmMoeDsaForCausalLM_ModuleV3", "mtp", config.model
+            "GlmMoeDsaForCausalLM", "mtp", config.model
         ),
         verify_commits_long_rows=spec_adapters.verify_commits_long_rows(
-            "GlmMoeDsaForCausalLM_ModuleV3", "mtp"
+            "GlmMoeDsaForCausalLM", "mtp"
         ),
         successor_replay=spec_adapters.successor_replay(
-            "GlmMoeDsaForCausalLM_ModuleV3", "mtp"
+            "GlmMoeDsaForCausalLM", "mtp"
         ),
     )
     engine = pipeline_engine_config(
@@ -1578,6 +1587,32 @@ def _mha(num_layers: int, window_size: int | None = None) -> MHAKVCacheParams:
         devices=[DeviceRef.CPU()],
         window_size=window_size,
     )
+
+
+def test_a_request_private_window_records_its_leaf_private(
+    tmp_path: Path,
+) -> None:
+    window = replace(_mha(2, window_size=256), request_private=True)
+    layout = pipeline_kv_cache(
+        MultiKVCacheParams.from_params({"swa": window, "full": _mha(2)})
+    )
+    assert [
+        (leaf.group, leaf.request_private)
+        for cache in layout.caches
+        for leaf in cache.leaves
+    ] == [("sliding_window", True), ("full", False)]
+    dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
+    caches = json.loads((dest / "artifact.json").read_text())["kv_cache"][
+        "caches"
+    ]
+    flags = [cache["leaves"][0].get("request_private") for cache in caches]
+    assert flags == [True, None]
+    assert deserialize(dest).kv_cache == layout
+
+
+def test_only_a_window_cache_is_request_private() -> None:
+    with pytest.raises(ValueError, match="Only a window cache"):
+        replace(_mha(2), request_private=True)
 
 
 def test_mha_graph_geometry_survives_export(tmp_path: Path) -> None:

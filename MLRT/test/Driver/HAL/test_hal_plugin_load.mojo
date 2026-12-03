@@ -10,8 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests for loading a HAL plugin: version negotiation and a failed
-`M_driver_create`.
+"""Tests for loading a HAL plugin: version negotiation, a failed
+`M_driver_create`, and optional symbol groups.
 
 The mock plugin reads its knobs from the environment at each call, so one
 process covers every case.
@@ -20,8 +20,18 @@ process covers every case.
 from std.ffi import OwnedDLHandle
 from std.os import getenv, setenv, unsetenv
 from max._driver import Driver
+from max._driver.max_license.hal.extensions.completion_flag import (
+    RawPluginCompletionFlag,
+    load_optional,
+)
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
+)
 from max._driver.max_license.hal.plugins import HOST_DRIVER_VERSION
-from max._driver.max_license.hal.status import STATUS_INCOMPATIBLE_VERSION
+from max._driver.max_license.hal.status import (
+    STATUS_INCOMPATIBLE,
+    STATUS_INCOMPATIBLE_VERSION,
+)
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 # The mock's `MOCK_STATUS_CREATE_FAILED`.
@@ -127,6 +137,37 @@ def test_create_failure_reports_plugin_message_and_destroys_handle() raises:
     assert_true(_mock_path() in message, message)
     var live = lib.get_function[Int64]("M_driver_mock_live_failed_drivers")()
     assert_equal(live, 0)
+
+
+def test_absent_optional_group_loads_as_none() raises:
+    var lib = OwnedDLHandle(_mock_path())
+    var group = load_optional[RawPluginCompletionFlag](
+        lib.borrow(), _mock_path()
+    )
+    assert_false(Bool(group))
+
+
+def test_complete_optional_group_loads() raises:
+    var lib = OwnedDLHandle(_mock_path())
+    var group = load_optional[RawPluginPeerAccess](lib.borrow(), _mock_path())
+    assert_true(Bool(group))
+
+
+def test_part_of_an_optional_group_is_refused() raises:
+    var path = getenv("PARTIAL_GROUP_PLUGIN")
+    var lib = OwnedDLHandle(path)
+    try:
+        _ = load_optional[RawPluginPeerAccess](lib.borrow(), path)
+    except e:
+        assert_equal(e.status, STATUS_INCOMPATIBLE)
+        assert_true("'peer_access'" in e.message, e.message)
+        assert_true("M_driver_device_can_access_peer" in e.message, e.message)
+        assert_true(
+            "M_driver_context_enable_peer_access" in e.message, e.message
+        )
+        assert_true(path in e.message, e.message)
+        return
+    raise Error("loading part of the 'peer_access' group succeeded")
 
 
 def main() raises:

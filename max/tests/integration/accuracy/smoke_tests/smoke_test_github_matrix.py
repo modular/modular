@@ -73,6 +73,7 @@ MODELS: Mapping[str, set[str]] = {
     "deepseek-ai/DeepSeek-V4-Flash-0731__modulev3": NIGHTLY | VARIANT | _2xB200,
     "deepseek-ai/DeepSeek-V4-Flash-0731__tp2": NIGHTLY | VARIANT | _2xB200,
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": NIGHTLY | MACH | _4xB200,
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017__dep8": VARIANT | MACH | _8xB200,
     "google/diffusiongemma-26B-A4B-it": _1xB200,
     "google/gemma-3-1b-it": _1xB200,  # TODO(KERN-3014)
     "google/gemma-3-27b-it": _1xB200 | _1xMI355,
@@ -106,6 +107,7 @@ MODELS: Mapping[str, set[str]] = {
     "moonshotai/Kimi-K3": NIGHTLY | _8xMI355,
     "moonshotai/Kimi-K3__dspark": NIGHTLY | VARIANT | MACH | _8xMI355,
     "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4": MACH | _4xB200,
+    "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4__artifact_vision": VARIANT | MACH | _4xB200,
     "nvidia/diffusiongemma-26B-A4B-it-NVFP4": _1xB200,
     "nvidia/Gemma-4-26B-A4B-NVFP4": NIGHTLY | _1xB200,
     "nvidia/Gemma-4-26B-A4B-NVFP4__modulev3": VARIANT | _1xB200,
@@ -139,6 +141,7 @@ MODELS: Mapping[str, set[str]] = {
     "reflection/Beam-1.0-501B-A23B-NVFP4": NIGHTLY | _4xB200,
     "reflection/Beam-1.0-501B-A23B-NVFP4__dflash2": NIGHTLY | VARIANT | MACH | _4xB200,
     "ricursiveAI/Ripple-65B-Preview-NVFP4": NIGHTLY | _1xB200,
+    "tencent/Hy4-flash": NIGHTLY | MACH | _4xB200,
     "tencent/Hy4-FP8": NIGHTLY | MACH | _8xB200,
     "thinkingmachines/Inkling-2-Small": NIGHTLY | _4xB200,
     "thinkingmachines/Inkling-Small-NVFP4": NIGHTLY | _2xB200,

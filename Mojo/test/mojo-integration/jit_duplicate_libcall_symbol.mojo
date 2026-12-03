@@ -19,7 +19,6 @@
 # REQUIRES: system-darwin
 # RUN: %mojo -O0 %s
 
-from std.memory import stack_allocation
 from std.sys.intrinsics import llvm_intrinsic
 
 
@@ -36,7 +35,8 @@ def zero_range_b(p: MutPointer[Byte, ...], count: Int):
 
 
 def main():
-    var buf = stack_allocation[64, Byte]()
+    var buf_storage = Array[Byte, 64](uninitialized=True)
+    var buf = buf_storage.unsafe_ptr()
     buf[unsafe_offset=0] = 1
     buf[unsafe_offset=63] = 1
     zero_range_a(buf, 64)

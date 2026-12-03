@@ -204,37 +204,32 @@ kgen.func @caller_byval_x86(%s: !kgen.struct<(scalar<si64>, scalar<si64>, scalar
 //
 // Apple's arm64 ABI requires the producer to extend a narrow integer, and
 // clang relies on it at the consumer. The sign comes from the KGEN dtype;
-// Bool is zero-extended.
-//
-// Only values Mojo produces are marked: a definition marks its result and a
-// call marks its arguments. A mark on a definition parameter or a call result
-// would let LLVM assume the C side extended it, but a C struct flattened to a
-// bare Mojo integer arrives with unspecified upper bits.
+// Bool is zero-extended. A definition and a call both mark the parameters and
+// the result, as clang does.
 //===----------------------------------------------------------------------===//
 
 // -----
 
 module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 
-// The definition extends its result only.
 // CHECK-LABEL: llvm.func internal @callee_narrow
-// CHECK-SAME:    (%{{.*}}: i8 {llvm.noundef}, %{{.*}}: i16 {llvm.noundef}, %{{.*}}: i1 {llvm.noundef}, %{{.*}}: i32 {llvm.noundef})
+// CHECK-SAME:    (%{{.*}}: i8 {llvm.noundef, llvm.zeroext}, %{{.*}}: i16 {llvm.noundef, llvm.signext}, %{{.*}}: i1 {llvm.noundef, llvm.zeroext}, %{{.*}}: i32 {llvm.noundef})
 // CHECK-SAME:    -> (i8 {llvm.signext})
 kgen.func @callee_narrow(%u: !kgen.scalar<ui8>, %s: !kgen.scalar<si16>, %b: !kgen.scalar<bool>, %w: !kgen.scalar<si32>) cabi -> !kgen.scalar<si8> {
   %r = pop.cast %u : !kgen.scalar<ui8> to !kgen.scalar<si8>
   hlcf.return %r : !kgen.scalar<si8>
 }
 
-// The call extends its arguments only; i32 needs no extension.
+// The i32 needs no extension.
 // CHECK-LABEL: llvm.func internal @caller_narrow
-// CHECK:         llvm.call @callee_narrow(%{{.*}}) : (i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> i8
+// CHECK:         llvm.call @callee_narrow(%{{.*}}) : (i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> (i8 {llvm.signext})
 kgen.func @caller_narrow(%u: !kgen.scalar<ui8>, %s: !kgen.scalar<si16>, %b: !kgen.scalar<bool>, %w: !kgen.scalar<si32>) -> !kgen.scalar<si8> {
   %r = kgen.call @callee_narrow(%u, %s, %b, %w) : (!kgen.scalar<ui8>, !kgen.scalar<si16>, !kgen.scalar<bool>, !kgen.scalar<si32>) -> !kgen.scalar<si8>
   hlcf.return %r : !kgen.scalar<si8>
 }
 
 // CHECK-LABEL: llvm.func internal @caller_indirect_narrow
-// CHECK:         llvm.call %arg0(%{{.*}}) : !llvm.ptr, (i8 {llvm.signext}, i16 {llvm.zeroext}) -> i8
+// CHECK:         llvm.call %arg0(%{{.*}}) : !llvm.ptr, (i8 {llvm.signext}, i16 {llvm.zeroext}) -> (i8 {llvm.zeroext})
 kgen.func @caller_indirect_narrow(
     %callee: !kgen.generator<(!kgen.scalar<si8>, !kgen.scalar<ui16>) cabi -> !kgen.scalar<ui8>>,
     %s: !kgen.scalar<si8>, %u: !kgen.scalar<ui16>

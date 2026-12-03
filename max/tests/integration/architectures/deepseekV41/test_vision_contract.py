@@ -100,7 +100,8 @@ def test_vision_role_follows_the_deployment() -> None:
         encoder = DeepseekV41VisionEncoder(registered_config(vision=vision))
     assert encoder.embedding_dtype == DType.bfloat16
     assert encoder.embedding_dim == 5120
-    assert len(encoder.input_types()) == 7
+    groups = encoder.input_types()
+    assert sum(len(group) for group in groups.values()) == 7
 
 
 def test_registration_gives_the_image_layout_only_with_images() -> None:

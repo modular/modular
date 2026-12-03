@@ -718,7 +718,7 @@ def test_dynamic_variadic_pack() raises:
     )
 
     # Test that dynamic pack call works with callees that `raises`
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _call_with_dynamic_pack_pointers[
             ArgTrait=AnyType, raise_from_dynamic_pack
         ](make_elem_ptr)

@@ -19,7 +19,7 @@ from std.format._utils import (
     Named,
     TypeNames,
 )
-from std.hash import Hasher, default_hasher
+from std.hash import DefaultHasher, Hasher
 
 from .dict import (
     Dict,
@@ -34,7 +34,7 @@ from .dict import (
 
 struct Set[
     T: KeyElement,
-    H: Hasher & Defaultable & Deinitable = default_hasher,
+    H: Hasher & Defaultable & Deinitable = DefaultHasher,
 ](
     Boolable,
     Comparable where conforms_to(T, Copyable) and conforms_to(T, Equatable),

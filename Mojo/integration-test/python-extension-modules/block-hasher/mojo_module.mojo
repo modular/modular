@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher
 from std.os import abort
 from std.sys import size_of
 
@@ -84,7 +84,7 @@ def _mojo_block_hasher[
     var result_py_list = cpython.PyList_New(num_hashes)
 
     # Initial hash seed value
-    comptime initial_hash = hash[default_comp_time_hasher]("None")
+    comptime initial_hash = hash[DefaultComptimeHasher]("None")
 
     # Performing hashing
     var prev_hash = initial_hash
@@ -93,11 +93,11 @@ def _mojo_block_hasher[
     for block_idx in range(num_hashes):
         var hash_ptr_ints = hash_ptr_base.unsafe_offset(block_idx * block_size)
         var hash_ptr_bytes = hash_ptr_ints.unsafe_bitcast[Byte]()
-        var token_hash = hash_bytes[default_comp_time_hasher](
+        var token_hash = hash_bytes[DefaultComptimeHasher](
             Span[Byte, _](unsafe_ptr=hash_ptr_bytes, length=num_bytes)
         )
         var pair_to_hash = SIMD[.uint64, 2](prev_hash, token_hash)
-        var curr_hash = hash[default_comp_time_hasher](pair_to_hash)
+        var curr_hash = hash[DefaultComptimeHasher](pair_to_hash)
         # Convert the hash result to a Python object and store it in our
         # uninitialized list.
         var curr_hash_obj = cpython.PyLong_FromSsize_t(Int(curr_hash))

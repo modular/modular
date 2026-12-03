@@ -795,8 +795,18 @@ LogicalResult lowerTransposeToForeach(MO::TransposeOp op) {
   return success();
 }
 
+// The element types of the monoid fields `op` folds into; its results are the
+// last ones.
+SmallVector<Type> getFoldTypes(Operation *op) {
+  if (auto reduction = dyn_cast<MO::Reduction>(op))
+    return reduction.getFoldTypes();
+  return llvm::map_to_vector(op->getResultTypes(), [](Type type) -> Type {
+    return cast<MO::TensorType>(type).getElementType();
+  });
+}
+
 // Lowers a reduction monoid to a `map.iter.rowwise`: one fold over the input,
-// then a per-row store of each output field. Expects a verified reduction.
+// then a per-row store of each result field. Expects a verified reduction.
 LogicalResult lowerReductionToRowwise(Operation *op,
                                       const MOGG::KernelDeclAdaptor &adaptor) {
   ErrorOr<int64_t> axis =
@@ -828,13 +838,9 @@ LogicalResult lowerReductionToRowwise(Operation *op,
     outputArgs.push_back(body->addArgument(resultTy, loc));
   BlockArgument rowArg = body->addArgument(indexTy, loc);
 
-  SmallVector<Type> foldTypes;
-  for (Type resultTy : op->getResultTypes())
-    foldTypes.push_back(cast<MO::TensorType>(resultTy).getElementType());
-
   OpBuilder bodyBuilder = OpBuilder::atBlockEnd(body);
   auto reduceOp = MAP::IterReduceOp::create(
-      bodyBuilder, loc, foldTypes,
+      bodyBuilder, loc, getFoldTypes(op),
       FlatSymbolRefAttr::get(ctx, adaptor.fullyResolvedName.strref()));
   {
     OpBuilder::InsertionGuard guard(bodyBuilder);
@@ -846,8 +852,8 @@ LogicalResult lowerReductionToRowwise(Operation *op,
     MAP::YieldOp::create(bodyBuilder, loc, loaded);
   }
 
-  for (auto [outputArg, field] :
-       llvm::zip_equal(outputArgs, reduceOp.getResults()))
+  for (auto [outputArg, field] : llvm::zip_equal(
+           outputArgs, reduceOp.getResults().take_back(outputArgs.size())))
     MAP::StoreOp::create(bodyBuilder, loc, outputArg, rowArg, field);
 
   op->replaceAllUsesWith(rowwiseOp.getResults());

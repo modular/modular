@@ -571,9 +571,7 @@ kgen.func @variadic_pair_linux(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(sca
 //
 // Apple's arm64 ABI requires the caller to extend a narrow integer; AAPCS64
 // does not, and clang emits no extension on Linux. The sign
-// comes from the POP dtype. Only the arguments are marked: a mark on the result
-// would let LLVM assume the callee extended it, but a C struct flattened to a
-// bare Mojo integer comes back with unspecified upper bits.
+// comes from the POP dtype. The arguments and the result are marked.
 //===----------------------------------------------------------------------===//
 
 // -----
@@ -582,11 +580,11 @@ kgen.func @variadic_pair_linux(%fixed: !kgen.scalar<si32>, %s: !kgen.struct<(sca
 module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
 // CHECK-LABEL: @arg_narrow_ints_darwin
 kgen.func @arg_narrow_ints_darwin(%u8: !kgen.scalar<ui8>, %s16: !kgen.scalar<si16>, %bool: !kgen.scalar<bool>, %s32: !kgen.scalar<si32>) {
-  // CHECK: llvm.call @c_i1(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) : (i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> i8
+  // CHECK: llvm.call @c_i1(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) : (i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> (i8 {llvm.signext})
   %r = pop.external_call @c_i1(%u8, %s16, %bool, %s32) : (!kgen.scalar<ui8>, !kgen.scalar<si16>, !kgen.scalar<bool>, !kgen.scalar<si32>) -> !kgen.scalar<si8>
   hlcf.return
 }
-// CHECK: llvm.func @c_i1(i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> i8
+// CHECK: llvm.func @c_i1(i8 {llvm.zeroext}, i16 {llvm.signext}, i1 {llvm.zeroext}, i32) -> (i8 {llvm.signext})
 }
 
 // -----

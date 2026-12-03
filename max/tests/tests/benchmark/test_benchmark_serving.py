@@ -16,20 +16,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import sys
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 import uvloop
 from max.benchmark.benchmark_serving import (
     BenchmarkSession,
     EndCondition,
+    _benchmark_request_total,
+    _benchmark_with_client,
     _make_gpu_recorder,
     _run_benchmark_sweep,
     _run_dry_run_sweep,
     _sample_for_seed,
     parse_args,
 )
+from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
     ChatSession,
@@ -252,7 +257,7 @@ def test_response_format_injection_clears_ignore_eos() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, False, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, False, 0)
 
     assert request.response_format is not None
     assert not request.ignore_eos
@@ -266,7 +271,7 @@ def test_ignore_eos_survives_without_a_response_format() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, False, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, False, 0)
 
     assert request.response_format is None
     assert request.ignore_eos
@@ -302,7 +307,7 @@ def test_response_format_injection_marks_every_user_turn() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, True, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, True, 0)
 
     by_source: dict[str, list[ResponseFormat | None]] = {
         "user": [],
@@ -336,7 +341,7 @@ def test_response_format_lands_on_the_last_turn_left_after_a_cut() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, True, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, True, 0)
 
     user_turns = [m for m in session.messages if m.source == "user"]
     assert len(user_turns) == 1
@@ -351,7 +356,7 @@ def test_chat_turns_unmarked_without_a_response_format() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, True, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, True, 0)
 
     assert all(m.response_format is None for m in session.messages)
 
@@ -399,10 +404,6 @@ def test_run_benchmark_sweep_yields_labeled_failure_without_result() -> None:
             "max.benchmark.benchmark_serving.benchmark",
             side_effect=failed_benchmark,
         ),
-        patch(
-            "max.benchmark.benchmark_serving._sample_for_seed",
-            return_value=RequestSamples(requests=[]),
-        ),
     ):
         end_condition = EndCondition(
             num_prompts=1, num_prompts_multiplier=None, max_duration_s=None
@@ -421,8 +422,8 @@ def test_run_benchmark_sweep_yields_labeled_failure_without_result() -> None:
     assert isinstance(loops[-1], uvloop.Loop)
 
 
-def test_run_benchmark_sweep_samples_every_level_from_the_base_seed() -> None:
-    """Every concurrency level samples the same workload."""
+def test_run_benchmark_sweep_sends_every_level_the_one_sample() -> None:
+    """Levels share the session's sample and draw arrivals from one seed."""
     args = parse_args(
         [
             "--model",
@@ -431,11 +432,12 @@ def test_run_benchmark_sweep_samples_every_level_from_the_base_seed() -> None:
             "myorg/tokenizer",
             "--max-concurrency",
             "4,8",
-            "--seed",
-            "42",
+            "--num-prompts-multiplier",
+            "2",
         ]
     )
     args.flush_prefix_cache = False
+    samples = RequestSamples(requests=[])
     session = BenchmarkSession(
         benchmark_task="text-generation",
         endpoint="/v1/completions",
@@ -444,16 +446,27 @@ def test_run_benchmark_sweep_samples_every_level_from_the_base_seed() -> None:
         model_id="myorg/model",
         tokenizer_id="myorg/tokenizer",
         tokenizer=None,
-        samples=RequestSamples(requests=[]),
+        samples=samples,
         lora_manager=None,
         trace_path=None,
         orig_skip_first=None,
         orig_skip_last=None,
     )
+    sent: list[tuple[object, int | None, float, float]] = []
 
     async def passing_benchmark(
-        *args: object, **kwargs: object
+        args: ServingBenchmarkConfig, session: BenchmarkSession, *rest: object
     ) -> tuple[BenchmarkResult, bool]:
+        sent.append(
+            (
+                session.samples,
+                args.num_prompts,
+                random.random(),
+                np.random.random(),
+            )
+        )
+        # Advances the RNGs as a run's arrivals would.
+        np.random.random(100)
         return BenchmarkResult(task_type="text", max_concurrency=4), True
 
     with (
@@ -461,18 +474,79 @@ def test_run_benchmark_sweep_samples_every_level_from_the_base_seed() -> None:
             "max.benchmark.benchmark_serving.benchmark",
             side_effect=passing_benchmark,
         ),
-        patch(
-            "max.benchmark.benchmark_serving._sample_for_seed",
-            return_value=RequestSamples(requests=[]),
-        ) as sample,
+        patch("max.benchmark.benchmark_serving._sample_for_seed") as sample,
     ):
         end_condition = EndCondition(
-            num_prompts=1, num_prompts_multiplier=None, max_duration_s=None
+            num_prompts=None, num_prompts_multiplier=2, max_duration_s=None
         )
-        runs = list(_run_benchmark_sweep(args, session, end_condition))
+        list(_run_benchmark_sweep(args, session, end_condition))
 
-    assert [run.max_concurrency for run in runs] == [4, 8]
-    assert [call.args[-1] for call in sample.call_args_list] == [42, 42]
+    sample.assert_not_called()
+    (first, second) = sent
+    assert first[0] is samples and second[0] is samples
+    assert (first[1], second[1]) == (8, 16)
+    assert first[2:] == second[2:]
+
+
+class _Sent(Exception):
+    """Stops a run once its requests reach the driver."""
+
+
+def test_single_turn_run_sends_the_first_num_prompts_requests() -> None:
+    """A level sends the first num_prompts requests of the one sample."""
+    args = parse_args(
+        [
+            "--model",
+            "myorg/model",
+            "--tokenizer",
+            "myorg/tokenizer",
+            "--num-prompts",
+            "8",
+            "--skip-test-prompt",
+        ]
+    )
+    requests = [make_sampled_request(f"p{i}") for i in range(16)]
+    session = BenchmarkSession(
+        benchmark_task="text-generation",
+        endpoint="/v1/completions",
+        api_url="http://localhost:8000/v1/completions",
+        base_url="http://localhost:8000",
+        model_id="myorg/model",
+        tokenizer_id="myorg/tokenizer",
+        tokenizer=None,
+        samples=RequestSamples(requests=requests),
+        lora_manager=None,
+        trace_path=None,
+        orig_skip_first=None,
+        orig_skip_last=None,
+    )
+
+    with (
+        patch(
+            "max.benchmark.benchmark_serving.fetch_spec_decode_metrics",
+            return_value=None,
+        ),
+        patch(
+            "max.benchmark.benchmark_serving.run_single_turn_benchmark",
+            side_effect=_Sent,
+        ) as run,
+        pytest.raises(_Sent),
+    ):
+        asyncio.run(
+            _benchmark_with_client(args, session, None, 1.0, MagicMock())
+        )
+
+    assert list(run.call_args.kwargs["input_requests"]) == requests[:8]
+
+
+def test_single_turn_request_total_is_capped_by_the_level() -> None:
+    """The progress bar counts only the requests a level sends."""
+    samples = RequestSamples(
+        requests=[make_sampled_request(f"p{i}") for i in range(16)]
+    )
+
+    assert _benchmark_request_total(samples, 8) == 8
+    assert _benchmark_request_total(samples, 32) == 16
 
 
 def _thinking_samples(count: int) -> ChatSamples:

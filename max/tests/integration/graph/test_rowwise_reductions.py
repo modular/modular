@@ -14,7 +14,7 @@
 
 Covers every reduction that runs as a Mojo Row API kernel:
 the pure reductions (``reduce_sum/max/min/mean/product``, ``argmax``,
-``argmin``, ``reduce_min_and_max``) and the last-axis norm-type ops
+``argmin``) and the last-axis norm-type ops
 (``softmax``, ``logsoftmax``, ``layer_norm``, ``rms_norm``,
 ``row_mean_of_squares``), plus graphs that fuse elementwise ops around a
 reduction into one generated kernel (``FUSED_OPS``). Each op is checked against
@@ -94,8 +94,16 @@ _INNER_COLS = [32, 127, 128, 512]
 _INNER_ROWS = 8
 # Non-inner (reduce over axis 0): (reduce_len, cols). Even + odd reduce length,
 # even + odd cols, and short reduce axes crossed with SIMD-divisible and
-# non-SIMD-divisible cols at small and large output counts.
-_NONINNER_SHAPES = [(33, 16), (64, 33), (8, 8192), (8, 8193), (8, 9)]
+# non-SIMD-divisible cols at small and large output counts. The widest one is
+# one slice that the CPU tier splits into column blocks.
+_NONINNER_SHAPES = [
+    (33, 16),
+    (64, 33),
+    (8, 8192),
+    (8, 8193),
+    (8, 9),
+    (4, 65537),
+]
 
 
 def _torch_dtype(dtype: DType) -> torch.dtype:
@@ -166,7 +174,6 @@ def _tol(op: str, dtype: DType) -> tuple[float, float, float]:
         "reduce_min",
         "argmax",
         "argmin",
-        "reduce_min_and_max",
     ):
         # max/min and the selected argmax/argmin value are representable
         # exactly, so both dtypes match to a tight absolute tolerance.
@@ -232,19 +239,6 @@ def _reference_and_check(
         # Tie-safe: the value at the chosen index must equal the true extremum.
         assert np.array_equal(got_val, ref), (
             f"{op} {label}: index selected a non-extreme value"
-        )
-        return
-
-    if op == "reduce_min_and_max":
-        got = _read_f32(outs[0])
-        norm_axis = axis + xf.dim() if axis < 0 else axis
-        got_min = np.take(got, 0, axis=norm_axis)
-        got_max = np.take(got, 1, axis=norm_axis)
-        _assert_close(
-            got_min, xf.amin(dim=axis).numpy(), op, dtype, f"{label}/min"
-        )
-        _assert_close(
-            got_max, xf.amax(dim=axis).numpy(), op, dtype, f"{label}/max"
         )
         return
 

@@ -14,6 +14,7 @@
 from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
 from std.ffi import _DLHandle
+from std.memory import MutOpaquePointer
 
 from ..buffer import Buffer
 from ..plugin import RawDriver
@@ -21,6 +22,7 @@ from ..plugins import (
     ContextHandle,
     DeviceHandle,
     FlagHandle,
+    FunctionHandle,
     HALPluginConstructable,
 )
 from ..status import STATUS_INVALID_ARG, STATUS_UNKNOWN_SYMBOL, HALError
@@ -30,6 +32,8 @@ from .completion_flag import (
     CompletionFlagV1,
     FlagConditionSet,
 )
+from .occupancy import OccupancyV1
+from .tensor_map import TensorMapV1
 
 
 trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
@@ -169,12 +173,12 @@ trait SupportsHostPointerV1(Deinitable, Movable):
             If the plugin fails to answer for this allocation.
         """
         # An empty allocation has a null handle, which plugins may not accept.
-        if buffer.byte_size == 0:
+        if buffer._core.byte_size == 0:
             return False
         return (
             buffer._context[]
             .raw_driver()[]
-            .get_memory_property["host_reachable", Bool](buffer._handle)
+            .get_memory_property["host_reachable", Bool](buffer._core._handle)
         )
 
     def unsafe_host_ptr[
@@ -373,6 +377,147 @@ trait SupportsCompletionFlagAddressV1(SupportsCompletionFlagV1):
     def completion_flag_address(self) -> OptionalReg[Self.AddressGroup]:
         """Returns the loaded address symbol, or None if absent."""
         ...
+
+
+trait SupportsTensorMapV1(Deinitable, Movable):
+    """Capability: Tensor Memory Accelerator descriptors (`M_driver_tma.h`).
+
+    Vendors set `TensorMapGroup` and implement only `tensor_map()`, as
+    `CUDAHALExtensions` does. It is None for plugins without a TMA engine,
+    such as `CPUPlugin.so` in a CUDA build.
+    """
+
+    comptime TensorMapGroup: TensorMapV1
+
+    def tensor_map(self) -> OptionalReg[Self.TensorMapGroup]:
+        """Returns the loaded encoders, or None when the plugin has none."""
+        ...
+
+    def encode_tensor_map_tiled[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        tensor_map: MutOpaquePointer[_],
+        data_type: Int32,
+        rank: Int32,
+        global_device_address: UInt64,
+        global_dim: Pointer[mut=False, UInt64, _],
+        global_strides: Pointer[mut=False, UInt64, _],
+        box_dim: Pointer[mut=False, UInt32, _],
+        element_strides: Pointer[mut=False, UInt32, _],
+        interleave: Int32,
+        swizzle: Int32,
+        l2_promotion: Int32,
+        oob_fill: Int32,
+    ) raises HALError:
+        _tensor_map_group(self).encode_tiled(
+            driver,
+            rebind[ContextHandle](context),
+            tensor_map,
+            data_type,
+            rank,
+            global_device_address,
+            global_dim,
+            global_strides,
+            box_dim,
+            element_strides,
+            interleave,
+            swizzle,
+            l2_promotion,
+            oob_fill,
+        )
+
+    def encode_tensor_map_im2col[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        tensor_map: MutOpaquePointer[_],
+        data_type: Int32,
+        rank: Int32,
+        global_device_address: UInt64,
+        global_dim: Pointer[mut=False, UInt64, _],
+        global_strides: Pointer[mut=False, UInt64, _],
+        pixel_box_lower_corner: Pointer[mut=False, Int32, _],
+        pixel_box_upper_corner: Pointer[mut=False, Int32, _],
+        channels_per_pixel: Int32,
+        pixels_per_column: Int32,
+        element_strides: Pointer[mut=False, UInt32, _],
+        interleave: Int32,
+        swizzle: Int32,
+        l2_promotion: Int32,
+        oob_fill: Int32,
+    ) raises HALError:
+        _tensor_map_group(self).encode_im2col(
+            driver,
+            rebind[ContextHandle](context),
+            tensor_map,
+            data_type,
+            rank,
+            global_device_address,
+            global_dim,
+            global_strides,
+            pixel_box_lower_corner,
+            pixel_box_upper_corner,
+            channels_per_pixel,
+            pixels_per_column,
+            element_strides,
+            interleave,
+            swizzle,
+            l2_promotion,
+            oob_fill,
+        )
+
+
+def _tensor_map_group[
+    Ext: SupportsTensorMapV1
+](ext: Ext) raises HALError -> Ext.TensorMapGroup:
+    if case .some(group) = ext.tensor_map():
+        return group
+    raise HALError(
+        STATUS_UNKNOWN_SYMBOL, message="plugin does not export tensor maps"
+    )
+
+
+trait SupportsOccupancyV1(Deinitable, Movable):
+    """Capability: per-multiprocessor occupancy queries (CUDA, HIP).
+
+    Vendors set `OccupancyGroup` and implement only `occupancy()`. It is None
+    for plugins without the query, such as `CPUPlugin.so` in a CUDA build.
+    """
+
+    comptime OccupancyGroup: OccupancyV1
+
+    def occupancy(self) -> OptionalReg[Self.OccupancyGroup]:
+        """Returns the loaded occupancy symbol, or None when the plugin has
+        none."""
+        ...
+
+    def occupancy_max_active_blocks[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        function: FunctionHandle,
+        block_size: Int32,
+        dynamic_shared_memory_bytes: UInt64,
+    ) raises HALError -> Int32:
+        if case .some(group) = self.occupancy():
+            return group.max_active_blocks(
+                driver,
+                rebind[ContextHandle](context),
+                function,
+                block_size,
+                dynamic_shared_memory_bytes,
+            )
+        raise HALError(
+            STATUS_UNKNOWN_SYMBOL,
+            message="plugin does not export occupancy queries",
+        )
 
 
 struct DefaultHALExtensions(HALExtensions):

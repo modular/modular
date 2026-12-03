@@ -63,6 +63,10 @@ def dup[F: Copyable](f: F) -> F:
     return F(copy=f)
 
 
+def dupWithCopy[F: Copyable](f: F) -> F:
+    return f.copy()
+
+
 def takeIt[T: def() -> String](state: T):
     print("captures: ", state())
 
@@ -136,3 +140,16 @@ def main() raises:
     var dupOfClosure = dup(readCopyOnly)
     # CHECK: captures:  foo
     takeIt(dupOfClosure)
+
+    # COM: `copy()` on a closure in generic code calls the closure's copy
+    # COM: initializer, for a capturing closure and for a thin one.
+    # CHECK: copied copy-only mem
+    var copiedWithMethod = dupWithCopy(readCopyOnly)
+    # CHECK: captures:  foo
+    takeIt(copiedWithMethod)
+
+    def thinClosure() {} -> String:
+        return "thin"
+
+    # CHECK: copied thin
+    print("copied", dupWithCopy(thinClosure)())

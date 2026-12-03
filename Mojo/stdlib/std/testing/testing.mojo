@@ -181,10 +181,10 @@ def assert_equal[
 #   compared, then drop this overload.
 @inline(.always)
 def assert_equal[
-    O1: ImmOrigin, O2: ImmOrigin
+    lhs_origin: ImmOrigin, rhs_origin: ImmOrigin
 ](
-    lhs: List[StringSpan[O1]],
-    rhs: List[StringSpan[O2]],
+    lhs: List[StringSpan[lhs_origin]],
+    rhs: List[StringSpan[rhs_origin]],
     msg: String = "",
     *,
     location: Optional[SourceLocation] = None,
@@ -192,8 +192,8 @@ def assert_equal[
     """Asserts that two lists are equal.
 
     Parameters:
-        O1: The origin of lhs.
-        O2: The origin of rhs.
+        lhs_origin: The origin of lhs.
+        rhs_origin: The origin of rhs.
 
     Args:
         lhs: The left-hand side list.
@@ -207,7 +207,7 @@ def assert_equal[
 
     # Cast `rhs` to have the same origin as `lhs`, so that we can delegate to
     # `List.__ne__`.
-    var rhs_origin_casted = rebind[List[StringSpan[O1]]](rhs).copy()
+    var rhs_origin_casted = rebind[List[StringSpan[lhs_origin]]](rhs).copy()
 
     if lhs != rhs_origin_casted:
         raise _assert_cmp_error["`left == right` comparison"](

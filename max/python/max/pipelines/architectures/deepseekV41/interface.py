@@ -86,9 +86,11 @@ _ENGRAM_WKV_SHAPE = (25600, 6144)
 _ENGRAM_Q_ROWS = 4
 _BATCH_SYMBOL = "replica_0_batch_size"
 _NUM_LAST_TOKEN_LOOKBACK = 3
-# A Mach KV leaf row must be a multiple of 16 bytes, so the history leaf
-# stores the three int64 lookback tokens in a row of four; the fourth is unused.
-LOOKBACK_HISTORY_ROW = 4
+# The history leaf stores the three int64 lookback tokens in a row of 16; the
+# rest is unused. The leaf views the whole KV slab in rows it addresses with
+# int32 ids, so a row this wide covers up to a 256 GiB slab per device: a
+# 4xB200 export's 71 GB slab held 2.2 billion rows of four, past int32.
+LOOKBACK_HISTORY_ROW = 16
 
 # The raw-byte dtypes the checkpoint stores float8 and E8M0 tensors in.
 _E4M3 = DType.float8_e4m3fn
@@ -893,6 +895,9 @@ def build_kv_params(
             window_size=spec.window_size,
             stride_alignment=spec.stride_alignment,
             scratch=spec.ring_rows is not None,
+            # A prefix hit replays the window below it into fresh pages, as
+            # the registry's request-private window group does.
+            request_private=spec.window_size is not None,
             speculative_method=speculative_method,
             num_draft_tokens=num_draft_tokens,
         )

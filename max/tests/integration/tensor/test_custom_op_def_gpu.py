@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from max import _core, engine
+from max import _core, _interpreter, engine
 from max import functional as F
 from max._interpreter_ops import custom_gc
 from max._interpreter_ops import handlers as _handlers
@@ -34,7 +34,8 @@ from max.driver import CPU, Accelerator, Buffer
 from max.dtype import DType
 from max.functional import custom_op as C
 from max.graph import DeviceRef, Graph, TensorType, TensorValue
-from max.tensor import Tensor, executor
+from max.tensor import Tensor
+from max.tensor import realization_context as rc
 from max.tensor.testing import assert_all_close
 
 KERNEL_VERIFICATION_OPS = Path(
@@ -83,23 +84,6 @@ def _clear_binding_cache() -> Iterator[None]:
     custom_gc._CACHE.clear()
 
 
-@pytest.fixture
-def force_interpreter_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Forces every eager call through the interpreter, with no compile
-    fallback.
-
-    ``MAX_EAGER_EXECUTOR=interpreter`` has no effect on already-running
-    Python, since ``default_executor()`` reads a module global set once at
-    import time. Patching it directly is the only way to prove the
-    interpreter served the call.
-    """
-    monkeypatch.setattr(
-        executor,
-        "_DEFAULT_EXECUTOR",
-        executor.InterpreterExecutor(max_ops=None),
-    )
-
-
 def make_vec_add() -> C.CustomOp:
     """Shape- and dtype-preserving rank-1 vector add, run on the device."""
     (n,) = C.Symbols("n")
@@ -133,7 +117,7 @@ def _spy_on_compiles(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 
 def test_declared_binding_serves_two_shapes_on_accelerator(
-    force_interpreter_only: None, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One accelerator binding, two shapes, correct numerics for both: the
     binding is rank-polymorphic, so the second shape reuses the first's
@@ -162,12 +146,10 @@ def test_declared_binding_serves_two_shapes_on_accelerator(
     )
 
 
-def test_undeclared_custom_op_compiles_on_accelerator(
-    force_interpreter_only: None,
-) -> None:
-    """The same kernel staged without a ``CustomOp`` has no shape contract
-    to build a binding from, so the interpreter refuses it on the device path
-    too and leaves ``_CACHE`` untouched; a declared call populates it."""
+def test_undeclared_custom_op_is_refused_by_the_interpreter() -> None:
+    """A kernel staged without a ``CustomOp`` has no shape contract to build
+    a binding from, so the interpreter refuses it on the device path and
+    leaves ``_CACHE`` untouched; a declared call populates it."""
     device = Accelerator()
     zeros = Tensor.zeros([64], dtype=DType.float32, device=device)
     ones = Tensor.ones([64], dtype=DType.float32, device=device)
@@ -176,10 +158,9 @@ def test_undeclared_custom_op_compiles_on_accelerator(
     assert_all_close(declared, ones)
     assert len(custom_gc._CACHE) == 1
 
-    with pytest.raises(
-        executor.UnsupportedGraphError, match=r"no custom\.declare declaration"
-    ):
-        F.custom(
+    ctx = rc.LazyRealizationContext()
+    with ctx, rc.realization_context(ctx):
+        staged = F.custom(
             "op_with_external_cubin",
             device=device,
             values=[zeros, ones],
@@ -188,6 +169,12 @@ def test_undeclared_custom_op_compiles_on_accelerator(
             ],
             custom_extensions=KERNEL_VERIFICATION_OPS,
         )
+        _, graph = ctx.finalize_graph()
+    assert staged is not None
+    refusal = _interpreter.refusal(graph)
+    assert refusal is not None
+    assert "op_with_external_cubin" in refusal
+    assert "no custom.declare declaration" in refusal
     assert len(custom_gc._CACHE) == 1
 
 
@@ -209,7 +196,9 @@ def test_check_realized_shape_device_mismatch_raises() -> None:
     wrong_device = Buffer.zeros((4,), DType.float32, Accelerator())
     with pytest.raises(RuntimeError, match="device mismatch") as excinfo:
         _handlers._check_realized_shape(wrong_device, staged)
-    assert not isinstance(excinfo.value, executor.UnsupportedGraphError)
+    # Not a subclass: an interpreter refusal (UnsupportedGraphError) here
+    # would let the compile fallback replay an already-mutated buffer.
+    assert type(excinfo.value) is RuntimeError
 
 
 # --- Device mixing and the NVFP4 pipeline -----------------------------------
@@ -421,7 +410,7 @@ def test_nvfp4_pipeline_matches_reference(on_gpu: bool, staged: bool) -> None:
 
 
 def test_same_def_serves_cpu_and_accelerator(
-    force_interpreter_only: None, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One def called with host and device tensors compiles a binding per
     device and stays correct on both.

@@ -13,10 +13,12 @@
 """Host-side inputs of the DeepSeek-V4.1 vision encoder, and their packing.
 
 The encoder takes a batch's uncached images packed in ragged patch
-sequences, with their RoPE tables and the gather indices that assemble the
-aligner rows and the span delimiters into each image's span. One launch
-holds at most one largest image's patches, the peak the memory planner
-reserves.
+sequences, with their RoPE tables, the gather that assembles each aligner
+block and the codes that lay out each image's span. Every input of an image
+stands alone or offsets by the patches before it, so a launch is its images'
+inputs packed by the rules :func:`~.vision_encoder.vision_input_types`
+names. One launch holds at most one largest image's patches, the peak the
+memory planner reserves.
 """
 
 from __future__ import annotations
@@ -30,7 +32,13 @@ from max.driver import CPU, Buffer, Device
 from max.dtype import DType
 from max.pipelines.context import ImageMetadata, TextAndVisionContext
 
-from .vision_encoder import DeepseekV41VisionConfig
+from .vision_encoder import (
+    SPAN_END,
+    SPAN_IMAGE,
+    SPAN_NEWLINE,
+    SPAN_START,
+    DeepseekV41VisionConfig,
+)
 
 IMAGE_GRIDS = "image_grids"
 """``extra_model_args`` key of the ``[len(images), 2]`` ViT patch grids
@@ -48,9 +56,9 @@ class EncoderHostInputs(NamedTuple):
     aligner_index: npt.NDArray[np.int64]
     """``[n_llm * r * r]`` patch rows of each aligner block; ``P`` is the
     zero row the grid padding reads."""
-    span_index: npt.NDArray[np.int64]
-    """``[span tokens]`` rows of ``concat(aligner rows, [start, newline,
-    end])`` for every span position."""
+    span_layout: npt.NDArray[np.int64]
+    """``[span tokens]`` code of every span position
+    (:data:`~.vision_encoder.SPAN_IMAGE` and the delimiters')."""
 
 
 def rope_tables(
@@ -107,20 +115,17 @@ def aligner_index(
     )
 
 
-def span_index(
-    n_llm_h: int, n_llm_w: int, offset: int, delimiters: int
-) -> npt.NDArray[np.int64]:
-    """Returns the rows of one image span.
+def span_layout(n_llm_h: int, n_llm_w: int) -> npt.NDArray[np.int64]:
+    """Returns the codes of one image span.
 
-    ``offset`` is the image's first aligner row and ``delimiters`` the row
-    of ``image_start``, followed by ``image_newline`` and ``image_end``.
+    ``[start] + ([image] * n_llm_w + [newline]) * n_llm_h + [end]``; the
+    encoder reads the image positions' aligner rows in order.
     """
-    grid = np.arange(n_llm_h * n_llm_w).reshape(n_llm_h, n_llm_w) + offset
-    newline = np.full((n_llm_h, 1), delimiters + 1)
-    body = np.concatenate([grid, newline], axis=1).reshape(-1)
-    return np.concatenate([[delimiters], body, [delimiters + 2]]).astype(
-        np.int64
-    )
+    row = np.full(n_llm_w + 1, SPAN_IMAGE)
+    row[-1] = SPAN_NEWLINE
+    return np.concatenate(
+        [[SPAN_START], np.tile(row, n_llm_h), [SPAN_END]]
+    ).astype(np.int64)
 
 
 def vision_inputs(
@@ -139,12 +144,10 @@ def vision_inputs(
     seqlens = [h * w for h, w in grids]
     total = sum(seqlens)
     llm_grids = [llm_grid(h, w, ratio) for h, w in grids]
-    delimiters = sum(h * w for h, w in llm_grids)
     tables = [
         rope_tables(h, w, config.rope_dim, config.rope_theta) for h, w in grids
     ]
     patch_offsets = np.cumsum([0, *seqlens])
-    row_offsets = np.cumsum([0, *(h * w for h, w in llm_grids)])
     return EncoderHostInputs(
         rot_cos=np.concatenate([cos for cos, _ in tables]),
         rot_sin=np.concatenate([sin for _, sin in tables]),
@@ -158,14 +161,7 @@ def vision_inputs(
                 )
             ]
         ),
-        span_index=np.concatenate(
-            [
-                span_index(h, w, int(offset), delimiters)
-                for (h, w), offset in zip(
-                    llm_grids, row_offsets[:-1], strict=True
-                )
-            ]
-        ),
+        span_layout=np.concatenate([span_layout(h, w) for h, w in llm_grids]),
     )
 
 

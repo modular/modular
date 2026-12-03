@@ -1692,9 +1692,36 @@ class KVCacheParams(KVCacheParamInterface):
     stride_alignment: int | None = None
     """The page stride alignment this cache's leaves declare, or ``None`` to
     keep them packed. See :attr:`KVLeafRegion.stride_alignment`."""
+
+    int32_value_row_ids: bool = True
+    """Whether a kernel reading this cache folds ``page * rows_per_page + row``
+    into an int32 row id, which caps the pages its value leaf may hold.
+
+    ``False`` lifts the cap for a cache whose every reader addresses the page
+    and the row within it apart, or at 64 bits, such as a pooled FP8 indexer
+    cache, whose scorers take ``PagedKVCache.kv_tma_coords``.
+
+    Nothing checks this at the kernels. A cache with ``False`` must not be read
+    through the folded paths of ``PagedKVCache`` in ``kv_cache/types.mojo``:
+    ``row_idx`` and ``populate`` (``UInt32``), ``get_tma_row`` and
+    ``sparse_tma_row`` (``Int32``), and the flat ``create_tma_tile`` and
+    ``create_gather4_tma_tile`` descriptors, whose row coordinate is ``Int32``.
+    ``test_mla_index_kpool_past_int32_rows.mojo`` runs the Hy4-flash indexer
+    past 2^31 rows."""
     scratch: bool = False
     """Whether the cache is one block a request, kept until release and never
     published. Excludes :attr:`window_size`."""
+
+    request_private: bool = False
+    """Whether a prefix hit rebuilds this window cache's pages instead of
+    sharing them: the engine replays up to :attr:`window_size` tokens below
+    the hit into fresh pages, bounding the graph's window reads and its
+    writes to shared caches with the request's ``window_start`` and
+    ``write_floor`` inputs. Needs :attr:`window_size`.
+
+    A pipeline artifact records it for the Mach engine. MAX's own KV manager
+    shares every window's pages, so a model that sets it serves with prefix
+    caching off there."""
 
     v_head_dim: int | None = None
     """Dimensionality of each value head.
@@ -1745,6 +1772,9 @@ class KVCacheParams(KVCacheParamInterface):
 
         if self.scratch and self.window_size is not None:
             raise ValueError("A scratch cache has no window size.")
+
+        if self.request_private and self.window_size is None:
+            raise ValueError("Only a window cache can be request-private.")
 
         if (cp := self.context_parallel) is not None:
             tp = self.n_devices // self.data_parallel_degree
@@ -2409,7 +2439,9 @@ class KVCacheParams(KVCacheParamInterface):
                 # The paged TMA and gather paths fold value rows into int32.
                 max_pages=_max_paged_pages(
                     math.prod(self.shape_per_block[:-1]), _MAX_INT32_ROW_ID
-                ),
+                )
+                if self.int32_value_row_ids
+                else None,
             )
         }
 
@@ -2496,7 +2528,7 @@ class KVCacheParams(KVCacheParamInterface):
             self.shape_per_block, self.dtype, values_id
         )
         # The paged TMA and gather paths fold value rows into int32.
-        for pages in values:
+        for pages in values if self.int32_value_row_ids else ():
             _check_paged_row_ids(
                 values_id,
                 pages.shape[0],

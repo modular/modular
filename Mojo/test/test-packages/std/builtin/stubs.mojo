@@ -55,12 +55,12 @@ comptime OriginSet = __mlir_type.`!lit.origin.set`
 comptime Never = __mlir_type.`!kgen.never`
 comptime EllipsisType = __mlir_type.`!lit.ellipsis`
 
-comptime _lit_origin_type_of_mut[mut: Bool] = __mlir_type[
+comptime _LitOriginTypeOfMut[mut: Bool] = __mlir_type[
     `!lit.origin<`, mut._mlir_value, `>`
 ]
 
 
-struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
+struct Origin[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //](
     TrivialRegisterPassable
 ):
     @always_inline("builtin")
@@ -190,6 +190,7 @@ struct Error(Copyable):
         pass
 
 
+@__transparent_wrapper
 struct NoneType(TrivialRegisterPassable):
     comptime _mlir_type = __mlir_type.`!kgen.none`
     """Raw MLIR type of the `None` value."""
@@ -405,6 +406,7 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         return {}
 
 
+@__transparent_wrapper
 struct FloatDyn(TrivialRegisterPassable):
     var _mlir_value: __mlir_type.`!kgen.scalar<f64>`
 
@@ -534,6 +536,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
 comptime StringSlice = StringSpan
 
 
+@__transparent_wrapper
 struct StringSpan[origin: ImmOrigin](TrivialRegisterPassable):
     var _slice: Span[Byte, Self.origin]
 
@@ -648,6 +651,7 @@ struct String(ErrorConversionTrait, ImplicitlyCopyable, KeyElement):
 
 
 @stable
+@__transparent_wrapper
 struct Bool(EnumLike, TrivialRegisterPassable):
     var _mlir_value: __mlir_type.`!kgen.scalar<bool>`
 
@@ -1369,6 +1373,7 @@ struct VariadicList[
         return {0, self}
 
 
+@__transparent_wrapper
 struct VariadicPack[
     elt_is_mutable: Bool,
     origin: Origin[mut=elt_is_mutable],
@@ -1415,24 +1420,24 @@ struct AddressSpace(EnumLike, TrivialRegisterPassable):
         self._value = value
 
     # CPU address space
-    comptime GENERIC = AddressSpace(0)
+    comptime generic = AddressSpace(0)
 
     # GPU address spaces
-    comptime GLOBAL = AddressSpace(1)
-    comptime SHARED = AddressSpace(2)
-    comptime CONSTANT = AddressSpace(3)
-    comptime LOCAL = AddressSpace(4)
-    comptime SHARED_CLUSTER = AddressSpace(5)
-    comptime BUFFER_RESOURCE = AddressSpace(6)
+    comptime `global` = AddressSpace(1)
+    comptime shared = AddressSpace(2)
+    comptime constant = AddressSpace(3)
+    comptime local = AddressSpace(4)
+    comptime shared_cluster = AddressSpace(5)
+    comptime buffer_resource = AddressSpace(6)
 
     comptime _enum_case_names = ParameterList.of[
-        "GENERIC".value,
-        "GLOBAL".value,
-        "SHARED".value,
-        "CONSTANT".value,
-        "LOCAL".value,
-        "SHARED_CLUSTER".value,
-        "BUFFER_RESOURCE".value,
+        "generic".value,
+        "global".value,
+        "shared".value,
+        "constant".value,
+        "local".value,
+        "shared_cluster".value,
+        "buffer_resource".value,
     ].values
     comptime _enum_case_types: _MLIR.KGENParamListType[
         AnyType
@@ -1460,13 +1465,14 @@ struct AddressSpace(EnumLike, TrivialRegisterPassable):
         ](self.__mlir_index__(), other.__mlir_index__())
 
 
+@__transparent_wrapper
 struct Pointer[
     mut: Bool,
     //,
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ](Defaultable, TrivialRegisterPassable):
     comptime type = Self.T
 
@@ -1577,11 +1583,11 @@ struct Pointer[
         self,
     ) -> Self.T where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
         return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._mlir_value
         )
 
     @always_inline("builtin")
@@ -1688,7 +1694,7 @@ struct Tuple[*element_types: Movable](
 comptime MutOpaquePointer[
     origin: Origin[mut=True],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[NoneType, origin, address_space=address_space]
 
 
@@ -1925,6 +1931,7 @@ trait Intable(Deinitable):
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct DType(TrivialRegisterPassable):
     comptime _mlir_type = __mlir_type.`!kgen.dtype`
     var _mlir_value: Self._mlir_type
@@ -1975,6 +1982,7 @@ struct DType(TrivialRegisterPassable):
 # `SIMD`. It exists to break the circular dependency between `SIMD` and `Int`
 # (which is now an alias for `SIMD[DType.int, 1]`).
 @stable
+@__transparent_wrapper
 struct SIMDLength(TrivialRegisterPassable):
     var _mlir_value: __mlir_type.index
 
@@ -2029,6 +2037,7 @@ comptime UInt32 = SIMD[.uint32, 1]
 
 
 @stable
+@__transparent_wrapper
 struct SIMD[dtype: DType, size: SIMDLength](
     Intable, Stringable, TrivialRegisterPassable
 ):

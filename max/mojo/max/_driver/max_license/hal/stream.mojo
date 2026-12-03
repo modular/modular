@@ -14,7 +14,6 @@
 from std.sys.info import CompilationTarget
 from .plugin import OpaquePointer, FunctionHandle, OutParam, ContextHandle
 from max._plugin import MaxPluginForTarget
-from ._plugin._trait import HalPluginHooks
 from std.collections import OptionalReg
 from .buffer import Buffer, BufferView
 from .context import Context
@@ -65,7 +64,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     var _queue: ArcPointer[Queue[Self.target]]
     var _chain_event: Optional[Event[EVENT_FLAG_NONE]]
     var _queue_is_stream: Bool
-    var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -83,14 +81,17 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         ref context: Context[Self.target],
     ) raises HALError:
         self._queue = context.create_queue()
-        self._extensions = self._queue[]._extensions
 
         var is_stream = MaybeUninit[Bool]()
-        var status = context._raw[]._raw.base.queue_is_stream.get()(
-            self._queue[]._handle, OutParam[Bool](to=is_stream)
+        var status = (
+            context._core[]
+            ._raw[]
+            ._raw.base.queue_is_stream.get()(
+                self._queue[]._handle, OutParam[Bool](to=is_stream)
+            )
         )
         if status != STATUS_SUCCESS:
-            var err = context._raw[].get_status_message(status)
+            var err = context._core[]._raw[].get_status_message(status)
             raise HALError(
                 err.status,
                 message=String(
@@ -106,7 +107,9 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
 
     def extensions(
         imm self,
-    ) -> ref[origin_of(self)] Self.HALExtensions:
+    ) -> ref[
+        ImmOrigin(origin_of(self._queue[]._context[]._extensions))
+    ] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
 
@@ -114,11 +117,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             An immutable ref to the extension carrier.
         """
 
-        # SAFETY: this ref is valid up through destruction of `self`,
-        # as it must live on the `Device` that `self` was peripherally
-        # derived from and that `self` keeps alive
-        # through `self._queue`.
-        return self._extensions.unsafe_origin_cast[origin_of(self)]()[]
+        return self._queue[].extensions()
 
     # ===-------------------------------------------------------------------===#
     # Internal helpers
@@ -141,9 +140,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
-        # TODO(DRIV-4): Get the hooks from `Self.target`, as
-        # `Queue._pack_and_launch` explains.
-        Hooks: HalPluginHooks,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
         api_name: StringLiteral,
@@ -159,9 +155,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         """Packs and launches as `Queue._pack_and_launch` does, after all
         previous Stream ops."""
         self._chain_wait()
-        self._queue[]._pack_and_launch[
-            Hooks, Wrapper, declared_arg_types, api_name
-        ](
+        self._queue[]._pack_and_launch[Wrapper, declared_arg_types, api_name](
             func,
             execution_config,
             *args,
@@ -528,3 +522,21 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         """Returns the backend stream/queue handle, or None if the underlying
         queue has none (a device with no OS-level stream object)."""
         return self._queue[].native_handle()
+
+
+def _is_same_stream(
+    first: ArcPointer[Stream[_]], second: ArcPointer[Stream[_]]
+) -> Bool:
+    """Returns whether two `ArcPointer`s of streams, of any targets, share one
+    `Stream` object.
+
+    Args:
+        first: The first stream.
+        second: The second stream.
+
+    Returns:
+        True when both point at the same object.
+    """
+    # Compares the addresses of the shared objects, which are stable. The
+    # address of an `ArcPointer` argument, or of a `Stream` argument, is not.
+    return Int(Pointer(to=first[])) == Int(Pointer(to=second[]))

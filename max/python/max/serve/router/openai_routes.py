@@ -1869,6 +1869,8 @@ async def openai_parse_chat_completion_request(
     messages: list[TextGenerationRequestMessage] = []
     image_refs: list[MediaRef] = []
     video_refs: list[MediaRef] = []
+    # Media up to the last assistant message is history the client resent.
+    resent_images = resent_videos = 0
     for m in completion_request.messages:
         # ``CreateChatCompletionRequest.messages`` carries OpenAI's
         # ``ChatCompletionMessageParam`` TypedDicts (plus a MAX-specific
@@ -1988,18 +1990,26 @@ async def openai_parse_chat_completion_request(
                     reasoning_content=reasoning_content,
                 )
             )
+        if messages[-1].role == "assistant":
+            resent_images, resent_videos = len(image_refs), len(video_refs)
 
     # Counted before the count limits on purpose, and before the first byte
     # is fetched: an over-cap request is exactly the one the distribution
     # exists to size the cap against, and dropping it would hide the right
-    # tail that says the cap is set wrong. Mach counts at the same point
-    # (engine-server/src/service.rs), so one panel reads both engines. A
-    # request carrying none of a kind is not sampled, which is what keeps a
-    # text-only request silent across the whole family.
-    if image_refs:
-        METRICS.media_items_per_request(len(image_refs), "image")
-    if video_refs:
-        METRICS.media_items_per_request(len(video_refs), "video")
+    # tail that says the cap is set wrong. Mach counts the total at the same
+    # point (engine-server/src/service.rs), so one panel reads both engines;
+    # for Mach, the orchestrator records the turn split. A request carrying
+    # none of a kind is not sampled, which is what keeps a text-only request
+    # silent across the whole family.
+    turn = _conversation_turn(messages)
+    for kind, refs, resent in (
+        ("image", image_refs, resent_images),
+        ("video", video_refs, resent_videos),
+    ):
+        if refs:
+            METRICS.media_items_per_request(len(refs), kind, turn)
+        if len(refs) > resent:
+            METRICS.media_new_items_per_request(len(refs) - resent, kind, turn)
 
     # Reject over-limit requests before downloading any media.
     if (

@@ -47,7 +47,6 @@ from ..status import (
 )
 
 from .base import RawPluginBase
-from .dcc_graph_capture import RawPluginGraphCapture
 
 # ===-----------------------------------------------------------------------===#
 # Shared plugin structs across FFI
@@ -276,14 +275,43 @@ trait HALPluginConstructable(Deinitable, TrivialRegisterPassable):
         comptime r = reflect[Self]
         comptime for i in range(r.field_count()):
             comptime field = r.field_at[i]
-            comptime if conforms_to(field.T, HALPluginConstructable):
-                var uninit = Pointer(to=r.field_ref[i](self)).unsafe_bitcast[
-                    MaybeUninit[field.T]
-                ]()
-                uninit[].write(field.T(handle, so_path))
+            # A field that doesn't load itself would keep the undef bits.
+            comptime assert conforms_to(field.T, HALPluginConstructable), (
+                "every field of a reflection-constructed HAL plugin struct"
+                " must conform to HALPluginConstructable; give the struct its"
+                " own __init__ otherwise"
+            )
+            var uninit = Pointer(to=r.field_ref[i](self)).unsafe_bitcast[
+                MaybeUninit[field.T]
+            ]()
+            uninit[].write(field.T(handle, so_path))
 
-                # TODO: ideally something like this would work, and be less gross:
-                # r.field_ref[i](self) = field.T(handle, so_path)
+            # TODO: ideally something like this would work, and be less gross:
+            # r.field_ref[i](self) = field.T(handle, so_path)
+
+
+trait HALSymbol:
+    """A field that binds one `M_driver_*` symbol of a plugin."""
+
+    comptime symbol: StaticString
+    """The symbol name, with its `M_driver_` prefix."""
+
+
+trait HALSymbolGroup(RawPluginComponent):
+    """Binds one capability group of `SDK/include/HAL/M_driver_hal_symbols.inc`.
+
+    Each `HALSymbol` field of the struct is one symbol of the group, and the
+    group's manifest entry lists exactly those symbols. A test holds the two to
+    each other.
+    """
+
+    comptime manifest_group: StaticString
+    """The group's name in the manifest."""
+
+    comptime manifest_required: Bool
+    """Whether the manifest marks the group required. A plugin loads only
+    with every required group; an optional group loads through
+    `load_optional`."""
 
 
 # Every plugin entry point is a `HALFunction` field, and each module that loads
@@ -326,6 +354,7 @@ struct HALFunction[
     Boolable,
     Copyable,
     HALPluginConstructable,
+    HALSymbol,
     Movable,
     TrivialRegisterPassable,
 ):
@@ -340,6 +369,8 @@ struct HALFunction[
                   This should be used for symbols that are only optionally implemented rather
                   than being part of the base capability set.
     """
+
+    comptime symbol = Self.name
 
     var _f: OptionalReg[Self.fn_type]
 
@@ -387,25 +418,7 @@ struct RawPlugin(Movable):
     var name: String
     var so_path: String
 
-    var base: RawPluginBase[]
-    var graph_capture: Optional[RawPluginGraphCapture]
-
-    @staticmethod
-    def _try_init_optional_component[
-        Component: RawPluginComponent
-    ](
-        mut handle: _DLHandle,
-        ref so_path: String,
-        out field: Optional[Component],
-    ) raises HALError:
-        try:
-            var component = Component(handle, so_path)
-            field = Optional(component)
-        except e:
-            if e.status == STATUS_UNKNOWN_SYMBOL:
-                field = Optional[Component]()
-            else:
-                raise e^
+    var base: RawPluginBase
 
     def __init__(
         out self, var lib: OwnedDLHandle, *, name: String, so_path: String
@@ -415,10 +428,10 @@ struct RawPlugin(Movable):
         self.so_path = so_path
         var handle = self._lib.borrow()
 
+        comptime assert type_of(
+            self.base
+        ).manifest_required, "the plugin's base group must be required"
         self.base = type_of(self.base)(handle, so_path)
-        self.graph_capture = Self._try_init_optional_component[
-            RawPluginGraphCapture
-        ](handle, so_path)
 
     def _create_init_driver(mut self) raises HALError -> DriverHandle:
         """Creates the plugin's driver, following the `M_driver_create`

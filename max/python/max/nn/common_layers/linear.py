@@ -39,7 +39,51 @@ _LinearLayer = TypeVar("_LinearLayer", bound=_LinearProtocol)
 def col_parallel(
     layer: _LinearLayer, tp_axis: str | None = None
 ) -> _LinearLayer:
-    """Parallelize the linear layer across the column dimension."""
+    """Shards a linear layer's weight across its output features.
+
+    Each device along ``tp_axis`` holds the weight rows for the output
+    features it computes, so the weight's first dimension is sharded and
+    its second is replicated. The layer's bias is sharded the same way
+    when the layer has one. On a mesh with no ``tp_axis`` axis, the
+    parameters stay replicated.
+
+    Shard a linear layer's weight on a ``(dp, tp)`` mesh:
+
+    .. code-block:: python
+
+        from max.driver import CPU
+        from max.nn.common_layers.linear import col_parallel
+        from max.nn.common_layers.mesh_axis import DP, TP
+        from max.nn import Linear
+        from max.tensor import default_device
+        from max.tensor.sharding import DeviceMesh, Replicated, Sharded
+
+        cpu = CPU()
+        mesh = DeviceMesh(
+            devices=(cpu, cpu, cpu, cpu),
+            mesh_shape=(2, 2),
+            axis_names=(DP, TP),
+        )
+
+        with default_device(mesh):
+            layer = Linear(8, 8, bias=True)
+            col_parallel(layer)
+
+        # layer.weight.placements is (Replicated(), Sharded(axis=0))
+
+    .. invisible-code-block: python
+
+        assert layer.weight.placements == (Replicated(), Sharded(axis=0))
+        assert layer.bias.placements == (Replicated(), Sharded(axis=0))
+
+    Args:
+        layer: The linear layer to shard.
+        tp_axis: The name of the mesh axis to shard along. Defaults to
+            :data:`~max.nn.common_layers.mesh_axis.TP`.
+
+    Returns:
+        The same ``layer``, with its parameters resharded.
+    """
     if tp_axis is None:
         tp_axis = TP
     # Note that the first dimension of the weight is sharded because MAX's
@@ -55,7 +99,49 @@ def col_parallel(
 def row_parallel(
     layer: _LinearLayer, tp_axis: str | None = None
 ) -> _LinearLayer:
-    """Parallelize the linear layer across the row dimension."""
+    """Shards a linear layer's weight across its input features.
+
+    Each device along ``tp_axis`` holds the weight columns for the input
+    features it multiplies, so the weight's second dimension is sharded
+    and its first is replicated. On a mesh with no ``tp_axis`` axis, the
+    weight stays replicated.
+
+    Shard a linear layer's weight on a ``(dp, tp)`` mesh:
+
+    .. code-block:: python
+
+        from max.driver import CPU
+        from max.nn.common_layers.linear import row_parallel
+        from max.nn.common_layers.mesh_axis import DP, TP
+        from max.nn import Linear
+        from max.tensor import default_device
+        from max.tensor.sharding import DeviceMesh, Replicated, Sharded
+
+        cpu = CPU()
+        mesh = DeviceMesh(
+            devices=(cpu, cpu, cpu, cpu),
+            mesh_shape=(2, 2),
+            axis_names=(DP, TP),
+        )
+
+        with default_device(mesh):
+            layer = Linear(8, 8, bias=False)
+            row_parallel(layer)
+
+        # layer.weight.placements is (Replicated(), Sharded(axis=1))
+
+    .. invisible-code-block: python
+
+        assert layer.weight.placements == (Replicated(), Sharded(axis=1))
+
+    Args:
+        layer: The linear layer to shard.
+        tp_axis: The name of the mesh axis to shard along. Defaults to
+            :data:`~max.nn.common_layers.mesh_axis.TP`.
+
+    Returns:
+        The same ``layer``, with its parameters resharded.
+    """
     if tp_axis is None:
         tp_axis = TP
     layer.weight = layer.weight.to(
@@ -78,6 +164,21 @@ class QKVLinear(TransparentModule[[Tensor], Tensor]):
     ``[q_dim + 2*kv_dim, in_dim]`` weight and stays opaque, keeping it under
     ``<parent>.qkv_proj.weight``. Either way ``forward`` is a single matmul over
     the fused q||k||v weight.
+
+    Build a projection whose fused weight stacks a 16-row Q block and two
+    4-row K and V blocks:
+
+    .. code-block:: python
+
+        from max.nn.common_layers.linear import QKVLinear
+
+        layer = QKVLinear(in_dim=8, q_dim=16, kv_dim=4)
+        # layer.fused_weight.shape is [24, 8]
+
+    .. invisible-code-block: python
+
+        assert layer.fused_weight.shape == [24, 8]
+        assert layer.name_transparent
     """
 
     def __init__(
@@ -149,16 +250,97 @@ class QKVLinear(TransparentModule[[Tensor], Tensor]):
 
 
 class ColumnParallelLinear(Linear):
-    """Linear layer with column-parallel weight sharding."""
+    """A linear layer whose weight is sharded across its output features.
+
+    The constructor shards the layer's weight and bias the way
+    :func:`~max.nn.common_layers.linear.col_parallel` does, along ``tp_axis``
+    (by default :data:`~max.nn.common_layers.mesh_axis.TP`). On a mesh with
+    no such axis, the weight stays replicated.
+
+    Build a sharded layer on a ``(dp, tp)`` mesh:
+
+    .. code-block:: python
+
+        from max.driver import CPU
+        from max.nn.common_layers.linear import ColumnParallelLinear
+        from max.nn.common_layers.mesh_axis import DP, TP
+        from max.tensor import default_device
+        from max.tensor.sharding import DeviceMesh, Replicated, Sharded
+
+        cpu = CPU()
+        mesh = DeviceMesh(
+            devices=(cpu, cpu, cpu, cpu),
+            mesh_shape=(2, 2),
+            axis_names=(DP, TP),
+        )
+
+        with default_device(mesh):
+            layer = ColumnParallelLinear(8, 8, bias=True)
+
+        # layer.weight.placements is (Replicated(), Sharded(axis=0))
+
+    .. invisible-code-block: python
+
+        assert layer.weight.placements == (Replicated(), Sharded(axis=0))
+        assert layer.bias.placements == (Replicated(), Sharded(axis=0))
+    """
 
     def __init__(self, *args, tp_axis: str | None = None, **kwargs):
+        """Constructs a linear layer and shards its weight and bias.
+
+        Args:
+            *args: Positional arguments passed to :class:`~max.nn.Linear`.
+            tp_axis: The name of the mesh axis to shard along. Defaults to
+                :data:`~max.nn.common_layers.mesh_axis.TP`.
+            **kwargs: Keyword arguments passed to :class:`~max.nn.Linear`.
+        """
         super().__init__(*args, **kwargs)
         col_parallel(self, tp_axis)
 
 
 class RowParallelLinear(Linear):
-    """Linear layer with row-parallel weight sharding."""
+    """A linear layer whose weight is sharded across its input features.
+
+    The constructor shards the layer's weight the way
+    :func:`~max.nn.common_layers.linear.row_parallel` does, along ``tp_axis``
+    (by default :data:`~max.nn.common_layers.mesh_axis.TP`). On a mesh with
+    no such axis, the weight stays replicated.
+
+    Build a sharded layer on a ``(dp, tp)`` mesh:
+
+    .. code-block:: python
+
+        from max.driver import CPU
+        from max.nn.common_layers.linear import RowParallelLinear
+        from max.nn.common_layers.mesh_axis import DP, TP
+        from max.tensor import default_device
+        from max.tensor.sharding import DeviceMesh, Replicated, Sharded
+
+        cpu = CPU()
+        mesh = DeviceMesh(
+            devices=(cpu, cpu, cpu, cpu),
+            mesh_shape=(2, 2),
+            axis_names=(DP, TP),
+        )
+
+        with default_device(mesh):
+            sharded = RowParallelLinear(8, 8, bias=False)
+
+        # sharded.weight.placements is (Replicated(), Sharded(axis=1))
+
+    .. invisible-code-block: python
+
+        assert sharded.weight.placements == (Replicated(), Sharded(axis=1))
+    """
 
     def __init__(self, *args, tp_axis: str | None = None, **kwargs):
+        """Constructs a linear layer and shards its weight.
+
+        Args:
+            *args: Positional arguments passed to :class:`~max.nn.Linear`.
+            tp_axis: The name of the mesh axis to shard along. Defaults to
+                :data:`~max.nn.common_layers.mesh_axis.TP`.
+            **kwargs: Keyword arguments passed to :class:`~max.nn.Linear`.
+        """
         super().__init__(*args, **kwargs)
         row_parallel(self, tp_axis)

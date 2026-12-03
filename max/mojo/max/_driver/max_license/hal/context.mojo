@@ -13,6 +13,7 @@
 """HAL Context — per-device context for memory and queue operations."""
 
 from . import Device, Queue
+from .device import _DeviceCore
 from .plugin import (
     RawDriver,
     OutParam,
@@ -26,7 +27,7 @@ from .plugin import (
 )
 from max._plugin import MaxPluginForTarget
 
-from .buffer import Buffer, BufferView
+from .buffer import Buffer, BufferView, _BufferCore
 from .stream import Stream
 
 from .status import STATUS_SUCCESS, HALError
@@ -38,14 +39,12 @@ from std.memory import (
     ImmPointer,
     ArcPointer,
     Layout,
-    MutOpaquePointer,
     ThinAllocation,
     Pointer,
     MaybeUninit,
     alloc,
     dealloc,
 )
-from std.memory.arc_pointer import WeakPointer
 from std.utils.lock import SpinWaiter
 
 from std.compile import CompiledFunctionInfo
@@ -57,6 +56,7 @@ from std.reflection import get_linkage_name
 from std.collections.string.string_span import _get_kgen_string
 
 from std.sys.info import CompilationTarget
+from std.os import abort
 
 
 #
@@ -102,7 +102,53 @@ measure its free memory; mirrors `M_DRIVER_MEMORY_UNKNOWN`."""
 
 
 @fieldwise_init
-struct Context[target: CompilationTarget](Deinitable, Movable):
+struct _ContextCore(Movable):
+    """The state of a `Context` that does not depend on a static
+    `CompilationTarget`."""
+
+    var _handle: ContextHandle
+    var _device: ArcPointer[_DeviceCore]
+    var _raw: ArcPointer[RawDriver]
+
+    # Loaded functions keyed by code content, so byte-identical code dedupes
+    # across the separate buffers it arrives in (one per MEF kernel archive).
+    # Entries own their handle and bundle, released at context teardown.
+    var _function_cache: Dict[String, _CachedFunction]
+    # Address-keyed aliases to `_function_cache` handles, keeping the per-launch
+    # path off the content hash and off building a key. Sound only because the
+    # code and name are static and a cached handle stays loaded until teardown,
+    # so an address cannot come to name another function.
+    var _function_alias: Dict[_FunctionAlias, FunctionHandle]
+    var _function_cache_lock: Pointer[Int64, MutUntrackedOrigin]
+
+    def __deinit__(deinit self):
+        while len(self._function_cache) > 0:
+            try:
+                var entry = self._function_cache.popitem()
+                try:
+                    self._raw[].unload_function(
+                        self._handle, entry.value.handle
+                    )
+                except e:
+                    print("warning: unload_function failed:", e)
+                _ = entry^
+            except e:
+                break
+        dealloc(
+            ThinAllocation(
+                unsafe_owned_ptr=self._function_cache_lock
+            ).unsafe_with_layout({length = 1})
+        )
+        try:
+            self._raw[].destroy_context(self._handle)
+        except e:
+            print("warning: destroy_context failed:", e)
+
+
+@fieldwise_init
+struct Context[target: CompilationTarget](
+    Deinitable, ImplicitlyCopyable, RegisterPassable
+):
     """A context loaded on a specific device.
 
     Represents a runtime handle to an initialized
@@ -125,65 +171,31 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
 
     comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
 
+    comptime Unknown = Context[CompilationTarget._unknown()]
+    """`Context` type whose static target is erased."""
+
     # ===-------------------------------------------------------------------===#
     # Fields
     # ===-------------------------------------------------------------------===#
 
-    var _handle: ContextHandle
-    var _device: ArcPointer[Device[Self.target]]
-    var _raw: ArcPointer[RawDriver]
-    var _self_ref: WeakPointer[Self]
-    var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
-
-    # Loaded functions keyed by code content, so byte-identical code dedupes
-    # across the separate buffers it arrives in (one per MEF kernel archive).
-    # Entries own their handle and bundle, released at context teardown.
-    var _function_cache: Dict[String, _CachedFunction]
-    # Address-keyed aliases to `_function_cache` handles, keeping the per-launch
-    # path off the content hash and off building a key. Sound only because the
-    # code and name are static and a cached handle stays loaded until teardown,
-    # so an address cannot come to name another function.
-    var _function_alias: Dict[_FunctionAlias, FunctionHandle]
-    var _function_cache_lock: Pointer[Int64, MutUntrackedOrigin]
+    var _core: ArcPointer[_ContextCore]
+    var _extensions: ArcPointer[Self.HALExtensions]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
-
-    @staticmethod
-    def _create(
-        out _self: ArcPointer[Self], device: Device[Self.target]
-    ) raises HALError:
-        _self = ArcPointer(Self(device))
-        _self[]._self_ref = WeakPointer(downgrade=_self)
 
     @doc_hidden
     def __init__(
         out self: Self,
         ref device: Device[Self.target],
     ) raises HALError:
-        self._device = device._self_ref.try_upgrade().value()
-        # Points into the Arc'd `_device`, which keeps the extensions
-        # instance alive, so the erased origin is sound here.
-        self._extensions = (
-            Pointer(to=self._device[].extensions())
-            .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
-        )
-        self._raw = device._raw
-        self._self_ref = WeakPointer[Self]()
-        # `{}` would use the dict-literal constructor, which brings in the
-        # insert and resize code for every module that makes a context.
-        self._function_cache = Dict[String, _CachedFunction]()
-        self._function_alias = Dict[_FunctionAlias, FunctionHandle]()
-        self._function_cache_lock = alloc(Layout[Int64](length=1)).unsafe_leak()
-        self._function_cache_lock[] = 0
-
-        ref raw = self._raw[]
+        ref raw = device._core[]._raw[]
 
         var context_handle_uninit = MaybeUninit[ContextHandle]()
         var status = raw._raw.base.context_create.get()(
-            device._handle, OutParam[ContextHandle](to=context_handle_uninit)
+            device._core[]._handle,
+            OutParam[ContextHandle](to=context_handle_uninit),
         )
 
         if status != STATUS_SUCCESS:
@@ -195,36 +207,70 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
                 ),
             )
 
-        self._handle = context_handle_uninit.unsafe_assume_init()
-
-    def __deinit__(deinit self):
-        while len(self._function_cache) > 0:
-            try:
-                var entry = self._function_cache.popitem()
-                try:
-                    self.unload_function(entry.value.handle)
-                except e:
-                    print("warning: unload_function failed:", e)
-                _ = entry^
-            except e:
-                break
-        dealloc(
-            ThinAllocation(
-                unsafe_owned_ptr=self._function_cache_lock
-            ).unsafe_with_layout({length = 1})
+        var function_cache_lock = alloc(Layout[Int64](length=1)).unsafe_leak()
+        function_cache_lock[] = 0
+        self._core = ArcPointer(
+            _ContextCore(
+                _handle=context_handle_uninit.unsafe_assume_init(),
+                _device=device._core,
+                _raw=device._core[]._raw,
+                # `{}` would use the dict-literal constructor, which brings in
+                # the insert and resize code for every module that makes a
+                # context.
+                _function_cache=Dict[String, _CachedFunction](),
+                _function_alias=Dict[_FunctionAlias, FunctionHandle](),
+                _function_cache_lock=function_cache_lock,
+            )
         )
-        try:
-            self._raw[].destroy_context(self._handle)
-        except e:
-            print("warning: destroy_context failed:", e)
+        self._extensions = device._extensions
 
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
 
+    # TODO(DRIV-820): Remove once callers drop the `[]` they used when they
+    # held an `ArcPointer[Context]`.
+    def __getitem__(ref self) -> ref[self] Self:
+        """Returns this context.
+
+        Returns:
+            A reference to `self`.
+        """
+        return self
+
+    def into_unknown_target(self) -> Self.Unknown:
+        """Returns this context with its static target erased.
+
+        The erased context shares this context's state, and has an empty
+        extension set.
+
+        Returns:
+            This context, with an unknown target.
+        """
+        ref raw = self._core[]._raw[]
+        try:
+            return Self.Unknown(
+                self._core,
+                ArcPointer(
+                    Self.Unknown.HALExtensions(
+                        raw._raw._lib.borrow(), raw._raw.so_path
+                    )
+                ),
+            )
+        except e:
+            abort(t"Context.into_unknown_target: {e}")
+
+    def device(self) -> Device[Self.target]:
+        """Returns the device this context was created on.
+
+        Returns:
+            The device, sharing this context's extension set.
+        """
+        return Device[Self.target](self._core[]._device, self._extensions)
+
     def extensions(
         imm self,
-    ) -> ref[origin_of(self)] Self.HALExtensions:
+    ) -> ref[self._extensions] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
 
@@ -232,19 +278,15 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             An immutable ref to the extension carrier.
         """
 
-        # SAFETY: this ref is valid up through destruction of `self`,
-        # as it must live on the `Device` that `self` was peripherally
-        # derived from and that `self` keeps alive
-        # through `self._context`.
-        return self._extensions.unsafe_origin_cast[origin_of(self)]()[]
+        return self._extensions[]
 
     def handle[
         origin: Origin, //
     ](ref[origin] self) -> Pointer[ContextHandle.T, origin]:
         """Returns the raw context handle, tying its origin back to `self`.
 
-        Accessing `self._handle` directly hands out a `ContextHandle` whose
-        origin is `MutUntrackedOrigin`, so it keeps nothing alive.
+        Accessing `self._core[]._handle` directly hands out a `ContextHandle`
+        whose origin is `MutUntrackedOrigin`, so it keeps nothing alive.
 
         Parameters:
             origin: The origin of the borrow of `self`, inferred at the call
@@ -253,9 +295,11 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         Returns:
             The context handle carrying `self`'s origin.
         """
-        return self._handle.unsafe_mut_cast[origin.mut]().unsafe_origin_cast[
-            origin
-        ]()
+        return (
+            self._core[]
+            ._handle.unsafe_mut_cast[origin.mut]()
+            .unsafe_origin_cast[origin]()
+        )
 
     # ===-------------------------------------------------------------------===#
     # Queries
@@ -268,21 +312,21 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         not the loader label from the plugin spec, so it is stable however
         the plugin was loaded.
         """
-        return self._raw[].api_name()
+        return self._core[]._raw[].api_name()
 
     def device_id(self) -> Int64:
         """Returns the id of the device this context is bound to."""
-        return self._device[].id
+        return self._core[]._device[].id
 
     def raw_driver(self) -> ArcPointer[RawDriver]:
         """Returns the raw driver backing this context, for extension calls."""
-        return self._raw
+        return self._core[]._raw
 
     def get_dlpack_device(
         self, pinned: Bool
     ) raises HALError -> M_driver_dlpack_device:
         """Returns the DLPack `(device_type, device_id)` for this context."""
-        return self._device[].get_dlpack_device(pinned)
+        return self.device().get_dlpack_device(pinned)
 
     # ===-------------------------------------------------------------------===#
     # Synchronous copies
@@ -295,7 +339,9 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
     ) raises HALError:
         """Copies `dst.byte_size` bytes from host memory into `dst`, blocking
         until complete."""
-        self._raw[].copy_to_device_sync(self._handle, dst._view, src)
+        self._core[]._raw[].copy_to_device_sync(
+            self._core[]._handle, dst._view, src
+        )
 
     def copy_from_device(
         self,
@@ -304,7 +350,9 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
     ) raises HALError:
         """Copies `src.byte_size` bytes from `src` into host memory, blocking
         until complete."""
-        self._raw[].copy_from_device_sync(self._handle, dst, src._view)
+        self._core[]._raw[].copy_from_device_sync(
+            self._core[]._handle, dst, src._view
+        )
 
     def copy_intra_device(
         self,
@@ -317,18 +365,24 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             src.byte_size() >= dst.byte_size(),
             "copy_intra_device source view smaller than destination",
         )
-        self._raw[].copy_intra_device_sync(self._handle, dst._view, src._view)
+        self._core[]._raw[].copy_intra_device_sync(
+            self._core[]._handle, dst._view, src._view
+        )
 
     def set_memory(self, dst: BufferView, value: UInt8) raises HALError:
         """Sets every byte of `dst` to `value`, blocking until complete."""
-        self._raw[].set_memory_sync(self._handle, dst._view, value)
+        self._core[]._raw[].set_memory_sync(
+            self._core[]._handle, dst._view, value
+        )
 
     def fill(
         self, dst: BufferView, value: UInt64, value_size: UInt64
     ) raises HALError:
         """Fills `dst` with a repeated `value_size`-byte `value`, blocking until
         complete. `value_size` must be one of 1, 2, 4, or 8."""
-        self._raw[].fill_sync(self._handle, dst._view, value, value_size)
+        self._core[]._raw[].fill_sync(
+            self._core[]._handle, dst._view, value, value_size
+        )
 
     @inline(.always)
     def _compile_inner[
@@ -401,10 +455,10 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
             optimization_level=Int32(-1),
         )
 
-        ref raw = self._raw[]
+        ref raw = self._core[]._raw[]
         var runtime_bundle = MaybeUninit[RuntimeBundleHandle]()
         var status = raw._raw.base.bundle_load.get()(
-            self._handle,
+            self._core[]._handle,
             Pointer(to=static_bundle),
             Pointer(to=opts),
             OutParam[RuntimeBundleHandle](to=runtime_bundle),
@@ -418,8 +472,8 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
 
         return RuntimeBundle(
             _handle=runtime_bundle.unsafe_assume_init(),
-            _context_handle=self._handle,
-            _raw=self._raw,
+            _context_handle=self._core[]._handle,
+            _raw=self._core[]._raw,
         )
 
     # ===-------------------------------------------------------------------===#
@@ -448,29 +502,35 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         self, byte_size: UInt64
     ) raises HALError -> Buffer[Self.target]:
         return Buffer[Self.target](
-            _handle=self._raw[].alloc_sync(self._handle, byte_size),
-            byte_size=byte_size,
-            is_host_pinned=False,
-            _context=self._self_ref.try_upgrade().value(),
-            _extensions=self._extensions,
+            _core=_BufferCore(
+                _handle=self._core[]
+                ._raw[]
+                .alloc_sync(self._core[]._handle, byte_size),
+                byte_size=byte_size,
+                is_host_pinned=False,
+            ),
+            _context=self,
         )
 
     def free_sync(self, var mem: Buffer[Self.target]) raises HALError:
-        self._raw[].free_sync(self._handle, mem._handle)
+        self._core[]._raw[].free_sync(self._core[]._handle, mem._core._handle)
 
     def alloc_host_pinned(
         self, byte_size: UInt64
     ) raises HALError -> Buffer[Self.target]:
         return Buffer[Self.target](
-            _handle=self._raw[].alloc_pinned(self._handle, byte_size),
-            byte_size=byte_size,
-            is_host_pinned=True,
-            _context=self._self_ref.try_upgrade().value(),
-            _extensions=self._extensions,
+            _core=_BufferCore(
+                _handle=self._core[]
+                ._raw[]
+                .alloc_pinned(self._core[]._handle, byte_size),
+                byte_size=byte_size,
+                is_host_pinned=True,
+            ),
+            _context=self,
         )
 
     def free_host_pinned(self, var mem: Buffer[Self.target]) raises HALError:
-        self._raw[].free_pinned(self._handle, mem._handle)
+        self._core[]._raw[].free_pinned(self._core[]._handle, mem._core._handle)
 
     def wrap_memory(
         self, address: UInt64, byte_size: UInt64, owning: Bool = False
@@ -486,13 +546,14 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         own allocator (e.g. one released with `unwrap_memory`).
         """
         return Buffer[Self.target](
-            _handle=self._raw[].wrap_memory(
-                self._handle, address, byte_size, owning
+            _core=_BufferCore(
+                _handle=self._core[]
+                ._raw[]
+                .wrap_memory(self._core[]._handle, address, byte_size, owning),
+                byte_size=byte_size,
+                is_host_pinned=False,
             ),
-            byte_size=byte_size,
-            is_host_pinned=False,
-            _context=self._self_ref.try_upgrade().value(),
-            _extensions=self._extensions,
+            _context=self,
         )
 
     def unwrap_memory(self, mem: Buffer[Self.target]) raises HALError -> UInt64:
@@ -502,13 +563,21 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         only the plugin's bookkeeping — and the caller is responsible for
         the region at the returned address.
         """
-        return self._raw[].unwrap_memory(self._handle, mem._handle)
+        return (
+            self._core[]
+            ._raw[]
+            .unwrap_memory(self._core[]._handle, mem._core._handle)
+        )
 
     def memory_get_address(
         self, mem: Buffer[Self.target]
     ) raises HALError -> UInt64:
         """Get the GPU address of a device memory allocation."""
-        return self._raw[].get_memory_property["address", UInt64](mem._handle)
+        return (
+            self._core[]
+            ._raw[]
+            .get_memory_property["address", UInt64](mem._core._handle)
+        )
 
     def memory_get_host_address[
         mut: Bool, //, origin: Origin[mut=mut]
@@ -521,9 +590,9 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         """
         return Pointer[UInt8, origin](
             unsafe_from_address=Int(
-                self._raw[].get_memory_property["host_address", UInt64](
-                    mem._handle
-                )
+                self._core[]
+                ._raw[]
+                .get_memory_property["host_address", UInt64](mem._core._handle)
             )
         )
 
@@ -533,23 +602,27 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
 
     def set_current(self) raises HALError:
         """Sets this context as the calling thread's current context."""
-        self._raw[].set_context_current(self._handle)
+        self._core[]._raw[].set_context_current(self._core[]._handle)
 
     def get_current_driver_context(self) raises HALError -> Int:
         """Returns the calling thread's active driver-level context as an
         opaque handle."""
-        return self._raw[].get_current_driver_context(self._handle)
+        return (
+            self._core[]._raw[].get_current_driver_context(self._core[]._handle)
+        )
 
     def set_current_driver_context(self, driver_context: Int) raises HALError:
         """Installs a handle previously obtained from
         `get_current_driver_context` as the calling thread's current context.
         """
-        self._raw[].set_current_driver_context(self._handle, driver_context)
+        self._core[]._raw[].set_current_driver_context(
+            self._core[]._handle, driver_context
+        )
 
     def get_memory_info(self) raises HALError -> Tuple[UInt64, UInt64]:
         """Returns the free and total device memory, in bytes. Free is
         `MEMORY_UNKNOWN` when the device can't measure it."""
-        return self._raw[].get_context_memory_info(self._handle)
+        return self._core[]._raw[].get_context_memory_info(self._core[]._handle)
 
     # ===-------------------------------------------------------------------===#
     # Function execution
@@ -558,26 +631,32 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
     def load_function(
         self, bundle: RuntimeBundle, var name: String
     ) raises HALError -> FunctionHandle:
-        return self._raw[].load_function(self._handle, bundle._handle, name)
+        return (
+            self._core[]
+            ._raw[]
+            .load_function(self._core[]._handle, bundle._handle, name)
+        )
 
     def set_function_attribute(
         self, func: FunctionHandle, attribute: Int32, value: Int32
     ) raises HALError:
         """Sets a backend function attribute (e.g. the dynamic shared-memory
         cap) on a loaded function."""
-        self._raw[].set_function_attribute(self._handle, func, attribute, value)
+        self._core[]._raw[].set_function_attribute(
+            self._core[]._handle, func, attribute, value
+        )
 
     def _function_cache_lock_acquire(self):
         var expected = Int64(0)
         var waiter = SpinWaiter()
         while not Atomic.compare_exchange(
-            self._function_cache_lock, expected, 1
+            self._core[]._function_cache_lock, expected, 1
         ):
             waiter.wait()
             expected = 0
 
     def _function_cache_lock_release(self):
-        Atomic.store(self._function_cache_lock, 0)
+        Atomic.store(self._core[]._function_cache_lock, 0)
 
     @staticmethod
     def _function_cache_key(
@@ -591,9 +670,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         64-bit collision alone cannot alias two different code images."""
         return String(t"{discriminator}:{byte_length}:{name}")
 
-    def _function_cache_find(
-        mut self, key: String
-    ) -> OptionalReg[FunctionHandle]:
+    def _function_cache_find(self, key: String) -> OptionalReg[FunctionHandle]:
         """Content-key lookup; acquires and releases the cache lock.
 
         The key fully identifies the loaded function (see
@@ -601,36 +678,36 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         self._function_cache_lock_acquire()
         var result = OptionalReg[FunctionHandle]()
         try:
-            result = self._function_cache._find_ref(key).handle
+            result = self._core[]._function_cache._find_ref(key).handle
         except e:
             pass
         self._function_cache_lock_release()
         return result
 
     def _function_alias_find(
-        mut self, alias: _FunctionAlias
+        self, alias: _FunctionAlias
     ) -> OptionalReg[FunctionHandle]:
         """Hot-path lookup; acquires and releases the cache lock."""
         self._function_cache_lock_acquire()
         var result = OptionalReg[FunctionHandle]()
         try:
-            result = self._function_alias._find_ref(alias)
+            result = self._core[]._function_alias._find_ref(alias)
         except e:
             pass
         self._function_cache_lock_release()
         return result
 
     def _function_alias_insert(
-        mut self, alias: _FunctionAlias, func: FunctionHandle
+        self, alias: _FunctionAlias, func: FunctionHandle
     ):
         """Points `alias` at a `_function_cache` entry's handle so later
         launches from the same buffer skip hashing the code."""
         self._function_cache_lock_acquire()
-        self._function_alias[alias] = func
+        self._core[]._function_alias[alias] = func
         self._function_cache_lock_release()
 
     def _function_cache_insert(
-        mut self,
+        self,
         var key: String,
         var entry: _CachedFunction,
     ) -> OptionalReg[FunctionHandle]:
@@ -644,7 +721,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         self._function_cache_lock_acquire()
         var raced = OptionalReg[FunctionHandle]()
         try:
-            raced = self._function_cache._find_ref(key).handle
+            raced = self._core[]._function_cache._find_ref(key).handle
         except e:
             pass
         if raced:
@@ -659,14 +736,14 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
                 print("warning: unload_function failed:", e)
             _ = entry^
             return raced
-        self._function_cache[key^] = entry^
+        self._core[]._function_cache[key^] = entry^
         self._function_cache_lock_release()
         return None
 
     def _get_or_load_function_keyed[
         asm_origin: ImmOrigin
     ](
-        mut self,
+        self,
         asm: StringSpan[origin=asm_origin],
         name: String,
         content_key: String,
@@ -692,7 +769,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         return func
 
     def get_or_load_function(
-        mut self,
+        self,
         asm: StaticString,
         name: StaticString,
     ) raises HALError -> FunctionHandle:
@@ -726,7 +803,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
     def get_or_load_function_dynamic[
         asm_origin: ImmOrigin
     ](
-        mut self,
+        self,
         asm: StringSpan[origin=asm_origin],
         name: String,
     ) raises HALError -> FunctionHandle:
@@ -742,7 +819,7 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
 
     def compile_function_inline[
         func: Some[TrivialRegisterPassable]
-    ](mut self) raises HALError -> FunctionHandle:
+    ](self) raises HALError -> FunctionHandle:
         """Returns the loaded function that is passed as parameter, loading the
         corresponding asm on first use.
         """
@@ -750,91 +827,19 @@ struct Context[target: CompilationTarget](Deinitable, Movable):
         return self.get_or_load_function(info.asm, info.function_name)
 
     def unload_function(self, func: FunctionHandle) raises HALError:
-        self._raw[].unload_function(self._handle, func)
+        self._core[]._raw[].unload_function(self._core[]._handle, func)
 
-    def function_occupancy_max_active_blocks(
-        self,
-        func: FunctionHandle,
-        block_size: Int32,
-        dynamic_shared_memory_bytes: UInt64,
-    ) raises HALError -> Int32:
-        """Returns the max number of resident blocks per multiprocessor for
-        the function at the given block size and dynamic shared-memory usage.
-        """
-        return self._raw[].function_occupancy_max_active_blocks(
-            self._handle, func, block_size, dynamic_shared_memory_bytes
-        )
-
-    def tensor_map_encode_tiled(
-        self,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        box_dim: Pointer[mut=False, UInt32, _],
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes a tiled TMA descriptor into `tensor_map` for this
-        context's device."""
-        self._raw[].tensor_map_encode_tiled(
-            self._handle,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            box_dim,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
-
-    def tensor_map_encode_im2col(
-        self,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        pixel_box_lower_corner: Pointer[mut=False, Int32, _],
-        pixel_box_upper_corner: Pointer[mut=False, Int32, _],
-        channels_per_pixel: Int32,
-        pixels_per_column: Int32,
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes an im2col TMA descriptor into `tensor_map` for this
-        context's device."""
-        self._raw[].tensor_map_encode_im2col(
-            self._handle,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            pixel_box_lower_corner,
-            pixel_box_upper_corner,
-            channels_per_pixel,
-            pixels_per_column,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
+    def function_native_handle(
+        self, func: FunctionHandle
+    ) raises HALError -> OptionalReg[UInt64]:
+        """Returns the driver-level module handle `func` was loaded from (for
+        example a `CUmodule`), or None when the plugin exposes none."""
+        return (
+            self._core[]
+            ._raw[]
+            .get_optional_function_property["native_handle", UInt64](
+                self._core[]._handle, func
+            )
         )
 
 

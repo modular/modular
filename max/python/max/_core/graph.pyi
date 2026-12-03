@@ -105,9 +105,6 @@ def last_operation(arg: max._mlir.ir.Block, /) -> max._mlir.ir.Operation:
 def dtype_to_type(arg: max._core.dtype.DType, /) -> max._core.Type:
     """Converts a MAX :class:`DType` to the corresponding MLIR type."""
 
-def type_to_dtype(arg: max._core.Type, /) -> max._core.dtype.DType:
-    """Converts an MLIR type to the corresponding MAX :class:`DType`."""
-
 def frame_loc(
     arg0: max._mlir.ir.Context, arg1: object, /
 ) -> max._mlir.ir.Location:

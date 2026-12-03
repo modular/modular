@@ -165,10 +165,10 @@ def _compress_pool(
 ) -> TensorValue:
     """The ``attention.csa.compress`` / ``attention.csa.compress.paged`` invocation.
 
-    A free function wrapped in :data:`compress_pool_op` so the
-    experimental-tensor call traces it per device. ``state``, ``layer_idx``
-    and the scalars arrive as keyword-only closure parameters, the
-    :class:`~...layers.engram` lookup pattern.
+    A free function wrapped in :data:`compress_pool_op` so that a call with
+    :class:`~max.tensor.Tensor` arguments runs it on each device's shards.
+    ``state``, ``layer_idx`` and the scalars arrive as keyword-only closure
+    parameters, the :class:`~...layers.engram` lookup pattern.
     """
     if offsets.dtype != DType.uint32:
         raise ValueError("CSA2 offsets must be uint32")

@@ -44,7 +44,7 @@ def test_static_initializer_writes_the_fp8_codes(
     part: str, packed: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each pinned table holds the checkpoint's codes, in its own dtype."""
-    monkeypatch.setattr(engram_init, "_CHUNK_ROWS", 5)
+    monkeypatch.setattr(engram_init, "_MIN_SLICE_ROWS", 5)
     dtype, width = (
         (DType.float8_e4m3fn, DIM)
         if part == "weight"

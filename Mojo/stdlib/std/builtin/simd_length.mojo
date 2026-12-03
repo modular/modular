@@ -16,6 +16,7 @@ from std.os import abort
 from std.utils._select import _select_register_value as select
 
 
+@__transparent_wrapper
 struct SIMDLength(
     Comparable, Equatable, ImplicitlyCopyable, Indexer, TrivialRegisterPassable
 ):

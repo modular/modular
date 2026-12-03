@@ -71,7 +71,8 @@ __union Token(Copyable):
     case span(Int, Int)
 
 
-# An enum without cases gets empty case lists and a scalar tag.
+# An enum without cases gets empty case lists and a scalar tag. Lowering
+# replaces a register-passable enum with its tag.
 # CHECK-LABEL: lit.struct.decl @Uninhabited(!Enum_AnyType_Copyable_Deinitable_EnumLike_Equatable_Hashable_ImplicitlyCopyable_Movable_RegisterPassable_TrivialRegisterPassable) register_passable_trivial
 # CHECK: lit.alias.decl _enum_case_names: param_list<string> = <[]> <hasDocHiddenDecorator>
 # CHECK: lit.alias.decl _enum_case_types: param_list<!AnyType> = <[]> <hasDocHiddenDecorator>
@@ -79,6 +80,7 @@ __union Token(Copyable):
 # CHECK: kgen.conformance @std::@builtin::@stubs::@EnumLike {
 # CHECK-NEXT: kgen.witness "_enum_case_names" : param_list<string> = []
 # CHECK-NEXT: kgen.witness "_enum_case_types" : param_list<!AnyType> = []
+# CHECK: } <{{.*}}transparentWrapper, isEnum>
 __enum Uninhabited:
     pass
 
@@ -107,6 +109,8 @@ struct NoCopy(Movable):
 # CHECK-LABEL: lit.struct.decl @Handwritten(!Union_AnyType_Copyable_Deinitable_EnumLike_Movable)
 # CHECK: lit.fn @"__init__(copy:union_synthesis::Handwritten)"{{.*}}specialFnKind = 3 : i8}
 # CHECK: lit.fn @"__init__(move:union_synthesis::Handwritten$)"{{.*}}specialFnKind = 4 : i8, synthetic}
+# CHECK-NOT: transparentWrapper
+# CHECK: } <{{.*}}isUnion>
 __union Handwritten(Copyable):
     case keep(NoCopy)
 
@@ -118,6 +122,6 @@ __union Handwritten(Copyable):
 # CHECK: lit.alias.decl empty: !EnumValue = <apply_result_slot(
 # CHECK-NOT: lit.fn @"empty()"
 # CHECK-NOT: kgen.conformance @std::@builtin::@_enum::@__Union
-# CHECK: } <{{.*}}isEnum>
+# CHECK: } <{{.*}}transparentWrapper, isEnum>
 __enum EnumValue(ImplicitlyCopyable):
     case empty

@@ -15,9 +15,9 @@
 from std.sys.info import CompilationTarget
 from std.os import getenv
 from max._driver import Context, Driver
+from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.device import (
     Device,
-    get_device_spec,
 )
 from max.gpu import global_idx
 from std.memory import (
@@ -154,12 +154,12 @@ def main() raises:
     if not plugin_spec:
         raise Error("MODULAR_DRIVER_PLUGINS not set")
 
-    comptime target = get_device_spec[0]()
+    comptime target = default_accelerator()
     test_cache_key_distinguishes[target]()
 
     var driver = Driver.create(plugin_spec)
-    var device: ArcPointer[Device[target]] = driver[].get_device[0]()
-    var ctx: ArcPointer[Context[target]] = device[].get_context()
+    var device: Device[target] = driver[].get_device[0]()
+    var ctx: Context[target] = device[].get_context()
 
     test_content_dedupes_across_buffers(ctx[])
     test_static_and_dynamic_agree(ctx[])

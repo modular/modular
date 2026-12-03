@@ -22,10 +22,10 @@ from std.sys.info import CompilationTarget
 from std.os import getenv
 from std.memory import alloc
 from max._driver import Driver, copy, fill, set_memory
+from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.context import Context
 from max._driver.max_license.hal.device import (
     Device,
-    get_device_spec,
 )
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.stream import Stream
@@ -116,8 +116,8 @@ def test_driver_device_enumeration() raises:
         var driver = Driver.create(_get_plugin_spec())
         device_count = Int(driver[].device_count())
         for i in range(device_count):
-            var device = driver[].get_device_dynamic(Int64(i))
-            if Int(device[].id) != i:
+            var device = driver[].get_accelerator(Int64(i))
+            if Int(device[]._core[].id) != i:
                 ok = False
     except e:
         raise Error(String(e))
@@ -127,14 +127,14 @@ def test_driver_device_enumeration() raises:
 def test_device_host_unified() raises:
     # The mock models a discrete accelerator.
     var driver = Driver.create(_get_plugin_spec())
-    var device = driver[].get_device_dynamic(Int64(0))
+    var device = driver[].get_accelerator(Int64(0))
     assert_false(device[].is_host_unified())
 
 
 def test_device_max_queues_per_context_unset() raises:
     # The mock leaves the property out, so it sets no queue limit.
     var driver = Driver.create(_get_plugin_spec())
-    var device = driver[].get_device_dynamic(Int64(0))
+    var device = driver[].get_accelerator(Int64(0))
     assert_false(Bool(device[].max_queues_per_context()))
 
 
@@ -257,9 +257,9 @@ def test_dense_arg_packer_refuses_other_context() raises:
     # was allocated from. The mock gives a device one context, so the other
     # context comes from a second device with the same spec.
     var driver = Driver.create(_get_plugin_spec())
-    comptime target = get_device_spec[Int64(0)]()
-    var device = Device[target]._create(driver[], Int64(0))
-    var other_device = Device[target]._create(driver[], Int64(1))
+    comptime target = default_accelerator()
+    var device = Device[target](driver[], Int64(0))
+    var other_device = Device[target](driver[], Int64(1))
     var ctx = device[].get_context()
     var other = other_device[].get_context()
     var buf = ctx[].alloc_sync(64)
@@ -667,9 +667,9 @@ def test_unified_copy_inter_device_on_queue() raises:
     # shape of same-arch multi-GPU (one target arch, several physical devices).
     # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    comptime target = default_accelerator()
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()
@@ -710,9 +710,9 @@ def test_unified_copy_inter_device_free_function() raises:
     # shape of same-arch multi-GPU (one target arch, several physical devices).
     # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    comptime target = default_accelerator()
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()
@@ -752,9 +752,9 @@ def test_unified_copy_inter_device_dst_not_on_queue_raises() raises:
     # shape of same-arch multi-GPU (one target arch, several physical devices).
     # The unified `copy` requires both operands to share a comptime target,
     # while the peer path is selected by the differing runtime device ids.
-    comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    comptime target = default_accelerator()
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue0 = ctx0[].create_queue()  # device 0
@@ -779,9 +779,9 @@ def test_unified_copy_pinned_cross_device() raises:
     device allocated the pinned buffer — no same-device restriction applies.
     """
     var driver = Driver.create(_get_plugin_spec())
-    comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    comptime target = default_accelerator()
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
 
@@ -814,9 +814,9 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
     the pinned host operand may come from any device's context.
     """
     var driver = Driver.create(_get_plugin_spec())
-    comptime target = get_device_spec[Int64(0)]()
-    var device0 = Device[target]._create(driver[], Int64(0))
-    var device1 = Device[target]._create(driver[], Int64(1))
+    comptime target = default_accelerator()
+    var device0 = Device[target](driver[], Int64(0))
+    var device1 = Device[target](driver[], Int64(1))
     var ctx0 = device0[].get_context()
     var ctx1 = device1[].get_context()
     var queue1 = ctx1[].create_queue()  # device 1
@@ -852,8 +852,8 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
 
 def test_peer_access_mock() raises:
     var driver = Driver.create(_get_plugin_spec())
-    var dev0 = driver[].get_device_dynamic(Int64(0))
-    var dev1 = driver[].get_device_dynamic(Int64(1))
+    var dev0 = driver[].get_accelerator(Int64(0))
+    var dev1 = driver[].get_accelerator(Int64(1))
     comptime Ext = type_of(dev0[].extensions())
     comptime if conforms_to(Ext, SupportsPeerAccessV1):
         # The mock exports the peer group but has no peer-capable pair.
@@ -882,7 +882,7 @@ def test_completion_flag_absent() raises:
     # The mock exports no flag symbols, so the optional group stays unloaded
     # and the plugin still loads.
     var driver = Driver.create(_get_plugin_spec())
-    var dev = driver[].get_device_dynamic(Int64(0))
+    var dev = driver[].get_accelerator(Int64(0))
     comptime Ext = type_of(dev[].extensions())
     comptime if conforms_to(Ext, SupportsCompletionFlagV1):
         assert_false(Bool(dev[].extensions().completion_flag()))
@@ -892,7 +892,7 @@ def test_completion_flag_absent() raises:
 
 def test_trace_capture_mock() raises:
     var driver = Driver.create(_get_plugin_spec())
-    var dev0 = driver[].get_device_dynamic(Int64(0))
+    var dev0 = driver[].get_accelerator(Int64(0))
     comptime Ext = type_of(dev0[].extensions())
     comptime if conforms_to(Ext, SupportsTraceCaptureV1):
         # The mock exports the capture group but refuses every capture.

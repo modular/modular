@@ -812,11 +812,11 @@ def _mbarrier_impl[
     """
 
     comptime match address_space:
-        case .SHARED:
+        case .shared:
             llvm_intrinsic[
                 "llvm.nvvm.cp.async.mbarrier.arrive.shared", NoneType
             ](address)
-        case .GLOBAL | .GENERIC:
+        case .global | .generic:
             llvm_intrinsic["llvm.nvvm.cp.async.mbarrier.arrive", NoneType](
                 address.unsafe_address_space_cast[
                     .generic

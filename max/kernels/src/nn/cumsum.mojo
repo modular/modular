@@ -14,7 +14,6 @@
 
 from std.algorithm import vectorize
 from std.math import align_up, ceildiv
-from std.memory import stack_allocation
 from std.sys import align_of, bit_width_of
 from std.sys.info import simd_width_of
 from std.utils.static_tuple import StaticTuple
@@ -35,7 +34,6 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.host import DeviceContext
-from max.gpu.memory import AddressSpace
 from max.gpu.primitives import block
 from max.gpu.primitives.grid_controls import (
     PDL,
@@ -316,9 +314,9 @@ def _row_scan_body[
         and Int(input.ptr) % wide_align == 0
         and Int(output.ptr) % wide_align == 0
     )
-    var tile_total = stack_allocation[
-        1, Scalar[accum_type], address_space=AddressSpace.shared
-    ]()
+    @__address_space(.shared)
+    var tile_total_storage = Array[Scalar[accum_type], 1](uninitialized=True)
+    var tile_total = tile_total_storage.unsafe_ptr()
 
     var carry_in: Scalar[accum_type] = 0
     comptime if has_carry:
@@ -523,9 +521,9 @@ def _row_chain_body[
         and Int(input.ptr) % wide_align == 0
         and Int(output.ptr) % wide_align == 0
     )
-    var carry_box = stack_allocation[
-        1, Scalar[accum_type], address_space=AddressSpace.shared
-    ]()
+    @__address_space(.shared)
+    var carry_box_storage = Array[Scalar[accum_type], 1](uninitialized=True)
+    var carry_box = carry_box_storage.unsafe_ptr()
 
     var first = begin + tid * items
     var vector = wide_ok and first + items <= end

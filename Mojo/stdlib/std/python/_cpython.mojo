@@ -488,13 +488,13 @@ comptime destructor = def(PyObjectPtr) thin abi("C") -> None
 """`typedef void (*destructor)(PyObject*)`."""
 comptime reprfunc = def(PyObjectPtr) thin abi("C") -> PyObjectPtr
 """`typedef PyObject *(*reprfunc)(PyObject*)`."""
-comptime Typed_initproc = def(
+comptime initproc = def(
     PyObjectPtr,
     PyObjectPtr,
     PyObjectPtr,  # NULL if no keyword arguments were passed
 ) thin abi("C") -> c_int
 """`typedef int (*initproc)(PyObject*, PyObject*, PyObject*)`."""
-comptime Typed_newfunc = def(
+comptime newfunc = def(
     PyTypeObjectPtr,
     PyObjectPtr,
     PyObjectPtr,
@@ -523,7 +523,7 @@ struct PyType_Slot(ImplicitlyCopyable, RegisterPassable):
         )
 
     @staticmethod
-    def tp_init(func: Typed_initproc) -> Self:
+    def tp_init(func: initproc) -> Self:
         return PyType_Slot(Py_tp_init, _fn_ptr_as_opaque(func))
 
     @staticmethod
@@ -536,7 +536,7 @@ struct PyType_Slot(ImplicitlyCopyable, RegisterPassable):
         )
 
     @staticmethod
-    def tp_new(func: Typed_newfunc) -> Self:
+    def tp_new(func: newfunc) -> Self:
         return PyType_Slot(Py_tp_new, _fn_ptr_as_opaque(func))
 
     @staticmethod

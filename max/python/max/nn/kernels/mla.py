@@ -31,6 +31,9 @@ from max.nn._graph_ops import (
     indexer_q_rope_quantize as _indexer_q_rope_quantize,
 )
 from max.nn._graph_ops import (
+    indexer_q_rope_weights_quantize as _indexer_q_rope_weights_quantize,
+)
+from max.nn._graph_ops import (
     indexer_q_ssmax_rope_quantize as _indexer_q_ssmax_rope_quantize,
 )
 from max.nn._graph_ops import (
@@ -55,6 +58,9 @@ from max.nn._graph_ops import mla_kpool_append as _mla_kpool_append
 from max.nn._graph_ops import mla_kpool_compress as _mla_kpool_compress
 from max.nn._graph_ops import (
     mla_kpool_expand_topk as _mla_kpool_expand_topk,
+)
+from max.nn._graph_ops import (
+    mla_kpool_pool_store as _mla_kpool_pool_store,
 )
 from max.nn._graph_ops import mla_kpool_ring_close as _mla_kpool_ring_close
 from max.nn._graph_ops import mla_kpool_seed_tail as _mla_kpool_seed_tail
@@ -91,11 +97,13 @@ mla_fp8_index_top_k_physical_cp = F.functional(_mla_fp8_index_top_k_physical_cp)
 mla_kpool_append = F.functional(_mla_kpool_append)
 mla_kpool_compress = F.functional(_mla_kpool_compress)
 mla_kpool_expand_topk = F.functional(_mla_kpool_expand_topk)
+mla_kpool_pool_store = F.functional(_mla_kpool_pool_store)
 mla_kpool_ring_close = F.functional(_mla_kpool_ring_close)
 mla_kpool_seed_tail = F.functional(_mla_kpool_seed_tail)
 cp_merge_topk = F.functional(_cp_merge_topk)
 indexer_k_quantize_store = F.functional(_indexer_k_quantize_store)
 indexer_q_rope_quantize = F.functional(_indexer_q_rope_quantize)
+indexer_q_rope_weights_quantize = F.functional(_indexer_q_rope_weights_quantize)
 indexer_q_ssmax_rope_quantize = F.functional(_indexer_q_ssmax_rope_quantize)
 _mla_decode_graph_cp_per_device = F.functional(_mla_decode_graph_cp)
 
@@ -285,6 +293,7 @@ __all__ = [
     "mla_kpool_append",
     "mla_kpool_compress",
     "mla_kpool_expand_topk",
+    "mla_kpool_pool_store",
     "mla_kpool_ring_close",
     "mla_kpool_seed_tail",
     "mla_prefill_decode_graph",

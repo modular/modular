@@ -27,18 +27,18 @@ This version is still a work in progress.
   uses `Error`. It emits a compile-time error when the raised types cannot be
   unified.
 
-- Experimental support for multiple typed `except` clauses lets `try` blocks
-  handle errors where recovery differs:
+- `try` blocks now support multiple typed `except` clauses. This allows `try`
+  blocks to handle errors where recovery differs:
 
   ```mojo
   try:
       read_input()
       parse_input()
-  except IOError __as error:
+  except IOError as error:
       recover_io(error)
-  except ParseError __as error:
+  except ParseError as error:
       report_parse_error(error)
-  except __as error:
+  except as error:
       report_other_error(error)
   ```
 
@@ -276,6 +276,20 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `Dict` has a new `keep_if()` method, which removes in place every entry for
+  which a predicate returns `False`. The predicate gets each key and a
+  mutable reference to its value, so it can also update the entries it
+  keeps:
+
+  ```mojo
+  var d = {"a": 1, "b": 2, "c": 3, "d": 4}
+
+  def keep_even(key: String, mut value: Int) -> Bool:
+      return value % 2 == 0
+
+  d.keep_if(keep_even)  # {"b": 2, "d": 4}
+  ```
+
 - `assert_raises()` can now check the type of the raised error, and compare
   the raised error with an expected value. `assert_raises[T]()` passes when
   the block raises an error of type `T`. `assert_raises(error=...)` passes
@@ -313,19 +327,47 @@ This version is still a work in progress.
     `error`, and `critical`.
   - `TestResult` in `std.testing.suite`: `pass`, `fail`, and `skip`.
   - `Mode` in `std.benchmark`: `benchmark` and `test`.
+  - `BenchMetric` in `std.benchmark`: `defaults`.
+  - `BenchConfig` in `std.benchmark`: `verbose_timing_labels`.
+  - `BlockingSpinLock` in `std.utils`: `unlocked`.
   - `PrefetchLocality`, `PrefetchRW`, and `PrefetchCache` in `std.sys`:
     `none`, `low`, `medium`, `high`, `read`, `write`, `instruction`, and
     `data`.
   - `AddressSpace`: `generic`, `global`, `shared`, `constant`, `local`,
     `shared_cluster`, and `buffer_resource`. Although `global` is a
     keyword, you can write `AddressSpace.global` and `.global` without
-    backticks. Match patterns still use the uppercase names, as in
-    `case .SHARED:`.
+    backticks. Match patterns, `String()`, and `repr()` use the new names
+    too, so a pattern such as `case .SHARED:` must become `case .shared:`.
   - `SIMD`: `max`, `min`, `max_finite`, and `min_finite`. Every scalar alias
     has them too, as in `Int.max` and `Float32.max_finite`.
   - `Bool`: `max` and `min`.
   - `String`: `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`,
     `digits`, `hex_digits`, `oct_digits`, `punctuation`, and `printable`.
+  - `ErrNo` in `std.ffi`: `success`. The error members keep their C
+    `errno.h` names, such as `ENOENT`.
+
+- The following value parameters now use `snake_case` names, as the stdlib
+  style guide requires for value and origin parameters. A caller that passes
+  one of them by keyword must use the new name:
+
+  - `TypeList.reduce` and `TypeList.reduce_idx`: `initial` and `reducer`
+    (were `BaseVal` and `Reducer`).
+  - `TypeList.filter_idx`: `predicate` (was `Predicate`).
+  - `TypeList.map_to_values`: `mapper` (was `Mapper`).
+  - `ParameterList.tabulate`: `mapper` (was `Mapper`).
+  - `ParameterList.reduce`: `initial` and `reducer` (were `BaseVal` and
+    `Reducer`).
+  - `exp_approx_f32()`: `width` (was `W`).
+  - `assert_equal()` for lists of `StringSpan`: `lhs_origin` and
+    `rhs_origin` (were `O1` and `O2`).
+
+- These module-level type aliases now use `PascalCase` names, like other
+  type aliases. The old names remain as deprecated aliases:
+
+  - `std.hash`: `default_hasher` is now `DefaultHasher`, and
+    `default_comp_time_hasher` is now `DefaultComptimeHasher`.
+  - `std.python.bindings`: `MOJO_PYTHON_TYPE_OBJECTS` is now
+    `MojoPythonTypeObjects`.
 
 - The `Optional` and `OptionalReg` cases are now `some` and `none`, following
   the snake_case naming of other stdlib members. This is a breaking change:
@@ -394,6 +436,13 @@ This version is still a work in progress.
 - `Iterator` has a new `count()` method that consumes the iterator and returns
   how many elements it yielded, e.g. `iter(my_list).count()`. It is O(n); an
   iterator that knows its remaining length can override it.
+
+- `Iterator` has new `fold()` and `reduce()` methods that consume the iterator
+  and combine its elements into one value. `fold()` starts from an initial
+  value, for example `iter(nums).fold(0, Int.__add__)`. `reduce()` starts
+  from the first element and returns `None` for an empty iterator. If the
+  combining function raises, the method propagates the error with its original
+  type; if it doesn't raise, neither does the method.
 
 - `List(length=, fill_with=)` and `Array(fill_with=)` now accept a function
   that raises. If it raises, the initializer destroys the elements it already
@@ -497,6 +546,10 @@ This version is still a work in progress.
 - `open()`, `FileHandle`, and the `Path` methods that read, write, or list
   files now raise `IOError` too. `FileHandle.read()` and `Path.read_text()`
   still raise `Error`, because decoding UTF-8 can fail.
+
+- `String(from_utf8=)` and `StringSpan(from_utf8=)` now raise `UTF8Error`,
+  whose `valid_up_to()` returns the byte index where the invalid UTF-8
+  starts.
 
 - Added `BorrowedFileDescriptor` to `std.io`, a copyable, non-owning view
   of a `FileDescriptor` that carries the owner's origin, so it can be

@@ -101,7 +101,7 @@ def test_recipe_gpu_overrides_scale_matching_parallelism() -> None:
 
 def test_recipe_gpu_overrides_preserve_intentional_fixed_parallelism() -> None:
     recipe = smoke_test._load_recipe(
-        "max/pipelines/architectures/glm5_1/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml"
+        "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml"
     )
 
     args = smoke_test._recipe_gpu_overrides(recipe, gpu_count=4)
@@ -164,14 +164,9 @@ def test_max_enables_vmm_on_amd_up_to_4_gpus(monkeypatch: MonkeyPatch) -> None:
     assert vmm(("NVIDIA B200", 4)) is None
 
 
-def test_vllm_minimax_keeps_flashinfer_workaround(
-    monkeypatch: MonkeyPatch,
-) -> None:
+def test_vllm_translates_recipe_parallelism(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
 
-    # MiniMaxAI/MiniMax-M2.7 has no MODEL_RECIPES entry anymore (retired from
-    # CI), but the "minimax-m2" vLLM workaround this test targets is specific
-    # to that architecture family, so pass the still-present recipe directly.
     cmd, _ = smoke_test.get_server_cmd(
         "vllm",
         "MiniMaxAI/MiniMax-M2.7",
@@ -185,9 +180,6 @@ def test_vllm_minimax_keeps_flashinfer_workaround(
     assert "--gpu-memory-utilization" in cmd
     assert "0.8" in cmd
     assert "--data-parallel-size=8" in cmd
-    assert "--attention-backend" in cmd
-    assert "FLASH_ATTN" in cmd
-    assert "VLLM_USE_FLASHINFER_MOE_FP8=0" in cmd
 
 
 def test_container_args_per_vendor(monkeypatch: MonkeyPatch) -> None:
@@ -236,7 +228,7 @@ def test_sglang_uses_tp_for_recipe_with_tensor_parallel_attention(
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "nvidia/GLM-5.2-NVFP4__mtp_tpep",
-        serve_image="lmsysorg/sglang:v0.5.18",
+        serve_image="lmsysorg/sglang:v1.0.0",
         gpu_spec=("NVIDIA B200", 8),
     )
 
@@ -266,7 +258,7 @@ def test_sglang_uses_data_parallel_attention_for_recipe_dp(
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-        serve_image="lmsysorg/sglang:v0.5.18",
+        serve_image="lmsysorg/sglang:v1.0.0",
         recipe_path=str(recipe),
         gpu_spec=("NVIDIA B200", 4),
     )
@@ -287,7 +279,7 @@ def test_sglang_uses_recipe_memory_cap(monkeypatch: MonkeyPatch) -> None:
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "meta-llama/Llama-3.1-8B-Instruct__dflash",
-        serve_image="lmsysorg/sglang:v0.5.18",
+        serve_image="lmsysorg/sglang:v1.0.0",
         gpu_spec=("NVIDIA B200", 8),
     )
 

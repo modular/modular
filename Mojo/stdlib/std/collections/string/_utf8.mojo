@@ -19,6 +19,7 @@ from std.sys.intrinsics import likely
 
 from std.bit import count_leading_zeros
 from std.collections import Span
+from std.collections.string.error import UTF8Error
 
 # ===-----------------------------------------------------------------------===#
 # Validate UTF-8
@@ -146,7 +147,7 @@ def validate_chunk[
     return must23_as_80 ^ sc
 
 
-def _is_valid_utf8_runtime(span: ImmSpan[Byte, _]) -> Bool:
+def _validate_utf8_runtime(span: ImmSpan[Byte, _]) raises UTF8Error:
     """Fast utf-8 validation using SIMD instructions.
 
     References for this algorithm:
@@ -172,7 +173,7 @@ def _is_valid_utf8_runtime(span: ImmSpan[Byte, _]) -> Bool:
         var has_error = validate_chunk(current_bytes, previous)
         previous = current_bytes
         if any(has_error.ne(0)):
-            return False
+            raise _utf8_error_in_block(span, i)
         i += simd_size
 
     var has_error: SIMD[.uint8, simd_size]
@@ -186,10 +187,27 @@ def _is_valid_utf8_runtime(span: ImmSpan[Byte, _]) -> Bool:
         # Add a chunk of 0s to the end to validate continuations bytes
         has_error = validate_chunk(SIMD[.uint8, simd_size](), previous)
 
-    return all(has_error.eq(0))
+    if any(has_error.ne(0)):
+        raise _utf8_error_in_block(span, i)
 
 
-def _is_valid_utf8_comptime(span: ImmSpan[Byte, _]) -> Bool:
+@inline(.never)
+def _utf8_error_in_block(span: ImmSpan[Byte, _], block_start: Int) -> UTF8Error:
+    # The SIMD check finds the block with the error but not its byte. Every
+    # sequence that ends before `block_start` is valid, and a sequence that
+    # continues into the block starts at most 3 bytes before it, so a scan
+    # from the first sequence start in those 3 bytes finds the exact index.
+    var start = max(block_start - 3, 0)
+    while start < block_start and _is_utf8_continuation_byte(
+        span.unsafe_get(start)
+    ):
+        start += 1
+    for chunk in UTF8Chunks(span[start:]):
+        return UTF8Error(valid_up_to=start + chunk.valid.byte_length())
+    return UTF8Error(valid_up_to=start)
+
+
+def _validate_utf8_comptime(span: ImmSpan[Byte, _]) raises UTF8Error:
     var ptr = span.unsafe_ptr()
     var length = Int(len(span))
     var offset = 0
@@ -197,37 +215,35 @@ def _is_valid_utf8_comptime(span: ImmSpan[Byte, _]) -> Bool:
     while offset < length:
         var b0 = ptr[unsafe_offset=offset]
         if b0 > BIGGEST_UTF8_FIRST_BYTE:
-            return False
+            raise UTF8Error(valid_up_to=offset)
         var byte_type = _utf8_byte_type(b0)
         if byte_type == 0:
             offset += 1
             continue
         elif byte_type == 1:
-            return False
+            raise UTF8Error(valid_up_to=offset)
 
         for i in range(1, Int(byte_type)):
             var idx = offset + i
             if idx >= length or not _is_utf8_continuation_byte(
                 ptr[unsafe_offset=idx]
             ):
-                return False
+                raise UTF8Error(valid_up_to=offset)
 
         # special unicode ranges
         var b1 = ptr[unsafe_offset=offset + 1]
         if byte_type == 2 and b0 < 0b1100_0010:
-            return False
+            raise UTF8Error(valid_up_to=offset)
         elif b0 == 0xE0 and b1 < 0xA0:
-            return False
+            raise UTF8Error(valid_up_to=offset)
         elif b0 == 0xED and b1 > 0x9F:
-            return False
+            raise UTF8Error(valid_up_to=offset)
         elif b0 == 0xF0 and b1 < 0x90:
-            return False
+            raise UTF8Error(valid_up_to=offset)
         elif b0 == 0xF4 and b1 > 0x8F:
-            return False
+            raise UTF8Error(valid_up_to=offset)
 
         offset += Int(byte_type)
-
-    return True
 
 
 @inline(.nodebug)
@@ -256,10 +272,28 @@ def _is_valid_utf8(span: ImmSpan[Byte, _]) -> Bool:
     U+40000..U+FFFFF   | F1..F3     | 80..BF      | 80..BF     | 80..BF      |
     U+100000..U+10FFFF | F4         | 80..**8F**  | 80..BF     | 80..BF      |
     """
+    try:
+        _validate_utf8(span)
+    except:
+        return False
+    return True
+
+
+@inline(.nodebug)
+def _validate_utf8(span: ImmSpan[Byte, _]) raises UTF8Error:
+    """Verify that the bytes are valid UTF-8.
+
+    Args:
+        span: The Span of bytes.
+
+    Raises:
+        `UTF8Error` with the length of the longest valid prefix if the bytes
+        are not valid UTF-8.
+    """
     if __is_run_in_comptime_interpreter:
-        return _is_valid_utf8_comptime(span)
+        _validate_utf8_comptime(span)
     else:
-        return _is_valid_utf8_runtime(span)
+        _validate_utf8_runtime(span)
 
 
 # ===-----------------------------------------------------------------------===#

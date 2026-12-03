@@ -23,6 +23,7 @@ from std.os.os import _abort_base
 # Changing it might silently breaks compiler.
 #
 # TODO: the long-term goal is to remove this struct.
+@__transparent_wrapper
 struct __MLIRType[T: __mlir_type.`!kgen.non_struct_type`](
     TrivialRegisterPassable
 ):

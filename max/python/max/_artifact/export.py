@@ -390,7 +390,9 @@ and ``return_n_logits`` as direct leaves, which the engine reads as
 def serves_prefix_caching(arch: SupportedArchitecture | None) -> bool:
     """Whether an engine may serve ``arch`` with prefix caching.
 
-    False only where the architecture itself requires prefix caching off. A
+    False only where the architecture itself requires prefix caching off,
+    unless it serves prefix caching in artifacts anyway
+    (``prefix_caching_in_artifacts``). A
     speculative pairing of a recurrent target turns it off for MAX Serve,
     whose pipeline checkpoints the recurrent state at page boundaries only;
     a serving engine that keeps its own checkpoints under speculation serves
@@ -406,6 +408,7 @@ def serves_prefix_caching(arch: SupportedArchitecture | None) -> bool:
     """
     return (
         arch is None
+        or arch.prefix_caching_in_artifacts
         or arch.required_arguments.get("enable_prefix_caching") is not False
     )
 
@@ -953,8 +956,11 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
             yield from _caches(child, f"{path}.{key}" if path else key)
         return
     # A tree passes each child its path as the prefix of its leaf ids.
+    request_private = (
+        isinstance(params, KVCacheParams) and params.request_private
+    )
     leaves = tuple(
-        _pool_leaf(region)
+        _pool_leaf(region, request_private=request_private)
         for region in params.leaves(f"{path}." if path else "").values()
     )
     # Exact types: MSA subclasses MHA, and a subclass this function doesn't
@@ -1029,14 +1035,17 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
         )
 
 
-def _pool_leaf(region: KVLeafRegion) -> KVPoolLeaf:
+def _pool_leaf(region: KVLeafRegion, *, request_private: bool) -> KVPoolLeaf:
     group = region.group_id
+    window = group.is_sliding_window()
     return KVPoolLeaf(
         leaf_id=region.leaf_id,
         group=group.type,
-        window_size=group.window_size if group.is_sliding_window() else None,
+        window_size=group.window_size if window else None,
         bytes_per_page=region.bytes_per_page,
         stride_alignment=region.stride_alignment,
+        # Only window pages can rebuild by replaying the window.
+        request_private=request_private and window,
     )
 
 

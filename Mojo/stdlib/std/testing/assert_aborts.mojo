@@ -39,7 +39,7 @@ comptime _DEFAULT_TIMEOUT = 60.0
 comptime _POLL_INTERVAL = 0.01
 
 # How many times this process has reached each call site.
-comptime _VISITS = _Global["assert_aborts_visits", _init_visits]
+comptime _Visits = _Global["assert_aborts_visits", _init_visits]
 
 
 def _init_visits() -> Dict[String, Int]:
@@ -48,7 +48,7 @@ def _init_visits() -> Dict[String, Int]:
 
 def _next_visit(location: SourceLocation) raises -> String:
     """Returns the key for this process's next visit to `location`."""
-    var visits = _VISITS.get_or_create_ptr()
+    var visits = _Visits.get_or_create_ptr()
     var loc = String(location)
     var n = visits[].get(loc, 0)
     visits[][loc] = n + 1

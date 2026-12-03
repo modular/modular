@@ -17,6 +17,8 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/PatternMatch.h"
+#include "llvm/ADT/BitVector.h"
 
 //===----------------------------------------------------------------------===//
 // ODS-Generated Declarations
@@ -85,4 +87,69 @@ mlir::Value M::MAP::RowwisePhaseOpInterface::cloneComputationAtIndex(
   for (mlir::Operation *operation : operations)
     builder.clone(*operation, mapping);
   return mapping.lookupOrDefault(value);
+}
+
+M::MAP::StructuredIterOpInterface
+M::MAP::StructuredIterOpInterface::rebuildWithOutputs(
+    llvm::ArrayRef<unsigned> kept, mlir::TypeRange extraTypes,
+    mlir::RewriterBase &rewriter) {
+  mlir::Operation *op = getOperation();
+  auto kernel = mlir::cast<IterOpInterface>(op);
+  mlir::Value oldChain = kernel.getOutputChain();
+  llvm::SmallVector<mlir::Type> types;
+  for (unsigned idx : kept)
+    types.push_back(op->getResult(idx).getType());
+  llvm::append_range(types, extraTypes);
+  if (oldChain)
+    types.push_back(oldChain.getType());
+
+  // Block arguments: [inputs..., outputs..., index].
+  mlir::Block &body = op->getRegion(0).front();
+  unsigned numInputs = kernel.getInputs().size();
+  unsigned numOutputs = kernel.getOutputBlockArgs().size();
+  llvm::BitVector dropArgs(body.getNumArguments());
+  for (unsigned idx = 0; idx < numOutputs; ++idx)
+    if (!llvm::is_contained(kept, idx))
+      dropArgs.set(numInputs + idx);
+  body.eraseArguments(dropArgs);
+  unsigned indexPosition = body.getNumArguments() - 1;
+  for (mlir::Type type : extraTypes)
+    body.insertArgument(indexPosition++, type, op->getLoc());
+
+  rewriter.setInsertionPoint(op);
+  mlir::Operation *newOp = mlir::Operation::create(
+      op->getLoc(), op->getName(), types, op->getOperands(),
+      op->getDiscardableAttrDictionary(), op->getPropertiesStorage(),
+      op->getSuccessors(), op->getNumRegions());
+  rewriter.insert(newOp);
+  newOp->getRegion(0).takeBody(op->getRegion(0));
+  for (auto [newIdx, oldIdx] : llvm::enumerate(kept))
+    rewriter.replaceAllUsesWith(op->getResult(oldIdx),
+                                newOp->getResult(newIdx));
+  if (oldChain)
+    rewriter.replaceAllUsesWith(oldChain, newOp->getResults().back());
+  rewriter.eraseOp(op);
+  return mlir::cast<StructuredIterOpInterface>(newOp);
+}
+
+M::MAP::StructuredIterOpInterface
+M::MAP::StructuredIterOpInterface::dropUnreadOutputs(
+    mlir::RewriterBase &rewriter) {
+  mlir::Operation *op = getOperation();
+  auto kernel = mlir::cast<IterOpInterface>(op);
+  llvm::SmallVector<unsigned> kept;
+  llvm::SmallVector<mlir::Operation *> deadStores;
+  for (auto [idx, arg] : llvm::enumerate(kernel.getOutputBlockArgs())) {
+    if (!op->getResult(idx).use_empty() ||
+        !llvm::all_of(arg.getUsers(), llvm::IsaPred<StoreOp>)) {
+      kept.push_back(idx);
+      continue;
+    }
+    llvm::append_range(deadStores, arg.getUsers());
+  }
+  if (kept.size() == kernel.getOutputBlockArgs().size())
+    return *this;
+  for (mlir::Operation *store : deadStores)
+    rewriter.eraseOp(store);
+  return rebuildWithOutputs(kept, mlir::TypeRange{}, rewriter);
 }

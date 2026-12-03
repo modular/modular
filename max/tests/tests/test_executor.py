@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests for max.tensor.executor."""
+"""Tests for max.tensor._executor."""
 
 from __future__ import annotations
 
@@ -24,21 +24,22 @@ from max import _interpreter, engine
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.graph import Graph, TensorType, ops
-from max.tensor import executor as executor_module
-from max.tensor.compile_pool import ProcessCompilePool, pool
-from max.tensor.executor import (
+from max.tensor import _executor as executor_module
+from max.tensor._executor import (
     CompilingExecutor,
     CompositeExecutor,
     Executor,
     InterpreterExecutor,
     JitExecutor,
     UnsupportedGraphError,
+    _compile_on_refusal_internal,
     _eager_model_cache_key,
     _executor_from_env,
     _FallbackExecutor,
     default_executor,
     set_default_executor,
 )
+from max.tensor.compile_pool import ProcessCompilePool, pool
 
 _KERNEL_FAILURE = "simulated kernel failure"
 
@@ -324,6 +325,29 @@ class TestJitExecutor:
         assert next(iter(executor.cache.values())) is cached
         assert len(pending_pool.submissions) == 1
 
+    def test_different_graphs_get_separate_cache_entries(
+        self, pending_pool: _StubPool
+    ) -> None:
+        """Structurally different graphs are cached and compiled separately."""
+
+        def _graph(width: int) -> tuple[Graph, Buffer]:
+            input_type = TensorType(DType.float32, [width], CPU())
+            with Graph("add", input_types=[input_type]) as graph:
+                (x,) = graph.inputs
+                one = ops.constant(1.0, dtype=DType.float32, device=CPU())
+                graph.output(ops.add(x, one))
+            return graph, _float_buffer([3.0] * width)
+
+        executor = JitExecutor(interpreter=InterpreterExecutor())
+        narrow, narrow_buf = _graph(2)
+        wide, wide_buf = _graph(3)
+
+        executor.execute(narrow, [narrow_buf])
+        executor.execute(wide, [wide_buf])
+
+        assert len(executor.cache) == 2
+        assert len(pending_pool.submissions) == 2
+
     def test_failed_compile_is_cached(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -514,6 +538,12 @@ class TestFallbackExecutor:
         with pytest.raises(RuntimeError, match=_KERNEL_FAILURE):
             executor.execute(graph, [buf])
         assert not executor.cache
+
+    def test_compile_on_refusal_internal_is_refusals_only(self) -> None:
+        """The internal compile-on-refusal mode refuses non-refusal errors."""
+        executor = _compile_on_refusal_internal()
+        assert isinstance(executor, _FallbackExecutor)
+        assert executor.refusals_only
 
     def test_refusals_only_compiles_a_dispatch_refusal(self) -> None:
         """An unsupported variant found at dispatch is still a refusal."""

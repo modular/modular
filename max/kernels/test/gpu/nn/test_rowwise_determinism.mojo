@@ -26,8 +26,7 @@ exercises `BlockReducer.generic` (Welford has no hardware reduce),
 row_mean_of_squares exercises `block.sum` (`_block_reduce_with_padding`),
 and a small softmax body (`_rowwise_softmax`) runs two dependent combines
 per row (`block.max`, then `block.sum`). Other Row bodies (rms_norm,
-reduce_min_and_max, arg_max/arg_min) combine through the same two
-primitives.
+arg_max/arg_min) combine through the same two primitives.
 
 Failure polarity, measured on an Apple M5 before the fix (each probe =
 8 launches in one process): layer_norm fp32 4096x3072 diverged 8/8

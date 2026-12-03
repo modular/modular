@@ -50,8 +50,7 @@ def mtp_draft_ep_dispatch_dtype(
         # MTP baked into the target checkpoint has no separate draft to read an
         # encoding from. FP4 checkpoints leave the NextN layer's routed experts
         # unquantized, so the draft dispatches through EP in bfloat16 and the
-        # model upsizes the shared buffers to match (see
-        # ``UnifiedMTPGlm5_2Model``).
+        # model upsizes the shared buffers to match.
         return DType.bfloat16
 
     draft_encoding = _select_quantization_encoding(

@@ -57,7 +57,6 @@ from max.gpu.primitives.grid_controls import (
 )
 from std.math import ceildiv
 from std.math.uutils import udivmod
-from std.memory import stack_allocation
 from std.sys import size_of, get_defined_int
 from std.sys.info import is_apple_gpu
 from std.utils.coord import Coord, DynamicCoord, coord_to_index_list
@@ -218,12 +217,19 @@ but past ~16 chunks the per-warp serial work — amplified by phases — loses
 badly for multi-phase ops (softmax 4096x8192 1.84x -> 0.71x), so the cap keeps
 longer rows on the block tier."""
 
+comptime _WARP_TIER_CHUNK_CAP_EXPENSIVE = 4
+"""`_WARP_TIER_CHUNK_CAP` for a reduce-shaped body whose per-element work is
+heavy (`computationally_expensive`, e.g. a value-and-index fold). Each chunk
+costs more per lane, so one block per row wins from 4 chunks on (B200: argmax
+1x1024 0.75x on the warp tier at 8 chunks). Normalize-shaped bodies keep
+`_WARP_TIER_CHUNK_CAP`: at 1 row the lower cap costs them 0.91-0.96x."""
+
 comptime _WARP_SHUFFLE_MAX_WORDS = 4
 """ReduceOp states up to this many `uint32` words use the register-only
 warp-shuffle butterfly inside `generic`; larger states fall back to the shmem
 tree, where the per-word shuffle + register pressure would dominate. `ReduceOp`
 is `TrivialRegisterPassable`, so any state is byte-shuffle-safe; this is purely
-a size cutoff (Welford = 3 words → shuffle; ArgMax/ArgMin → tree)."""
+a size cutoff (Welford = 3 words, float32 ArgMax = 4 words → shuffle)."""
 
 
 @inline(.always)
@@ -375,7 +381,9 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
             _warp_shuffle_combine(state)
 
             comptime n_warps = Self.BLOCK_SIZE // WARP_SIZE
-            var shmem = stack_allocation[n_warps, S, address_space=.shared]()
+            @__address_space(.shared)
+            var shmem_storage = Array[S, n_warps](uninitialized=True)
+            var shmem = shmem_storage.unsafe_ptr()
             var w_idx = Int(warp_id())
             var l_idx = Int(lane_id())
 
@@ -410,9 +418,9 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
                 barrier()
         else:
             # Block-wide shmem tree: log2(BLOCK_SIZE) halving steps.
-            var shmem = stack_allocation[
-                Self.BLOCK_SIZE, S, address_space=.shared
-            ]()
+            @__address_space(.shared)
+            var shmem_storage = Array[S, Self.BLOCK_SIZE](uninitialized=True)
+            var shmem = shmem_storage.unsafe_ptr()
             var tid = thread_idx.x
             shmem[tid] = state
             barrier()
@@ -529,11 +537,11 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
         comptime if _state_fits_warp_shuffle[S]():
             _warp_shuffle_combine(state)
         else:
-            var shmem = stack_allocation[
-                Self.WARPS_PER_BLOCK * WARP_SIZE,
-                S,
-                address_space=.shared,
-            ]()
+            @__address_space(.shared)
+            var shmem_storage = Array[S, Self.WARPS_PER_BLOCK * WARP_SIZE](
+                uninitialized=True
+            )
+            var shmem = shmem_storage.unsafe_ptr()
             var warp_base = Int(warp_id()) * WARP_SIZE
             var lid = Int(lane_id())
             shmem[warp_base + lid] = state
@@ -856,7 +864,9 @@ def pjoin[
             var counter_ptr = ctx._counters_base.unsafe_offset(
                 Int(ctx._row_idx)
             )
-            var last_shmem = stack_allocation[1, Bool, address_space=.shared]()
+            @__address_space(.shared)
+            var last_shmem_storage = Array[Bool, 1](uninitialized=True)
+            var last_shmem = last_shmem_storage.unsafe_ptr()
             var tid_ = thread_idx.x
             if tid_ == 0:
                 ctx.row_partial[State.Single](Int(ctx._block_in_row))[0] = s
@@ -879,16 +889,8 @@ def pjoin[
                 # then one block-wide combine folds them.
                 #
                 # Goes through `join_parallel`, not `BlockReducer.generic`
-                # directly: `generic` is only the *default* implementation of
-                # the cross-thread step, and a monoid that overrides it does
-                # so because a field-wise `join` alone does not finish the
-                # combine. `ArgMax`/`ArgMin` are the case in point -- their
-                # override publishes the winning index into `acc_indices[0]`,
-                # which is the field the body's emit reads, after resetting
-                # the SIMD acc that `join` compares. Calling `generic` here
-                # skipped that publish and left every partial's acc tied at
-                # the identity, so the lowest per-block index won the
-                # tie-break instead of the row's argmax.
+                # directly: `generic` is only the default cross-thread step,
+                # and a monoid may override it.
                 var local = State.Single()
                 if tid_ < blocks_per_row_:
                     local = ctx.row_partial[State.Single](tid_)[0]
@@ -1533,8 +1535,10 @@ def _launch[
             address math is in the noise. When `True`, the inner-axis
             block tier picks SIMD-full as soon as alignment permits,
             bypassing the `iters_full` threshold that amortizes
-            address math for cheap reductions. Softmax / log-softmax
-            / layernorm set this; plain sum / max do not.
+            address math for cheap reductions. A reduce-shaped body
+            (`supports_splitk`) also leaves the warp tier sooner
+            (`_WARP_TIER_CHUNK_CAP_EXPENSIVE`). Softmax / log-softmax /
+            layernorm and argmax / argmin set this; plain sum / max do not.
         BLOCK_SIZE: Threads per block for the inner-axis block tier.
         COOPERATIVE_BLOCK_SIZE: Threads per block for the non-inner
             cooperative tier.
@@ -1803,12 +1807,16 @@ def _launch[
     # not drop past the warp tier at `WARP_SIZE` (32) elements — it can stay
     # on the warp tier, scalar, up to the same `_WARP_TIER_CHUNK_CAP` chunks
     # the divisible case gets (just narrower ones). Not doing this cost
-    # `reduce_min_and_max` a whole tier at cols=129 (0.87x vs legacy; the
+    # a two-field fold a whole tier at cols=129 (0.87x vs legacy; the
     # cols=128 divisible neighbor won 2.44x) — see
     # `Kernels/claude_kb/entries/known-limitations/rowwise-gpu-warp-tier-simd-divisibility-cliffs.md`.
+    comptime warp_chunk_cap = (
+        _WARP_TIER_CHUNK_CAP_EXPENSIVE if computationally_expensive
+        and supports_splitk else _WARP_TIER_CHUNK_CAP
+    )
     var warp_max = (
-        warp_size * effective_simd * _WARP_TIER_CHUNK_CAP
-    ) if warp_simd else warp_size * _WARP_TIER_CHUNK_CAP
+        warp_size * effective_simd * warp_chunk_cap
+    ) if warp_simd else warp_size * warp_chunk_cap
     if row_size <= warp_max:
         comptime WARP_BLOCK_SIZE = warp_size * WARP_BLOCK_WARPS
         var num_blocks = min(

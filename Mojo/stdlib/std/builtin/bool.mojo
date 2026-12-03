@@ -67,6 +67,7 @@ trait Boolable:
 
 @stable(since="1.0")
 @lldb_formatter_wrapping_type
+@__transparent_wrapper
 struct Bool(
     Boolable,
     Comparable,

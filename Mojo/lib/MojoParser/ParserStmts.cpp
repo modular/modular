@@ -3940,11 +3940,22 @@ ParseResult StmtParser::parseTryStmt(size_t curIndent) {
   for (auto [index, clause] : llvm::enumerate(exceptClauses)) {
     clause.headerCursor.restore(getLexer());
 
-    // Accept `except:`, `except __as binding:`, `except identifier:`, and
-    // `except type __as binding:`.
+    // Accept `except:`, `except as binding:`, `except identifier:`, and
+    // `except type as binding:`. Keep `__as` as a deprecated spelling while
+    // parsing both forms through the same path.
+    auto consumeExceptAs = [&]() {
+      if (consumeIf(Token::kw_as))
+        return true;
+      SMLoc deprecatedLoc;
+      if (!consumeIf(Token::kw___as, &deprecatedLoc))
+        return false;
+      shared.emitWarning(deprecatedLoc, "'__as' is deprecated; use 'as'")
+          << FixIt::replaceToken(deprecatedLoc, "as");
+      return true;
+    };
     ExprNode *errorValueBinding = nullptr;
     ASTType requiredErrorType; // Null for a catch-all handler.
-    if (consumeIf(Token::kw___as)) {
+    if (consumeExceptAs()) {
       if (parseTargetListExpr(errorValueBinding, curIndent))
         return failure();
     } else if (getToken().isNot(Token::colon)) {
@@ -3953,7 +3964,7 @@ ParseResult StmtParser::parseTryStmt(size_t curIndent) {
         return failure();
 
       // An explicit 'except a as b' binding makes 'a' unambiguously a type.
-      if (consumeIf(Token::kw___as)) {
+      if (consumeExceptAs()) {
         if (parseTargetListExpr(errorValueBinding, curIndent))
           return failure();
         requiredErrorType =

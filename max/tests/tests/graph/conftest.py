@@ -40,7 +40,6 @@ from max.graph import (
     StaticDim,
     SymbolicDim,
     TensorType,
-    _OpaqueType,
     dtype_promotion,
 )
 
@@ -209,21 +208,6 @@ def tensor_types(
     return st.builds(TensorType, dtypes, shapes, st.just(device))
 
 
-def opaque_types():  # noqa: ANN201
-    names = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1)
-    si64s = st.integers(min_value=-(2**63), max_value=2**63 - 1)
-    parameters = st.dictionaries(
-        keys=names,
-        values=st.one_of(
-            dtypes,
-            names,
-            si64s,
-            st.booleans(),
-        ),
-    )
-    return st.builds(_OpaqueType, names, parameters)
-
-
 def buffer_types(
     dtypes=dtypes,  # noqa: ANN001
     shapes=shapes(),  # noqa: ANN001, B008
@@ -311,7 +295,6 @@ st.register_type_strategy(StaticDim, static_dims())
 st.register_type_strategy(SymbolicDim, symbolic_dims)
 st.register_type_strategy(TensorType, tensor_types())
 st.register_type_strategy(BufferType, buffer_types())
-st.register_type_strategy(_OpaqueType, opaque_types())
 
 
 def broadcastable_subshape(shape: list[Dim], random: random.Random):  # noqa: ANN201

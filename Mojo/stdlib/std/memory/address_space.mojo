@@ -96,13 +96,13 @@ struct AddressSpace(
     """Deprecated: The former name of `buffer_resource`."""
 
     comptime _enum_case_names = ParameterList.of[
-        "GENERIC".value,
-        "GLOBAL".value,
-        "SHARED".value,
-        "CONSTANT".value,
-        "LOCAL".value,
-        "SHARED_CLUSTER".value,
-        "BUFFER_RESOURCE".value,
+        "generic".value,
+        "global".value,
+        "shared".value,
+        "constant".value,
+        "local".value,
+        "shared_cluster".value,
+        "buffer_resource".value,
     ].values
     comptime _enum_case_types = TypeList.splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
@@ -209,18 +209,18 @@ struct AddressSpace(
             writer: The object to write to.
         """
         match self:
-            case .GENERIC:
-                writer.write("AddressSpace.GENERIC")
-            case .GLOBAL:
-                writer.write("AddressSpace.GLOBAL")
-            case .SHARED:
-                writer.write("AddressSpace.SHARED")
-            case .CONSTANT:
-                writer.write("AddressSpace.CONSTANT")
-            case .LOCAL:
-                writer.write("AddressSpace.LOCAL")
-            case .SHARED_CLUSTER:
-                writer.write("AddressSpace.SHARED_CLUSTER")
+            case .generic:
+                writer.write("AddressSpace.generic")
+            case .global:
+                writer.write("AddressSpace.global")
+            case .shared:
+                writer.write("AddressSpace.shared")
+            case .constant:
+                writer.write("AddressSpace.constant")
+            case .local:
+                writer.write("AddressSpace.local")
+            case .shared_cluster:
+                writer.write("AddressSpace.shared_cluster")
             case _:
                 writer.write("AddressSpace(", Int(self.value()), ")")
 

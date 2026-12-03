@@ -16,7 +16,7 @@ from std.sys.info import bit_width_of, CompilationTarget
 
 
 @fieldwise_init
-struct _pthread_sizes:
+struct _PthreadSizes:
     var pthread_t: Int
     var attr_t: Int
     var mutexattr_t: Int
@@ -28,10 +28,10 @@ struct _pthread_sizes:
     var rwlockattr_t: Int
 
 
-def _darwin_pthread_sizes() -> _pthread_sizes:
+def _darwin_pthread_sizes() -> _PthreadSizes:
     comptime match bit_width_of[DType.uint]():
         case 64:
-            return _pthread_sizes(
+            return _PthreadSizes(
                 pthread_t=8176,
                 attr_t=56,
                 mutexattr_t=8,
@@ -43,7 +43,7 @@ def _darwin_pthread_sizes() -> _pthread_sizes:
                 rwlockattr_t=16,
             )
         case 32:
-            return _pthread_sizes(
+            return _PthreadSizes(
                 pthread_t=4088,
                 attr_t=36,
                 mutexattr_t=8,

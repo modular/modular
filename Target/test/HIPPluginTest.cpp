@@ -32,6 +32,13 @@ M_driver_slice M_driver_slice_from(const char *s) {
 
 // Extend test-cases per-plugin beyond the common ones in PluginTest.cpp
 
+// HIP has no TMA engine and no queue-ordered allocation.
+TEST_F(DriverPluginTest, OptionalGroups) {
+  EXPECT_FALSE(memory_async_group.present());
+  EXPECT_TRUE(occupancy_group.present());
+  EXPECT_FALSE(tensor_map_group.present());
+}
+
 TEST_F(DriverPluginTest, CustomStatusMessage) {
   char errorMessage[1024];
   ASSERT_EQ(M_DRIVER_STATUS_SUCCESS,

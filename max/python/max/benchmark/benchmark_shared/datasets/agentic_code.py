@@ -166,11 +166,12 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                         continue
                 turns.append((messages, input_tokens, output_tokens))
 
-        if output_lengths is not None and len(output_lengths) < len(turns):
+        num_sampled = min(num_requests, len(turns))
+        if output_lengths is not None and len(output_lengths) < num_sampled:
             raise ValueError(
                 f"output_lengths has {len(output_lengths)} entries but "
-                f"there are {len(turns)} valid turns; "
-                "output_lengths must be at least as long as the number of valid turns"
+                f"{num_sampled} requests will be sampled; "
+                "output_lengths needs one entry per sampled request"
             )
 
         if shuffle:

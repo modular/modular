@@ -86,7 +86,7 @@ def _spec(op: str, dtype: DType, axis: int, device: str) -> RowwiseSpec:
 _BOTH_DEVICES = ("cpu", "gpu")
 
 # Inner-axis matrix: precision-sensitive ops in both dtypes; exact
-# selection/compare ops (max/min_and_max/arg) in bfloat16 only.
+# selection/compare ops (max/arg) in bfloat16 only.
 #
 # reduce_min/argmin are deliberately absent: each is redundant with a sibling
 # already in this matrix (reduce_max, argmax respectively) -- same
@@ -110,7 +110,6 @@ _INNER_BOTH = [
 _INNER_BF16_ONLY = [
     "reduce_max",
     "argmax",
-    "reduce_min_and_max",
 ]
 _INNER_CASES = (
     [(op, DType.bfloat16) for op in _INNER_BOTH + _INNER_BF16_ONLY]
@@ -153,7 +152,6 @@ _NONINNER_CASES = [
         "reduce_max",
         "reduce_product",
         "argmax",
-        "reduce_min_and_max",
     ]
 ] + [(op, DType.float32) for op in ["reduce_sum"]]
 
@@ -205,10 +203,10 @@ WIDE_CPU_SPECS = [
 #                      dtypes, so `bool` (1 byte) falls through.
 #
 # The sub-word integers are the same bug class -- `int8`/`int16` are legal graph
-# op inputs for `reduce_max`/`reduce_min`/`reduce_min_and_max` and sit outside
+# op inputs for `reduce_max`/`reduce_min` and sit outside
 # every fast-reducer dtype list -- but the legacy kernels that still handle
 # these ops cannot compile them, so those cases arrive with the change that
-# routes each op through the Row API (`bool` is not legal for `min_and_max`).
+# routes each op through the Row API.
 _GPU_SUBWORD_CASES = [
     ("reduce_product", DType.float16),
     ("reduce_product", DType.bfloat16),

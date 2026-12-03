@@ -199,6 +199,7 @@ def check_video_schema_inputs(
 def sample_requests(
     *,
     args: ServingBenchmarkConfig,
+    benchmark_dataset: BenchmarkDataset,
     benchmark_task: BenchmarkTask,
     tokenizer: PreTrainedTokenizerBase | None,
     chat: bool,
@@ -207,6 +208,7 @@ def sample_requests(
 
     Args:
         args: Command-line arguments passed to benchmark_serving.py
+        benchmark_dataset: The dataset to sample from.
         benchmark_task: What type of model is being benchmarked.
         tokenizer: Tokenizer for measuring token lengths of samples.
         chat: Whether the model is being benchmarked with a chat endpoint.
@@ -219,11 +221,6 @@ def sample_requests(
             raise ValueError(
                 "Tokenizer is required for text-generation benchmarks"
             )
-
-        benchmark_dataset = BenchmarkDataset.from_flags(
-            dataset_name=args.dataset_name,
-            dataset_path=args.dataset_path,
-        )
 
         if (
             args.num_chat_sessions
@@ -606,15 +603,6 @@ def sample_requests(
                 "Please specify '--num-prompts' for "
                 f"{benchmark_task} benchmarks."
             )
-        if args.dataset_name == "local-image" and args.dataset_path is None:
-            raise ValueError(
-                "--benchmark-task image-to-image with "
-                f"--dataset-name {args.dataset_name} requires --dataset-path"
-            )
-        benchmark_dataset = BenchmarkDataset.from_flags(
-            dataset_name=args.dataset_name,
-            dataset_path=args.dataset_path,
-        )
         if benchmark_task == "text-to-image":
             if not isinstance(
                 benchmark_dataset, SyntheticPixelBenchmarkDataset

@@ -57,7 +57,11 @@ from eval_runner import (
     write_github_output,
     write_results,
 )
-from inference_server_harness import RunningServer, start_server
+from inference_server_harness import (
+    RunningServer,
+    _inside_bazel,
+    start_server,
+)
 from pydantic import BaseModel, ConfigDict, Field
 from reasoning_parser_selection import get_reasoning_parser_arg
 from requests.structures import CaseInsensitiveDict
@@ -92,7 +96,7 @@ def _metrics_url(framework: str) -> str:
 # the same paths from the installed package in ``.venv-serve``.
 #
 # Values are fully spelled-out so they can be copy-pasted into a CLI invocation:
-#   max serve --config-file max/pipelines/architectures/glm5_1/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml
+#   max serve --config-file max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml
 # fmt: off
 MODEL_RECIPES = CaseInsensitiveDict({
     "RecursiveSI/flint": "max/pipelines/architectures/flint/recipes/flint_bf16_1x_b200.yaml",
@@ -115,8 +119,8 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "meta-llama/Llama-3.1-8B-Instruct__eagle": "max/pipelines/architectures/llama3/recipes/llama31_8b_eagle.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__rust_tiered_kvconnector": "max/pipelines/architectures/llama3/recipes/llama31_8b_rust_tiered_kvconnector.yaml",
-    "nvidia/GLM-5.2-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml",
-    "RadixArk/GLM-5.3-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1/recipes/glm_5_3_nvfp4_tp_ep_8x_b200.yaml",
+    "nvidia/GLM-5.2-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml",
+    "RadixArk/GLM-5.3-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_3_nvfp4_tp_ep_8x_b200.yaml",
     "zai-org/GLM-5.3__fp8_tpep_mi355": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_3_fp8_tp_ep_8x_mi355.yaml",
     "moonshotai/Kimi-K3": "max/pipelines/architectures/kimi_k3_modulev3/recipes/tp8_mxfp4_fp8kv_8x_mi355.yaml",
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16__modulev3": "max/pipelines/architectures/nemotron_h_modulev3/recipes/lightning_bf16.yaml",
@@ -276,10 +280,6 @@ def tasks_for(
     if runs_vision(model, cascade):
         return [VISION_TASK, TEXT_TASK]
     return [TEXT_TASK]
-
-
-def _inside_bazel() -> bool:
-    return os.getenv("BUILD_WORKSPACE_DIRECTORY") is not None
 
 
 # Private entrypoints keep hw-keyed recipe tables next to their recipes (this
@@ -582,11 +582,6 @@ def get_server_cmd(
             else:
                 VLLM += [f"--tensor-parallel-size={gpu_count}"]
                 SGLANG += [f"--tp-size={gpu_count}"]
-
-            # Remove once vLLM >= 0.17 (which includes vllm-project/vllm#34673).
-            if "minimax-m2" in model.casefold():
-                env["VLLM_USE_FLASHINFER_MOE_FP8"] = "0"
-                VLLM += ["--attention-backend", "FLASH_ATTN"]
 
         else:  # gpu_count > 1 and recipe is None
             MAX += [

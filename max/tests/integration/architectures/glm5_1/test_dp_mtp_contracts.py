@@ -29,17 +29,17 @@ import pytest
 from max.driver import CPU
 from max.dtype import DType
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.deepseekV3_2_modulev3.deepseekV3_2 import (
-    DeepseekV3_2TextModel,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
-    DeepseekV3_2Config,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.nextn import (
-    DeepseekV3_2NextN,
-)
 from max.pipelines.architectures.glm5_1_modulev3 import spec_adapters
 from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
+from max.pipelines.architectures.glm5_1_modulev3.model_config import (
+    Glm5_1Config,
+)
+from max.pipelines.architectures.glm5_1_modulev3.nextn import (
+    Glm5_1NextN,
+)
+from max.pipelines.architectures.glm5_1_modulev3.text_model import (
+    Glm5_1TextModel,
+)
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative.driver import (
     DraftStepInput,
@@ -89,7 +89,7 @@ def test_variable_output_modes_accept_dp(dp: int) -> None:
     model.return_logits = ReturnLogits.VARIABLE
     model.return_hidden_states = ReturnHiddenStates.ALL_NORMALIZED
     model.emit_last_token_logits = False
-    DeepseekV3_2TextModel._check_output_modes(model)
+    Glm5_1TextModel._check_output_modes(model)
 
 
 @pytest.mark.parametrize("counts", [[2], [2, 0, 1, 0, 3, 0, 1, 0]])
@@ -204,7 +204,7 @@ def test_step_returns_global_hidden_for_driver_last_per_device_slicing() -> (
     )
     proposer = object.__new__(spec_adapters.Glm5_1MTPProposer)
     proposer.mesh = mesh
-    proposer.draft = object.__new__(DeepseekV3_2NextN)
+    proposer.draft = object.__new__(Glm5_1NextN)
     proposer.draft.config = cpu_config(mesh)
     # What __init__ declares outside decode context parallelism: reuse step
     # 0's selection.
@@ -297,7 +297,7 @@ def test_decode_splits_embeddings_and_preserves_local_carries(
     proposer = object.__new__(spec_adapters.Glm5_1MTPProposer)
     proposer.mesh = mesh
     proposer.language_model = text_model(mesh)
-    proposer.draft = object.__new__(DeepseekV3_2NextN)
+    proposer.draft = object.__new__(Glm5_1NextN)
     proposer.draft.config = cpu_config(mesh)
     proposer.draft.ep_config = None
     with (
@@ -364,7 +364,7 @@ def test_prefill_predicates_the_draft_rows_under_pcp() -> None:
     proposer = object.__new__(spec_adapters.Glm5_1MTPProposer)
     proposer.mesh = mesh
     proposer.language_model = text_model(mesh)
-    proposer.draft = object.__new__(DeepseekV3_2NextN)
+    proposer.draft = object.__new__(Glm5_1NextN)
     proposer.draft.config = config
     proposer.draft.ep_config = None
     with (
@@ -388,7 +388,7 @@ def test_prefill_predicates_the_draft_rows_under_pcp() -> None:
         ),
         patch.object(proposer.draft, "forward", side_effect=decode),
         patch.object(
-            DeepseekV3_2Config,
+            Glm5_1Config,
             "mla_kv_params",
             SimpleNamespace(page_size=128),
         ),

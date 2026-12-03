@@ -39,6 +39,7 @@ from max.benchmark.benchmark_shared.datasets import DistributionParameter
 from max.benchmark.benchmark_shared.datasets.all import (
     _resolve_agentic_tool_profiles,
 )
+from max.benchmark.benchmark_shared.datasets.types import RequestSamples
 from max.benchmark.benchmark_shared.goodput import GoodputTargets
 from max.benchmark.benchmark_shared.iteration import resolve_seed
 from max.benchmark.benchmark_shared.metrics import BenchmarkResult
@@ -314,25 +315,43 @@ class TestWorkloadMaxConcurrency:
 
 
 @pytest.mark.usefixtures("offline_dryrun_mocks")
-def test_live_run_stats_json_reflects_server_clamped_limit(
+def test_session_waits_for_the_server_limit_before_sampling(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    """A live run writes --workload-stats-json after the server-ready clamp.
-
-    The clamp adopts the server's tighter ``max_model_len`` once it is
-    reachable; writing the stats before it would describe a workload the
-    server would truncate.
-    """
+    """The dataset downloads before the wait, and sampling sees the limit."""
+    events: list[str] = []
     stats_path = tmp_path / "stats.json"
-    # The server is unreachable while the session builds (the first probe
-    # misses) and reports a tighter limit once ready.
+    # The server is unreachable at the first probe and reports its limit
+    # once ready.
     mocker.patch.object(
         benchmark_serving,
         "fetch_server_max_model_len",
         side_effect=[None, 2048],
     )
     mocker.patch.object(
-        benchmark_serving, "wait_for_server_ready", return_value=None
+        benchmark_serving,
+        "wait_for_server_ready",
+        side_effect=lambda *a, **kw: events.append("wait"),
+    )
+
+    def dataset(*args: object, **kwargs: object) -> object:
+        events.append("dataset")
+        return mocker.MagicMock()
+
+    def tokenizer(*args: object, **kwargs: object) -> object:
+        events.append("tokenizer")
+        return mocker.MagicMock()
+
+    def sample(*args: object, **kwargs: object) -> RequestSamples:
+        events.append("sample")
+        return RequestSamples(requests=[])
+
+    mocker.patch.object(
+        benchmark_serving.BenchmarkDataset, "from_flags", dataset
+    )
+    mocker.patch.object(benchmark_serving, "get_tokenizer", tokenizer)
+    sample_for_seed = mocker.patch.object(
+        benchmark_serving, "_sample_for_seed", side_effect=sample
     )
     mocker.patch.object(
         benchmark_serving, "_run_benchmark_sweep", return_value=iter(())
@@ -344,8 +363,57 @@ def test_live_run_stats_json_reflects_server_clamped_limit(
     )
     list(main_with_parsed_args(config))
 
-    blob = json.loads(stats_path.read_text())
-    assert blob["context_limit"] == 2048
+    assert events[:4] == ["dataset", "tokenizer", "wait", "sample"]
+    sample_for_seed.assert_called_once()
+    assert json.loads(stats_path.read_text())["context_limit"] == 2048
+
+
+@pytest.mark.usefixtures("offline_dryrun_mocks")
+def test_session_falls_back_to_the_model_config_limit(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    """A server that reports no limit leaves the model config's."""
+    stats_path = tmp_path / "stats.json"
+    mocker.patch.object(
+        benchmark_serving, "fetch_server_max_model_len", return_value=None
+    )
+    mocker.patch.object(
+        benchmark_serving, "fetch_model_config_max_length", return_value=8192
+    )
+    wait = mocker.patch.object(benchmark_serving, "wait_for_server_ready")
+    mocker.patch.object(
+        benchmark_serving, "_run_benchmark_sweep", return_value=iter(())
+    )
+
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M",
+        workload_stats_json=str(stats_path),
+    )
+    list(main_with_parsed_args(config))
+
+    assert wait.call_count == 2
+    assert json.loads(stats_path.read_text())["context_limit"] == 8192
+
+
+@pytest.mark.usefixtures("offline_dryrun_mocks")
+def test_dry_run_samples_without_waiting_for_a_server(
+    mocker: MockerFixture,
+) -> None:
+    """A dry run previews the workload without a server."""
+    mocker.patch.object(
+        benchmark_serving, "fetch_server_max_model_len", return_value=None
+    )
+    mocker.patch.object(
+        benchmark_serving, "fetch_model_config_max_length", return_value=4096
+    )
+    wait = mocker.patch.object(benchmark_serving, "wait_for_server_ready")
+
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M", dry_run=True
+    )
+    list(main_with_parsed_args(config))
+
+    wait.assert_not_called()
 
 
 def test_mach_metrics_settle_before_they_are_read(
@@ -591,7 +659,6 @@ def test_engine_state_comes_from_the_first_iteration(
         return next(outcomes)
 
     mocker.patch.object(benchmark_serving, "benchmark", fake_benchmark)
-    mocker.patch.object(benchmark_serving, "_sample_for_seed")
     mocker.patch.object(benchmark_serving, "retain_result")
     mocker.patch.object(benchmark_serving, "flush_prefix_cache")
     emit = mocker.patch.object(benchmark_serving, "_emit_engine_state")

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Maps GLM-5 checkpoints onto the ModuleV3 modules."""
+"""Maps GLM-5 checkpoints onto the decoder's modules."""
 
 from __future__ import annotations
 

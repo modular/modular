@@ -16,6 +16,7 @@ These are Mojo built-ins, so you don't need to import them.
 """
 
 
+@__transparent_wrapper
 struct NoneType(
     Defaultable,
     ImplicitlyCopyable,

@@ -18,7 +18,6 @@ Submodules
    :nosignatures:
 
    max.tensor.compilation
-   max.tensor.executor
    max.tensor.realization_context
    max.tensor.sharding
    max.tensor.sharding.per_shard_dim
@@ -30,7 +29,6 @@ Submodules
    :hidden:
 
    tensor.compilation
-   tensor.executor
    tensor.realization_context
    tensor.sharding
    tensor.sharding.per_shard_dim

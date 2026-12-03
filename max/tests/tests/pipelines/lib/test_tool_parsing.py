@@ -20,7 +20,9 @@ from max.pipelines.architectures.deepseekV4.tool_parser import (
     DeepseekV4ToolParser,
 )
 from max.pipelines.architectures.gemma4.tool_parser import Gemma4ToolParser
-from max.pipelines.architectures.glm5_1.tool_parser import GlmToolParser
+from max.pipelines.architectures.glm5_1_modulev3.tool_parser import (
+    GlmToolParser,
+)
 from max.pipelines.architectures.inkling.tool_parser import (
     InklingToolParser,
 )

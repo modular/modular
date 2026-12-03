@@ -547,9 +547,9 @@ def prefetch[
     else:
         llvm_intrinsic["llvm.prefetch", NoneType](
             addr.unsafe_bitcast[NoneType](),
-            params.rw,
-            params.locality,
-            params.cache,
+            params.rw.value,
+            params.locality.value,
+            params.cache.value,
         )
 
 
@@ -793,6 +793,7 @@ def strided_store[
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct _RegisterPackType[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
     comptime _mlir_type = __mlir_type[`!kgen.struct<`, ~Self.Ts.values, `>`]
 

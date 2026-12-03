@@ -227,7 +227,7 @@ _default_test_env = rule(
     },
 )
 
-def get_default_test_env(name, exec_properties):
+def get_default_test_env(name, exec_properties, target_compatible_with):
     """Get environment variables that should be shared between different test target types.
 
     Declares `<name>.default_test_env`, which reads `exec_properties` after its
@@ -238,6 +238,9 @@ def get_default_test_env(name, exec_properties):
         exec_properties: The target's 'exec_properties', merged over the ones
             'get_default_exec_properties' returns so the GPU count covers
             'gpu_constraints' too
+        target_compatible_with: The test target's 'target_compatible_with'.
+            A select in 'exec_properties' can match no branch where the test
+            is incompatible, so the helper skips those configurations too.
 
     Returns:
         A struct of 'env', to add to the test target's 'env', and
@@ -247,8 +250,10 @@ def get_default_test_env(name, exec_properties):
     _default_test_env(
         name = toolchain,
         properties = exec_properties,
-        tags = ["manual"],
-        testonly = True,
+        # Not testonly, because a test can set testonly = False. Only its test
+        # uses it, so the unused-targets lint must skip it by this tag.
+        tags = ["manual", "maybe-unused"],
+        target_compatible_with = target_compatible_with,
         visibility = ["//visibility:private"],
     )
 

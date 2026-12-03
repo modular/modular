@@ -59,6 +59,10 @@ class KVPoolLeaf:
         bytes_per_page: The bytes one page of the leaf holds on one device.
         stride_alignment: What a padded page stride must be a multiple of, or
             ``None`` when the leaf's readers need packed pages.
+        request_private: Whether a prefix hit rebuilds the ``sliding_window``
+            leaf's pages by replaying the window below it instead of sharing
+            them. An artifact recorded before the field existed reads as
+            ``False``.
     """
 
     leaf_id: str
@@ -66,6 +70,7 @@ class KVPoolLeaf:
     window_size: int | None
     bytes_per_page: int
     stride_alignment: int | None
+    request_private: bool = False
 
 
 @dataclass(frozen=True)
@@ -479,13 +484,18 @@ def _serialize_dispatch(
 
 
 def _serialize_leaf(leaf: KVPoolLeaf) -> dict[str, ArtifactType]:
-    return {
+    fields: dict[str, ArtifactType] = {
         "leaf_id": leaf.leaf_id,
         "group": leaf.group,
         "window_size": leaf.window_size,
         "bytes_per_page": leaf.bytes_per_page,
         "stride_alignment": leaf.stride_alignment,
     }
+    # Written only when set, so a leaf that shares its pages serializes as
+    # it did before the field existed.
+    if leaf.request_private:
+        fields["request_private"] = True
+    return fields
 
 
 def _serialize_quantization(
@@ -671,6 +681,7 @@ def _leaf(value: ArtifactType) -> KVPoolLeaf:
         window_size=decode_optional(_int)(obj["window_size"]),
         bytes_per_page=_int(obj["bytes_per_page"]),
         stride_alignment=decode_optional(_int)(obj["stride_alignment"]),
+        request_private=_bool(obj.get("request_private", False)),
     )
 
 

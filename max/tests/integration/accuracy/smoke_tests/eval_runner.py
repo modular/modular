@@ -68,10 +68,10 @@ _COMPLETION_TOKEN_METRICS = (
     "sglang:generation_tokens_total",  # sglang
 )
 
-# vllm and sglang expose no acceptance-length histogram; max and mach
-# engines both do, under the max name.
+# MAX Serve's Prometheus exporter appends the histogram's unit.
 _SPEC_DECODE_ACCEPTANCE_LENGTH_METRICS = (
     "max_spec_decode_avg_acceptance_length",
+    "max_spec_decode_avg_acceptance_length_tokens",
 )
 
 
@@ -265,29 +265,28 @@ def call_eval(
         return results, samples
 
 
-def get_num_tokens_generated(metrics_url: str) -> int | None:
-    """Reads the generated-token count from Prometheus, or None if missing."""
+def _metric_samples(metrics_url: str) -> list[tuple[str, str]] | None:
+    """Reads each sample's name and value from Prometheus, or None if down."""
     try:
         r = requests.get(metrics_url, timeout=(5, 30))
         r.raise_for_status()
     except requests.RequestException:
         return None
+    # A sample line is ``name{labels} value`` or ``name value``.
+    return [
+        (line.split("{", 1)[0].split(" ", 1)[0], line.rsplit(" ", 1)[1])
+        for line in r.text.splitlines()
+        if line and not line.startswith("#")
+    ]
 
+
+def get_num_tokens_generated(metrics_url: str) -> int | None:
+    """Reads the generated-token count from Prometheus, or None if missing."""
+    samples = _metric_samples(metrics_url)
     for metric in _COMPLETION_TOKEN_METRICS:
-        total = 0.0
-        found = False
-        for line in r.text.splitlines():
-            if not line or line.startswith("#"):
-                continue
-            # A sample line is ``name{labels} value`` or ``name value``.
-            name = line.split("{", 1)[0].split(" ", 1)[0]
-            if name != metric:
-                continue
-            total += float(line.rsplit(" ", 1)[1])
-            found = True
-        if found:
-            return int(total)
-
+        values = [float(v) for name, v in samples or () if name == metric]
+        if values:
+            return int(sum(values))
     return None
 
 
@@ -297,30 +296,16 @@ def get_spec_decode_acceptance_totals(
     """Reads the cumulative (sum, count) of the spec-decode acceptance-length
     histogram from Prometheus. The histogram observes accepted drafts per
     verification; callers add the bonus token."""
-    try:
-        r = requests.get(metrics_url, timeout=(5, 30))
-        r.raise_for_status()
-    except requests.RequestException:
+    samples = _metric_samples(metrics_url)
+    if samples is None:
         return None
-
     for metric in _SPEC_DECODE_ACCEPTANCE_LENGTH_METRICS:
-        total_sum = 0.0
-        total_count = 0.0
-        found = False
-        for line in r.text.splitlines():
-            if not line or line.startswith("#"):
-                continue
-            name = line.split("{", 1)[0].split(" ", 1)[0]
-            if not name.startswith(metric):
-                continue
-            if name.endswith("_sum"):
-                total_sum += float(line.rsplit(" ", 1)[1])
-                found = True
-            elif name.endswith("_count"):
-                total_count += float(line.rsplit(" ", 1)[1])
-                found = True
-        if found:
-            return total_sum, total_count
+        sums, counts = (
+            [float(v) for name, v in samples if name == metric + suffix]
+            for suffix in ("_sum", "_count")
+        )
+        if sums or counts:
+            return sum(sums), sum(counts)
     return 0.0, 0.0
 
 

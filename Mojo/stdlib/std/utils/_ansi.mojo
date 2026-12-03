@@ -19,12 +19,12 @@ def _is_stdout_tty() -> Bool:
     return stdout.isatty()
 
 
-comptime _USE_COLOR = _Global["IS_STDOUT_TTY", _is_stdout_tty]
+comptime _UseColor = _Global["IS_STDOUT_TTY", _is_stdout_tty]
 
 
 def _use_color() -> Bool:
     try:
-        return _USE_COLOR.get_or_create_ptr()[]
+        return _UseColor.get_or_create_ptr()[]
     except:
         return False
 

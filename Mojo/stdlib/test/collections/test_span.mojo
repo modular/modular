@@ -571,16 +571,16 @@ def test_iter() raises:
     assert_equal(next(it), 4)
     assert_equal(next(it), 5)
     assert_equal(len(it), 0)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_iter_empty() raises:
     var data: List[Int] = []
     var span = Span(data)
     var it = iter(span)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_mut_span_alias() raises:

@@ -44,7 +44,7 @@ def call_on_mesh(
     *,
     out_specs: DeviceMapping | Sequence[DeviceMapping] | None = None,
 ) -> Callable[..., Any]:
-    """Wraps ``fn`` to run on each device of ``mesh`` or on groups of devices.
+    """Returns a function that runs ``fn`` on each device or group of ``mesh``.
 
     Use it for code that a sharding rule cannot express, such as a
     collective kernel or model code that differs per device. It is similar
@@ -73,23 +73,37 @@ def call_on_mesh(
     on a 2x2 mesh with axes ``("dp", "tp")``, grouping along ``"tp"`` makes
     the groups of devices ``[0, 1]`` and ``[2, 3]``.
 
-    .. skip: next
+    Add a different offset to each device's shard, which no sharding rule
+    can express:
 
     .. code-block:: python
 
         from max import functional as F
-        from max.tensor.sharding import DeviceMapping, Replicated
+        from max.driver import CPU
+        from max.dtype import DType
+        from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
         from max.tensor.sharding.action import PerShard
-        from max.graph import ops
 
-        # Sums the shards of x over the devices along "tp". ops.allreduce.sum
-        # takes a list of tensors and a list of signal buffers, one per device.
-        summed = F.call_on_mesh(
-            ops.allreduce.sum,
-            x.mesh,
-            ("tp",),
-            out_specs=DeviceMapping(x.mesh, (Replicated(),)),
-        )(x, PerShard(signal_buffers))
+        # Two slots on the same CPU stand in for two devices.
+        mesh = DeviceMesh(
+            devices=(CPU(), CPU()), mesh_shape=(2,), axis_names=("tp",)
+        )
+        rows = DeviceMapping(mesh, (Sharded(0),))
+        x = F.zeros([4, 2], dtype=DType.float32, device=rows)
+
+        add_offset = F.call_on_mesh(
+            lambda shard, offset: shard + offset, mesh, out_specs=rows
+        )
+        y = add_offset(x, PerShard([1.0, 2.0]))
+        # y is [[1.0, 1.0], [1.0, 1.0], [2.0, 2.0], [2.0, 2.0]].
+
+    .. invisible-code-block: python
+
+        import numpy as np
+
+        np.testing.assert_allclose(
+            y.to_numpy(), [[1.0, 1.0], [1.0, 1.0], [2.0, 2.0], [2.0, 2.0]]
+        )
 
     Args:
         fn: A function of single-device values.

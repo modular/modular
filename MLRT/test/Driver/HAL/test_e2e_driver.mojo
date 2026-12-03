@@ -13,9 +13,9 @@
 from std.sys.info import CompilationTarget
 from std.os import getenv
 from max._driver import Driver, Context, copy
+from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.device import (
     Device,
-    get_device_spec,
 )
 from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.plugin import MemoryHandle
@@ -287,14 +287,14 @@ def main() raises:
     print("Driver:", driver[].name())
     print("Devices:", driver[].device_count())
 
-    var device: ArcPointer[Device[get_device_spec[0]()]]
+    var device: Device[default_accelerator()]
     try:
         device = driver[].get_device[0]()
     except e:
         raise Error(e)
-    print("Device", device[].id, "OK")
+    print("Device", device[]._core[].id, "OK")
 
-    var ctx: ArcPointer[Context[get_device_spec[0]()]]
+    var ctx: Context[default_accelerator()]
     try:
         ctx = device[].get_context()
     except e:

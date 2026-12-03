@@ -21,6 +21,7 @@ from std.utils import StaticTuple
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
+import std.format._utils as fmt
 from std.reflection import reflect
 from std.traits import (
     IsTriviallyCopyable,
@@ -61,8 +62,13 @@ def _static_tuple_construction_checks[T: _StaticTupleTraits, size: Int]():
     ), "number of elements in `StaticTuple` must be >= 0"
 
 
+@__transparent_wrapper
 struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
-    Defaultable, DevicePassable, Sized, TrivialRegisterPassable
+    Defaultable,
+    DevicePassable,
+    Sized,
+    TrivialRegisterPassable,
+    Writable where conforms_to(element_type, Writable),
 ):
     """A statically sized tuple type which contains elements of homogeneous types.
 
@@ -392,3 +398,54 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
             `other`.
         """
         return not (self < other)
+
+    def write_to(
+        self, mut writer: Some[Writer]
+    ) where conforms_to(Self.element_type, Writable):
+        """Writes the elements in parentheses, such as `(1, 2, 3)`.
+
+        Args:
+            writer: The writer to write to.
+        """
+        self._write_elements_to[f=fmt.write_to[Self.element_type]](
+            writer, open="(", close=")"
+        )
+
+    def write_repr_to(
+        self, mut writer: Some[Writer]
+    ) where conforms_to(Self.element_type, Writable):
+        """Writes the type and the elements' representations, such as
+        `StaticTuple[SIMD[DType.int, 1], 2](Int(1), Int(2))`.
+
+        Args:
+            writer: The writer to write to.
+        """
+        var self_ptr = Pointer(to=self)
+
+        def write_fields(mut w: Some[Writer]) {self_ptr}:
+            self_ptr[]._write_elements_to[
+                f=fmt.write_repr_to[Self.element_type]
+            ](w, open="", close="")
+
+        fmt.FormatStruct(writer, "StaticTuple").params(
+            fmt.TypeNames[Self.element_type](),
+            Self.size,
+        ).fields(write_fields)
+
+    def _write_elements_to[
+        f: def(Self.element_type, mut Some[Writer]) thin
+    ](
+        self,
+        mut writer: Some[Writer],
+        *,
+        open: StaticString,
+        close: StaticString,
+    ) where conforms_to(Self.element_type, Writable):
+        var self_ptr = Pointer(to=self)
+
+        def write_element[i: Int](mut w: Some[Writer]) {self_ptr}:
+            f(self_ptr[].get[i](), w)
+
+        fmt.write_sequence_to[size=Self.size](
+            writer, write_element, open=open, close=close
+        )

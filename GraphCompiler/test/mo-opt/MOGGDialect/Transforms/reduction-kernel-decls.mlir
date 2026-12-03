@@ -9,9 +9,8 @@
 // CHECK-DAG: reduction mo.reduce.max: width = W, outputs = [acc]
 // CHECK-DAG: reduction mo.reduce.min: width = W, outputs = [acc]
 // CHECK-DAG: reduction mo.reduce.mul: width = W, outputs = [acc]
-// CHECK-DAG: reduction reduction.min_and_max.tmp: width = W, outputs = [min_acc, max_acc]
-// CHECK-DAG: reduction reduction.arg_max.tmp: width = W, outputs = [acc_values, acc_indices]
-// CHECK-DAG: reduction reduction.arg_min.tmp: width = W, outputs = [acc_values, acc_indices]
+// CHECK-DAG: reduction mo.reduce.arg_max: width = W, outputs = [acc_values, acc_indices]
+// CHECK-DAG: reduction mo.reduce.arg_min: width = W, outputs = [acc_values, acc_indices]
 // CHECK-DAG: reduction mo.reduce.mean_var: width = W, outputs = [count, mean, M2]
 // CHECK-DAG: reduction reduction.logsumexp.tmp: width = W, outputs = [m, l]
 

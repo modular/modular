@@ -7,7 +7,7 @@
 // CHECK-NOT: lit.struct.decl
 lit.struct.decl @SmallVector<N, T: type> register_passable {
   lit.struct.field data: !pop.array<N, T>
-}
+} <transparentWrapper>
 
 !size2 = !lit.struct<@SmallVector<2, :type !kgen.simd<4, f32>>>
 !size4 = !lit.struct<@SmallVector<4, :type !kgen.simd<1, f64>>>
@@ -16,7 +16,7 @@ lit.struct.decl @SmallVector<N, T: type> register_passable {
 // CHECK-NOT: lit.struct.decl
 lit.struct.decl @Box<T: type> register_passable {
   lit.struct.field value: !kgen.param<T>
-}
+} <transparentWrapper>
 
 // CHECK-NOT: lit.struct.decl
 lit.struct.decl @Pair<T1: type, T2: type> {
@@ -45,13 +45,13 @@ kgen.func @struct_extract(%pair: !i8Pair) -> i8 {
 
 lit.struct.decl @NestedA<T: type> register_passable {
   lit.struct.field v: !kgen.param<T>
-}
+} <transparentWrapper>
 lit.struct.decl @NestedB<t: dtype> register_passable {
   lit.struct.field a: !lit.struct<@NestedA<:type !kgen.simd<1, t>>>
-}
+} <transparentWrapper>
 lit.struct.decl @NestedC register_passable {
   lit.struct.field b: !lit.struct<@NestedB<:dtype f32>>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: @use_nested(%arg0: !kgen.scalar<f32>)
 kgen.func @use_nested(%a: !lit.struct<@NestedC>) {
@@ -66,11 +66,11 @@ kgen.func @struct_element(%a: !kgen.pointer<!lit.struct<@NestedA<:type !kgen.sim
 
 lit.struct.decl @IndexStruct register_passable {
   lit.struct.field value : index
-}
+} <transparentWrapper>
 
 lit.struct.decl @StructInsideStruct register_passable {
   lit.struct.field x : !lit.struct<@IndexStruct>
-}
+} <transparentWrapper>
 
 lit.struct.decl @IndexField {
   lit.struct.field first: index
@@ -94,7 +94,7 @@ lit.struct.decl @Struct register_passable {}
 
 lit.struct.decl @StructParam<param: @Struct> register_passable {
   lit.struct.field value : !pop.array<apply(:(!lit.struct<@Struct>) -> index @return_one, param), index>
-}
+} <transparentWrapper>
 
 lit.fn @return_one(%arg0: !lit.struct<@Struct>) -> index {
   %0 = index.constant 0
@@ -376,13 +376,13 @@ lit.fn @parameterized_declref_type() {
 
 lit.struct.decl @SIMD<size: @Int, type: dtype> register_passable {
   lit.struct.field value : !kgen.simd<apply(:(!lit.struct<@Int>) -> index @unbox, size), type>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Int register_passable {}
 
 lit.struct.decl @StaticTuple<size, ty: type> register_passable {
   lit.struct.field array : !pop.array<size, ty>
-}
+} <transparentWrapper>
 
 // -----
 
@@ -399,11 +399,11 @@ lit.fn @pass(%arg0: index) -> index {
 
 lit.struct.decl @SIMD<size> register_passable {
   lit.struct.field value : !kgen.simd<apply(:(index) -> index @pass, size), si32>
-}
+} <transparentWrapper>
 
 lit.struct.decl @UnaryClosure<input_type: type> register_passable {
   lit.struct.field value : !kgen.generator<(!kgen.param<input_type>) -> ()>
-}
+} <transparentWrapper>
 
 //===----------------------------------------------------------------------===//
 // Recursive Structs
@@ -423,7 +423,7 @@ lit.struct.decl @Foo {
 
 lit.struct.decl @Pointer<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 !bar_ref = !lit.struct<@Bar>
 !foo_ref = !lit.struct<@Foo>
@@ -481,7 +481,7 @@ kgen.func @structExtractBarFromFoo(%arg0: !foo_ref) -> !bar_ref {
 
 lit.struct.decl @Recursive register_passable {
   lit.struct.field x : !kgen.pointer<@Recursive>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: @thing
 // CHECK: -> !kgen.pointer<none>
@@ -518,7 +518,7 @@ lit.fn @trait_fn<T: trait<@Trait>>() {
 
 lit.struct.decl @Ptr register_passable {
   lit.struct.field ptr: !kgen.pointer<index>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL:  kgen.func @f(%arg0: !kgen.pointer<index>)
 kgen.func @f(%x: !kgen.pointer<index>) {
@@ -546,11 +546,11 @@ kgen.func @pass_it(%y: !ptr) {
 
 lit.struct.decl @Bar register_passable {
   lit.struct.field foo: !foo
-}
+} <transparentWrapper>
 
 lit.struct.decl @Foo register_passable {
   lit.struct.field bar_ptr: !kgen.pointer<@Bar>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL:  kgen.func @f(%arg0: !kgen.pointer<none>)
 kgen.func @f(%bar: !bar) {
@@ -572,7 +572,7 @@ kgen.func @g(%arg0: !kgen.pointer<@Bar>) {
 
 lit.struct.decl @Pointer<T: type, as> register_passable_trivial {
   lit.struct.field value: !kgen.pointer<T, as>
-}
+} <transparentWrapper>
 
 lit.fn @make_ptr<T: type>() -> !kgen.pointer<T> {
   hlcf.unreachable
@@ -610,11 +610,11 @@ lit.fn @example<T: trait<@Bar>>() -> !lit.struct<@Thing<:trait<@Foo> [!kgen.para
 
 lit.struct.decl @Int register_passable {
   lit.struct.field value : index
-}
+} <transparentWrapper>
 
 lit.struct.decl @StaticTuple<size, ty: type> register_passable {
   lit.struct.field array : !pop.array<size, ty>
-}
+} <transparentWrapper>
 
 kgen.generator @type_values() {
   // CHECK: kgen.param.declare func_type: type = <[

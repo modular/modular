@@ -25,10 +25,12 @@ from std.collections.string._utf8 import (
     _count_utf8_continuation_bytes,
     _is_newline_char_utf8,
     _is_valid_utf8,
+    _validate_utf8,
     _utf8_first_byte_sequence_length,
     _is_utf8_continuation_byte,
     _is_utf8_start_byte,
 )
+from std.collections.string.error import UTF8Error
 from std.collections.string.format import _FormatUtils
 from std.collections.string.iterators import (
     BytesIter,
@@ -107,6 +109,7 @@ print(format_string.format("bats", 6))     # => bats: 6
 """
 
 
+@__transparent_wrapper
 struct StringSpan[origin: ImmOrigin](
     Boolable,
     ConvertibleToPython,
@@ -279,7 +282,9 @@ struct StringSpan[origin: ImmOrigin](
         """
         self._slice = unsafe_from_utf8.as_bytes()
 
-    def __init__(out self, *, from_utf8: ImmSpan[Byte, Self.origin]) raises:
+    def __init__(
+        out self, *, from_utf8: ImmSpan[Byte, Self.origin]
+    ) raises UTF8Error:
         """Construct a new `StringSpan` from a buffer containing UTF-8 encoded
         data.
 
@@ -287,12 +292,9 @@ struct StringSpan[origin: ImmOrigin](
             from_utf8: A span of bytes containing UTF-8 encoded data.
 
         Raises:
-            An exception is raised if the provided buffer byte values do not
-            form valid UTF-8 encoded codepoints.
+            `UTF8Error` if the bytes are not valid UTF-8.
         """
-        if not _is_valid_utf8(from_utf8.as_imm()):
-            raise Error("StringSpan: buffer is not valid UTF-8")
-
+        _validate_utf8(from_utf8.as_imm())
         self = Self(unsafe_from_utf8=from_utf8)
 
     @implicit
@@ -1280,8 +1282,8 @@ struct StringSpan[origin: ImmOrigin](
         assert_equal(next(iter), Byte(ord("a")))
         assert_equal(next(iter), Byte(ord("b")))
         assert_equal(next(iter), Byte(ord("c")))
-        with assert_raises():
-            _ = next(iter) # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = next(iter)
         ```
 
         Multi-byte UTF-8 sequences are yielded as individual bytes:
@@ -1318,8 +1320,8 @@ struct StringSpan[origin: ImmOrigin](
         assert_equal(iter.__next__(), Codepoint("a"))
         assert_equal(iter.__next__(), Codepoint("b"))
         assert_equal(iter.__next__(), Codepoint("c"))
-        with assert_raises():
-            _ = iter.__next__() # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = iter.__next__()
         ```
 
         `codepoints()` iterates over Unicode codepoints, and supports multibyte
@@ -1336,8 +1338,8 @@ struct StringSpan[origin: ImmOrigin](
         assert_equal(iter.__next__(), Codepoint("a"))
          # U+0301 Combining Acute Accent
         assert_equal(iter.__next__().to_u32(), 0x0301)
-        with assert_raises():
-            _ = iter.__next__() # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = iter.__next__()
         ```
         """
         return CodepointsIter(self)
@@ -2546,11 +2548,11 @@ def get_static_string[
 
 
 def _to_string_list[
-    O: ImmOrigin,
+    origin: ImmOrigin,
     T: Copyable,
     //,
     len_fn: def(T) thin -> Int,
-    unsafe_ptr_fn: def(T) thin -> Pointer[Byte, O],
+    unsafe_ptr_fn: def(T) thin -> Pointer[Byte, origin],
 ](items: List[T]) -> List[String]:
     var i_len = len(items)
 
@@ -2563,7 +2565,7 @@ def _to_string_list[
         out_list.append(
             String(
                 StringSpan(
-                    unsafe_from_utf8=Span[Byte, O](
+                    unsafe_from_utf8=Span[Byte, origin](
                         unsafe_ptr=og_ptr, length=og_len
                     )
                 )
@@ -2574,12 +2576,12 @@ def _to_string_list[
 
 @inline(.always)
 def _to_string_list[
-    O: ImmOrigin, //
-](items: List[StringSpan[O]]) -> List[String]:
+    origin: ImmOrigin, //
+](items: List[StringSpan[origin]]) -> List[String]:
     """Create a list of Strings **copying** the existing data.
 
     Parameters:
-        O: The origin of the data.
+        origin: The origin of the data.
 
     Args:
         items: The List of string spans.
@@ -2589,19 +2591,19 @@ def _to_string_list[
     """
 
     return _to_string_list[
-        lambda (v: StringSpan[O]) -> Int: v.byte_length(),
-        lambda (v: StringSpan[O]) -> Pointer[Byte, O]: v.unsafe_ptr(),
+        lambda (v: StringSpan[origin]) -> Int: v.byte_length(),
+        lambda (v: StringSpan[origin]) -> Pointer[Byte, origin]: v.unsafe_ptr(),
     ](items)
 
 
 @inline(.always)
 def _to_string_list[
-    O: ImmOrigin, //
-](items: List[Span[Byte, O]]) -> List[String]:
+    origin: ImmOrigin, //
+](items: List[Span[Byte, origin]]) -> List[String]:
     """Create a list of Strings **copying** the existing data.
 
     Parameters:
-        O: The origin of the data.
+        origin: The origin of the data.
 
     Args:
         items: The List of Bytes.
@@ -2611,8 +2613,8 @@ def _to_string_list[
     """
 
     return _to_string_list[
-        lambda (v: Span[Byte, O]) -> Int: len(v),
-        lambda (v: Span[Byte, O]) -> Pointer[Byte, O]: v.unsafe_ptr(),
+        lambda (v: Span[Byte, origin]) -> Int: len(v),
+        lambda (v: Span[Byte, origin]) -> Pointer[Byte, origin]: v.unsafe_ptr(),
     ](items)
 
 

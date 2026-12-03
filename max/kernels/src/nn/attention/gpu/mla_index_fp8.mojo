@@ -917,7 +917,11 @@ def _locate_row(
 
 
 struct _IndexerRowBound[
-    causal: Bool, kpool: Int, R: SparseIndexRemap, write_logical: Bool
+    causal: Bool,
+    kpool: Int,
+    R: SparseIndexRemap,
+    write_logical: Bool,
+    own_group: Bool = False,
 ](RowBound):
     """Each top-k row's live key count, computed in the top-k kernel itself.
 
@@ -925,6 +929,9 @@ struct _IndexerRowBound[
     guards, so the top-k reads exactly the slots the scorer wrote (it clamps
     the bound to the score stride itself). The row's batch entry, found on
     the way, also keys `R`'s remap of each selected position.
+
+    With `own_group` the bound excludes the pool the query's last visible
+    token falls in; see `indexer_key_bound`.
     """
 
     comptime device_type: AnyType = Self
@@ -990,7 +997,7 @@ struct _IndexerRowBound[
         )
         var seq_len = q_end - q_start
         return (
-            indexer_key_bound[Self.kpool](
+            indexer_key_bound[Self.kpool, Self.own_group](
                 cache_len + seq_len, seq_len, token - q_start, Int(Self.causal)
             ),
             Self.Sink(out_idxs, self.remap, batch_idx),
@@ -1205,6 +1212,7 @@ def mla_indexer_ragged_float8_paged[
     scores_dtype: DType = _SCORES_DTYPE,
     kpool: Int = 1,
     Topk: IndexerTopk = BlockSplitTopk[],
+    own_group: Bool = False,
 ](
     output_indices: MutTileTensor[.int32, oi_layout, _],
     q: ImmTileTensor[dtype, q_layout, _],
@@ -1235,6 +1243,8 @@ def mla_indexer_ragged_float8_paged[
         scores_dtype: Element type of the transient score matrix.
         kpool: Tokens per pooled cache row.
         Topk: The top-k over the score rows.
+        own_group: Whether the pool the query's last visible token falls in is
+            withheld from the candidates; see the overload taking `remap`.
 
     Args:
         output_indices: Dense `[total_seq_len, top_k]` top-k output.
@@ -1257,6 +1267,7 @@ def mla_indexer_ragged_float8_paged[
         kpool,
         write_logical=True,
         Topk=Topk,
+        own_group=own_group,
     ](
         output_indices,
         q,
@@ -1288,6 +1299,7 @@ def mla_indexer_ragged_float8_paged[
     kpool: Int = 1,
     write_logical: Bool = False,
     Topk: IndexerTopk = BlockSplitTopk[],
+    own_group: Bool = False,
 ](
     output_indices: MutTileTensor[.int32, oi_layout, _],
     q: ImmTileTensor[dtype, q_layout, _],
@@ -1334,6 +1346,13 @@ def mla_indexer_ragged_float8_paged[
             `False`). `False` leaves it untouched, so it may be empty, and
             requires a remap: the remap output is then the only one.
         Topk: The top-k over the score rows.
+        own_group: Whether the pool the query's last visible token falls in is
+            withheld from the candidates (defaults to `False`). A pooled
+            candidate is normally a pool whose last token the query sees, so a
+            query that is the last token of its group can pick its own pool.
+            With `own_group` the candidates are the pools strictly before the
+            query's own group, for a caller that appends the own group itself
+            (`kpool_expand_topk_kernel`'s `own_group`). Requires `kpool > 1`.
 
     Args:
         output_indices: Dense output tensor for top-k indices [total_seq_len, top_k].
@@ -1381,6 +1400,7 @@ def mla_indexer_ragged_float8_paged[
         kpool,
         write_logical,
         Topk=Topk,
+        own_group=own_group,
     ](
         output_indices,
         q,
@@ -2007,6 +2027,7 @@ def _mla_indexer_paged_impl[
     emit_scores: Bool = False,
     cp_size: Int = 1,
     cp_interleave: Int = 1,
+    own_group: Bool = False,
 ](
     output_indices: MutTileTensor[.int32, oi_layout, _],
     q: ImmTileTensor[dtype, q_layout, _],
@@ -2116,6 +2137,9 @@ def _mla_indexer_paged_impl[
     comptime assert (
         cp_size == 1 or emit_scores
     ), "a context-parallel indexer must emit scores for the group merge"
+    comptime assert not own_group or (
+        kpool > 1 and not emit_scores
+    ), "own_group withholds a pool, so it needs kpool > 1 and no score output"
 
     # A pooled cache comes in two shapes: one `depth`-wide row per pool, or
     # (GLM-5.3-Flash) one `depth / kpool`-wide row per token with each pool's
@@ -2421,7 +2445,7 @@ def _mla_indexer_paged_impl[
             )
         else:
             var row_bound = _IndexerRowBound[
-                use_causal_mask, kpool, R, write_logical
+                use_causal_mask, kpool, R, write_logical, own_group
             ](
                 input_row_offsets.unsafe_ptr().as_unsafe_any_origin(),
                 cache_lengths.unsafe_ptr().as_unsafe_any_origin(),

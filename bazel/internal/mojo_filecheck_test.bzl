@@ -71,7 +71,7 @@ def mojo_filecheck_test(
         fail("Only one of 'expect_crash' or 'expect_fail' can be True.")
 
     default_exec_properties = get_default_exec_properties(tags, target_compatible_with)
-    default_test_env = get_default_test_env(name, default_exec_properties | exec_properties)
+    default_test_env = get_default_test_env(name, default_exec_properties | exec_properties, target_compatible_with)
     sh_test(
         name = name,
         srcs = ["//bazel/internal:mojo-filecheck-test"],

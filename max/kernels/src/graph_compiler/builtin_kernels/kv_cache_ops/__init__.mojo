@@ -43,6 +43,7 @@ from nn.indexer_qk_quantize import (
     INDEX_HEAD_DIM,
     indexer_k_quantize_store,
     indexer_q_rope_quantize,
+    indexer_q_rope_weights_quantize,
     indexer_q_ssmax_rope_quantize,
 )
 from nn.kv_cache import (
@@ -1164,6 +1165,68 @@ struct Struct_indexer_q_rope_quantize_fp8:
             scale_out.to_tile_tensor[.float32](),
             q.to_tile_tensor[.bfloat16](),
             freqs_cis.to_tile_tensor[.bfloat16](),
+            input_row_offsets.to_tile_tensor[.uint32](),
+            start_pos.to_tile_tensor[.uint32](),
+            context,
+        )
+
+
+@extensibility.register("indexer.q.rope_weights_quantize.fp8")
+struct Struct_indexer_q_rope_weights_quantize_fp8:
+    """Registers `indexer.q.rope_weights_quantize.fp8`.
+
+    Rotates `rope_dim` columns of each head of a `[rows, heads, 128]` index
+    query (the trailing ones with `rope_tail`) in the RoPE table's dtype,
+    FP8-quantizes each head, and writes each head's scoring weight times its
+    scale, in one launch. The FP8 query may repeat the heads to a wider
+    scorer, whose extra heads take a zero weight. See
+    `nn.indexer_qk_quantize`.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        rope_dim: Int,
+        rope_tail: Bool,
+    ](
+        q_out: Some[Output & Tensor],
+        weights_out: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        head_weights: Some[Input & Tensor],
+        weight_scale: Float32,
+        freqs_cis: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        start_pos: Some[Input & Tensor],
+        context: DeviceContext,
+    ) raises:
+        comptime assert context.target.is_gpu(), "only valid on GPUs"
+        comptime assert conforms_to(type_of(q_out), TileTensorable)
+        comptime assert conforms_to(type_of(weights_out), TileTensorable)
+        comptime assert conforms_to(type_of(q), TileTensorable)
+        comptime assert conforms_to(type_of(head_weights), TileTensorable)
+        comptime assert conforms_to(type_of(freqs_cis), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(start_pos), TileTensorable)
+        comptime assert type_of(q_out).rank == 3
+        comptime assert type_of(weights_out).rank == 2
+        comptime assert type_of(q).rank == 3
+        comptime assert type_of(head_weights).rank == 2
+        comptime assert type_of(freqs_cis).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(start_pos).rank == 1
+        comptime assert type_of(q_out).dtype == DType.float8_e4m3fn
+        comptime assert type_of(weights_out).dtype == DType.float32
+        comptime assert type_of(q).dtype == DType.bfloat16
+        comptime assert type_of(head_weights).dtype == DType.bfloat16
+        comptime assert type_of(input_row_offsets).dtype == DType.uint32
+        comptime assert type_of(start_pos).dtype == DType.uint32
+        indexer_q_rope_weights_quantize[rope_dim, rope_tail](
+            q_out.to_tile_tensor[.float8_e4m3fn](),
+            weights_out.to_tile_tensor[.float32](),
+            q.to_tile_tensor[.bfloat16](),
+            head_weights.to_tile_tensor[.bfloat16](),
+            weight_scale,
+            freqs_cis.to_tile_tensor(),
             input_row_offsets.to_tile_tensor[.uint32](),
             start_pos.to_tile_tensor[.uint32](),
             context,

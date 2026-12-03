@@ -820,6 +820,21 @@ def _is_nemotron_h_dspark_pair(models: Mapping[str, MAXModelConfig]) -> bool:
     )
 
 
+def _is_glm_without_nextn(models: Mapping[str, MAXModelConfig]) -> bool:
+    """Whether the target is a GLM-5.x checkpoint with no NextN layer.
+
+    GLM-5.2 and later bake a NextN MTP layer into the target checkpoint.
+    GLM-5.1 shares their architecture name but has no layer to draft with.
+    """
+    target = models["main"].huggingface_config
+    return (
+        models.get("draft") is None
+        and bool(target.architectures)
+        and target.architectures[0] == "GlmMoeDsaForCausalLM"
+        and not getattr(target, "num_nextn_predict_layers", 0)
+    )
+
+
 def _require_dspark(speculative: SpeculativeConfig, draft_arch: str) -> None:
     """Refuses a DSpark draft under any method but ``dspark``.
 
@@ -854,6 +869,8 @@ def _apply_speculative_target_architecture(
     if _is_nemotron_h_dspark_pair(models):
         # The unified model would also pair this draft under a DFlash method.
         _require_dspark(speculative, "Qwen3DSparkModel")
+    if _is_glm_without_nextn(models):
+        return None
     spec_arch = _select_spec_decode_architecture(
         speculative, models, prefer_module_v3=prefer_module_v3
     )
@@ -884,21 +901,6 @@ def _apply_speculative_target_architecture(
             target_archs[0] = (
                 "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration"
             )
-    if target_archs[0] == "GlmMoeDsaForCausalLM":
-        # GLM-5.2 bakes a NextN MTP layer into the target checkpoint, so
-        # there is no separate draft model. GLM-5.1 shares the arch name
-        # but has no MTP layer; only override when MTP weights exist.
-        has_mtp = (
-            getattr(
-                models["main"].huggingface_config,
-                "num_nextn_predict_layers",
-                0,
-            )
-            or 0
-        ) > 0
-        if models.get("draft") is None and has_mtp:
-            target_archs[0] = "UnifiedMTPGlmMoeDsaForCausalLM"
-
     # The legacy branches above rewrote the name in place; there is no
     # unified architecture to hand back.
     return None

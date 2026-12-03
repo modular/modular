@@ -28,7 +28,6 @@ from std.ffi import (
 
 from std.memory import (
     ImmPointer,
-    MutOpaquePointer,
     MutPointer,
     OpaquePointer,
     Pointer,
@@ -857,118 +856,32 @@ struct RawDriver(Movable):
                 ),
             )
 
-    def function_occupancy_max_active_blocks(
-        self,
-        context: ContextHandle,
-        func: FunctionHandle,
-        block_size: Int32,
-        dynamic_shared_memory_bytes: UInt64,
-    ) raises HALError -> Int32:
-        var num_blocks = MaybeUninit[Int32]()
-        var status = self._raw.base.function_occupancy_max_active_blocks.get()(
+    def get_optional_function_property[
+        name: StringLiteral, T: TrivialRegisterPassable
+    ](
+        self, context: ContextHandle, function: FunctionHandle
+    ) raises HALError -> OptionalReg[T]:
+        """Queries a property of a loaded function, returning None when the
+        plugin does not expose it (`UNKNOWN_PROPERTY_NAME`). Any other failure
+        raises."""
+        var value = MaybeUninit[T]()
+        var status = self._raw.base.function_property.get()(
             context,
-            func,
-            block_size,
-            dynamic_shared_memory_bytes,
-            OutParam[Int32](to=num_blocks),
+            function,
+            name.as_c_string_span(),
+            OutParam[T](to=value).unsafe_bitcast[NoneType](),
         )
+        if status == STATUS_UNKNOWN_PROPERTY_NAME:
+            return OptionalReg[T]()
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
             raise HALError(
                 err.status,
                 message=String(
-                    t"failed to query function occupancy: {err.message}"
+                    t"failed to get function property '{name}': {err.message}"
                 ),
             )
-        return num_blocks.unsafe_assume_init()
-
-    def tensor_map_encode_tiled(
-        self,
-        context: ContextHandle,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        box_dim: Pointer[mut=False, UInt32, _],
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes a tiled TMA descriptor into `tensor_map` (128 host bytes)."""
-        var status = self._raw.base.tensor_map_encode_tiled.get()(
-            context,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            box_dim,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
-        if status != STATUS_SUCCESS:
-            var err = self.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(
-                    t"failed to encode tiled tensor map: {err.message}"
-                ),
-            )
-
-    def tensor_map_encode_im2col(
-        self,
-        context: ContextHandle,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        pixel_box_lower_corner: Pointer[mut=False, Int32, _],
-        pixel_box_upper_corner: Pointer[mut=False, Int32, _],
-        channels_per_pixel: Int32,
-        pixels_per_column: Int32,
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes an im2col TMA descriptor into `tensor_map`."""
-        var status = self._raw.base.tensor_map_encode_im2col.get()(
-            context,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            pixel_box_lower_corner,
-            pixel_box_upper_corner,
-            channels_per_pixel,
-            pixels_per_column,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
-        if status != STATUS_SUCCESS:
-            var err = self.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(
-                    t"failed to encode im2col tensor map: {err.message}"
-                ),
-            )
+        return OptionalReg[T](value.unsafe_assume_init())
 
     def unload_function(
         self,

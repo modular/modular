@@ -251,14 +251,46 @@ def allreduce_sum(
     a 2x2 mesh, ``mesh_axis=(0, 1)`` gives all 4 devices the sum of all 4
     inputs.
 
+    A matmul that contracts a sharded axis leaves a partial sum on each
+    device. Sum the partial results:
+
+    .. code-block:: python
+
+        from max import functional as F
+        from max.driver import CPU
+        from max.dtype import DType
+        from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
+
+        # Two slots on the same CPU stand in for two devices.
+        mesh = DeviceMesh(
+            devices=(CPU(), CPU()), mesh_shape=(2,), axis_names=("tp",)
+        )
+        cols = DeviceMapping(mesh, (Sharded(1),))
+        rows = DeviceMapping(mesh, (Sharded(0),))
+        a = F.ones([4, 8], dtype=DType.float32, device=cols)
+        b = F.ones([8, 2], dtype=DType.float32, device=rows)
+        partial = F.matmul(a, b)
+        # partial.placements is (Partial(),): every element is 4.0 per device.
+        total = F.allreduce_sum(partial)
+        # total.placements is (Replicated(),): every element is 8.0.
+
+    .. invisible-code-block: python
+
+        import numpy as np
+        from max.tensor.sharding import Partial, Replicated
+
+        assert partial.placements == (Partial(),)
+        assert total.placements == (Replicated(),)
+        np.testing.assert_allclose(total.to_numpy(), np.full((4, 2), 8.0))
+
     Args:
         t: The input distributed tensor.
         mesh_axis: The mesh axis or axes along which to reduce, by index or
             name. Defaults to ``0``.
 
     Returns:
-        A tensor with the same per-device values everywhere along
-        ``mesh_axis``.
+        A tensor replicated along ``mesh_axis``: each device on that axis
+        holds the sum of the input shards along it.
     """
     axes = _mesh_axes(t.mesh, mesh_axis)
     with ensure_context():
@@ -474,14 +506,25 @@ def all_to_all(
 
 
 def distributed_broadcast(t: Tensor, mesh: DeviceMesh) -> Tensor:
-    """Replicates a non-distributed tensor onto every device with one collective.
+    """Returns a copy of a single-device tensor on every device of a mesh.
+
+    On a mesh of distinct GPUs, one ``distributed_broadcast`` collective
+    sends the tensor to every device. On any other mesh, such as one with a
+    CPU, it calls :func:`transfer_to` with a replicated mapping. It also
+    calls :func:`transfer_to` when the current realization context holds no
+    signal buffer for some device on the mesh.
 
     Args:
-        t: A non-distributed source tensor.
+        t: The single-device source tensor.
         mesh: The device mesh to replicate onto.
 
     Returns:
-        A distributed tensor with :class:`Replicated` placement on every axis.
+        A distributed tensor with
+        :class:`~max.tensor.sharding.Replicated` placement on every mesh
+        axis.
+
+    Raises:
+        RuntimeError: If ``t`` is already a distributed tensor.
     """
     if t.is_distributed:
         raise RuntimeError(
@@ -1338,14 +1381,56 @@ def _keep_first_group(copies: list[Tensor]) -> list[TensorValue]:
 def transfer_to(
     t: Tensor, target: Device | DeviceMapping | DeviceRef
 ) -> Tensor:
-    """Moves a tensor to a target device or device mapping.
+    """Returns a tensor on a target device, or on a mesh with new placements.
 
-    Handles every kind of placement transition: single-device transfers,
-    scattering an unsharded tensor onto a mesh, redistributing across
-    placements on the same mesh, and moving across meshes. Between two
-    meshes of the same shape, each shard moves to the device at the same
-    position; between meshes of different shapes, the tensor is gathered
-    first.
+    :meth:`Tensor.to() <max.tensor.Tensor.to>` calls this function. Use it
+    to move a tensor onto a mesh, to change a distributed tensor's
+    placements before an op that needs them, or to gather a distributed
+    tensor onto one device. Split a CPU tensor's rows over a two-device
+    mesh:
+
+    .. code-block:: python
+
+        from max import functional as F
+        from max.driver import CPU
+        from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
+
+        # Two slots on the same CPU stand in for two devices.
+        mesh = DeviceMesh(
+            devices=(CPU(), CPU()), mesh_shape=(2,), axis_names=("tp",)
+        )
+        x = F.ones([4, 2], device=CPU())
+        y = F.transfer_to(x, DeviceMapping(mesh, (Sharded(0),)))
+        # y.placements is (Sharded(axis=0),): each device holds 2 rows.
+
+    .. invisible-code-block: python
+
+        assert y.placements == (Sharded(0),)
+        assert [int(s.shape[0]) for s in y.local_shards] == [2, 2]
+
+    On one mesh, ``transfer_to()`` picks a collective for each mesh axis
+    whose placement changes:
+
+    - :class:`~max.tensor.sharding.Partial` to
+      :class:`~max.tensor.sharding.Sharded` runs :func:`reduce_scatter`,
+      and :class:`~max.tensor.sharding.Partial` to
+      :class:`~max.tensor.sharding.Replicated` runs :func:`allreduce_sum`.
+    - :class:`~max.tensor.sharding.Sharded` to
+      :class:`~max.tensor.sharding.Replicated` runs :func:`allgather`.
+    - :class:`~max.tensor.sharding.Sharded` along one tensor axis to
+      :class:`~max.tensor.sharding.Sharded` along another runs
+      :func:`all_to_all` when every shard has the same static shape and the
+      new axis divides evenly. Otherwise it gathers, then slices.
+    - :class:`~max.tensor.sharding.Replicated` to
+      :class:`~max.tensor.sharding.Sharded` slices each device's copy, with
+      no communication.
+    - :class:`~max.tensor.sharding.Replicated` to
+      :class:`~max.tensor.sharding.Partial` sets every copy except the first
+      to zero, so the copies sum to the original tensor.
+
+    Between two meshes of the same shape, each shard moves to the device at
+    the same position. Between meshes of different shapes, the tensor is
+    gathered first.
 
     A tensor axis split over several mesh axes is one balanced split over
     every device they span, in row-major order. For example, on a 2x2 mesh,
@@ -1356,12 +1441,14 @@ def transfer_to(
 
     Args:
         t: The source tensor, distributed or single-device.
-        target: A :class:`~max.driver.Device` to move to a single device,
-            or a :class:`~max.tensor.sharding.DeviceMapping`
-            describing the target mesh and placement.
+        target: A :class:`~max.driver.Device` or
+            :class:`~max.graph.DeviceRef` to move to a single device, or a
+            :class:`~max.tensor.sharding.DeviceMapping` describing the
+            target mesh and placements.
 
     Returns:
-        A tensor with the requested placement on the target device or mesh.
+        A tensor with the requested placements on the target device or
+        mesh. When ``t`` already has the target mapping, returns ``t``.
 
     Raises:
         ShardingError: If the move would change an

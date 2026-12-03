@@ -12,10 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Row-based row-wise reductions (free-form body layer).
 
-Pure-reduction entry points (`reduce_argmax` / `reduce_argmin` /
-`reduce_min_and_max`) built on the `algorithm.rowwise` scaffolder and the
-`builtin_kernels.monoids` monoid library. Each authors one free-form body — a
-single reduce phase plus a per-row `emit` — and runs on both CPU and GPU.
+Pure-reduction entry points (`reduce_argmax` / `reduce_argmin`) built on the
+`algorithm.rowwise` scaffolder and the `builtin_kernels.monoids` monoid
+library. Each authors one free-form body — a single reduce phase plus a
+per-row `emit` — and runs on both CPU and GPU.
 """
 
 from std.math import inf, log
@@ -29,40 +29,9 @@ from algorithm.rowwise_types import at_axis
 from builtin_kernels.monoids import (
     ArgMax,
     ArgMin,
-    MinMax,
     TopTokenLogit,
     TopTokenPieces,
 )
-
-
-@inline(.always)
-def _in_range_indices[
-    width: Int
-](indices: SIMD[.int64, width]) -> SIMD[.int64, width]:
-    """Folds the `Int64.max` identity index to 0 in every lane.
-
-    `ArgMax`/`ArgMin` finalize through `_in_range_index` in the tiers whose
-    `rowwise.pjoin` runs the monoid's `join_parallel` (warp, block, split-K).
-    The tiled and serial tiers skip that join by design -- one thread owns
-    each output lane, and `join_parallel` would reset the per-lane
-    accumulators -- so a lane that never saw a winner (an empty reduce axis,
-    an all-NaN row, or a row of pure identity values) would emit the identity
-    as a tensor value, and a downstream `gather` on `2**63-1` is an
-    out-of-bounds device access (see `monoids._in_range_index`). Clamping at
-    the emit site covers every tier.
-
-    Parameters:
-        width: Number of lanes in the emitted index vector.
-
-    Args:
-        indices: The per-lane winning axis indices.
-
-    Returns:
-        `indices` with every identity lane replaced by 0.
-    """
-    return indices.eq(SIMD[.int64, width](Int64.max)).select(
-        SIMD[.int64, width](0), indices
-    )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -93,7 +62,7 @@ def reduce_argmin[
     `ArgMin` phase (native dtype, lower index wins ties) plus a per-row
     `emit` of the int64 index."""
     comptime simd_width = rowwise.pick_simd_width[
-        ArgMin[dtype, 1], context.T.target, 64, dtype
+        ArgMin[dtype, W=1], context.T.target, 64, dtype
     ]()
     comptime assert (
         0 <= reduce_dim < input_shape.rank
@@ -134,7 +103,7 @@ def reduce_argmin[
         ) {} -> SIMD[dtype, width]:
             return tile
 
-        var indices = row.reduce[ArgMin[dtype, params.simd_width]](
+        var indices = row.reduce[ArgMin[dtype, W=params.simd_width]](
             val, load
         ).acc_indices
 
@@ -145,7 +114,7 @@ def reduce_argmin[
         ) {var indices, var output_fn}:
             output_fn[params.emit_tile_width](
                 oc,
-                _in_range_indices(indices.slice[params.emit_tile_width]()),
+                indices.slice[params.emit_tile_width](),
             )
 
         # `indices`/`output_fn` ride `write`'s capture list into `emit`.
@@ -154,6 +123,7 @@ def reduce_argmin[
     rowwise.launch[
         axis=reduce_dim,
         simd_width=simd_width,
+        computationally_expensive=True,
         num_phases=1,
         name=op_name,
     ](body, input_shape, context)
@@ -178,7 +148,7 @@ def reduce_argmax[
     context: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
     comptime simd_width = rowwise.pick_simd_width[
-        ArgMax[dtype, 1], context.T.target, 64, dtype
+        ArgMax[dtype, W=1], context.T.target, 64, dtype
     ]()
     comptime assert (
         0 <= reduce_dim < input_shape.rank
@@ -219,7 +189,7 @@ def reduce_argmax[
         ) {} -> SIMD[dtype, width]:
             return tile
 
-        var indices = row.reduce[ArgMax[dtype, params.simd_width]](
+        var indices = row.reduce[ArgMax[dtype, W=params.simd_width]](
             val, load
         ).acc_indices
 
@@ -230,7 +200,7 @@ def reduce_argmax[
         ) {var indices, var output_fn}:
             output_fn[params.emit_tile_width](
                 oc,
-                _in_range_indices(indices.slice[params.emit_tile_width]()),
+                indices.slice[params.emit_tile_width](),
             )
 
         # `indices`/`output_fn` ride `write`'s capture list into `emit`.
@@ -239,107 +209,7 @@ def reduce_argmax[
     rowwise.launch[
         axis=reduce_dim,
         simd_width=simd_width,
-        num_phases=1,
-        name=op_name,
-    ](body, input_shape, context)
-
-
-# ===----------------------------------------------------------------------=== #
-# Row-based fused min-and-max: one axis walk, two outputs via the
-# MinMax monoid (min_acc / max_acc).
-# ===----------------------------------------------------------------------=== #
-
-
-def reduce_min_and_max[
-    dtype: DType,
-    InputFn: ImplicitlyCopyable
-    & RegisterPassable
-    & (def[width: Int, alignment: Int](Coord) -> SIMD[dtype, width]),
-    OutputMinFn: ImplicitlyCopyable
-    & RegisterPassable
-    & (def[width: SIMDLength](Coord, SIMD[dtype, width]) -> None),
-    OutputMaxFn: ImplicitlyCopyable
-    & RegisterPassable
-    & (def[width: SIMDLength](Coord, SIMD[dtype, width]) -> None),
-    /,
-    *,
-    reduce_dim: Int,
-    name: StaticString = "reduce_min_and_max",
-](
-    input_fn: InputFn,
-    output_min_fn: OutputMinFn,
-    output_max_fn: OutputMaxFn,
-    input_shape: Coord,
-    context: DeviceContext.Optional = DeviceContext.NoneValue,
-) raises:
-    """Computes min and max in one axis walk (`MinMax` monoid), two
-    outputs."""
-    comptime simd_width = rowwise.pick_simd_width[
-        MinMax[dtype, 1], context.T.target, 64, dtype
-    ]()
-    comptime assert (
-        0 <= reduce_dim < input_shape.rank
-    ), "reduce_dim must index input_shape"
-    comptime assert input_shape.is_flat, "input_shape must be flat"
-    comptime op_name = name if name != "" else "reduce_min_and_max"
-    var axis_size = Int(input_shape[reduce_dim])
-
-    @inline(.always)
-    def body[
-        params: rowwise.ContextParams
-    ](row_coords: Coord, mut ctx: rowwise.Context[params]) {
-        var axis_size, var input_fn, var output_min_fn, var output_max_fn
-    }:
-        comptime rank = row_coords.rank
-
-        # Load: fuses the caller's input closure into the row's primary load.
-        @inline(.always)
-        def load[
-            width: Int, alignment: Int
-        ](idx: DynamicCoord[DType.int, rank]) {var input_fn} -> SIMD[
-            dtype, width
-        ]:
-            return input_fn[width, alignment](idx)
-
-        # Prepare Row: build the row view over the axis size (always
-        # dynamic here — these entry points take no static_cols param).
-        var row = rowwise.Row[
-            params, dtype, dtype, reduce_dim, rank, keep_tile=False
-        ](row_coords, Int(axis_size), ctx, load)
-
-        # Reduce: min and max in one pass via the MinMax monoid.
-        @inline(.always)
-        def val[
-            width: Int
-        ](
-            tile: SIMD[dtype, width], idx: DynamicCoord[DType.int, rank]
-        ) {} -> SIMD[dtype, width]:
-            return tile
-
-        var stats = row.reduce[MinMax[dtype, params.simd_width]](val, load)
-        var mn = stats.min_acc
-        var mx = stats.max_acc
-
-        # Emit: per-row output — both the min and the max.
-        @inline(.always)
-        def write(
-            oc: DynamicCoord[DType.int, rank],
-        ) {var mn, var mx, var output_min_fn, var output_max_fn,}:
-            output_min_fn[params.emit_tile_width](
-                oc,
-                mn.slice[params.emit_tile_width](),
-            )
-            output_max_fn[params.emit_tile_width](
-                oc,
-                mx.slice[params.emit_tile_width](),
-            )
-
-        # `mn`/`mx`/`output_min_fn`/`output_max_fn` ride into `emit`.
-        row.emit(write)
-
-    rowwise.launch[
-        axis=reduce_dim,
-        simd_width=simd_width,
+        computationally_expensive=True,
         num_phases=1,
         name=op_name,
     ](body, input_shape, context)

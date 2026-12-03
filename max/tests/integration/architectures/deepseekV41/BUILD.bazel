@@ -329,6 +329,38 @@ modular_py_test(
     ],
 )
 
+# The vision_preprocess graph max export ships: its outputs are the
+# encoder's inputs for one image, bit for bit what MAX serve packs (the RoPE
+# tables are the correctly rounded ones Mach's registry preprocessing pins),
+# and the span codes read the rows the old span gather did. CPU only.
+modular_py_test(
+    name = "test_vision_preprocess",
+    size = "medium",
+    srcs = ["test_vision_preprocess.py"],
+    data = ["//max/tests/integration/architectures/deepseekV41/testdata"],
+    env = {
+        "PIPELINES_TESTDATA": "max/tests/integration/architectures/deepseekV41/testdata",
+    },
+    imports = ["."],
+    deps = [
+        ":abi_contract",
+        ":vision_fixtures",
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/lib",
+        "//max/tests/integration/test_common:vision_preprocess_parity",
+        requirement("numpy"),
+        requirement("pillow"),
+    ],
+)
+
 # The image path's own checks: the encoder declares the checkpoint's vision
 # tensors, and the host inputs, launches, masks and spans. Only this model's
 # code can break them, so CI does not run them (idiomatic bring-up rule 3);

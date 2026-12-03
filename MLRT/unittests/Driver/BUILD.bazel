@@ -1571,6 +1571,7 @@ modular_cc_test(
         "//MLRT:Driver/CAPI",
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
 )

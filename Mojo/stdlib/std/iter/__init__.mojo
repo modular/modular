@@ -263,6 +263,102 @@ trait Iterator(Deinitable, Movable):
             pass
         return n
 
+    def fold[
+        E: AnyType, //, Accumulator: Movable
+    ](
+        var self,
+        var initial: Accumulator,
+        folder: Some[
+            def(var Accumulator, var Self.Element) raises E -> Accumulator
+        ],
+    ) raises E -> Accumulator:
+        """Combines the elements into one value, starting from `initial`.
+
+        Consumes the iterator. Calls `folder(accumulator, element)` once per
+        element, in order, and uses each result as the accumulator for the
+        next call. If `folder` raises, `fold()` stops and propagates the
+        error. If `folder` doesn't raise, neither does `fold()`.
+
+        Parameters:
+            E: The type of error that `folder` raises, inferred from
+                `folder`.
+            Accumulator: The type of the accumulated value.
+
+        Args:
+            initial: The starting value of the accumulator.
+            folder: The function that combines the accumulator with the next
+                element and returns the new accumulator.
+
+        Returns:
+            The final accumulator, or `initial` if the iterator is empty.
+
+        Raises:
+            E: If `folder` raises for any element.
+
+        Examples:
+
+        ```mojo
+        var nums = [1, 2, 3, 4]
+        var product = iter(nums).fold(1, Int.__mul__)
+        print(product)  # 24
+        ```
+        """
+        var acc = initial^
+        while True:
+            var element: Self.Element
+            try:
+                element = self.__next__()
+            except StopIteration:
+                return acc^
+            acc = folder(acc^, element^)
+
+    def reduce[
+        E: AnyType, //
+    ](
+        var self,
+        reducer: Some[
+            def(var Self.Element, var Self.Element) raises E -> Self.Element
+        ],
+    ) raises E -> Optional[Self.Element]:
+        """Combines the elements into one value, starting from the first one.
+
+        Consumes the iterator. Behaves like `fold()` with the first element
+        as the initial accumulator. If `reducer` raises, `reduce()` stops and
+        propagates the error. If `reducer` doesn't raise, neither does
+        `reduce()`.
+
+        Parameters:
+            E: The type of error that `reducer` raises, inferred from
+                `reducer`.
+
+        Args:
+            reducer: The function that combines the accumulator with the next
+                element and returns the new accumulator.
+
+        Returns:
+            The final accumulator, or `None` if the iterator is empty.
+
+        Raises:
+            E: If `reducer` raises for any element.
+
+        Examples:
+
+        ```mojo
+        var nums = [3, 1, 4, 1, 5]
+        var largest = iter(nums).reduce(
+            lambda (a: Int, b: Int) -> Int: max(a, b)
+        )
+        if case .Some(value) = largest:
+            print(value)  # 5
+        ```
+        """
+        var first: Self.Element
+        try:
+            first = self.__next__()
+        except StopIteration:
+            return None
+        return self^.fold(first^, reducer)
+
 
 @inline(.always)
 def iter(
@@ -1158,14 +1254,14 @@ def chain[
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _map_iterable_iterator[origin: Origin, T: Iterable] = T.IteratorType[
+comptime _MapIterableIterator[origin: Origin, T: Iterable] = T.IteratorType[
     origin
 ]
 comptime _iterable_to_iterator[origin: Origin, *Ts: Iterable] = TypeList[
     Trait=Iterable, Ts.values
-]().map[_map_iterable_iterator[origin, ...]]()
+]().map[_MapIterableIterator[origin, ...]]()
 
-comptime _map_iterable_owned_iterator[T: IterableOwned] = T.IteratorOwnedType
+comptime _MapIterableOwnedIterator[T: IterableOwned] = T.IteratorOwnedType
 comptime _iterable_owned_to_iterator[*Ts: IterableOwned] = TypeList[
     Trait=IterableOwned, Ts.values
-]().map[_map_iterable_owned_iterator]()
+]().map[_MapIterableOwnedIterator]()

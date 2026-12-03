@@ -54,6 +54,20 @@ modular_cc_binary(
     ],
 )
 
+# Header only, with no gtest of its own: its users link either LLVM's gtest or
+# `@googletest`, and two copies in one binary break gtest's registries. That
+# is also why clang-tidy cannot compile the header by itself.
+modular_cc_library(
+    name = "HALSymbolGroup",
+    testonly = True,
+    hdrs = ["test/HALSymbolGroup.h"],
+    tags = ["no-clang-tidy-headers"],
+    visibility = [
+        "//MLRT:__subpackages__",
+        "//plugins:__subpackages__",
+    ],
+)
+
 modular_cc_library(
     name = "DriverPluginTests",
     testonly = True,
@@ -65,6 +79,7 @@ modular_cc_library(
         "//plugins:__subpackages__",
     ],
     deps = [
+        ":HALSymbolGroup",
         "//SDK:HAL",
         "@llvm-project//third-party/unittest:gtest",
     ],
@@ -143,6 +158,7 @@ modular_cc_test(
     tags = ["gpu"],
     visibility = ["//visibility:private"],
     deps = [
+        ":HALSymbolGroup",
         "//SDK:HAL",
         "@llvm-project//llvm:Support",
     ],
@@ -163,7 +179,6 @@ modular_cc_binary(
     linkstatic = False,
     visibility = ["//visibility:public"],
     deps = [
-        ":NoTensorMap",
         ":Support",
         "//SDK:HAL",
         "@dlpack",
@@ -318,7 +333,6 @@ modular_cc_binary(
     linkstatic = False,
     visibility = ["//visibility:public"],
     deps = [
-        ":NoTensorMap",
         ":Support",
         "//AsyncRT:Runtime",
         "//SDK:HAL",
@@ -411,10 +425,7 @@ modular_cc_test(
 
 modular_cc_library(
     name = "Support",
-    srcs = glob(
-        ["lib/Support/*.cpp"],
-        exclude = ["lib/Support/NoTensorMap.cpp"],
-    ),
+    srcs = glob(["lib/Support/*.cpp"]),
     hdrs = glob(["lib/Support/*.h"]),
     textual_hdrs = glob(["lib/Support/*.inc"]),
     visibility = ["//visibility:public"],
@@ -422,16 +433,6 @@ modular_cc_library(
         "//SDK:HAL",
         "@llvm-project//llvm:Support",
     ],
-)
-
-# The TMA descriptor encoders for a plugin without a TMA engine. Nothing in the
-# plugin calls them, so `alwayslink` keeps them in its exports.
-modular_cc_library(
-    name = "NoTensorMap",
-    srcs = ["lib/Support/NoTensorMap.cpp"],
-    visibility = ["//visibility:public"],
-    deps = ["//SDK:HAL"],
-    alwayslink = True,
 )
 
 modular_cc_test(

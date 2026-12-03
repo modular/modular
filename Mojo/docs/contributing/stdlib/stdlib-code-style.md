@@ -382,6 +382,39 @@ var n = opt.value() if opt else 0 # 🔴 Avoid
 var n = opt.or_else(0)            # 🟢 Preferred
 ```
 
+### Errors
+
+#### ℹ️ Raise a typed error from a library API, not `Error`
+
+Declare every raising library API with the error type it raises, for example
+`raises ParseError`. A plain `raises` raises `Error`, which carries only a
+message. A caller can't tell one failure from another without parsing that
+message, and a test can only match on its text.
+
+A typed error lets a caller handle each failure by its type and fields, and
+lets a test check it with `assert_raises[T]()` or `assert_raises(error=...)`
+(see [Testing](#testing)).
+
+Use plain `raises` only at the top level of a program, such as
+`def main() raises` and test functions.
+
+```mojo
+# 🔴 Avoid
+def parse_int(s: StringSlice) raises -> Int:
+    ...
+    raise Error(t"invalid digit at position {i}")
+
+# 🟢 Prefer
+@fieldwise_init
+struct ParseError(Copyable, Equatable, Writable):
+    var position: Int
+
+
+def parse_int(s: StringSlice) raises ParseError -> Int:
+    ...
+    raise ParseError(position=i)
+```
+
 ### Import statements
 
 - Explicitly import entities used (functions, structs, `comptime`
@@ -433,6 +466,29 @@ def binary_search(items: List[Int], target: Int) -> Int:
 
     debug_assert(is_sorted, "`binary_search` requires sorted input")
     ...
+```
+
+### Unsafe code
+
+#### ℹ️ Explain `unsafe_` calls with a `# SAFETY:` comment
+
+A function or method whose name starts with `unsafe_`, such as
+`unsafe_assume_init()`, `unsafe_load()`, or `unsafe_bitcast()`, skips a check
+and relies on a precondition that the compiler can't verify. Each time you call
+one, write a `# SAFETY:` comment above the call that explains why the
+precondition holds at that call site. One comment can cover several consecutive
+calls when the same facts make all of them safe.
+
+State the facts that make the call safe, not what the function does. If you
+can't state them, use a safe API instead.
+
+```mojo
+# 🔴 Avoid
+self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+# 🟢 Prefer
+# SAFETY: Every field is an integer, so all-zero bytes are a valid value.
+self = MaybeUninit[Self].zeroed().unsafe_assume_init()
 ```
 
 ### Target-specific code
@@ -510,6 +566,44 @@ def test_sort() raises:
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
 ```
+
+#### ℹ️ Check the type of a raised error, not its message
+
+Test a raising API with the typed `assert_raises` overloads:
+
+- `assert_raises[T]()` passes only when the block raises an error of type `T`.
+  Use it when the type alone identifies the failure, as with `StopIteration`
+  or `DictKeyError[K]`.
+- `assert_raises(error=...)` also checks that the raised error equals an
+  expected value. Use it when the error type is `Equatable` and its fields
+  identify the failure.
+
+Avoid `assert_raises(contains=...)`. A message match breaks when someone
+rewords the message, and it passes when a different failure produces matching
+text. Avoid a bare `assert_raises()` for the same reason: it passes on any
+error, including one from an unrelated bug.
+
+```mojo
+# 🔴 Avoid
+with assert_raises(contains="DictKeyError"):
+    _ = d["missing"]
+
+# 🟢 Prefer
+with assert_raises[DictKeyError[String]]():
+    _ = d["missing"]
+```
+
+```mojo
+def test_parse_int_rejects_letters() raises:
+    # 🟢 Prefer: the error's fields identify the failure.
+    with assert_raises(error=ParseError(position=2)):
+        _ = parse_int("12x")
+```
+
+The typed overloads match the block's static error type, so they never match
+an `Error` from a plain `raises` function. When the API under test raises
+`Error`, give it a typed error (see [Errors](#errors)) instead of matching on
+its message.
 
 #### Performance tests and benchmarks
 

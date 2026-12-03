@@ -110,11 +110,16 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
         ".gemma4_modulev3.spec_adapters"
     ),
     "Glm5NextForConditionalGeneration_ModuleV3": ".glm5_next.spec_adapters",
-    "GlmMoeDsaForCausalLM_ModuleV3": ".glm5_1_modulev3.spec_adapters",
+    "GlmMoeDsaForCausalLM": ".glm5_1_modulev3.spec_adapters",
     "GraniteForCausalLM": ".llama3.spec_adapters",
     "HYV4ForCausalLM": ".hy_v4.spec_adapters",
     "HYV4ForCausalLM_ModuleV3": ".hy_v4.spec_adapters",
     "HYV4VLForConditionalGeneration_ModuleV3": ".hy_v4.vl_spec_adapters",
+    # DFly is Hy4-flash's one method, and its drafter's package holds the
+    # call, since that package depends on the target's.
+    "HYV4FlashForConditionalGeneration_ModuleV3": (
+        ".dfly_hy_v4_flash.spec_adapters"
+    ),
     "Inkling2ForConditionalGeneration_ModuleV3": ".inkling2.spec_adapters",
     "InklingForConditionalGeneration": ".inkling.spec_adapters",
     "KimiK25ForConditionalGeneration": ".kimik2_5.spec_adapters",

@@ -23,6 +23,7 @@
 #include "MLRT/Driver/CAPI/DriverCAPI.h"
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 
 #include "CAPITestHelpers.h"
 
@@ -3009,6 +3010,49 @@ TEST(DriverCApi, ReservedBufferCommitsAndDecommitsInPlace) {
   EXPECT_EQ(back, source);
 
   ASSERT_EQ(M_DriverBufferDecommit(reserved.get(), gran, gran), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverBufferCommittedSize(reserved.get(), &value), M_DRIVER_OK);
+  EXPECT_EQ(value, gran);
+}
+
+// Reserved buffers commit in the memory manager's arena page, not the
+// device's minimum mapping granularity, so a large pool stays within the
+// process's mapping limit.
+TEST(DriverCApi, ReservedBuffersCommitInArenaPages) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "no accelerator on this host";
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK);
+  uint64_t gran = 0, headroom = 0;
+  if (M_DriverDeviceAllocatorHeadroom(device.get(), &headroom) ==
+      M_DRIVER_NOT_SUPPORTED)
+    GTEST_SKIP() << "the memory manager cannot hand memory back: "
+                 << lastError();
+  ASSERT_EQ(M_DriverDeviceCommitGranularity(device.get(), &gran), M_DRIVER_OK);
+
+  ErrorOr<DeviceContextRef> ctx =
+      DeviceContext::getOrCreate(M::Driver::Device::gpuAPI, 0);
+  ASSERT_FALSE(ctx.isError()) << ctx.getError();
+  ErrorOr<size_t> minGran = (*ctx)->device().vmmGranularity();
+  ASSERT_FALSE(minGran.isError()) << minGran.getError();
+  const size_t page = (*ctx)->device().memoryManager().vmmPageSize();
+  if (page <= *minGran)
+    GTEST_SKIP() << "the arena page is no larger than the mapping granularity";
+  EXPECT_EQ(gran, (page + *minGran - 1) / *minGran * *minGran);
+
+  // A reservation rounds up to a whole arena page, and a commit smaller than
+  // one is refused.
+  BufferHandle reserved;
+  ASSERT_EQ(
+      M_DriverBufferCreateReserved(device.get(), *minGran, reserved.receive()),
+      M_DRIVER_OK)
+      << lastError();
+  uint64_t value = 0;
+  ASSERT_EQ(M_DriverBufferByteSize(reserved.get(), &value), M_DRIVER_OK);
+  EXPECT_EQ(value, gran);
+  EXPECT_EQ(M_DriverBufferCommit(reserved.get(), 0, *minGran),
+            M_DRIVER_INVALID_ARGUMENT);
+  ASSERT_EQ(M_DriverBufferCommit(reserved.get(), 0, gran), M_DRIVER_OK)
       << lastError();
   ASSERT_EQ(M_DriverBufferCommittedSize(reserved.get(), &value), M_DRIVER_OK);
   EXPECT_EQ(value, gran);

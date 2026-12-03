@@ -23,8 +23,11 @@ from std.os import abort
 from std.sys import is_gpu, size_of
 from std.utils import Variant
 
-from max._driver.max_license.hal import Buffer, get_device_spec
-from max._driver.max_license.hal.extensions.traits import SupportsHostPointerV1
+from max._driver.max_license.hal import Buffer
+from max._driver.max_license.hal.extensions.traits import (
+    SupportsHostPointerV1,
+    SupportsTensorMapV1,
+)
 from max.gpu.host._driver_handles import (
     _DeviceBufferPtr as _HALDeviceBufferPtr,
 )
@@ -84,7 +87,7 @@ struct _HALBufferInner(Movable):
     `HostBuffer`'s pinned allocation, which the HAL C exports view as a
     `DeviceBuffer` for the C++ `DeviceContext`."""
 
-    var _buffer: Buffer[get_device_spec[0]()]
+    var _buffer: Buffer.Unknown
     var _device_addr: UInt64
     # For sub-buffer views: keeps the parent allocation alive for the view's
     # lifetime (a view's own `_buffer` is a non-owning wrapper).
@@ -181,7 +184,9 @@ struct DeviceBuffer[dtype: DType](
         self._impl = Self._HAL(
             Self._DevicePtr(unsafe_from_address=Int(addr)),
             ctx.into_unknown_target(),
-            ArcPointer(_HALBufferInner(buffer^, addr, None)),
+            ArcPointer(
+                _HALBufferInner(buffer^.into_unknown_target(), addr, None)
+            ),
         )
 
     @doc_hidden
@@ -239,7 +244,9 @@ struct DeviceBuffer[dtype: DType](
             self._impl = Self._HAL(
                 Self._DevicePtr(unsafe_from_address=Int(addr)),
                 ctx.into_unknown_target(),
-                ArcPointer(_HALBufferInner(buffer^, addr, None)),
+                ArcPointer(
+                    _HALBufferInner(buffer^.into_unknown_target(), addr, None)
+                ),
             )
         except e:
             raise Error(t"DeviceBuffer: failed to wrap external memory: {e}")
@@ -377,7 +384,8 @@ struct DeviceBuffer[dtype: DType](
             return len(self._impl)
 
         return (
-            Int(self._impl._inner[]._buffer.byte_size) // size_of[Self.dtype]()
+            Int(self._impl._inner[]._buffer._core.byte_size)
+            // size_of[Self.dtype]()
         )
 
     # ===-------------------------------------------------------------------===#
@@ -398,7 +406,8 @@ struct DeviceBuffer[dtype: DType](
             view_type: Element dtype of the sub-buffer.
 
         Args:
-            offset: Offset in bytes from the start of this buffer.
+            offset: Offset from the start of this buffer, in elements of
+                `view_type`.
             size: Size of the sub-buffer in elements of `view_type`.
 
         Returns:
@@ -416,7 +425,7 @@ struct DeviceBuffer[dtype: DType](
             offset,
             size,
             size_of[view_type](),
-            self._impl._inner[]._buffer.byte_size,
+            self._impl._inner[]._buffer._core.byte_size,
         )
         var view = DeviceBuffer[view_type](
             self.context(),
@@ -486,11 +495,11 @@ struct DeviceBuffer[dtype: DType](
         comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
         # A backend without the extension raises rather than failing to
         # compile, matching the legacy `DeviceContext`.
-        comptime Ext = type_of(
-            self._impl._inner[]._buffer._context[].extensions()
-        )
+        # The buffer's own context has its target erased, so it has no
+        # extensions. The buffer's `DeviceContext` still has them.
+        comptime Ext = type_of(self._impl._ctx._impl._context[].extensions())
         comptime if conforms_to(Ext, SupportsHostPointerV1):
-            ref ext = self._impl._inner[]._buffer._context[].extensions()
+            ref ext = self._impl._ctx._impl._context[].extensions()
             var host_ptr = ext.unsafe_host_ptr(self._impl._inner[]._buffer)
             return (
                 host_ptr.unsafe_bitcast[Scalar[Self.dtype]]()
@@ -535,8 +544,10 @@ struct DeviceBuffer[dtype: DType](
         # wrapper handle (freed when the last reference drops) no longer frees
         # the memory.
         try:
-            _ = self._impl._ctx._impl._context[].unwrap_memory(
-                self._impl._inner[]._buffer
+            _ = (
+                self._impl._inner[]
+                ._buffer._context[]
+                .unwrap_memory(self._impl._inner[]._buffer)
             )
         except e:
             abort("DeviceBuffer.take_ptr: failed to release ownership")
@@ -734,7 +745,7 @@ struct DeviceBuffer[dtype: DType](
             return self._impl^.take_handle()
 
         var ptr = self._impl._device_ptr
-        var byte_size = Int(self._impl._inner[]._buffer.byte_size)
+        var byte_size = Int(self._impl._inner[]._buffer._core.byte_size)
         var box = alloc[DeviceBuffer[Self.dtype]]({length = 1}).unsafe_leak()
         box.unsafe_write(self^)
         return external_call[
@@ -775,22 +786,29 @@ struct DeviceBuffer[dtype: DType](
             )
             return
 
-        # Same-width reinterpret of the callers' signed arrays to the C ABI's
-        # unsigned element types.
-        self._impl._ctx._impl._context[].tensor_map_encode_tiled(
-            tensor_map,
-            data_type,
-            rank,
-            self._impl._inner[]._device_addr,
-            global_dim.unsafe_bitcast[UInt64](),
-            global_strides.unsafe_bitcast[UInt64](),
-            box_dim.unsafe_bitcast[UInt32](),
-            element_strides.unsafe_bitcast[UInt32](),
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
+        ref ctx = self._impl._ctx._impl._context[]
+        comptime Ext = type_of(ctx.extensions())
+        comptime if conforms_to(Ext, SupportsTensorMapV1):
+            # Same-width reinterpret of the callers' signed arrays to the C
+            # ABI's unsigned element types.
+            ctx.extensions().encode_tensor_map_tiled(
+                ctx.raw_driver()[],
+                ctx.handle(),
+                tensor_map,
+                data_type,
+                rank,
+                self._impl._inner[]._device_addr,
+                global_dim.unsafe_bitcast[UInt64](),
+                global_strides.unsafe_bitcast[UInt64](),
+                box_dim.unsafe_bitcast[UInt32](),
+                element_strides.unsafe_bitcast[UInt32](),
+                interleave,
+                swizzle,
+                l2_promotion,
+                oob_fill,
+            )
+        else:
+            raise Error("this device's plugin has no tensor map encoder")
 
     def _tensor_map_encode_im2col(
         self,
@@ -832,23 +850,30 @@ struct DeviceBuffer[dtype: DType](
             )
             return
 
-        self._impl._ctx._impl._context[].tensor_map_encode_im2col(
-            tensor_map,
-            data_type,
-            rank,
-            self._impl._inner[]._device_addr,
-            global_dim.unsafe_bitcast[UInt64](),
-            global_strides.unsafe_bitcast[UInt64](),
-            pixel_box_lower_corner,
-            pixel_box_upper_corner,
-            channels_per_pixel,
-            pixels_per_column,
-            element_strides.unsafe_bitcast[UInt32](),
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
+        ref ctx = self._impl._ctx._impl._context[]
+        comptime Ext = type_of(ctx.extensions())
+        comptime if conforms_to(Ext, SupportsTensorMapV1):
+            ctx.extensions().encode_tensor_map_im2col(
+                ctx.raw_driver()[],
+                ctx.handle(),
+                tensor_map,
+                data_type,
+                rank,
+                self._impl._inner[]._device_addr,
+                global_dim.unsafe_bitcast[UInt64](),
+                global_strides.unsafe_bitcast[UInt64](),
+                pixel_box_lower_corner,
+                pixel_box_upper_corner,
+                channels_per_pixel,
+                pixels_per_column,
+                element_strides.unsafe_bitcast[UInt32](),
+                interleave,
+                swizzle,
+                l2_promotion,
+                oob_fill,
+            )
+        else:
+            raise Error("this device's plugin has no tensor map encoder")
 
     def map_to_host(
         self,

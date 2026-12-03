@@ -15,7 +15,13 @@
 from std.bit import log2_floor
 from std.math import align_up, ceildiv, nan
 from std.math.uutils import umod
-from std.sys import align_of, simd_width_of, is_gpu, size_of
+from std.sys import (
+    CompilationTarget,
+    align_of,
+    simd_width_of,
+    is_gpu,
+    size_of,
+)
 from std.os import abort
 
 from std.builtin.builtin_slice import ContiguousSlice
@@ -26,6 +32,7 @@ from std.collections._conditional import _ComptimeConditional
 from std.memory import unsafe_stack_allocation as _std_stack_allocation
 from std.memory.pointer import unsafe_cast
 from max.gpu.host import DeviceBuffer, DeviceContext, DevicePointer, HostBuffer
+from max.gpu.host._launch_args import DeviceArgAcceptor, SlotLayout
 from max.gpu.memory import CacheEviction, Fill, async_copy
 from layout._fillers import BATCH_SIZE
 from std.sys import prefetch
@@ -36,7 +43,9 @@ from std.utils.coord import Coord, DynamicCoord, _coerce_dynamic
 from .swizzle import Swizzle
 
 from .tensor_engine import (
+    DeviceArgEngine,
     DevicePointerEngine,
+    StaticTileOffset,
     StorageIO,
     TensorOps,
     TensorEngine,
@@ -723,6 +732,7 @@ struct TileTensor[
     address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ](
+    DeviceArgAcceptor,
     DevicePassable,
     ImplicitlyCopyable,
     MutabilityKnown,
@@ -804,12 +814,15 @@ struct TileTensor[
         tile_shape_types: TypeList[Trait=CoordLike, ...],
         *,
         linear_idx_type: DType = .int,
+        coord_types: TypeList[Trait=CoordLike, ...] = TypeList.splat[
+            Trait=CoordLike, Self.rank, Scalar[linear_idx_type]
+        ](),
     ] = TileTensor[
         Self.dtype,
         Self.LayoutType._NestedTileLayout[tile_shape_types],
         Self.origin,
-        Engine=Self.Engine.OffsetResultType[
-            TypeList.of[Scalar[linear_idx_type]]()
+        Engine=Self._TileEngineType[
+            tile_shape_types, coord_types, linear_idx_type
         ],
         address_space=Self.address_space,
     ]
@@ -823,6 +836,37 @@ struct TileTensor[
             `.tile[]` method).
         linear_idx_type: Integer type keying the offset-derived storage of the
             result (see `OffsetViewType`). Defaults to `DType.int`.
+        coord_types: The coordinate element types of the tile position, which
+            a `StaticTileOffset` engine's `TileOffsetResultType` can use.
+            Defaults to runtime scalars.
+    """
+
+    comptime _TileEngineType[
+        tile_shape_types: TypeList[Trait=CoordLike, ...],
+        coord_types: TypeList[Trait=CoordLike, ...],
+        linear_idx_type: DType,
+    ]: TensorEngine = downcast[
+        Self.Engine, StaticTileOffset
+    ].TileOffsetResultType[
+        Self.LayoutType,
+        tile_shape_types,
+        coord_types,
+        linear_idx_type,
+        Self.address_space,
+    ] if conforms_to(
+        Self.Engine, StaticTileOffset
+    ) else Self.Engine.OffsetResultType[
+        TypeList.of[Scalar[linear_idx_type]]()
+    ]
+    """The engine of a tile of this tensor.
+
+    A `StaticTileOffset` engine names it in `TileOffsetResultType`. Any other
+    engine uses the engine `offset` gives for one runtime element offset.
+
+    Parameters:
+        tile_shape_types: The coordinate element types of the tile shape.
+        coord_types: The coordinate element types of the tile position.
+        linear_idx_type: The integer type of the parent's linear index.
     """
 
     comptime shape_known = Self.LayoutType.shape_known
@@ -905,6 +949,29 @@ struct TileTensor[
             ]().contains[T]()
         else:
             return TypeList.of[Self]().contains[T]()
+
+    @doc_hidden
+    @staticmethod
+    def _accepts_device_arg[ActualT: DevicePassable]() -> Bool:
+        comptime if conforms_to(Self.Engine, DeviceArgEngine):
+            return downcast[Self.Engine, DeviceArgEngine]._accepts_device_arg[
+                ActualT, Self.dtype, Self.LayoutType
+            ]()
+        else:
+            return False
+
+    @doc_hidden
+    @staticmethod
+    def _device_arg_slot[
+        ActualT: DevicePassable, target: CompilationTarget
+    ]() -> SlotLayout:
+        comptime assert conforms_to(Self.Engine, DeviceArgEngine), (
+            "the launcher only asks for a slot after `_accepts_device_arg`"
+            " returns True, which needs a `DeviceArgEngine`"
+        )
+        return downcast[Self.Engine, DeviceArgEngine]._device_arg_slot[
+            ActualT, target
+        ]()
 
     @staticmethod
     def get_type_name() -> String:
@@ -2580,7 +2647,9 @@ struct TileTensor[
     def tile[
         *tile_sizes: Int
     ](self, coordinates: Coord) -> Self.TileResultType[
-        _IntToComptimeInt[*tile_sizes], linear_idx_type=Self.linear_idx_type
+        _IntToComptimeInt[*tile_sizes],
+        linear_idx_type=Self.linear_idx_type,
+        coord_types=coordinates.element_types,
     ]:
         """Extract a sub-tile (CuTe `local_tile`). Works on both flat
         and nested parent layouts.
@@ -2659,7 +2728,9 @@ struct TileTensor[
     ](
         self, tile_shape: Coord[*tile_shape_types], coordinates: Coord
     ) -> Self.TileResultType[
-        tile_shape_types, linear_idx_type=Self.linear_idx_type
+        tile_shape_types,
+        linear_idx_type=Self.linear_idx_type,
+        coord_types=coordinates.element_types,
     ]:
         """Extract a tile (sub-tensor) with shape specified as a Coord argument.
 
@@ -4833,7 +4904,9 @@ def _tile[
     tile_shape: Coord[*tile_shape_types],
     tile_coords: Coord[*coord_types],
 ) -> data_layout_tensor.TileResultType[
-    tile_shape_types, linear_idx_type=data_layout_tensor.linear_idx_type
+    tile_shape_types,
+    linear_idx_type=data_layout_tensor.linear_idx_type,
+    coord_types=coord_types,
 ]:
     """Extract a sub-tile that keeps the nested modes it spans. See
     `TileTensor.tile`.
@@ -4880,8 +4953,31 @@ def _tile[
             )
 
     comptime ResultType = data_layout_tensor.TileResultType[
-        tile_shape_types, linear_idx_type=data_layout_tensor.linear_idx_type
+        tile_shape_types,
+        linear_idx_type=data_layout_tensor.linear_idx_type,
+        coord_types=coord_types,
     ]
+    comptime Engine = type_of(data_layout_tensor).Engine
+    comptime ResultStorage = ResultType.Engine.StorageType[
+        data_layout_tensor.dtype,
+        data_layout_tensor.origin,
+        data_layout_tensor.address_space,
+    ]
+    var storage: ResultStorage
+    comptime if conforms_to(Engine, StaticTileOffset):
+        storage = rebind[ResultStorage](
+            downcast[Engine, StaticTileOffset].tile_offset(
+                data_layout_tensor._storage,
+                data_layout_tensor.layout,
+                tile_shape,
+                tile_coords,
+                offset,
+            )
+        )
+    else:
+        storage = rebind[ResultStorage](
+            data_layout_tensor._offset_storage(offset)
+        )
     comptime ParentIsFlat = (
         data_layout_tensor.LayoutType.rank
         == data_layout_tensor.LayoutType.flat_rank
@@ -4897,10 +4993,7 @@ def _tile[
             shape=tile_shape,
             stride=data_layout_tensor.layout.stride_coord(),
         )
-        return ResultType(
-            data_layout_tensor._offset_storage(offset),
-            rebind[ResultType.LayoutType](tile_layout),
-        )
+        return ResultType(storage, rebind[ResultType.LayoutType](tile_layout))
     else:
         # Nested parent: a nested mode keeps only the leaves the tile spans,
         # so its result types differ from the parent's and the layout is
@@ -4948,8 +5041,7 @@ def _tile[
                     )
                 )
         return ResultType(
-            data_layout_tensor._offset_storage(offset),
-            rebind[ResultType.LayoutType](Layout(shape, stride)),
+            storage, rebind[ResultType.LayoutType](Layout(shape, stride))
         )
 
 

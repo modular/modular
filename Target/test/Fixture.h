@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "HAL/M_driver_api.h"
+#include "HALSymbolGroup.h"
 
 #include <gtest/gtest.h>
 
@@ -132,13 +133,13 @@ struct DriverPluginTest : ::testing::Test {
     ASSERT_TRUE(soHandle != nullptr)
         << "Failed to load " << soPath.str() << ": " << dlerror();
 
-#define M_DRIVER_HAL_SYMBOL(name)                                              \
-  name = (M_driver_##name##_func_ptr_t)dlsym(                                  \
-      soHandle, ("M_driver_" + std::string(#name)).c_str());                   \
-  ASSERT_TRUE(name != nullptr) << "Failed to resolve M_driver_" #name;
-
+#define M_DRIVER_HAL_SYMBOL(group, name)                                       \
+  name = (M_driver_##name##_func_ptr_t)dlsym(soHandle, "M_driver_" #name);     \
+  group##_group.add(name != nullptr, "M_driver_" #name);
 #include "HAL/M_driver_hal_symbols.inc"
-#undef M_DRIVER_HAL_SYMBOL
+#define M_DRIVER_HAL_GROUP(group, required)                                    \
+  ASSERT_NO_FATAL_FAILURE(group##_group.check());
+#include "HAL/M_driver_hal_symbols.inc"
     M_driver_version version = {.major = M_DRIVER_INTERFACE_VERSION_MAJOR,
                                 .minor = M_DRIVER_INTERFACE_VERSION_MINOR,
                                 .patch = M_DRIVER_INTERFACE_VERSION_PATCH};
@@ -174,9 +175,8 @@ struct DriverPluginTest : ::testing::Test {
       return;
     if (!usingSharedSession)
       DO_TEST(destroy(driver));
-#define M_DRIVER_HAL_SYMBOL(name) name = nullptr;
+#define M_DRIVER_HAL_SYMBOL(group, name) name = nullptr;
 #include "HAL/M_driver_hal_symbols.inc"
-#undef M_DRIVER_HAL_SYMBOL
     dlclose(soHandle);
   }
 
@@ -207,9 +207,11 @@ struct DriverPluginTest : ::testing::Test {
   }
 
   void *soHandle = nullptr;
-#define M_DRIVER_HAL_SYMBOL(name) M_driver_##name##_func_ptr_t name = nullptr;
+#define M_DRIVER_HAL_SYMBOL(group, name)                                       \
+  M_driver_##name##_func_ptr_t name = nullptr;
+#define M_DRIVER_HAL_GROUP(group, required)                                    \
+  HALSymbolGroup group##_group{#group, (required) != 0};
 #include "HAL/M_driver_hal_symbols.inc"
-#undef M_DRIVER_HAL_SYMBOL
   M_driver_driver_t driver = nullptr;
 
   llvm::StringRef api;

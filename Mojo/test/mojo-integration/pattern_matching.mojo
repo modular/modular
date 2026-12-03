@@ -206,10 +206,10 @@ def handle_multiple_errors(first: Bool) -> String:
         if first:
             raise FirstError()
         raise SecondError()
-    except FirstError __as error:
+    except FirstError as error:
         _ = error
         return "first"
-    except Error __as error:
+    except Error as error:
         _ = error
         return "second"
 

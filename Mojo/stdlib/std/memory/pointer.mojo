@@ -70,6 +70,7 @@ def _default_invariant[mut: Bool]() -> Bool:
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .generic](
     Defaultable, Intable, TrivialRegisterPassable
 ):
@@ -92,6 +93,7 @@ struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .generic](
         return Int(mlir_value=__mlir_op.`pop.pointer_to_index`(self.address))
 
 
+@__transparent_wrapper
 struct _PointerNicheStorage[
     type: AnyType,
     address_space: AddressSpace,
@@ -318,6 +320,7 @@ def pointer_to_int(pointer: Optional[Pointer[...]]) -> Int:
 
 
 @stable(since="1.0")
+@__transparent_wrapper
 struct Pointer[
     mut: Bool,
     //,
@@ -758,7 +761,7 @@ struct Pointer[
             base_origin: The origin of the value that owns the interior storage.
         """
         comptime res_origin = base_origin._get_owned_interior[name]
-        comptime ref_type = __mlir_type[
+        comptime RefType = __mlir_type[
             `!lit.ref<`,
             Self.T,
             `, `,
@@ -769,7 +772,7 @@ struct Pointer[
         ]
         return __get_litref_as_mvalue(
             __mlir_op.`lit.ref.from_pointer`[
-                _type=ref_type, name="(pointer pointee)".value
+                _type=RefType, name="(pointer pointee)".value
             ](self._mlir_value)
         )
 
@@ -797,7 +800,7 @@ struct Pointer[
             A reference to this pointer's pointee with the interior origin.
         """
         comptime res_origin = origin_of(base)._get_owned_interior[name]
-        comptime ref_type = __mlir_type[
+        comptime RefType = __mlir_type[
             `!lit.ref<`,
             Self.T,
             `, `,
@@ -808,7 +811,7 @@ struct Pointer[
         ]
         return __get_litref_as_mvalue(
             __mlir_op.`lit.ref.from_pointer`[
-                _type=ref_type, name="(pointer pointee)".value
+                _type=RefType, name="(pointer pointee)".value
             ](self._mlir_value)
         )
 
@@ -1383,15 +1386,17 @@ struct Pointer[
     #   can prove `Self.origin` is not `UntrackedOrigin`.
     @inline(.always)
     def _as_origin_superset[
-        O: Origin[mut=Self.mut]
-    ](self) -> Self._OriginCastType[O] where O.contains[Self.origin]:
-        """Widens this pointer's origin to a superset origin `O`.
+        target_origin: Origin[mut=Self.mut]
+    ](self) -> Self._OriginCastType[target_origin] where target_origin.contains[
+        Self.origin
+    ]:
+        """Widens this pointer's origin to a superset origin `target_origin`.
 
         Parameters:
-            O: The destination origin. Must contain `Self.origin`.
+            target_origin: The destination origin. Must contain `Self.origin`.
 
         Returns:
-            A pointer to the same address with origin `O`.
+            A pointer to the same address with origin `target_origin`.
 
         Safety:
 
@@ -1400,7 +1405,7 @@ struct Pointer[
         whose origin is `UntrackedOrigin` (or `UnsafeAnyOrigin`); doing so
         silently attaches an arbitrary tracked origin to untracked memory.
         """
-        return self.unsafe_origin_cast[O]()
+        return self.unsafe_origin_cast[target_origin]()
 
     @__allow_legacy_custom_self_type
     @inline(.nodebug)
@@ -2021,7 +2026,23 @@ struct Pointer[
     @__allow_legacy_custom_self_type
     @inline(.always)
     def unsafe_free(self: MutPointer[Self.T, ...]):
-        """Frees the memory referenced by the pointer."""
+        """Frees memory allocated with `unsafe_alloc()`.
+
+        Do not use this method to free storage allocated with `alloc()`.
+        Release that storage with `dealloc()`: pass the `Allocation`, or
+        rebuild one from a leaked pointer with
+        `ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(layout)`.
+
+        Safety:
+
+        - The pointer must be the address that `unsafe_alloc()` returned, not
+          an offset into that allocation, and must not have been freed
+          already.
+        - This method frees unconditionally. For a zero-sized `Self.T`,
+          `alloc()` returns a dangling sentinel that `dealloc()` never frees,
+          so calling this method on it is an invalid free.
+        - The pointer must not be read or written after this call.
+        """
         _free(self)
 
     @always_inline("builtin")

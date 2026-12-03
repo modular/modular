@@ -59,7 +59,12 @@ from comm.scatter import scatter
 from comm.sync import enable_p2p, init_signal_buffer
 from layout import Coord, TileTensor, row_major
 from max.gpu import block_dim, block_idx, grid_dim, thread_idx
-from max.gpu.host import DeviceBuffer, DeviceContext, DeviceStream, HostBuffer
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    DeviceStream,
+    HostBuffer,
+)
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     _SUPPORT_PDL_LAUNCH,
@@ -422,7 +427,7 @@ def _probe[
     var hosts = List[HostBuffer[dtype]](capacity=ngpus)
     var hog_srcs = List[DeviceBuffer[.uint32]](capacity=ngpus)
     var hog_sinks = List[DeviceBuffer[.uint32]](capacity=ngpus)
-    var hog_streams = List[DeviceStream](capacity=ngpus)
+    var hog_streams = List[DeviceStream[]](capacity=ngpus)
 
     for i in range(ngpus):
         var c = ctxs[i]

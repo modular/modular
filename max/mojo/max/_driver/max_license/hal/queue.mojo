@@ -20,7 +20,6 @@ from .plugin import (
     ContextHandle,
 )
 from max._plugin import MaxPluginForTarget
-from ._plugin._trait import HalPluginHooks
 from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
@@ -80,8 +79,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
 
     var _handle: QueueHandle
     var _raw: ArcPointer[RawDriver]
-    var _context: ArcPointer[Context[Self.target]]
-    var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
+    var _context: Context[Self.target]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -98,15 +96,15 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         out self: Queue[Self.target],
         ref context: Context[Self.target],
     ) raises HALError:
-        self._context = context._self_ref.try_upgrade().value()
-        self._extensions = self._context[]._extensions
-        self._raw = context._raw
+        self._context = context
+        self._raw = context._core[]._raw
 
-        ref raw = context._raw[]
+        ref raw = context._core[]._raw[]
 
         var queue_handle_uninit = MaybeUninit[QueueHandle]()
         var status = raw._raw.base.queue_create.get()(
-            context._handle, OutParam[QueueHandle](to=queue_handle_uninit)
+            context._core[]._handle,
+            OutParam[QueueHandle](to=queue_handle_uninit),
         )
 
         if status != STATUS_SUCCESS:
@@ -130,7 +128,9 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
 
     def extensions(
         imm self,
-    ) -> ref[origin_of(self)] Self.HALExtensions:
+    ) -> ref[
+        ImmOrigin(origin_of(self._context[]._extensions))
+    ] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
 
@@ -138,11 +138,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             An immutable ref to the extension carrier.
         """
 
-        # SAFETY: this ref is valid up through destruction of `self`,
-        # as it must live on the `Device` that `self` was peripherally
-        # derived from and that `self` keeps alive
-        # through `self._context`.
-        return self._extensions.unsafe_origin_cast[origin_of(self)]()[]
+        return self._context[].extensions()
 
     @inline(.always)
     def execute[
@@ -225,7 +221,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
 
         try:
             self._pack_and_launch[
-                Self.MaxPlugin.HalHooks,
                 Self.MaxPlugin.FunctionWrapper,
                 declared_arg_types,
                 "HAL `Queue.execute`",
@@ -242,11 +237,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
-        # TODO(DRIV-4): Get the hooks from `Self.target`. Until each
-        # device has its own spec, a CPU context's queue has device 0's spec,
-        # which names the accelerator's plugin, so the caller passes the hooks
-        # of its own target.
-        Hooks: HalPluginHooks,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
         api_name: StringLiteral,
@@ -269,8 +259,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Parameters:
             ExecutionConfigType: The type of `execution_config`.
             HostArgs: The types of the host-layout arguments.
-            Hooks: The plugin hooks of the target the launch was compiled
-                for.
             Wrapper: The wrapper `func`'s kernel was compiled behind.
             declared_arg_types: The kernel's declared argument types.
             api_name: The launch API, for error messages.
@@ -289,6 +277,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             If an argument can't be packed, or the plugin's launcher refuses
             the config or fails to launch.
         """
+        comptime Hooks = Self.MaxPlugin.HalHooks
         comptime if conforms_to(ExecutionConfigType, GridBlockExecutionConfig):
             check_config_fields_launchable[ExecutionConfigType, api_name]()
         comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
@@ -695,7 +684,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         _enqueue_copy(
             self._raw,
             self._handle,
-            self._context[]._device[].id,
+            self._context[]._core[]._device[].id,
             dst=dst,
             src=src,
         )
@@ -715,12 +704,12 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 enable host-side `synchronize()` / `is_ready()` calls.
         """
         var event_handle = self._raw[].create_event(
-            self._context[]._handle, flags
+            self._context[]._core[]._handle, flags
         )
         event = Event[flags](
             _EventInner(
                 _handle=event_handle,
-                _context_handle=self._context[]._handle,
+                _context_handle=self._context[]._core[]._handle,
                 _raw=self._raw,
             )
         )

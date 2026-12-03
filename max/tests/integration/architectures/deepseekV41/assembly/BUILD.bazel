@@ -62,6 +62,7 @@ modular_eager_py_test(
         requirement("transformers"),
         "//max/python/max:tensor",
         "//max/python/max:tree",
+        "//max/python/max/_artifact:export",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
