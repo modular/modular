@@ -71,7 +71,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
-    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
+    comptime HALExtensions = Self.MaxPlugin.extensions
 
     # ===-------------------------------------------------------------------===#
     # Fields

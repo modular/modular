@@ -74,9 +74,7 @@ from max._driver.max_license.hal.plugin_spec import (
     parse_driver_plugins,
 )
 from max._plugin import MaxPluginForTarget
-from max._driver.max_license.hal._plugin.cuda.cuda_plugin import (
-    _supports_cluster_launch,
-)
+from max._plugin.cuda import _supports_cluster_launch
 from max.gpu.host import (
     ClusterExecutionConfig,
     ClusterLaunchConfig,

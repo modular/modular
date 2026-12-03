@@ -29,14 +29,10 @@ from ..queue import Queue
 
 from std.builtin.rebind import downcast
 from max.gpu.host import ExecutionConfig, GridBlockExecutionConfig
-from ..extensions.cpu import CPUHALExtensions
-from ..extensions.traits import DefaultHALExtensions, HALExtensions
 
 
 trait HalPluginHooks:
     """Compile-time hook interface for pluggable HAL behavior."""
-
-    comptime extensions: HALExtensions = DefaultHALExtensions
 
     comptime Launcher: HalLauncher = DefaultHalLauncher
     """Launches every typed launch once its arguments are packed."""
@@ -233,13 +229,9 @@ struct DefaultHalLauncher(HalLauncher):
 
 
 struct DefaultHalPluginHooks(HalPluginHooks):
-    comptime extensions = DefaultHALExtensions
+    """The HAL hooks of a plugin that overrides none of them."""
 
-
-struct CPUHalPluginHooks(HalPluginHooks):
-    """The host CPU's HAL hooks: the default ones plus its own extensions."""
-
-    comptime extensions: HALExtensions = CPUHALExtensions
+    pass
 
 
 # ===-----------------------------------------------------------------------===#

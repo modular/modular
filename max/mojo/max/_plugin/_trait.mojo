@@ -53,8 +53,12 @@ from max.gpu.sync.sync import (
 from max._driver.max_license.hal.execution_config.cpu_execution_config import (
     CPUExecutionConfiguration,
 )
+from max._driver.max_license.hal.extensions.cpu import CPUHALExtensions
+from max._driver.max_license.hal.extensions.traits import (
+    DefaultHALExtensions,
+    HALExtensions,
+)
 from max._driver.max_license.hal._plugin._trait import (
-    CPUHalPluginHooks,
     DefaultHalPluginHooks,
     HalPluginHooks,
 )
@@ -82,6 +86,10 @@ trait MaxPluginHooks:
     launcher from here, so a plugin names its HAL behavior in one place
     instead of in a second registry.
     """
+
+    comptime extensions: HALExtensions = DefaultHALExtensions
+    """The extensions the HAL driver exposes on this target's devices,
+    contexts and queues."""
 
     # ===-------------------------------------------------------------------===#
     # Kernel Offload Hooks
@@ -632,7 +640,7 @@ struct DefaultMaxPluginHooks(MaxPluginHooks):
 struct _CPUMaxPluginHooks(MaxPluginHooks):
     comptime warp_size = _accelerator_warp_size()
 
-    comptime HalHooks: HalPluginHooks = CPUHalPluginHooks
+    comptime extensions: HALExtensions = CPUHALExtensions
 
 
 def _accelerator_warp_size() -> Int:
