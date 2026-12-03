@@ -46,7 +46,9 @@ from .hip_math import _amdgcn_unary_math_fn
 from .hip_time import _global_perf_counter_ns, _sleep
 
 
-def _print_emit[O: Origin](cstr: CStringSpan[O], file: RawFileDescriptor):
+def _print_emit[
+    origin: Origin
+](cstr: CStringSpan[origin], file: RawFileDescriptor):
     """Writes `print()` output from an AMD kernel through the hostcall
     fprintf service.
 
@@ -142,8 +144,8 @@ def _printf_emit[
 # AMD GPUs.
 @inline(.always)
 def _debug_assert_emit[
-    O: Origin
-](message: Pointer[Byte, O], length: Int, loc: SourceLocation):
+    origin: Origin
+](message: Pointer[Byte, origin], length: Int, loc: SourceLocation):
     """Writes a failed `debug_assert` message, with the failing block and
     thread, through the hostcall fprintf service.
 
@@ -230,8 +232,8 @@ struct HIPPluginHooks[target: CompilationTarget](PluginHooks):
     @staticmethod
     @inline(.always)
     def debug_assert_emit_fn[
-        O: Origin
-    ](message: Pointer[Byte, O], length: Int, loc: SourceLocation):
+        origin: Origin
+    ](message: Pointer[Byte, origin], length: Int, loc: SourceLocation):
         _debug_assert_emit(message, length, loc)
 
     comptime _handles_debug_assert: Bool = True

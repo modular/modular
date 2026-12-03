@@ -36,7 +36,7 @@ comptime _matches_target_arch[
     target_arch: StaticString,
     C: TargetAcceleratorCollection,
     Elt: TargetAcceleratorType,
-    Idx: Int,
+    idx: Int,
 ]: Bool = Elt.target_accelerator_values.__contains__(
     C.normalize_target_arch(target_arch)
 )
@@ -45,7 +45,7 @@ comptime _matches_gpu_name[
     gpu_name: StaticString,
     __unused: TargetAcceleratorCollection,
     Elt: TargetAcceleratorType,
-    Idx: Int,
+    idx: Int,
 ]: Bool = Elt.gpu_info.name == gpu_name
 
 

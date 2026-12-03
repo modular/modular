@@ -1386,15 +1386,17 @@ struct Pointer[
     #   can prove `Self.origin` is not `UntrackedOrigin`.
     @inline(.always)
     def _as_origin_superset[
-        O: Origin[mut=Self.mut]
-    ](self) -> Self._OriginCastType[O] where O.contains[Self.origin]:
-        """Widens this pointer's origin to a superset origin `O`.
+        target_origin: Origin[mut=Self.mut]
+    ](self) -> Self._OriginCastType[target_origin] where target_origin.contains[
+        Self.origin
+    ]:
+        """Widens this pointer's origin to a superset origin `target_origin`.
 
         Parameters:
-            O: The destination origin. Must contain `Self.origin`.
+            target_origin: The destination origin. Must contain `Self.origin`.
 
         Returns:
-            A pointer to the same address with origin `O`.
+            A pointer to the same address with origin `target_origin`.
 
         Safety:
 
@@ -1403,7 +1405,7 @@ struct Pointer[
         whose origin is `UntrackedOrigin` (or `UnsafeAnyOrigin`); doing so
         silently attaches an arbitrary tracked origin to untracked memory.
         """
-        return self.unsafe_origin_cast[O]()
+        return self.unsafe_origin_cast[target_origin]()
 
     @__allow_legacy_custom_self_type
     @inline(.nodebug)

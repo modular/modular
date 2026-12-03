@@ -592,7 +592,9 @@ def exp(x: ComplexSIMD[...]) -> type_of(x):
 
 
 @inline(.always)
-def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
+def _exp2_approx_f32[
+    width: Int
+](x: SIMD[.float32, width]) -> SIMD[.float32, width]:
     """Computes a fast approximation of 2^x using a fused analytic (FA-4)
         exponential method, using Polynomial (Horner form):
         p(r) = c0 + r*(c1 + r*(c2 + r*c3))
@@ -619,7 +621,7 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
         The input must be a SIMD vector of 32-bit floating-point values.
 
     Parameters:
-        W: The width of the SIMD vector.
+        width: The width of the SIMD vector.
 
     Args:
         x: The input SIMD vector representing the exponent.
@@ -648,19 +650,19 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
     # --- Kernel ---------------------------------------------------------------
 
     # 1) clamp in float
-    var x_min = max(x, SIMD[.float32, W](EXP2_MIN_INPUT))
+    var x_min = max(x, SIMD[.float32, width](EXP2_MIN_INPUT))
 
     # 2) bias trick: vi = round(x_min) in float via +bias then −bias
     # (works for |x| < 2^23; we use 1.5*2^23 to behave well around 0 and negatives)
-    var vb = x_min + SIMD[.float32, W](ROUND_BIAS_F32)
-    var vi = vb + SIMD[.float32, W](NEG_ROUND_BIAS_F32)
+    var vb = x_min + SIMD[.float32, width](ROUND_BIAS_F32)
+    var vi = vb + SIMD[.float32, width](NEG_ROUND_BIAS_F32)
 
     # 3) fractional part in [−0.5, 0.5] without extra clamp
     var r = x_min - vi
 
     # 4) cubic (FA-4) poly approximation Degree-3 coefficients for 2^r
     #  A cubic gives the best throughput/accuracy trade-off for softmax on GPU:
-    #  only ~3 FMAs in the hot path, vectorizes cleanly (SIMD W=1/2), and yields
+    #  only ~3 FMAs in the hot path, vectorizes cleanly (width 1/2), and yields
     #  low relative error that remains stable once we subtract max(x) before
     #  exponentiation. Going to degree-4/5 reduces error a bit but costs extra
     #  FMAs, registers, and latency with minimal end-to-end benefit.
@@ -679,7 +681,7 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
     ](r)
 
     # 5) exponent as int lanes (no extra clamp needed due to early float clamp)
-    var n = SIMD[.int32, W](vi)
+    var n = SIMD[.int32, width](vi)
 
     # result: 2^x ≈ 2^n * p
     return ldexp(p, n)
@@ -687,7 +689,9 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
 
 # ---------- e^x helpers ----------
 @inline(.always)
-def exp_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
+def exp_approx_f32[
+    width: Int
+](x: SIMD[.float32, width]) -> SIMD[.float32, width]:
     """Computes a fast approximate e^x for SIMD vectors of 32-bit floats
     using the base-2 approximation as a backend.
 
@@ -701,7 +705,7 @@ def exp_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
         The input must be a SIMD vector of 32-bit floating-point values.
 
     Parameters:
-        W: The width of the SIMD vector.
+        width: The width of the SIMD vector.
 
     Args:
         x: The input SIMD vector representing the exponent.
@@ -709,7 +713,7 @@ def exp_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
     Returns:
         A SIMD vector containing the approximate value of e^x.
     """
-    return _exp2_approx_f32[W](x * SIMD[.float32, W](log2e))
+    return _exp2_approx_f32[width](x * SIMD[.float32, width](log2e))
 
 
 # ===----------------------------------------------------------------------=== #

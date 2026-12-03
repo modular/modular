@@ -100,8 +100,8 @@ trait Hashable:
             comptime T = types[i]
             comptime assert conforms_to(T, Hashable), _field_conforms_to_error[
                 Parent=Self,
-                FieldIndex=i,
-                ParentConformsTo="Hashable",
+                field_index=i,
+                parent_conforms_to="Hashable",
             ]()
             r.field_ref[i](self).__hash__(hasher)
 

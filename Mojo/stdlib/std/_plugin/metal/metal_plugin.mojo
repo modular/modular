@@ -36,7 +36,9 @@ from std.sys._metal_print import _metal_print_write
 from std.sys.intrinsics import PrefetchOptions, _PrefetchPluginHookFnType
 
 
-def _print_emit[O: Origin](cstr: CStringSpan[O], file: RawFileDescriptor):
+def _print_emit[
+    origin: Origin
+](cstr: CStringSpan[origin], file: RawFileDescriptor):
     """Writes `print()` output from a Metal kernel to the os_log stream.
 
     Metal kernels have a single os_log stream, so `file` is ignored.

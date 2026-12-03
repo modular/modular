@@ -433,8 +433,8 @@ trait PluginHooks:
 
     @staticmethod
     def debug_assert_emit_fn[
-        O: Origin
-    ](message: Pointer[Byte, O], length: Int, loc: SourceLocation):
+        origin: Origin
+    ](message: Pointer[Byte, origin], length: Int, loc: SourceLocation):
         """Emits a failed assertion's message in the target's own format.
 
         GPU targets use it to add the failing block and thread ids, and
@@ -442,7 +442,7 @@ trait PluginHooks:
         `_printf` fallback.
 
         Parameters:
-            O: The origin of the message pointer.
+            origin: The origin of the message pointer.
 
         Args:
             message: Pointer to the nul-terminated message bytes.

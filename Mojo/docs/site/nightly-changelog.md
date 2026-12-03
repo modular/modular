@@ -344,6 +344,21 @@ This version is still a work in progress.
   - `String`: `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`,
     `digits`, `hex_digits`, `oct_digits`, `punctuation`, and `printable`.
 
+- The following value parameters now use `snake_case` names, as the stdlib
+  style guide requires for value and origin parameters. A caller that passes
+  one of them by keyword must use the new name:
+
+  - `TypeList.reduce` and `TypeList.reduce_idx`: `initial` and `reducer`
+    (were `BaseVal` and `Reducer`).
+  - `TypeList.filter_idx`: `predicate` (was `Predicate`).
+  - `TypeList.map_to_values`: `mapper` (was `Mapper`).
+  - `ParameterList.tabulate`: `mapper` (was `Mapper`).
+  - `ParameterList.reduce`: `initial` and `reducer` (were `BaseVal` and
+    `Reducer`).
+  - `exp_approx_f32()`: `width` (was `W`).
+  - `assert_equal()` for lists of `StringSpan`: `lhs_origin` and
+    `rhs_origin` (were `O1` and `O2`).
+
 - The `Optional` and `OptionalReg` cases are now `some` and `none`, following
   the snake_case naming of other stdlib members. This is a breaking change:
   patterns that spell `.Some` or `.None` no longer compile. Update each

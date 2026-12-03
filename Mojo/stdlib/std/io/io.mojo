@@ -48,8 +48,8 @@ from .file_descriptor import BorrowedFileDescriptor, RawFileDescriptor
 
 
 # FIXME(MOCO-3871): Alias is to workaround function type comparison bug.
-comptime _PrintEmitPluginHookFnType = def[O: Origin](
-    cstr: CStringSpan[O],
+comptime _PrintEmitPluginHookFnType = def[origin: Origin](
+    cstr: CStringSpan[origin],
     file_value: RawFileDescriptor,
 ) thin -> None
 """Plugin-hook signature for `PluginHooks.print_emit_fn`; keep in sync with the `print` emit path."""

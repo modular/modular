@@ -247,38 +247,38 @@ struct TypeList[
 
     comptime _discard_index_wrapper[
         FromAndTo: AnyType,
-        ToWrap: __generator_type[Prev: FromAndTo, From: Self.Trait] FromAndTo,
-        PrevV: FromAndTo,
+        to_wrap: __generator_type[Prev: FromAndTo, From: Self.Trait] FromAndTo,
+        prev: FromAndTo,
         VA: _MLIR.KGENParamListType[Self.Trait],
         idx: Int,
-    ] = ToWrap[PrevV, TypeList[VA].__getitem_param__[idx]]
+    ] = to_wrap[prev, TypeList[VA].__getitem_param__[idx]]
     """Adapts a (prev, element) reducer to the variadic reduce index signature."""
 
     comptime _index_to_int_wrap[
         ReduceT: AnyType,
-        ToWrap: __generator_type[
+        to_wrap: __generator_type[
             Prev: ReduceT, From: _MLIR.KGENParamListType[Self.Trait], Idx: Int
         ] ReduceT,
-        PrevV: ReduceT,
+        prev: ReduceT,
         VA: _MLIR.KGENParamListType[Self.Trait],
         idx: __mlir_type.index,
-    ] = ToWrap[PrevV, VA, Int(mlir_value=idx)]
+    ] = to_wrap[prev, VA, Int(mlir_value=idx)]
     """Wrapper for type -> value."""
 
     comptime reduce[
         FromAndTo: AnyType,
         //,
-        BaseVal: FromAndTo,
-        Reducer: __generator_type[Prev: FromAndTo, From: Self.Trait] FromAndTo,
+        initial: FromAndTo,
+        reducer: __generator_type[Prev: FromAndTo, From: Self.Trait] FromAndTo,
     ] = __mlir_attr[
         `#kgen.param_list.reduce<`,
-        BaseVal,
+        initial,
         `,`,
         Self.values,
         `,`,
         Self._index_to_int_wrap[
             FromAndTo,
-            Self._discard_index_wrapper[FromAndTo, Reducer, ...],
+            Self._discard_index_wrapper[FromAndTo, reducer, ...],
             ...,
         ],
         `> : `,
@@ -288,21 +288,21 @@ struct TypeList[
 
     Parameters:
         FromAndTo: The type of the accumulator and the final result.
-        BaseVal: The initial accumulator value.
-        Reducer: A compile-time generator
+        initial: The initial accumulator value.
+        reducer: A compile-time generator
             `[prev: FromAndTo, element: Self.Trait] -> FromAndTo`.
     """
 
     comptime _pass_index_reducer_wrapper[
         FromAndTo: AnyType,
-        ToWrap: __generator_type[
+        to_wrap: __generator_type[
             Prev: FromAndTo, From: Self.Trait, Idx: Int
         ] FromAndTo,
-        PrevV: FromAndTo,
+        prev: FromAndTo,
         VA: _MLIR.KGENParamListType[Self.Trait],
         list_idx: Int,
-    ] = ToWrap[
-        PrevV,
+    ] = to_wrap[
+        prev,
         TypeList[VA].__getitem_param__[list_idx],
         list_idx,
     ]
@@ -311,19 +311,19 @@ struct TypeList[
     comptime reduce_idx[
         FromAndTo: AnyType,
         //,
-        BaseVal: FromAndTo,
-        Reducer: __generator_type[
+        initial: FromAndTo,
+        reducer: __generator_type[
             Prev: FromAndTo, From: Self.Trait, Idx: Int
         ] FromAndTo,
     ] = __mlir_attr[
         `#kgen.param_list.reduce<`,
-        BaseVal,
+        initial,
         `,`,
         Self.values,
         `,`,
         Self._index_to_int_wrap[
             FromAndTo,
-            Self._pass_index_reducer_wrapper[FromAndTo, Reducer, ...],
+            Self._pass_index_reducer_wrapper[FromAndTo, reducer, ...],
             ...,
         ],
         `> : `,
@@ -336,8 +336,8 @@ struct TypeList[
 
     Parameters:
         FromAndTo: The type of the accumulator and the final result.
-        BaseVal: The initial accumulator value.
-        Reducer: A compile-time generator
+        initial: The initial accumulator value.
+        reducer: A compile-time generator
             `[prev: FromAndTo, element: Self.Trait, idx: Int] -> FromAndTo`.
     """
 
@@ -454,22 +454,22 @@ struct TypeList[
     """
 
     comptime _FilterIdxTabulator[
-        Predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
+        predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
         idx: Int,
     ]: _MLIR.KGENParamListType[Self.Trait] = TypeList.of[
         Trait=Self.Trait, Self.__getitem_param__[idx]
-    ]().values if Predicate[
+    ]().values if predicate[
         Self.__getitem_param__[idx], idx
     ] else TypeList.of[
         Trait=Self.Trait
     ]().values
 
     comptime filter_idx[
-        Predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
+        predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
     ] = TypeList._concat[
         *ParameterList.tabulate[
             Self.length,
-            Self._FilterIdxTabulator[Predicate, _],
+            Self._FilterIdxTabulator[predicate, _],
         ]()
     ]
     """Returns a new `TypeList` containing only elements selected by a predicate.
@@ -478,7 +478,7 @@ struct TypeList[
     Indices are the positions in this list, from `0` through `length - 1`.
 
     Parameters:
-        Predicate: A compile-time generator
+        predicate: A compile-time generator
             `[element: Self.Trait, idx: Int] -> Bool`. When it returns `True`,
             `element` is kept in order; when `False`, the element is dropped.
 
@@ -489,30 +489,30 @@ struct TypeList[
     comptime _map_to_values_int_tabulator[
         ValueType: AnyType,
         //,
-        Mapper: __generator_type[Elt: Self.Trait] ValueType,
+        mapper: __generator_type[Elt: Self.Trait] ValueType,
         idx: Int,
-    ]: ValueType = Mapper[Self.__getitem_param__[idx]]
+    ]: ValueType = mapper[Self.__getitem_param__[idx]]
 
     comptime map_to_values[
         ValueType: AnyType,
         //,
-        Mapper: __generator_type[Elt: Self.Trait] ValueType,
+        mapper: __generator_type[Elt: Self.Trait] ValueType,
     ] = ParameterList.tabulate[
         type=ValueType,
         Self.length,
         Self._map_to_values_int_tabulator[
-            ValueType=ValueType, Mapper=Mapper, idx=_
+            ValueType=ValueType, mapper=mapper, idx=_
         ],
     ]
     """Convert each type in this list to a value, forming a ParameterList.
 
     This is the value analogue of `ParameterList.map_to_type`: each element
-    type is passed to `Mapper`, and the resulting values share the homogeneous
+    type is passed to `mapper`, and the resulting values share the homogeneous
     element type `ValueType`.
 
     Parameters:
         ValueType: The element type of the resulting `ParameterList`.
-        Mapper: A compile-time generator that maps an element type to a value.
+        mapper: A compile-time generator that maps an element type to a value.
             The generator type is `[T: Self.Trait] -> ValueType`.
     """
 
@@ -774,22 +774,22 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
     comptime _index_to_int_tabulate_wrap[
         ToT: AnyType,
         //,
-        ToWrap: __generator_type[Idx: Int] ToT,
+        to_wrap: __generator_type[Idx: Int] ToT,
         idx: __mlir_type.index,
-    ]: ToT = ToWrap[Int(mlir_value=idx)]
+    ]: ToT = to_wrap[Int(mlir_value=idx)]
 
     comptime tabulate[
         type: AnyType,
         //,
         count: Int,
-        Mapper: __generator_type[Idx: Int] type,
+        mapper: __generator_type[Idx: Int] type,
     ] = ParameterList[
         type=type,
         __mlir_attr[
             `#kgen.param_list.tabulate<`,
             count.__mlir_index__(),
             `,`,
-            Self._index_to_int_tabulate_wrap[Mapper, ...],
+            Self._index_to_int_tabulate_wrap[mapper, ...],
             `> : `,
             _MLIR.KGENParamListType[type],
         ],
@@ -800,7 +800,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         type: The element type of the resulting list.
         count: The length of the result; the mapper is invoked for each index in
             `0..<count`.
-        Mapper: Compile-time generator mapping `Int` index to a value of `type`.
+        mapper: Compile-time generator mapping `Int` index to a value of `type`.
     """
 
     comptime _splat_tabulator[value: Some[AnyType], idx: Int] = value
@@ -836,11 +836,11 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
 
     comptime _discard_index_wrapper[
         FromAndTo: AnyType,
-        ToWrap: __generator_type[Prev: FromAndTo, From: Self.type] FromAndTo,
-        PrevV: FromAndTo,
+        to_wrap: __generator_type[Prev: FromAndTo, From: Self.type] FromAndTo,
+        prev: FromAndTo,
         VA: Self._mlir_type,
         idx: __mlir_type.index,
-    ] = ToWrap[PrevV, Self.__getitem_param__[SIMDLength(mlir_value=idx)]]
+    ] = to_wrap[prev, Self.__getitem_param__[SIMDLength(mlir_value=idx)]]
     """Takes an index because kgen.variadic.reduce passes it but we don't want it"""
 
     # TODO: This isn't returning a ParamList, so it should really be a 'def' so
@@ -851,15 +851,15 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
     comptime reduce[
         FromAndTo: AnyType,
         //,
-        BaseVal: FromAndTo,
-        Reducer: __generator_type[Prev: FromAndTo, From: Self.type] FromAndTo,
+        initial: FromAndTo,
+        reducer: __generator_type[Prev: FromAndTo, From: Self.type] FromAndTo,
     ] = __mlir_attr[
         `#kgen.param_list.reduce<`,
-        BaseVal,
+        initial,
         `,`,
         Self.values,
         `,`,
-        Self._discard_index_wrapper[FromAndTo, Reducer, ...],
+        Self._discard_index_wrapper[FromAndTo, reducer, ...],
         `> : `,
         +FromAndTo,
     ]
@@ -868,8 +868,10 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
 
     Parameters:
         FromAndTo: The type of the input and output result.
-        BaseVal: The initial value to reduce on.
-        Reducer: A `[BaseVal: FromAndTo, T: Self.type] -> FromAndTo` that does the reduction.
+        initial: The initial value to reduce on.
+        reducer: A compile-time generator
+            `[prev: FromAndTo, element: Self.type] -> FromAndTo` that does the
+            reduction.
     """
 
     comptime _any_satisfies_reducer[
@@ -1185,7 +1187,7 @@ struct VariadicList[
                 conforms_to(Self.element_type, Deinitable),
                 Parent=Self,
                 Element=Self.element_type,
-                ParentConformsTo="Deinitable",
+                parent_conforms_to="Deinitable",
             ]()
             comptime assert conforms_to(Self.element_type, Deinitable)
 
@@ -1460,7 +1462,7 @@ struct VariadicPack[
                     conforms_to(element_type, Deinitable),
                     Parent=Self,
                     Element=element_type,
-                    ParentConformsTo="Deinitable",
+                    parent_conforms_to="Deinitable",
                 ]()
                 comptime assert conforms_to(element_type, Deinitable)
 
@@ -1601,17 +1603,17 @@ struct VariadicPack[
         return __mlir_op.`kgen.struct.load_indirect`(self.get_as_kgen_pack())
 
     def _write_to[
-        O1: ImmOrigin,
-        O2: ImmOrigin,
-        O3: ImmOrigin,
+        start_origin: ImmOrigin,
+        end_origin: ImmOrigin,
+        sep_origin: ImmOrigin,
         *,
         is_repr: Bool = False,
     ](
         self,
         mut writer: Some[Writer],
-        start: StringSpan[O1] = StaticString(""),
-        end: StringSpan[O2] = StaticString(""),
-        sep: StringSpan[O3] = StaticString(", "),
+        start: StringSpan[start_origin] = StaticString(""),
+        end: StringSpan[end_origin] = StaticString(""),
+        sep: StringSpan[sep_origin] = StaticString(", "),
     ) where Self.Ts.all_conforms_to[Writable]():
         """Writes a sequence of writable values from a pack to a writer with
         delimiters.
@@ -1621,9 +1623,9 @@ struct VariadicPack[
         enclosed by start and end delimiters.
 
         Parameters:
-            O1: The origin of the open `StringSpan`.
-            O2: The origin of the close `StringSpan`.
-            O3: The origin of the separator `StringSpan`.
+            start_origin: The origin of the open `StringSpan`.
+            end_origin: The origin of the close `StringSpan`.
+            sep_origin: The origin of the separator `StringSpan`.
             is_repr: Whether to use repr formatting for elements.
 
         Args:

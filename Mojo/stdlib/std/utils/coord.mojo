@@ -1390,9 +1390,9 @@ comptime _AllEqual[T: AnyType, *element_types: AnyType] = element_types.all[
 ]()
 
 comptime _StaticProductReducer[
-    Prev: Int,
+    prev: Int,
     T: CoordLike,
-] = Prev * T.static_value
+] = prev * T.static_value
 
 comptime _StaticProductFlat[*element_types: CoordLike] = element_types.reduce[
     1,

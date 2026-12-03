@@ -2547,11 +2547,11 @@ def get_static_string[
 
 
 def _to_string_list[
-    O: ImmOrigin,
+    origin: ImmOrigin,
     T: Copyable,
     //,
     len_fn: def(T) thin -> Int,
-    unsafe_ptr_fn: def(T) thin -> Pointer[Byte, O],
+    unsafe_ptr_fn: def(T) thin -> Pointer[Byte, origin],
 ](items: List[T]) -> List[String]:
     var i_len = len(items)
 
@@ -2564,7 +2564,7 @@ def _to_string_list[
         out_list.append(
             String(
                 StringSpan(
-                    unsafe_from_utf8=Span[Byte, O](
+                    unsafe_from_utf8=Span[Byte, origin](
                         unsafe_ptr=og_ptr, length=og_len
                     )
                 )
@@ -2575,12 +2575,12 @@ def _to_string_list[
 
 @inline(.always)
 def _to_string_list[
-    O: ImmOrigin, //
-](items: List[StringSpan[O]]) -> List[String]:
+    origin: ImmOrigin, //
+](items: List[StringSpan[origin]]) -> List[String]:
     """Create a list of Strings **copying** the existing data.
 
     Parameters:
-        O: The origin of the data.
+        origin: The origin of the data.
 
     Args:
         items: The List of string spans.
@@ -2590,19 +2590,19 @@ def _to_string_list[
     """
 
     return _to_string_list[
-        lambda (v: StringSpan[O]) -> Int: v.byte_length(),
-        lambda (v: StringSpan[O]) -> Pointer[Byte, O]: v.unsafe_ptr(),
+        lambda (v: StringSpan[origin]) -> Int: v.byte_length(),
+        lambda (v: StringSpan[origin]) -> Pointer[Byte, origin]: v.unsafe_ptr(),
     ](items)
 
 
 @inline(.always)
 def _to_string_list[
-    O: ImmOrigin, //
-](items: List[Span[Byte, O]]) -> List[String]:
+    origin: ImmOrigin, //
+](items: List[Span[Byte, origin]]) -> List[String]:
     """Create a list of Strings **copying** the existing data.
 
     Parameters:
-        O: The origin of the data.
+        origin: The origin of the data.
 
     Args:
         items: The List of Bytes.
@@ -2612,8 +2612,8 @@ def _to_string_list[
     """
 
     return _to_string_list[
-        lambda (v: Span[Byte, O]) -> Int: len(v),
-        lambda (v: Span[Byte, O]) -> Pointer[Byte, O]: v.unsafe_ptr(),
+        lambda (v: Span[Byte, origin]) -> Int: len(v),
+        lambda (v: Span[Byte, origin]) -> Pointer[Byte, origin]: v.unsafe_ptr(),
     ](items)
 
 
