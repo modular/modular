@@ -1495,12 +1495,15 @@ Type FuncType::getUserResultType() {
 }
 
 Type FuncType::getUserThrownType() {
-  if (!isThrows())
+  if (!isThrows() && !getFnEffects().isUnresolved())
     return {};
   auto numArgs = getArgConventions().size();
   assert(getArgConventions()[numArgs - 2] == ArgConvention::ByRefError &&
          "byref_error must be the second to last argument");
-  return ::cast<RefType>(getArguments()[numArgs - 2]).getElementType();
+
+  auto errRefType = ::dyn_cast<RefType>(getArguments()[numArgs - 2]);
+  return errRefType ? errRefType.getElementType()
+                    : cast<UnresolvedType>(getArguments()[numArgs - 2]);
 }
 
 FunctionType FuncType::substituteImplicitOriginsIntoValues(

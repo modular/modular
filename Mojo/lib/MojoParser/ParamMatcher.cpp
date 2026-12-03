@@ -501,8 +501,22 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
   // Error arguments are excluded from argument matching, so compare their
   // user-facing types explicitly when both functions throw.
   if (actualMightThrows && expectedFnTp.isThrows()) {
-    PROP(matchPartialType(actualFnTp.getUserThrownType(),
-                          expectedFnTp.getUserThrownType()));
+    // If throw type is unresolved, no need to match, just take it directly
+    // from expected fn tp.
+    if (!isa<UnresolvedType>(actualFnTp.getUserThrownType())) {
+      PROP(matchTypes(actualFnTp.getUserThrownType(),
+                      expectedFnTp.getUserThrownType()));
+    } else if (state.hasReferences(expectedFnTp.getUserThrownType())) {
+      // However, if the raising type it self is not concrete, we infer it from
+      // `Error` when the lambda raise, or `Never` if the lambda does not.
+      ASTType errType = NeverType::get(expectedFnTp.getContext());
+      if (actualEffects.isThrows()) {
+        errType = shared.lookupBuiltinType("Error", state.getDeclScope(),
+                                           expr->getLoc());
+        assert(errType);
+      }
+      PROP(matchTypes(errType, expectedFnTp.getUserThrownType()));
+    }
   }
 
   // If the actual result type returns a ref result and the expected returns
