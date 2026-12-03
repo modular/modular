@@ -895,7 +895,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         # Numbers equal after truncation of float literal and cast truncation
         Float32(Float64(123456789.123456789)) == Float32(123456789.123456789)
 
-        # Float to int/uint floors
+        # Float to int/uint truncates toward zero
         Int64(Float64(42.2)) == Int64(42)
         ```
         """
@@ -2513,7 +2513,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         # Numbers equal after truncation of float literal and cast truncation
         Float32(Float64(123456789.123456789)) == Float32(123456789.123456789)
 
-        # Float to int/uint floors
+        # Float to int/uint truncates toward zero
         Int64(Float64(42.2)) == Int64(42)
         ```
         """
