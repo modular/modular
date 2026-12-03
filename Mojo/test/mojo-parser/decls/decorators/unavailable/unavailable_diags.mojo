@@ -22,7 +22,7 @@
 
 
 @unavailable("unavailable function")
-# expected-note @below {{'unavailable_fn' declared here}}
+# expected-note @below @times(2) {{'unavailable_fn' declared here}}
 def unavailable_fn():
     ...
 
@@ -36,7 +36,7 @@ struct StructWithUnavailableMembers(Movable where False):
         pass
 
     @unavailable("unavailable method")
-    # expected-note @below {{'unavailable_method' declared here}}
+    # expected-note @below @times(2) {{'unavailable_method' declared here}}
     def unavailable_method(self):
         ...
 

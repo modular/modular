@@ -27,7 +27,7 @@ def test_empty_braces():
 # =============================================================================
 
 def test_newline_in_single_quote():
-    # expected-error @below {{t-string cannot contain unescaped newline (use triple quotes or escape as \n)}}
+    # expected-error @below @times(2) {{t-string cannot contain unescaped newline (use triple quotes or escape as \n)}}
     _ = t"Hello
     # expected-error @below {{unterminated string}}
     World"
@@ -153,7 +153,7 @@ def test_raw_empty_braces_tr():
 
 def test_raw_newline_in_single_quote():
     # Raw t-string cannot contain a literal (source-level) newline either.
-    # expected-error @below {{t-string cannot contain unescaped newline (use triple quotes or escape as \n)}}
+    # expected-error @below @times(2) {{t-string cannot contain unescaped newline (use triple quotes or escape as \n)}}
     _ = rt"Hello
     # expected-error @below {{unterminated string}}
     World"
@@ -228,5 +228,5 @@ def test_unclosed_expression():
     # Unclosed expression (missing closing })
     # With single-token lexing, the lexer sees the quote inside the expression
     # as starting a nested string, ultimately leading to an unterminated t-string.
-    # expected-error @below {{unterminated t-string (missing closing quote)}}
+    # expected-error @below @times(2) {{unterminated t-string (missing closing quote)}}
     _ = t"Hello {name"

@@ -142,7 +142,7 @@ def test_rp_trivial_inference(a: RP_NotTrivial, b: Foo):
     _ = infer_rp_trivial(b)
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def infer_rp_trivial[T: TrivialRegisterPassable](val: T):
     pass
 

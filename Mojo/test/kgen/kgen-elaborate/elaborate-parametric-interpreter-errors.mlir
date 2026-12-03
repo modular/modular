@@ -21,9 +21,9 @@ kgen.generator export @use_Itf3two() {
 
 #target = #kgen.target<triple="", arch="", features="", data_layout="", simd_bit_width=128> : !kgen.target
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator @sizeof_unknown() {
-  // expected-note @below {{could not simplify operator get_sizeof}}
+  // expected-note @below @times(2) {{could not simplify operator get_sizeof}}
   %0 = kgen.param.constant: scalar<index> = <get_sizeof(!opaque<"type">, #target)>
   hlcf.return
 }
@@ -69,21 +69,21 @@ kgen.generator @call_it() {
 
 // -----
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator @brokenVLenAssert() {
   kgen.param.declare B : !kgen.string = <"foo">
 
-  // expected-note @+1 {{constraint failed: foo}}
+  // expected-note @+1 @times(2) {{constraint failed: foo}}
   kgen.param.assert <eq(2, 3)>, B
   hlcf.return
 }
 
 // -----
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator @invalid_rebind(%arg0: !kgen.scalar<si32>) {
   kgen.param.declare dt: dtype = <ui32>
-  // expected-note @below {{error: rebind input type '!kgen.scalar<si32>' does not match result type '!kgen.scalar<ui32>'}}
+  // expected-note @below @times(2) {{error: rebind input type '!kgen.scalar<si32>' does not match result type '!kgen.scalar<ui32>'}}
   %0 = kgen.rebind %arg0 : !kgen.scalar<si32> to !kgen.scalar<dt>
   hlcf.return
 }
@@ -108,15 +108,15 @@ kgen.generator @invalid_rebind_parametric_input_caller(
 
 // -----
 
-// expected-note @below {{failed to interpret function @fails}}
+// expected-note @below @times(2) {{failed to interpret function @fails}}
 kgen.generator @fails() -> index {
-  // expected-note @below {{failed to fold operation hlcf.unreachable()}}
+  // expected-note @below @times(2) {{failed to fold operation hlcf.unreachable()}}
   hlcf.unreachable
 }
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator @failed_apply() {
-  // expected-note @below {{failed to compile-time evaluate function call}}
+  // expected-note @below @times(2) {{failed to compile-time evaluate function call}}
   kgen.param.apply value = [() -> index: @fails]()
   kgen.param.constant = <value>
   hlcf.return
@@ -124,9 +124,9 @@ kgen.generator @failed_apply() {
 
 // -----
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator @failed_param_rebind() {
-  // expected-note @below {{rebind input type 'i64' does not match result type 'i32'}}
+  // expected-note @below @times(2) {{rebind input type 'i64' does not match result type 'i32'}}
   kgen.param.declare value: i32 = <rebind(:i64 2)>
   hlcf.return
 }
@@ -137,23 +137,23 @@ kgen.generator @function<param>() {
   hlcf.return
 }
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator export @invalid_param_ref() {
-  // expected-note @below {{cannot reference parametric function}}
+  // expected-note @below @times(2) {{cannot reference parametric function}}
   kgen.cost_of[<index>() -> (): @function]
   hlcf.return
 }
 
 // -----
 
-// expected-note @below {{failed to interpret function }}
-// expected-note-re @below {{error recurses {{[0-9]+}} times}}
-// expected-note @below {{remaining errors after}}
-// expected-note-re @below {{interpreter is {{[0-9]+}} levels deep - infinite recursion?}}
-// expected-error @below {{function instantiation failed}}
+// expected-note @below @times(2) {{failed to interpret function }}
+// expected-note-re @below @times(2) {{error recurses {{[0-9]+}} times}}
+// expected-note @below @times(2) {{remaining errors after}}
+// expected-note-re @below @times(2) {{interpreter is {{[0-9]+}} levels deep - infinite recursion?}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator export @recursive() -> index {
-  // expected-note @below {{failed to compile-time evaluate function call}}
-  // expected-note @below {{failed to interpret operation}}
+  // expected-note @below @times(2) {{failed to compile-time evaluate function call}}
+  // expected-note @below @times(2) {{failed to interpret operation}}
   kgen.param.apply x = [() -> index: @recursive]()
   %0 = kgen.param.constant = <x>
   hlcf.return %0 : index
@@ -162,23 +162,23 @@ kgen.generator export @recursive() -> index {
 // -----
 
 
-// expected-note @below {{failed to interpret function}}
-// expected-note-re @below {{interpreter is {{[0-9]+}} levels deep - infinite recursion?}}
-// expected-error @below {{function instantiation failed}}
+// expected-note @below @times(2) {{failed to interpret function}}
+// expected-note-re @below @times(2) {{interpreter is {{[0-9]+}} levels deep - infinite recursion?}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator export @recursive0() -> index {
-  // expected-note @below {{failed to compile-time evaluate function call}}
-  // expected-note @below {{failed to interpret operation}}
+  // expected-note @below @times(2) {{failed to compile-time evaluate function call}}
+  // expected-note @below @times(2) {{failed to interpret operation}}
   kgen.param.apply x = [() -> index: @recursive1]()
   %0 = kgen.param.constant = <x>
   hlcf.return %0 : index
 }
 
-// expected-note-re @below {{error recurses {{[0-9]+}} times}}
-// expected-note @below {{failed to interpret function}}
-// expected-note @below {{remaining errors after}}
+// expected-note-re @below @times(2) {{error recurses {{[0-9]+}} times}}
+// expected-note @below @times(4) {{failed to interpret function}}
+// expected-note @below @times(2) {{remaining errors after}}
 kgen.generator @recursive1() -> index {
-  // expected-note @below {{failed to evaluate call}}
-  // expected-note @below {{failed to interpret operation}}
+  // expected-note @below @times(2) {{failed to evaluate call}}
+  // expected-note @below @times(2) {{failed to interpret operation}}
   %0 = kgen.call @recursive0() : () -> index
   hlcf.return %0 : index
 }
@@ -186,11 +186,11 @@ kgen.generator @recursive1() -> index {
 
 // -----
 // COM: MOCO-964 fix.
-// expected-error @+1 {{function instantiation failed}}
+// expected-error @+1 @times(2) {{function instantiation failed}}
 kgen.generator @will_fail() {
   kgen.param.declare B : !kgen.string = <"foo">
 
-  // expected-note @+1 {{constraint failed: foo}}
+  // expected-note @+1 @times(2) {{constraint failed: foo}}
   kgen.param.assert <eq(2, 3)>, B
 
   hlcf.return
@@ -204,9 +204,9 @@ kgen.generator @will_pass<a, b>() -> (index, index) {
 
 !capture = !kgen.struct<(string, index, (!kgen.pointer<pointer<none>>) -> !kgen.none)>
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator export @main() {
-  // expected-note @+1  {{failed to run the pass manager}}
+  // expected-note @+1 @times(2)  {{failed to run the pass manager}}
   %0 = kgen.param.constant: !capture = <#kgen.compile_assembly<current_target(), =asm, "", false, :() -> () @will_fail>>
   %1 = kgen.param.constant: !capture = <#kgen.compile_assembly<current_target(), =asm, "", false, :() -> (index, index) @will_pass<2, 3>>>
   hlcf.return
@@ -286,9 +286,9 @@ kgen.struct.generator @TestStruct = struct_inst<"TestStruct"(first: index, secon
 
 #test_struct = #kgen.type<typevalue<:!kgen.type #kgen.genref<@TestStruct>>, struct<(index, i32)>> : !kgen.type
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator @test_field_not_found() {
-  // expected-note @below {{struct 'TestStruct' has no field named 'nonexistent'}}
+  // expected-note @below @times(2) {{struct 'TestStruct' has no field named 'nonexistent'}}
   kgen.param.constant: index = <#kgen.struct_field_index_by_name<#test_struct, "nonexistent">>
   hlcf.return
 }
@@ -301,9 +301,9 @@ kgen.struct.generator @TestStruct2 = struct_inst<"TestStruct2"(alpha: f32, beta:
 
 #test_struct2 = #kgen.type<typevalue<:!kgen.type #kgen.genref<@TestStruct2>>, struct<(f32, f64)>> : !kgen.type
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator @test_field_type_not_found() {
-  // expected-note @below {{struct 'TestStruct2' has no field named 'missing'}}
+  // expected-note @below @times(2) {{struct 'TestStruct2' has no field named 'missing'}}
   kgen.param.constant: type = <#kgen.struct_field_type_by_name<#test_struct2, "missing">>
   hlcf.return
 }
@@ -312,9 +312,9 @@ kgen.generator @test_field_type_not_found() {
 
 // Test struct_field_types with non-struct type (passing a primitive type i32).
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator @test_non_struct_type() {
-  // expected-note @+1 {{struct_field_types requires a struct type}}
+  // expected-note @+1 @times(2) {{struct_field_types requires a struct type}}
   kgen.param.constant: param_list<type> = <#kgen.struct_field_types<i32>>
   hlcf.return
 }
@@ -327,9 +327,9 @@ kgen.func @concrete() {
   hlcf.return
 }
 
-// expected-error @below {{function instantiation failed}}
+// expected-error @below @times(2) {{function instantiation failed}}
 kgen.generator @get_source_name_of_concrete_func() {
-  // expected-note @below {{'get_source_name' function argument does not name a function generator}}
+  // expected-note @below @times(2) {{'get_source_name' function argument does not name a function generator}}
   %0 = kgen.param.constant: string = <#kgen.get_source_name<#kgen.gen<#kgen.func.symbol<@concrete>> : !kgen.generator<() -> ()>>>
   hlcf.return
 }

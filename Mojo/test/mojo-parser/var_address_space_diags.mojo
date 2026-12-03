@@ -75,7 +75,7 @@ def use_decorated_struct(s: DecoratedStruct):
 struct SharedOnly:
     var x: Int
 
-    # expected-note @below {{function declared here}}
+    # expected-note @below @times(4) {{function declared here}}
     def __init__(out[AddressSpace.shared] self):
         self.x = 0
 
@@ -126,7 +126,7 @@ def implicit_copy_out_of_shared():
     _ = z.x
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def takes_local(ref[_, AddressSpace.local] x: CopyableAnywhere):
     pass
 

@@ -18,7 +18,7 @@
 
 
 trait Foo1:
-    # expected-note @+1 {{original default implementation from trait 'Foo1' here}}
+    # expected-note @+1 @times(2) {{original default implementation from trait 'Foo1' here}}
     def foo(self) -> Int:
         return 1
 

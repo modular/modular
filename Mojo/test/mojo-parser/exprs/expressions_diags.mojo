@@ -1134,7 +1134,7 @@ def test_mixedkw_only[a: Int](arg: HasMultipleOnlyParam[1, a]):
 def int_fn(arg: Int) -> Int: return arg+1
 struct HasDependent[x: Int, y: Int = int_fn(x)](Movable where False): pass
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def test_dependent[a: Int](arg: HasDependent[a], arg2: HasDependent[a, 4]):
   # expected-error @+1 {{invalid call to 'test_dependent': value passed to 'arg' cannot be converted from 'HasDependent[a]' to 'HasDependent[Int(42)]'}}
   test_dependent[42](arg, arg2)

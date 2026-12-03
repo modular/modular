@@ -207,7 +207,7 @@ struct CheckImplicit(Movable where False):
     def __init__(out self, c: Bool): pass
 
 struct DeprecatedImplicitConversion(Movable where False):
-    # expected-note @+2 {{implicit constructor for 'DeprecatedImplicitConversion' declared here}}
+    # expected-note @+2 @times(2) {{implicit constructor for 'DeprecatedImplicitConversion' declared here}}
     @implicit(deprecated=True)
     def __init__(out self, value: Int):
         pass
