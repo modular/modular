@@ -2246,35 +2246,6 @@ def MO_ReduceGroupNormOp : MO_TensorOp<"reduce.group_norm", [
   }];
 }
 
-def MO_ReduceMinAndMaxOp : MO_TensorOp<"reduce.reduce_min_and_max", [
-  MO_SingleDevice,
-  Pure,
-]> {
-  let summary = "Combined minimum and maximum reduction operation";
-  let description = [{
-    Reduces along `axis` to [min, max]: the reduced axis becomes a dimension
-    of size 2.
-
-    Example:
-
-    ```mlir
-      %res = mo.reduce.reduce_min_and_max(%input) [axis = 1] :
-        (!mo.tensor<[2, 10], f32>) -> !mo.tensor<[2, 2], f32>
-    ```
-  }];
-
-  let arguments = (ins
-    MO_Tensor:$input,
-    IndexAttr:$axis
-  );
-  let results = (outs MO_Tensor:$result);
-  let assemblyFormat = [{
-    `(` $input `)`
-    `[` `axis` `=` $axis `]` attr-dict `:`
-    functional-type($input, results)
-  }];
-}
-
 //===----------------------------------------------------------------------===//
 // Sliding window ops
 //===----------------------------------------------------------------------===//

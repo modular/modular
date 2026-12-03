@@ -26,7 +26,6 @@ import extensibility
 from builtin_kernels.rowwise_reductions import (
     reduce_argmax,
     reduce_argmin,
-    reduce_min_and_max,
     top_token_columns,
     TopTokenColumns,
     TopTokenLogitColumns,
@@ -766,81 +765,6 @@ struct ReduceGroupNorm:
             groups=num_groups,
             output=output.to_tile_tensor[dtype](),
             ctx=ctx,
-        )
-
-
-@extensibility.register("mo.reduce.reduce_min_and_max")
-struct ReduceMinAndMax:
-    """Registers the `mo.reduce.reduce_min_and_max` graph op with the graph compiler.
-    """
-
-    @staticmethod
-    def execute[
-        _trace_name: StaticString,
-        axis: Int,
-    ](
-        output: Some[Output & Tensor],
-        input: Some[Input & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        """Given a tensor of shape [A, B, C, D] and reducing along dimension 'C'
-        writes to a tensor of shape [A, B, 2, D] where [:, :, 0, :] contains
-        the minimum reduction and [:, :, 1, :] contains the maximum reduction.
-        """
-        comptime assert conforms_to(type_of(output), TileTensorable)
-        comptime assert conforms_to(type_of(input), TileTensorable)
-        comptime dtype = type_of(output).dtype
-        comptime rank = type_of(output).rank
-        comptime assert type_of(input).rank == rank
-
-        comptime norm_axis = axis + rank if axis < 0 else axis
-        comptime assert (
-            0 <= norm_axis < rank
-        ), "axis must be between [0, <input rank>)"
-
-        var output_tile = output.to_tile_tensor()
-        var input_tile = input.to_tile_tensor[dtype]()
-        comptime input_alignment = type_of(input).alignment
-
-        @inline(.always)
-        def input_fn[
-            width: Int, alignment: Int
-        ](coords: Coord) {var input_tile} -> SIMD[dtype, width]:
-            return input_tile.load[
-                width=width,
-                alignment=min(input_alignment, alignment * align_of[dtype]()),
-            ](coords)
-
-        # The op packs both reductions into one `[..., 2, ...]` output tensor:
-        # min at slot 0, max at slot 1 of the reduced axis.
-        @inline(.always)
-        def output_min_fn[
-            width: SIMDLength
-        ](coords: Coord, val: SIMD[dtype, width]) {var output_tile}:
-            output_tile.store[width=width, alignment=align_of[dtype]()](
-                coords.replace[norm_axis](Int(0)),
-                rebind[SIMD[output_tile.dtype, width]](val),
-            )
-
-        @inline(.always)
-        def output_max_fn[
-            width: SIMDLength
-        ](coords: Coord, val: SIMD[dtype, width]) {var output_tile}:
-            output_tile.store[width=width, alignment=align_of[dtype]()](
-                coords.replace[norm_axis](Int(1)),
-                rebind[SIMD[output_tile.dtype, width]](val),
-            )
-
-        reduce_min_and_max[
-            dtype,
-            reduce_dim=norm_axis,
-            name=_trace_name,
-        ](
-            input_fn,
-            output_min_fn,
-            output_max_fn,
-            input.shape().flatten(),
-            ctx,
         )
 
 

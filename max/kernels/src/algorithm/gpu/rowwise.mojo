@@ -1806,7 +1806,7 @@ def _launch[
     # not drop past the warp tier at `WARP_SIZE` (32) elements — it can stay
     # on the warp tier, scalar, up to the same `_WARP_TIER_CHUNK_CAP` chunks
     # the divisible case gets (just narrower ones). Not doing this cost
-    # `reduce_min_and_max` a whole tier at cols=129 (0.87x vs legacy; the
+    # a two-field fold a whole tier at cols=129 (0.87x vs legacy; the
     # cols=128 divisible neighbor won 2.44x) — see
     # `Kernels/claude_kb/entries/known-limitations/rowwise-gpu-warp-tier-simd-divisibility-cliffs.md`.
     var warp_max = (

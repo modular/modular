@@ -38,7 +38,6 @@ PURE_REDUCTIONS = (
     "reduce_product",
     "argmax",
     "argmin",
-    "reduce_min_and_max",
 )
 # Norm-type ops: defined on the last axis.
 NORM_OPS = (
@@ -89,19 +88,6 @@ def build_reduction(
     """
     if op in _SIMPLE_OPS:
         return _SIMPLE_OPS[op](x, axis=axis)
-    if op == "reduce_min_and_max":
-        # Reduced axis becomes length 2 ([min, max]) in the same rank as x.
-        norm_axis = axis + x.rank if axis < 0 else axis
-        out_shape = [
-            2 if i == norm_axis else dim for i, dim in enumerate(x.shape)
-        ]
-        return ops.custom(
-            "mo.reduce.reduce_min_and_max",
-            device=x.device,
-            values=[x],
-            out_types=[TensorType(x.dtype, out_shape, device=x.device)],
-            parameters={"axis": axis},
-        )[0].tensor
     if op == "row_mean_of_squares":
         return ops.custom(
             "reduction.row_mean_of_squares",
