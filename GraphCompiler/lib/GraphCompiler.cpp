@@ -398,6 +398,7 @@ void M::MO::buildMgpPipeline(mlir::OpPassManager &pm,
   pm.addPass(MGP::createSimplifyChainsPass());
   pm.addPass(MGP::createConcatInPlacePass());
   pm.addPass(MGP::createExecInvariantCodeMotionPass());
+  pm.addPass(MGP::createSinkCachedReadsIntoControlFlowPass());
 
   // After ExecInvariantCodeMotion: buffer reuse can block hoisting.
   pm.addPass(MGP::createSimpleBufferReusePass());

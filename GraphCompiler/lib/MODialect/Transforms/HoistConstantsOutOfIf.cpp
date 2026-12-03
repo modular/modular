@@ -197,6 +197,9 @@ static void hoistConstantOps(IfOp ifOp, const DenseSet<Operation *> &constant) {
   }
 }
 
+// TODO(GEX-4696): A moved op is no longer in the block of its users, so a
+// pattern that needs both in one block stops matching. Moving the work to init
+// directly from the branches, later in the pipeline, would avoid this.
 struct HoistConstantsOutOfIfPass
     : public M::MO::impl::HoistConstantsOutOfIfBase<HoistConstantsOutOfIfPass> {
   void runOnOperation() override {
