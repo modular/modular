@@ -95,6 +95,7 @@ from nn.kv_cache_ragged import (
     generic_fused_qkv_matmul_kv_cache_paged_ragged_bias,
 )
 from nn.ihc import ihc_collapse_rms_norm, ihc_mix_gemv
+from nn.ihc_fused import ihc_fused_pre
 from nn.mhc import (
     hyper_connection_gates,
     mhc_post,
@@ -102,6 +103,10 @@ from nn.mhc import (
     mhc_pre,
 )
 from nn.moe_indices_packed import PackedIndicesArgs, moe_indices_packed
+from nn.moe_routed_experts_tp import (
+    RoutedTpWorkspace,
+    routed_experts_tp,
+)
 from nn.moe import (
     eplb_remap,
     moe_create_indices,
@@ -2618,6 +2623,71 @@ struct Struct_moe_create_indices_packed:
         )
 
 
+@extensibility.register("moe.routed_experts_tp")
+struct Struct_moe_routed_experts_tp:
+    """Registers the `moe.routed_experts_tp` graph op with the graph compiler:
+    one tensor-parallel rank's routed experts at decode,
+    `nn.moe_routed_experts_tp`."""
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        num_experts: Int,
+        top_k: Int,
+        hidden: Int,
+        inter: Int,
+        max_tokens: Int,
+    ](
+        y: Some[Output & Tensor],
+        x: Some[Input & Tensor],
+        topk_ids: Some[Input & Tensor],
+        w_gate_up: Some[Input & Tensor],
+        w_down: Some[Input & Tensor],
+        workspace: Some[MutableInput & Tensor],
+        swiglu_limit: Float32,
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(y), TileTensorable)
+        comptime assert conforms_to(type_of(x), TileTensorable)
+        comptime assert conforms_to(type_of(topk_ids), TileTensorable)
+        comptime assert conforms_to(type_of(w_gate_up), TileTensorable)
+        comptime assert conforms_to(type_of(w_down), TileTensorable)
+        comptime assert conforms_to(type_of(workspace), TileTensorable)
+        comptime assert type_of(y).rank == 2
+        comptime assert type_of(x).rank == 2
+        comptime assert type_of(topk_ids).rank == 2
+        comptime assert type_of(w_gate_up).rank == 3
+        comptime assert type_of(w_down).rank == 3
+        comptime assert type_of(workspace).rank == 1
+        comptime assert (
+            context.target.is_gpu()
+        ), "moe.routed_experts_tp is GPU only"
+        comptime WS = RoutedTpWorkspace[num_experts, top_k, inter]
+        var tokens = Int(x.shape()[0].value())
+        if Int(workspace.shape()[0].value()) < WS.bytes(max_tokens):
+            raise Error(
+                "moe.routed_experts_tp: the workspace holds ",
+                workspace.shape()[0].value(),
+                " bytes, ",
+                WS.bytes(max_tokens),
+                " are needed for ",
+                max_tokens,
+                " tokens",
+            )
+        routed_experts_tp[num_experts, top_k, hidden, inter](
+            context,
+            Int(y.to_tile_tensor[.bfloat16]().ptr),
+            Int(x.to_tile_tensor[.bfloat16, mut=False]().ptr),
+            Int(topk_ids.to_tile_tensor[.int32, mut=False]().ptr),
+            tokens,
+            Int(w_gate_up.to_tile_tensor[.bfloat16, mut=False]().ptr),
+            Int(w_down.to_tile_tensor[.bfloat16, mut=False]().ptr),
+            Int(workspace.to_tile_tensor[.uint8]().ptr),
+            max_tokens,
+            swiglu_limit,
+        )
+
+
 @extensibility.register("moe.single.group.router.eplb")
 struct Struct_moe_single_group_router_eplb:
     """Registers the `moe.single.group.router.eplb` graph op with the graph compiler.
@@ -3248,6 +3318,132 @@ struct Struct_ihc_collapse_rms_norm:
             hc_magnitude,
             hc_eps,
             streams_eps,
+            norm_eps,
+            context,
+        )
+
+
+@extensibility.register("hyper_connection.ihc.pre_fused")
+struct Struct_ihc_pre_fused:
+    """Registers the `hyper_connection.ihc.pre_fused` graph op with the graph
+    compiler: an iHC pre site in one launch, `nn.ihc_fused`."""
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        hidden: Int,
+        num_mix: Int,
+    ](
+        normed: Some[Output & Tensor],
+        gates: Some[Output & Tensor],
+        streams: Some[Input & Tensor],
+        weight: Some[Input & Tensor],
+        base: Some[Input & Tensor],
+        scale: Some[Input & Tensor],
+        gamma: Some[Input & Tensor],
+        hc_magnitude: Float32,
+        hc_eps: Float32,
+        rms_eps: Float32,
+        norm_eps: Float32,
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(normed), TileTensorable)
+        comptime assert conforms_to(type_of(gates), TileTensorable)
+        comptime assert conforms_to(type_of(streams), TileTensorable)
+        comptime assert conforms_to(type_of(weight), TileTensorable)
+        comptime assert conforms_to(type_of(base), TileTensorable)
+        comptime assert conforms_to(type_of(scale), TileTensorable)
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime assert type_of(normed).rank == 2
+        comptime assert type_of(gates).rank == 2
+        comptime assert type_of(streams).rank == 3
+        comptime assert type_of(weight).rank == 2
+        comptime assert type_of(base).rank == 1
+        comptime assert type_of(scale).rank == 1
+        comptime assert type_of(gamma).rank == 1
+        # Without the write-back the kernel reads none of `y`, `prev_gates`
+        # and `new_streams`; operands of the right types stand in.
+        ihc_fused_pre[hidden, num_mix, False](
+            normed.to_tile_tensor[.bfloat16](),
+            normed.to_tile_tensor[.bfloat16](),
+            gates.to_tile_tensor[.float32](),
+            streams.to_tile_tensor[.bfloat16, mut=False](),
+            streams.to_tile_tensor[.bfloat16, mut=False](),
+            weight.to_tile_tensor[.float32, mut=False](),
+            weight.to_tile_tensor[.float32, mut=False](),
+            base.to_tile_tensor[.float32, mut=False](),
+            scale.to_tile_tensor[.float32, mut=False](),
+            gamma.to_tile_tensor[.bfloat16, mut=False](),
+            hc_magnitude,
+            hc_eps,
+            rms_eps,
+            norm_eps,
+            context,
+        )
+
+
+@extensibility.register("hyper_connection.ihc.pre_write_back")
+struct Struct_ihc_pre_write_back:
+    """Registers the `hyper_connection.ihc.pre_write_back` graph op with the
+    graph compiler: the previous site's write-back and an iHC pre site in one
+    launch, `nn.ihc_fused`."""
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        hidden: Int,
+        num_mix: Int,
+    ](
+        new_streams: Some[Output & Tensor],
+        normed: Some[Output & Tensor],
+        gates: Some[Output & Tensor],
+        streams: Some[Input & Tensor],
+        y: Some[Input & Tensor],
+        prev_gates: Some[Input & Tensor],
+        weight: Some[Input & Tensor],
+        base: Some[Input & Tensor],
+        scale: Some[Input & Tensor],
+        gamma: Some[Input & Tensor],
+        hc_magnitude: Float32,
+        hc_eps: Float32,
+        rms_eps: Float32,
+        norm_eps: Float32,
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(new_streams), TileTensorable)
+        comptime assert conforms_to(type_of(normed), TileTensorable)
+        comptime assert conforms_to(type_of(gates), TileTensorable)
+        comptime assert conforms_to(type_of(streams), TileTensorable)
+        comptime assert conforms_to(type_of(y), TileTensorable)
+        comptime assert conforms_to(type_of(prev_gates), TileTensorable)
+        comptime assert conforms_to(type_of(weight), TileTensorable)
+        comptime assert conforms_to(type_of(base), TileTensorable)
+        comptime assert conforms_to(type_of(scale), TileTensorable)
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime assert type_of(new_streams).rank == 3
+        comptime assert type_of(normed).rank == 2
+        comptime assert type_of(gates).rank == 2
+        comptime assert type_of(streams).rank == 3
+        comptime assert type_of(y).rank == 2
+        comptime assert type_of(prev_gates).rank == 2
+        comptime assert type_of(weight).rank == 2
+        comptime assert type_of(base).rank == 1
+        comptime assert type_of(scale).rank == 1
+        comptime assert type_of(gamma).rank == 1
+        ihc_fused_pre[hidden, num_mix, True](
+            new_streams.to_tile_tensor[.bfloat16](),
+            normed.to_tile_tensor[.bfloat16](),
+            gates.to_tile_tensor[.float32](),
+            streams.to_tile_tensor[.bfloat16, mut=False](),
+            y.to_tile_tensor[.bfloat16, mut=False](),
+            prev_gates.to_tile_tensor[.float32, mut=False](),
+            weight.to_tile_tensor[.float32, mut=False](),
+            base.to_tile_tensor[.float32, mut=False](),
+            scale.to_tile_tensor[.float32, mut=False](),
+            gamma.to_tile_tensor[.bfloat16, mut=False](),
+            hc_magnitude,
+            hc_eps,
+            rms_eps,
             norm_eps,
             context,
         )

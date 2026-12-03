@@ -9597,6 +9597,12 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         split_rows_per_request: Int = 0,
         # Whether the latent RMSNorm applies gamma in float32 and rounds once.
         kv_norm_multiply_before_cast: Bool = False,
+        # Whether row `t` of `sparse_indices` is the causal window of token
+        # `t`: the positions `max(t - stride + 1, 0) .. t` in order, valid
+        # entries first and `-1` after them. SM100 then runs the packed-window
+        # prefill kernel for a prefill batch; see
+        # `mla_sm100_prefill_sparse_window`.
+        index_is_window: Bool = False,
     ](
         output: Some[Output & Tensor],
         q: Some[Input & Tensor],
@@ -9782,6 +9788,7 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                     select_tail=index_kpool_select_tail,
                     own_group=index_kpool_own_group,
                 ),
+                index_is_window=index_is_window,
                 kernels=Self.kernels,
                 kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
             ](

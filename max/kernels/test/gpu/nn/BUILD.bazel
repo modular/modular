@@ -40,6 +40,7 @@ _EXTRA_CONSTRAINTS = {
     "test_indexer_k_quantize_store.mojo": ["//:nvidia_gpu"],
     # The query tail runs on the same 32-lane head layout as the key tail.
     "test_indexer_q_rope_quantize.mojo": ["//:nvidia_gpu"],
+    "test_indexer_q_rope_weights_quantize.mojo": ["//:nvidia_gpu"],
     # MXFP4 packing uses SM100 conversion instructions.
     "test_indexer_k_store.mojo": select({
         "//:b200_gpu": [],
@@ -65,6 +66,11 @@ _EXTRA_CONSTRAINTS = {
     "test_topk_filtered.mojo": ["//:nvidia_gpu"],
     # m16n8k16 bfloat16 MMA fragments on 32-lane warps.
     "test_ihc.mojo": ["//:nvidia_gpu"],
+    # Clusters, `st.async` and PDL need SM90+; the tile is sized for B200.
+    "test_ihc_fused.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The packed-indices kernel uses 32-lane warp masks (`match_any`).
     "test_moe_routing_packed.mojo": ["//:nvidia_gpu"],
     # PDL needs SM90+; below that the launches serialize and the test cannot fail.
@@ -347,6 +353,11 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # tcgen05, TMA and a 148-CTA persistent grid: B200 only.
+    "test_moe_routed_experts_tp.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_mla_prefill_blockwise_fp8.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -390,6 +401,10 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_mla_prefill_sparse.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_mla_prefill_sparse_window.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -836,6 +851,8 @@ _EXTRA_SRCS = {
 }
 
 _GPU_MEMORY = {
+    # 512 experts' TP-width weights, 1.8 GB.
+    "test_moe_routed_experts_tp.mojo": "3",
     # The 8192-row case's wide operand and page pool.
     "test_indexer_k_quantize_store.mojo": "3",
     # The bs22 x 35k-context case needs ~3 GiB beyond the 4 GiB default.

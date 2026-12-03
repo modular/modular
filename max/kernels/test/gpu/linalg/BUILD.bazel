@@ -341,6 +341,7 @@ _PDL_CONTRACT_GUARD_TESTS = [
 ]
 
 _B200_TESTS = [
+    "test_matmul_sm100_bf16_decode_band.mojo",
     "test_matmul_sm100_swiglu_pdl.mojo",
     "test_bulk_mma_pair_cta_sm100.mojo",
     "test_mma_ws_partial_sm100.mojo",

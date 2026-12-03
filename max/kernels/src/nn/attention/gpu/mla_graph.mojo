@@ -126,7 +126,10 @@ from nn.attention.mha_utils import (
     null_pointer,
     unread_pointer,
 )
-from nn.attention.gpu.nvidia.sm100.mla_prefill import mla_sm100_prefill_sparse
+from nn.attention.gpu.nvidia.sm100.mla_prefill import (
+    mla_sm100_prefill_sparse,
+    mla_sm100_prefill_sparse_window,
+)
 from nn.attention.gpu.nvidia.sm100.mla_nvfp4_kv_to_fp8 import (
     mla_prefill_sparse_nvfp4_via_fp8,
     nvfp4_prefill_converts_once,
@@ -284,6 +287,7 @@ trait MLAGraphKernels:
         indices_stride: Int,
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
+        index_is_window: Bool = False,
     ](
         raw_output: TileTensor[mut=True, address_space=.generic, ...],
         q: TileTensor[address_space=.generic, ...],
@@ -310,6 +314,10 @@ trait MLAGraphKernels:
             nvfp4_convert_ratio: See `nvfp4_prefill_converts_once`; 0 always
                 runs the NVFP4 kernel.
             nvfp4_convert_max_rows: See `nvfp4_prefill_converts_once`.
+            index_is_window: Whether row `t` of `d_indices` is the causal
+                window of token `t`, which lets a vendor with a packed-window
+                kernel run it. A vendor without one ignores it: the plain
+                sparse prefill gives the same result.
 
         Args:
             raw_output: Latent attention output, `[seq_len, heads, latent]`.
@@ -391,6 +399,7 @@ struct AMDMLAGraph(MLAGraphKernels):
         indices_stride: Int,
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
+        index_is_window: Bool = False,
     ](
         raw_output: TileTensor[mut=True, address_space=.generic, ...],
         q: TileTensor[address_space=.generic, ...],
@@ -468,6 +477,7 @@ struct SM100MLAGraph(MLAGraphKernels):
         indices_stride: Int,
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
+        index_is_window: Bool = False,
     ](
         raw_output: TileTensor[mut=True, address_space=.generic, ...],
         q: TileTensor[address_space=.generic, ...],
@@ -579,6 +589,31 @@ struct SM100MLAGraph(MLAGraphKernels):
                     Int32(indices_stride),
                     ctx,
                 )
+        elif (
+            index_is_window
+            and num_heads == 16
+            and indices_stride % 128 == 0
+            and k_cache_dim == 576
+        ):
+            mla_sm100_prefill_sparse_window[
+                num_q_heads=num_heads,
+                qk_depth=k_cache_dim,
+                v_depth=kv_latent_dim,
+                window=indices_stride,
+            ](
+                raw_output,
+                q,
+                k_cache,
+                indices_tt,
+                topk_lengths_tt,
+                attn_sink_opt,
+                scale,
+                Optional[ImmPointer[UInt32, ImmAnyOrigin]](
+                    input_row_offsets.ptr.as_unsafe_any_origin()
+                ),
+                Int(input_row_offsets.dim(0)) - 1,
+                ctx,
+            )
         else:
             mla_sm100_prefill_sparse[
                 num_q_heads=num_heads,
@@ -653,6 +688,7 @@ struct LegacyNVMLAGraph(MLAGraphKernels):
         indices_stride: Int,
         nvfp4_convert_ratio: Int = 0,
         nvfp4_convert_max_rows: Int = 0,
+        index_is_window: Bool = False,
     ](
         raw_output: TileTensor[mut=True, address_space=.generic, ...],
         q: TileTensor[address_space=.generic, ...],
@@ -5291,6 +5327,9 @@ def mla_prefill_branch_sparse_bf16[
     nvfp4_convert_ratio: Int = 0,
     nvfp4_convert_max_rows: Int = 0,
     AttnSinkPtrType: OptionalPointer = NullPointer[DType.float32],
+    # Whether the sparse index rows are causal windows; see
+    # `MLAGraphKernels.sparse_prefill`.
+    index_is_window: Bool = False,
     *,
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
@@ -5442,6 +5481,7 @@ def mla_prefill_branch_sparse_bf16[
         indices_stride=indices_stride,
         nvfp4_convert_ratio=nvfp4_convert_ratio,
         nvfp4_convert_max_rows=nvfp4_convert_max_rows,
+        index_is_window=index_is_window,
     ](
         raw_output,
         mla_decode_input,
@@ -5944,6 +5984,9 @@ def mla_prefill_decode_graph_bf16[
     nvfp4_convert_max_rows: Int = 0,
     # Presence of `output_gate` (inferred from its type); see the docstring.
     OutputGatePtrType: OptionalPointer = NullPointer[DType.bfloat16],
+    # Whether the sparse index rows are causal windows, which the prefill
+    # branch's packed-window kernel needs; see `MLAGraphKernels.sparse_prefill`.
+    index_is_window: Bool = False,
     *,
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
@@ -6019,6 +6062,9 @@ def mla_prefill_decode_graph_bf16[
             (defaults to 0).
         OutputGatePtrType: `OptionalPointer` type of `output_gate` (inferred,
             defaults to `NullPointer`); a null type applies no gate.
+        index_is_window: Whether the sparse index rows are causal windows,
+            which the prefill branch's packed-window kernel needs (defaults to
+            False); see `MLAGraphKernels.sparse_prefill`.
         kernels: The vendor's MLA graph kernels; see `MLAGraphKernels`.
         allow_split: Whether a passed `mixed_split` may run as two
             self-calls (defaults to True); the per-view calls pass False.
@@ -6184,6 +6230,7 @@ def mla_prefill_decode_graph_bf16[
                         nvfp4_convert_ratio=nvfp4_convert_ratio,
                         nvfp4_convert_max_rows=nvfp4_convert_max_rows,
                         OutputGatePtrType=OutputGatePtrType,
+                        index_is_window=index_is_window,
                         kernels=kernels,
                         allow_split=False,
                         kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
@@ -6306,6 +6353,7 @@ def mla_prefill_decode_graph_bf16[
             nvfp4_convert_ratio=nvfp4_convert_ratio,
             nvfp4_convert_max_rows=nvfp4_convert_max_rows,
             AttnSinkPtrType=AttnSinkPtrType,
+            index_is_window=index_is_window,
             kernels=kernels,
             kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
         ](
