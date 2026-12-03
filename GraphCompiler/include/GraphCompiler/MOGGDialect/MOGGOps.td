@@ -260,10 +260,10 @@ def MOGG_CallBuildGraphOp : MOGG_Op<"call.build_graph", [
 
   let arguments = (ins
     FlatSymbolRefAttr:$callee,
-    Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar, MOGG_Tuple,
-                        MO_Opaque]>>:$inputs,
-    Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar, MOGG_Tuple,
-                        MO_Opaque]>>:$outputs,
+    Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar,
+                        MOGG_Tuple]>>:$inputs,
+    Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar,
+                        MOGG_Tuple]>>:$outputs,
     MGP_DeviceGraphBuilderType:$graphBuilder,
     OptionalAttr<DictionaryAttr>:$kernel_param,
     DefaultValuedAttr<BoolAttr, "false">:$hasEpilogueFusion
@@ -352,27 +352,6 @@ def MOGG_GetDimOp : MOGG_Op<"get_dim", [Pure]> {
   let assemblyFormat = [{
     custom<Dim>($dimension) attr-dict
   }];
-}
-
-def MOGG_ToMGPFromOpaqueOp : MOGG_Op<"to_mgp_from_opaque", [
-  DeclareOpInterfaceMethods<EmitsMojoInterface>,
-  Pure,
-]> {
-  let arguments = (ins AnyType:$input);
-  let results = (outs AnyType:$dataPointer);
-  let summary = "Get the opaque pointer from the kgen value";
-  let description = [{
-    A no-op that keeps IR types correct while converting a KGEN opaque value
-    (e.g. mo.opaque for graph outputs) to !mgp.opaque. Folds away when the
-    types match.
-  }];
-
-  let assemblyFormat = [{
-    `(` operands `)` attr-dict `:`
-        functional-type(operands, results)
-  }];
-
-  let hasFolder = 1;
 }
 
 def MOGG_CompiledLoadOp : MOGG_LowerableOp<"compiled.load"> {
@@ -1112,7 +1091,7 @@ def MOGG_RoutineOp : MOGG_LowerableOp<"routine", [
   }];
 
   let arguments = (ins
-    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer, MO_Opaque]>>:$inputs,
+    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$inputs,
     Optional<MO_Chain>:$chain,
     OptionalAttr<MOGG_FusionInfoAttr>:$fusionInfo,
     MO_ParamDecls:$outputParamDecls,
@@ -1122,7 +1101,7 @@ def MOGG_RoutineOp : MOGG_LowerableOp<"routine", [
     DefaultValuedOptionalAttr<MOGG_DispatchKindAttr,
                               "::M::MOGG::DispatchKind::Deferred">:$dispatch
   );
-  let results = (outs Variadic<AnyTypeOf<[MO_Tensor, MO_Chain, MO_Opaque,
+  let results = (outs Variadic<AnyTypeOf<[MO_Tensor, MO_Chain,
                                           MOGG_ShapeFuncResult]>>:$outputs);
   let regions = (region SizedRegion<1>:$body);
   let hasVerifier = 1;
@@ -1421,9 +1400,9 @@ def MOGG_CallOpaqueOp : MOGG_Op<"call.opaque", [
   let arguments = (ins
     FlatSymbolRefAttr:$callee,
     Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar, MOGG_Tuple,
-                        MOGG_Workspace, MO_Opaque]>>:$inputs,
-    Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar, MOGG_Tuple,
-                        MO_Opaque]>>:$outputs,
+                        MOGG_Workspace]>>:$inputs,
+    Variadic<AnyTypeOf<[MOGG_Tensor, MOGG_Buffer, MOGG_Scalar,
+                        MOGG_Tuple]>>:$outputs,
     Variadic<AnyTypeOf<[MOGG_Context, MOGG_Tuple]>>:$device_contexts,
     OptionalAttr<DictionaryAttr>:$kernel_param,
     DefaultValuedAttr<BoolAttr, "false">:$hasEpilogueFusion,
@@ -1432,9 +1411,6 @@ def MOGG_CallOpaqueOp : MOGG_Op<"call.opaque", [
     // variadic groups (e.g. a collective's N inputs and N signal buffers).
     DefaultValuedAttr<BoolAttr, "false">:$hasSameVariadicOperandSize
   );
-  // An `!mo.opaque` result is allocated inside the kernel body, so it has no
-  // destination `$output`; `mogg.routine` forwards it with `mogg.output`.
-  let results = (outs Optional<MO_Opaque>:$opaqueResult);
   let assemblyFormat = [{
     $callee `` custom<OptionalKernelParams>($kernel_param)
     (`inputs` `(` $inputs^ `:` type($inputs) `)`)?
@@ -1442,7 +1418,7 @@ def MOGG_CallOpaqueOp : MOGG_Op<"call.opaque", [
     (`context` `(` $device_contexts^ `:` type($device_contexts) `)`)?
     (`hasEpilogueFusion` `=` $hasEpilogueFusion^)?
     (`hasSameVariadicOperandSize` `=` $hasSameVariadicOperandSize^)?
-    attr-dict (`->` type($opaqueResult)^)?
+    attr-dict
   }];
   let extraClassDeclaration = [{
     /// Returns the `!mogg.workspace` input, which a kernel's `Workspace`

@@ -264,16 +264,9 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   if (*workspace)
     workspaceArg = body->addArgument(workspace->getType(), loc);
   SmallVector<BlockArgument> outs;
-  Type opaqueResultType;
   for (Type resultType : resultTypes) {
     if (isa<MO::ChainType>(resultType))
       continue;
-    // A `!mo.opaque` result is returned by value and carried out by
-    // `map.yield`, so it has no block argument.
-    if (isa<MO::OpaqueType>(resultType)) {
-      opaqueResultType = resultType;
-      continue;
-    }
     outs.push_back(body->addArgument(resultType, loc));
   }
 
@@ -311,7 +304,6 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   builder.setInsertionPointToEnd(body);
   auto callOp = MAP::CallOpaqueOp::create(
       builder, loc,
-      opaqueResultType ? TypeRange{opaqueResultType} : TypeRange{},
       FlatSymbolRefAttr::get(op->getContext(),
                              adaptor.fullyResolvedName.strref()),
       adaptor.registeredOpName, params,
@@ -321,10 +313,6 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   // groups (e.g. a bundled collective's N peers and N signal buffers).
   callOp.setHasSameVariadicOperandSize(
       isa<MO::SameVariadicOperandSizeInterface>(op));
-
-  // Only a by-value opaque result needs a terminator.
-  if (opaqueResultType)
-    MAP::YieldOp::create(builder, loc, callOp.getOpaqueResult());
 
   op->replaceAllUsesWith(opaque.getResults());
   op->erase();

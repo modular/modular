@@ -42,16 +42,8 @@ using namespace M::MAP;
 using M::MOGG::parseKernelParamsBody;
 using M::MOGG::printKernelParamsBody;
 
-Value IterOpaqueOp::getOpaqueResult() {
-  for (Value result : getResults())
-    if (isa<MO::OpaqueType>(result.getType()))
-      return result;
-  return {};
-}
-
 unsigned IterOpaqueOp::getNumNonChainResults() {
-  return getNumResults() - (getOutputChain() ? 1 : 0) -
-         (getOpaqueResult() ? 1 : 0);
+  return getNumResults() - (getOutputChain() ? 1 : 0);
 }
 
 Block::BlockArgListType IterOpaqueOp::getOutputBlockArgs() {

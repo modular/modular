@@ -461,18 +461,6 @@ LogicalResult MOGraphLowering::lower(MO::OutputOp output) {
              << idx << " of type " << operand.getType()
              << " was never lowered into the execute block";
 
-    // The model's results expect mgp.opaque. ToMGPFromOpaqueOp is a type
-    // rebind, folded away once the input becomes mgp.opaque (e.g. after
-    // OutlineAsyncRoutines).
-    if (auto moOpaqueType = dyn_cast<MO::OpaqueType>(loweredValue.getType())) {
-      Type mgpOpaqueType =
-          MGP::OpaqueType::get(output->getContext(), moOpaqueType.getSymbol(),
-                               moOpaqueType.getOptionalParameters());
-      loweredValue = MOGG::ToMGPFromOpaqueOp::create(
-          loweringState.getExecuteOpBuilder(), operand.getLoc(),
-          TypeRange{mgpOpaqueType}, loweredValue);
-    }
-
     operands.push_back(loweredValue);
   }
 

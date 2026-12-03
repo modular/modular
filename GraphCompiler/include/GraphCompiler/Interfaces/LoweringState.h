@@ -80,10 +80,6 @@ public:
       return *errOrDtype;
     });
 
-    typeConverter.addConversion([](MO::OpaqueType type) -> std::optional<Type> {
-      return OpaqueType::get(type.getContext(), type.getSymbol(), std::nullopt);
-    });
-
     typeConverter.addConversion([](MO::ChainType type) -> std::optional<Type> {
       return MLRT::MEF::ChainType::get(type.getContext());
     });

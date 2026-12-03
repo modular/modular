@@ -85,14 +85,8 @@ ParseResult IterOpaqueOp::parse(OpAsmParser &parser, OperationState &result) {
       parser.parseArgumentList(outArgs, OpAsmParser::Delimiter::Paren,
                                /*allowType=*/true))
     return mlir::failure();
-  // `returns tOpaque`: a by-value result with no block argument.
-  Type opaqueResultType;
-  if (succeeded(parser.parseOptionalKeyword("returns")) &&
-      parser.parseType(opaqueResultType))
-    return mlir::failure();
-
-  // `$results` is ordered [DPS results..., by-value opaque?, chain?],
-  // regardless of the written order.
+  // `$results` is ordered [DPS results..., chain?], regardless of the written
+  // order.
   Type chainResultType;
   for (const OpAsmParser::Argument &arg : outArgs) {
     if (isa<MO::ChainType>(arg.type)) {
@@ -102,8 +96,6 @@ ParseResult IterOpaqueOp::parse(OpAsmParser &parser, OperationState &result) {
     result.addTypes(arg.type);
     allArgInfo.push_back(arg);
   }
-  if (opaqueResultType)
-    result.addTypes(opaqueResultType);
   if (chainResultType)
     result.addTypes(chainResultType);
 
@@ -164,8 +156,6 @@ void IterOpaqueOp::print(OpAsmPrinter &p) {
     p << outputChain << ": " << outputChain.getType();
   }
   p << ") ";
-  if (Value opaqueResult = getOpaqueResult())
-    p << "returns " << opaqueResult.getType() << " ";
   p.decreaseIndent();
 
   // Inner references to the inputs print with the outer operand's SSA name.

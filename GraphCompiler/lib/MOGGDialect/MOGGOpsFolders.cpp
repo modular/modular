@@ -328,14 +328,6 @@ LogicalResult AsyncRoutineOp::canonicalize(AsyncRoutineOp op,
   return removeRedundantResults(op, rewriter);
 }
 
-OpFoldResult ToMGPFromOpaqueOp::fold(FoldAdaptor adaptor) {
-  // Fold away when input and output types are the same.
-  // This can happen if the input's type was converted upstream.
-  if (getInput().getType() == getDataPointer().getType())
-    return getInput();
-  return {};
-}
-
 OpFoldResult AsyncUnpackOp::fold(FoldAdaptor adaptor) {
   // Fold `mogg.async.unpack(mogg.async.pack(x))` -> `x`.
   if (auto packOp = getInput().getDefiningOp<AsyncPackOp>())

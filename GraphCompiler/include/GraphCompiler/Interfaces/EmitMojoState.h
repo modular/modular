@@ -228,8 +228,7 @@ public:
   /// Lower `op` to Mojo using the EmitMojoInterface.
   LogicalResult lowerOpToMojo(Operation *op);
 
-  /// Convert an mlir::Type to Mojo text. Parameterized opaque types become
-  /// LegacyOpaquePointer; see mlirOpaqueTypeToMojoType.
+  /// Convert an mlir::Type to Mojo text.
   static MojoValue mlirTypeToMojoType(Type mlirType) {
     if (isa<MGP::DeviceBufferType>(mlirType)) {
       // Every `!mgp.buffer` value lowers to the storage-carrying composite;
@@ -305,22 +304,13 @@ public:
       MOGG::MojoValue rankParam = shapeResultType.getRank();
       return MOGG::kAliasDynamicCoord[{
           MOGG::kStructDType.get(MOGG::kEnumDTypeInt), rankParam}];
-    } else if (isa<MGP::OpaqueType, MO::OpaqueType>(mlirType)) {
+    } else if (isa<MGP::OpaqueType>(mlirType)) {
       return kComptimeOpaquePointer;
     } else {
       ASSERT_STREAM(false, << "Unsupported mlir type " << mlirType);
       llvm_unreachable("Unsupported mlir type");
     }
   }
-
-  /// Convert an MO::OpaqueType to its qualified Mojo name without parameters,
-  /// e.g. !mo.opaque<"root::SIMDPair", ...> to "root.SIMDPair". Apply
-  /// getOpaqueTypeParameters() with MojoValue::operator[].
-  static MojoValue mlirOpaqueTypeToMojoType(MO::OpaqueType opaqueType);
-
-  /// E.g. !mo.opaque<"SIMDPair", {S0 = 4, S1 = 8}> returns [4, 8].
-  static SmallVector<MojoValue>
-  getOpaqueTypeParameters(MO::OpaqueType opaqueType);
 
   static MojoValue mlirDTypeToMojoType(DType dtype) {
     KGEN::KGENDType kgenDtype(dtype);
