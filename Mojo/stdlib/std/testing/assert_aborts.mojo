@@ -37,19 +37,19 @@ from std.sys._libc import (
     PR_SET_DUMPABLE,
     RLIMIT_CORE,
 )
-from std.sys.compile import SanitizeAddress
+from std.sys.compile import sanitize_address
 from std.tempfile import NamedTemporaryFile
 from std.time import perf_counter, sleep
 
 # Which visit (file:line:col#n) of a call site the re-exec'd child should run.
-comptime _LOCATION_ENV = "__MOJO_TEST_EXPECT_ABORT_LOCATION_TARGET"
+comptime _location_env = "__MOJO_TEST_EXPECT_ABORT_LOCATION_TARGET"
 # Path the child's stdout/stderr get redirected to before running.
-comptime _OUTPUT_ENV = "__MOJO_TEST_EXPECT_ABORT_OUTPUT"
+comptime _output_env = "__MOJO_TEST_EXPECT_ABORT_OUTPUT"
 # How long to wait for the child to abort before killing it.
-comptime _DEFAULT_TIMEOUT = 60.0
+comptime _default_timeout = 60.0
 # How often to check on the child while waiting for it. A fork()ed child
 # often dies within a millisecond or two, so poll finely.
-comptime _POLL_INTERVAL = 0.001
+comptime _poll_interval = 0.001
 
 # How many times this process has reached each call site.
 comptime _Visits = _Global["assert_aborts_visits", _init_visits]
@@ -75,7 +75,7 @@ def _assert_aborts[
     f: Some[def() raises],
     *,
     contains: Optional[String] = None,
-    timeout: Float64 = _DEFAULT_TIMEOUT,
+    timeout: Float64 = _default_timeout,
 ) raises:
     """Asserts that calling `f` aborts the process.
 
@@ -128,14 +128,14 @@ def _assert_aborts[
     # and under ASAN that re-exec is slow enough that a handful of calls can
     # push a test past its CI timeout. ASAN's deadly-signal handling also
     # changes how the child's abort is reported.
-    comptime if SanitizeAddress:
+    comptime if sanitize_address:
         return
 
     comptime if fast:
         # We're a re-exec'd child scoped to some fast=False assertion
         # elsewhere in the suite: the top-level process already checked this
         # call, so don't re-check it on every re-run.
-        if getenv(_LOCATION_ENV):
+        if getenv(_location_env):
             return
         _fork_and_check(f, contains=contains, timeout=timeout)
     else:
@@ -152,7 +152,7 @@ def _assert_aborts_impl(
     timeout: Float64,
     location: SourceLocation,
 ) raises:
-    var target = getenv(_LOCATION_ENV)
+    var target = getenv(_location_env)
 
     # A loop body is a single call site executed many times, so the location on
     # its own can't tell those executions apart and every child would re-run the
@@ -163,7 +163,7 @@ def _assert_aborts_impl(
 
     # We're the re-exec'd child for this exact visit, run it.
     if target == key:
-        with open(getenv(_OUTPUT_ENV), "w") as out_file:
+        with open(getenv(_output_env), "w") as out_file:
             _run_child(f, out_file._get_raw_fd()._raw())
 
     # No target set: this is the original, top-level call.
@@ -266,15 +266,15 @@ def _spawn_and_check(
 
     # `setenv` mutates our own environment, which `Process.run` snapshots
     # into the child at spawn time, so it can be restored right after.
-    _ = setenv(_LOCATION_ENV, key)
-    _ = setenv(_OUTPUT_ENV, out_path)
+    _ = setenv(_location_env, key)
+    _ = setenv(_output_env, out_path)
 
     var child: Process
     try:
         child = Process.run(String(self_argv[0]), rest)
     finally:
-        _ = unsetenv(_LOCATION_ENV)
-        _ = unsetenv(_OUTPUT_ENV)
+        _ = unsetenv(_location_env)
+        _ = unsetenv(_output_env)
 
     _wait_and_check(child, out_path, contains=contains, timeout=timeout)
 
@@ -297,7 +297,7 @@ def _wait_and_check(
             status = child.wait()
             timed_out = True
             break
-        sleep(_POLL_INTERVAL)
+        sleep(_poll_interval)
         status = child.poll()
 
     var captured: String

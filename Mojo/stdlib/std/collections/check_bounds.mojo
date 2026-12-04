@@ -19,7 +19,7 @@ from std.reflection import SourceLocation
 from std.sys.info import is_gpu
 from std.reflection import call_location
 
-comptime _AssertMode[
+comptime _assert_mode[
     cpu_default: Bool
 ] = "safe" if cpu_default and not is_gpu() else "none"
 
@@ -62,7 +62,7 @@ def check_bounds[
     # them when the index is in range.
     if UInt(idx) < UInt(length):
         return
-    debug_assert[assert_mode=_AssertMode[cpu_default]](
+    debug_assert[assert_mode=_assert_mode[cpu_default]](
         False,
         "index ",
         idx,
@@ -103,7 +103,7 @@ def check_slice_bounds[
     Returns:
         The slice's resolved `(start, end)`.
     """
-    comptime mode = _AssertMode[cpu_default]
+    comptime mode = _assert_mode[cpu_default]
     var start = slice.start.or_else(0)
     var end = slice.end.or_else(len)
 

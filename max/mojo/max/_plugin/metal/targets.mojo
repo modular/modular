@@ -21,8 +21,8 @@ from std._gpu.host.info import (
     TargetAccelerator,
     TargetAcceleratorCollection,
     TargetAcceleratorType,
-    _K,
-    _KB,
+    _k,
+    _kb,
     _supported_archs_line,
 )
 from std._plugin.metal import MetalPlugin
@@ -80,9 +80,9 @@ struct MetalTargets(TargetAcceleratorCollection):
 comptime AppleMetalFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=32 * 32,
-    shared_memory_per_multiprocessor=32 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=32 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """Apple Metal GPU architecture family."""
 

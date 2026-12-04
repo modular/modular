@@ -3726,9 +3726,9 @@ def round[T: Roundable, //](number: T, ndigits: Int) -> T:
 # outside paths that use explicit fma. Apple GPUs may also flush subnormals and
 # carry no correct-rounding guarantee for sqrt.
 
-comptime _SQRT2 = 1.41421356237309504880168872420969807856967187537694
+comptime _sqrt2 = 1.41421356237309504880168872420969807856967187537694
 
-comptime _LN2 = 0.69314718055994530941723212145817656807550013436026
+comptime _ln2 = 0.69314718055994530941723212145817656807550013436026
 
 # ln2 = _ln2_hi_f64 + _ln2_lo_f64, where _ln2_hi_f64 has 32 significant bits
 # (21 trailing zero bits), so k * _ln2_hi_f64 is exact for |k| < 2^21.
@@ -3739,10 +3739,10 @@ comptime _ln2_lo_f64 = 1.90821492927058770002e-10
 comptime _ln2_hi_f32 = 0.693145751953125
 comptime _ln2_lo_f32 = 1.42860682030941723212e-6
 
-comptime _F32_ABS_MASK = 0x7FFFFFFF
+comptime _f32_abs_mask = 0x7FFFFFFF
 
 
-comptime _TWO_OVER_PI_BITS = [
+comptime _two_over_pi_bits = [
     UInt64(0x0000000000000000),
     0xA2F9836E4E441529,
     0xFC2757D1F534DDC0,
@@ -3765,17 +3765,17 @@ comptime _TWO_OVER_PI_BITS = [
     0x56033046FC7B6BAB,
 ]
 
-comptime _TWO_OVER_PI = 0.63661977236758134307553505349005744813783858296183
+comptime _two_over_pi = 0.63661977236758134307553505349005744813783858296183
 
-comptime _SQRT_TWO_OVER_PI = 0.79788456080286535587989211986876373695171726232987
+comptime _sqrt_two_over_pi = 0.79788456080286535587989211986876373695171726232987
 
-comptime _PQ_SPLIT_8 = 8.0
+comptime _pq_split_8 = 8.0
 
-comptime _PQ_SPLIT_5 = 4.545452117919922
+comptime _pq_split_5 = 4.545452117919922
 
-comptime _PQ_SPLIT_3 = 2.8571414947509766
+comptime _pq_split_3 = 2.8571414947509766
 
-comptime _BESSEL_ASYMPTOTIC_MIN = 2.0
+comptime _bessel_asymptotic_min = 2.0
 
 
 # ===----------------------------------------------------------------------=== #
@@ -4182,9 +4182,9 @@ def _rem_pio2[
     var ac = small.select(x, T(0))
     var kf: T
     comptime if quarter:
-        kf = floor(ac * _TWO_OVER_PI) + 0.5
+        kf = floor(ac * _two_over_pi) + 0.5
     else:
-        kf = floor(ac * _TWO_OVER_PI + 0.5)
+        kf = floor(ac * _two_over_pi + 0.5)
     var s = _two_sum(fma(-kf, c1, ac), -kf * c2)
     var r_hi = s[0]
     var r_lo = s[1]
@@ -4673,7 +4673,7 @@ def _atan2_impl[
     )
     comptime I = SIMD[FPUtils[dtype].integral_type, width]
     comptime mant = FPUtils[dtype].mantissa_width()
-    comptime abs_mask = I(_F32_ABS_MASK if is_f32 else 0x7FFFFFFFFFFFFFFF)
+    comptime abs_mask = I(_f32_abs_mask if is_f32 else 0x7FFFFFFFFFFFFFFF)
     var ax_bits = x._to_bits_signed() & abs_mask
     var ay_bits = y._to_bits_signed() & abs_mask
     # Integer ordering preserves unequal subnormals under DAZ comparisons.
@@ -4748,8 +4748,8 @@ def _atan2_tiny_f32[
     comptime min_normal_bits = 0x00800000
     comptime mantissa_mask = 0x007FFFFF
     comptime one_bits = 0x3F800000
-    var xb = x._to_bits_signed() & _F32_ABS_MASK
-    var yb = y._to_bits_signed() & _F32_ABS_MASK
+    var xb = x._to_bits_signed() & _f32_abs_mask
+    var yb = y._to_bits_signed() & _f32_abs_mask
     var xs = xb.lt(min_normal_bits)
     var ys = yb.lt(min_normal_bits)
     # Normalize integer significands without consuming a subnormal operand.
@@ -4837,7 +4837,7 @@ def _atan_f32[width: SIMDLength, //](x: SIMD[.float32, width]) -> type_of(x):
     var result = copysign(hi - (xr.fma(p, -lo) - xr), x)
     # For |x| < 2^-12, the cubic correction is below half an ulp.
     # Select the original bits rather than flush a subnormal through arithmetic.
-    return (x._to_bits_signed() & _F32_ABS_MASK).lt(tiny_bits).select(x, result)
+    return (x._to_bits_signed() & _f32_abs_mask).lt(tiny_bits).select(x, result)
 
 
 # Cephes atan: same reduction with a 0.66 split and a [4/5] rational in x^2;
@@ -4845,7 +4845,7 @@ def _atan_f32[width: SIMDLength, //](x: SIMD[.float32, width]) -> type_of(x):
 
 
 def _atan_f64[width: SIMDLength, //](x: SIMD[.float64, width]) -> type_of(x):
-    comptime tan_3pi_8 = _SQRT2 + 1
+    comptime tan_3pi_8 = _sqrt2 + 1
     # Low part of pi/2 (Cephes MOREBITS).
     comptime morebits = 6.123233995736765886130e-17
     # Cephes split between the unreduced and the (x-1)/(x+1) branch.
@@ -5268,7 +5268,7 @@ def _j0y0_asymptotic[
         amp = pq[0] * sc[0] + pq[1] * sc[1]
     else:
         amp = pq[0] * sc[1] - pq[1] * sc[0]
-    return T(_SQRT_TWO_OVER_PI) * amp / _sqrt_ieee(x)
+    return T(_sqrt_two_over_pi) * amp / _sqrt_ieee(x)
 
 
 @inline(.always)
@@ -5278,11 +5278,11 @@ def _j0y0_impl[
     """Computes `j0` or `y0` in float32 or float64 arithmetic."""
     comptime T = type_of(x)
     var ax = abs(x)
-    var big = ax.ge(_BESSEL_ASYMPTOTIC_MIN) & ax.lt(inf[dtype]())
+    var big = ax.ge(_bessel_asymptotic_min) & ax.lt(inf[dtype]())
     var res = T(0)
 
     if any(big):
-        res = _j0y0_asymptotic[is_y0](big.select(ax, T(_BESSEL_ASYMPTOTIC_MIN)))
+        res = _j0y0_asymptotic[is_y0](big.select(ax, T(_bessel_asymptotic_min)))
 
     if not all(big):
         var xs = big.select(T(1), ax)
@@ -5309,7 +5309,7 @@ def _j0y0_impl[
                     4.41110311332675467403e-10,
                 ]
             ](z)
-            j = u / v + T(_TWO_OVER_PI) * (j * _log_accurate(xs))
+            j = u / v + T(_two_over_pi) * (j * _log_accurate(xs))
         res = big.select(res, j)
 
     comptime if is_y0:
@@ -5333,8 +5333,8 @@ def _j0y0_pq[
     The rational coefficients are from fdlibm e_j0.c; float32 rounds them,
     which reproduces e_j0f.c.
     """
-    # Intervals [8, inf), [_PQ_SPLIT_5, 8), [_PQ_SPLIT_3, _PQ_SPLIT_5),
-    # [2, _PQ_SPLIT_3).
+    # Intervals [8, inf), [_pq_split_5, 8), [_pq_split_3, _pq_split_5),
+    # [2, _pq_split_3).
     comptime PR8 = [
         Scalar[dtype](0.0),
         -7.03124999999900357484e-02,
@@ -5460,9 +5460,9 @@ def _j0y0_pq[
         -5.31095493882666946917e00,
     ]
 
-    var m8 = x.ge(_PQ_SPLIT_8)
-    var m5 = x.ge(_PQ_SPLIT_5)
-    var m3 = x.ge(_PQ_SPLIT_3)
+    var m8 = x.ge(_pq_split_8)
+    var m5 = x.ge(_pq_split_5)
+    var m3 = x.ge(_pq_split_3)
     var z = 1.0 / (x * x)
     var pr = _interval_poly[PR8, PR5, PR3, PR2](m8, m5, m3, z)
     var ps = 1.0 + z * _interval_poly[PS8, PS5, PS3, PS2](m8, m5, m3, z)
@@ -5480,14 +5480,14 @@ def _j1y1_impl[
     comptime is_f64 = dtype == .float64
 
     var ax = abs(x)
-    var asym = ax.ge(_BESSEL_ASYMPTOTIC_MIN) & isfinite(x)
+    var asym = ax.ge(_bessel_asymptotic_min) & isfinite(x)
 
     var res = V(0.0)
     if any(asym):
         # |x| >= 2, with x0 = x - pi/4 and x - 3pi/4 = x0 - pi/2:
         # j1 = sqrt(2/(pi x)) (p1 sin(x0) + q1 cos(x0)),
         # y1 = sqrt(2/(pi x)) (q1 sin(x0) - p1 cos(x0)).
-        var xa = asym.select(ax, V(_BESSEL_ASYMPTOTIC_MIN))
+        var xa = asym.select(ax, V(_bessel_asymptotic_min))
         var sc = _sincos_minus_pio4(xa)
         var pq = _j1y1_pone_qone(xa)
         var amp: V
@@ -5495,7 +5495,7 @@ def _j1y1_impl[
             amp = pq[1] * sc[0] - pq[0] * sc[1]
         else:
             amp = pq[0] * sc[0] + pq[1] * sc[1]
-        var big = V(_SQRT_TWO_OVER_PI) * amp / _sqrt_ieee(xa)
+        var big = V(_sqrt_two_over_pi) * amp / _sqrt_ieee(xa)
         comptime if is_y1:
             res = big
         else:
@@ -5571,10 +5571,10 @@ def _j1y1_impl[
                     1.66559246207992079114e-11,
                 ]
             ](z)
-            var log_ok = xs.ge(tiny) & xs.lt(_BESSEL_ASYMPTOTIC_MIN)
+            var log_ok = xs.ge(tiny) & xs.lt(_bessel_asymptotic_min)
             var lg = _log_accurate(log_ok.select(xs, V(1.0)))
             var y1_small = xs.fma(
-                u / v, _TWO_OVER_PI * j1_small.fma(lg, -1.0 / xs)
+                u / v, _two_over_pi * j1_small.fma(lg, -1.0 / xs)
             )
             # Below `tiny`, y1(x) = -2/(pi x). A subnormal x = m * 2^(emin - mant)
             # is divided through its integer significand, scaled so that the
@@ -5587,12 +5587,12 @@ def _j1y1_impl[
             comptime exp_mask = (1 << FPUtils[dtype].exponent_width()) - 1
             comptime two_mant = V(from_bits=I(bias + mant) << I(mant))
             comptime two_neg_emin = V(from_bits=I(2 * bias - 1) << I(mant))
-            comptime c_scaled = V(_TWO_OVER_PI) * two_mant
+            comptime c_scaled = V(_two_over_pi) * two_mant
             var bits = x._to_bits_signed()
             var sig = (bits & I((1 << mant) - 1)).cast[dtype]()
             var sub = ((bits >> I(mant)) & I(exp_mask)).eq(0)
             var tiny_y1 = sub.select(
-                -(c_scaled / sig) * two_neg_emin, -_TWO_OVER_PI / xs
+                -(c_scaled / sig) * two_neg_emin, -_two_over_pi / xs
             )
             y1_small = xs.lt(tiny).select(tiny_y1, y1_small)
             res = asym.select(res, y1_small)
@@ -5613,8 +5613,8 @@ def _j1y1_pone_qone[
 ](x: SIMD[dtype, width]) -> Tuple[SIMD[dtype, width], SIMD[dtype, width]]:
     """Returns fdlibm's `(pone(x), qone(x))` for `x >= 2` (FreeBSD msun
     e_j1.c; the float32 path uses the same coefficients rounded to float)."""
-    # Intervals [8, inf), [_PQ_SPLIT_5, 8), [_PQ_SPLIT_3, _PQ_SPLIT_5),
-    # [2, _PQ_SPLIT_3).
+    # Intervals [8, inf), [_pq_split_5, 8), [_pq_split_3, _pq_split_5),
+    # [2, _pq_split_3).
     comptime PR8 = [
         Scalar[dtype](0.00000000000000000000e00),
         1.17187499999988647970e-01,
@@ -5740,9 +5740,9 @@ def _j1y1_pone_qone[
         -4.95949898822628210127e00,
     ]
 
-    var m8 = x.ge(_PQ_SPLIT_8)
-    var m5 = x.ge(_PQ_SPLIT_5)
-    var m3 = x.ge(_PQ_SPLIT_3)
+    var m8 = x.ge(_pq_split_8)
+    var m5 = x.ge(_pq_split_5)
+    var m3 = x.ge(_pq_split_3)
     var z = 1.0 / (x * x)
     var pr = _interval_poly[PR8, PR5, PR3, PR2](m8, m5, m3, z)
     var ps = 1.0 + z * _interval_poly[PS8, PS5, PS3, PS2](m8, m5, m3, z)
@@ -5850,7 +5850,7 @@ def _rem_pio2_large[
     comptime for k in range(max_q + 1):
         var hit = q.eq(U(k))
         comptime for j in range(4):
-            comptime word = _TWO_OVER_PI_BITS[k + j]
+            comptime word = _two_over_pi_bits[k + j]
             w[j] = hit.select(U(word), w[j])
     # Shift in two steps so that r == 0 never shifts by 64.
     var v0 = (w[0] << r) | ((w[1] >> 1) >> (63 - r))
@@ -6119,7 +6119,7 @@ def _log_reduce[
     """Returns `(k, f)` with `x = 2^k (1 + f)`, `1 + f` in `[sqrt(2)/2, sqrt(2))`,
     for positive finite `x` (subnormals included)."""
     var fr = _frexp_bits(x)
-    var below = fr[0].lt(_SQRT2 / 2)
+    var below = fr[0].lt(_sqrt2 / 2)
     return (
         below.select(fr[1] - 1.0, fr[1]),
         below.select(fr[0] + fr[0], fr[0]) - 1.0,
@@ -7196,7 +7196,7 @@ def _log1p_accurate[
     var u = 1.0 + x
     var kf = _log_reduce(u)
     var c = kf[0].ge(2.0).select(1.0 - (u - x), x - (u - 1.0)) / u
-    var near = x.gt(_SQRT2 / 2 - 1) & x.lt(_SQRT2 - 1)
+    var near = x.gt(_sqrt2 / 2 - 1) & x.lt(_sqrt2 - 1)
     return _log_combine(
         near.select(T(0), kf[0]),
         near.select(x, kf[1]),
@@ -7485,7 +7485,7 @@ def _log1p_dw[
     var u = 1.0 + x
     var kf = _log_reduce(u)
     var c = (kf[0].ge(2.0).select(1.0 - (u - x), x - (u - 1.0)) + xl) / u
-    var near = x.gt(_SQRT2 / 2 - 1) & x.lt(_SQRT2 - 1)
+    var near = x.gt(_sqrt2 / 2 - 1) & x.lt(_sqrt2 - 1)
     return _log_combine(
         near.select(T(0), kf[0]),
         near.select(x, kf[1]),
@@ -7494,8 +7494,8 @@ def _log1p_dw[
 
 
 # Above these, acosh(x) and asinh(x) round to log(x) + ln2.
-comptime _ACOSH_ASINH_HUGE_F64 = 268435456.0  # 2^28
-comptime _ACOSH_ASINH_HUGE_F32 = 4096.0  # 2^12
+comptime _acosh_asinh_huge_f64 = 268435456.0  # 2^28
+comptime _acosh_asinh_huge_f32 = 4096.0  # 2^12
 
 
 @inline(.always)
@@ -7505,7 +7505,7 @@ def _acosh_impl[
     # fdlibm e_acosh.c / musl acoshf.c, with the near-one argument
     # t + sqrt(t^2 + 2t) carried in double-word.
     comptime huge = Scalar[dtype](
-        _ACOSH_ASINH_HUGE_F64 if dtype == .float64 else _ACOSH_ASINH_HUGE_F32
+        _acosh_asinh_huge_f64 if dtype == .float64 else _acosh_asinh_huge_f32
     )
     comptime T = type_of(x)
     var t = x - 1.0
@@ -7520,7 +7520,7 @@ def _acosh_impl[
     # One log serves both ranges; above `huge` it is log(x) + ln2.
     var is_huge = x.ge(huge)
     var r_far = _log_accurate(is_huge.select(x, mid_arg)) + is_huge.select(
-        T(_LN2), T(0)
+        T(_ln2), T(0)
     )
     var r = x.lt(2.0).select(r_near_one, r_far)
     r = x.lt(inf[dtype]()).select(r, x)
@@ -7537,7 +7537,7 @@ def _asinh_impl[
     comptime tiny_f32 = 2.44140625e-04  # 2^-12
     comptime tiny = Scalar[dtype](tiny_f64 if dtype == .float64 else tiny_f32)
     comptime huge = Scalar[dtype](
-        _ACOSH_ASINH_HUGE_F64 if dtype == .float64 else _ACOSH_ASINH_HUGE_F32
+        _acosh_asinh_huge_f64 if dtype == .float64 else _acosh_asinh_huge_f32
     )
     comptime T = type_of(x)
     var a = abs(x)
@@ -7547,7 +7547,7 @@ def _asinh_impl[
     var mid_arg = 2.0 * a + 1.0 / (_sqrt_ieee(a2 + 1.0) + a)
     var is_huge = a.ge(huge)
     var r_far = _log_accurate(is_huge.select(a, mid_arg)) + is_huge.select(
-        T(_LN2), T(0)
+        T(_ln2), T(0)
     )
     var r = a.lt(2.0).select(r_small, r_far)
     r = x.lt(0.0).select(-r, r)

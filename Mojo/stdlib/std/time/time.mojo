@@ -29,13 +29,13 @@ from std.sys import CompilationTarget, is_gpu
 # ===-----------------------------------------------------------------------===#
 
 # Enums used in time.h 's glibc
-comptime _CLOCK_MONOTONIC = 1 if CompilationTarget.is_linux() else 6
+comptime _clock_monotonic = 1 if CompilationTarget.is_linux() else 6
 
 # Constants
-comptime _NSEC_PER_USEC = 1000
-comptime _USEC_PER_MSEC = 1000
-comptime _MSEC_PER_SEC = 1000
-comptime _NSEC_PER_SEC = _NSEC_PER_USEC * _USEC_PER_MSEC * _MSEC_PER_SEC
+comptime _nsec_per_usec = 1000
+comptime _usec_per_msec = 1000
+comptime _msec_per_sec = 1000
+comptime _nsec_per_sec = _nsec_per_usec * _usec_per_msec * _msec_per_sec
 
 
 @fieldwise_init
@@ -44,7 +44,7 @@ struct _CTimeSpec(Defaultable, TrivialRegisterPassable, Writable):
     var tv_nsec: Int  # Nanoseconds
 
     def as_nanoseconds(self) -> Int:
-        return self.tv_sec * _NSEC_PER_SEC + self.tv_nsec
+        return self.tv_sec * _nsec_per_sec + self.tv_nsec
 
     @inline(.never)
     def write_to(self, mut writer: Some[Writer]):
@@ -80,7 +80,7 @@ def _monotonic_nanoseconds() -> Int:
     comptime if is_gpu():
         return Int(global_perf_counter_ns())
     else:
-        return _gettime_as_nsec_unix(_CLOCK_MONOTONIC)
+        return _gettime_as_nsec_unix(_clock_monotonic)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -99,7 +99,7 @@ def perf_counter() -> Float64:
     Returns:
         The current time in ns.
     """
-    return Float64(_monotonic_nanoseconds()) / _NSEC_PER_SEC
+    return Float64(_monotonic_nanoseconds()) / _nsec_per_sec
 
 
 # ===-----------------------------------------------------------------------===#

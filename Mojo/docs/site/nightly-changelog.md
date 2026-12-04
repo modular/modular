@@ -231,8 +231,8 @@ This version is still a work in progress.
     ([`Copyable`](/docs/std/traits/copyable/Copyable/)).
 
   The compiler ignores a struct member that still uses an old name, so rename
-  any override. To read a flag, use `IsTriviallyDeinitable`,
-  `IsTriviallyMovable`, or `IsTriviallyCopyable`.
+  any override. To read a flag, use `is_trivially_deinitable`,
+  `is_trivially_movable`, or `is_trivially_copyable`.
 
 ## Library stabilizations
 
@@ -381,6 +381,18 @@ This version is still a work in progress.
   `DefaultHashBuilder[default_hasher]`, which is zero sized and zero initializes
   the hasher. This change will allow randomly seeding the hasher state in the
   future to avoid DoS attacks.
+
+- The following module-level `comptime` values now use `snake_case` names. The
+  old names remain as deprecated aliases:
+
+  - `std.traits`: `is_trivially_deinitable`, `is_trivially_movable`, and
+    `is_trivially_copyable`.
+  - `std.sys.compile`: `optimization_level`, `debug_level`, and
+    `sanitize_address`.
+  - `std.sys.defines`: `mojo_version`.
+  - `std.logger.logger`: `default_level`.
+  - `std.pathlib`: `dir_separator`.
+  - `std.ffi`: `default_rtld`.
 
 - The `Optional` and `OptionalReg` cases are now `some` and `none`, following
   the snake_case naming of other stdlib members. This is a breaking change:
@@ -845,9 +857,9 @@ Most code that no longer compiles matches one of these patterns:
     pointer.
 
   - `is_trivially_movable()`, `is_trivially_copyable()`, and
-    `is_trivially_deletable()`. Use `IsTriviallyMovable[T]`,
-    `IsTriviallyCopyable[T]`, and `IsTriviallyDeinitable[T]` from
-    `std.traits`.
+    `is_trivially_deletable()`. Use the `std.traits` predicates
+    `is_trivially_movable[T]`, `is_trivially_copyable[T]`, and
+    `is_trivially_deinitable[T]`, without call parentheses.
 
   - The `CStringSlice` alias and `as_c_string_slice()` on `String`,
     `StringSlice`, and `StringLiteral`. Use `CStringSpan` and

@@ -51,9 +51,9 @@ from std.memory import (
     unsafe_uninit_copy_n,
 )
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 # ===-----------------------------------------------------------------------===#
@@ -275,11 +275,13 @@ struct Array[T: AnyType, length: Int](
     comptime _cabi_element_type: AnyType = Self.T
     comptime _cabi_length: Int = Self.length
 
-    comptime __unsafe_is_trivially_deinitable: Bool = IsTriviallyDeinitable[
+    comptime __unsafe_is_trivially_deinitable: Bool = is_trivially_deinitable[
         Self.T
     ]
-    comptime __unsafe_is_trivially_copyable: Bool = IsTriviallyCopyable[Self.T]
-    comptime __unsafe_is_trivially_movable: Bool = IsTriviallyMovable[Self.T]
+    comptime __unsafe_is_trivially_copyable: Bool = is_trivially_copyable[
+        Self.T
+    ]
+    comptime __unsafe_is_trivially_movable: Bool = is_trivially_movable[Self.T]
 
     # Fields
     comptime type = __mlir_type[
@@ -670,7 +672,7 @@ struct Array[T: AnyType, length: Int](
         var copy = arr.copy()  # Creates new array [1, 2, 3]
         ```
         """
-        comptime if IsTriviallyCopyable[
+        comptime if is_trivially_copyable[
             Self.T
         ] and Self._byte_size_favors_field_copy():
             self._array = copy._array
@@ -692,7 +694,7 @@ struct Array[T: AnyType, length: Int](
         Notes:
             Moves the elements from the source array into this array.
         """
-        comptime if IsTriviallyMovable[
+        comptime if is_trivially_movable[
             Self.T
         ] and Self._byte_size_favors_field_copy():
             self._array = move._array

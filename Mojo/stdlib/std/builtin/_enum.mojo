@@ -57,9 +57,9 @@ from std.builtin.enum_like import EnumLike
 from std.builtin.variadics import TypeList, _MLIR
 from std.sys import align_of, size_of
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 
@@ -120,13 +120,13 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
     comptime _Cases = TypeList[Trait=AnyType, Self.case_types]
 
     comptime __unsafe_is_trivially_deinitable = Self._Cases.all[
-        IsTriviallyDeinitable
+        is_trivially_deinitable
     ]()
     comptime __unsafe_is_trivially_copyable = Self._Cases.all[
-        IsTriviallyCopyable
+        is_trivially_copyable
     ]()
     comptime __unsafe_is_trivially_movable = Self._Cases.all[
-        IsTriviallyMovable
+        is_trivially_movable
     ]()
 
     comptime _mlir_type = __mlir_type[

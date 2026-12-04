@@ -20,7 +20,7 @@ from std.reflection import SourceLocation
 from std.utils.coord import Coord
 from std._gpu import lane_id
 from std._gpu.host.info import (
-    NoGPU,
+    no_gpu,
     TargetAccelerator,
     TargetAcceleratorCollection,
     TargetAcceleratorType,
@@ -736,7 +736,7 @@ struct DefaultTargets(TargetAcceleratorCollection):
 
     `default_accelerator()` still has to resolve when no
     `--target-accelerator` is given, so this collection maps the empty
-    architecture to `NoGPU`. It stays first in `TARGETS`.
+    architecture to `no_gpu`. It stays first in `TARGETS`.
     """
 
     comptime vendor_name: String = "<none>"
@@ -744,9 +744,9 @@ struct DefaultTargets(TargetAcceleratorCollection):
     # TODO(MSTDL-3241): Refactor to avoid needing this dummy value.
     comptime RAW_TARGETS = TypeList.of[
         Trait=TargetAcceleratorType,
-        TargetAccelerator[NoGPU, CompilationTarget._unknown()]._with_cli_values[
-            [""]
-        ],
+        TargetAccelerator[
+            no_gpu, CompilationTarget._unknown()
+        ]._with_cli_values[[""]],
     ]().values
 
     @staticmethod

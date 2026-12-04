@@ -46,7 +46,7 @@ from std.sys import (
     is_gpu,
     size_of,
 )
-from std.sys.compile import DebugLevel, OptimizationLevel
+from std.sys.compile import debug_level, optimization_level
 from std.sys.info import CompilationTarget
 
 from std.reflection import call_location, SourceLocation
@@ -2355,7 +2355,7 @@ def _load_function(
     Raises:
         If the runtime fails to load the kernel.
     """
-    comptime debug_level = DebugLevel.level
+    comptime debug_level_str = debug_level.level
     # An owned copy: a StaticString's C span is not guaranteed to be
     # NUL-terminated, and the shim reads the name up to the first NUL.
     var owned_debug_name = String(debug_name)
@@ -2380,8 +2380,8 @@ def _load_function(
             function_name.as_c_string_span(),
             asm.as_c_string_span(),
             c_size_t(asm.byte_length()),
-            debug_level.as_c_string_span(),
-            Int32(Int(OptimizationLevel)),
+            debug_level_str.as_c_string_span(),
+            Int32(Int(optimization_level)),
             owned_debug_name.as_c_string_span(),
         ),
     )
@@ -3168,7 +3168,7 @@ struct LegacyDeviceExternalFunction[
         #     size_t dataLen, const char *debugLevel, int32_t optimizationLevel)
         var module_name = StaticString("")
         var result: _DeviceFunctionPtr[mut=True] = {}
-        var debug_level = String(DebugLevel)
+        var debug_level_str = String(debug_level)
         _checked(
             external_call[
                 "AsyncRT_DeviceContext_loadFunction",
@@ -3179,7 +3179,7 @@ struct LegacyDeviceExternalFunction[
                 type_of(function_name.as_c_string_span()),
                 type_of(asm.as_c_string_span()),
                 c_size_t,
-                type_of(debug_level.as_c_string_span()),
+                type_of(debug_level_str.as_c_string_span()),
                 Int32,
             ](
                 Pointer(to=result),
@@ -3188,8 +3188,8 @@ struct LegacyDeviceExternalFunction[
                 function_name.as_c_string_span(),
                 asm.as_c_string_span(),
                 c_size_t(asm.byte_length()),
-                debug_level.as_c_string_span(),
-                Int32(Int(OptimizationLevel)),
+                debug_level_str.as_c_string_span(),
+                Int32(Int(optimization_level)),
             )
         )
         self._handle = result

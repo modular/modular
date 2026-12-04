@@ -13,7 +13,7 @@
 
 # RUN: %parse-mojo-isolated -verify-diagnostics %s
 
-from std.traits import IsTriviallyDeinitable
+from std.traits import is_trivially_deinitable
 
 
 def bad_decorator_arguments():
@@ -171,17 +171,17 @@ def non_trivial_deinit_in_address_space():
 
 def generic_type_needs_where_clause[T: Deinitable]():
     @__address_space(.shared)
-    var a: T  # expected-error {{variable 'a' in address space '2' must have a trivially deinitable type; add 'where IsTriviallyDeinitable[T]'}}
+    var a: T  # expected-error {{variable 'a' in address space '2' must have a trivially deinitable type; add 'where is_trivially_deinitable[T]'}}
 
 
 def generic_any_type_needs_where_clause[T: AnyType]():
     @__address_space(.shared)
-    var a: T  # expected-error {{variable 'a' in address space '2' must have a trivially deinitable type; add 'where IsTriviallyDeinitable[T]'}}
+    var a: T  # expected-error {{variable 'a' in address space '2' must have a trivially deinitable type; add 'where is_trivially_deinitable[T]'}}
 
 
 def generic_type_with_where_clause[
     T: Deinitable
-]() where IsTriviallyDeinitable[T]:
+]() where is_trivially_deinitable[T]:
     @__address_space(.shared)
     var a: T
 

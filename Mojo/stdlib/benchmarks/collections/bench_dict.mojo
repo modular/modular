@@ -285,7 +285,7 @@ def bench_dict_eq[size: Int](mut b: Bencher) raises:
 def total_bytes_used[H: HasherBuilder](items: Dict[Int, Int, H]) -> Int:
     # The SIMD group width used internally by Dict's SwissTable.
     comptime _BENCH_GROUP_WIDTH: Int = 16
-    # ctrl bytes: capacity + GROUP_WIDTH for SIMD mirroring
+    # ctrl bytes: capacity + group_width for SIMD mirroring
     var ctrl_bytes = (items._reserved() + _BENCH_GROUP_WIDTH) * size_of[UInt8]()
     # slot storage: one DictEntry per capacity slot
     var slot_bytes = items._reserved() * size_of[DictEntry[Int, Int]]()

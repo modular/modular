@@ -242,5 +242,11 @@ struct MojoVersion(ImplicitlyCopyable, TrivialRegisterPassable):
         self.patch = Int(mlir_value=__mlir_op.`lit.mojo.version.patch`())
 
 
-comptime MOJO_VERSION = MojoVersion()
+comptime mojo_version = MojoVersion()
 """The version of the Mojo language used for the current compilation, available at compile time."""
+
+
+@doc_hidden
+@deprecated(use=mojo_version)
+comptime MOJO_VERSION = mojo_version
+"""Alias for `mojo_version`."""

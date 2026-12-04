@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.sys.defines import MOJO_VERSION
+from std.sys.defines import mojo_version
 
 from std.testing import assert_equal
 from std.testing import TestSuite
@@ -23,9 +23,9 @@ comptime _EXPECTED_PATCH: Int = @MOJO_VERSION_PATCH@
 
 def test_version_components_consistent() raises:
     # Verify that the lit ops return the version numbers encoded in mojo_base_version.
-    assert_equal(MOJO_VERSION.major, _EXPECTED_MAJOR)
-    assert_equal(MOJO_VERSION.minor, _EXPECTED_MINOR)
-    assert_equal(MOJO_VERSION.patch, _EXPECTED_PATCH)
+    assert_equal(mojo_version.major, _EXPECTED_MAJOR)
+    assert_equal(mojo_version.minor, _EXPECTED_MINOR)
+    assert_equal(mojo_version.patch, _EXPECTED_PATCH)
 
 
 def main() raises:

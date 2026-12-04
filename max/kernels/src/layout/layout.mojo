@@ -61,7 +61,7 @@ from layout.coord import (
     _Multiply,
     _MultiplyByScalar,
     _Flattened,
-    _IsNotTuplePredicate,
+    _is_not_tuple_predicate,
 )
 
 
@@ -965,7 +965,7 @@ comptime _RowMajorMapperIdx[
 
 
 comptime _AnyTuple[*element_types: CoordLike] = (
-    not element_types.all[_IsNotTuplePredicate]()
+    not element_types.all[_is_not_tuple_predicate]()
 )
 """True iff `element_types` contains at least one tuple element."""
 

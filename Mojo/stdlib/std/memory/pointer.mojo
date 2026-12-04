@@ -45,7 +45,7 @@ from std.collections import OptionalReg
 from std.simd import _simd_construction_checks
 from std.format._utils import FormatStruct, Named, TypeNames
 from std.reflection import reflect
-from std.traits import IsTriviallyDeinitable, IsTriviallyMovable
+from std.traits import is_trivially_deinitable, is_trivially_movable
 from std.memory.address_space import AddressSpace
 from std.memory import unsafe_memcpy
 from std.memory.memory import _free
@@ -1323,7 +1323,7 @@ struct Pointer[
               of `T`.
         """
 
-        comptime if IsTriviallyMovable[U]:
+        comptime if is_trivially_movable[U]:
             # If `moveinit` is trivial, we can avoid the branch introduced from
             # checking if the pointers are equal by using temporary stack
             # values.
@@ -2343,7 +2343,7 @@ struct Pointer[
     def write[
         U: Movable, //
     ](self: Pointer[U, _], var value: U, /) where (
-        type_of(self).mut and IsTriviallyDeinitable[U]
+        type_of(self).mut and is_trivially_deinitable[U]
     ):
         """Write `value` into the pointer location, moving from `value`.
 

@@ -38,8 +38,14 @@ from std.sys import CompilationTarget
 
 from std.reflection import call_location
 
-comptime DIR_SEPARATOR = "/"
+comptime dir_separator = "/"
 """The directory separator character for path operations."""
+
+
+@doc_hidden
+@deprecated(use=dir_separator)
+comptime DIR_SEPARATOR = dir_separator
+"""Alias for `dir_separator`."""
 
 
 def cwd() raises -> Path:
@@ -87,10 +93,10 @@ def _dir_of_current_file() raises -> Path:
 
 @inline(.never)
 def _dir_of_current_file_impl(file_name: StaticString) raises -> Path:
-    guard case .some(i) = file_name.rfind(DIR_SEPARATOR) else:
+    guard case .some(i) = file_name.rfind(dir_separator) else:
         return Path(".")
     if i == 0:
-        return Path(DIR_SEPARATOR)
+        return Path(dir_separator)
     return Path(file_name[byte=0:i])
 
 
@@ -173,10 +179,10 @@ struct Path(
         Args:
           suffix: The suffix to append to the path.
         """
-        if self.path.endswith(DIR_SEPARATOR):
+        if self.path.endswith(dir_separator):
             self.path += suffix
         else:
-            self.path += DIR_SEPARATOR
+            self.path += dir_separator
             self.path += suffix
 
     @inline(.always)
@@ -548,8 +554,8 @@ struct Path(
         # count. For example /a/.foo's suffix is "" but /a/b.foo's suffix is
         # .foo.
         var start = 1
-        if case .some(last_sep) = self.path.rfind(DIR_SEPARATOR):
-            # +2 to skip both `DIR_SEPARATOR` and the first character.
+        if case .some(last_sep) = self.path.rfind(dir_separator):
+            # +2 to skip both `dir_separator` and the first character.
             start = last_sep + 2
         if case .some(i) = self.path.rfind(".", start):
             if 0 < i < (self.path.byte_length() - 1):
@@ -641,10 +647,10 @@ struct Path(
     def parts(
         self,
     ) -> List[StringSpan[String._InteriorOrigin[origin_of(self.path)]]]:
-        """Returns the parts of the path separated by `DIR_SEPARATOR`.
+        """Returns the parts of the path separated by `dir_separator`.
 
         Returns:
-            The parts of the path separated by `DIR_SEPARATOR`.
+            The parts of the path separated by `dir_separator`.
 
         Example:
 
@@ -656,4 +662,4 @@ struct Path(
             assert_true(p == q)
         ```
         """
-        return self.path.split(DIR_SEPARATOR)
+        return self.path.split(dir_separator)

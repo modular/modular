@@ -22,9 +22,9 @@ from std.format._utils import (
 )
 from std.hash.hasher import Hasher
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 from std.builtin.rebind import downcast
@@ -42,7 +42,7 @@ from std.utils._visualizers import lldb_formatter_wrapping_type
 # Tuple
 # ===-----------------------------------------------------------------------===#
 
-comptime _IsNicheable[T: AnyType]: Bool = conforms_to(T, UnsafeNicheable)
+comptime _is_nicheable[T: AnyType]: Bool = conforms_to(T, UnsafeNicheable)
 """True if `T` conforms to `UnsafeNicheable`."""
 
 
@@ -86,7 +86,7 @@ struct Tuple[*Ts: AnyType](
     UnsafeCustomNicheStorage where Ts.length == 1 and conforms_to(
         Ts[0], UnsafeCustomNicheStorage
     ),
-    UnsafeNicheable where Ts.any[_IsNicheable](),
+    UnsafeNicheable where Ts.any[_is_nicheable](),
     Writable where Ts.all_conforms_to[Writable](),
     __TupleLike,
 ):
@@ -99,10 +99,12 @@ struct Tuple[*Ts: AnyType](
     """
 
     comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
-        IsTriviallyDeinitable
+        is_trivially_deinitable
     ]()
-    comptime __unsafe_is_trivially_copyable = Self.Ts.all[IsTriviallyCopyable]()
-    comptime __unsafe_is_trivially_movable = Self.Ts.all[IsTriviallyMovable]()
+    comptime __unsafe_is_trivially_copyable = Self.Ts.all[
+        is_trivially_copyable
+    ]()
+    comptime __unsafe_is_trivially_movable = Self.Ts.all[is_trivially_movable]()
 
     @doc_hidden
     comptime __element_types = Self.Ts.values
@@ -328,7 +330,7 @@ struct Tuple[*Ts: AnyType](
     @staticmethod
     @inline(.always)
     @doc_hidden
-    def niche_count() -> Int where Self.Ts.any[_IsNicheable]():
+    def niche_count() -> Int where Self.Ts.any[_is_nicheable]():
         """Returns the number of niches of the element with the most niches.
 
         A tuple uses the niches of one element: the one with the most niches,
@@ -350,7 +352,7 @@ struct Tuple[*Ts: AnyType](
     def write_niche[
         index: Int
     ](memory: MutPointer[MaybeUninit[Self], _]) where Self.Ts.any[
-        _IsNicheable
+        _is_nicheable
     ]():
         """Writes niche `index` of the element with the most niches.
 
@@ -373,7 +375,7 @@ struct Tuple[*Ts: AnyType](
     @doc_hidden
     def classify_niche(
         memory: ImmPointer[MaybeUninit[Self], _]
-    ) -> NicheIndex where Self.Ts.any[_IsNicheable]():
+    ) -> NicheIndex where Self.Ts.any[_is_nicheable]():
         """Classifies the bytes of the element with the most niches.
 
         Args:

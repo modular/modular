@@ -34,8 +34,8 @@ from std.utils.coord import Coord, CoordLike, DynamicCoord
 from .python import Python
 from .python_object import PythonObject
 
-comptime _PY_C_CONTIGUOUS = "C_CONTIGUOUS"
-comptime _PY_WRITEABLE = "WRITEABLE"
+comptime _py_c_contiguous = "C_CONTIGUOUS"
+comptime _py_writeable = "WRITEABLE"
 
 
 def _numpy_dtype_name[dtype: DType]() -> Optional[StaticString]:
@@ -310,11 +310,11 @@ def _check_borrowable[
             t" '{expected_dtype}' was requested"
         )
 
-    if not Bool(py=array.flags[_PY_C_CONTIGUOUS]):
+    if not Bool(py=array.flags[_py_c_contiguous]):
         raise Error(t"{name}: array must be C-contiguous")
 
     comptime if mut:
-        if not Bool(py=array.flags[_PY_WRITEABLE]):
+        if not Bool(py=array.flags[_py_writeable]):
             raise Error(
                 t"{name}: a mutable borrow requires a writable array (bind"
                 t" `array` as a `read` argument to borrow a read-only array)"

@@ -39,7 +39,7 @@ deallocates its storage in its destructor, which Mojo runs automatically after
 the value's last use (ASAP destruction), so no explicit `dealloc` is needed.
 Like `dealloc`, this frees the storage without running the destructors of any
 elements written into it. Because of that, `into_managed()` requires `T` to be
-`IsTriviallyDeinitable`: for any other `T`, the skipped destructor call could
+`is_trivially_deinitable`: for any other `T`, the skipped destructor call could
 silently leak resources owned by elements left in the storage.
 
 Examples:
@@ -131,7 +131,7 @@ from std.memory.memory import _free, _malloc
 from std.os import abort
 from std.sys import align_of, size_of
 from std.sys.intrinsics import unlikely
-from std.traits import IsTriviallyDeinitable
+from std.traits import is_trivially_deinitable
 from std.utils._nicheable import (
     NicheIndex,
     UnsafeNicheable,
@@ -420,7 +420,7 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
     def into_managed(
         deinit self,
     ) -> ManagedAllocation[Self.T, alignment=Self.alignment] where (
-        IsTriviallyDeinitable[Self.T]
+        is_trivially_deinitable[Self.T]
     ) else (
         "T must be trivially deinitable, since a `ManagedAllocation` deallocs"
         " its storage without ever running T's `__deinit__`, which would"
@@ -443,7 +443,7 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         `ManagedAllocation` is destroyed.
 
         Constraints:
-            `T` must be `IsTriviallyDeinitable`. Because a `ManagedAllocation`
+            `T` must be `is_trivially_deinitable`. Because a `ManagedAllocation`
             never runs `T`'s `__deinit__`, allowing a non-trivial `T` here would
             let its deinitializer be silently skipped, potentially leaking
             resources.
@@ -517,7 +517,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
     destructors run, destroy them yourself (for example with
     `unsafe_destroy_n`) before the `ManagedAllocation` is destroyed. Because of
     that, constructing a `ManagedAllocation` requires `T` to be
-    `IsTriviallyDeinitable`: for any other `T`, the skipped destructor call
+    `is_trivially_deinitable`: for any other `T`, the skipped destructor call
     could silently leak resources owned by elements left in the storage.
 
     Parameters:
@@ -549,7 +549,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         out self,
         var allocation: Allocation[Self.T, alignment=Self.alignment],
         /,
-    ) where IsTriviallyDeinitable[Self.T] else (
+    ) where is_trivially_deinitable[Self.T] else (
         "T must be trivially deinitable, since a `ManagedAllocation` deallocs"
         " its storage without ever running T's `__deinit__`, which would"
         " leak resources owned by any initialized elements"
@@ -562,7 +562,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         use.
 
         Constraints:
-            `T` must be `IsTriviallyDeinitable`. Because a `ManagedAllocation`
+            `T` must be `is_trivially_deinitable`. Because a `ManagedAllocation`
             never runs `T`'s deinitializer, allowing a non-trivial `T` here would
             let its deinitializer be silently skipped, leaking any resources
             (heap memory, file handles, and so on) `T`'s elements own.

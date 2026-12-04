@@ -18,7 +18,7 @@ from std.collections.dict import (
     EmptyDictError,
     StringDict,
 )
-from std.collections._swisstable import GROUP_WIDTH
+from std.collections._swisstable import group_width
 
 from std.hash import Hasher, DefaultComptimeHasher, DefaultHashBuilder
 
@@ -111,7 +111,7 @@ def test_dict_lazy_allocation() raises:
     assert_equal(d_sd._reserved(), 16)
     assert_equal(d_sd[1], 99)
 
-    # First insertion triggers allocation at INITIAL_CAPACITY (16).
+    # First insertion triggers allocation at initial_capacity (16).
     d[1] = 10
     assert_equal(d._reserved(), 16)
     assert_equal(d[1], 10)
@@ -1138,14 +1138,14 @@ def test_reversed_items() raises:
 
 
 def test_minimum_capacity() raises:
-    """Once allocated, the minimum capacity is GROUP_WIDTH (16) for SIMD correctness.
+    """Once allocated, the minimum capacity is group_width (16) for SIMD correctness.
     """
     var d = Dict[Int, Int](capacity=16)
-    assert_true(d._reserved() >= GROUP_WIDTH)
-    # Default constructor is lazy and allocates GROUP_WIDTH on first insertion.
+    assert_true(d._reserved() >= group_width)
+    # Default constructor is lazy and allocates group_width on first insertion.
     var d2 = Dict[Int, Int]()
     d2[0] = 0
-    assert_true(d2._reserved() >= GROUP_WIDTH)
+    assert_true(d2._reserved() >= group_width)
 
 
 def test_inplace_rehash() raises:

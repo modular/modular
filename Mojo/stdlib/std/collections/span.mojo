@@ -27,9 +27,9 @@ from std.collections import check_bounds, check_slice_bounds
 from std.builtin.rebind import downcast
 from std.sys.info import simd_width_of
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 from std.algorithm import vectorize
@@ -783,7 +783,7 @@ struct Span[
         # needed). For non-trivial types, we keep the single-pass assignment
         # loop rather than unsafe_destroy_n + unsafe_uninit_copy_n, which would
         # be two passes over memory with worse cache locality.
-        comptime if IsTriviallyCopyable[Self.T] and IsTriviallyDeinitable[
+        comptime if is_trivially_copyable[Self.T] and is_trivially_deinitable[
             Self.T
         ]:
             unsafe_uninit_copy_n[overlapping=False](
@@ -1348,7 +1348,7 @@ struct Span[
         - The elements are left uninitialized. Reading them, or deinitializing
           them a second time, is undefined behavior.
         """
-        comptime if IsTriviallyDeinitable[Self.T]:
+        comptime if is_trivially_deinitable[Self.T]:
             pass
         else:
             for i in range(len(self)):
@@ -1428,10 +1428,10 @@ struct Span[
         """
         # Not `_unsafe_bitcast_span`: `U` is unconstrained, and instantiating
         # a call against the `MaybeUninit[U]` element type makes the compiler
-        # evaluate `IsTriviallyMovable[U]`, whose `downcast[U, Movable]` is
+        # evaluate `is_trivially_movable[U]`, whose `downcast[U, Movable]` is
         # not guarded by the `conforms_to` beside it and so hard-errors for a
         # non-`Movable` `U`. TODO(MOCO-4525): drop the workaround once
-        # `IsTriviallyMovable` no longer uses `downcast`.
+        # `is_trivially_movable` no longer uses `downcast`.
         return {
             unsafe_ptr = self._data.unsafe_bitcast[U](),
             length = len(self),
@@ -1531,7 +1531,7 @@ struct Span[
             ),
         )
 
-        comptime if IsTriviallyCopyable[U]:
+        comptime if is_trivially_copyable[U]:
             unsafe_memcpy(
                 dest=self._data.unsafe_bitcast[U](),
                 src=copy_from._data,
@@ -1597,7 +1597,7 @@ struct Span[
             ),
         )
 
-        comptime if IsTriviallyMovable[U]:
+        comptime if is_trivially_movable[U]:
             unsafe_memcpy(
                 dest=self.unsafe_ptr().unsafe_bitcast[U](),
                 src=move_from.unsafe_ptr(),

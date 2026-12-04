@@ -57,12 +57,12 @@ def _verify_xyz[dim: StaticString]():
     ), "the dimension must be x, y, or z"
 
 
-comptime _NO_CLUSTER_ID_NOTE = (
+comptime _no_cluster_id_note = (
     "the target has no thread block clusters, or its stdlib plugin does not"
     " read them. NVIDIA GPUs have clusters from SM90."
 )
 
-comptime _NO_GPU_ID_HOOK_NOTE = (
+comptime _no_gpu_id_hook_note = (
     "the target's stdlib plugin does not provide `gpu_id_fn`. NVIDIA, AMD, and"
     " Apple GPU targets get one, whether from `get_gpu_target()` or named only"
     " by their triple."
@@ -97,7 +97,7 @@ def _lane_id() -> Int:
     else:
         CompilationTarget.unsupported_target_error[
             operation=__get_current_function_name(),
-            note=_NO_GPU_ID_HOOK_NOTE,
+            note=_no_gpu_id_hook_note,
         ]()
 
 
@@ -128,7 +128,7 @@ struct _ThreadIdx(Defaultable, TrivialRegisterPassable):
         else:
             CompilationTarget.unsupported_target_error[
                 operation=String("thread_idx.", dim),
-                note=_NO_GPU_ID_HOOK_NOTE,
+                note=_no_gpu_id_hook_note,
             ]()
 
 
@@ -163,7 +163,7 @@ struct _BlockIdx(Defaultable, TrivialRegisterPassable):
         else:
             CompilationTarget.unsupported_target_error[
                 operation=String("block_idx.", dim),
-                note=_NO_GPU_ID_HOOK_NOTE,
+                note=_no_gpu_id_hook_note,
             ]()
 
 
@@ -197,7 +197,7 @@ struct _BlockDim(Defaultable, TrivialRegisterPassable):
         else:
             CompilationTarget.unsupported_target_error[
                 operation=String("block_dim.", dim),
-                note=_NO_GPU_ID_HOOK_NOTE,
+                note=_no_gpu_id_hook_note,
             ]()
 
 
@@ -234,7 +234,7 @@ struct _GridDim(Defaultable, TrivialRegisterPassable):
         else:
             CompilationTarget.unsupported_target_error[
                 operation=String("grid_dim.", dim),
-                note=_NO_GPU_ID_HOOK_NOTE,
+                note=_no_gpu_id_hook_note,
             ]()
 
 
@@ -302,7 +302,7 @@ struct _ClusterDim(Defaultable, TrivialRegisterPassable):
         else:
             CompilationTarget.unsupported_target_error[
                 operation=String("cluster_dim.", dim),
-                note=_NO_CLUSTER_ID_NOTE,
+                note=_no_cluster_id_note,
             ]()
 
 
@@ -336,7 +336,7 @@ struct _ClusterIdx(Defaultable, TrivialRegisterPassable):
         else:
             CompilationTarget.unsupported_target_error[
                 operation=String("cluster_idx.", dim),
-                note=_NO_CLUSTER_ID_NOTE,
+                note=_no_cluster_id_note,
             ]()
 
 
@@ -372,7 +372,7 @@ struct _ClusterBlockIdx(Defaultable, TrivialRegisterPassable):
         else:
             CompilationTarget.unsupported_target_error[
                 operation=String("block_id_in_cluster.", dim),
-                note=_NO_CLUSTER_ID_NOTE,
+                note=_no_cluster_id_note,
             ]()
 
 

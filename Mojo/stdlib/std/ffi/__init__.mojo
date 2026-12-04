@@ -231,8 +231,14 @@ struct RTLD:
     """Do not delete the library when the process exits."""
 
 
-comptime DEFAULT_RTLD = RTLD.NOW | RTLD.GLOBAL
+comptime default_rtld = RTLD.NOW | RTLD.GLOBAL
 """Default runtime linker flags for dynamic library loading."""
+
+
+@doc_hidden
+@deprecated(use=default_rtld)
+comptime DEFAULT_RTLD = default_rtld
+"""Alias for `default_rtld`."""
 
 
 @fieldwise_init
@@ -322,7 +328,7 @@ struct OwnedDLHandle(Boolable, Movable):
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def __init__(out self, flags: Int = DEFAULT_RTLD) raises:
+    def __init__(out self, flags: Int = default_rtld) raises:
         """Initialize an owned handle to all global symbols in the current
         process.
 
@@ -336,7 +342,7 @@ struct OwnedDLHandle(Boolable, Movable):
 
     def __init__[
         PathLike: stdPathLike, //
-    ](out self, path: PathLike, flags: Int = DEFAULT_RTLD) raises:
+    ](out self, path: PathLike, flags: Int = default_rtld) raises:
         """Initialize an OwnedDLHandle by loading the dynamic library at the
         given path.
 
@@ -622,7 +628,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
     """The handle to the dynamic library."""
 
     @inline(.always)
-    def __init__(out self, flags: Int = DEFAULT_RTLD) raises:
+    def __init__(out self, flags: Int = default_rtld) raises:
         """Initialize a dynamic library handle to all global symbols in the
         current process.
 
@@ -642,7 +648,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
 
     def __init__[
         PathLike: stdPathLike, //
-    ](out self, path: PathLike, flags: Int = DEFAULT_RTLD) raises:
+    ](out self, path: PathLike, flags: Int = default_rtld) raises:
         """Initialize a DLHandle object by loading the dynamic library at the
         given path.
 

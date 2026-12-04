@@ -318,7 +318,7 @@ def _is_gpu_profiler_detailed_enabled[
 
 @inline(.always)
 def _is_op_logging_enabled[level: TraceLevel]() -> Bool:
-    comptime if logger.DEFAULT_LEVEL == .notset:
+    comptime if logger.default_level == .notset:
         return False
 
     return level <= TraceLevel.OP

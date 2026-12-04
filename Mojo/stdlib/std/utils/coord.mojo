@@ -217,10 +217,10 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
     comptime is_tuple = True
     """True, indicating this is a tuple type."""
 
-    comptime all_dims_known = _AllStatic[*Self.Ts]
+    comptime all_dims_known = _all_static[*Self.Ts]
     """True if all dimensions are statically known at compile time."""
 
-    comptime static_product = _StaticProduct[*Self.Ts]
+    comptime static_product = _static_product[*Self.Ts]
     """The product of all static dimensions, or -1 if any are dynamic."""
 
     comptime rank = Self.Ts.length
@@ -1203,7 +1203,7 @@ def dyn_coord[
             Trait=CoordLike, type_of(values).__len__(), Scalar[dtype]
         ]()
     ],
-) where _AllEqual[Int, *Ts]:
+) where _all_equal[Int, *Ts]:
     """Create a `Coord` from a tuple of integers with specified dtype.
 
     Parameters:
@@ -1351,47 +1351,47 @@ def _get_flattened[
     return _get_flattened_helper[flat_idx, 0, 0](tuple)
 
 
-comptime _IsStaticPredicate[T: CoordLike] = T.is_static_value
+comptime _is_static_predicate[T: CoordLike] = T.is_static_value
 
-comptime _IsNotTuplePredicate[T: CoordLike] = not T.is_tuple
+comptime _is_not_tuple_predicate[T: CoordLike] = not T.is_tuple
 
-comptime _IsFlat[*Ts: CoordLike] = Ts.all[_IsNotTuplePredicate,]()
+comptime _is_flat[*Ts: CoordLike] = Ts.all[_is_not_tuple_predicate,]()
 """True iff no element in the variadic is a tuple. Single-pass; lets
-`_AllStatic` / `_StaticProduct` skip the multi-pass `_Flattened` rewrite
+`_all_static` / `_static_product` skip the multi-pass `_Flattened` rewrite
 on the (typical) flat path."""
 
 
-comptime _AllStaticFlat[*Ts: CoordLike] = Ts.all[_IsStaticPredicate,]()
+comptime _all_static_flat[*Ts: CoordLike] = Ts.all[_is_static_predicate,]()
 
 
-comptime _AllStatic[*Ts: CoordLike] = _AllStaticFlat[*Ts] if _IsFlat[
+comptime _all_static[*Ts: CoordLike] = _all_static_flat[*Ts] if _is_flat[
     *Ts
-] else _AllStaticFlat[*_Flattened[*Ts]]
+] else _all_static_flat[*_Flattened[*Ts]]
 """True iff every leaf element in the (possibly nested) variadic is a
 compile-time-known dim."""
 
-comptime _AllEqualPredicate[T1: AnyType, T2: type_of(T1)] = T1 == T2
+comptime _all_equal_predicate[T1: AnyType, T2: type_of(T1)] = T1 == T2
 
-comptime _AllEqual[T: AnyType, *Ts: AnyType] = Ts.all[
-    _AllEqualPredicate[T, _],
+comptime _all_equal[T: AnyType, *Ts: AnyType] = Ts.all[
+    _all_equal_predicate[T, _],
 ]()
 
-comptime _StaticProductReducer[
+comptime _static_product_reducer[
     prev: Int,
     T: CoordLike,
 ] = prev * T.static_value
 
-comptime _StaticProductFlat[*Ts: CoordLike] = Ts.reduce[
+comptime _static_product_flat[*Ts: CoordLike] = Ts.reduce[
     1,
-    _StaticProductReducer,
+    _static_product_reducer,
 ]
 
 
-comptime _StaticProduct[*Ts: CoordLike] = _StaticProductFlat[*Ts] if _IsFlat[
+comptime _static_product[*Ts: CoordLike] = _static_product_flat[
     *Ts
-] else _StaticProductFlat[*_Flattened[*Ts]]
+] if _is_flat[*Ts] else _static_product_flat[*_Flattened[*Ts]]
 """Compile-time product of all leaf dimensions in the (possibly nested)
-variadic. Caller should gate on `_AllStatic` first — a dynamic leaf
+variadic. Caller should gate on `_all_static` first — a dynamic leaf
 (`static_value == -1`) makes the product meaningless."""
 
 comptime _IntToComptimeIntMapper[

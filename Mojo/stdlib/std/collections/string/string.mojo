@@ -34,7 +34,7 @@ from std.hash.hasher import Hasher
 from std.reflection import call_location
 from std.format.tstring import TString
 from std.format._utils import (
-    FLUSHING_WRITE_BUFFER_BYTES,
+    flushing_write_buffer_bytes,
     _TotalWritableBytes,
     _FlushingWriteBuffer,
 )
@@ -609,7 +609,7 @@ struct String(
             args._write_to(self, end=end, sep=sep)
         else:
             self = String(capacity_bytes=total_bytes.size)
-            var buffer = _FlushingWriteBuffer[FLUSHING_WRITE_BUFFER_BYTES](self)
+            var buffer = _FlushingWriteBuffer[flushing_write_buffer_bytes](self)
             args._write_to(buffer, end=end, sep=sep)
             buffer.flush()
 
@@ -632,7 +632,7 @@ struct String(
             args._write_to(self, sep="")
         else:
             self.reserve_bytes(total_bytes.size)
-            var buffer = _FlushingWriteBuffer[FLUSHING_WRITE_BUFFER_BYTES](self)
+            var buffer = _FlushingWriteBuffer[flushing_write_buffer_bytes](self)
             args._write_to(buffer, sep="")
             buffer.flush()
 
@@ -2576,7 +2576,7 @@ def ord(s: StringLiteral[_]) -> Int:
 # chr
 # ===----------------------------------------------------------------------=== #
 
-comptime _LARGEST_UNICODE_ASCII_BYTE = 127
+comptime _largest_unicode_ascii_byte = 127
 
 
 def chr(c: Int) -> String:
@@ -2596,7 +2596,7 @@ def chr(c: Int) -> String:
     print(chr(97), chr(8364)) # "a €"
     ```
     """
-    if c <= _LARGEST_UNICODE_ASCII_BYTE:
+    if c <= _largest_unicode_ascii_byte:
         return _unsafe_chr_ascii(UInt8(c))
 
     guard case .some(char) = Codepoint.from_u32(UInt32(c)) else:
@@ -2623,7 +2623,7 @@ def _unsafe_chr_ascii(c: UInt8) -> String:
         The byte must be a valid single byte ASCII character (0-127).
     """
     assert (
-        c <= _LARGEST_UNICODE_ASCII_BYTE
+        c <= _largest_unicode_ascii_byte
     ), "Character is not single byte unicode"
 
     return String(unsafe_from_utf8=Span(unsafe_ptr=Pointer(to=c), length=1))

@@ -22,9 +22,9 @@ from std.memory import unsafe_memcmp
 from std.bit import byte_swap
 from std.math import iota
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.sys import _libc as libc
 from std.ffi import external_call
@@ -620,7 +620,7 @@ def unsafe_uninit_move_n[
         behavior.
     """
 
-    comptime if IsTriviallyMovable[T]:
+    comptime if is_trivially_movable[T]:
         comptime if overlapping:
             unsafe_memmove(dest=dest, src=src, count=count)
         else:
@@ -686,7 +686,7 @@ def unsafe_uninit_copy_n[
         behavior.
     """
 
-    comptime if IsTriviallyCopyable[T]:
+    comptime if is_trivially_copyable[T]:
         comptime if overlapping:
             unsafe_memmove(dest=dest, src=src, count=count)
         else:
@@ -725,7 +725,7 @@ def unsafe_destroy_n[T: Deinitable](pointer: MutPointer[T, _], count: Int):
         must not be read or destroyed again until re-initialized.
     """
 
-    comptime if IsTriviallyDeinitable[T]:
+    comptime if is_trivially_deinitable[T]:
         # Trivial destructors don't need to be called!
         pass
     else:

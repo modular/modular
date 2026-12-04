@@ -13,9 +13,9 @@
 
 
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.testing import assert_equal, TestSuite
 
@@ -45,7 +45,7 @@ struct ConditionalTriviality[
         self.add_event(EVENT_INIT)
 
     def __deinit__(deinit self):
-        comptime if IsTriviallyDeinitable[Self.T]:
+        comptime if is_trivially_deinitable[Self.T]:
             self.add_event(EVENT_DEL | EVENT_TRIVIAL)
         else:
             self.add_event(EVENT_DEL)
@@ -53,7 +53,7 @@ struct ConditionalTriviality[
     def __init__(out self, *, copy: Self):
         self.events = copy.events
 
-        comptime if IsTriviallyCopyable[Self.T]:
+        comptime if is_trivially_copyable[Self.T]:
             self.add_event(EVENT_COPY | EVENT_TRIVIAL)
         else:
             self.add_event(EVENT_COPY)
@@ -61,16 +61,16 @@ struct ConditionalTriviality[
     def __init__(out self, *, deinit move: Self):
         self.events = move.events
 
-        comptime if IsTriviallyMovable[Self.T]:
+        comptime if is_trivially_movable[Self.T]:
             self.add_event(EVENT_MOVE | EVENT_TRIVIAL)
         else:
             self.add_event(EVENT_MOVE)
 
 
 struct StructInheritTriviality[T: Copyable & Deinitable](Copyable):
-    comptime __unsafe_is_trivially_movable = IsTriviallyMovable[Self.T]
-    comptime __unsafe_is_trivially_copyable = IsTriviallyCopyable[Self.T]
-    comptime __unsafe_is_trivially_deinitable = IsTriviallyDeinitable[Self.T]
+    comptime __unsafe_is_trivially_movable = is_trivially_movable[Self.T]
+    comptime __unsafe_is_trivially_copyable = is_trivially_copyable[Self.T]
+    comptime __unsafe_is_trivially_deinitable = is_trivially_deinitable[Self.T]
 
 
 # ===-----------------------------------------------------------------------===#

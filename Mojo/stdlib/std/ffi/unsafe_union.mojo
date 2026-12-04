@@ -27,9 +27,9 @@ type-checked sum types.
 
 from std.format._utils import FormatStruct, Named, TypeNames
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.sys import align_of, size_of
 
@@ -66,13 +66,13 @@ def _check_union_types[*Ts: AnyType]():
         *Ts
     ](), "UnsafeUnion requires all types to be unique"
     comptime assert Ts.all[
-        IsTriviallyDeinitable
+        is_trivially_deinitable
     ](), "UnsafeUnion requires all types to have trivial destructors"
     comptime assert Ts.all[
-        IsTriviallyCopyable
+        is_trivially_copyable
     ](), "UnsafeUnion requires all types to have trivial copy constructors"
     comptime assert Ts.all[
-        IsTriviallyMovable
+        is_trivially_movable
     ](), "UnsafeUnion requires all types to have trivial move constructors"
 
 

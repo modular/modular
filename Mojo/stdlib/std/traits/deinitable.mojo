@@ -130,7 +130,7 @@ trait Deinitable:
     The compiler generates this flag. It is `True` when the struct uses the
     compiler-generated destructor and all of its fields are trivially
     deinitable, which makes `__deinit__` a no-op. Read it through
-    `IsTriviallyDeinitable`.
+    `is_trivially_deinitable`.
 
     Safety:
 
@@ -141,7 +141,7 @@ trait Deinitable:
 
 
 # TODO(MOCO-4525): Remove `downcast`
-comptime IsTriviallyDeinitable[T: AnyType]: Bool = conforms_to(
+comptime is_trivially_deinitable[T: AnyType]: Bool = conforms_to(
     T, TrivialRegisterPassable
 ) or (
     conforms_to(T, Deinitable)
@@ -156,3 +156,9 @@ Evaluates to `False` for non-`Deinitable` types.
 Parameters:
     T: The type to check.
 """
+
+
+@doc_hidden
+@deprecated(use=is_trivially_deinitable)
+comptime IsTriviallyDeinitable[T: AnyType] = is_trivially_deinitable[T]
+"""Alias for `is_trivially_deinitable`."""

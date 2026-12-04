@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 import std.os
-from std.pathlib import DIR_SEPARATOR, Path, cwd
+from std.pathlib import dir_separator, Path, cwd
 from std.tempfile import NamedTemporaryFile
 
 from std.reflection import source_location
@@ -37,7 +37,7 @@ def test_path() raises:
     assert_equal(String(Path("/foo") / "bar" / "jar"), "/foo/bar/jar")
 
     assert_equal(
-        String(Path("/foo" + DIR_SEPARATOR) / "bar" / "jar"), "/foo/bar/jar"
+        String(Path("/foo" + dir_separator) / "bar" / "jar"), "/foo/bar/jar"
     )
 
     assert_not_equal(Path().stat().st_mode, 0)

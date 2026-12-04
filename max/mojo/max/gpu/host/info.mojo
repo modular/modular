@@ -26,7 +26,7 @@ from std.sys.info import _TargetType, _accelerator_arch, _current_target
 from std._gpu.host.info import (
     AcceleratorArchitectureFamily,
     GPUInfo,
-    NoGPU,
+    no_gpu,
     TargetAccelerator,
     is_accelerator,
     is_cpu,

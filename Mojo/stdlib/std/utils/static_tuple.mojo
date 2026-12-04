@@ -24,9 +24,9 @@ from std.builtin.rebind import downcast
 import std.format._utils as fmt
 from std.reflection import reflect
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 # ===-----------------------------------------------------------------------===#
@@ -47,9 +47,9 @@ def _static_tuple_construction_checks[T: _StaticTupleTraits, size: Int]():
       size: The number of elements.
     """
     comptime assert (
-        IsTriviallyMovable[T]
-        and IsTriviallyCopyable[T]
-        and IsTriviallyDeinitable[T]
+        is_trivially_movable[T]
+        and is_trivially_copyable[T]
+        and is_trivially_deinitable[T]
     ), String(
         (
             "`StaticTuple` element type must have a trivial move/copy"

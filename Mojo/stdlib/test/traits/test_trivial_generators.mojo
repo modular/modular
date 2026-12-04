@@ -10,12 +10,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests for `IsTriviallyMovable` / `IsTriviallyCopyable` / `IsTriviallyDeinitable`."""
+"""Tests for `is_trivially_movable` / `is_trivially_copyable` / `is_trivially_deinitable`."""
 
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 from test_utils import ConfigureTrivial
@@ -60,52 +60,52 @@ struct NonDeinitable(not Deinitable, Movable):
 
 
 def test_builtin_scalar_types() raises:
-    assert_true(IsTriviallyMovable[Int])
-    assert_true(IsTriviallyCopyable[Int])
-    assert_true(IsTriviallyDeinitable[Int])
+    assert_true(is_trivially_movable[Int])
+    assert_true(is_trivially_copyable[Int])
+    assert_true(is_trivially_deinitable[Int])
 
-    assert_true(IsTriviallyMovable[Bool])
-    assert_true(IsTriviallyCopyable[Bool])
-    assert_true(IsTriviallyDeinitable[Bool])
+    assert_true(is_trivially_movable[Bool])
+    assert_true(is_trivially_copyable[Bool])
+    assert_true(is_trivially_deinitable[Bool])
 
-    assert_true(IsTriviallyMovable[Float64])
-    assert_true(IsTriviallyCopyable[Float64])
-    assert_true(IsTriviallyDeinitable[Float64])
+    assert_true(is_trivially_movable[Float64])
+    assert_true(is_trivially_copyable[Float64])
+    assert_true(is_trivially_deinitable[Float64])
 
 
 def test_string_is_non_trivial_copy_and_del() raises:
     # `String` owns a heap buffer, so copy and destruction are not trivial.
-    assert_false(IsTriviallyCopyable[String])
-    assert_false(IsTriviallyDeinitable[String])
+    assert_false(is_trivially_copyable[String])
+    assert_false(is_trivially_deinitable[String])
     # Moves remain a bit-copy though.
-    assert_true(IsTriviallyMovable[String])
+    assert_true(is_trivially_movable[String])
 
 
 def test_struct_with_only_trivial_fields() raises:
-    assert_true(IsTriviallyMovable[AllTrivial])
-    assert_true(IsTriviallyCopyable[AllTrivial])
-    assert_true(IsTriviallyDeinitable[AllTrivial])
+    assert_true(is_trivially_movable[AllTrivial])
+    assert_true(is_trivially_copyable[AllTrivial])
+    assert_true(is_trivially_deinitable[AllTrivial])
 
 
 def test_struct_with_user_defined_lifecycle() raises:
-    assert_false(IsTriviallyMovable[NoneTrivial])
-    assert_false(IsTriviallyCopyable[NoneTrivial])
-    assert_false(IsTriviallyDeinitable[NoneTrivial])
+    assert_false(is_trivially_movable[NoneTrivial])
+    assert_false(is_trivially_copyable[NoneTrivial])
+    assert_false(is_trivially_deinitable[NoneTrivial])
 
 
 def test_non_movable_type_is_never_trivial() raises:
-    assert_false(IsTriviallyMovable[NonMovable])
-    assert_false(IsTriviallyCopyable[NonMovable])
+    assert_false(is_trivially_movable[NonMovable])
+    assert_false(is_trivially_copyable[NonMovable])
 
 
 def test_non_copyable_type_is_trivially_movable_but_not_copyable() raises:
-    assert_true(IsTriviallyMovable[NonCopyable])
-    assert_false(IsTriviallyCopyable[NonCopyable])
+    assert_true(is_trivially_movable[NonCopyable])
+    assert_false(is_trivially_copyable[NonCopyable])
 
 
 def test_non_deinitable_type_is_never_trivially_deletable() raises:
-    assert_false(IsTriviallyDeinitable[NonDeinitable])
-    assert_true(IsTriviallyMovable[NonDeinitable])
+    assert_false(is_trivially_deinitable[NonDeinitable])
+    assert_true(is_trivially_movable[NonDeinitable])
 
 
 def test_configure_trivial_flags() raises:
@@ -115,62 +115,62 @@ def test_configure_trivial_flags() raises:
         copyinit_is_trivial=True,
         moveinit_is_trivial=True,
     ]
-    assert_true(IsTriviallyMovable[AllOn])
-    assert_true(IsTriviallyCopyable[AllOn])
-    assert_true(IsTriviallyDeinitable[AllOn])
+    assert_true(is_trivially_movable[AllOn])
+    assert_true(is_trivially_copyable[AllOn])
+    assert_true(is_trivially_deinitable[AllOn])
 
     comptime OnlyMove = ConfigureTrivial[
         del_is_trivial=False,
         copyinit_is_trivial=False,
         moveinit_is_trivial=True,
     ]
-    assert_true(IsTriviallyMovable[OnlyMove])
-    assert_false(IsTriviallyCopyable[OnlyMove])
-    assert_false(IsTriviallyDeinitable[OnlyMove])
+    assert_true(is_trivially_movable[OnlyMove])
+    assert_false(is_trivially_copyable[OnlyMove])
+    assert_false(is_trivially_deinitable[OnlyMove])
 
     comptime OnlyCopy = ConfigureTrivial[
         del_is_trivial=False,
         copyinit_is_trivial=True,
         moveinit_is_trivial=False,
     ]
-    assert_false(IsTriviallyMovable[OnlyCopy])
-    assert_true(IsTriviallyCopyable[OnlyCopy])
-    assert_false(IsTriviallyDeinitable[OnlyCopy])
+    assert_false(is_trivially_movable[OnlyCopy])
+    assert_true(is_trivially_copyable[OnlyCopy])
+    assert_false(is_trivially_deinitable[OnlyCopy])
 
     comptime OnlyDel = ConfigureTrivial[
         del_is_trivial=True,
         copyinit_is_trivial=False,
         moveinit_is_trivial=False,
     ]
-    assert_false(IsTriviallyMovable[OnlyDel])
-    assert_false(IsTriviallyCopyable[OnlyDel])
-    assert_true(IsTriviallyDeinitable[OnlyDel])
+    assert_false(is_trivially_movable[OnlyDel])
+    assert_false(is_trivially_copyable[OnlyDel])
+    assert_true(is_trivially_deinitable[OnlyDel])
 
 
 def test_helpers_match_underlying_flags() raises:
     # The helpers must agree with the raw trait fields they wrap.
-    assert_equal(IsTriviallyMovable[Int], Int.__unsafe_is_trivially_movable)
-    assert_equal(IsTriviallyCopyable[Int], Int.__unsafe_is_trivially_copyable)
+    assert_equal(is_trivially_movable[Int], Int.__unsafe_is_trivially_movable)
+    assert_equal(is_trivially_copyable[Int], Int.__unsafe_is_trivially_copyable)
     assert_equal(
-        IsTriviallyDeinitable[Int], Int.__unsafe_is_trivially_deinitable
+        is_trivially_deinitable[Int], Int.__unsafe_is_trivially_deinitable
     )
     assert_equal(
-        IsTriviallyMovable[String], String.__unsafe_is_trivially_movable
+        is_trivially_movable[String], String.__unsafe_is_trivially_movable
     )
     assert_equal(
-        IsTriviallyCopyable[String], String.__unsafe_is_trivially_copyable
+        is_trivially_copyable[String], String.__unsafe_is_trivially_copyable
     )
     assert_equal(
-        IsTriviallyDeinitable[String], String.__unsafe_is_trivially_deinitable
+        is_trivially_deinitable[String], String.__unsafe_is_trivially_deinitable
     )
 
 
 def has_trivial_where_clauses[
     T: AnyType
 ]() where (
-    IsTriviallyDeinitable[T]
-    and IsTriviallyMovable[T]
-    and IsTriviallyCopyable[T]
+    is_trivially_deinitable[T]
+    and is_trivially_movable[T]
+    and is_trivially_copyable[T]
 ):
     pass
 

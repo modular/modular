@@ -231,8 +231,8 @@ def _supported_archs_line[C: TargetAcceleratorCollection]() -> String:
 # AcceleratorArchitectureFamily
 # ===-----------------------------------------------------------------------===#
 
-comptime _KB = 1024
-comptime _K = 1024
+comptime _kb = 1024
+comptime _k = 1024
 
 
 @fieldwise_init
@@ -260,10 +260,10 @@ struct AcceleratorArchitectureFamily(TrivialRegisterPassable):
 
 
 # ===-----------------------------------------------------------------------===#
-# NoGPU
+# no_gpu
 # ===-----------------------------------------------------------------------===#
 
-comptime NoGPU = GPUInfo(
+comptime no_gpu = GPUInfo(
     name="NoGPU",
     api="none",
     arch_name="no_gpu",
@@ -300,7 +300,7 @@ struct GPUInfo(Copyable, Equatable, Movable, RegisterPassable, Writable):
     """The graphics/compute API the GPU is programmed through.
 
     Each vendor has its own API, so this also identifies the vendor: `"cuda"`
-    for NVIDIA, `"hip"` for AMD, `"metal"` for Apple, and `"none"` for `NoGPU`.
+    for NVIDIA, `"hip"` for AMD, `"metal"` for Apple, and `"none"` for `no_gpu`.
     A stdlib plugin contributes its own name for hardware the stdlib has no
     built-in knowledge of. Comparisons must use these exact spellings.
     """

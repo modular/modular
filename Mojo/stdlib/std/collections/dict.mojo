@@ -54,8 +54,8 @@ from std.memory import alloc, dealloc, unsafe_memset
 from std.memory.alloc import Layout
 
 from ._swisstable import (
-    CTRL_DELETED,
-    INITIAL_CAPACITY,
+    ctrl_deleted,
+    initial_capacity,
     SwissTable,
     SwissTableEntry,
     h2,
@@ -268,7 +268,7 @@ struct _TakeDictEntryIter[
                 var entry = (
                     self.src[]._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
-                self.src[]._table.set_ctrl(slot, CTRL_DELETED)
+                self.src[]._table.set_ctrl(slot, ctrl_deleted)
                 self.src[]._table._len -= 1
                 return entry^
 
@@ -312,7 +312,7 @@ struct _DictEntryIterOwned[
                 var entry = (
                     self._dict._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
-                self._dict._table.set_ctrl(slot, CTRL_DELETED)
+                self._dict._table.set_ctrl(slot, ctrl_deleted)
                 self._dict._table._len -= 1
                 return entry^
 
@@ -1475,7 +1475,7 @@ struct Dict[
         var entry = (
             self._table._slots.unsafe_offset(slot_idx)
         ).unsafe_take_pointee()
-        self._table.set_ctrl(slot_idx, CTRL_DELETED)
+        self._table.set_ctrl(slot_idx, ctrl_deleted)
         self._table._len -= 1
         return entry^.reap_value()
 
@@ -1522,7 +1522,7 @@ struct Dict[
             var entry = (
                 self._table._slots.unsafe_offset(slot_idx)
             ).unsafe_take_pointee()
-            self._table.set_ctrl(slot_idx, CTRL_DELETED)
+            self._table.set_ctrl(slot_idx, ctrl_deleted)
             self._table._len -= 1
             return entry^.reap_value()
         raise DictKeyError[Self.K]()
@@ -1565,7 +1565,7 @@ struct Dict[
                 var entry = (
                     self._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
-                self._table.set_ctrl(slot, CTRL_DELETED)
+                self._table.set_ctrl(slot, ctrl_deleted)
                 self._table._len -= 1
                 # Every `_order` entry from `i` up refers to a slot that is now
                 # unoccupied, so drop them. Without this a destructive drain
@@ -1856,7 +1856,7 @@ struct Dict[
                 kept += 1
             else:
                 slot.unsafe_deinit_pointee()
-                self._table.set_ctrl(slot_idx, CTRL_DELETED)
+                self._table.set_ctrl(slot_idx, ctrl_deleted)
                 self._table._len -= 1
         self._order.shrink(kept)
 
@@ -2009,7 +2009,7 @@ struct Dict[
         """Ensures the table has room for one more insertion.
 
         Handles three cases:
-        - Lazy state (`_capacity == 0`): allocates `INITIAL_CAPACITY` slots
+        - Lazy state (`_capacity == 0`): allocates `initial_capacity` slots
           and initializes `_order`.
         - Sparse occupancy with exhausted growth: rehashes in-place to
           reclaim tombstones without growing the buffer.
@@ -2037,10 +2037,10 @@ struct Dict[
     def _grow_slow(mut self):
         """Grows or rehashes the table. See `_ensure_capacity`."""
         # First allocation from the lazy empty state: no entries to rehash and
-        # no `_order` to rebuild. Allocate INITIAL_CAPACITY directly.
+        # no `_order` to rebuild. Allocate initial_capacity directly.
         if self._table._capacity == 0:
             # `resize` returns the relocations list; empty here since _len == 0.
-            _ = self._table.resize(INITIAL_CAPACITY)
+            _ = self._table.resize(initial_capacity)
             self._order = List[Int32](capacity=self._table._capacity * 7 // 8)
             return
 

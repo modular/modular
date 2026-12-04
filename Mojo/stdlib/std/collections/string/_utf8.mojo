@@ -25,63 +25,63 @@ from std.collections.string.error import UTF8Error
 # Validate UTF-8
 # ===-----------------------------------------------------------------------===#
 
-comptime BIGGEST_UTF8_FIRST_BYTE = Byte(0b1111_0100)
+comptime biggest_utf8_first_byte = Byte(0b1111_0100)
 """Since the biggest unicode codepoint is 0x10FFFF then the biggest
 first byte that a utf-8 sequence can have is 0b1111_0100 (0xF4).
 """
 
-comptime TOO_SHORT: UInt8 = 1 << 0
-comptime TOO_LONG: UInt8 = 1 << 1
-comptime OVERLONG_3: UInt8 = 1 << 2
-comptime SURROGATE: UInt8 = 1 << 4
-comptime OVERLONG_2: UInt8 = 1 << 5
-comptime TWO_CONTS: UInt8 = 1 << 7
-comptime TOO_LARGE: UInt8 = 1 << 3
-comptime TOO_LARGE_1000: UInt8 = 1 << 6
-comptime OVERLONG_4: UInt8 = 1 << 6
-comptime CARRY: UInt8 = TOO_SHORT | TOO_LONG | TWO_CONTS
+comptime too_short: UInt8 = 1 << 0
+comptime too_long: UInt8 = 1 << 1
+comptime overlong_3: UInt8 = 1 << 2
+comptime surrogate: UInt8 = 1 << 4
+comptime overlong_2: UInt8 = 1 << 5
+comptime two_conts: UInt8 = 1 << 7
+comptime too_large: UInt8 = 1 << 3
+comptime too_large_1000: UInt8 = 1 << 6
+comptime overlong_4: UInt8 = 1 << 6
+comptime carry: UInt8 = too_short | too_long | two_conts
 
 
 # fmt: off
 comptime shuf1 = SIMD[.uint8, 16](
-    TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG,
-    TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG,
-    TWO_CONTS, TWO_CONTS, TWO_CONTS, TWO_CONTS,
-    TOO_SHORT | OVERLONG_2,
-    TOO_SHORT,
-    TOO_SHORT | OVERLONG_3 | SURROGATE,
-    TOO_SHORT | TOO_LARGE | TOO_LARGE_1000 | OVERLONG_4
+    too_long, too_long, too_long, too_long,
+    too_long, too_long, too_long, too_long,
+    two_conts, two_conts, two_conts, two_conts,
+    too_short | overlong_2,
+    too_short,
+    too_short | overlong_3 | surrogate,
+    too_short | too_large | too_large_1000 | overlong_4
 )
 
 comptime shuf2 = SIMD[.uint8, 16](
-    CARRY | OVERLONG_3 | OVERLONG_2 | OVERLONG_4,
-    CARRY | OVERLONG_2,
-    CARRY,
-    CARRY,
-    CARRY | TOO_LARGE,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000 | SURROGATE,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000
+    carry | overlong_3 | overlong_2 | overlong_4,
+    carry | overlong_2,
+    carry,
+    carry,
+    carry | too_large,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000 | surrogate,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000
 )
 comptime shuf3 = SIMD[.uint8, 16](
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE_1000 | OVERLONG_4,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT
+    too_short, too_short, too_short, too_short,
+    too_short, too_short, too_short, too_short,
+    too_long | overlong_2 | two_conts | overlong_3 | too_large_1000 | overlong_4,
+    too_long | overlong_2 | two_conts | overlong_3 | too_large,
+    too_long | overlong_2 | two_conts | surrogate | too_large,
+    too_long | overlong_2 | two_conts | surrogate | too_large,
+    too_short, too_short, too_short, too_short
 )
 
-comptime UTF8_CHAR_WIDTHS: Array[Byte, 256] = [
+comptime utf8_char_widths: Array[Byte, 256] = [
     #  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, # 0
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, # 1
@@ -105,7 +105,7 @@ comptime UTF8_CHAR_WIDTHS: Array[Byte, 256] = [
 
 @inline(.always)
 def _utf8_char_width(b: Byte) -> Int:
-    return Int(materialize[UTF8_CHAR_WIDTHS]()[Int(b)])
+    return Int(materialize[utf8_char_widths]()[Int(b)])
 
 
 @inline(.always)
@@ -214,7 +214,7 @@ def _validate_utf8_comptime(span: ImmSpan[Byte, _]) raises UTF8Error:
 
     while offset < length:
         var b0 = ptr[unsafe_offset=offset]
-        if b0 > BIGGEST_UTF8_FIRST_BYTE:
+        if b0 > biggest_utf8_first_byte:
             raise UTF8Error(valid_up_to=offset)
         var byte_type = _utf8_byte_type(b0)
         if byte_type == 0:
@@ -328,7 +328,7 @@ def _utf8_first_byte_sequence_length(b: Byte) -> Int:
     """Get the length of the sequence starting with given byte. Do note that
     this does not work correctly if given a continuation byte."""
 
-    assert b <= BIGGEST_UTF8_FIRST_BYTE, "first byte is out of range for utf-8"
+    assert b <= biggest_utf8_first_byte, "first byte is out of range for utf-8"
     assert not _is_utf8_continuation_byte(
         b
     ), "Function does not work correctly if given a continuation byte."
@@ -349,7 +349,7 @@ def _utf8_byte_type(b: SIMD[.uint8, _], /) -> type_of(b):
         - 3 -> start of 3 byte long sequence.
         - 4 -> start of 4 byte long sequence.
     """
-    assert b <= BIGGEST_UTF8_FIRST_BYTE, "first byte is out of range for utf-8"
+    assert b <= biggest_utf8_first_byte, "first byte is out of range for utf-8"
     return count_leading_zeros(~b)
 
 
@@ -445,7 +445,7 @@ struct UTF8Chunks[origin: ImmOrigin](ImplicitlyCopyable, Iterable, Iterator):
         @inline(.always)
         def is_continuation_byte(byte: Byte) -> Bool:
             # Check if byte has the pattern 10xxxxxx (continuation byte).
-            return byte & 192 == TWO_CONTS
+            return byte & 192 == two_conts
 
         var i = 0
         var valid_up_to = 0
@@ -456,7 +456,7 @@ struct UTF8Chunks[origin: ImmOrigin](ImplicitlyCopyable, Iterable, Iterator):
 
             # ASCII bytes (0-127) are always valid single-byte characters
             # Multi-byte sequences start with bytes >= 128
-            if byte >= TWO_CONTS:
+            if byte >= two_conts:
                 var width = _utf8_char_width(byte)
 
                 # 2-byte sequence: one continuation byte must follow

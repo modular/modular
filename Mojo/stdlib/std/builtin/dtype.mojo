@@ -20,9 +20,9 @@ from std.hash.hasher import Hasher
 from std.os import abort
 from std.sys import bit_width_of
 
-comptime _mIsSigned = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`
-comptime _mIsInteger = __mlir_attr.`#kgen.simd<128> : !kgen.scalar<ui8>`
-comptime _mIsFloat = __mlir_attr.`#kgen.simd<64> : !kgen.scalar<ui8>`
+comptime _is_signed_mask = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`
+comptime _is_integer_mask = __mlir_attr.`#kgen.simd<128> : !kgen.scalar<ui8>`
+comptime _is_float_mask = __mlir_attr.`#kgen.simd<64> : !kgen.scalar<ui8>`
 
 
 @__transparent_wrapper
@@ -603,7 +603,7 @@ struct DType(
         return (
             self == DType.uint
             or self._is_non_index_integral()
-            and not self._match(_mIsSigned)
+            and not self._match(_is_signed_mask)
         )
 
     @always_inline("builtin")
@@ -614,7 +614,7 @@ struct DType(
             Returns True if the input type parameter is signed.
         """
         return self.is_floating_point() or (
-            self.is_integral() and self._match(_mIsSigned)
+            self.is_integral() and self._match(_is_signed_mask)
         )
 
     @always_inline("builtin")
@@ -624,7 +624,7 @@ struct DType(
         Returns:
             Returns True if the input type parameter is a non-index integer.
         """
-        return self._match(_mIsInteger)
+        return self._match(_is_integer_mask)
 
     @always_inline("builtin")
     def is_integral(self) -> Bool:
@@ -647,7 +647,7 @@ struct DType(
         Returns:
             Returns True if the input type parameter is a floating-point.
         """
-        return self._match(_mIsFloat)
+        return self._match(_is_float_mask)
 
     @always_inline("builtin")
     def is_float8(self) -> Bool:

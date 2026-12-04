@@ -127,12 +127,12 @@ struct CompiledFunctionInfo[
         return content in String(self)
 
 
-comptime _EMISSION_KIND_ASM = 0
-comptime _EMISSION_KIND_LLVM = 1
-comptime _EMISSION_KIND_LLVM_OPT = 2
-comptime _EMISSION_KIND_OBJECT = 3
-comptime _EMISSION_KIND_LLVM_BITCODE = 4
-comptime _EMISSION_KIND_LLVM_OPT_BITCODE = 5
+comptime _emission_kind_asm = 0
+comptime _emission_kind_llvm = 1
+comptime _emission_kind_llvm_opt = 2
+comptime _emission_kind_object = 3
+comptime _emission_kind_llvm_bitcode = 4
+comptime _emission_kind_llvm_opt_bitcode = 5
 
 
 def _get_emission_kind_id[emission_kind: StaticString]() -> Int:
@@ -151,17 +151,17 @@ def _get_emission_kind_id[emission_kind: StaticString]() -> Int:
 
     comptime match emission_kind:
         case "llvm":
-            return _EMISSION_KIND_LLVM
+            return _emission_kind_llvm
         case "llvm-bitcode":
-            return _EMISSION_KIND_LLVM_BITCODE
+            return _emission_kind_llvm_bitcode
         case "llvm-opt":
-            return _EMISSION_KIND_LLVM_OPT
+            return _emission_kind_llvm_opt
         case "llvm-opt-bitcode":
-            return _EMISSION_KIND_LLVM_OPT_BITCODE
+            return _emission_kind_llvm_opt_bitcode
         case "object":
-            return _EMISSION_KIND_OBJECT
+            return _emission_kind_object
         case _:
-            return _EMISSION_KIND_ASM
+            return _emission_kind_asm
 
 
 @inline(.always)

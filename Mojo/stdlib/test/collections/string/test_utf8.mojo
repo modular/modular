@@ -17,7 +17,7 @@ from std.collections.string._utf8 import (
     _utf8_byte_type,
     _validate_utf8_comptime,
     _validate_utf8_runtime,
-    BIGGEST_UTF8_FIRST_BYTE,
+    biggest_utf8_first_byte,
 )
 from std.collections.string import UTF8Error
 
@@ -351,7 +351,7 @@ def test_utf8_byte_type() raises:
         assert_equal(_utf8_byte_type(i), 2)
     for i in range(UInt8(0b1110_0000), UInt8(0b1111_0000)):
         assert_equal(_utf8_byte_type(i), 3)
-    for i in range(UInt8(0b1111_0000), BIGGEST_UTF8_FIRST_BYTE + 1):
+    for i in range(UInt8(0b1111_0000), biggest_utf8_first_byte + 1):
         assert_equal(_utf8_byte_type(i), 4)
 
 

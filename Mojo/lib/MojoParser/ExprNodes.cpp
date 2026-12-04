@@ -1302,7 +1302,7 @@ lookupMembersInDecls(SmallVectorImpl<ASTDecl *> &memberDecls,
   return success();
 }
 
-/// Return the stdlib's `IsTriviallyDeinitable[type]` as a scalar boolean
+/// Return the stdlib's `is_trivially_deinitable[type]` as a scalar boolean
 /// proposition, or null without a stdlib. Emits an internal error and returns
 /// null if the stdlib does not declare it as expected.
 static TypedAttr getIsTriviallyDeinitable(ASTType type, SMLoc loc,
@@ -1312,7 +1312,7 @@ static TypedAttr getIsTriviallyDeinitable(ASTType type, SMLoc loc,
   ModuleASTDecl &traits =
       shared.importModule({"std", "traits"}, /*currentPackage=*/nullptr, loc);
   LookupResult lookup =
-      shared.lookupAndResolveDecl("IsTriviallyDeinitable", loc, traits,
+      shared.lookupAndResolveDecl("is_trivially_deinitable", loc, traits,
                                   /*searchParentScopes=*/false);
   AliasASTDecl *alias = nullptr;
   if (lookup.isSuccess() && !lookup.getIfSuccess().empty())
@@ -1322,7 +1322,7 @@ static TypedAttr getIsTriviallyDeinitable(ASTType type, SMLoc loc,
       predicate ? sugarDynCast<GeneratorType>(predicate.getType()) : nullptr;
   if (!generator || generator.getInputParamTypes().size() != 1) {
     shared.emitError(loc, "internal error: 'std.traits' must declare "
-                          "'IsTriviallyDeinitable' as a comptime value with "
+                          "'is_trivially_deinitable' as a comptime value with "
                           "one parameter");
     return {};
   }
@@ -1374,7 +1374,7 @@ static void checkAddressSpaceVarType(ASTType varType, TypedAttr addrSpace,
   } else {
     std::string typeName;
     llvm::raw_string_ostream(typeName) << varType;
-    diag << "; add 'where IsTriviallyDeinitable[" << typeName << "]'";
+    diag << "; add 'where is_trivially_deinitable[" << typeName << "]'";
   }
   diag << expr->getRange();
 }

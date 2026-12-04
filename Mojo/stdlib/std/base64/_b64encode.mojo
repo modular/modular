@@ -101,25 +101,25 @@ def _6bit_to_byte[width: SIMDLength](input: Bytes[width]) -> Bytes[width]:
 # | 62          | +           | 11           | -19                     |
 # | 63          | /           | 12           | -16                     |
 # fmt: off
-comptime UNUSED = 0
-comptime OFFSETS = Bytes[16](
+comptime unused = 0
+comptime offsets = Bytes[16](
     71,                                     # a ... z
     -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, # 0 ... 9
     -19,                                    # +
     -16,                                    # /
     65,                                     # A ... Z
-    UNUSED, UNUSED
+    unused, unused
 )
-comptime END_FIRST_RANGE = 25
-comptime END_SECOND_RANGE = 51
+comptime end_first_range = 25
+comptime end_second_range = 51
 # fmt: on
 
 
 def _to_b64_ascii[width: SIMDLength, //](input: Bytes[width]) -> Bytes[width]:
     var abcd = _6bit_to_byte(input)
-    var target_indices = _sub_with_saturation(abcd, END_SECOND_RANGE)
-    var offset_indices = abcd.gt(END_FIRST_RANGE).select(target_indices, 13)
-    return abcd + OFFSETS._dynamic_shuffle(offset_indices)
+    var target_indices = _sub_with_saturation(abcd, end_second_range)
+    var offset_indices = abcd.gt(end_first_range).select(target_indices, 13)
+    return abcd + offsets._dynamic_shuffle(offset_indices)
 
 
 def _get_table_number_of_bytes_to_store_from_number_of_bytes_to_load[
