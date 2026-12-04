@@ -699,6 +699,27 @@ def grouped_matmul_amd[
 # ===----------------------------------------------------------------------=== #
 
 
+def _sm100_warp_scan[warp_size: Int](rows: Int, num_groups: Int) -> Bool:
+    """Returns whether the SM100 grouped matmul at the 32-token tile scans its
+    groups a warp at a time.
+
+    One scan step skips a warp of empty groups, but costs more than one step
+    of the scalar walk. With at most half as many rows as groups, at least
+    half of the groups are empty, and skipping them pays for the scan.
+
+    Parameters:
+        warp_size: Warp size of the device that runs the kernel.
+
+    Args:
+        rows: Total rows over all groups.
+        num_groups: Group count.
+
+    Returns:
+        True to launch the warp scan, False for the scalar walk.
+    """
+    return num_groups >= 2 * warp_size and 2 * rows <= num_groups
+
+
 @inline(.always)
 def grouped_matmul[
     EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
@@ -735,6 +756,10 @@ def grouped_matmul[
     pair already known on the host. When set, the SM90/AMD/naive paths use it
     directly instead of copying `expert_usage_stats` back from the device; the
     host-scalar overload passes it so those callers skip the copy.
+
+    SM100 picks its group scheduler from the group count and the row count of
+    `c`. The group count is `host_stats[1]` when given, else the static expert
+    count of `b`.
 
     With `has_epilogue_fn`, `epilogue_fn` stores each output at its
     `(row, col)` in `c`, and groups whose expert id is -1 pass it zeros.
@@ -942,9 +967,10 @@ def grouped_matmul[
             comptime BK = (a_swizzle.bytes() // size_of[a_type]())
             # For cta_group = 2, N must be divisible by 256 to ensure correct tiling and memory alignment for the kernel.
             comptime cta_group = 2 if N % 256 == 0 else 1
+            comptime warp_size = ctx.default_device_info.warp_size
 
             @inline(.always)
-            def launch[mma_n: Int]() raises {imm}:
+            def launch[mma_n: Int, warp_scan: Bool = False]() raises {imm}:
                 comptime config = MatmulConfig[a_type, b_type, c_type, True](
                     block_tile_shape=(128, mma_n // cta_group, BK),
                     mma_shape=(128 * cta_group, mma_n, MMA_K),
@@ -963,6 +989,7 @@ def grouped_matmul[
                     has_compute_fn=has_compute_fn,
                     a_plane_splits=a_plane_splits,
                     pdl_level=pdl_level,
+                    warp_scan=warp_scan,
                 ](
                     c,
                     a,
@@ -974,6 +1001,20 @@ def grouped_matmul[
                     epilogue_fn,
                     compute_fn,
                 )
+
+            @inline(.always)
+            def launch_32() raises {imm}:
+                comptime if b.static_shape[0] >= 2 * warp_size:
+                    # Without `host_stats`, the static expert count is the
+                    # group count: the ragged MoE op passes every expert as a
+                    # group.
+                    var num_groups = b.static_shape[0]
+                    if case .some(stats) = host_stats:
+                        num_groups = stats[1]
+                    if _sm100_warp_scan[warp_size](Int(c.dim[0]()), num_groups):
+                        launch[32, warp_scan=True]()
+                        return
+                launch[32]()
 
             # A token tile narrower than an expert's rows streams that
             # expert's weights once per tile, so size it to the busiest
@@ -987,9 +1028,9 @@ def grouped_matmul[
                 elif busiest > 32:
                     launch[64]()
                 else:
-                    launch[32]()
+                    launch_32()
             else:
-                launch[32]()
+                launch_32()
         elif is_by_expert_applicable:
             var stats = resolve_usage_stats()
             var max_num_tokens_per_expert = stats[0]
@@ -1781,6 +1822,7 @@ def grouped_matmul_rowwise_dynamic_scaled_fp8[
             expert_ids,
             usage_stats.as_imm(),
             ctx,
+            host_stats=(max_num_tokens_per_expert, num_active_experts),
             compute_fn=scale_fn,
         )
         _ = usage_stats_buf^

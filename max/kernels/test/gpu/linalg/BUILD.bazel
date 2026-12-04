@@ -319,7 +319,6 @@ _FILECHECK_TESTS = [
     "test_matmul_selection_heuristic.mojo",
     "test_matmul_tile_scheduler.mojo",
     "test_matmul_tile_scheduler_sm100.mojo",
-    "test_grouped_matmul_tile_scheduler.mojo",
 ]
 
 _B200_SMOKE_TESTS = [

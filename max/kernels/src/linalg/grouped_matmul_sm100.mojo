@@ -1478,6 +1478,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
     a_gmem_layout: TensorLayout = type_of(row_major[1, 1]()),
     b_gmem_layout: TensorLayout = type_of(row_major[1, 1]()),
     pdl_level: PDLLevel = PDLLevel(),
+    warp_scan: Bool = False,
 ](
     expert_usage_stats: ImmPointer[UInt32, ImmAnyOrigin],
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
@@ -1562,6 +1563,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
             reading `expert_usage_stats`. `PDLLevel.OVERLAP_AT_BEGINNING`
             releases dependent grids after the TMEM allocation, any other
             level at the end of the body (defaults to `PDLLevel.OVERLAP_AT_BEGINNING`).
+        warp_scan: Whether to scan groups cooperatively within each warp.
 
     Args:
         expert_usage_stats: Pointer to per-expert usage stats; index 1 holds
@@ -1796,6 +1798,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
         ),
         swapAB=transpose_c,
         invariant_offsets=pdl_level == PDLLevel.OFF,
+        warp_scan=warp_scan,
     ](num_active_experts, b_offsets_tensor)
 
     var work_info = scheduler.fetch_next_work()
@@ -2125,6 +2128,7 @@ def grouped_matmul_sm100_persistent[
     has_compute_fn: Bool = False,
     a_plane_splits: Tuple[Int, Int] = (0, 0),
     pdl_level: PDLLevel = PDLLevel(),
+    warp_scan: Bool = False,
 ](
     c: TileTensor[mut=True, c_type, address_space=.generic, ...],
     a: TileTensor[mut=False, a_type, address_space=.generic, ...],
@@ -2174,6 +2178,7 @@ def grouped_matmul_sm100_persistent[
         pdl_level: Programmatic dependent launch level, forwarded to the
             warp-specialized kernel and to its launch attributes (defaults
             to `PDLLevel()`, which disables PDL).
+        warp_scan: Whether to scan groups cooperatively within each warp.
 
     Args:
         c: Output C tile tensor in generic address space.
@@ -2218,6 +2223,7 @@ def grouped_matmul_sm100_persistent[
         # activation plane select, forwarded unchanged across the swapAB boundary.
         a_plane_splits=a_plane_splits,
         pdl_level=pdl_level,
+        warp_scan=warp_scan,
     ](
         c.ptr.as_unsafe_any_origin(),
         b.ptr.as_unsafe_any_origin(),  # weights (a after swapAB)
@@ -2257,6 +2263,7 @@ def _grouped_matmul_sm100_persistent[
     has_compute_fn: Bool = False,
     a_plane_splits: Tuple[Int, Int] = (0, 0),
     pdl_level: PDLLevel = PDLLevel(),
+    warp_scan: Bool = False,
 ](
     c_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
     a_ptr: ImmPointer[Scalar[a_type], ImmAnyOrigin],
@@ -2486,6 +2493,7 @@ def _grouped_matmul_sm100_persistent[
         has_compute_fn=has_compute_fn,
         a_plane_splits=a_plane_splits,
         pdl_level=pdl_level,
+        warp_scan=warp_scan,
     ]
 
     comptime assert cluster_shape[1] == 1, String(

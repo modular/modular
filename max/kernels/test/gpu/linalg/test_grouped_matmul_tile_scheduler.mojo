@@ -11,146 +11,152 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu import block_idx
-from max.gpu.host import DeviceContext
-from layout import (
-    ComptimeInt,
-    ImmTileTensor,
-    RowMajorLayout,
-    TileTensor,
-    row_major,
-)
+from std.math import ceildiv
+from std.testing import assert_equal
+
+from layout import TileTensor, row_major
 from linalg.grouped_matmul_tile_scheduler import RasterOrder, TileScheduler
-from std.utils.index import Index
+from max.gpu import block_idx, grid_dim, lane_id
+from max.gpu.host import DeviceContext
+import max.gpu.primitives.warp as warp
+
+# Over `kNum1DBlocksPerGroup` (16) static blocks, so swizzling reorders tiles.
+comptime static_mn = 72
+comptime tile_m = 4
+comptime tile_n = 8
 
 
 def test_kernel[
-    swizzle: Bool, num_offsets: Int, offsets_origin: ImmOrigin
+    swizzle: Bool,
+    warp_scan: Bool,
 ](
-    group_offsets: ImmTileTensor[
-        .uint32, RowMajorLayout[ComptimeInt[num_offsets]], offsets_origin
-    ]
+    group_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    num_groups_i: Int32,
+    tiles_out: MutPointer[UInt32, MutUntrackedOrigin],
+    max_tiles_i: Int32,
+    cta_counts: MutPointer[UInt32, MutUntrackedOrigin],
+    lane_mismatches: MutPointer[UInt32, MutUntrackedOrigin],
 ):
+    var num_groups = Int(num_groups_i)
+    var max_tiles = Int(max_tiles_i)
     var scheduler = TileScheduler[
-        static_MN=20,
-        tile_shape=(Int(4), Int(8), Int(16)),
+        static_MN=static_mn,
+        tile_shape=(tile_m, tile_n, 16),
         cluster=(1, 1, 1),
         swizzle=swizzle,
-    ](num_offsets - 1, group_offsets)
+        warp_scan=warp_scan,
+    ](num_groups, TileTensor(group_offsets, row_major(num_groups + 1)))
 
+    var tiles = TileTensor(tiles_out, row_major(max_tiles, 3))
+    var counts = TileTensor(cta_counts, row_major(grid_dim.x))
+    var mismatches = TileTensor(lane_mismatches, row_major(grid_dim.x))
+
+    var iter = 0
+    var mismatch = False
     while True:
         var work_info = scheduler.fetch_next_work()
+        var flags = (UInt32(work_info.is_valid_tile) << 1) | UInt32(
+            work_info.terminate
+        )
+        # Each lane compares itself with lane 0 and the warp exits together on
+        # any mismatch, so the collectives stay uniform.
+        var lane0_m = warp.broadcast(work_info.m)
+        var lane0_n = warp.broadcast(work_info.n)
+        var lane0_flags = warp.broadcast(flags)
+        var lane0_group = warp.broadcast(scheduler.current_group_idx)
+        var disagrees = (
+            work_info.m != lane0_m
+            or work_info.n != lane0_n
+            or flags != lane0_flags
+            or scheduler.current_group_idx != lane0_group
+        )
+        if warp.max(UInt32(disagrees)) != 0:
+            mismatch = True
+            break
         if work_info.is_done():
             break
-        print(block_idx.x, work_info)
+        if not work_info.is_valid():
+            mismatch = True
+        var tile_idx = iter * grid_dim.x + block_idx.x
+        if lane_id() == 0 and tile_idx < max_tiles:
+            tiles[tile_idx, 0] = work_info.m
+            tiles[tile_idx, 1] = work_info.n
+            tiles[tile_idx, 2] = scheduler.current_group_idx
+        iter += 1
+
+    if lane_id() == 0:
+        counts[block_idx.x] = UInt32(iter)
+        if mismatch:
+            mismatches[block_idx.x] = 1
 
 
-def test(ctx: DeviceContext) raises:
-    comptime group_len = 3
+def verify_case[
+    swizzle: Bool = False,
+    warp_scan: Bool = True,
+](ctx: DeviceContext, counts: Span[Int, _], grid: Int = 4) raises:
+    var num_groups = len(counts)
+    var host_offsets = ctx.enqueue_create_host_buffer[.uint32](num_groups + 1)
+    var expected = List[UInt32]()
+    comptime num_static_blocks = ceildiv(static_mn, tile_m)
+    comptime strip_width = 16 if swizzle else num_static_blocks
 
-    # Host allocation
-    var host_group_offsets_ptr = ctx.enqueue_create_host_buffer[.uint32](
-        group_len + 1
-    )
-    host_group_offsets_ptr[0] = 0
-    host_group_offsets_ptr[1] = 18
-    host_group_offsets_ptr[2] = 24
-    host_group_offsets_ptr[3] = 30
+    var offset = 0
+    host_offsets[0] = 0
+    for g in range(num_groups):
+        var n_blocks = ceildiv(counts[g], tile_n)
+        for first_m in range(0, num_static_blocks, strip_width):
+            var end_m = min(first_m + strip_width, num_static_blocks)
+            for nb in range(n_blocks):
+                for mb in range(first_m, end_m):
+                    expected.append(UInt32(mb * tile_m))
+                    expected.append(UInt32(offset + nb * tile_n))
+                    expected.append(UInt32(g))
+        offset += counts[g]
+        host_offsets[g + 1] = UInt32(offset)
 
-    # Device allocation
-    var dev_group_offsets_buffer = ctx.enqueue_create_buffer[.uint32](
-        group_len + 1
-    )
-    var dev_group_offsets = TileTensor(
-        dev_group_offsets_buffer, row_major[group_len + 1]()
-    ).as_imm()
+    var expected_tiles = len(expected) // 3
+    var dev_offsets = ctx.enqueue_create_buffer[.uint32](num_groups + 1)
+    var dev_out = ctx.enqueue_create_buffer[.uint32](max(expected_tiles, 1) * 3)
+    var dev_counts = ctx.enqueue_create_buffer[.uint32](grid)
+    var dev_mismatches = ctx.enqueue_create_buffer[.uint32](grid)
+    dev_mismatches.enqueue_fill(0)
+    ctx.enqueue_copy(dev_offsets, host_offsets)
 
-    ctx.enqueue_copy(dev_group_offsets_buffer, host_group_offsets_ptr)
-
-    # CHECK-DAG: 0 (0, 0, True, False)
-    # CHECK-DAG: 1 (4, 0, True, False)
-    # CHECK-DAG: 2 (8, 0, True, False)
-    # CHECK-DAG: 3 (12, 0, True, False)
-    # ----
-    # CHECK-DAG: 0 (16, 0, True, False)
-    # CHECK-DAG: 1 (0, 8, True, False)
-    # CHECK-DAG: 2 (4, 8, True, False)
-    # CHECK-DAG: 3 (8, 8, True, False)
-    # ----
-    # CHECK-DAG: 0 (12, 8, True, False)
-    # CHECK-DAG: 1 (16, 8, True, False)
-    # CHECK-DAG: 2 (0, 16, True, False)
-    # CHECK-DAG: 3 (4, 16, True, False)
-    # ----
-    # CHECK-DAG: 0 (8, 16, True, False)
-    # CHECK-DAG: 1 (12, 16, True, False)
-    # CHECK-DAG: 2 (16, 16, True, False)
-    # CHECK-DAG: 3 (0, 18, True, False)
-    # ----
-    # CHECK-DAG: 0 (4, 18, True, False)
-    # CHECK-DAG: 1 (8, 18, True, False)
-    # CHECK-DAG: 2 (12, 18, True, False)
-    # CHECK-DAG: 3 (16, 18, True, False)
-    # ----
-    # CHECK-DAG: 0 (0, 24, True, False)
-    # CHECK-DAG: 1 (4, 24, True, False)
-    # CHECK-DAG: 2 (8, 24, True, False)
-    # CHECK-DAG: 3 (12, 24, True, False)
-    # ----
-    # CHECK-DAG: 0 (16, 24, True, False)
-    ctx.enqueue_function[
-        test_kernel[False, group_len + 1, dev_group_offsets.origin]
-    ](
-        dev_group_offsets,
-        grid_dim=(4),
-        block_dim=(1),
+    ctx.enqueue_function[test_kernel[swizzle, warp_scan]](
+        dev_offsets,
+        Int32(num_groups),
+        dev_out,
+        Int32(expected_tiles),
+        dev_counts,
+        dev_mismatches,
+        grid_dim=(grid,),
+        block_dim=ctx.default_device_info.warp_size,
     )
 
+    var host_out = ctx.enqueue_create_host_buffer[.uint32](
+        max(expected_tiles, 1) * 3
+    )
+    var host_counts = ctx.enqueue_create_host_buffer[.uint32](grid)
+    var host_mismatches = ctx.enqueue_create_host_buffer[.uint32](grid)
+    ctx.enqueue_copy(host_out, dev_out)
+    ctx.enqueue_copy(host_counts, dev_counts)
+    ctx.enqueue_copy(host_mismatches, dev_mismatches)
     ctx.synchronize()
 
-    # CHECK-DAG: 0 (0, 0, True, False)
-    # CHECK-DAG: 1 (4, 0, True, False)
-    # CHECK-DAG: 2 (8, 0, True, False)
-    # CHECK-DAG: 3 (12, 0, True, False)
-    # ----
-    # CHECK-DAG: 0 (16, 0, True, False)
-    # CHECK-DAG: 1 (0, 8, True, False)
-    # CHECK-DAG: 2 (4, 8, True, False)
-    # CHECK-DAG: 3 (8, 8, True, False)
-    # ----
-    # CHECK-DAG: 0 (12, 8, True, False)
-    # CHECK-DAG: 1 (16, 8, True, False)
-    # CHECK-DAG: 2 (0, 16, True, False)
-    # CHECK-DAG: 3 (4, 16, True, False)
-    # ----
-    # CHECK-DAG: 0 (8, 16, True, False)
-    # CHECK-DAG: 1 (12, 16, True, False)
-    # CHECK-DAG: 2 (16, 16, True, False)
-    # CHECK-DAG: 3 (0, 18, True, False)
-    # ----
-    # CHECK-DAG: 0 (4, 18, True, False)
-    # CHECK-DAG: 1 (8, 18, True, False)
-    # CHECK-DAG: 2 (12, 18, True, False)
-    # CHECK-DAG: 3 (16, 18, True, False)
-    # ----
-    # CHECK-DAG: 0 (0, 24, True, False)
-    # CHECK-DAG: 1 (4, 24, True, False)
-    # CHECK-DAG: 2 (8, 24, True, False)
-    # CHECK-DAG: 3 (12, 24, True, False)
-    # ----
-    # CHECK-DAG: 0 (16, 24, True, False)
-    ctx.enqueue_function[
-        test_kernel[True, group_len + 1, dev_group_offsets.origin]
-    ](
-        dev_group_offsets,
-        grid_dim=(4),
-        block_dim=(1),
-    )
+    var total_emitted = 0
+    for b in range(grid):
+        assert_equal(host_mismatches[b], 0)
+        var want_count = (
+            ceildiv(expected_tiles - b, grid) if b < expected_tiles else 0
+        )
+        assert_equal(Int(host_counts[b]), want_count)
+        total_emitted += Int(host_counts[b])
+    assert_equal(total_emitted, expected_tiles)
 
-    ctx.synchronize()
-
-    # Cleanup
-    _ = dev_group_offsets_buffer^
+    for i in range(expected_tiles):
+        assert_equal(host_out[i * 3], expected[i * 3])
+        assert_equal(host_out[i * 3 + 1], expected[i * 3 + 1])
+        assert_equal(host_out[i * 3 + 2], expected[i * 3 + 2])
 
 
 def _raster_order_rank(order: RasterOrder) -> Int:
@@ -180,4 +186,37 @@ def main() raises:
     ), "expected RasterOrder.AlongM to match case .AlongM"
 
     with DeviceContext() as ctx:
-        test(ctx)
+        var dense: List[Int] = [18, 6, 6]
+        verify_case[warp_scan=False](ctx, dense)
+        verify_case[swizzle=False](ctx, dense)
+        verify_case[swizzle=True](ctx, dense)
+        verify_case[swizzle=True, warp_scan=False](ctx, dense)
+
+        # Sparse decode-like routing: crosses both wave32 (31/32) and wave64
+        # (63/64) boundaries and spans multiple consecutive empty warp windows.
+        var sparse = List[Int](length=200, fill=0)
+        sparse[3] = 5
+        sparse[31] = 1
+        sparse[32] = 9
+        sparse[63] = 17
+        sparse[64] = 8
+        sparse[199] = 3
+        verify_case[swizzle=False](ctx, sparse)
+        verify_case[warp_scan=False](ctx, sparse)
+
+        # A grid wider than one group's tiles makes a single fetch skip
+        # whole nonempty groups inside one warp window.
+        var clustered = List[Int](length=40, fill=0)
+        clustered[1] = 3
+        clustered[2] = 8
+        clustered[4] = 1
+        clustered[5] = 2
+        clustered[9] = 16
+        clustered[33] = 4
+        verify_case(ctx, clustered, grid=64)
+
+        # All experts empty and zero groups.
+        var all_empty = List[Int](length=130, fill=0)
+        verify_case[swizzle=False](ctx, all_empty)
+        var no_groups = List[Int]()
+        verify_case[swizzle=False](ctx, no_groups)
