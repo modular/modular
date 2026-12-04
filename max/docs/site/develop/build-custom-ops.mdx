@@ -709,6 +709,9 @@ def keep_positive_shape(
     return DynamicCoord[.int, 1](count)
 ```
 
+A shape function returns its output shape as a `Coord`, here a `DynamicCoord`
+because the length is known only at run time.
+
 The declaration in
 [`custom_ops/keep_positive.py`](https://github.com/modular/modular/tree/main/max/examples/custom_ops/keep_positive.py)
 sizes the output with a symbol, `k`, that no input uses:
