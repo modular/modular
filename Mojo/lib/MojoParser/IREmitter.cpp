@@ -2716,11 +2716,14 @@ PValue IREmitter::getStdlibOriginOf(TypedAttr litOrigin, SMLoc loc) {
 // Parametric closure trait helpers.
 //===--------------------------------------------------------------------===//
 
-ASTDecl *IREmitter::createParametricClosureTrait(SharedState &shared) {
+ASTDecl *IREmitter::createParametricClosureTrait(SharedState &shared,
+                                                 ArgConvention convention) {
+  assert(LIT::isClosureSelfConvention(convention) &&
+         "not a convention a closure's `self` may take");
   auto &topLevelDecl = shared.getTopLevelDecl();
   MLIRContext *ctx = shared.getContext();
-  // A illegal name to avoid collisions.
-  StringRef name = UNI_CLOSURE_TRAIT_NAME;
+  // An illegal name to avoid collisions.
+  StringRef name = LIT::getClosureTraitName(convention);
 
   SmallVector<TraitSymbolAttr> parents;
   DenseSet<TraitSymbolAttr> immediateParents;
@@ -2770,7 +2773,8 @@ ASTDecl *IREmitter::createParametricClosureTrait(SharedState &shared) {
                                               immediateParents, decls,
                                               passingKinds);
 
-  // This need to built a full signature with Self prepended properly.
+  // TODO(MOCO-4812): step 3 links `imm` to `mut` and `mut` to `deinit` as
+  // parametric parents so the conformance hierarchy is expressible.
 
   auto prependParamList = [](TypedAttr toPrepend,
                              TypedAttr paramList) -> TypedAttr {
@@ -2780,25 +2784,26 @@ ASTDecl *IREmitter::createParametricClosureTrait(SharedState &shared) {
          paramList});
   };
 
-  // An extra _Self parameter.
+  // An extra `_Self` parameter.
   ASTType declSelf = traitDecl.getSelfType();
   auto selfParam = QuoteAttr::get(
       TypeParamAttr::get(declSelf.extractMetaType(), TypeType::get(ctx)));
 
-  // An extra `mut self` argument: we don't have two trait for FnMut/FnImm, use
-  // mut self for better generality.
-  auto selfOriginType = OriginType::get(shared.getContext(), true);
-  auto mutSelfRef = LIT::RefType::get(
+  // An extra `self` argument whose convention is defined by the trait.
+  auto selfRef = LIT::RefType::get(
       ParamType::get(ParamIndexRefAttr::get(0, declSelf.extractMetaType())),
-      ImplicitOriginRefAttr::get(0, 0, selfOriginType));
-  auto mutSelf =
-      QuoteAttr::get(TypeParamAttr::get(mutSelfRef, TypeType::get(ctx)));
+      ImplicitOriginRefAttr::get(
+          0, 0,
+          OriginType::get(shared.getContext(),
+                          /*isMutable=*/convention != ArgConvention::ImmMem)));
+  auto quotedSelf =
+      QuoteAttr::get(TypeParamAttr::get(selfRef, TypeType::get(ctx)));
 
   ImplicitLocOpBuilder builder = ImplicitLocOpBuilder::atBlockEnd(
       closureTrait.getLoc(), &closureTrait.getFields().front());
 
   auto params = prependParamList(selfParam, ParamDeclRefAttr::get(decls[0]));
-  auto args = prependParamList(mutSelf, ParamDeclRefAttr::get(decls[1]));
+  auto args = prependParamList(quotedSelf, ParamDeclRefAttr::get(decls[1]));
   auto retTy = ParamDeclRefAttr::get(decls[2]);
   auto metadata = ParamDeclRefAttr::get(decls[3]);
   auto paramListPog = ParamDeclRefAttr::get(decls[4]);
@@ -2853,11 +2858,14 @@ private:
 } // namespace
 
 TraitSymbolAttr
-IREmitter::bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig) {
+IREmitter::bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig,
+                                           ArgConvention convention) {
   MLIRContext *ctx = shared.getContext();
-  TraitASTDecl *closureTraitDecl = shared.getUniversalParametricClosureTrait();
+  assert(LIT::isClosureSelfConvention(convention) &&
+         "not a convention a closure's `self` may take");
+  TraitASTDecl *closureTraitDecl = shared.getClosureTrait(convention);
 
-  // The universal closure trait prepends a `_Self` parameter and a `mut self`
+  // The universal closure trait prepends a `_Self` parameter and a `self`
   // argument/origin, so shift the closure's own parameter and implicit-origin
   // references up by one to make room. Each component is then "quoted": the
   // quote freezes the (now out-of-scope) references so they can be pulled into

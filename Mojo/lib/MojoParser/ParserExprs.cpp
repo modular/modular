@@ -1470,8 +1470,8 @@ ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
       fnSignature.effects, fnSignature.isThin, fnSignature.thrownTypeExpr,
       fnSignature.nestedOriginAccess,
       internElements<ParsedOriginAccess>(fnSignature.refinedAccesses),
-      originExpr, internElements<ParsedConstraint>(paramList.bodyConstraints),
-      endLoc);
+      originExpr, fnSignature.closureConvention,
+      internElements<ParsedConstraint>(paramList.bodyConstraints), endLoc);
   return success();
 }
 

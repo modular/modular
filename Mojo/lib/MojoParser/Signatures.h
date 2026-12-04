@@ -343,6 +343,11 @@ public:
   /// trait rather than a thin function pointer or legacy capturing function.
   bool isParsingClosure = false;
   bool isClosureTrait() const { return isParsingClosure; }
+
+  /// The `self` convention named after the signature, if any.
+  std::optional<KGEN::ArgConvention> closureConvention;
+  /// Where `closureConvention` was spelled.
+  llvm::SMLoc closureConventionLoc;
 };
 
 /// This is all the state built up when parsing a capture signature.

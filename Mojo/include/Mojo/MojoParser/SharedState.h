@@ -587,9 +587,8 @@ public:
   struct Impl;
   Impl &getImpl() const { return *impl; }
 
-  /// Get or create the universal closure trait, we don't care about the
-  /// signatures and we can adapt the trait to any signature.
-  TraitASTDecl *getUniversalParametricClosureTrait();
+  /// Get or create the universal closure trait for `convention`.
+  TraitASTDecl *getClosureTrait(KGEN::ArgConvention convention);
 
   FnTypeGeneratorType getClosureFnSig(TraitSymbolAttr closureInst);
   // Get the closure fn sig without self, this is the signature that we used to
@@ -599,6 +598,11 @@ public:
 
   bool isUniversalParametricClosureTrait(TraitSymbolAttr symbol);
   bool isUniversalParametricClosureTrait(ASTDecl *trait);
+
+  /// Returns the convention of the already-created closure trait that `symbol`
+  /// names.
+  std::optional<KGEN::ArgConvention>
+  getClosureTraitConvention(TraitSymbolAttr symbol);
 
   /// Function used to create a thunk. This API is limited intentionally to
   /// ensure that the creation is transaction. This is important to retain

@@ -1902,6 +1902,18 @@ PValue IREmitter::bindNonStructTypeToTrait(ASTExprAnd<CValue> value,
   return TypeParamAttr::get(boundWrapper, mlirType, trait);
 }
 
+/// Returns whether a closure that conforms to `src` may be rebound to `tgt`.
+///
+/// TODO: implement trait hierarchy
+static bool canRebindClosureConvention(SharedState &shared, TraitSymbolAttr src,
+                                       TraitSymbolAttr tgt) {
+  std::optional<ArgConvention> srcConvention =
+      shared.getClosureTraitConvention(src);
+  std::optional<ArgConvention> tgtConvention =
+      shared.getClosureTraitConvention(tgt);
+  return srcConvention && tgtConvention && *srcConvention == *tgtConvention;
+}
+
 //===----------------------------------------------------------------------===//
 // Generalized Implicit Conversions
 //===----------------------------------------------------------------------===//
@@ -1910,7 +1922,7 @@ PValue IREmitter::bindNonStructTypeToTrait(ASTExprAnd<CValue> value,
 /// which rules out the conversion outright. Otherwise return a TraitType with
 /// the verified closure trait dropped.
 ///
-/// FIXME: this does not handle cond. conf. on closure trait.
+// FIXME: this does not handle cond. conf. on closure trait.
 static FailureOr<TraitType> verifyClosureTrait(SharedState &shared,
                                                ASTType concreteType,
                                                TraitType trait,
@@ -1928,6 +1940,8 @@ static FailureOr<TraitType> verifyClosureTrait(SharedState &shared,
       auto sourceTrait = concreteType.getProvidedTrait(shared);
       if (TraitSymbolAttr src = extractClosureSymbol(shared, sourceTrait);
           src && src != tgt) {
+        if (!canRebindClosureConvention(shared, src, tgt))
+          return failure();
         FnTypeGeneratorType srcSig = shared.getClosureFnSigWithoutSelf(src);
         FnTypeGeneratorType tgtSig = shared.getClosureFnSigWithoutSelf(tgt);
         SyntheticNode node(declScope->getLoc());
@@ -1967,6 +1981,11 @@ IREmitter::emitClosureTraitConversion(ASTExprAnd<CValue> typeVal,
     TraitType srcTrait = ASTType(srcTypeVal).getProvidedTrait(shared);
     if (TraitSymbolAttr src = extractClosureSymbol(shared, srcTrait);
         src && src != tgt) {
+      // NOTE: keep this in sync with `verifyClosureTrait`.
+      if (!canRebindClosureConvention(shared, src, tgt)) {
+        emitError(typeVal.expr->getLoc(), "can not convert");
+        return PValue();
+      }
       FnTypeGeneratorType srcSig = shared.getClosureFnSigWithoutSelf(src);
       FnTypeGeneratorType tgtSig = shared.getClosureFnSigWithoutSelf(tgt);
       if (canZeroCostConvertFnTypes(srcSig, tgtSig))

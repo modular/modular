@@ -1558,8 +1558,10 @@ static void printRef(RefType refType, raw_ostream &os,
 
 static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
                                  raw_ostream &os, ASTTypePrinterContext ctx) {
-  bool isClosureSignature = ctx.isClosureSignature;
-  ctx.isClosureSignature = false;
+  std::optional<ArgConvention> conventionForThisSignature =
+      ctx.closureConvention;
+  StringRef resultSeparator = conventionForThisSignature ? " -> " : " thin -> ";
+  ctx.closureConvention.reset();
   if (type.isAsync())
     os << "__async ";
   os << "def";
@@ -1680,7 +1682,11 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
     }
   }
 
-  os << (isClosureSignature ? " -> " : " thin -> ");
+  if (conventionForThisSignature &&
+      *conventionForThisSignature != ArgConvention::Mut)
+    os << ' ' << getUserSyntax(*conventionForThisSignature);
+
+  os << resultSeparator;
   Type resultType = fnType.getUserResultType();
 
   if (fnType.isRefResult()) {
@@ -1743,7 +1749,7 @@ static bool tryPrintParamClosureSourceName(ASTTypePrinterContext ctx,
         ctx.shared->getClosureFnSigWithoutSelf(closureTrait);
 
     // Not a thin function.
-    ctx.isClosureSignature = true;
+    ctx.closureConvention = ctx.shared->getClosureTraitConvention(closureTrait);
     printFnGeneratorType(sig, os, ctx);
     return true;
   }
@@ -1757,7 +1763,7 @@ static bool tryPrintParamClosureSourceName(ASTTypePrinterContext ctx,
     // We have a deterministic naming scheme for closures.
     FnTypeGeneratorType sig = ctx.shared->getClosureFnSigWithoutSelf(trait);
     // Not a thin function.
-    ctx.isClosureSignature = true;
+    ctx.closureConvention = ctx.shared->getClosureTraitConvention(trait);
     printFnGeneratorType(sig, os, ctx);
     return true;
   }

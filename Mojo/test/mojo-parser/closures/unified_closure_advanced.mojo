@@ -256,11 +256,11 @@ struct Foo[width: Int](Movable where False):
 # COM: The closure parameter's trait instance quotes `self`'s three Builder
 # COM: origin params directly, in order (`origin.mut`, `origin._mlir_origin`,
 # COM: `origin`), so no per-signature trait alias witnesses them.
-# S9-SAME: *"work.T{{[^"]*}}": trait<@"##__mojo_closure__##"
+# S9-SAME: *"work.T{{[^"]*}}": trait<@"##__mojo_closure_mut__##"
 # S9-SAME: #kgen.quote<!lit.ref<!lit.struct<#Builder <:!Bool *"origin.mut`", :origin<{{.*}}> *"origin._mlir_origin`1", :!lit.struct<{{.*}}> origin>>, mut
 # S9: lit.call
-# S9-SAME: #kgen.get_witness<:trait<@"##__mojo_closure__##"
-# S9-SAME: *"work.T{{.*}}", @"##__mojo_closure__##"
+# S9-SAME: #kgen.get_witness<:trait<@"##__mojo_closure_mut__##"
+# S9-SAME: *"work.T{{.*}}", @"##__mojo_closure_mut__##"
 # S9-SAME: "__call__">
 # S9-SAME: (%work, %self,
 
@@ -284,7 +284,7 @@ struct Builder[origin: Origin](Movable):
 # COM: struct as a parameter and flows from there into the closure trait
 # COM: instance the storage conforms to, rather than through a trait alias.
 # S10-DAG: lit.struct.decl @"{{.*}}capture_nested()::outer2::__storage"<["z`"]*"z`": origin<false>
-# S10-DAG: kgen.conformance @"##__mojo_closure__##"{{.*}}:type #kgen.quote<!lit.struct<{{.*}} <:origin<false> *"z`">>>
+# S10-DAG: kgen.conformance @"##__mojo_closure_mut__##"{{.*}}:type #kgen.quote<!lit.struct<{{.*}} <:origin<false> *"z`">>>
 
 
 def capture_nested() -> Int:

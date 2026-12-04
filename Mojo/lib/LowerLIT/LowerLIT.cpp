@@ -1856,8 +1856,7 @@ static void populateTypeDomainRules(StructDecls &decls,
       [=](TraitType) -> FailureOr<Type> { return typeType; });
 
   replacer.asType.addRule([&](TraitSymbolAttr attr) -> FailureOr<Attribute> {
-    if (attr.getSymbol().getLeafReference().strref().ends_with(
-            UNI_CLOSURE_TRAIT_NAME)) {
+    if (isClosureTraitName(attr.getSymbol().getLeafReference().strref())) {
       SmallVector<TypedAttr> params;
       for (auto param : attr.getParamValues()) {
         // Pog lists are irrelevant after lower-lit.

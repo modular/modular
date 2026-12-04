@@ -82,7 +82,7 @@ buildPackageModule(ModuleOp theModule, LIT::PackageOp parsedPackageOp) {
     pushOpsOntoWorklist(MutableArrayRef(*func));
   }
   for (auto trait : theModule.getOps<LIT::TraitDeclOp>()) {
-    if (trait.getSymName() == "##__mojo_closure__##")
+    if (LIT::isClosureTraitName(trait.getSymName()))
       pushOpsOntoWorklist(MutableArrayRef(*trait));
   }
   for (auto structOp : theModule.getOps<LIT::StructDeclOp>())

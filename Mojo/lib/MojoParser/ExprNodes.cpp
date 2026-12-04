@@ -5090,6 +5090,7 @@ AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   argList.nestedOriginAccess = nestedOriginAccess;
   argList.refinedAccesses = llvm::to_vector(refinedAccesses);
   argList.isParsingClosure = !isThin;
+  argList.closureConvention = closureConvention;
   argList.thrownTypeExpr = const_cast<ExprNode *>(thrownTypeExpr);
 
   TypeCheckedFnSignature tcSignature(paramList, argList, originExpr,
@@ -5118,8 +5119,10 @@ AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
       tcSignature.implicitOriginDecls);
 
   if (argList.isClosureTrait()) {
+    ArgConvention convention =
+        argList.closureConvention.value_or(ArgConvention::Mut);
     TraitType traitType = emitter.shared.declResolver->getCanonicalTrait(
-        emitter.bindParamsToClosureTraitFromSig(signature));
+        emitter.bindParamsToClosureTraitFromSig(signature, convention));
     return emitter.emitResult(ASTType(traitType), this, dest);
   }
   return emitter.emitResult(ASTType(signature), this, dest);

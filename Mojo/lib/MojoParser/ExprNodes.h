@@ -809,12 +809,14 @@ struct FunctionTypeNode final : public ExprNode {
                    NestedOriginAccess nestedOriginAccess,
                    ArrayRef<ParsedOriginAccess> refinedAccesses,
                    const ExprNode *originExpr,
+                   std::optional<ArgConvention> closureConvention,
                    ArrayRef<ParsedConstraint> parsedConstraints, SMLoc endLoc)
       : ExprNode(kFunctionType), baseLoc(baseLoc), parsedParams(parsedParams),
         parsedArgs(parsedArgs), resultArg(resultArg), effects(effects),
         isThin(isThin), thrownTypeExpr(thrownTypeExpr),
         nestedOriginAccess(nestedOriginAccess),
         refinedAccesses(refinedAccesses), originExpr(originExpr),
+        closureConvention(closureConvention),
         parsedConstraints(parsedConstraints), endLoc(endLoc) {}
 
   SMLoc baseLoc;
@@ -827,6 +829,7 @@ struct FunctionTypeNode final : public ExprNode {
   NestedOriginAccess nestedOriginAccess;
   ArrayRef<ParsedOriginAccess> refinedAccesses;
   const ExprNode *originExpr;
+  std::optional<ArgConvention> closureConvention;
   ArrayRef<ParsedConstraint> parsedConstraints; // Trailing body constraints
   SMLoc endLoc;
 
