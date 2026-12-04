@@ -94,7 +94,7 @@ trait CompletionFlagV1(TrivialRegisterPassable):
     """A 64-bit flag the host signals and a queue waits on.
 
     A flag starts at 0 and never decreases without a reset. A wait with a
-    condition the plugin doesn't report fails with `STATUS_UNIMPLEMENTED`.
+    condition the plugin doesn't report fails with `STATUS_UNSUPPORTED`.
     """
 
     # Status messages are driver-scoped, hence the `RawDriver` argument.

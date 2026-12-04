@@ -1317,14 +1317,16 @@ TEST_F(DriverPluginFlagTest, FlagWaitRejectsUnsupportedCondition) {
         M_DRIVER_FLAG_CONDITION_LT, M_DRIVER_FLAG_CONDITION_LEQ}) {
     if (mask & cond)
       continue;
-    EXPECT_EQ(flags.wait(queues[0], flag, 1, cond),
-              M_DRIVER_STATUS_UNIMPLEMENTED)
+    EXPECT_EQ(flags.wait(queues[0], flag, 1, cond), M_DRIVER_STATUS_UNSUPPORTED)
         << "condition " << cond;
   }
-  // 0 sets no condition bit, so no backend can map it.
-  EXPECT_EQ(
-      flags.wait(queues[0], flag, 1, static_cast<M_driver_flag_condition_t>(0)),
-      M_DRIVER_STATUS_UNIMPLEMENTED);
+  // 0 and several bits name no single condition.
+  for (uint32_t notOne :
+       {0u, uint32_t{M_DRIVER_FLAG_CONDITION_GEQ | M_DRIVER_FLAG_CONDITION_EQ}})
+    EXPECT_EQ(flags.wait(queues[0], flag, 1,
+                         static_cast<M_driver_flag_condition_t>(notOne)),
+              M_DRIVER_STATUS_INVALID_ARG)
+        << "condition " << notOne;
   // A rejected wait enqueues nothing, so the queue still drains.
   ASSERT_SUCCESS(queue_synchronize(queues[0]));
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));

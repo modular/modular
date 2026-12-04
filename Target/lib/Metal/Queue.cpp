@@ -686,7 +686,7 @@ M_driver_status_t
 M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
                          M_driver_flag_condition_t condition) {
   if (condition != M_DRIVER_FLAG_CONDITION_GEQ)
-    return M_DRIVER_STATUS_UNIMPLEMENTED;
+    return M_DRIVER_STATUS_UNSUPPORTED;
   NS::SharedPtr<MTL::SharedEvent> event = flag->currentEvent();
   // An event's value only rises, so a satisfied wait can never gate again.
   if (event->signaledValue() >= value)
@@ -834,7 +834,8 @@ M_driver_queue_wait_flag(M_driver_queue_t queue, M_driver_flag_t flag,
                          uint64_t value, M_driver_flag_condition_t condition) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
-  if (flag == nullptr)
+  // A condition is exactly one bit; 0 or several bits name none.
+  if (flag == nullptr || condition == 0 || (condition & (condition - 1)) != 0)
     return M_DRIVER_STATUS_INVALID_ARG;
   return queue->waitFlag(flag, value, condition);
 }

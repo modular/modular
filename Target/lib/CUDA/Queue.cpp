@@ -291,7 +291,7 @@ M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
     cuCondition = CU_STREAM_WAIT_VALUE_EQ;
     break;
   default:
-    return M_DRIVER_STATUS_UNIMPLEMENTED;
+    return M_DRIVER_STATUS_UNSUPPORTED;
   }
   ScopedContext scope(context.primaryCtx, context.device.driver.rawCuda);
   QUICK_RETURN_IF_ERROR(scope.status);
