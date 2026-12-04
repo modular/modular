@@ -16,7 +16,6 @@ from layout import Idx, TileTensor, row_major
 from layout._fillers import random
 from linalg.grouped_matmul_mxfp8 import grouped_matmul_mxfp8
 from std.memory import bitcast
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_almost_equal
 
 from std.utils import IndexList
@@ -118,13 +117,15 @@ def test_grouped_matmul_mxfp8[
     var b_scales_size = num_experts * N * (K // block)
     var c_size = total_num_tokens * N
 
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
-    var b_host_ptr = unsafe_alloc[Scalar[.float8_e4m3fn]](b_size)
-    var b_scales_host_ptr = unsafe_alloc[Scalar[.float8_e8m0fnu]](b_scales_size)
-    var c_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var c_ref_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var a_offsets_host_ptr = unsafe_alloc[UInt32](num_active_experts + 1)
-    var expert_ids_host_ptr = unsafe_alloc[Int32](num_active_experts)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
+    var b_host_ptr = List(length=b_size, fill=Scalar[.float8_e4m3fn](0))
+    var b_scales_host_ptr = List(
+        length=b_scales_size, fill=Scalar[.float8_e8m0fnu](0.0)
+    )
+    var c_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var c_ref_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var a_offsets_host_ptr = List(length=num_active_experts + 1, fill=UInt32(0))
+    var expert_ids_host_ptr = List(length=num_active_experts, fill=Int32(0))
 
     var a_host = TileTensor(a_host_ptr, row_major(total_num_tokens, Idx[K]))
     var b_host = TileTensor(b_host_ptr, row_major[num_experts, N, K]())
@@ -221,6 +222,11 @@ def test_grouped_matmul_mxfp8[
 
     ctx.enqueue_copy(c_host_ptr, c_dev_buffer)
     ctx.synchronize()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
+    _ = b_scales_host_ptr^
+    _ = a_offsets_host_ptr^
+    _ = expert_ids_host_ptr^
 
     var rtol = 1e-2
     for m in range(total_num_tokens):
