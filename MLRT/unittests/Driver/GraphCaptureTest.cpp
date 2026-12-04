@@ -15,6 +15,7 @@
 #include "AsyncRT/Runtime/HostSystem.h"
 #include "DeviceGraphTestUtils.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "ScopedEnvVar.h"
 #include "TestUtils.h"
 
@@ -271,6 +272,28 @@ TEST_F(GraphCaptureTest, CaptureOnDefaultStream) {
 
   // Replay on the same stream
   EXPECT_NO_ERR(graph->replay());
+}
+
+// Test: memory freed before a capture is allocatable inside it.
+TEST_F(GraphCaptureTest, CaptureReleasesMemoryFreedBeforeIt) {
+  ASSIGN_NO_ERR(DeviceContextRef, ctx,
+                DeviceContext::create(Device::gpuAPI, /*id=*/0));
+  if (!ctx->device().memoryManager().isEnabled())
+    GTEST_SKIP() << "the memory manager is disabled";
+  ASSIGN_NO_ERR(DeviceStreamRef, stream, ctx->stream());
+  {
+    ASSIGN_NO_ERR(DeviceBufferRef, freed, ctx->enqueueCreateBuffer(16 << 20));
+  }
+  ASSERT_FALSE(ctx->freeList().empty());
+
+  bool emptyInCapture = false;
+  ErrorOr<DeviceGraphCollection> captured =
+      DeviceGraph::capture(*runtime_, {stream}, [&]() -> ErrorOrSuccess {
+        emptyInCapture = ctx->freeList().empty();
+        return success();
+      });
+  EXPECT_FALSE(captured.isError());
+  EXPECT_TRUE(emptyInCapture);
 }
 
 // Test: debugVerifyReplay succeeds when execution matches captured graph.

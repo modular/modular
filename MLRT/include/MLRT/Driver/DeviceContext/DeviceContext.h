@@ -921,6 +921,10 @@ public:
   /// Returns error if already capturing or capture not supported.
   virtual ErrorOrSuccess beginCapture() const;
 
+  /// Returns memory this stream's context has freed to the memory manager, so
+  /// a capture, which cannot drain frees, can use it.
+  ErrorOrSuccess releaseFreedMemory();
+
   /// End capture and return the captured graph.
   /// Returns error if not capturing or capture was invalidated. On CUDA, an
   /// invalidated capture is still ended, so the stream accepts work again.

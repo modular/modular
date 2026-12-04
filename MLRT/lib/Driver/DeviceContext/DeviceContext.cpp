@@ -1119,6 +1119,10 @@ beginCaptureAndExecute(ArrayRef<DeviceStreamRef> streams,
                        SmallVectorImpl<DeviceGraphCaptureContext> &captures) {
   captures.reserve(streams.size());
 
+  // The allocator cannot drain frees while capturing.
+  for (const DeviceStreamRef &stream : streams)
+    RETURN_IF_ERROR(stream->releaseFreedMemory());
+
   // Single-arena VMM: physically back the free budget BEFORE capture begins.
   // VMM map/unmap is illegal during capture, so allocations made inside the
   // capture window must hit already-mapped granules. This is a no-op for
@@ -1384,6 +1388,16 @@ ErrorOrSuccess DeviceStream::beginCapture() const {
 
 ErrorOr<DeviceGraphRef> DeviceStream::endCapture() {
   RETURN_ERROR("graph capture not supported on this device");
+}
+
+ErrorOrSuccess DeviceStream::releaseFreedMemory() {
+  DeviceContext &ctx = context_();
+  if (ctx.isGraphCapturing())
+    return success();
+  const bool flushed = ctx.flushIdleStreamViews();
+  if (ctx.freeList().deferCachedToParent() || flushed)
+    RETURN_IF_ERROR(ctx.synchronize());
+  return ctx.device().memoryManager().drainCompletedFrees();
 }
 
 void DeviceStream::beginLaunchTrace() const {}
