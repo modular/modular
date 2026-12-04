@@ -18,6 +18,7 @@ import importlib
 import logging
 from collections.abc import AsyncIterable, AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import cast
 
 import numpy as np
 import numpy.typing as npt
@@ -64,17 +65,42 @@ def _import_tokenizer_worker_class(
 
 
 def make_tokenizer_worker(
-    model_path: str, tokenizer_impl: str | None = None
+    model_path: str,
+    tokenizer_impl: str | type[TokenizerWorker] | None = None,
 ) -> TokenizerWorker:
-    """Build the tokenizer worker for *model_path*.
+    """Builds the tokenizer worker for *model_path*.
 
-    *tokenizer_impl* names the :class:`TokenizerWorker` subclass to
-    construct, as ``"module.path:ClassName"``. Left unset, builds
-    :class:`MAXTokenizer` (HuggingFace ``transformers``).
+    A string *tokenizer_impl* that does not import falls back to
+    :class:`MAXTokenizer` with a warning, because the named worker may be
+    left out of this build.
+
+    Args:
+        model_path: The model whose tokenizer the worker loads.
+        tokenizer_impl: The ``TokenizerWorker`` subclass to construct, either
+            as the class itself or as a ``"module.path:ClassName"`` import
+            path. ``None`` builds :class:`MAXTokenizer` (HuggingFace
+            ``transformers``).
+
+    Raises:
+        TypeError: If *tokenizer_impl* is a class that is not a
+            ``TokenizerWorker`` subclass.
     """
     if tokenizer_impl is None:
         logger.info("No tokenizer specified. Using the HuggingFace tokenizer")
         return MAXTokenizer(model_path)
+    if not isinstance(tokenizer_impl, str):
+        if not (
+            isinstance(tokenizer_impl, type)
+            and issubclass(tokenizer_impl, TokenizerWorker)
+        ):
+            raise TypeError(
+                f"tokenizer_impl is {tokenizer_impl!r}, expected a "
+                "TokenizerWorker subclass"
+            )
+        # TokenizerWorker's own constructor takes no model path.
+        return cast(Callable[[str], TokenizerWorker], tokenizer_impl)(
+            model_path
+        )
     try:
         cls = _import_tokenizer_worker_class(tokenizer_impl)
     except (ImportError, AttributeError):

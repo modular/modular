@@ -255,7 +255,9 @@ class PipelineArgs(ConfigFileModel):
         description=(
             "Import path of an alternative tokenizer implementation, as "
             "``'module.path:ClassName'``. Left unset, uses the HuggingFace "
-            "tokenizer."
+            "tokenizer, except that with ``--cascade`` and "
+            "``model_worker_impl`` also unset, a build that carries Mach "
+            "uses the Mach fast tokenizer."
         ),
     )
 
@@ -263,8 +265,11 @@ class PipelineArgs(ConfigFileModel):
         default=None,
         description=(
             "[--cascade] Import path of an alternative model worker "
-            "implementation, as ``'module.path:ClassName'``. Left unset, uses "
-            "the MAX Serve model worker."
+            "implementation, as ``'module.path:ClassName'``. When this and "
+            "``tokenizer_impl`` are both unset, a build that carries Mach "
+            "serves on the Mach model worker and fast tokenizer. A Mach-only "
+            "architecture takes the Mach model worker whenever this is "
+            "unset. Otherwise an unset value uses the MAX Serve model worker."
         ),
     )
 

@@ -498,8 +498,9 @@ class SupportedArchitecture:
     mach_only: bool = False
     """Whether only Mach serves this architecture.
 
-    ``max export`` builds its pipeline artifact for Mach, and ``max serve``
-    refuses the architecture with an error that points to Mach.
+    ``max export`` builds its pipeline artifact for Mach. ``max serve
+    --cascade`` serves it on Mach and never falls back to the MAX model
+    worker; ``max serve`` without ``--cascade`` refuses it.
     """
 
     tokenizer_family: (

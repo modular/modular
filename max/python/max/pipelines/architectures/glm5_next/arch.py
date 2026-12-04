@@ -21,6 +21,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from max.experimental.cascade.pipelines.common_textgen import (
+    CommonTextGenPipeline,
+)
 from max.graph.weights import WeightsFormat
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import InputModality, PipelineTask
@@ -81,4 +84,5 @@ glm5_next_arch = SupportedArchitecture(
     format_spec=Path(__file__).parent / "formatspec.json",
     supports_device_graph_capture=True,
     mach_only=True,
+    cascade_pipeline_factory=CommonTextGenPipeline,
 )

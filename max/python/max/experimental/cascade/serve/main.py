@@ -105,7 +105,8 @@ async def serve(
     run in dedicated child processes; the pipeline's workers are routed by
     their ``deploy_hints`` to the matching device pool and load-balanced
     round-robin within it. With no CPU workers, local or remote, every
-    worker runs in the server process.
+    worker runs in the server process. A pipeline with Rust workers, such as
+    one that serves on Mach, defaults to no local CPU workers.
 
     Args:
         pipeline_args: Flat user-facing pipeline arguments. All fields are
@@ -223,6 +224,21 @@ async def _serve_deployed(
     """
     raise_nofile_soft_limit()
 
+    logger.info("Building cascade pipeline ...")
+    pipeline = await build_pipeline(pipeline_args)
+    rust_pool = any(
+        "rust" in worker.deploy_hints
+        for worker in pipeline._get_workers().values()
+    )
+
+    # The Rust runtime needs every worker in this process, so a pipeline
+    # with Rust workers defaults to no CPU worker subprocesses.
+    cpu_workers_set = "local_cpu_workers" in context_config.model_fields_set
+    if rust_pool and not cpu_workers_set:
+        context_config = context_config.model_copy(
+            update={"local_cpu_workers": 0}
+        )
+
     # Size the GPU worker pool from the model arguments unless the user
     # set it explicitly or every worker runs in this process.
     if context_config.local_gpu_workers is None and (
@@ -237,13 +253,6 @@ async def _serve_deployed(
     # Before any worker subprocess inherits the environment: the OTLP
     # exporters read the endpoint from it themselves, in every process.
     context_config.export_otlp_endpoint()
-
-    logger.info("Building cascade pipeline ...")
-    pipeline = await build_pipeline(pipeline_args)
-    rust_pool = any(
-        "rust" in worker.deploy_hints
-        for worker in pipeline._get_workers().values()
-    )
 
     logger.info("Opening %s context ...", context_config.transport)
     async with context_config.open_context(rust_pool) as runtime:

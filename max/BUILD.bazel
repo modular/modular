@@ -19,7 +19,6 @@ package_group(
         "//docs/...",
         "//examples/...",  # OSS only
         "//max/...",
-        "//max/mach",  # //max/mach:cascade
         "//max/mach/tools/...",  # mach engine's Python benchmark/MEF tooling
         "//max_private/...",  # private-only entrypoints + tool parsers
         "//oss/...",

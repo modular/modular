@@ -146,9 +146,9 @@ This version is still a work in progress.
   the `MODULAR_PIPELINE_*` environment variable names change with them
   (`MODULAR_PIPELINE_MAX_BATCH_SIZE`, not
   `MODULAR_PIPELINE_RUNTIME_MAX_BATCH_SIZE`). The experimental cascade
-  serve CLI (`//max/mach:cascade`) now accepts the full `max serve` flag
-  surface, including `--config-file` recipes and the `--model`,
-  `--devices`, and `--use-dummy-weights` aliases.
+  serve CLI now accepts the full `max serve` flag surface, including
+  `--config-file` recipes and the `--model`, `--devices`, and
+  `--use-dummy-weights` aliases.
 
 - `max generate` runs image generation models such as FLUX.2 and saves the
   images to `--output`, which defaults to `image.png` and whose suffix picks

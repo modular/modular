@@ -12,6 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 """Registers the DFly drafter of Hy4-flash."""
 
+from max.experimental.cascade.pipelines.common_textgen import (
+    CommonTextGenPipeline,
+)
 from max.graph.weights import WeightsFormat
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
@@ -75,4 +78,5 @@ dfly_hy_v4_flash_draft_arch = SupportedArchitecture(
     config=DFlyHYV4FlashDraftArchConfig,
     checkpoint_draft_width=dfly_draft_width,
     mach_only=True,
+    cascade_pipeline_factory=CommonTextGenPipeline,
 )

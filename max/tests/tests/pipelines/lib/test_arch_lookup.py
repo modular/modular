@@ -424,8 +424,9 @@ def _registry_config(mach_only: bool) -> tuple[PipelineRegistry, Any]:
 
 def test_max_serve_refuses_a_mach_only_architecture() -> None:
     registry, config = _registry_config(mach_only=True)
-    with pytest.raises(ValueError, match="Mach only"):
+    with pytest.raises(ValueError, match="Mach only") as info:
         registry.refuse_mach_only(config)
+    assert "max serve --cascade" in str(info.value)
 
 
 def test_max_serve_serves_any_other_architecture() -> None:

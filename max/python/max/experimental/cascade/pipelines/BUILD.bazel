@@ -44,6 +44,7 @@ modular_py_library(
     deps = ALL_ARCHITECTURES + [
         ":pipelines",
         "//max/python/max/experimental/cascade/interfaces",
+        "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/lib",
     ],

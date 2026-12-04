@@ -202,7 +202,7 @@ class ContextConfig(BaseModel):
             runtimes: dict[str, Runtime] = {}
             if rust_pool:
                 runtimes["rust"] = importlib.import_module(
-                    "local_rust_runtime"
+                    "max.experimental.cascade.rust_runtime.local_rust_runtime"
                 ).RustRuntime()
             local = LocalRuntime()
             runtimes |= {"cpu": local, "gpu": local}

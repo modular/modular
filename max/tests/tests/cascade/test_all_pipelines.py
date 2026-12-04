@@ -22,9 +22,13 @@ architecture declares the common text pipeline class).
 
 from __future__ import annotations
 
+import dataclasses
+import importlib.machinery
+import logging
+import sys
 from collections.abc import AsyncIterable, AsyncIterator, Iterator, Sequence
-from types import SimpleNamespace
-from typing import ClassVar
+from types import ModuleType, SimpleNamespace
+from typing import ClassVar, cast
 from unittest.mock import patch
 
 import numpy as np
@@ -52,7 +56,10 @@ from max.experimental.cascade.workers.max_model_worker import (
     MAXModelWorker,
     make_model_worker,
 )
-from max.experimental.cascade.workers.max_tokenizer import MAXTokenizer
+from max.experimental.cascade.workers.max_tokenizer import (
+    MAXTokenizer,
+    make_tokenizer_worker,
+)
 from max.experimental.cascade.workers.model_worker import (
     Int32Array,
     ModelWorker,
@@ -199,13 +206,26 @@ async def test_build_pipeline_echo() -> None:
     assert pipeline.tokenizer.model_path == "some-org/some-llm"
 
 
-def _stub_llama_arch(monkeypatch: pytest.MonkeyPatch) -> None:
+# Stands in for the Mach package, which these tests' runfiles leave out.
+# Nothing is importable under it until a test installs stub modules there.
+_FAKE_MACH_PACKAGE = "_cascade_test_mach"
+
+
+def _stub_llama_arch(
+    monkeypatch: pytest.MonkeyPatch, mach_only: bool = False
+) -> None:
     """Route dispatch to the real Llama arch, stubbing arch resolution and
     ``retrieve_factory`` so tests never hit the network.
+
+    The build looks as if it has no Mach until a test calls
+    :func:`_install_mach`.
     """
     register_all_models()
     arch = PIPELINE_REGISTRY.retrieve_architecture("LlamaForCausalLM")
     assert arch is not None
+    if mach_only:
+        arch = dataclasses.replace(arch, mach_only=True)
+    monkeypatch.setattr(all_pipelines, "_MACH_PACKAGE", _FAKE_MACH_PACKAGE)
     monkeypatch.setattr(
         all_pipelines, "_resolve_architecture", lambda config: arch
     )
@@ -217,6 +237,39 @@ def _stub_llama_arch(monkeypatch: pytest.MonkeyPatch) -> None:
             factory=lambda: None,
             memory_plan=None,
         ),
+    )
+
+
+def _stub_module(
+    monkeypatch: pytest.MonkeyPatch, name: str, **attrs: object
+) -> None:
+    module = ModuleType(name)
+    module.__spec__ = importlib.machinery.ModuleSpec(name, None)
+    for attr, value in attrs.items():
+        setattr(module, attr, value)
+    monkeypatch.setitem(sys.modules, name, module)
+
+
+def _install_mach(monkeypatch: pytest.MonkeyPatch, reason: str | None) -> None:
+    """Installs a Mach package whose availability check returns *reason*.
+
+    Its tokenizer and model workers are the offline stand-ins
+    :class:`_CodePointTokenizer` and :class:`_StubModelWorker`.
+    """
+    _stub_module(
+        monkeypatch,
+        f"{_FAKE_MACH_PACKAGE}.availability",
+        mach_unavailable_reason=lambda: reason,
+    )
+    _stub_module(
+        monkeypatch,
+        f"{_FAKE_MACH_PACKAGE}.fast_tokenizer_worker",
+        FastTokenizer=_CodePointTokenizer,
+    )
+    _stub_module(
+        monkeypatch,
+        f"{_FAKE_MACH_PACKAGE}.mach_model_worker",
+        MachModelWorker=_StubModelWorker,
     )
 
 
@@ -258,6 +311,151 @@ async def test_build_pipeline_arch_factory_threads_model_worker_impl(
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.model, _StubModelWorker)
     assert pipeline.model.config.model.model_path == "some-org/some-llm"
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_serves_on_mach_when_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch, reason=None)
+    pipeline = await all_pipelines.build_pipeline(_args("some-org/some-llm"))
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.tokenizer, _CodePointTokenizer)
+    assert isinstance(pipeline.model, _StubModelWorker)
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_keeps_max_worker_without_mach_package(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=all_pipelines.__name__):
+        pipeline = await all_pipelines.build_pipeline(
+            _args("some-org/some-llm")
+        )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.tokenizer, MAXTokenizer)
+    assert isinstance(pipeline.model, MAXModelWorker)
+    assert (
+        "Serving LlamaForCausalLM on the MAX model worker: Mach is not part "
+        "of this build" in caplog.messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_keeps_max_worker_when_runtime_lacks_mach(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    reason = "the cascade Rust runtime was built without the mach feature"
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch, reason=reason)
+    with caplog.at_level(logging.INFO, logger=all_pipelines.__name__):
+        pipeline = await all_pipelines.build_pipeline(
+            _args("some-org/some-llm")
+        )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.model, MAXModelWorker)
+    assert (
+        f"Serving LlamaForCausalLM on the MAX model worker: {reason}"
+        in caplog.messages
+    )
+
+
+_MAX_TOKENIZER = "max.experimental.cascade.workers.max_tokenizer:MAXTokenizer"
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_tokenizer_impl_overrides_mach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch, reason=None)
+    pipeline = await all_pipelines.build_pipeline(
+        _args("some-org/some-llm", _MAX_TOKENIZER)
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.tokenizer, MAXTokenizer)
+    assert isinstance(pipeline.model, MAXModelWorker)
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_mach_only_tokenizer_impl_keeps_mach_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch, mach_only=True)
+    _install_mach(monkeypatch, reason=None)
+    pipeline = await all_pipelines.build_pipeline(
+        _args("some-org/some-llm", _MAX_TOKENIZER)
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.tokenizer, MAXTokenizer)
+    assert isinstance(pipeline.model, _StubModelWorker)
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_mach_only_tokenizer_impl_needs_mach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch, mach_only=True)
+    with pytest.raises(ValueError, match="runs only on Mach"):
+        await all_pipelines.build_pipeline(
+            _args("some-org/some-llm", _MAX_TOKENIZER)
+        )
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_mach_only_model_worker_impl_wins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch, mach_only=True)
+    pipeline = await all_pipelines.build_pipeline(
+        _args(
+            "some-org/some-llm",
+            model_worker_impl=(
+                "max.experimental.cascade.workers.max_model_worker"
+                ":MAXModelWorker"
+            ),
+        )
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.model, MAXModelWorker)
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_mach_only_arch_serves_on_mach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch, mach_only=True)
+    _install_mach(monkeypatch, reason=None)
+    pipeline = await all_pipelines.build_pipeline(_args("some-org/some-llm"))
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.model, _StubModelWorker)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("installed_reason", "reason"),
+    [
+        (None, "Mach is not part of this build"),
+        (
+            "the cascade Rust runtime was built without the mach feature",
+            "the cascade Rust runtime was built without the mach feature",
+        ),
+    ],
+)
+async def test_build_pipeline_mach_only_arch_never_falls_back(
+    monkeypatch: pytest.MonkeyPatch, installed_reason: str | None, reason: str
+) -> None:
+    _stub_llama_arch(monkeypatch, mach_only=True)
+    if installed_reason is not None:
+        _install_mach(monkeypatch, reason=installed_reason)
+    with pytest.raises(
+        ValueError,
+        match=f"LlamaForCausalLM runs only on Mach, and Mach is unavailable: "
+        f"{reason}",
+    ):
+        await all_pipelines.build_pipeline(_args("some-org/some-llm"))
 
 
 @pytest.mark.asyncio
@@ -315,6 +513,25 @@ def test_make_model_worker_requires_a_model_worker() -> None:
             config,
             "max.experimental.cascade.workers.max_tokenizer:MAXTokenizer",
         )
+
+
+def test_make_model_worker_accepts_a_class() -> None:
+    config = PipelineConfig.from_args(_args("some-org/some-llm"))
+    worker = make_model_worker(config, _StubModelWorker)
+    assert isinstance(worker, _StubModelWorker)
+    assert worker.config is config
+
+
+def test_make_tokenizer_worker_accepts_a_class() -> None:
+    worker = make_tokenizer_worker("some-org/some-llm", _CodePointTokenizer)
+    assert isinstance(worker, _CodePointTokenizer)
+    assert worker.model_path == "some-org/some-llm"
+
+
+def test_make_tokenizer_worker_rejects_a_non_tokenizer_class() -> None:
+    not_a_tokenizer = cast(type[TokenizerWorker], _StubModelWorker)
+    with pytest.raises(TypeError, match="expected a TokenizerWorker subclass"):
+        make_tokenizer_worker("some-org/some-llm", not_a_tokenizer)
 
 
 @pytest.mark.asyncio
@@ -415,6 +632,22 @@ def test_llama_arch_declares_cascade_factory() -> None:
     arch = PIPELINE_REGISTRY.retrieve_architecture("LlamaForCausalLM")
     assert arch is not None
     assert arch.cascade_pipeline_factory is CommonTextGenPipeline
+
+
+def test_every_mach_only_architecture_declares_cascade_factory() -> None:
+    # Cascade is the only path that serves a Mach-only architecture, so each
+    # one needs the pipeline that runs the Mach worker.
+    register_all_models()
+    mach_only = [
+        arch for arch in PIPELINE_REGISTRY.all_architectures() if arch.mach_only
+    ]
+    assert mach_only, "no architecture is Mach-only"
+    missing = sorted(
+        arch.name
+        for arch in mach_only
+        if arch.cascade_pipeline_factory is not CommonTextGenPipeline
+    )
+    assert not missing, missing
 
 
 def test_every_modulev3_port_of_a_cascade_architecture_declares_it() -> None:

@@ -26,6 +26,10 @@ from max.experimental.cascade.interfaces.pipeline import CascadePipeline
 from max.experimental.cascade.serve import main
 from max.pipelines.lib import PipelineArgs
 
+_RUST_RUNTIME_MODULE = (
+    "max.experimental.cascade.rust_runtime.local_rust_runtime"
+)
+
 
 class _Pipeline(CascadePipeline):
     def __init__(self, hint: str) -> None:
@@ -45,9 +49,9 @@ class _Stop(Exception):
 async def test_serve_starts_rust_pool_for_rust_workers(
     monkeypatch: pytest.MonkeyPatch, hint: str, pools: set[str]
 ) -> None:
-    stub = types.ModuleType("local_rust_runtime")
+    stub = types.ModuleType(_RUST_RUNTIME_MODULE)
     monkeypatch.setattr(stub, "RustRuntime", LocalRuntime, raising=False)
-    monkeypatch.setitem(sys.modules, "local_rust_runtime", stub)
+    monkeypatch.setitem(sys.modules, _RUST_RUNTIME_MODULE, stub)
     runtimes: list[Runtime] = []
 
     async def build_pipeline(args: PipelineArgs) -> _Pipeline:
@@ -90,12 +94,16 @@ async def test_serve_sizes_gpu_workers_only_when_unset_and_needed(
         return 0
 
     async def build_pipeline(args: PipelineArgs) -> _Pipeline:
+        return _Pipeline("gpu")
+
+    def stop(self: ContextConfig) -> None:
         raise _Stop
 
     monkeypatch.setattr(
         main, "count_unique_device_specs", count_unique_device_specs
     )
     monkeypatch.setattr(main, "build_pipeline", build_pipeline)
+    monkeypatch.setattr(ContextConfig, "export_otlp_endpoint", stop)
     with pytest.raises(_Stop):
         await main.serve(
             PipelineArgs(),
@@ -105,6 +113,43 @@ async def test_serve_sizes_gpu_workers_only_when_unset_and_needed(
             ),
         )
     assert bool(calls) == sized
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hint", "context_config", "expected"),
+    [
+        # Rust workers need every worker in this process.
+        ("rust", ContextConfig(), 0),
+        # An explicit count is never overridden.
+        ("rust", ContextConfig(local_cpu_workers=1), 1),
+        # Pipelines without Rust workers keep their CPU worker subprocesses.
+        ("gpu", ContextConfig(), ContextConfig().local_cpu_workers),
+    ],
+)
+async def test_serve_defaults_cpu_workers_from_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+    hint: str,
+    context_config: ContextConfig,
+    expected: int,
+) -> None:
+    seen: list[ContextConfig] = []
+
+    async def build_pipeline(args: PipelineArgs) -> _Pipeline:
+        return _Pipeline(hint)
+
+    def stop(self: ContextConfig) -> None:
+        seen.append(self)
+        raise _Stop
+
+    monkeypatch.setattr(main, "count_unique_device_specs", lambda args: 1)
+    monkeypatch.setattr(main, "build_pipeline", build_pipeline)
+    monkeypatch.setattr(ContextConfig, "export_otlp_endpoint", stop)
+    with pytest.raises(_Stop):
+        await main.serve(PipelineArgs(), context_config)
+
+    (config,) = seen
+    assert config.local_cpu_workers == expected
 
 
 def test_config_file_flag_binds_to_serve_not_sub_configs(

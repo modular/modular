@@ -19,6 +19,7 @@ import pytest
 import python.runfiles
 from click.testing import CliRunner
 from max._entrypoints import pipelines
+from max.experimental.cascade.deployment.context_config import ContextConfig
 from max.experimental.cascade.serve import main as cascade_main
 from max.pipelines.lib import PipelineArgs
 
@@ -201,3 +202,43 @@ def test_serve_no_cascade_flag_overrides_recipe(
         ],
     )
     assert served == []
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "fields_set", "expected"),
+    [
+        # Left unset, the count stays unset so the server can default it from
+        # the pipeline it builds.
+        ([], set(), ContextConfig().local_cpu_workers),
+        (["--cascade-local-cpu-workers", "1"], {"local_cpu_workers"}, 1),
+    ],
+)
+def test_serve_cascade_local_cpu_workers_passthrough(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_args: list[str],
+    fields_set: set[str],
+    expected: int,
+) -> None:
+    configs: list[ContextConfig] = []
+
+    async def fake_serve(
+        context_config: ContextConfig, **kwargs: object
+    ) -> None:
+        configs.append(context_config)
+
+    monkeypatch.setattr(cascade_main, "_serve_deployed", fake_serve)
+    result = CliRunner().invoke(
+        pipelines.main,
+        [
+            "serve",
+            "--cascade",
+            "--config-file",
+            str(_write_cascade_recipe(tmp_path)),
+            *cli_args,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (config,) = configs
+    assert config.local_cpu_workers == expected
+    assert config.model_fields_set == fields_set

@@ -16,8 +16,8 @@ NO_SANITIZER_COMPATIBLE_WITH = select({
     "//conditions:default": [],
 })
 
-# GPU (dlopen'd CUDA/ROCm) targets; gated to x86_64 Linux like their consumers.
+# GPU (dlopen'd CUDA/ROCm) targets. They load the vendor runtime at run time
+# and carry no architecture-specific code, so any Linux CPU builds them.
 GPU_PLATFORM = [
-    "@platforms//cpu:x86_64",
     "@platforms//os:linux",
 ]

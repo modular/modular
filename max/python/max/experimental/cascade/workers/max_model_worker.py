@@ -262,22 +262,35 @@ class MAXModelWorker(ModelWorker):
 
 
 def make_model_worker(
-    config: PipelineConfig, model_worker_impl: str | None = None
+    config: PipelineConfig,
+    model_worker_impl: str | type[ModelWorker] | None = None,
 ) -> ModelWorker:
     """Builds the model worker for *config*.
 
-    *model_worker_impl* is a ``"module.path:ClassName"`` ModelWorker subclass;
-    unset, builds :class:`MAXModelWorker`.
+    Args:
+        config: The pipeline config the worker is constructed from.
+        model_worker_impl: The ``ModelWorker`` subclass to construct, either
+            as the class itself or as a ``"module.path:ClassName"`` import
+            path. ``None`` builds :class:`MAXModelWorker`.
+
+    Raises:
+        ValueError: If *model_worker_impl* is a string that is not in
+            ``"module.path:ClassName"`` form.
+        TypeError: If *model_worker_impl* does not name a ``ModelWorker``
+            subclass.
     """
     if model_worker_impl is None:
         return MAXModelWorker(config)
-    module_path, sep, class_name = model_worker_impl.partition(":")
-    if not sep:
-        raise ValueError(
-            f"model_worker_impl {model_worker_impl!r} must be in "
-            "'module.path:ClassName' form."
-        )
-    cls = getattr(importlib.import_module(module_path), class_name)
+    if isinstance(model_worker_impl, str):
+        module_path, sep, class_name = model_worker_impl.partition(":")
+        if not sep:
+            raise ValueError(
+                f"model_worker_impl {model_worker_impl!r} must be in "
+                "'module.path:ClassName' form."
+            )
+        cls = getattr(importlib.import_module(module_path), class_name)
+    else:
+        cls = model_worker_impl
     if not (isinstance(cls, type) and issubclass(cls, ModelWorker)):
         raise TypeError(
             f"{model_worker_impl} is {cls!r}, expected a ModelWorker subclass"

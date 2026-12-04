@@ -427,7 +427,7 @@ def click_option_requires(
     type=int,
     default=None,
     help="[--cascade] Number of local CPU worker subprocesses. "
-    "Defaults to ``2``.",
+    "Defaults to ``0`` when the pipeline serves on Mach, otherwise ``2``.",
 )
 @click_option_requires("cascade")(
     "cascade-local-gpu-workers",
