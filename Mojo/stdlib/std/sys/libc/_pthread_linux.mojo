@@ -66,6 +66,11 @@ def _linux_nptl_pthread_sizes() -> _PthreadSizes:
         comptime assert False
 
 
+comptime PTHREAD_MUTEX_TIMED_NP = 0
+comptime PTHREAD_MUTEX_NORMAL = PTHREAD_MUTEX_TIMED_NP
+comptime PTHREAD_MUTEX_DEFAULT = PTHREAD_MUTEX_NORMAL
+
+
 @align(align_of[c_long_long]())
 struct pthread_cond_t:
     var __size: Array[Byte, _linux_nptl_pthread_sizes().cond_t]
@@ -77,8 +82,18 @@ struct pthread_condattr_t:
 
 
 @align(align_of[c_long]())
-struct pthread_mutex_t:
+struct pthread_mutex_t(Defaultable):
     var __size: Array[Byte, _linux_nptl_pthread_sizes().mtx_t]
+
+    def __init__(out self):
+        # because the default kind is TIMED_NP, which is zero,
+        # we don't have to do anything here w.r.t. the "kind" field.
+
+        # Note however that zero initializing like this is NOT THE SAME
+        # as calling pthread_mutex_init with the TIMED_NP mutex kind.
+        # this is due to lock elision support.
+        # recursive locking may NOT deadlock or produce an error!
+        self.__size = Array[Byte, _linux_nptl_pthread_sizes().mtx_t]()
 
 
 @align(align_of[c_int]())

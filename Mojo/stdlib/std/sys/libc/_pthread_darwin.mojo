@@ -68,9 +68,13 @@ struct _opaque_pthread_condattr_t:
     var __opaque: Array[Byte, _darwin_pthread_sizes().condattr_t]
 
 
-struct _opaque_pthread_mutex_t:
+struct _opaque_pthread_mutex_t(Defaultable):
     var __sig: c_long
     var __opaque: Array[Byte, _darwin_pthread_sizes().mtx_t]
+
+    def __init__(out self):
+        self.__sig = _DARWIN_PTHREAD_MUTEX_SIG_init
+        self.__opaque = Array[Byte, _darwin_pthread_sizes().mtx_t]()
 
 
 struct _opaque_pthread_mutexattr_t:
@@ -94,3 +98,5 @@ comptime pthread_mutex_t = _opaque_pthread_mutex_t
 comptime pthread_mutexattr_t = _opaque_pthread_mutexattr_t
 comptime pthread_rwlock_t = _opaque_pthread_rwlock_t
 comptime pthread_rwlockattr_t = _opaque_pthread_rwlockattr_t
+
+comptime _DARWIN_PTHREAD_MUTEX_SIG_init = 0x32AAABA7

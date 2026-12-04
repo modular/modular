@@ -13,9 +13,19 @@
 """FFI wrapper for POSIX thread library."""
 
 
-from std.ffi import external_call, c_int
-from std.memory import ImmPointer
-from std.sys.info import CompilationTarget
+from std.ffi import (
+    external_call,
+    c_long,
+    c_char,
+    c_ulong,
+    c_int,
+    c_long_long,
+    c_uint,
+    CStringSpan,
+)
+from std.collections.string import StringSlice, StaticString
+from std.memory import ImmPointer, MaybeUninit
+from std.sys.info import CompilationTarget, bit_width_of, platform_type_map
 from std.time.time import _CTimeSpec
 from ._pthread_darwin import (
     pthread_cond_t as _darwin_opaque_pthread_cond_t,
@@ -34,17 +44,35 @@ from ._pthread_linux import (
     pthread_rwlockattr_t as _linux_nptl_opaque_pthread_rwlockattr_t,
 )
 
-comptime pthread_cond_t = _darwin_opaque_pthread_cond_t if CompilationTarget.is_macos() else _linux_nptl_opaque_pthread_cond_t if CompilationTarget.is_linux() else NoneType
+comptime pthread_cond_t = platform_type_map[
+    macos=_darwin_opaque_pthread_cond_t, linux=_linux_nptl_opaque_pthread_cond_t
+]
 
-comptime pthread_condattr_t = _darwin_opaque_pthread_condattr_t if CompilationTarget.is_macos() else _linux_nptl_opaque_pthread_condattr_t if CompilationTarget.is_linux() else NoneType
+comptime pthread_condattr_t = platform_type_map[
+    macos=_darwin_opaque_pthread_condattr_t,
+    linux=_linux_nptl_opaque_pthread_condattr_t,
+]
 
-comptime pthread_mutex_t = _darwin_opaque_pthread_mutex_t if CompilationTarget.is_macos() else _linux_nptl_opaque_pthread_mutex_t if CompilationTarget.is_linux() else NoneType
+comptime pthread_mutex_t = platform_type_map[
+    Trait=Defaultable,
+    macos=_darwin_opaque_pthread_mutex_t,
+    linux=_linux_nptl_opaque_pthread_mutex_t,
+]
 
-comptime pthread_mutexattr_t = _darwin_opaque_pthread_mutexattr_t if CompilationTarget.is_macos() else _linux_nptl_opaque_pthread_mutexattr_t if CompilationTarget.is_linux() else NoneType
+comptime pthread_mutexattr_t = platform_type_map[
+    macos=_darwin_opaque_pthread_mutexattr_t,
+    linux=_linux_nptl_opaque_pthread_mutexattr_t,
+]
 
-comptime pthread_rwlock_t = _darwin_opaque_pthread_rwlock_t if CompilationTarget.is_macos() else _linux_nptl_opaque_pthread_rwlock_t if CompilationTarget.is_linux() else NoneType
+comptime pthread_rwlock_t = platform_type_map[
+    macos=_darwin_opaque_pthread_rwlock_t,
+    linux=_linux_nptl_opaque_pthread_rwlock_t,
+]
 
-comptime pthread_rwlockattr_t = _darwin_opaque_pthread_rwlockattr_t if CompilationTarget.is_macos() else _linux_nptl_opaque_pthread_rwlockattr_t if CompilationTarget.is_linux() else NoneType
+comptime pthread_rwlockattr_t = platform_type_map[
+    macos=_darwin_opaque_pthread_rwlockattr_t,
+    linux=_linux_nptl_opaque_pthread_rwlockattr_t,
+]
 
 # ===----------------------------------------------------------------------=== #
 #     Codegen: Remaining symbols
