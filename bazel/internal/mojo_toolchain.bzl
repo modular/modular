@@ -50,7 +50,7 @@ def _mojo_toolchain_impl(ctx):
     # is present, without requiring a hardcoded --action_env in local.bazelrc.
     build_env = ctx.attr.precompile_env | ctx.attr.build_env
     if ctx.file.compiler_plugin:
-        build_env["MODULAR_COMPILER_PLUGINS"] = ctx.file.compiler_plugin.path
+        build_env["MODULAR_COMPILER_PLUGINS"] = "$(location " + str(ctx.attr.compiler_plugin.label) + ")"
         build_files.append(depset([ctx.file.compiler_plugin]))
         build_targets.append(ctx.attr.compiler_plugin)
 
