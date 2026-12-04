@@ -376,7 +376,7 @@ struct MLAPrefillSparseQKVFP8[
     comptime q_desc_shape = _default_desc_shape[
         FP8_TYPE, Self.q_tile_shape, SW64
     ]()
-    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.element_types[2].static_value
+    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.Ts[2].static_value
 
     # The gather descriptor reads the cache as int64 words when it is packed
     # NVFP4 (one full 320-byte row per box, no swizzle), else as k-major SW64

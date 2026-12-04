@@ -451,10 +451,8 @@ struct KVMmaOp[
         comptime assert Self.in_type == .bfloat16, "load_v_bf16 is bf16 only"
 
         comptime _MmaTileLayout = MixedLayout[
-            Coord[
-                ComptimeInt[Self.MMA_K], ComptimeInt[Self.MMA_M]
-            ].element_types,
-            Coord[ComptimeInt[Self.BK], ComptimeInt[1]].element_types,
+            Coord[ComptimeInt[Self.MMA_K], ComptimeInt[Self.MMA_M]].Ts,
+            Coord[ComptimeInt[Self.BK], ComptimeInt[1]].Ts,
         ]
 
         # mla_kv_alias mode: V reads from K's swizzled SMEM, so V's

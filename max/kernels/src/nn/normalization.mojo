@@ -1014,7 +1014,7 @@ def rms_norm_gpu[
                 origin=gamma.origin,
                 Engine=gamma.Engine,
                 rank=rank,
-                shape_types=type_of(shape).element_types,
+                shape_types=type_of(shape).Ts,
                 eff_simd,
                 max_warps_per_block,
                 chunks,
@@ -1929,8 +1929,8 @@ def group_norm_reshape[
     out result: TileTensor[
         dtype,
         Layout[
-            shape_types=DynamicCoord[.int64, 2].element_types,
-            stride_types=DynamicCoord[.int64, 2].element_types,
+            shape_types=DynamicCoord[.int64, 2].Ts,
+            stride_types=DynamicCoord[.int64, 2].Ts,
         ],
         buf.origin,
         address_space=buf.address_space,

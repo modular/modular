@@ -389,8 +389,8 @@ def load_AB_SFA_SFB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var stage = load_mma_pipeline.producer_stage()
     var tma_mbar = load_mma_pipeline.producer_mbar(stage)
@@ -571,8 +571,8 @@ def _prefetch_weight_tiles[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -721,8 +721,8 @@ def _complete_activation_tiles[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -1043,8 +1043,8 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     comptime SmemType = B200BlockScaledMatmulSmem[
         a_type,
@@ -1906,9 +1906,9 @@ def _create_tma_and_launch[
 
     comptime assert (not config.AB_swapped) or config.c_swizzle.bytes() == 128, "Only support 128B swizzle mode when AB_swapped is True"
 
-    comptime bs_fin_1 = c_tma_tile_shape.element_types[1].static_value
+    comptime bs_fin_1 = c_tma_tile_shape.Ts[1].static_value
     comptime bs_fin_2 = (
-        c_tma_tile_shape.element_types[2].static_value
+        c_tma_tile_shape.Ts[2].static_value
         if not config.AB_swapped
         else config.c_swizzle.bytes() // size_of[c_type]()
     )
@@ -1922,10 +1922,10 @@ def _create_tma_and_launch[
 
     comptime assert (
         not a_packed_fp4
-        or type_of(a_tma_op).desc_shape.element_types[2].static_value == 128
+        or type_of(a_tma_op).desc_shape.Ts[2].static_value == 128
     ) and (
         not b_packed_fp4
-        or type_of(b_tma_op).desc_shape.element_types[2].static_value == 128
+        or type_of(b_tma_op).desc_shape.Ts[2].static_value == 128
     ), "packed FP4 TMA requires a box of exactly 128 K elements"
 
     # Scale factor TMAs — use flattened 4D uint16 to avoid TMA 2× overfetch.

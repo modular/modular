@@ -56,10 +56,10 @@ comptime _PrintEmitPluginHookFnType = def[origin: Origin](
 
 
 # TODO(OSSMDLR-2752): Drop `fmt: off` once mblack stops splitting
-# `*args: *types` into `* args: * types`.
+# `*args: *Ts` into `* args: * Ts`.
 # fmt: off
-comptime _PrintfEmitPluginHookFnType[*types: AnyType] = def(
-    *args: *types, file: RawFileDescriptor
+comptime _PrintfEmitPluginHookFnType[*Ts: AnyType] = def(
+    *args: *Ts, file: RawFileDescriptor
 ) thin -> None
 """Plugin-hook signature for `PluginHooks.printf_emit_fn`; keep in sync with `_printf`."""
 # fmt: on
@@ -227,8 +227,8 @@ def _flush(file: BorrowedFileDescriptor[_] = stdout):
 
 
 def _printf_cpu[
-    fmt: StaticString, *types: AnyType
-](*args: *types, file: BorrowedFileDescriptor[_] = stdout):
+    fmt: StaticString, *Ts: AnyType
+](*args: *Ts, file: BorrowedFileDescriptor[_] = stdout):
     with _FDOpen(file) as fd:
         # int fprintf(FILE *restrict stream, const char *restrict fmt, ...);
         _ = external_call["KGEN_CompilerRT_fprintf", Int32, num_fixed_args=2](
@@ -240,14 +240,14 @@ def _printf_cpu[
 
 @inline(.never)
 def _printf[
-    fmt: StaticString, *types: AnyType
-](*args: *types, file: BorrowedFileDescriptor[_] = stdout):
+    fmt: StaticString, *Ts: AnyType
+](*args: *Ts, file: BorrowedFileDescriptor[_] = stdout):
     if __is_run_in_comptime_interpreter:
         _printf_cpu[fmt](*args, file=file)
         return
 
     comptime if case .some(_printf_emit) = CurrentPlugin.printf_emit_fn[
-        fmt, *types
+        fmt, *Ts
     ]:
         _printf_emit(*args, file=file._value)
     elif case .some(_emit) = CurrentPlugin.print_emit_fn:
@@ -276,13 +276,13 @@ def _printf[
 
 @inline(.never)
 def _snprintf[
-    fmt: StaticString, *types: AnyType
-](str: MutPointer[UInt8, _], size: Int, *args: *types) -> Int:
+    fmt: StaticString, *Ts: AnyType
+](str: MutPointer[UInt8, _], size: Int, *args: *Ts) -> Int:
     """Writes a format string into an output pointer.
 
     Parameters:
         fmt: A format string.
-        types: The types of arguments interpolated into the format string.
+        Ts: The types of arguments interpolated into the format string.
 
     Args:
         str: A pointer into which the format string is written.

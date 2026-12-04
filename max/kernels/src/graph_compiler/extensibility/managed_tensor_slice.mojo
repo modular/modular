@@ -152,7 +152,7 @@ def _dot_prod[rank: Int](x: IndexList[rank], y: IndexList[rank]) -> Int:
 # ===----------------------------------------------------------------------=== #
 
 comptime _AllScalar[rank: Int] = TypeList.splat[
-    Trait=CoordLike, count=rank, type=Int
+    Trait=CoordLike, count=rank, T=Int
 ]()
 """A variadic of `rank` Scalar types."""
 
@@ -197,14 +197,14 @@ Negative values (-1) become Scalar, non-negative become ComptimeInt."""
 
 comptime _RowMajorCoordTileLayout[
     shape: Coord,
-] = _RowMajorTileLayout[shape.element_types]
+] = _RowMajorTileLayout[shape.Ts]
 """A Layout with row-major strides derived from a Coord shape."""
 
 
 comptime _CoordShapeIndexListStridesToTileLayout[
     shape: Coord, strides: IndexList
 ] = Layout[
-    shape_types=shape.element_types,
+    shape_types=shape.Ts,
     stride_types=_IndexListToCoordLike[strides],
 ]
 """Convert a Coord shape and IndexList strides to a Layout."""
@@ -1156,9 +1156,9 @@ def _index_list_to_static_coord[
     var result = Coord[*element_types]()
 
     comptime for i in range(element_types.length):
-        comptime if not result.element_types[i].is_static_value:
-            result[i] = rebind[result.element_types[i]](
-                Scalar[result.element_types[i].DTYPE](values[i])
+        comptime if not result.Ts[i].is_static_value:
+            result[i] = rebind[result.Ts[i]](
+                Scalar[result.Ts[i].DTYPE](values[i])
             )
 
     return result
@@ -2203,11 +2203,9 @@ struct StaticTensorSpecList[
     dtype: DType,
     rank: Int,
     //,
-    internals_list: ParameterList[
-        type=StaticTensorSpecInternal[dtype, rank], ...
-    ],
-    shapes_list: ParameterList[type=IndexList[rank], ...],
-    strides_list: ParameterList[type=IndexList[rank], ...],
+    internals_list: ParameterList[T=StaticTensorSpecInternal[dtype, rank], ...],
+    shapes_list: ParameterList[T=IndexList[rank], ...],
+    strides_list: ParameterList[T=IndexList[rank], ...],
 ]:
     """A statically indexable list of data that can be assembled into a
     StaticTensorSpecList on demand. This handles the complexities that arise

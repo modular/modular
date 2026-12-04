@@ -582,7 +582,7 @@ trait DataAtom(Atom, TrivialRegisterPassable):
     """The unit that runs the instruction. Its routes say how the results
     can complete."""
 
-    # The trait cannot require `ParameterList[type=Int, ...]` of an atom: a
+    # The trait cannot require `ParameterList[T=Int, ...]` of an atom: a
     # wildcard list never unifies with a concrete one. Atoms set the list's
     # values, and `shape` is built from them.
     comptime shape_values: _MLIR.KGENParamListType[Int]

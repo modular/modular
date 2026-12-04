@@ -115,7 +115,7 @@ def test_zipped_divide_layout() raises:
     # and stride_types = (ComptimeInt[16], ComptimeInt[1])
     comptime a = row_major[8, 16]()
     comptime b = Coord(Idx[2], Idx[4])
-    comptime layout = ZippedDivideLayout[type_of(a), b.element_types]
+    comptime layout = ZippedDivideLayout[type_of(a), b.Ts]
     assert_equal(layout._shape_types[0].ParamListType[0].static_value, 2)
     assert_equal(layout._shape_types[0].ParamListType[1].static_value, 4)
     assert_equal(layout._shape_types[1].ParamListType[0].static_value, 4)
@@ -1253,7 +1253,7 @@ def test_zipped_divide_layout_type_level() raises:
     - outer stride: (32, 4)   = (16*2, 1*4)
     """
     comptime RM = type_of(row_major[8, 16]())
-    comptime Tile = Coord(Idx[2], Idx[4]).element_types
+    comptime Tile = Coord(Idx[2], Idx[4]).Ts
     comptime ZD = ZippedDivideLayout[RM, Tile]
 
     # inner_shape = tile
@@ -1295,7 +1295,7 @@ def test_upcast_then_zipped_divide_type_level() raises:
     comptime assert Up.static_stride[0] == 4
     comptime assert Up.static_stride[1] == 1
 
-    comptime Tile = Coord(Idx[2], Idx[2]).element_types
+    comptime Tile = Coord(Idx[2], Idx[2]).Ts
     comptime ZD = ZippedDivideLayout[Up, Tile]
 
     # inner shape = tile = (2, 2)
@@ -1398,11 +1398,11 @@ def test_weakly_compatible_scalar_coord() raises:
     comptime L = type_of(row_major[3, 4]())
     comptime assert WeaklyCompatible[
         L,
-        Coord[ComptimeInt[5], ComptimeInt[7]].element_types,
+        Coord[ComptimeInt[5], ComptimeInt[7]].Ts,
     ]
     comptime assert WeaklyCompatible[
         L,
-        Coord[Int32, Int32].element_types,
+        Coord[Int32, Int32].Ts,
     ]
 
 
@@ -1411,7 +1411,7 @@ def test_weakly_compatible_flat_match() raises:
     comptime L = type_of(row_major[3, 4]())
     comptime assert WeaklyCompatible[
         L,
-        Coord[ComptimeInt[2], ComptimeInt[3]].element_types,
+        Coord[ComptimeInt[2], ComptimeInt[3]].Ts,
     ]
 
 
@@ -1420,17 +1420,17 @@ def test_weakly_compatible_flat_mismatch() raises:
     comptime L = type_of(row_major[3, 4]())
     comptime assert not WeaklyCompatible[
         L,
-        Coord[ComptimeInt[1], ComptimeInt[2], ComptimeInt[3]].element_types,
+        Coord[ComptimeInt[1], ComptimeInt[2], ComptimeInt[3]].Ts,
     ]
 
 
 def test_weakly_compatible_1d_layout() raises:
     """1D layout vs 1-element and 2-element coord types."""
     comptime L = type_of(row_major[8]())
-    comptime assert WeaklyCompatible[L, Coord[ComptimeInt[4]].element_types]
+    comptime assert WeaklyCompatible[L, Coord[ComptimeInt[4]].Ts]
     comptime assert not WeaklyCompatible[
         L,
-        Coord[ComptimeInt[2], ComptimeInt[4]].element_types,
+        Coord[ComptimeInt[2], ComptimeInt[4]].Ts,
     ]
 
 
@@ -1447,7 +1447,7 @@ def test_weakly_compatible_nested_depth2() raises:
         Coord[
             Coord[ComptimeInt[1], ComptimeInt[1]],
             Coord[ComptimeInt[1], ComptimeInt[1]],
-        ].element_types,
+        ].Ts,
     ]
 
     # Wrong inner rank in first mode: ((_, _, _), (_, _))
@@ -1460,7 +1460,7 @@ def test_weakly_compatible_nested_depth2() raises:
                 ComptimeInt[1],
             ],
             Coord[ComptimeInt[1], ComptimeInt[1]],
-        ].element_types,
+        ].Ts,
     ]
 
 
@@ -1474,7 +1474,7 @@ def test_weakly_compatible_mixed_scalar_and_tuple() raises:
     # Outer rank matches (2 modes), but sub-coords are scalar — compatible.
     comptime assert WeaklyCompatible[
         L,
-        Coord[ComptimeInt[5], ComptimeInt[7]].element_types,
+        Coord[ComptimeInt[5], ComptimeInt[7]].Ts,
     ]
 
 
@@ -1490,7 +1490,7 @@ def test_weakly_compatible_nested_inner_mismatch() raises:
         Coord[
             Coord[ComptimeInt[1], ComptimeInt[1]],
             Coord[ComptimeInt[1], ComptimeInt[1], ComptimeInt[1]],
-        ].element_types,
+        ].Ts,
     ]
 
 
@@ -1506,7 +1506,7 @@ def test_weakly_compatible_coord_tuple_vs_layout_scalar() raises:
         Coord[
             Coord[ComptimeInt[1], ComptimeInt[2]],
             ComptimeInt[3],
-        ].element_types,
+        ].Ts,
     ]
 
 
@@ -1529,11 +1529,11 @@ def test_weakly_compatible_not_symmetric() raises:
         Coord[
             Coord[ComptimeInt[1], ComptimeInt[1]],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
 
     # Flat coord vs nested layout — compatible (scalars match anything).
     comptime assert WeaklyCompatible[
         nested_L,
-        Coord[ComptimeInt[1], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[1], ComptimeInt[1]].Ts,
     ]

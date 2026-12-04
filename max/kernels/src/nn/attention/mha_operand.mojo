@@ -1847,8 +1847,8 @@ struct TileTensorMHAOperand[
     buffer_layout: TensorLayout,
     scale_dtype_: DType = .float32,
     scale_buffer_layout: TensorLayout = MixedLayout[
-        shape_types=Coord[].element_types,
-        stride_types=Coord[].element_types,
+        shape_types=Coord[].Ts,
+        stride_types=Coord[].Ts,
     ],
     buffer_engine: TensorEngine = DefaultEngine[element_width=1],
     scale_buffer_engine: TensorEngine = DefaultEngine[element_width=1],
@@ -2312,9 +2312,7 @@ struct RaggedMHAOperand[
     cache_row_offsets_engine: TensorEngine,
     scale_buffer_engine: TensorEngine,
     scale_dtype_: DType = dtype_,
-    scale_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    scale_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
 ](MHAOperand, TrivialRegisterPassable) where (
     buffer_engine.element_size == 1
     and scale_buffer_engine.element_size == 1

@@ -1098,16 +1098,16 @@ struct _RowIndexer[rank: Int, axis: Int, wide: Bool = False](
         var rem = FastUInt(row_idx)
         comptime for i in reversed(range(Self.rank)):
             comptime if i == Self.axis:
-                res[i] = rebind[Self.Coords.element_types[i]](Scalar[.int64](0))
+                res[i] = rebind[Self.Coords.Ts[i]](Scalar[.int64](0))
             elif i == Self._first:
-                res[i] = rebind[Self.Coords.element_types[i]](
+                res[i] = rebind[Self.Coords.Ts[i]](
                     Scalar[.int64](rem.cast[.int64]())
                 )
             else:
                 var quot, dim_coord = self._divs[Self._slot[i]()].__divmod__(
                     rem
                 )
-                res[i] = rebind[Self.Coords.element_types[i]](
+                res[i] = rebind[Self.Coords.Ts[i]](
                     Scalar[.int64](dim_coord.cast[.int64]())
                 )
                 rem = quot

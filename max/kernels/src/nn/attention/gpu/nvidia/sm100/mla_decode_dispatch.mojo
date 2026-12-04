@@ -5360,7 +5360,7 @@ def launch_mla_sm100_decode_sparse_qkv_fp8[
         ](ctx)
         comptime assert (
             type_of(k_tma).dtype == KernelType.k_tma_dtype
-            and type_of(k_tma).tile_shape.element_types[1].static_value
+            and type_of(k_tma).tile_shape.Ts[1].static_value
             == KernelType.kv_gather4_box_w
         ), "k_tma does not match the kernel's gather descriptor"
         ctx.enqueue_function[KernelType.kernel](

@@ -1461,12 +1461,12 @@ def pack_conv_filter_shape_fn[
 
     return pack_filter_shape_conv[
         type_of(filter_buf).dtype,
-        Coord[*input_shape.element_types](),
-        Coord[*filter_shape.element_types](),
-        Coord[*output_shape.element_types](),
-        Coord[*strides.element_types](),
-        Coord[*dilations.element_types](),
-        Coord[*paddings.element_types](),
+        Coord[*input_shape.Ts](),
+        Coord[*filter_shape.Ts](),
+        Coord[*output_shape.Ts](),
+        Coord[*strides.Ts](),
+        Coord[*dilations.Ts](),
+        Coord[*paddings.Ts](),
         num_groups,
     ](filter_buf.to_tile_tensor())
 

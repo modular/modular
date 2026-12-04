@@ -149,8 +149,8 @@ def blockscaled_pair_cta_mxfp8[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle

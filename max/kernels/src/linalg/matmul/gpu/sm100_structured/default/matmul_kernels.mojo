@@ -2941,8 +2941,8 @@ struct BlackwellMatmulSM100FallbackKernel[
     # Used as stride_layout in tile/tile_with_offset to override
     # the parent TileTensor's dynamic strides with static values.
     comptime CGmemStrideLayout = _NewLayout[
-        Coord[ComptimeInt[Self.static_N], ComptimeInt[1]].element_types,
-        Coord[ComptimeInt[1], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[Self.static_N], ComptimeInt[1]].Ts,
+        Coord[ComptimeInt[1], ComptimeInt[1]].Ts,
     ]
 
     # Typed layouts (new Layout from layout.mojo).

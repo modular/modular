@@ -106,7 +106,7 @@ def kernel_4[
     comptime num_n_mmas = BN // MMA_N
     comptime num_k_mmas = BK // MMA_K
 
-    comptime TMA_BN = c_tile_shape.element_types[1].static_value
+    comptime TMA_BN = c_tile_shape.Ts[1].static_value
 
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
@@ -343,8 +343,8 @@ def kernel_4[
             .tile[BM, TMA_BN](Int(thread_idx.x), 0)
             .reshape(
                 row_major[
-                    c_tile_shape.element_types[0].static_value,
-                    c_tile_shape.element_types[1].static_value,
+                    c_tile_shape.Ts[0].static_value,
+                    c_tile_shape.Ts[1].static_value,
                 ]()
             )
         )

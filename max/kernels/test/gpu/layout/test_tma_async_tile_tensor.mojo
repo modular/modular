@@ -82,8 +82,8 @@ def tma_tile_tensor_load_kernel[
     ],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     var tile = TileTensor(
@@ -233,7 +233,7 @@ def test_tma_store_rank[
 ](ctx: DeviceContext) raises:
     comptime rank = tile_shape.rank
     var dst = HostDeviceTileTensor[.float32](
-        row_major(Coord[*global_shape.element_types]()), ctx
+        row_major(Coord[*global_shape.Ts]()), ctx
     )
     var initial_host = dst.host_tensor()
     _ = initial_host.fill(-1)
@@ -373,7 +373,7 @@ def test_tma_prefetch_load[
     comptime size = _idx_product[tile_shape]()
     comptime global_size = _idx_product[global_shape]()
     var src = HostDeviceTileTensor[.float32](
-        row_major(Coord[*global_shape.element_types]()), ctx
+        row_major(Coord[*global_shape.Ts]()), ctx
     )
     var src_host = src.host_tensor().reshape(row_major[global_size]())
     for i in range(global_size):

@@ -702,23 +702,23 @@ __extension SM100MLA:
             MutAnyOrigin,
             address_space=.shared,
         ]
-        comptime q_nope_elems = type_of(q_nope_tma_op).tile_shape.element_types[
+        comptime q_nope_elems = type_of(q_nope_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_nope_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_nope_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_nope_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QNopeType = SMemTensorLT[q_nope_elems]
-        comptime q_rope_elems = type_of(q_rope_tma_op).tile_shape.element_types[
+        comptime q_rope_elems = type_of(q_rope_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_rope_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_rope_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_rope_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QRopeType = RopeMemTensorLT[q_rope_elems]
@@ -728,21 +728,13 @@ __extension SM100MLA:
             MutAnyOrigin,
             address_space=.shared,
         ]
-        comptime q_scale_elems_tma = type_of(
-            q_scale_tma_op
-        ).tile_shape.element_types[0].static_value * type_of(
-            q_scale_tma_op
-        ).tile_shape.element_types[
-            1
-        ].static_value
+        comptime q_scale_elems_tma = type_of(q_scale_tma_op).tile_shape.Ts[
+            0
+        ].static_value * type_of(q_scale_tma_op).tile_shape.Ts[1].static_value
         comptime QScaleSmemType = ScaleSmemLT[q_scale_elems_tma]
-        comptime k_scale_elems_tma = type_of(
-            k_scale_tma_op
-        ).tile_shape.element_types[0].static_value * type_of(
-            k_scale_tma_op
-        ).tile_shape.element_types[
-            1
-        ].static_value
+        comptime k_scale_elems_tma = type_of(k_scale_tma_op).tile_shape.Ts[
+            0
+        ].static_value * type_of(k_scale_tma_op).tile_shape.Ts[1].static_value
         comptime KScaleSmemType = ScaleSmemLT[k_scale_elems_tma]
         comptime q_scale_elems = Self.config.BM
         comptime k_scale_elems = Self.config.BN

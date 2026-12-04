@@ -5766,7 +5766,7 @@ def _mla_split_token_rows(
     RowMajorLayout[
         *Coord[
             Int, ComptimeInt[t.static_shape[1]], ComptimeInt[t.static_shape[2]]
-        ].element_types
+        ].Ts
     ],
     t.origin,
 ]:

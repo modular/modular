@@ -786,7 +786,7 @@ struct IntervalTree[
         ).fields(write_fields)
 
     @inline(.never)
-    def _draw[w: Writer](self, mut writer: w):
+    def _draw[W: Writer](self, mut writer: W):
         """Draws the interval tree in a simple ASCII tree format.
 
         Creates a text representation of the tree using ASCII characters, with each node
@@ -794,7 +794,7 @@ struct IntervalTree[
         structure.
 
         Parameters:
-            w: The writer type that implements the Writer trait.
+            W: The writer type that implements the Writer trait.
 
         Args:
             writer: The writer to output the tree visualization to.
@@ -803,10 +803,10 @@ struct IntervalTree[
 
     @inline(.never)
     def _draw_helper[
-        w: Writer
+        W: Writer
     ](
         self,
-        mut writer: w,
+        mut writer: W,
         node: Self._IntervalNodePointer,
         indent: String,
         is_last: Bool,
@@ -817,7 +817,7 @@ struct IntervalTree[
         and branch characters to show the tree structure.
 
         Parameters:
-            w: The writer type that implements the Writer trait.
+            W: The writer type that implements the Writer trait.
 
         Args:
             writer: The writer to output the tree visualization to.

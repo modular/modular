@@ -163,8 +163,8 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
@@ -532,8 +532,8 @@ def kernel_8[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle
@@ -554,8 +554,8 @@ def kernel_8[
         num_pipeline_stages,
     ]
     comptime c_stage_layout = row_major[
-        output_tile_shape.element_types[0].static_value,
-        output_tile_shape.element_types[1].static_value,
+        output_tile_shape.Ts[0].static_value,
+        output_tile_shape.Ts[1].static_value,
     ]()
     comptime CTileArray = SMemTileArray[
         c_type,
@@ -572,11 +572,9 @@ def kernel_8[
 
     comptime a_smem_size = BM * BK * num_pipeline_stages
     comptime b_smem_size = BN * BK * num_pipeline_stages
-    comptime c_smem_size = output_tile_shape.element_types[
+    comptime c_smem_size = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
-        1
-    ].static_value * num_output_stages
+    ].static_value * output_tile_shape.Ts[1].static_value * num_output_stages
 
     var a_smem_base = base_ptr_smem
     var b_smem_base = a_smem_base.unsafe_offset(a_smem_size).unsafe_bitcast[
@@ -998,9 +996,9 @@ def blackwell_kernel_8[
     # Support double-buffer for output stages.
     comptime num_output_stages = 2
 
-    comptime c_smem_bytes = output_tile_shape.element_types[
+    comptime c_smem_bytes = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
+    ].static_value * output_tile_shape.Ts[
         1
     ].static_value * num_output_stages * size_of[
         c_type

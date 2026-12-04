@@ -195,24 +195,24 @@ def reducescatter_test[
     comptime for i in range(ngpus):
         var runtime_shape = shape_type()
         comptime if rank == 1:
-            runtime_shape[0] = _coerce_dynamic[runtime_shape.element_types[0]](
+            runtime_shape[0] = _coerce_dynamic[runtime_shape.Ts[0]](
                 config.rank_num_elements(i)
             )
         elif rank == 2:
             comptime if axis == 0:
-                runtime_shape[0] = _coerce_dynamic[
-                    runtime_shape.element_types[0]
-                ](config.rank_units(i))
-                runtime_shape[1] = _coerce_dynamic[
-                    runtime_shape.element_types[1]
-                ](Int(shape[1]))
+                runtime_shape[0] = _coerce_dynamic[runtime_shape.Ts[0]](
+                    config.rank_units(i)
+                )
+                runtime_shape[1] = _coerce_dynamic[runtime_shape.Ts[1]](
+                    Int(shape[1])
+                )
             else:
-                runtime_shape[0] = _coerce_dynamic[
-                    runtime_shape.element_types[0]
-                ](Int(shape[0]))
-                runtime_shape[1] = _coerce_dynamic[
-                    runtime_shape.element_types[1]
-                ](config.rank_units(i) * simd_width)
+                runtime_shape[0] = _coerce_dynamic[runtime_shape.Ts[0]](
+                    Int(shape[0])
+                )
+                runtime_shape[1] = _coerce_dynamic[runtime_shape.Ts[1]](
+                    config.rank_units(i) * simd_width
+                )
 
         out_bufs[i] = OutputTileType(
             out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
@@ -506,20 +506,18 @@ def grouped_reducescatter_test[
         var config = ReduceScatterConfig[dtype, group_size](group_rows, D, 0)
 
         var input_shape = shape_type()
-        input_shape[0] = _coerce_dynamic[input_shape.element_types[0]](
-            group_rows
-        )
-        input_shape[1] = _coerce_dynamic[input_shape.element_types[1]](D)
+        input_shape[0] = _coerce_dynamic[input_shape.Ts[0]](group_rows)
+        input_shape[1] = _coerce_dynamic[input_shape.Ts[1]](D)
         in_bufs._unsafe_ref(gpu_idx) = InputTileType(
             in_bufs_list[gpu_idx].unsafe_ptr().as_unsafe_any_origin(),
             row_major(input_shape),
         )
 
         var output_shape = shape_type()
-        output_shape[0] = _coerce_dynamic[output_shape.element_types[0]](
+        output_shape[0] = _coerce_dynamic[output_shape.Ts[0]](
             config.rank_units(local_rank)
         )
-        output_shape[1] = _coerce_dynamic[output_shape.element_types[1]](D)
+        output_shape[1] = _coerce_dynamic[output_shape.Ts[1]](D)
         out_bufs[gpu_idx] = OutputTileType(
             out_bufs_list[gpu_idx].unsafe_ptr().as_unsafe_any_origin(),
             row_major(output_shape),

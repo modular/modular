@@ -137,7 +137,7 @@ def rope_ragged[
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,
     PositionIdsLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
+        *Coord[Int64, Int64].Ts
     ],
     # `position_ids` is optional, so its engine cannot be inferred.
     PositionIdsEngine: TensorEngine = DefaultEngine[element_width=1],

@@ -145,10 +145,10 @@ def test_tma_replace_global_addr_in_gmem_descriptor[
     ctx.synchronize()
 
     comptime __smem_M = Int(
-        type_of(template_tma_tensormap).tile_shape.element_types[0].static_value
+        type_of(template_tma_tensormap).tile_shape.Ts[0].static_value
     )
     comptime __smem_N = Int(
-        type_of(template_tma_tensormap).tile_shape.element_types[1].static_value
+        type_of(template_tma_tensormap).tile_shape.Ts[1].static_value
     )
     comptime __thread_layout = row_major[__smem_M, __smem_N]()
 
@@ -315,10 +315,10 @@ def test_tma_replace_global_addr_in_smem_descriptor[
     ctx.synchronize()
 
     comptime __smem_M = Int(
-        type_of(template_tma_tensormap).tile_shape.element_types[0].static_value
+        type_of(template_tma_tensormap).tile_shape.Ts[0].static_value
     )
     comptime __smem_N = Int(
-        type_of(template_tma_tensormap).tile_shape.element_types[1].static_value
+        type_of(template_tma_tensormap).tile_shape.Ts[1].static_value
     )
     comptime __thread_layout = row_major[__smem_M, __smem_N]()
 

@@ -1189,7 +1189,7 @@ static ASTType typeCheckVariadicParams(ASTType elementType, ParsedArgument &arg,
   ASTDecl *listDecl = listType.getDecl(emitter.shared);
 
   // We expect:
-  //   ParameterList[type: AnyType, //, *values: type](
+  //   ParameterList[T: AnyType, //, values: KGENParamListType[T]](
   if (!listDecl) {
     emitter.emitError(arg.loc, "malformed ParameterList");
     return {};
@@ -1201,12 +1201,16 @@ static ASTType typeCheckVariadicParams(ASTType elementType, ParsedArgument &arg,
     return {};
   }
 
+  // The element type parameter is infer-only, so it binds by keyword. Take
+  // the keywords from the declaration so the library owns the names.
+  auto paramName = [&](unsigned idx) {
+    return StringAttr::get(
+        emitter.getContext(),
+        demangleParameterName(structDeclOp.getParams()[idx].getName()));
+  };
   ParamBindings bindings(emitter.declScope, arg.typeExpr);
-  bindings.add(
-      arg.typeExpr, PValue(elementType),
-      StringAttr::get(emitter.getContext(), isValueList ? "type" : "Trait"));
-  bindings.addUnprovided(arg.typeExpr,
-                         StringAttr::get(emitter.getContext(), "values"));
+  bindings.add(arg.typeExpr, PValue(elementType), paramName(0));
+  bindings.addUnprovided(arg.typeExpr, paramName(1));
 
   ASTType result = specializeStruct(bindings, structDeclOp, listDecl);
   if (!result)

@@ -591,12 +591,12 @@ struct Layout[
                         Self.shape_types[i].ParamListType[j]
                     ](divided, Int(sub_shape[j]))
                     Pointer(to=sub_result[j]).write(
-                        rebind[SubResultType.element_types[j]](
+                        rebind[SubResultType.Ts[j]](
                             Scalar[out_dtype](coord_val)
                         )
                     )
                 Pointer(to=result[i]).write(
-                    rebind[ResultType.element_types[i]](sub_result)
+                    rebind[ResultType.Ts[i]](sub_result)
                 )
             else:
                 var divided = _divide_by_stride[Self.stride_types[i]](
@@ -606,9 +606,7 @@ struct Layout[
                     divided, Int(shape_t[i])
                 )
                 Pointer(to=result[i]).write(
-                    rebind[ResultType.element_types[i]](
-                        Scalar[out_dtype](coord_val)
-                    )
+                    rebind[ResultType.Ts[i]](Scalar[out_dtype](coord_val))
                 )
         return result
 
@@ -999,7 +997,7 @@ row-major over the flattened shape, then re-nested."""
 
 
 @inline(.always)
-def row_major(var shape: Coord) -> RowMajorLayout[*shape.element_types]:
+def row_major(var shape: Coord) -> RowMajorLayout[*shape.Ts]:
     """Creates a row-major layout from a shape `Coord`.
 
     Row-major means the rightmost dimension has stride 1, and each preceding
@@ -1015,8 +1013,8 @@ def row_major(var shape: Coord) -> RowMajorLayout[*shape.element_types]:
     Returns:
         A Layout with row-major strides.
     """
-    comptime RowMajorTypes = _RowMajor[*shape.element_types]
-    comptime rank = shape.element_types.length
+    comptime RowMajorTypes = _RowMajor[*shape.Ts]
+    comptime rank = shape.Ts.length
 
     var strides = Tuple[*RowMajorTypes]()
 
@@ -1126,7 +1124,7 @@ def row_major[*idxs: Int]() -> RowMajorLayout[*_IntToComptimeInt[*idxs]]:
 @inline(.always)
 def row_major_nested(
     var shape: Coord,
-) -> RowMajorNestedLayout[*shape.element_types]:
+) -> RowMajorNestedLayout[*shape.Ts]:
     """Creates a row-major layout from a nested shape `Coord`.
 
     For a nested shape `((a, b), (c, d))` the result has nested strides
@@ -1142,8 +1140,8 @@ def row_major_nested(
     Returns:
         A `Layout` with the matching nested row-major strides.
     """
-    comptime RowMajorTypes = _RowMajorNested[*shape.element_types]
-    comptime rank = shape.element_types.length
+    comptime RowMajorTypes = _RowMajorNested[*shape.Ts]
+    comptime rank = shape.Ts.length
 
     var strides = Tuple[*RowMajorTypes]()
 
@@ -1263,7 +1261,7 @@ def col_major[
 
 
 @inline(.always)
-def col_major(var shape: Coord) -> ColMajorLayout[shape.element_types]:
+def col_major(var shape: Coord) -> ColMajorLayout[shape.Ts]:
     """Create a column-major layout from a shape.
 
     Column-major means the first dimension has stride 1, and each subsequent
@@ -1279,8 +1277,8 @@ def col_major(var shape: Coord) -> ColMajorLayout[shape.element_types]:
     Returns:
         A Layout with column-major strides.
     """
-    comptime ColMajorTypes = _ColMajor[*shape.element_types]
-    comptime rank = shape.element_types.length
+    comptime ColMajorTypes = _ColMajor[*shape.Ts]
+    comptime rank = shape.Ts.length
 
     var strides = Tuple[*ColMajorTypes]()
 
@@ -1339,7 +1337,7 @@ def col_major[*idxs: Int]() -> ColMajorLayout[_IntToComptimeInt[*idxs]]:
 @inline(.always)
 def col_major_nested(
     var shape: Coord,
-) -> ColMajorNestedLayout[shape.element_types]:
+) -> ColMajorNestedLayout[shape.Ts]:
     """Creates a column-major layout from a nested shape `Coord`.
 
     For a nested shape `((a, b), (c, d))` the result has nested strides
@@ -1355,8 +1353,8 @@ def col_major_nested(
     Returns:
         A `Layout` with the matching nested column-major strides.
     """
-    comptime ColMajorTypes = _ColMajorNested[*shape.element_types]
-    comptime rank = shape.element_types.length
+    comptime ColMajorTypes = _ColMajorNested[*shape.Ts]
+    comptime rank = shape.Ts.length
 
     var strides = Tuple[*ColMajorTypes]()
 
@@ -1372,8 +1370,8 @@ def col_major_nested(
 def col_major(
     idx: ComptimeInt[...],
 ) -> Layout[
-    shape_types=Coord[type_of(idx)].element_types,
-    stride_types=Coord[ComptimeInt[1]].element_types,
+    shape_types=Coord[type_of(idx)].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
 ]:
     """Creates a 1D column-major layout from a compile-time dimension.
 
@@ -1390,8 +1388,8 @@ def col_major(
 def col_major(
     idx: Scalar[...],
 ) -> Layout[
-    shape_types=Coord[type_of(idx)].element_types,
-    stride_types=Coord[ComptimeInt[1]].element_types,
+    shape_types=Coord[type_of(idx)].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
 ]:
     """Creates a 1D column-major layout from a runtime dimension.
 
@@ -1406,7 +1404,7 @@ def col_major(
 
 def zipped_divide[
     LayoutType: TensorLayout, //, tile: Coord
-](layout: LayoutType) -> ZippedDivideLayout[LayoutType, tile.element_types]:
+](layout: LayoutType) -> ZippedDivideLayout[LayoutType, tile.Ts]:
     """Divides a layout into inner (tile) and outer (number-of-tiles) parts.
 
     Given a layout and a tile shape, produces a hierarchical layout where the
@@ -1424,32 +1422,25 @@ def zipped_divide[
         A `ZippedDivideLayout` with inner and outer components.
     """
     var shape = layout.shape_coord()
-    var outer_shape = Coord[
-        *_Divide[LayoutType._shape_types, tile.element_types]
-    ]()
-    var outer_stride = Coord[
-        *_Multiply[LayoutType._stride_types, tile.element_types]
-    ]()
+    var outer_shape = Coord[*_Divide[LayoutType._shape_types, tile.Ts]]()
+    var outer_stride = Coord[*_Multiply[LayoutType._stride_types, tile.Ts]]()
     var inner_shape = tile
     var inner_stride = layout.stride_coord()
 
     comptime for i in range(outer_shape.rank):
         comptime if (
-            outer_shape.element_types[i].is_value
-            and not outer_shape.element_types[i].is_static_value
+            outer_shape.Ts[i].is_value and not outer_shape.Ts[i].is_static_value
         ):
-            outer_shape[i] = rebind[outer_shape.element_types[i]](
-                Scalar[outer_shape.element_types[i].DTYPE](
-                    Int(shape[i]) // Int(tile[i])
-                )
+            outer_shape[i] = rebind[outer_shape.Ts[i]](
+                Scalar[outer_shape.Ts[i].DTYPE](Int(shape[i]) // Int(tile[i]))
             )
 
         comptime if (
-            outer_stride.element_types[i].is_value
-            and not outer_stride.element_types[i].is_static_value
+            outer_stride.Ts[i].is_value
+            and not outer_stride.Ts[i].is_static_value
         ):
-            outer_stride[i] = rebind[outer_stride.element_types[i]](
-                Scalar[outer_stride.element_types[i].DTYPE](
+            outer_stride[i] = rebind[outer_stride.Ts[i]](
+                Scalar[outer_stride.Ts[i].DTYPE](
                     Int(inner_stride[i]) * Int(tile[i])
                 )
             )
@@ -1468,13 +1459,13 @@ comptime ZippedDivideLayout[
         Coord[
             *_Divide[LayoutType._shape_types, tile]
         ],  # outer_shape = shape / tile
-    ].element_types,
+    ].Ts,
     Coord[
         Coord[*LayoutType._stride_types],  # inner_stride = original stride
         Coord[
             *_Multiply[LayoutType._stride_types, tile]
         ],  # outer_stride = stride * tile
-    ].element_types,
+    ].Ts,
 ]
 """Type alias for the result of `zipped_divide`.
 
@@ -1489,7 +1480,7 @@ components. The result is a 2-level hierarchical layout where:
 For fully-static layouts, this can be used directly at the type level:
 
 ```mojo
-comptime result = ZippedDivideLayout[type_of(my_layout), tile.element_types]()
+comptime result = ZippedDivideLayout[type_of(my_layout), tile.Ts]()
 ```
 
 Parameters:
@@ -2389,7 +2380,7 @@ comptime _CoalescedInterleaved[
 
 comptime _HalfSizeDriver[
     N: Int,
-] = TypeList.splat[Trait=CoordLike, count=N // 2, type=ComptimeInt[0]]()
+] = TypeList.splat[Trait=CoordLike, count=N // 2, T=ComptimeInt[0]]()
 """A dummy variadic of size N//2 used to drive even/odd extraction."""
 
 

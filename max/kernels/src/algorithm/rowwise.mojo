@@ -154,7 +154,7 @@ def reduce[
         ctx: The dispatch bundle.
         tile_fn: Per-tile callback; closes over input/output closures.
     """
-    comptime AxisT = type_of(row_coords).element_types[params.axis]
+    comptime AxisT = type_of(row_coords).Ts[params.axis]
     comptime assert not AxisT.is_static_value and AxisT.DTYPE == DType.int, (
         "the reduce axis of `row_coords` must be a dynamic `Int`; convert the"
         " row's coords with `make_dynamic[DType.int]()` first"
@@ -203,7 +203,7 @@ def reduce[
         tile_fn: Per-tile callback; closes over input closures and
             folds each tile into `state`.
     """
-    comptime AxisT = type_of(row_coords).element_types[params.axis]
+    comptime AxisT = type_of(row_coords).Ts[params.axis]
     comptime assert not AxisT.is_static_value and AxisT.DTYPE == DType.int, (
         "the reduce axis of `row_coords` must be a dynamic `Int`; convert the"
         " row's coords with `make_dynamic[DType.int]()` first"

@@ -356,13 +356,13 @@ struct MatmulTileWriter[
         var max_row, max_col = self._calculate_output_bounds()
 
         comptime TMA_BN_regular = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 1
             ].static_value if Self.use_tma_store else Self.WG_BN
         )
 
         comptime TMA_BN_swapAB = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 0
             ].static_value if Self.use_tma_store else Self.WG_BM
         )
@@ -489,8 +489,8 @@ struct MatmulTileWriter[
                             Self.WG_BM * TMA_BN * self.local_thread_idx
                         )
                         comptime tma_smem_layout = row_major[
-                            tma_tile_shape.element_types[0].static_value,
-                            tma_tile_shape.element_types[1].static_value,
+                            tma_tile_shape.Ts[0].static_value,
+                            tma_tile_shape.Ts[1].static_value,
                         ]()
                         var tma_tile = TileTensor[
                             mut=True,
@@ -592,7 +592,7 @@ struct MatmulTileWriter[
         ](Coord(block_row, block_col))
 
         comptime TMA_BN = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 1
             ].static_value if Self.use_tma_store else Self.WG_BN
         )

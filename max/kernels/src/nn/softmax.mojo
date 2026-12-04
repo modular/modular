@@ -703,8 +703,8 @@ def softmax_kernel[
 # TileTensor layout type for 1D row-major tensors with dynamic size,
 # used for sink_weights parameters.
 comptime _SinkWeightsTTLayout = InternalLayout[
-    shape_types=Coord[Int64].element_types,
-    stride_types=Coord[ComptimeInt[1]].element_types,
+    shape_types=Coord[Int64].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
 ]
 
 
@@ -930,7 +930,7 @@ def _softmax_gpu[
                             type_of(input_fn_wrapper),
                             dtype,
                             DType.float32,
-                            type_of(shape).element_types,
+                            type_of(shape).Ts,
                         ]
                         ctx.enqueue_function[partial_kernel](
                             shape,
@@ -951,7 +951,7 @@ def _softmax_gpu[
                             type_of(input_fn_wrapper),
                             dtype,
                             DType.float32,
-                            type_of(shape).element_types,
+                            type_of(shape).Ts,
                             output.LayoutType,
                             output.origin,
                             output.Engine,
@@ -979,7 +979,7 @@ def _softmax_gpu[
                         type_of(input_fn_wrapper),
                         dtype,
                         DType.float32,
-                        type_of(shape).element_types,
+                        type_of(shape).Ts,
                         output.LayoutType,
                         output.origin,
                         output.Engine,
@@ -1013,7 +1013,7 @@ def _softmax_gpu[
             type_of(input_fn_wrapper),
             dtype,
             sink_type,
-            type_of(shape).element_types,
+            type_of(shape).Ts,
             output.LayoutType,
             output.origin,
             output.Engine,

@@ -2987,11 +2987,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             elect_mask,
         )
         if is_leader:
-            comptime q_elems = type_of(q_tma).tile_shape.element_types[
+            comptime q_elems = type_of(q_tma).tile_shape.Ts[
                 0
-            ].static_value * type_of(q_tma).tile_shape.element_types[
-                1
-            ].static_value
+            ].static_value * type_of(q_tma).tile_shape.Ts[1].static_value
             comptime q_tt_layout = tt_row_major[q_elems]()
             var q_smem_tensor = TileTensor[
                 Self.mma_type,
@@ -3111,11 +3109,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 elect_mask,
             )
         if elect_mask != 0:
-            comptime q_elems = type_of(q_tma).tile_shape.element_types[
+            comptime q_elems = type_of(q_tma).tile_shape.Ts[
                 0
-            ].static_value * type_of(q_tma).tile_shape.element_types[
-                1
-            ].static_value
+            ].static_value * type_of(q_tma).tile_shape.Ts[1].static_value
             comptime q_tt_layout = tt_row_major[q_elems]()
             var q_smem_tensor = TileTensor[
                 Self.mma_type,
@@ -5310,11 +5306,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             elect_mask,
         )
         if elect_mask != 0:
-            comptime q_elems = type_of(q_tma).tile_shape.element_types[
+            comptime q_elems = type_of(q_tma).tile_shape.Ts[
                 0
-            ].static_value * type_of(q_tma).tile_shape.element_types[
-                1
-            ].static_value
+            ].static_value * type_of(q_tma).tile_shape.Ts[1].static_value
             comptime q_tt_layout = tt_row_major[q_elems]()
             var q_smem_tensor = TileTensor[
                 Self.mma_type,

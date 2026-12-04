@@ -483,9 +483,7 @@ trait _IndexOrSliceLike(ImplicitlyCopyable):
 
 
 @inline(.nodebug)
-def _count_slice_dims[
-    slices: ParameterList[type=_IndexOrSlice[], ...]
-]() -> Int:
+def _count_slice_dims[slices: ParameterList[T=_IndexOrSlice[], ...]]() -> Int:
     """Returns the number of `ContiguousSlice` (rank-preserving) arguments."""
     var count = 0
     comptime for i in range(slices.length):
@@ -503,7 +501,7 @@ def _count_slice_dims[
 
 @inline(.nodebug)
 def _kept_slice_axis_for_output[
-    slices: ParameterList[type=_IndexOrSlice[], ...], out_axis: Int
+    slices: ParameterList[T=_IndexOrSlice[], ...], out_axis: Int
 ]() -> Int:
     """Maps an output axis to the original axis holding its `ContiguousSlice`.
 
@@ -530,7 +528,7 @@ def _kept_slice_axis_for_output[
 
 @inline(.nodebug)
 def _indexed_extent[
-    slices: ParameterList[type=_IndexOrSlice[], ...],
+    slices: ParameterList[T=_IndexOrSlice[], ...],
     layout: TensorLayout,
     out_axis: Int,
 ]() -> Int:
@@ -543,7 +541,7 @@ def _indexed_extent[
 
 
 comptime _indexed_extent_at[
-    slices: ParameterList[type=_IndexOrSlice[], ...],
+    slices: ParameterList[T=_IndexOrSlice[], ...],
     layout: TensorLayout,
     out_axis: Int,
 ] = _indexed_extent[slices, layout, out_axis]()
@@ -551,7 +549,7 @@ comptime _indexed_extent_at[
 
 @inline(.nodebug)
 def _slice_start[
-    slices: ParameterList[type=_IndexOrSlice[], ...], axis: Int
+    slices: ParameterList[T=_IndexOrSlice[], ...], axis: Int
 ]() -> Int:
     """Returns the first element of `axis` that the view selects: a slice's
     start, or the index a rank-reducing (`Int`) argument fixes the axis to."""
@@ -568,7 +566,7 @@ def _slice_start[
 
 @inline(.nodebug)
 def _slice_storage_offset[
-    slices: ParameterList[type=_IndexOrSlice[], ...], layout: TensorLayout
+    slices: ParameterList[T=_IndexOrSlice[], ...], layout: TensorLayout
 ]() -> Int:
     """Returns the scalar-element offset of the view's first element.
 
@@ -583,7 +581,7 @@ def _slice_storage_offset[
 
 
 comptime _sliced_stride_at[
-    slices: ParameterList[type=_IndexOrSlice[], ...],
+    slices: ParameterList[T=_IndexOrSlice[], ...],
     layout: TensorLayout,
     out_axis: Int,
 ] = layout.static_stride[_kept_slice_axis_for_output[slices, out_axis]()]
@@ -596,14 +594,14 @@ rank-preserving (all-slice) view."""
 
 
 comptime _SlicedOffset[
-    slices: ParameterList[type=_IndexOrSlice[], ...],
+    slices: ParameterList[T=_IndexOrSlice[], ...],
     layout: TensorLayout,
 ] = ComptimeInt[_slice_storage_offset[slices, layout]()]
 """The view's base offset, as a `ComptimeInt` so the engine keeps it static."""
 
 
 comptime _SlicedLayout[
-    slices: ParameterList[type=_IndexOrSlice[], ...],
+    slices: ParameterList[T=_IndexOrSlice[], ...],
     layout: TensorLayout,
 ] = Layout[
     shape_types=_IntToComptimeInt[
@@ -1935,7 +1933,7 @@ struct TileTensor[
 
         comptime for i in range(arg_count):
             Pointer(to=linear_tuple[i]).write(
-                rebind[type_of(linear_tuple).element_types[i]](
+                rebind[type_of(linear_tuple).Ts[i]](
                     Scalar[Self.linear_idx_type](index(items[i]))
                 )
             )
@@ -1980,7 +1978,7 @@ struct TileTensor[
             A SIMD vector containing the loaded elements.
         """
         comptime assert (
-            Self.is_compatible_with[coord.element_types]
+            Self.is_compatible_with[coord.Ts]
             or coord.rank == Self.flat_rank
             or coord.rank == 1
         )
@@ -2016,7 +2014,7 @@ struct TileTensor[
             value: The SIMD vector to store.
         """
         comptime assert (
-            Self.is_compatible_with[coord.element_types]
+            Self.is_compatible_with[coord.Ts]
             or coord.rank == Self.flat_rank
             or coord.rank == 1
         )
@@ -2649,7 +2647,7 @@ struct TileTensor[
     ](self, coordinates: Coord) -> Self.TileResultType[
         _IntToComptimeInt[*tile_sizes],
         linear_idx_type=Self.linear_idx_type,
-        coord_types=coordinates.element_types,
+        coord_types=coordinates.Ts,
     ]:
         """Extract a sub-tile (CuTe `local_tile`). Works on both flat
         and nested parent layouts.
@@ -2730,7 +2728,7 @@ struct TileTensor[
     ) -> Self.TileResultType[
         tile_shape_types,
         linear_idx_type=Self.linear_idx_type,
-        coord_types=coordinates.element_types,
+        coord_types=coordinates.Ts,
     ]:
         """Extract a tile (sub-tensor) with shape specified as a Coord argument.
 
@@ -2779,7 +2777,7 @@ struct TileTensor[
                 stride_types=Self.LayoutType._stride_types,
             ],
         ],
-        DynamicCoord[.int, coordinates.element_types.length],
+        DynamicCoord[.int, coordinates.Ts.length],
         Int,
     ]:
         """Like tile(), but also returns corner coordinates and linear
@@ -2811,7 +2809,7 @@ struct TileTensor[
                 stride_types=stride_layout._shape_types,
             ],
         ],
-        DynamicCoord[.int, coordinates.element_types.length],
+        DynamicCoord[.int, coordinates.Ts.length],
         Int,
     ]:
         """Like tile(), but with explicit static strides. Flat-layout parents
@@ -2960,7 +2958,7 @@ struct TileTensor[
 
         comptime for i in range(Self.rank):
             Pointer(to=coordinates[i]).write(
-                rebind[coordinates.element_types[i]](
+                rebind[coordinates.Ts[i]](
                     Scalar[Self.linear_idx_type](tile_coords[i])
                 )
             )
@@ -3614,8 +3612,8 @@ struct TileTensor[
                 ComptimeInt[
                     Coord[*Self.LayoutType._shape_types].static_product
                 ],
-            ].element_types,
-            stride_types=Coord[ComptimeInt[1]].element_types,
+            ].Ts,
+            stride_types=Coord[ComptimeInt[1]].Ts,
         ],
     ]
     """Type alias for coalesced (flattened to rank-1) tensor types.
@@ -5587,7 +5585,7 @@ False otherwise. For row-major, stride[i] = product(shape[i+1:]).
 
 
 comptime _FlatLeadingLayout[L: TensorLayout] = RowMajorLayout[
-    *Coord[Int64, L._shape_types[L.rank - 1]].element_types
+    *Coord[Int64, L._shape_types[L.rank - 1]].Ts
 ]
 """Layout type after merging leading two dims: (A, B, C) -> (A*B, C).
 
@@ -5604,9 +5602,7 @@ def flatten_leading[
 ](
     tensor: TileTensor[dtype, LayoutType=layout, ...],
 ) -> tensor.ViewType[
-    RowMajorLayout[
-        *Coord[Int64, layout._shape_types[layout.rank - 1]].element_types
-    ]
+    RowMajorLayout[*Coord[Int64, layout._shape_types[layout.rank - 1]].Ts]
 ]:
     """Merge the first two dimensions of a rank-3 TileTensor: (A, B, C) -> (A*B, C).
 
@@ -5631,7 +5627,7 @@ def flatten_leading[
         tensor.layout.shape[1]().value()
     )
     comptime ResultLayout = RowMajorLayout[
-        *Coord[Int64, layout._shape_types[layout.rank - 1]].element_types
+        *Coord[Int64, layout._shape_types[layout.rank - 1]].Ts
     ]
     return rebind[tensor.ViewType[ResultLayout]](
         tensor.reshape(row_major(merged, tensor.layout.shape[2]()))

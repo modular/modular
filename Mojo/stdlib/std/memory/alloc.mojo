@@ -829,15 +829,15 @@ def _alloc_bytes(
 
 @inline(.always)
 def unsafe_alloc[
-    type: AnyType, /
-](count: Int, *, alignment: Int = align_of[type]()) -> Pointer[
-    type, MutUntrackedOrigin
+    T: AnyType, /
+](count: Int, *, alignment: Int = align_of[T]()) -> Pointer[
+    T, MutUntrackedOrigin
 ]:
-    """Allocates contiguous storage for `count` elements of `type` with
+    """Allocates contiguous storage for `count` elements of `T` with
     alignment `alignment`.
 
     Parameters:
-        type: The type of the elements to allocate storage for.
+        T: The type of the elements to allocate storage for.
 
     Args:
         count: Number of elements to allocate.
@@ -847,7 +847,7 @@ def unsafe_alloc[
         A pointer to the newly allocated uninitialized array.
 
     Constraints:
-        `count` must be positive and `size_of[type]()` must be > 0.
+        `count` must be positive and `size_of[T]()` must be > 0.
 
     Safety:
 
@@ -868,8 +868,8 @@ def unsafe_alloc[
     ptr.unsafe_free()
     ```
     """
-    comptime size_of_t = size_of[type]()
-    comptime type_name = reflect[type].name()
+    comptime size_of_t = size_of[T]()
+    comptime type_name = reflect[T].name()
     debug_assert(
         count >= 0,
         "alloc[",
@@ -877,7 +877,7 @@ def unsafe_alloc[
         "]() count must be non-negative: ",
         Int(count),
     )
-    var pointer = _malloc[type](size_of_t * count, alignment=alignment)
+    var pointer = _malloc[T](size_of_t * count, alignment=alignment)
     if unlikely(not pointer):
         abort("alloc failed: returned a null pointer")
     return pointer.unsafe_value()

@@ -53,29 +53,29 @@ def unsafe_stack_allocation[
 
 comptime _StackAllocationPluginHookFnType[address_space: AddressSpace] = def[
     count: Int,
-    type: AnyType,
+    T: AnyType,
     /,
     name: Optional[StaticString],
     alignment: Int,
-]() thin -> Pointer[type, MutUntrackedOrigin, address_space=address_space]
+]() thin -> Pointer[T, MutUntrackedOrigin, address_space=address_space]
 """Plugin-hook signature for `PluginHooks.stack_allocation_fn`; keep in sync with `unsafe_stack_allocation`."""
 
 
 @inline(.always)
 def unsafe_stack_allocation[
     count: Int,
-    type: AnyType,
+    T: AnyType,
     /,
     name: Optional[StaticString] = None,
-    alignment: Int = align_of[type](),
+    alignment: Int = align_of[T](),
     address_space: AddressSpace = .generic,
-]() -> Pointer[type, MutUntrackedOrigin, address_space=address_space]:
+]() -> Pointer[T, MutUntrackedOrigin, address_space=address_space]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.
 
     Parameters:
         count: Number of elements to allocate memory for.
-        type: The data type of each element.
+        T: The data type of each element.
         name: The name of the global variable (only honored in certain cases).
         alignment: Address alignment of the allocated data.
         address_space: The address space of the pointer.
@@ -97,7 +97,7 @@ def unsafe_stack_allocation[
                         count=count.__mlir_index__(),
                         memoryType=__mlir_attr.`#pop.global_alloc_addr_space<gpu_shared>`,
                         _type=Pointer[
-                            type,
+                            T,
                             MutUntrackedOrigin,
                             address_space=address_space,
                         ]._mlir_type,
@@ -113,7 +113,7 @@ def unsafe_stack_allocation[
                         name=_get_kgen_string[global_name](),
                         count=count.__mlir_index__(),
                         _type=Pointer[
-                            type,
+                            T,
                             MutUntrackedOrigin,
                             address_space=address_space,
                         ]._mlir_type,
@@ -127,13 +127,13 @@ def unsafe_stack_allocation[
             case .local:
                 var generic_ptr = __mlir_op.`pop.stack_allocation`[
                     count=count.__mlir_index__(),
-                    _type=Pointer[type, MutUntrackedOrigin]._mlir_type,
+                    _type=Pointer[T, MutUntrackedOrigin]._mlir_type,
                     alignment=alignment.__mlir_index__(),
                 ]()
                 return {
                     _mlir_value = __mlir_op.`pop.pointer.bitcast`[
                         _type=Pointer[
-                            type,
+                            T,
                             MutUntrackedOrigin,
                             address_space=address_space,
                         ]._mlir_type
@@ -143,14 +143,14 @@ def unsafe_stack_allocation[
                 pass
 
     elif case .some(hook) = CurrentPlugin.stack_allocation_fn[address_space]:
-        return hook[count, type, name=name, alignment=alignment]()
+        return hook[count, T, name=name, alignment=alignment]()
 
     # Perform a stack allocation of the requested size, alignment, and type.
     return {
         _mlir_value = __mlir_op.`pop.stack_allocation`[
             count=count.__mlir_index__(),
             _type=Pointer[
-                type, MutUntrackedOrigin, address_space=address_space
+                T, MutUntrackedOrigin, address_space=address_space
             ]._mlir_type,
             alignment=alignment.__mlir_index__(),
         ]()
@@ -189,18 +189,18 @@ def stack_allocation[
 @inline(.always)
 def stack_allocation[
     count: Int,
-    type: AnyType,
+    T: AnyType,
     /,
     name: Optional[StaticString] = None,
-    alignment: Int = align_of[type](),
+    alignment: Int = align_of[T](),
     address_space: AddressSpace = .generic,
-]() -> Pointer[type, MutUntrackedOrigin, address_space=address_space]:
+]() -> Pointer[T, MutUntrackedOrigin, address_space=address_space]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.
 
     Parameters:
         count: Number of elements to allocate memory for.
-        type: The data type of each element.
+        T: The data type of each element.
         name: The name of the global variable (only honored in certain cases).
         alignment: Address alignment of the allocated data.
         address_space: The address space of the pointer.
@@ -211,7 +211,7 @@ def stack_allocation[
 
     return unsafe_stack_allocation[
         count,
-        type,
+        T,
         name=name,
         alignment=alignment,
         address_space=address_space,

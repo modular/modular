@@ -52,8 +52,8 @@ def test_tma_load_kernel[
     ],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     comptime __tile_layout = row_major[tileM, tileN]()
@@ -100,8 +100,8 @@ def test_tma_multiple_loads_kernel[
     ],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     comptime N = layout.static_shape[1]
@@ -173,10 +173,10 @@ def test_tma_load_row_major[
     ctx.synchronize()
 
     comptime __tileM = Int(
-        type_of(tma_tensor).tile_shape.element_types[0].static_value.value()
+        type_of(tma_tensor).tile_shape.Ts[0].static_value.value()
     )
     comptime __tileN = Int(
-        type_of(tma_tensor).tile_shape.element_types[1].static_value.value()
+        type_of(tma_tensor).tile_shape.Ts[1].static_value.value()
     )
     comptime __thread_layout = row_major[__tileM, __tileN]()
     comptime if load_along_last_dim:
@@ -337,10 +337,10 @@ def test_tma_async_store[
     ctx.synchronize()
 
     comptime __tileM = Int(
-        type_of(tma_tensor).tile_shape.element_types[0].static_value.value()
+        type_of(tma_tensor).tile_shape.Ts[0].static_value.value()
     )
     comptime __tileN = Int(
-        type_of(tma_tensor).tile_shape.element_types[1].static_value.value()
+        type_of(tma_tensor).tile_shape.Ts[1].static_value.value()
     )
     comptime __thread_layout = row_major[__tileM, __tileN]()
     comptime if load_along_last_dim:
@@ -524,16 +524,16 @@ def test_tma_load_two_buffers_row_major[
     ctx.synchronize()
 
     comptime __a_tileM = Int(
-        type_of(a_tma_tensor).tile_shape.element_types[0].static_value.value()
+        type_of(a_tma_tensor).tile_shape.Ts[0].static_value.value()
     )
     comptime __a_tileN = Int(
-        type_of(a_tma_tensor).tile_shape.element_types[1].static_value.value()
+        type_of(a_tma_tensor).tile_shape.Ts[1].static_value.value()
     )
     comptime __b_tileM = Int(
-        type_of(b_tma_tensor).tile_shape.element_types[0].static_value.value()
+        type_of(b_tma_tensor).tile_shape.Ts[0].static_value.value()
     )
     comptime __b_tileN = Int(
-        type_of(b_tma_tensor).tile_shape.element_types[1].static_value.value()
+        type_of(b_tma_tensor).tile_shape.Ts[1].static_value.value()
     )
     comptime kernel = test_tma_loads_two_buffers_kernel[
         type_of(a_tma_tensor).dtype,

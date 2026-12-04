@@ -581,10 +581,10 @@ def test_bicubic_kernel[
 
     ctx.enqueue_copy(input_dev, input_host_ptr)
 
-    comptime N = output_dim.element_types[0].static_value
-    comptime C = output_dim.element_types[1].static_value
-    comptime H = output_dim.element_types[2].static_value
-    comptime W = output_dim.element_types[3].static_value
+    comptime N = output_dim.Ts[0].static_value
+    comptime C = output_dim.Ts[1].static_value
+    comptime H = output_dim.Ts[2].static_value
+    comptime W = output_dim.Ts[3].static_value
 
     resize_bicubic(output_dev_nd, input_dev_nd, ctx)
 

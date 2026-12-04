@@ -148,7 +148,7 @@ def assert_no_nan_inf[
 struct _KVCacheTestTensor[dtype: DType, rank: Int](Copyable):
     comptime tensor_type = TileTensor[
         Self.dtype,
-        RowMajorLayout[*DynamicCoord[.int64, Self.rank].element_types],
+        RowMajorLayout[*DynamicCoord[.int64, Self.rank].Ts],
         ImmAnyOrigin,
     ]
     comptime tile_tensor_type = Self.tensor_type

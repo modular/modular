@@ -228,13 +228,11 @@ def depth512_load[
     # ---- TileTensor types for TMA destinations ------------------------------
     # TMA only uses .ptr — flat row_major TileTensor is sufficient.
 
-    comptime q_elems = type_of(q_tma_op).tile_shape.element_types[
+    comptime q_elems = type_of(q_tma_op).tile_shape.Ts[
         0
-    ].static_value * type_of(q_tma_op).tile_shape.element_types[
-        1
-    ].static_value * type_of(
+    ].static_value * type_of(q_tma_op).tile_shape.Ts[1].static_value * type_of(
         q_tma_op
-    ).tile_shape.element_types[
+    ).tile_shape.Ts[
         2
     ].static_value
     comptime QType = TileTensor[

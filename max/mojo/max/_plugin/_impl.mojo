@@ -62,7 +62,7 @@ comptime _BUILTIN_MAX_PLUGINS = PluginSelector[
 ]
 
 comptime _payload_plugin[target: CompilationTarget]: MaxPlugin = (
-    target._first_conforming_plugin[MaxPlugin, default=_NoMaxPlugin]
+    target._first_conforming_plugin[MaxPlugin, Default=_NoMaxPlugin]
 )
 """The MAX plugin named in `target`'s payload, or `_NoMaxPlugin`."""
 

@@ -3067,12 +3067,10 @@ def pack_filter_shape[
 
     # TODO: extend to 1D/3D.
     comptime WO = (
-        output_shape.element_types[2].static_value if filter.flat_rank
+        output_shape.Ts[2].static_value if filter.flat_rank
         == 4 else UNKNOWN_VALUE
     )
-    comptime F_NHWC = output_shape.element_types[
-        filter.flat_rank - 1
-    ].static_value
+    comptime F_NHWC = output_shape.Ts[filter.flat_rank - 1].static_value
     comptime micro_kernel_shape = get_micro_kernel_shape[
         filter.flat_rank - 2,
         WO,

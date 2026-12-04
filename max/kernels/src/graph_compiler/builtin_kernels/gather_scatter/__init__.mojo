@@ -1938,10 +1938,10 @@ struct Split:
             comptime assert Outs[i].dtype == dtype, "unexpected output dtype"
             comptime assert Outs[i].rank == rank, "unexpected output rank"
 
-        comptime shape_types = DynamicCoord[.int64, rank].element_types
+        comptime shape_types = DynamicCoord[.int64, rank].Ts
         # Use Scalar for strides as well since make_dynamic produces all
         # runtime strides.
-        comptime stride_types = DynamicCoord[.int64, rank].element_types
+        comptime stride_types = DynamicCoord[.int64, rank].Ts
 
         check_axis_in_range[rank](axis)
 
@@ -1959,7 +1959,7 @@ struct Split:
         comptime for i in range(len(Outs)):
             comptime assert conforms_to(type_of(output[i]), TileTensorable)
             var output_tt = output[i].to_tile_tensor[dtype]()
-            output_bufs[i] = rebind[output_bufs.element_type](
+            output_bufs[i] = rebind[output_bufs.T](
                 TileTensor(
                     output_tt.unsafe_ptr(),
                     output_tt.layout.make_dynamic[.int64](),

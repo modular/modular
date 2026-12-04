@@ -654,6 +654,11 @@ This version is still a work in progress.
   - `if s.find(x):` is now `True` only when `x` is found. Before, it was
     `True` when `x` was missing and `False` when `x` was at offset 0.
 
+- Type parameters in the standard library now use `PascalCase` names, such
+  as `T`, `Ts`, and `ReturnType`. Code that passes one by keyword must use
+  the new name, for example `rebind[DestType=Int](x)` instead of
+  `rebind[dest_type=Int](x)`.
+
 ### Interior origins
 
 More standard library APIs now return references, pointers, spans, and

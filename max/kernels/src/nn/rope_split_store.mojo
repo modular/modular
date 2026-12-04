@@ -451,7 +451,7 @@ def _rope_split_store_ragged_with_position_ids[
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,
     PositionIdsLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
+        *Coord[Int64, Int64].Ts
     ],
 ](
     qkv: TileTensor[mut=False, dtype, ...],
@@ -531,7 +531,7 @@ def rope_split_store_paged_ragged_with_position_ids[
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,
     PositionIdsLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
+        *Coord[Int64, Int64].Ts
     ],
 ](
     qkv: TileTensor[mut=False, dtype, ...],

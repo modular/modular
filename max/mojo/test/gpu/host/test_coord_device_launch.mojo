@@ -94,7 +94,7 @@ def _check_bare_coord_arg(c: Coord, expected: List[Int]) raises:
     with DeviceContext() as ctx:
         var out_dev = ctx.enqueue_create_buffer[.int64](rank + 1)
         out_dev.enqueue_fill(-1)
-        ctx.enqueue_function[_read_back_coord_kernel[type_of(c).element_types]](
+        ctx.enqueue_function[_read_back_coord_kernel[type_of(c).Ts]](
             c, Int64(_TAG), out_dev.unsafe_ptr(), grid_dim=1, block_dim=1
         )
         var out_host = ctx.enqueue_create_host_buffer[.int64](rank + 1)

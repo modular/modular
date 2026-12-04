@@ -154,8 +154,8 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
@@ -486,8 +486,8 @@ def kernel_7[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle
@@ -508,8 +508,8 @@ def kernel_7[
         num_pipeline_stages,
     ]
     comptime c_stage_layout = row_major[
-        output_tile_shape.element_types[0].static_value,
-        output_tile_shape.element_types[1].static_value,
+        output_tile_shape.Ts[0].static_value,
+        output_tile_shape.Ts[1].static_value,
     ]()
     comptime CTileArray = SMemTileArray[
         c_type,
@@ -530,11 +530,9 @@ def kernel_7[
 
     comptime a_smem_size = BM * BK
     comptime b_smem_size = BN * BK
-    comptime c_smem_size = output_tile_shape.element_types[
+    comptime c_smem_size = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
-        1
-    ].static_value * num_output_stages
+    ].static_value * output_tile_shape.Ts[1].static_value * num_output_stages
 
     var a_smem_base = base_ptr_smem  # need space for 4096 (64 x 64) elements by 2 bytes or 8192 total, which is 0x2000
     var b_smem_base = (
@@ -782,9 +780,9 @@ def blackwell_kernel_7[
     ]() + BN * BK * size_of[b_type]()
     # Support double-buffer for output stages.
     comptime num_output_stages = 2
-    comptime C_smem = output_tile_shape.element_types[
+    comptime C_smem = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
+    ].static_value * output_tile_shape.Ts[
         1
     ].static_value * num_output_stages * size_of[
         c_type

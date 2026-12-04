@@ -1549,14 +1549,14 @@ def _mha_sm90[
                     ComptimeInt[num_m_mmas],
                 ],
                 Coord[ComptimeInt[p_frag_cols], ComptimeInt[num_n_mmas]],
-            ].element_types,
+            ].Ts,
             Coord[
                 Coord[ComptimeInt[frag_simdwidth], ComptimeInt[p_frag_size]],
                 Coord[
                     ComptimeInt[num_row_blocks_per_mma * frag_simdwidth],
                     ComptimeInt[num_m_mmas * p_frag_size],
                 ],
-            ].element_types,
+            ].Ts,
         ]
         comptime _OVecTTLayout = TTLayout[
             Coord[
@@ -1565,14 +1565,14 @@ def _mha_sm90[
                     ComptimeInt[num_m_mmas],
                 ],
                 Coord[ComptimeInt[o_frag_cols], ComptimeInt[num_n_mmas]],
-            ].element_types,
+            ].Ts,
             Coord[
                 Coord[ComptimeInt[frag_simdwidth], ComptimeInt[o_frag_size]],
                 Coord[
                     ComptimeInt[num_row_blocks_per_mma * frag_simdwidth],
                     ComptimeInt[num_m_mmas * o_frag_size],
                 ],
-            ].element_types,
+            ].Ts,
         ]
         comptime VecPType = TileTensor[
             accum_type,

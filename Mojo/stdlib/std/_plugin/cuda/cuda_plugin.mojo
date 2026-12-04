@@ -91,8 +91,8 @@ def _debug_assert_emit[
 
 @inline(.always)
 def _printf_emit[
-    fmt: StaticString, *types: AnyType
-](*args: *types, file: RawFileDescriptor):
+    fmt: StaticString, *Ts: AnyType
+](*args: *Ts, file: RawFileDescriptor):
     """Formats `args` into `fmt` with device `printf`.
 
     Device `printf` has a single output stream, so `file` is ignored.
@@ -176,9 +176,9 @@ struct CUDAPluginHooks[target: CompilationTarget](PluginHooks):
 
     comptime _handles_debug_assert: Bool = True
 
-    comptime printf_emit_fn[fmt: StaticString, *types: AnyType]: OptionalReg[
-        _PrintfEmitPluginHookFnType[*types]
-    ] = _printf_emit[fmt, *types]
+    comptime printf_emit_fn[fmt: StaticString, *Ts: AnyType]: OptionalReg[
+        _PrintfEmitPluginHookFnType[*Ts]
+    ] = _printf_emit[fmt, *Ts]
 
     comptime unary_math_fn[
         op: _UnaryMathOp, dtype: DType, width: Int

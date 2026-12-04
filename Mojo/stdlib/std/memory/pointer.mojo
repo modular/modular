@@ -71,12 +71,12 @@ def _default_invariant[mut: Bool]() -> Bool:
 
 
 @__transparent_wrapper
-struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .generic](
+struct _Null[T: AnyType = NoneType, address_space: AddressSpace = .generic](
     Defaultable, Intable, TrivialRegisterPassable
 ):
     comptime _mlir_type = __mlir_type[
         `!kgen.pointer<`,
-        Self.type,
+        Self.T,
         `, `,
         Self.address_space._value._mlir_value,
         `>`,
@@ -95,7 +95,7 @@ struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .generic](
 
 @__transparent_wrapper
 struct _PointerNicheStorage[
-    type: AnyType,
+    T: AnyType,
     address_space: AddressSpace,
 ](NicheStorageTraits):
     """Custom niche backing for `Pointer` that lowers directly to
@@ -103,7 +103,7 @@ struct _PointerNicheStorage[
 
     comptime _mlir_type = __mlir_type[
         `!kgen.pointer<`,
-        Self.type,
+        Self.T,
         `, `,
         Self.address_space._value._mlir_value,
         `>`,
@@ -113,7 +113,7 @@ struct _PointerNicheStorage[
 
     @inline(.always)
     def __init__(out self):
-        self.address = _Null[Self.type, Self.address_space]().address
+        self.address = _Null[Self.T, Self.address_space]().address
 
     @inline(.always)
     def as_uninit[
@@ -268,18 +268,18 @@ Parameters:
 @doc_hidden
 def unsafe_cast[
     from_mut: Bool,
-    from_type: AnyType,
+    FromType: AnyType,
     from_origin: Origin[mut=from_mut],
     from_address_space: AddressSpace,
     mut: Bool = from_mut,
     //,
     *,
-    Type: AnyType = from_type,
+    Type: AnyType = FromType,
     origin: Origin[mut=mut] = from_origin,
     address_space: AddressSpace = from_address_space,
 ](
     pointer: Optional[
-        Pointer[from_type, from_origin, address_space=from_address_space]
+        Pointer[FromType, from_origin, address_space=from_address_space]
     ],
     out result: Optional[Pointer[Type, origin, address_space=address_space]],
 ):
@@ -290,18 +290,18 @@ def unsafe_cast[
 @doc_hidden
 def unsafe_cast[
     from_mut: Bool,
-    from_type: AnyType,
+    FromType: AnyType,
     from_origin: Origin[mut=from_mut],
     from_address_space: AddressSpace,
     mut: Bool = from_mut,
     //,
     *,
-    Type: AnyType = from_type,
+    Type: AnyType = FromType,
     origin: Origin[mut=mut] = from_origin,
     address_space: AddressSpace = from_address_space,
 ](
     pointer: OptionalReg[
-        Pointer[from_type, from_origin, address_space=from_address_space]
+        Pointer[FromType, from_origin, address_space=from_address_space]
     ],
     out result: OptionalReg[Pointer[Type, origin, address_space=address_space]],
 ):

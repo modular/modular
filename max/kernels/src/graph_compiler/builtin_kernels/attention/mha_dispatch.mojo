@@ -60,7 +60,7 @@ def _execute_mha_ragged_paged_scalar_args[
     mask_str: StaticString,
     sink: Bool = False,
     local_window_size: Int = -1,
-    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].element_types],
+    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
     v_head_dim: Int = -1,

@@ -382,11 +382,11 @@ def _compute_kv_cache_dynamic_shape_strides[
             comptime out_index = _kv_cache_out_slot[
                 drop_list, kv_cache_rank, blocks.flat_rank, i
             ]()
-            kv_cache_shape[out_index] = rebind[
-                kv_cache_shape.element_types[out_index]
-            ](Int64(dim))
+            kv_cache_shape[out_index] = rebind[kv_cache_shape.Ts[out_index]](
+                Int64(dim)
+            )
             kv_cache_strides[out_index] = rebind[
-                kv_cache_strides.element_types[out_index]
+                kv_cache_strides.Ts[out_index]
             ](Int64(stride))
             comptime if out_index == 0:
                 packed_page_stride = stride
@@ -408,9 +408,7 @@ def _compute_kv_cache_dynamic_shape_strides[
             page_stride >= packed_page_stride,
             "page_stride below the packed distance would overlap pages",
         )
-        kv_cache_strides[0] = rebind[kv_cache_strides.element_types[0]](
-            Int64(page_stride)
-        )
+        kv_cache_strides[0] = rebind[kv_cache_strides.Ts[0]](Int64(page_stride))
 
     return (kv_cache_shape, kv_cache_strides)
 
@@ -446,14 +444,10 @@ def _make_cache_tt[
     var shape_c = Coord[*ConcLayout.shape_types]()
     var stride_c = Coord[*ConcLayout.stride_types]()
     comptime for i in range(rank):
-        comptime if not shape_c.element_types[i].is_static_value:
-            shape_c[i] = rebind[shape_c.element_types[i]](
-                rebind[Int64](shape[i])
-            )
-        comptime if not stride_c.element_types[i].is_static_value:
-            stride_c[i] = rebind[stride_c.element_types[i]](
-                rebind[Int64](strides[i])
-            )
+        comptime if not shape_c.Ts[i].is_static_value:
+            shape_c[i] = rebind[shape_c.Ts[i]](rebind[Int64](shape[i]))
+        comptime if not stride_c.Ts[i].is_static_value:
+            stride_c[i] = rebind[stride_c.Ts[i]](rebind[Int64](strides[i]))
     return TileTensor[dtype, ConcLayout, ptr.origin, Engine=Engine](
         ptr=ptr, layout=ConcLayout(shape_c, stride_c)
     )
@@ -498,8 +492,8 @@ def _as_cache_tt[
                 Int(stride) == ResultLayout.static_stride[i],
                 "tensor stride does not match the cache's static stride",
             )
-        shape[i] = rebind[shape.element_types[i]](dim)
-        strides[i] = rebind[strides.element_types[i]](stride)
+        shape[i] = rebind[shape.Ts[i]](dim)
+        strides[i] = rebind[strides.Ts[i]](stride)
 
     return _make_cache_tt[tt.dtype, ResultLayout, rank, Engine=Engine](
         tt.ptr, shape, strides
@@ -583,13 +577,13 @@ struct KVCacheStaticParams(Equatable, TrivialRegisterPassable):
 # bypassing the typed-layout alias chain where the compiler can't
 # simplify TypeList[_Flattened[...]].length to 1.
 comptime _1d_tt_layout = InternalLayout[
-    shape_types=Coord[Int64].element_types,
-    stride_types=Coord[ComptimeInt[1]].element_types,
+    shape_types=Coord[Int64].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
 ]
 
 comptime _2d_row_major_tt_layout = InternalLayout[
-    shape_types=Coord[Int64, Int64].element_types,
-    stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+    shape_types=Coord[Int64, Int64].Ts,
+    stride_types=Coord[Int64, ComptimeInt[1]].Ts,
 ]
 
 
@@ -912,9 +906,9 @@ struct PagedRowIndices[
         `expect_bytes` to the full (non-partial) byte count, since every
         `pages_per_iter * num_depth_chunks` TMA arrives at the mbar.
         """
-        comptime swizzle_gran = desc_shape.element_types[2].static_value
+        comptime swizzle_gran = desc_shape.Ts[2].static_value
         comptime num_depth_chunks = ceildiv(
-            tile_shape.element_types[2].static_value, swizzle_gran
+            tile_shape.Ts[2].static_value, swizzle_gran
         )
 
         comptime tile_rows = (
@@ -934,9 +928,7 @@ struct PagedRowIndices[
         # transaction count underflows into the next phase, and the consumer's
         # ring accounting desyncs into a hang (SM100 FA4 Layout-E, where the V
         # box row source is a reduction chunk rather than the whole tile).
-        comptime assert (
-            tile_shape.element_types[0].static_value == tma_per_issue_rows
-        ), (
+        comptime assert tile_shape.Ts[0].static_value == tma_per_issue_rows, (
             "kv TMA descriptor box rows must equal the issue-site per-issue"
             " rows; a descriptor whose box was not split by page_size was"
             " paired with a page-split issue loop"
@@ -2092,13 +2084,13 @@ struct ContinuousBatchingKVCache[
             Int64,
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.kv_params.head_size],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             ComptimeInt[Self.kv_params.num_heads * Self.kv_params.head_size],
             ComptimeInt[Self.kv_params.head_size],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime blocks_tt_type = TileTensor[
         Self.dtype,
@@ -2859,13 +2851,13 @@ struct PagedKVCache[
             ComptimeInt[Self.page_size],
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.kv_params.head_size],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             ComptimeInt[Self.kv_params.num_heads * Self.kv_params.head_size],
             ComptimeInt[Self.kv_params.head_size],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime blocks_tt_type = TileTensor[
         Self.dtype,
@@ -2927,13 +2919,13 @@ struct PagedKVCache[
             ComptimeInt[Self.page_size],
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.head_dim_granularity],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             ComptimeInt[Self.kv_params.num_heads * Self.head_dim_granularity],
             ComptimeInt[Self.head_dim_granularity],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime scales_tt_type = TileTensor[
         Self.scale_dtype,
@@ -4310,7 +4302,7 @@ struct ContinuousBatchingKVCacheCollection[
             Int64,
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.kv_params.head_size],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             Int64,
@@ -4318,7 +4310,7 @@ struct ContinuousBatchingKVCacheCollection[
             ComptimeInt[Self.kv_params.num_heads * Self.kv_params.head_size],
             ComptimeInt[Self.kv_params.head_size],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime blocks_tt_type = TileTensor[
         Self.dtype, Self.blocks_tt_layout, Self.blocks_origin
@@ -4533,7 +4525,7 @@ struct PagedKVCacheCollection[
             ComptimeInt[Self.page_size],
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.kv_params.head_size],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             Int64,
@@ -4545,7 +4537,7 @@ struct PagedKVCacheCollection[
             ComptimeInt[Self.kv_params.num_heads * Self.kv_params.head_size],
             ComptimeInt[Self.kv_params.head_size],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime blocks_tt_type = TileTensor[
         Self.dtype, Self.blocks_tt_layout, Self.blocks_origin
@@ -4567,7 +4559,7 @@ struct PagedKVCacheCollection[
             ComptimeInt[Self.page_size],
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.head_dim_granularity],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             Int64,
@@ -4579,7 +4571,7 @@ struct PagedKVCacheCollection[
             ComptimeInt[Self.kv_params.num_heads * Self.head_dim_granularity],
             ComptimeInt[Self.head_dim_granularity],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime scales_tt_type = TileTensor[
         Self.scale_dtype, Self.scales_tt_layout, Self.scales_origin

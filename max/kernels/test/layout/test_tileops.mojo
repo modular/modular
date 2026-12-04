@@ -177,7 +177,7 @@ def test_load_swizzled_tile() raises:
 
 
 comptime Row1 = Swizzled8x32._NestedTileLayout[
-    Coord[ComptimeInt[1], ComptimeInt[32]].element_types
+    Coord[ComptimeInt[1], ComptimeInt[32]].Ts
 ]
 """Row 1 of `Swizzled8x32`: its XOR base is the row's swizzle, 32 ^ 4 = 36."""
 

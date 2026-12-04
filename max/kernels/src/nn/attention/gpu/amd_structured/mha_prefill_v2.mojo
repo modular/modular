@@ -414,8 +414,8 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     # plane. Layout VALUES are constructed at the call site because the
     # `seq_len` / `num_keys` dim is runtime.
     comptime _QPerHeadLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.DEPTH]].element_types,
-        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].element_types,
+        Coord[Int32, ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].Ts,
     ]
     # Per-tile K/V layout (valid_rows x DEPTH) used by the DMA loaders.
     # `dim[0]` is a RUNTIME row count (Int32): KV_BLOCK for a full tile,
@@ -427,8 +427,8 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     # stride matches `_KV_ROW_STRIDE` (NUM_KV_HEADS * DEPTH); strides and
     # DEPTH stay comptime so only the per-tile row count costs a register.
     comptime _KvPerTileLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.DEPTH]].element_types,
-        Coord[ComptimeInt[Self._KV_ROW_STRIDE], ComptimeInt[1]].element_types,
+        Coord[Int32, ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self._KV_ROW_STRIDE], ComptimeInt[1]].Ts,
     ]
     # IGLP `sched_group` IDs — one per scheduling-distinct cluster. The
     # numbers must be unique within the kernel; names document which

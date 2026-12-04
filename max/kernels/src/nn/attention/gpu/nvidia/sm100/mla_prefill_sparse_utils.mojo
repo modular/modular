@@ -615,7 +615,7 @@ struct MLAPrefillSparseCommon[
                     # multiple of 8, asserted below) lands rows
                     # [0, num_q_heads) at the same swizzled positions a 64-row
                     # box would; the untouched rows stay zeroed above.
-                    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.element_types[
+                    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.Ts[
                         2
                     ].static_value
                     comptime NUM_Q_DEPTH_TILES = (

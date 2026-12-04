@@ -39,7 +39,7 @@ def _unsafe_str_to_coord[
 
         comptime for pos in range(str_len):
             result = result * 10 + (Int(sub_string.as_bytes()[pos]) - ord("0"))
-        coord[i] = rebind[coord.element_types[i]](Int64(result))
+        coord[i] = rebind[coord.Ts[i]](Int64(result))
 
     return coord
 
@@ -80,7 +80,7 @@ def _set_dim_at(mut shape: Coord, axis: Int, dim: Int):
     """
     comptime assert shape.is_flat, "`shape` must be flat"
     comptime for i in range(shape.rank):
-        comptime ElemT = type_of(shape).element_types[i]
+        comptime ElemT = type_of(shape).Ts[i]
         comptime assert (
             not ElemT.is_static_value
         ), "every element of `shape` must be dynamic"

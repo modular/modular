@@ -60,8 +60,8 @@ def _print_emit[
 
 @inline(.always)
 def _printf_emit[
-    fmt: StaticString, *types: AnyType
-](*args: *types, file: RawFileDescriptor):
+    fmt: StaticString, *Ts: AnyType
+](*args: *Ts, file: RawFileDescriptor):
     """Writes `_printf` output from an AMD kernel through the hostcall
     fprintf service.
 
@@ -100,7 +100,7 @@ def _printf_emit[
             return UInt64(rebind[UInt](value))
         return 0
 
-    comptime args_len = types.length
+    comptime args_len = Ts.length
 
     var message = printf_begin()
     # `get_static_string` guarantees a trailing nul in static memory (just
@@ -238,9 +238,9 @@ struct HIPPluginHooks[target: CompilationTarget](PluginHooks):
 
     comptime _handles_debug_assert: Bool = True
 
-    comptime printf_emit_fn[fmt: StaticString, *types: AnyType]: OptionalReg[
-        _PrintfEmitPluginHookFnType[*types]
-    ] = _printf_emit[fmt, *types]
+    comptime printf_emit_fn[fmt: StaticString, *Ts: AnyType]: OptionalReg[
+        _PrintfEmitPluginHookFnType[*Ts]
+    ] = _printf_emit[fmt, *Ts]
 
     comptime unary_math_fn[
         op: _UnaryMathOp, dtype: DType, width: Int

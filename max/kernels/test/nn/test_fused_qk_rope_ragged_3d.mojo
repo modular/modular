@@ -256,7 +256,7 @@ def test_fused_qk_rope[
     fused_qk_rope_ragged[
         kv_collection.CacheType,
         interleaved=False,
-        mrope_types=mrope_section.element_types,
+        mrope_types=mrope_section.Ts,
         mrope_section=mrope_section,
     ](
         q_proj=q,

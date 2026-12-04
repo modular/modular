@@ -132,8 +132,8 @@ comptime _SharedMemTT[
 # TileTensor type alias for 1D row-major tensors with dynamic size, used for
 # kv_input_row_offsets and sink_weights dispatch params.
 comptime _1d_row_major_tt_layout = InternalLayout[
-    shape_types=Coord[Int64].element_types,
-    stride_types=Coord[ComptimeInt[1]].element_types,
+    shape_types=Coord[Int64].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
 ]
 comptime ImmutTileTensor1D[
     dtype: DType, *, Engine: TensorEngine = DefaultEngine[element_width=1]
@@ -279,12 +279,8 @@ struct MHAPosition[
 
     comptime q_stride: Int = Self.depth if Self.decoding else Self.depth * Self.q_num_heads
     comptime q_output_gmem_layout = InternalLayout[
-        shape_types=Coord[
-            ComptimeInt[Self.BM], ComptimeInt[Self.depth]
-        ].element_types,
-        stride_types=Coord[
-            ComptimeInt[Self.q_stride], ComptimeInt[1]
-        ].element_types,
+        shape_types=Coord[ComptimeInt[Self.BM], ComptimeInt[Self.depth]].Ts,
+        stride_types=Coord[ComptimeInt[Self.q_stride], ComptimeInt[1]].Ts,
     ]
     comptime num_q_heads_per_thread: Int = min(
         2, ceildiv(Self.group, 8)
@@ -738,7 +734,7 @@ def q_smem_shape_prefill[
         num_qk_stages: Number of pipeline stages used to split the Q
             shared-memory tile along the depth dimension (defaults to 1).
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def q_smem_shape_fused[
@@ -782,7 +778,7 @@ def q_smem_shape_fused[
         num_qk_stages: Number of pipeline stages used to split the Q
             shared-memory tile along the depth dimension (defaults to 1).
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def q_gmem_shape_prefill[
@@ -803,7 +799,7 @@ def q_gmem_shape_prefill[
         q_num_heads: Number of query attention heads.
         depth: Head dimension of the attention layer, in elements.
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def q_gmem_shape_fused[
@@ -828,7 +824,7 @@ def q_gmem_shape_fused[
         q_num_heads: Number of query attention heads.
         depth: Head dimension of the attention layer, in elements.
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 comptime QTMATilePrefill[

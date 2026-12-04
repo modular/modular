@@ -316,7 +316,7 @@ struct FcntlFDFlags:
 
 
 @inline(.always)
-def fcntl[*types: Intable](fd: c_int, cmd: c_int, *args: *types) -> c_int:
+def fcntl[*Ts: Intable](fd: c_int, cmd: c_int, *args: *Ts) -> c_int:
     """[`fcntl()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fcntl.html)
     — file control.
     """
@@ -351,11 +351,11 @@ def dlclose(handle: Optional[MutPointer[NoneType, _]]) -> c_int:
 @inline(.always)
 def dlsym[
     # Default `dlsym` result is an OpaquePointer.
-    result_type: AnyType = NoneType
+    T: AnyType = NoneType
 ](
     handle: Optional[Pointer[NoneType, _]],
     name: ImmPointer[c_char, _],
-    out result: Optional[Pointer[result_type, MutUntrackedOrigin]],
+    out result: Optional[Pointer[T, MutUntrackedOrigin]],
 ):
     result = external_call["dlsym", type_of(result)](handle, name)
 

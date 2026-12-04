@@ -5109,7 +5109,7 @@ struct Struct_fused_qk_rope_ragged_paged_with_position_id[interleaved: Bool]:
         generic_fused_qk_rope_bshd_paged_ragged[
             interleaved=Self.interleaved,
             has_position_ids=True,
-            mrope_types=mrope.element_types,
+            mrope_types=mrope.Ts,
             mrope_section=mrope,
         ](
             q_proj.to_tile_tensor[type_of(output).dtype](),
@@ -5357,7 +5357,7 @@ def _execute_mha_ragged_paged[
     local_window_size: Int,
     v_head_dim: Int,
     sink: Bool = False,
-    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].element_types],
+    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
@@ -5464,7 +5464,7 @@ def _mha_ragged_mixed_step_split[
     local_window_size: Int,
     v_head_dim: Int,
     sink: Bool = False,
-    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].element_types],
+    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
 ](

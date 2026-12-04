@@ -843,8 +843,8 @@ struct TraitTensorTupleAddArray:
             comptime out_dtype = Outs[0].dtype
             comptime in_dtype = Ins[0].dtype
             comptime DynamicLayout1D = Layout[
-                shape_types=DynamicCoord[.int64, 1].element_types,
-                stride_types=DynamicCoord[.int64, 1].element_types,
+                shape_types=DynamicCoord[.int64, 1].Ts,
+                stride_types=DynamicCoord[.int64, 1].Ts,
             ]
             comptime OutputTile = TileTensor[
                 out_dtype, DynamicLayout1D, MutAnyOrigin

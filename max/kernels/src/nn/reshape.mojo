@@ -30,8 +30,8 @@ def reshape[
 ) -> TileTensor[
     dtype,
     Layout[
-        shape_types=DynamicCoord[.int64, shape_types.length].element_types,
-        stride_types=DynamicCoord[.int64, shape_types.length].element_types,
+        shape_types=DynamicCoord[.int64, shape_types.length].Ts,
+        stride_types=DynamicCoord[.int64, shape_types.length].Ts,
     ],
     input.origin,
     address_space=input.address_space,

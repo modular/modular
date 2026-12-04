@@ -2604,8 +2604,8 @@ def topk_gpu[
         var internal_input: TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, 2].element_types,
-                stride_types=DynamicCoord[.int64, 2].element_types,
+                shape_types=DynamicCoord[.int64, 2].Ts,
+                stride_types=DynamicCoord[.int64, 2].Ts,
             ],
             input.origin,
             address_space=input.address_space,
@@ -2614,8 +2614,8 @@ def topk_gpu[
         var internal_out_idxs: TileTensor[
             out_idx_type,
             Layout[
-                shape_types=DynamicCoord[.int64, 2].element_types,
-                stride_types=DynamicCoord[.int64, 2].element_types,
+                shape_types=DynamicCoord[.int64, 2].Ts,
+                stride_types=DynamicCoord[.int64, 2].Ts,
             ],
             out_idxs.origin,
             address_space=out_idxs.address_space,
@@ -2624,8 +2624,8 @@ def topk_gpu[
         var internal_out_vals: TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, 2].element_types,
-                stride_types=DynamicCoord[.int64, 2].element_types,
+                shape_types=DynamicCoord[.int64, 2].Ts,
+                stride_types=DynamicCoord[.int64, 2].Ts,
             ],
             out_vals.origin,
             address_space=out_vals.address_space,
@@ -3444,8 +3444,8 @@ def gumbel_sampling_fused_gpu[
     # `sub` and `fallback` are optional operands, so their layouts cannot come
     # from a tile argument the way `input`'s does.
     SubLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
     SubEngine: TensorEngine = DefaultEngine[element_width=1],
     FallbackLayoutType: TensorLayout = RowMajorLayout[Int64],

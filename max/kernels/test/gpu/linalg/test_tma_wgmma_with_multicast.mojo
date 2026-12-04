@@ -386,7 +386,7 @@ def test_multicast_tma_wgmma[
     comptime b_rows = BN // CLUSTER_M if partitioned_multicast else BN
     comptime b_tma_op_shape = coord[b_rows, BK]
     comptime b_tile_rows = (
-        b_tma_op_shape.element_types[0].static_value if transpose_b else BK
+        b_tma_op_shape.Ts[0].static_value if transpose_b else BK
     )
     comptime b_tile_cols = BK if transpose_b else BN
     var b_tma_op = create_tma_tile[

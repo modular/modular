@@ -749,13 +749,13 @@ __extension SM100MLA:
             MutAnyOrigin,
             address_space=.shared,
         ]
-        comptime q_elems = type_of(q_tma_op).tile_shape.element_types[
+        comptime q_elems = type_of(q_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QType = SMemTensorLT[q_elems]

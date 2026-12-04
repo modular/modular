@@ -95,15 +95,11 @@ def _get_nd_indices_from_flat_index[
     # drop last is set.
     comptime if rank == 2:
         if skip_dim == 1:
-            res[0] = rebind[Result.element_types[0]](
-                Scalar[out_dtype](flat_index)
-            )
-            res[1] = rebind[Result.element_types[1]](Scalar[out_dtype](0))
+            res[0] = rebind[Result.Ts[0]](Scalar[out_dtype](flat_index))
+            res[1] = rebind[Result.Ts[1]](Scalar[out_dtype](0))
         else:
-            res[0] = rebind[Result.element_types[0]](Scalar[out_dtype](0))
-            res[1] = rebind[Result.element_types[1]](
-                Scalar[out_dtype](flat_index)
-            )
+            res[0] = rebind[Result.Ts[0]](Scalar[out_dtype](0))
+            res[1] = rebind[Result.Ts[1]](Scalar[out_dtype](flat_index))
         return res
 
     var curr_index = Scalar[out_dtype](flat_index)
@@ -112,13 +108,13 @@ def _get_nd_indices_from_flat_index[
         # There is one dimension we skip, this represents the inner loop that
         # is being traversed.
         if i == skip_dim:
-            res[i] = rebind[Result.element_types[i]](Scalar[out_dtype](0))
+            res[i] = rebind[Result.Ts[i]](Scalar[out_dtype](0))
         else:
             var quotient, remainder = divmod(
                 curr_index, Scalar[out_dtype](shape[i].value())
             )
             curr_index = quotient
-            res[i] = rebind[Result.element_types[i]](remainder)
+            res[i] = rebind[Result.Ts[i]](remainder)
 
     return res
 

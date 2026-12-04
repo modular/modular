@@ -169,14 +169,10 @@ def quantize_dynamic_scaled_fp4fp8[
     rope_dim: Int = 0,
     rope_head_dim: Int = 0,
     rope_inverse: Bool = False,
-    rope_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    rope_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
     grid_by_occupancy: Bool = False,
     given_block_amax: Bool = False,
-    block_amax_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    block_amax_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
 ](
     ctx: DeviceContext,
     output_tile: TileTensor[mut=True, out_dtype, address_space=.generic, ...],
@@ -388,13 +384,9 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
     rope_dim: Int = 0,
     rope_head_dim: Int = 0,
     rope_inverse: Bool = False,
-    rope_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    rope_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
     given_block_amax: Bool = False,
-    block_amax_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    block_amax_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
 ](
     output: TileTensor[out_dtype, output_layout, MutAnyOrigin],
     scales: TileTensor[scales_dtype, scales_layout, MutAnyOrigin],
@@ -1493,13 +1485,13 @@ def quantize_dynamic_scaled_fp4_async[
     ](ctx, scales_4d_tensor)
 
     comptime smem_use = (
-        input_tma_tile_shape.element_types[0].static_value
-        * input_tma_tile_shape.element_types[1].static_value
+        input_tma_tile_shape.Ts[0].static_value
+        * input_tma_tile_shape.Ts[1].static_value
         * size_of[input_dtype]()
         * NUM_PIPELINES_STAGES
     ) + (
-        output_tma_tile_shape.element_types[0].static_value
-        * output_tma_tile_shape.element_types[1].static_value
+        output_tma_tile_shape.Ts[0].static_value
+        * output_tma_tile_shape.Ts[1].static_value
         * size_of[output_dtype]()
     ) + (
         size_of[SharedMemBarrier]() * NUM_PIPELINES_STAGES
@@ -1697,9 +1689,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
     ScalesOffsetsEngine: TensorEngine,
     ExpertIdsEngine: TensorEngine,
     SfEngine: TensorEngine,
-    row_indices_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    row_indices_layout: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -2048,9 +2038,7 @@ def grouped_quantize_dynamic_scaled_fp4_async[
     ScalesOffsetsEngine: TensorEngine,
     ExpertIdsEngine: TensorEngine,
     SfEngine: TensorEngine,
-    RowIndicesLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    RowIndicesLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -2757,9 +2745,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
     RowOffsetsEngine: TensorEngine,
     ScalesOffsetsEngine: TensorEngine,
     input_fn: Optional[nvfp4_row_input_fn_type],
-    row_indices_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    row_indices_layout: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -3137,9 +3123,7 @@ def grouped_quantize_nvfp4_row_amax[
     ScalesOffsetsEngine: TensorEngine,
     *,
     input_fn: Optional[nvfp4_row_input_fn_type] = None,
-    RowIndicesLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    RowIndicesLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,

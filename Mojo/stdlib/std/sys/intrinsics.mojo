@@ -37,16 +37,17 @@ from .info import size_of
 @inline(.nodebug)
 def llvm_intrinsic[
     intrin: StaticString,
-    type: TrivialRegisterPassable,
-    *types: AnyType,
+    ReturnType: TrivialRegisterPassable,
+    *Ts: AnyType,
     has_side_effect: Bool = True,
-](*args: *types) -> type:
-    """Calls an LLVM intrinsic with the name `intrin` and return type `type`.
+](*args: *Ts) -> ReturnType:
+    """Calls an LLVM intrinsic with the name `intrin` and return type
+    `ReturnType`.
 
     Parameters:
         intrin: The name of the llvm intrinsic.
-        type: The return type of the intrinsic.
-        types: The argument types for the function.
+        ReturnType: The return type of the intrinsic.
+        Ts: The argument types for the function.
         has_side_effect: If `True` the intrinsic will have side effects,
             otherwise its pure.
 
@@ -61,19 +62,19 @@ def llvm_intrinsic[
 
     comptime intrin_kgen_string = _get_kgen_string[intrin]()
 
-    comptime if type == NoneType:
+    comptime if ReturnType == NoneType:
         __mlir_op.`pop.call_llvm_intrinsic`[
             intrin=intrin_kgen_string,
             _type=None,
             hasSideEffects=has_side_effect.__mlir_i1__(),
             expandPackOperandIdx=__mlir_attr.`0 : index`,
         ](loaded_pack)
-        return rebind[type](None)
+        return rebind[ReturnType](None)
 
     else:
         return __mlir_op.`pop.call_llvm_intrinsic`[
             intrin=intrin_kgen_string,
-            _type=type,
+            _type=ReturnType,
             hasSideEffects=has_side_effect.__mlir_i1__(),
             expandPackOperandIdx=__mlir_attr.`0 : index`,
         ](loaded_pack)

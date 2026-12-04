@@ -289,7 +289,7 @@ struct TileLoaderTMA[
         )  # (m/n, k) -> (k, m/n)
 
         comptime tma_load_size = _idx_product[Self.desc_shape]()
-        comptime tma_rows = Self.desc_shape.element_types[0].static_value
+        comptime tma_rows = Self.desc_shape.Ts[0].static_value
 
         comptime if Self.cluster_size > 1:
             # Multi-block cluster: Use multicast to share data across blocks

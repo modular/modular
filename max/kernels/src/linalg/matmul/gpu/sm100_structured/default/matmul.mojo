@@ -345,7 +345,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
     comptime fin_1 = (
         c_m
         if not config.AB_swapped
-        else c_tma_tile_shape.element_types[1].static_value
+        else c_tma_tile_shape.Ts[1].static_value
     )
     comptime fin_2 = (
         c_n if not config.AB_swapped else c_tma_tile_shape_1
@@ -1297,9 +1297,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_split_k[
     # on the contiguous dim.
     comptime c_tma_tile_shape_1 = config.c_swizzle.bytes() // size_of[c_type]()
     comptime sk_fin_m = (
-        sk_m if not config.AB_swapped else c_tma_tile_shape.element_types[
-            0
-        ].static_value
+        sk_m if not config.AB_swapped else c_tma_tile_shape.Ts[0].static_value
     )
     comptime sk_fin_n = (sk_n if not config.AB_swapped else c_tma_tile_shape_1)
     var c_tma_op = create_tma_tile[

@@ -239,8 +239,8 @@ def test_shape_coord_static() raises:
 
     # Every dimension is statically known, so this is a compile-time fact.
     comptime assert shape.all_dims_known
-    comptime assert shape.element_types[0].static_value == 3
-    comptime assert shape.element_types[1].static_value == 4
+    comptime assert shape.Ts[0].static_value == 3
+    comptime assert shape.Ts[1].static_value == 4
 
     # The runtime values still round-trip correctly.
     var index_list = coord_to_index_list(shape)
@@ -266,9 +266,9 @@ def test_shape_coord_mixed() raises:
 
     # The static/dynamic structure is preserved in the Coord's type.
     comptime assert not shape.all_dims_known
-    comptime assert not shape.element_types[0].is_static_value
-    comptime assert shape.element_types[1].is_static_value
-    comptime assert shape.element_types[1].static_value == 4
+    comptime assert not shape.Ts[0].is_static_value
+    comptime assert shape.Ts[1].is_static_value
+    comptime assert shape.Ts[1].static_value == 4
 
     # The dynamic dimension is filled from the runtime shape.
     var index_list = coord_to_index_list(shape)
@@ -288,8 +288,8 @@ def test_strides_coord_static() raises:
 
     # Row-major strides are statically known, so this is a compile-time fact.
     comptime assert strides.all_dims_known
-    comptime assert strides.element_types[0].static_value == 4
-    comptime assert strides.element_types[1].static_value == 1
+    comptime assert strides.Ts[0].static_value == 4
+    comptime assert strides.Ts[1].static_value == 1
 
     # The runtime values still round-trip correctly.
     var index_list = coord_to_index_list(strides)
@@ -316,9 +316,9 @@ def test_strides_coord_mixed() raises:
 
     # The static/dynamic structure is preserved in the Coord's type.
     comptime assert not strides.all_dims_known
-    comptime assert not strides.element_types[0].is_static_value
-    comptime assert strides.element_types[1].is_static_value
-    comptime assert strides.element_types[1].static_value == 1
+    comptime assert not strides.Ts[0].is_static_value
+    comptime assert strides.Ts[1].is_static_value
+    comptime assert strides.Ts[1].static_value == 1
 
     # The dynamic stride is filled from the runtime strides.
     var index_list = coord_to_index_list(strides)

@@ -144,10 +144,8 @@ def copy_to_numpy_array[
 
 
 def copy_to_numpy_tensor[
-    dtype: DType, origin: ImmOrigin, *shape_types: CoordLike
-](
-    data: Span[Scalar[dtype], origin], shape: Coord[*shape_types]
-) raises -> PythonObject:
+    dtype: DType, origin: ImmOrigin, *Ts: CoordLike
+](data: Span[Scalar[dtype], origin], shape: Coord[*Ts]) raises -> PythonObject:
     """Builds an N-D NumPy array from a Mojo `Span` of scalars and a shape.
 
     The span supplies the elements in C order (last axis varying fastest) and
@@ -173,7 +171,7 @@ def copy_to_numpy_tensor[
     Parameters:
         dtype: The element dtype of the span (inferred).
         origin: The origin of the span (inferred).
-        shape_types: The per-dimension types of `shape` (inferred).
+        Ts: The per-dimension types of `shape` (inferred).
 
     Args:
         data: The scalars to copy into a NumPy array, in C order.

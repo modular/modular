@@ -190,15 +190,15 @@ def test_builtin_targets_carry_their_plugin() raises:
     comptime apple = get_gpu_target["apple-m4"]()
     # The plugin comes from the payload, not from a registry entry.
     comptime assert (
-        nvidia._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
+        nvidia._first_conforming_plugin[MaxPlugin, Default=DefaultMaxPlugin]
         == CudaMaxPlugin
     )
     comptime assert (
-        amd._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
+        amd._first_conforming_plugin[MaxPlugin, Default=DefaultMaxPlugin]
         == HipMaxPlugin
     )
     comptime assert (
-        apple._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
+        apple._first_conforming_plugin[MaxPlugin, Default=DefaultMaxPlugin]
         == MetalMaxPlugin
     )
     comptime assert MaxPluginForTarget[nvidia] == CudaMaxPluginHooks[nvidia]

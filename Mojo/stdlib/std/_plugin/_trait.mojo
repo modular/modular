@@ -378,8 +378,8 @@ trait PluginHooks:
     """Plugin hook for emitting a `print()` UTF-8 byte buffer to a file
     descriptor."""
 
-    comptime printf_emit_fn[fmt: StaticString, *types: AnyType]: OptionalReg[
-        _PrintfEmitPluginHookFnType[*types]
+    comptime printf_emit_fn[fmt: StaticString, *Ts: AnyType]: OptionalReg[
+        _PrintfEmitPluginHookFnType[*Ts]
     ] = None
     """Override for `_printf`, which formats its arguments into `fmt` with the
     target's own `printf`.
@@ -390,7 +390,7 @@ trait PluginHooks:
 
     Parameters:
         fmt: The C `printf` format string.
-        types: The types of the values to format.
+        Ts: The types of the values to format.
 
     Args:
         args: The values to format into `fmt`.

@@ -2581,7 +2581,7 @@ struct LayoutTransformMatmulKN2KNkni:
         # NOTE `get_kernel_type` expects `m == 0` for dynamic M.
         var kernel_type_m = 0
 
-        comptime if a_shape.element_types[0].is_static_value:
+        comptime if a_shape.Ts[0].is_static_value:
             kernel_type_m = Int(a_shape[0])
         _pack_b_ndbuffer_impl[
             a_type=a_type,
@@ -2620,7 +2620,7 @@ struct LayoutTransformMatmulNK2KNkni:
         # NOTE `get_kernel_type` expects `m == 0` for dynamic M.
         var kernel_type_m = 0
 
-        comptime if a_shape.element_types[0].is_static_value:
+        comptime if a_shape.Ts[0].is_static_value:
             kernel_type_m = Int(a_shape[0])
         _pack_b_ndbuffer_impl[
             a_type=a_type,
@@ -2677,7 +2677,7 @@ def pack_matmul_b_shape_func_shape[
     """
     comptime assert type_of(b_input).rank == 2, "b_input must be rank 2"
     var kernel_type_m = 0
-    comptime if a_shape.element_types[0].is_static_value:
+    comptime if a_shape.Ts[0].is_static_value:
         kernel_type_m = Int(a_shape[0])
     return pack_matmul_b_shape_func[
         a_type,

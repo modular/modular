@@ -4234,7 +4234,7 @@ def _ragged_kv_view(
     src: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[
     src.dtype,
-    RowMajorLayout[*Coord[Int, Int, Int].element_types],
+    RowMajorLayout[*Coord[Int, Int, Int].Ts],
     ImmAnyOrigin,
 ]:
     """Rebuild a ragged K/V buffer as a rank-3 row-major TileTensor view.
@@ -4248,7 +4248,7 @@ def _ragged_kv_view(
     return rebind[
         TileTensor[
             src.dtype,
-            RowMajorLayout[*Coord[Int, Int, Int].element_types],
+            RowMajorLayout[*Coord[Int, Int, Int].Ts],
             ImmAnyOrigin,
         ]
     ](
@@ -4261,26 +4261,20 @@ def _ragged_kv_view(
 @inline(.always)
 def _ragged_offsets_view(
     src: TileTensor[.uint32, address_space=.generic, ...],
-) -> TileTensor[
-    .uint32, RowMajorLayout[*Coord[Int].element_types], ImmAnyOrigin
-]:
+) -> TileTensor[.uint32, RowMajorLayout[*Coord[Int].Ts], ImmAnyOrigin]:
     """Rebuild ragged cache-row-offsets as a rank-1 row-major TileTensor view.
 
     Mirrors `_ragged_kv_view` for the rank-1 `cache_row_offsets` operand.
     """
     return rebind[
-        TileTensor[
-            .uint32, RowMajorLayout[*Coord[Int].element_types], ImmAnyOrigin
-        ]
+        TileTensor[.uint32, RowMajorLayout[*Coord[Int].Ts], ImmAnyOrigin]
     ](src.reshape(row_major(Int(src.dim[0]()))))
 
 
 @inline(.always)
 def _ragged_scales_view(
     src: TileTensor[address_space=.generic, ...],
-) -> TileTensor[
-    src.dtype, RowMajorLayout[*Coord[Int, Int].element_types], ImmAnyOrigin
-]:
+) -> TileTensor[src.dtype, RowMajorLayout[*Coord[Int, Int].Ts], ImmAnyOrigin]:
     """Rebuild a ragged per-token scale buffer as a rank-2 row-major view.
 
     Mirrors `_ragged_kv_view` for the rank-2 `[total_keys, 1]` `k_scales`
@@ -4289,7 +4283,7 @@ def _ragged_scales_view(
     return rebind[
         TileTensor[
             src.dtype,
-            RowMajorLayout[*Coord[Int, Int].element_types],
+            RowMajorLayout[*Coord[Int, Int].Ts],
             ImmAnyOrigin,
         ]
     ](src.reshape(row_major(Int(src.dim[0]()), Int(src.dim[1]()))))

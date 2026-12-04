@@ -305,8 +305,8 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
@@ -1309,7 +1309,7 @@ def zero_output[
     # out of bound thread and the thread layout is simply one dimensional.
 
     # Note that output_tile_shape is always the proper C tile shape independent of transpose_c.
-    comptime output_N = output_tile_shape.element_types[1].static_value
+    comptime output_N = output_tile_shape.Ts[1].static_value
     var ptr = c_ptr.unsafe_offset(Int(coord[1]) * c_stride).unsafe_offset(
         Int(coord[0])
     )
@@ -1322,9 +1322,7 @@ def zero_output[
     var zero_vec = SIMD[c_type, simd_size](0.0)
     var M = group_end_idx - coord[1]
     if UInt32(thread_idx.x) < min(row_thread_num, row_boundary):
-        for i in range(
-            min(M, UInt32(output_tile_shape.element_types[0].static_value))
-        ):
+        for i in range(min(M, UInt32(output_tile_shape.Ts[0].static_value))):
             var val = zero_vec
             comptime if has_compute_fn:
                 val = compute_fn[c_type, simd_size, alignment=alignment](
@@ -1634,8 +1632,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var base_ptr_smem = external_memory[
         Scalar[a_type],
@@ -1650,8 +1648,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
         b_type, BN, BK, swizzle_mode=b_swizzle
     ].static_product * num_pipeline_stages
     comptime c_smem_size = (
-        output_tile_shape.element_types[0].static_value
-        * output_tile_shape.element_types[1].static_value
+        output_tile_shape.Ts[0].static_value
+        * output_tile_shape.Ts[1].static_value
         * num_output_stages
     )
 
@@ -2003,8 +2001,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
                         c_type,
                         c_smem_layout=type_of(
                             row_major[
-                                output_tile_shape.element_types[0].static_value,
-                                output_tile_shape.element_types[1].static_value,
+                                output_tile_shape.Ts[0].static_value,
+                                output_tile_shape.Ts[1].static_value,
                             ]()
                         ),
                         block_tile_shape=block_tile_shape,
@@ -2027,13 +2025,13 @@ def blackwell_tma_umma_warp_specialized_kernel[
                     # The work tile spans MMA_N tokens; the store tile only
                     # its first stage of them.
                     comptime zero_rows = MMA_N if transpose_c else (
-                        output_tile_shape.element_types[0].static_value
+                        output_tile_shape.Ts[0].static_value
                     )
                     # c_stride == c_N == expert_m for contiguous row-major C.
                     zero_output[
                         output_tile_shape=coord[
                             zero_rows,
-                            output_tile_shape.element_types[1].static_value,
+                            output_tile_shape.Ts[1].static_value,
                         ],
                         c_stride=expert_m,
                         c_N=expert_m,
@@ -2052,8 +2050,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
             # WAIT FOR MMA TO FINISH AND STORE RESULT
             # scheduler fetch next work
             comptime c_smem_layout = row_major[
-                output_tile_shape.element_types[0].static_value,
-                output_tile_shape.element_types[1].static_value,
+                output_tile_shape.Ts[0].static_value,
+                output_tile_shape.Ts[1].static_value,
             ]()
             multi_stage_store_C[
                 c_smem_layout_t=type_of(c_smem_layout),
@@ -2378,9 +2376,7 @@ def _grouped_matmul_sm100_persistent[
         not (transpose_c and cta_group == 2)
     ) or MMA_M == 256, "swapAB is only supported for MMA_M == 256"
     comptime ct_m = (
-        c_m if not transpose_c else c_tma_tile_shape.element_types[
-            0
-        ].static_value
+        c_m if not transpose_c else c_tma_tile_shape.Ts[0].static_value
     )
     comptime ct_n = (
         c_n if not transpose_c else c_swizzle.bytes() // size_of[c_type]()
@@ -2400,8 +2396,8 @@ def _grouped_matmul_sm100_persistent[
     comptime num_output_stages = 2
 
     comptime c_smem_bytes = (
-        output_tile_shape.element_types[0].static_value
-        * output_tile_shape.element_types[1].static_value
+        output_tile_shape.Ts[0].static_value
+        * output_tile_shape.Ts[1].static_value
         * num_output_stages
         * size_of[c_type]()
     )

@@ -80,8 +80,8 @@ def _b_value(i: Int) -> Scalar[dtype]:
 def _gmem_layout[
     rows: Int, cols: Int, row_stride: Int
 ]() -> Layout[
-    shape_types=Coord[ComptimeInt[rows], ComptimeInt[cols]].element_types,
-    stride_types=Coord[ComptimeInt[row_stride], ComptimeInt[1]].element_types,
+    shape_types=Coord[ComptimeInt[rows], ComptimeInt[cols]].Ts,
+    stride_types=Coord[ComptimeInt[row_stride], ComptimeInt[1]].Ts,
 ]:
     return {
         Coord[ComptimeInt[rows], ComptimeInt[cols]](),

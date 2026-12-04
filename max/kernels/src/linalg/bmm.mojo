@@ -1196,7 +1196,7 @@ def _batched_matmul_gpu_impl[
         comptime kernels = MatmulKernels[a_type, b_type, c_type, transpose_b]()
 
         comptime batched_matmul_type = batched_matmul_kernel_gpu[
-            type_of(c_shape).element_types,
+            type_of(c_shape).Ts,
             c_tensor_reshaped.dtype,
             a_tensor_reshaped.dtype,
             b_tensor_reshaped.dtype,
@@ -1247,7 +1247,7 @@ def _batched_matmul_gpu_impl[
             )
 
             comptime batched_matmul_type = batched_matmul_kernel_gpu[
-                type_of(c_shape).element_types,
+                type_of(c_shape).Ts,
                 c_tensor_reshaped.dtype,
                 a_tensor_reshaped.dtype,
                 b_tensor_reshaped.dtype,
@@ -1290,7 +1290,7 @@ def _batched_matmul_gpu_impl[
 
         comptime BLOCK_DIM = 16
         comptime bmm = naive_batched_matmul_kernel[
-            type_of(c_shape).element_types,
+            type_of(c_shape).Ts,
             c_type,
             a_type,
             b_type,

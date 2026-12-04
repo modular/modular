@@ -318,7 +318,7 @@ def _get_kgen_struct_fields[n: Int, dtype: DType]() -> StaticString:
 comptime _kgen_pack_splat_type[dtype: DType, n: Int] = __mlir_type[
     `!kgen.struct<`,
     ~TypeList.splat[
-        Trait=TrivialRegisterPassable, count=n, type=Scalar[dtype]
+        Trait=TrivialRegisterPassable, count=n, T=Scalar[dtype]
     ]().values,
     `>`,
 ]

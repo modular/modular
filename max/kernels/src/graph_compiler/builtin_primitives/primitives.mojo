@@ -1240,7 +1240,7 @@ def mgp_tensor_spec_create[
     # Update Shape with runtime elements. The raw-dims encoding uses -1 for
     # a dynamic dim, whose real value arrives in `runtimeDims`.
     comptime for i in range(aRawDimsRank):
-        comptime dim = dims.element_types[i].static_value
+        comptime dim = dims.Ts[i].static_value
         if dim >= 0:
             shape[i] = dim
         else:
@@ -2016,8 +2016,8 @@ def mogg_index_reshape[
     comptime assert (
         to_rank == type_of(to_shape).rank
     ), "to_rank must be to_shape's rank"
-    comptime from_types = type_of(from_shape).element_types
-    comptime to_types = type_of(to_shape).element_types
+    comptime from_types = type_of(from_shape).Ts
+    comptime to_types = type_of(to_shape).Ts
     var out = DynamicCoord[DType.int, to_rank]()
 
     # Fast path: identity -- no remap. Guarded like the unit-shuffle path below:
@@ -2148,17 +2148,15 @@ def mogg_index_slice_select[
     comptime assert (
         type_of(in_shape).rank == rank and type_of(out_shape).rank == rank
     ), "index, in_shape and out_shape must have the same rank"
-    comptime in_types = type_of(in_shape).element_types
-    comptime out_types = type_of(out_shape).element_types
+    comptime in_types = type_of(in_shape).Ts
+    comptime out_types = type_of(out_shape).Ts
     var result = rebind[DynamicCoord[DType.int, rank]](
         index.make_dynamic[DType.int]()
     )
     var in_slice = True
     comptime for d in range(rank):
         comptime start = (
-            Int(static_starts[d]) if static_starts.element_types[
-                d
-            ].is_static_value else -1
+            Int(static_starts[d]) if static_starts.Ts[d].is_static_value else -1
         )
         comptime step = Int(static_steps[d])
         comptime n_in = _CoordDimValue[in_types[d]]
@@ -2858,8 +2856,8 @@ def _mogg_slice_view_alignment[
     way a static stride does; 0 when nothing can be established.
     """
     comptime stride_types = input_strides
-    comptime start_types = static_starts.element_types
-    comptime step_types = static_steps.element_types
+    comptime start_types = static_starts.Ts
+    comptime step_types = static_steps.Ts
     comptime anchor = _dense_row_major_anchor_stride[
         rank, input_shape, input_strides
     ]()
@@ -2933,11 +2931,11 @@ def mogg_tensor_create_slice[
     static_spec=input.static_spec.with_tile_layout_and_alignment[
         rank,
         Layout[
-            shape_types=output_static_shape.element_types,
+            shape_types=output_static_shape.Ts,
             stride_types=_MoggSliceStrideTypes[
                 rank,
                 input.static_spec.static_layout._stride_types,
-                static_steps.element_types,
+                static_steps.Ts,
             ],
         ],
     ](
@@ -3086,7 +3084,7 @@ def _mogg_collapse_group_start[groups: Coord, g: Int]() -> Int:
     """Returns the input dim where group `g` of a collapse view starts."""
     var start = 0
     comptime for i in range(g):
-        start += groups.element_types[i].static_value
+        start += groups.Ts[i].static_value
     return start
 
 
@@ -3104,7 +3102,7 @@ def _mogg_collapse_view_strides[
     comptime for g in range(out_rank):
         strides[g] = tv[
             _mogg_collapse_group_start[groups, g]()
-            + groups.element_types[g].static_value
+            + groups.Ts[g].static_value
             - 1
         ]
     return strides
@@ -3162,7 +3160,7 @@ def mogg_tensor_create_collapse[
     var new_strides = IndexList[out_rank]()
     comptime for g in range(out_rank):
         comptime first = _mogg_collapse_group_start[groups, g]()
-        comptime last = first + groups.element_types[g].static_value - 1
+        comptime last = first + groups.Ts[g].static_value - 1
         comptime for d in range(first, last):
             comptime stride = tv[d]
             comptime next_stride = tv[d + 1]
@@ -3249,10 +3247,10 @@ comptime _MoggTransposeStrideTypesTabulator[
     permutations: Coord,
     input_stride_types: TypeList[Trait=CoordLike, ...],
     idx: Int,
-]: CoordLike = Scalar[DType.int] if not permutations.element_types[
+]: CoordLike = Scalar[DType.int] if not permutations.Ts[
     idx
 ].is_static_value else input_stride_types[
-    permutations.element_types[idx].static_value
+    permutations.Ts[idx].static_value
 ]
 
 
@@ -3272,7 +3270,7 @@ comptime _MoggTransposeLayout[
     static_permutations: Coord,
     input_stride_types: TypeList[Trait=CoordLike, ...],
 ] = Layout[
-    shape_types=output_static_shape.element_types,
+    shape_types=output_static_shape.Ts,
     stride_types=_MoggTransposeStrideTypes[
         rank, static_permutations, input_stride_types
     ],
@@ -3330,12 +3328,12 @@ def mogg_tensor_create_transpose[
     var new_shape = IndexList[rank]()
     var new_strides = IndexList[rank]()
     comptime for i in range(rank):
-        comptime if not static_permutations.element_types[i].is_static_value:
+        comptime if not static_permutations.Ts[i].is_static_value:
             var src = Int(permutations[i])
             new_shape[i] = input.dim_size(src)
             new_strides[i] = input.stride_length(src)
         else:
-            comptime src = static_permutations.element_types[i].static_value
+            comptime src = static_permutations.Ts[i].static_value
             new_shape[i] = input.dim_size[src]()
             new_strides[i] = input.stride_length[src]()
     return {input.unsafe_ptr(), new_shape, new_strides}
@@ -3377,7 +3375,7 @@ def mogg_tensor_create_transpose[
     var new_shape = IndexList[rank]()
     var new_strides = IndexList[rank]()
     comptime for i in range(rank):
-        comptime src = static_permutations.element_types[i].static_value
+        comptime src = static_permutations.Ts[i].static_value
         new_shape[i] = input.dim_size[src]()
         new_strides[i] = input.stride_length[src]()
     return {input.unsafe_ptr(), new_shape, new_strides}

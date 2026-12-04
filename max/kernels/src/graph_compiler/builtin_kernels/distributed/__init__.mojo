@@ -295,8 +295,8 @@ struct DistributedAllReduceSum:
         comptime InputTile = TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, rank].element_types,
-                stride_types=DynamicCoord[.int64, rank].element_types,
+                shape_types=DynamicCoord[.int64, rank].Ts,
+                stride_types=DynamicCoord[.int64, rank].Ts,
             ],
             ImmUntrackedOrigin,
         ]
@@ -503,8 +503,8 @@ struct DistributedReduceScatterSum:
         comptime InputTile = TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, rank].element_types,
-                stride_types=DynamicCoord[.int64, rank].element_types,
+                shape_types=DynamicCoord[.int64, rank].Ts,
+                stride_types=DynamicCoord[.int64, rank].Ts,
             ],
             ImmUntrackedOrigin,
         ]
@@ -1125,8 +1125,8 @@ struct DistributedScatter:
         comptime InputTile = TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, rank].element_types,
-                stride_types=DynamicCoord[.int64, rank].element_types,
+                shape_types=DynamicCoord[.int64, rank].Ts,
+                stride_types=DynamicCoord[.int64, rank].Ts,
             ],
             ImmUntrackedOrigin,
         ]
@@ -1759,8 +1759,8 @@ struct DistributedAllReduceRMSNormExitConcat:
         comptime InputTensorType = TileTensor[
             in_dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, 2].element_types,
-                stride_types=DynamicCoord[.int64, 2].element_types,
+                shape_types=DynamicCoord[.int64, 2].Ts,
+                stride_types=DynamicCoord[.int64, 2].Ts,
             ],
             ImmUntrackedOrigin,
         ]
@@ -1957,8 +1957,8 @@ struct DistributedReduceScatterRMSNorm:
         comptime InputTensorType = TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, rank].element_types,
-                stride_types=DynamicCoord[.int64, rank].element_types,
+                shape_types=DynamicCoord[.int64, rank].Ts,
+                stride_types=DynamicCoord[.int64, rank].Ts,
             ],
             ImmUntrackedOrigin,
         ]
@@ -1997,8 +1997,8 @@ struct DistributedReduceScatterRMSNorm:
             mut=True,
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, rank].element_types,
-                stride_types=DynamicCoord[.int64, rank].element_types,
+                shape_types=DynamicCoord[.int64, rank].Ts,
+                stride_types=DynamicCoord[.int64, rank].Ts,
             ],
             MutUntrackedOrigin,
         ]
@@ -2289,8 +2289,8 @@ struct DistributedAllGatherRMSNorm:
         comptime InputTensorType = TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, rank].element_types,
-                stride_types=DynamicCoord[.int64, rank].element_types,
+                shape_types=DynamicCoord[.int64, rank].Ts,
+                stride_types=DynamicCoord[.int64, rank].Ts,
             ],
             ImmUntrackedOrigin,
         ]
@@ -2599,8 +2599,8 @@ struct DistributedAllGatherGatedResidualRMSNorm:
         comptime InputTensorType = TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, 2].element_types,
-                stride_types=DynamicCoord[.int64, 2].element_types,
+                shape_types=DynamicCoord[.int64, 2].Ts,
+                stride_types=DynamicCoord[.int64, 2].Ts,
             ],
             ImmUntrackedOrigin,
         ]
@@ -2791,8 +2791,8 @@ struct DistributedAllGatherRMSNormQuantMXFP8:
         comptime InputTensorType = TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, rank].element_types,
-                stride_types=DynamicCoord[.int64, rank].element_types,
+                shape_types=DynamicCoord[.int64, rank].Ts,
+                stride_types=DynamicCoord[.int64, rank].Ts,
             ],
             ImmUntrackedOrigin,
         ]
@@ -3331,8 +3331,8 @@ struct DistributedAllGatherRMSNormQuantMXFP6:
         comptime InputTensorType = TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, rank].element_types,
-                stride_types=DynamicCoord[.int64, rank].element_types,
+                shape_types=DynamicCoord[.int64, rank].Ts,
+                stride_types=DynamicCoord[.int64, rank].Ts,
             ],
             ImmUntrackedOrigin,
         ]

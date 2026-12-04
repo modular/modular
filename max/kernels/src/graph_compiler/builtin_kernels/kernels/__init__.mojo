@@ -1672,7 +1672,7 @@ struct Struct_rope_split_store_ragged_paged_with_position_id[interleaved: Bool]:
             comptime mrope = _unsafe_str_to_coord[mrope_section]()
             return rope_split_store_paged_ragged_with_position_ids[
                 interleaved=Self.interleaved,
-                mrope_types=mrope.element_types,
+                mrope_types=mrope.Ts,
                 mrope_section=mrope,
             ](
                 qkv.to_tile_tensor(),

@@ -452,8 +452,8 @@ def _check_engine[E: AsyncEngine]():
 
 
 comptime _IssueLayout[values: Int, stride: Int] = Layout[
-    Coord[ComptimeInt[1], ComptimeInt[values]].element_types,
-    Coord[ComptimeInt[1], ComptimeInt[stride]].element_types,
+    Coord[ComptimeInt[1], ComptimeInt[values]].Ts,
+    Coord[ComptimeInt[1], ComptimeInt[stride]].Ts,
 ]
 """One issue's view of an operand: `values` elements `stride` apart."""
 

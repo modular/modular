@@ -203,16 +203,16 @@ def _memcmp_impl[
 
 @inline(.always)
 def unsafe_memcmp[
-    type: AnyType, address_space: AddressSpace
+    T: AnyType, address_space: AddressSpace
 ](
-    s1: ImmPointer[type, _, address_space=address_space],
-    s2: ImmPointer[type, _, address_space=address_space],
+    s1: ImmPointer[T, _, address_space=address_space],
+    s2: ImmPointer[T, _, address_space=address_space],
     count: Int,
 ) -> Int:
     """Compares two buffers. Both strings are assumed to be of the same length.
 
     Parameters:
-        type: The element type.
+        T: The element type.
         address_space: The address space of the pointer.
 
     Args:
@@ -225,9 +225,9 @@ def unsafe_memcmp[
         s1 < s2. The comparison is performed by the first different byte in the
         byte strings.
     """
-    var byte_count = count * size_of[type]()
+    var byte_count = count * size_of[T]()
 
-    comptime if size_of[type]() % size_of[UInt32]() == 0:
+    comptime if size_of[T]() % size_of[UInt32]() == 0:
         return _memcmp_impl(
             s1.unsafe_bitcast[UInt32](),
             s2.unsafe_bitcast[UInt32](),
@@ -500,15 +500,15 @@ def unsafe_memset_zero[
 
 @inline(.always)
 def _malloc[
-    type: AnyType,
+    T: AnyType,
     /,
 ](
     size: Int,
     /,
     *,
-    alignment: Int = align_of[type](),
+    alignment: Int = align_of[T](),
     out result: Optional[
-        Pointer[type, MutUntrackedOrigin, address_space=.generic]
+        Pointer[T, MutUntrackedOrigin, address_space=.generic]
     ],
 ):
     comptime MlirPointerType = type_of(result).T._mlir_type

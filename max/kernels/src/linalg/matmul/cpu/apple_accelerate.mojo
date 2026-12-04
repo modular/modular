@@ -741,7 +741,7 @@ def _apple_batched_matmul_impl[
         var b2 = b3[batch, :, :]
 
         var batch_coords = _start_indices_of_nth_element[
-            rank, type_of(c_shape).element_types, False, subvolume_rank=2
+            rank, type_of(c_shape).Ts, False, subvolume_rank=2
         ](batch, c_shape)
 
         @inline(.always)

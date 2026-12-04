@@ -50,12 +50,12 @@ def _view[
     dtype: DType, rank: Int, origin: MutOrigin
 ](ptr: MutPointer[Scalar[dtype], origin], shape: IndexList[rank]) -> TileTensor[
     dtype,
-    RowMajorLayout[*DynamicCoord[.int64, rank].element_types],
+    RowMajorLayout[*DynamicCoord[.int64, rank].Ts],
     origin,
 ]:
     var coord = DynamicCoord[.int64, rank]()
     comptime for i in range(rank):
-        coord[i] = rebind[coord.element_types[i]](Int64(shape[i]))
+        coord[i] = rebind[coord.Ts[i]](Int64(shape[i]))
     return TileTensor(ptr, row_major(coord))
 
 
