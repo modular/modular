@@ -27,7 +27,7 @@ from max.tensor.realization_context import ensure_context
 @pytest.mark.parametrize(
     ("equation", "shapes", "expected", "primitive", "matmul_shape"),
     [
-        ("ij,jk->ik", [[2, 3], [3, 4]], [2, 4], rmo.MatmulOp, [2, 4]),
+        ("ij,jk->ik", [[2, 3], [3, 4]], [2, 4], rmo.MatmulOp, [1, 2, 4]),
         (
             "...ij,...jk->...ik",
             [[2, 3, 4, 5], [1, 3, 5, 6]],
@@ -35,19 +35,25 @@ from max.tensor.realization_context import ensure_context
             rmo.MatmulOp,
             [3, 8, 6],
         ),
-        ("...ij,...jk", [[2, 3, 4], [4, 5]], [2, 3, 5], rmo.MatmulOp, [6, 5]),
+        (
+            "...ij,...jk",
+            [[2, 3, 4], [4, 5]],
+            [2, 3, 5],
+            rmo.MatmulOp,
+            [1, 6, 5],
+        ),
         (
             "bmk,bkn->bmn",
             [[2, 3, 4], [1, 4, 5]],
             [2, 3, 5],
             rmo.MatmulOp,
-            [6, 5],
+            [1, 6, 5],
         ),
         ("bmk,bn->bmn", [[2, 3, 4], [2, 5]], [2, 3, 5], mo.ReduceAddOp, None),
         ("...ij->...ji", [[2, 3, 4]], [2, 4, 3], mo.TransposeOp, None),
         ("...i->i", [[2, 3, 4]], [4], mo.ReduceAddOp, None),
-        ("ij,ij->", [[2, 3], [1, 3]], [], rmo.MatmulOp, [1, 1]),
-        ("i,i->", [[0], [1]], [], mo.ConstantOp, None),
+        ("ij,ij->", [[2, 3], [1, 3]], [], rmo.MatmulOp, [1, 1, 1]),
+        ("i,i->", [[0], [1]], [], mo.ReduceAddOp, None),
         (
             "bsgd,grd->bsgr",
             [[2, "tokens", 4, 16], [4, 8, 16]],
@@ -94,21 +100,25 @@ def test_invalid_contraction_leaves_graph_usable() -> None:
     types = [
         TensorType(DType.float32, [7, 2, 3], DeviceRef.CPU()),
         TensorType(DType.float32, [3, 2, 5], DeviceRef.CPU()),
+        TensorType(DType.float32, [3, 3], DeviceRef.CPU()),
     ]
     with Graph("invalid_einsum", input_types=types) as graph, ensure_context():
-        a, b = (Tensor.from_graph_value(arg) for arg in graph.inputs)
+        a, b, c = (Tensor.from_graph_value(arg) for arg in graph.inputs)
         before = len(Block._from_cmlir(graph._body))
-        with pytest.raises(ValueError, match="label 'b'"):
+        with pytest.raises(ValueError, match="label='b'"):
             F.einsum("abc,bcd->ad", a, b)
-        with pytest.raises(ValueError, match="label 'b'"):
+        with pytest.raises(ValueError, match="diagonal"):
             F.einsum("abb->a", a)
         with pytest.raises(ValueError, match="operand rank"):
             F.einsum("ab->a", a)
+        # A valid diagonal must not be staged before a later shape error.
+        with pytest.raises(ValueError, match="label='i'"):
+            F.einsum("ii,iab->a", c, a)
         assert len(Block._from_cmlir(graph._body)) == before
         graph.output(F.einsum("abc->bca", a))
 
 
-def test_symbolic_reduction_checks_for_an_empty_domain() -> None:
+def test_symbolic_reduction_has_no_runtime_branch() -> None:
     types = [
         TensorType(DType.float32, [2, 3, "contract"], DeviceRef.CPU()),
         TensorType(DType.float32, [2, "contract", 5], DeviceRef.CPU()),
@@ -116,12 +126,9 @@ def test_symbolic_reduction_checks_for_an_empty_domain() -> None:
     staged, _ = _EinsumCaller("bmk,bkn->bmn").stage(tuple(types))
     (layout,) = staged.out_layouts
     assert tuple(layout.shape) == (2, 3, 5)
-    (guard,) = (
-        op for op in staged.graph._body.operations if op.name == "mo.if"
-    )
-    assert any(
-        op.name == "rmo.matmul" for op in guard.regions[1].blocks[0].operations
-    )
+    names = [op.name for op in staged.graph._body.operations]
+    assert "rmo.matmul" in names
+    assert "mo.if" not in names
 
 
 @module_dataclass
@@ -154,8 +161,9 @@ class _EinsumCaller(Module[[tuple[Tensor, ...]], Tensor]):
         ("i,i->", ((0,), (1,)), ()),
         ("ii->i", ((0, 0),), (0,)),
         ("ijk,k->ij", ((3, 0, 6), (6,)), (3, 0)),
-        ("iji->j", (("n", 3, "m"),), (3,)),
-        ("ik,kj->ij", ((2, "k_left"), ("k_right", 3)), (2, 3)),
+        ("iji->j", (("n", 3, "n"),), (3,)),
+        ("ik,kj->ij", ((2, "k"), ("k", 3)), (2, 3)),
+        ("bk,k->b", ((2, 1), ("k",)), (2,)),
     ],
 )
 def test_equation_shapes(
@@ -188,14 +196,17 @@ def test_equation_shapes(
         ("1", ((2,),), "subscripts"),
         ("i->ii", ((2,),), "output label"),
         ("i->j", ((2,),), "output label"),
-        ("ii", ((1, 3),), "label 'i'"),
-        ("ii->i", ((0, 3),), "label 'i'"),
-        ("...i,...i", ((2, 4), (3, 4)), "ellipsis"),
-        ("iab,abj->ij", ((2, 3, 4), (4, 3, 2)), "label 'a'"),
+        ("ii", ((1, 3),), "diagonal"),
+        ("ii->i", ((0, 3),), "diagonal"),
+        ("...i,...i", ((2, 4), (3, 4)), "label=-1"),
+        ("iab,abj->ij", ((2, 3, 4), (4, 3, 2)), "label='a'"),
+        ("iji->j", (("n", 3, "m"),), "diagonal"),
+        ("ik,kj->ij", ((2, "k_left"), ("k_right", 3)), "label='k'"),
+        ("ik,kj->ij", ((2, 3), ("k", 3)), "label='k'"),
     ],
 )
 def test_equation_errors(
-    equation: str, shapes: tuple[tuple[int, ...], ...], message: str
+    equation: str, shapes: tuple[tuple[DimLike, ...], ...], message: str
 ) -> None:
     types = tuple(
         TensorType(DType.float32, shape, DeviceRef.CPU()) for shape in shapes

@@ -71,7 +71,6 @@ from max.tensor.realization_context import (
 )
 from max.tensor.tensor import Tensor
 
-from ._einsum import einsum
 from .collective_ops import (
     all_to_all,
     allgather,
@@ -107,6 +106,7 @@ from .creation_ops import (
     zeros_like,
 )
 from .dispatch import call_on_mesh
+from .einsum import einsum
 from .print import print
 from .spmd_ops import (
     abs,
