@@ -1017,7 +1017,8 @@ def _handle_transpose(
             second is the permutation tensor (int64 on CPU).
 
     Returns:
-        List containing the transposed tensor buffer.
+        List containing the transposed tensor buffer. An identity
+        permutation returns the input buffer itself.
     """
     target_device = _get_target_device(op)
 
@@ -1025,6 +1026,10 @@ def _handle_transpose(
     assert isinstance(inputs[1], Buffer)
 
     perm = [int(p) for p in inputs[1].to_numpy()]
+    # The model takes the permutation as a runtime input, so the compiler
+    # cannot fold an identity permutation and the model would copy.
+    if all(index == axis for index, axis in enumerate(perm)):
+        return [inputs[0]]
     return [data_movement_gc.transpose(inputs[0], perm, target_device)]
 
 
