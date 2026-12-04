@@ -623,6 +623,9 @@ modular_py_test(
 modular_py_test(
     name = "dsa_spec_graph_staging_tests_cpu",
     srcs = ["test_dsa_spec_graph_staging.py"],
+    # Stages the KDA layers' kda_decode, registered only by the closed-source
+    # kernels.
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
     deps = [
         requirement("numpy"),
         "//max/python/max:tensor",
