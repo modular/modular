@@ -24,6 +24,7 @@ from std.ffi import (
     c_size_t,
     c_pid_t,
     c_uint,
+    c_ulong,
     external_call,
     CStringSpan,
 )
@@ -237,6 +238,22 @@ def vfork() -> c_int:
     return external_call["vfork", c_int]()
 
 
+@inline(.always)
+def fork() -> c_pid_t:
+    """[`fork()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html)
+    — create a new process.
+    """
+    return external_call["fork", c_pid_t]()
+
+
+@inline(.always)
+def _exit(status: c_int) -> Never:
+    """[`_exit()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/_exit.html)
+    — terminate the process without running atexit handlers or flushing stdio.
+    """
+    external_call["_exit", Never](status)
+
+
 struct SignalCodes:
     comptime hup = 1  # (hang up)
     comptime int = 2  # (interrupt)
@@ -299,6 +316,53 @@ def waitpid(
     — Wait on child process to finish executing.
     """
     return external_call["waitpid", c_pid_t](pid, status, options)
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/resource.h — resource limits
+# ===-----------------------------------------------------------------------===#
+
+comptime RLIMIT_CORE: c_int = 4
+"""The largest core dump the process may write, in bytes."""
+
+comptime rlim_t = UInt64
+"""C `rlim_t`: a resource limit; 64 bits on both Linux and macOS."""
+
+
+@fieldwise_init
+struct rlimit(TrivialRegisterPassable):
+    """C `struct rlimit`: the soft and hard limits of a resource."""
+
+    var rlim_cur: rlim_t
+    var rlim_max: rlim_t
+
+
+@inline(.always)
+def setrlimit(resource: c_int, rlim: ImmPointer[rlimit, _]) -> c_int:
+    """[`setrlimit()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/getrlimit.html)
+    — control maximum resource consumption.
+    """
+    return external_call["setrlimit", c_int](resource, rlim)
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/prctl.h — process control
+# ===-----------------------------------------------------------------------===#
+
+comptime PR_SET_DUMPABLE: c_int = platform_map[
+    T=c_int, "PR_SET_DUMPABLE", linux=c_int(4)
+]()
+"""Set whether the process can write a core dump or be attached to with
+`ptrace`. Linux only."""
+
+
+@inline(.always)
+def prctl(option: c_int, arg2: c_ulong) -> c_int:
+    """[`prctl()`](https://man7.org/linux/man-pages/man2/prctl.2.html)
+    — operations on a process or thread. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "prctl is Linux-only"
+    return external_call["prctl", c_int, num_fixed_args=1](option, arg2)
 
 
 # ===-----------------------------------------------------------------------===#
