@@ -272,9 +272,9 @@ struct GenericToSharedTileCopier[
             (`BLOCK` or `WARP`). Defaults to `ThreadScope.BLOCK`.
     """
 
-    comptime src_address_space = AddressSpace.GENERIC
+    comptime src_address_space = AddressSpace.generic
     """Source `AddressSpace` this copier reads from."""
-    comptime dst_address_space = AddressSpace.SHARED
+    comptime dst_address_space = AddressSpace.shared
     """Destination `AddressSpace` this copier writes to."""
 
     @inline(.nodebug)
@@ -338,9 +338,9 @@ struct SharedToGenericTileCopier[
             source may be FP32 with an FP16 or BF16 destination.
     """
 
-    comptime src_address_space = AddressSpace.SHARED
+    comptime src_address_space = AddressSpace.shared
     """Source `AddressSpace` this copier reads from."""
-    comptime dst_address_space = AddressSpace.GENERIC
+    comptime dst_address_space = AddressSpace.generic
     """Destination `AddressSpace` this copier writes to."""
 
     @inline(.nodebug)
@@ -443,7 +443,7 @@ struct SharedToGenericTileCopier[
                     linear_idx_type=dst.linear_idx_type
                 ](Idx[i])
 
-                comptime if case .Some(swizzle_fn) = Self.swizzle:
+                comptime if case .some(swizzle_fn) = Self.swizzle:
                     var src_idx_base = umod(
                         src_idx,
                         Scalar[src.linear_idx_type](swizzle_fn.size()),
@@ -466,7 +466,7 @@ struct SharedToGenericTileCopier[
                         Coord(dst_idx), src_vec
                     )
         else:
-            comptime if case .Some(swizzle_fn) = Self.swizzle:
+            comptime if case .some(swizzle_fn) = Self.swizzle:
                 comptime simd_size = src.element_size
                 comptime src_align = align_of[SIMD[src.dtype, simd_size]]()
                 comptime dst_align = align_of[SIMD[dst.dtype, simd_size]]()
@@ -534,9 +534,9 @@ struct GenericToLocalTileCopier[
         thread_scope: Scope at which thread operations are performed.
     """
 
-    comptime src_address_space = AddressSpace.GENERIC
+    comptime src_address_space = AddressSpace.generic
     """Source `AddressSpace` this copier reads from."""
-    comptime dst_address_space = AddressSpace.LOCAL
+    comptime dst_address_space = AddressSpace.local
     """Destination `AddressSpace` this copier writes to."""
 
     @inline(.nodebug)
@@ -586,9 +586,9 @@ struct LocalToGenericTileCopier[
         thread_scope: Scope at which thread operations are performed.
     """
 
-    comptime src_address_space = AddressSpace.LOCAL
+    comptime src_address_space = AddressSpace.local
     """Source `AddressSpace` this copier reads from."""
-    comptime dst_address_space = AddressSpace.GENERIC
+    comptime dst_address_space = AddressSpace.generic
     """Destination `AddressSpace` this copier writes to."""
 
     @inline(.nodebug)
@@ -640,9 +640,9 @@ struct SharedToLocalTileCopier[
         thread_scope: Scope at which thread operations are performed.
     """
 
-    comptime src_address_space = AddressSpace.SHARED
+    comptime src_address_space = AddressSpace.shared
     """Source `AddressSpace` this copier reads from."""
-    comptime dst_address_space = AddressSpace.LOCAL
+    comptime dst_address_space = AddressSpace.local
     """Destination `AddressSpace` this copier writes to."""
 
     @inline(.nodebug)
@@ -692,9 +692,9 @@ struct LocalToSharedTileCopier[
         thread_scope: Scope at which thread operations are performed.
     """
 
-    comptime src_address_space = AddressSpace.LOCAL
+    comptime src_address_space = AddressSpace.local
     """Source `AddressSpace` this copier reads from."""
-    comptime dst_address_space = AddressSpace.SHARED
+    comptime dst_address_space = AddressSpace.shared
     """Destination `AddressSpace` this copier writes to."""
 
     @inline(.nodebug)
@@ -732,7 +732,7 @@ struct LocalToSharedTileCopier[
                 == dst_fragments.LayoutType.static_product
             )
 
-        comptime if case .Some(swizzle_fn) = Self.swizzle:
+        comptime if case .some(swizzle_fn) = Self.swizzle:
             comptime simd_size = src.element_size
             comptime src_align = align_of[SIMD[src.dtype, simd_size]]()
             comptime dst_align = align_of[SIMD[dst.dtype, simd_size]]()
@@ -815,9 +815,9 @@ struct GenericToSharedAsyncTileCopier[
             (`BLOCK` or `WARP`). Defaults to `ThreadScope.BLOCK`.
     """
 
-    comptime src_address_space = AddressSpace.GENERIC
+    comptime src_address_space = AddressSpace.generic
     """Source `AddressSpace` this copier reads from."""
-    comptime dst_address_space = AddressSpace.SHARED
+    comptime dst_address_space = AddressSpace.shared
     """Destination `AddressSpace` this copier writes to."""
 
     @inline(.nodebug)
@@ -952,8 +952,8 @@ def copy_dram_to_sram[
     num_threads: Int = thread_layout.size(),
     thread_scope: ThreadScope = ThreadScope.BLOCK,
 ](
-    dst: TileTensor[mut=True, address_space=.SHARED, ...],
-    src: TileTensor[address_space=.GENERIC, ...],
+    dst: TileTensor[mut=True, address_space=.shared, ...],
+    src: TileTensor[address_space=.generic, ...],
 ):
     """Synchronously copies a tile from DRAM (generic memory) to SRAM (shared).
 
@@ -988,8 +988,8 @@ def copy_sram_to_dram[
     num_threads: Int = thread_layout.size(),
     masked: Bool = False,
 ](
-    dst: TileTensor[mut=True, address_space=.GENERIC, ...],
-    src: TileTensor[address_space=.SHARED, ...],
+    dst: TileTensor[mut=True, address_space=.generic, ...],
+    src: TileTensor[address_space=.shared, ...],
     dst_num_valid_rows: OptionalReg[Int] = None,
 ):
     """Synchronously copies a tile from SRAM (shared memory) to DRAM (generic).
@@ -1031,8 +1031,8 @@ def copy_local_to_dram[
     num_threads: Int = thread_layout.size(),
     thread_scope: ThreadScope = ThreadScope.BLOCK,
 ](
-    dst: TileTensor[mut=True, address_space=.GENERIC, ...],
-    src: TileTensor[address_space=.LOCAL, ...],
+    dst: TileTensor[mut=True, address_space=.generic, ...],
+    src: TileTensor[address_space=.local, ...],
 ):
     """Synchronously copies a tile from registers (LOCAL) to DRAM (generic).
 
@@ -1064,8 +1064,8 @@ def copy_local_to_dram[
     num_threads: Int = thread_layout.size(),
     thread_scope: ThreadScope = ThreadScope.BLOCK,
 ](
-    dst: TileTensor[mut=True, address_space=.GENERIC, ...],
-    src: TileTensor[address_space=.LOCAL, ...],
+    dst: TileTensor[mut=True, address_space=.generic, ...],
+    src: TileTensor[address_space=.local, ...],
     valid_rows: Int,
 ):
     """Copies register vectors into the valid rows of a generic-memory tile.
@@ -1149,8 +1149,8 @@ def copy_dram_to_local[
     num_threads: Int = thread_layout.size(),
     thread_scope: ThreadScope = ThreadScope.BLOCK,
 ](
-    dst: TileTensor[mut=True, address_space=.LOCAL, ...],
-    src: TileTensor[address_space=.GENERIC, ...],
+    dst: TileTensor[mut=True, address_space=.local, ...],
+    src: TileTensor[address_space=.generic, ...],
 ):
     """Synchronously copies a tile from DRAM (generic memory) to registers.
 
@@ -1183,8 +1183,8 @@ def copy_local_to_shared[
     num_threads: Int = thread_layout.size(),
     thread_scope: ThreadScope = ThreadScope.BLOCK,
 ](
-    dst: TileTensor[mut=True, address_space=.SHARED, ...],
-    src: TileTensor[address_space=.LOCAL, ...],
+    dst: TileTensor[mut=True, address_space=.shared, ...],
+    src: TileTensor[address_space=.local, ...],
 ):
     """Synchronously copies a tile from registers (LOCAL) to SRAM (shared).
 
@@ -1219,8 +1219,8 @@ def copy_sram_to_local[
     *,
     thread_scope: ThreadScope = ThreadScope.BLOCK,
 ](
-    dst: TileTensor[mut=True, address_space=.LOCAL, ...],
-    src: TileTensor[address_space=.SHARED, ...],
+    dst: TileTensor[mut=True, address_space=.local, ...],
+    src: TileTensor[address_space=.shared, ...],
 ):
     """Synchronously copies a tile from SRAM (shared memory) to registers.
 
@@ -1252,8 +1252,8 @@ def copy_dram_to_sram_async[
     num_threads: Int = thread_layout.size(),
     thread_scope: ThreadScope = ThreadScope.BLOCK,
 ](
-    dst: TileTensor[mut=True, address_space=.SHARED, ...],
-    src: TileTensor[address_space=.GENERIC, ...],
+    dst: TileTensor[mut=True, address_space=.shared, ...],
+    src: TileTensor[address_space=.generic, ...],
     src_num_valid_rows: OptionalReg[Int] = None,
 ):
     """Asynchronously copies a tile from DRAM (generic memory) to SRAM (shared).

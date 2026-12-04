@@ -190,15 +190,6 @@ _TARGETS: dict[str, FuzzTarget] = {
         description="rms_norm rms_norm_gpu boundary fuzz (memory-safety oracle)",
         default_oracle="memcheck",
     ),
-    "layer_norm": FuzzTarget(
-        name="layer_norm",
-        bazel_target="//max/kernels/test/gpu/fuzz:fuzz_layer_norm.mojo.test",
-        binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_layer_norm.mojo.test",
-        description=(
-            "layer_norm layer_norm boundary fuzz (memory-safety + ref)"
-        ),
-        default_oracle="memcheck",
-    ),
     "matmul": FuzzTarget(
         name="matmul",
         bazel_target="//max/kernels/test/gpu/fuzz:fuzz_matmul.mojo.test",

@@ -157,9 +157,12 @@ LogicalResult lowerBlob(GraphBlobOp blob) {
     auto opaque = dyn_cast<CallOpaqueOp>(call);
     if (!opaque)
       return Value();
+
+    // Only `execute_device` takes the workspace.
     return CallExecuteConfigurationOp::create(
         builder, opaque.getLoc(), configType, opaque.getCalleeAttr(),
-        opaque.getInputs(), opaque.getOutputs(), opaque.getKernelParamAttr());
+        opaque.getInputsWithoutWorkspace(), opaque.getOutputs(),
+        opaque.getKernelParamAttr());
   });
 
   // Get the whole-device launch configuration and each call's part of it. A

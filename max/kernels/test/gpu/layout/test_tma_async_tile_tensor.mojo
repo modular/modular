@@ -88,7 +88,7 @@ def tma_tile_tensor_load_kernel[
 
     var tile = TileTensor(
         unsafe_stack_allocation[
-            tileM * tileN, Scalar[dtype], address_space=.SHARED, alignment=128
+            tileM * tileN, Scalar[dtype], address_space=.shared, alignment=128
         ](),
         row_major[tileM, tileN](),
     )
@@ -96,7 +96,7 @@ def tma_tile_tensor_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -197,7 +197,7 @@ def tma_store_rank_kernel[
     comptime rank = tile_shape.rank
     comptime size = _idx_product[tile_shape]()
     var ptr = unsafe_stack_allocation[
-        size, Float32, address_space=.SHARED, alignment=128
+        size, Float32, address_space=.shared, alignment=128
     ]()
     for i in range(thread_idx.x, size, 32):
         ptr[i] = Float32(i + 1)
@@ -337,14 +337,14 @@ def tma_prefetch_load_kernel[
     comptime size = _idx_product[tile_shape]()
     var tile = TileTensor(
         unsafe_stack_allocation[
-            size, Float32, address_space=.SHARED, alignment=128
+            size, Float32, address_space=.shared, alignment=128
         ](),
         row_major[size](),
     )
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 

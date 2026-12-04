@@ -274,7 +274,7 @@ def test_lgamma_flushed_subnormals() raises:
 
 def test_lgamma_ulp_guard() raises:
     # This wrong-sign value previously wrapped the shared signed distance
-    # to Int.MIN and passed the negative-zero reference assertion.
+    # to Int.min and passed the negative-zero reference assertion.
     assert_true(
         not within_two_ulp(
             Float64(-7.1615747515792536e16), Float64(5.619192358950097e-17)
@@ -285,8 +285,8 @@ def test_lgamma_ulp_guard() raises:
             Float32(-0.00010305408795829862), Float32(-0.00010319960711058229)
         )
     )
-    assert_true(not within_two_ulp(inf[.float64](), Float64.MAX_FINITE))
-    assert_true(not within_two_ulp(-inf[.float64](), -Float64.MAX_FINITE))
+    assert_true(not within_two_ulp(inf[.float64](), Float64.max_finite))
+    assert_true(not within_two_ulp(-inf[.float64](), -Float64.max_finite))
     assert_true(not within_two_ulp(nan[.float64](), Float64(1)))
     assert_true(not within_two_ulp(Float64(-0.0), Float64(0.0)))
     assert_true(within_two_ulp(Float64(1), Float64(1.0000000000000002)))

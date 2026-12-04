@@ -9,7 +9,8 @@ def _format_include(f):
     return "-I" + f.path
 
 def _mojo_merged_precompile_impl(ctx):
-    mojo_toolchain = ctx.toolchains["@rules_mojo//:toolchain_type"].mojo_toolchain_info
+    tc = ctx.toolchains["@rules_mojo//:toolchain_type"]
+    mojo_toolchain = tc.mojo_toolchain_info
 
     # Use 'std.mojoc' as the filename to ensure the package name is 'std'
     mojoc = ctx.actions.declare_file("std.mojoc")
@@ -99,6 +100,15 @@ def _mojo_merged_precompile_impl(ctx):
     script = ctx.actions.declare_file(ctx.label.name + "_build.sh")
     ctx.actions.write(script, "\n".join(script_lines), is_executable = True)
 
+    # FIXME (SDLC-4326): Bazel does not path-map an env value, so under path
+    # mapping `MODULAR_COMPILER_PLUGINS` names the un-stripped path while the
+    # `.so` is staged at the stripped one, and the compiler silently compiles
+    # without the plugin. Keep path mapping only when no plugin is loaded.
+    build_env = getattr(tc, "build_env", {})
+    execution_requirements = {}
+    if "MODULAR_COMPILER_PLUGINS" not in build_env:
+        execution_requirements["supports-path-mapping"] = "1"
+
     all_inputs = layer_inputs + [script, mojo_toolchain.mojo]
     ctx.actions.run(
         executable = script,
@@ -112,12 +122,10 @@ def _mojo_merged_precompile_impl(ctx):
             "MODULAR_CRASH_REPORTING_ENABLED": "false",
             "PATH": "/usr/bin:/bin",
             "TEST_TMPDIR": ".",
-        },
+        } | build_env,
         use_default_shell_env = True,
         toolchain = "@rules_mojo//:toolchain_type",
-        execution_requirements = {
-            "supports-path-mapping": "1",
-        },
+        execution_requirements = execution_requirements,
     )
 
     return [

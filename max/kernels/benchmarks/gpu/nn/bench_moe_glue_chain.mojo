@@ -187,9 +187,9 @@ def launch_gather(
 
 
 def launch_quant(
-    quantized: MutTileTensor[.float8_e4m3fn, address_space=.GENERIC, ...],
-    scales: MutTileTensor[.float8_e8m0fnu, address_space=.GENERIC, ...],
-    gathered: ImmTileTensor[.bfloat16, address_space=.GENERIC, ...],
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    gathered: ImmTileTensor[.bfloat16, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     # The graph op dispatches through `quantize_dynamic_block_scaled`, whose
@@ -198,10 +198,10 @@ def launch_quant(
 
 
 def launch_fused(
-    quantized: MutTileTensor[.float8_e4m3fn, address_space=.GENERIC, ...],
-    scales: MutTileTensor[.float8_e8m0fnu, address_space=.GENERIC, ...],
-    latent: ImmTileTensor[.bfloat16, address_space=.GENERIC, ...],
-    order: ImmTileTensor[.uint32, address_space=.GENERIC, ...],
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    latent: ImmTileTensor[.bfloat16, address_space=.generic, ...],
+    order: ImmTileTensor[.uint32, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """The fused gather+quantize: sorted row p reads latent[order[p] // 16]."""
@@ -242,13 +242,13 @@ def _gather_quantized_rows_kernel[
 
 
 def launch_gather_bytes(
-    quantized: MutTileTensor[.float8_e4m3fn, address_space=.GENERIC, ...],
-    scales: MutTileTensor[.float8_e8m0fnu, address_space=.GENERIC, ...],
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
     quantized_unique: ImmTileTensor[
-        .float8_e4m3fn, address_space=.GENERIC, ...
+        .float8_e4m3fn, address_space=.generic, ...
     ],
-    scales_unique: ImmTileTensor[.float8_e8m0fnu, address_space=.GENERIC, ...],
-    order: ImmTileTensor[.uint32, address_space=.GENERIC, ...],
+    scales_unique: ImmTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    order: ImmTileTensor[.uint32, address_space=.generic, ...],
     num_slots: Int,
     ctx: DeviceContext,
 ) raises:
@@ -274,10 +274,10 @@ def launch_gather_bytes(
 
 
 def launch_source_major(
-    quantized: MutTileTensor[.float8_e4m3fn, address_space=.GENERIC, ...],
-    scales: MutTileTensor[.float8_e8m0fnu, address_space=.GENERIC, ...],
-    latent: ImmTileTensor[.bfloat16, address_space=.GENERIC, ...],
-    restore: ImmTileTensor[.uint32, address_space=.GENERIC, ...],
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    latent: ImmTileTensor[.bfloat16, address_space=.generic, ...],
+    restore: ImmTileTensor[.uint32, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """The source-major kernel: one CTA per source row, restore-driven."""
@@ -292,15 +292,15 @@ def launch_source_major(
 
 
 def launch_sort_fused(
-    quantized: MutTileTensor[.float8_e4m3fn, address_space=.GENERIC, ...],
-    scales: MutTileTensor[.float8_e8m0fnu, address_space=.GENERIC, ...],
-    latent: ImmTileTensor[.float32, address_space=.GENERIC, ...],
-    order: MutTileTensor[.uint32, address_space=.GENERIC, ...],
-    start: MutTileTensor[.uint32, address_space=.GENERIC, ...],
-    restore: MutTileTensor[.uint32, address_space=.GENERIC, ...],
-    ids: MutTileTensor[.int32, address_space=.GENERIC, ...],
-    stats: MutTileTensor[.uint32, address_space=.GENERIC, ...],
-    topk: ImmTileTensor[.int32, address_space=.GENERIC, ...],
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    latent: ImmTileTensor[.float32, address_space=.generic, ...],
+    order: MutTileTensor[.uint32, address_space=.generic, ...],
+    start: MutTileTensor[.uint32, address_space=.generic, ...],
+    restore: MutTileTensor[.uint32, address_space=.generic, ...],
+    ids: MutTileTensor[.int32, address_space=.generic, ...],
+    stats: MutTileTensor[.uint32, address_space=.generic, ...],
+    topk: ImmTileTensor[.int32, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """The production one-launch sort+gather+quantize over the flat ids.
@@ -324,16 +324,16 @@ def launch_sort_fused(
 
 
 def launch_sort_fused_window(
-    quantized: MutTileTensor[.float8_e4m3fn, address_space=.GENERIC, ...],
-    scales: MutTileTensor[.float8_e8m0fnu, address_space=.GENERIC, ...],
-    latent: ImmTileTensor[.float32, address_space=.GENERIC, ...],
-    order: MutTileTensor[.uint32, address_space=.GENERIC, ...],
-    start: MutTileTensor[.uint32, address_space=.GENERIC, ...],
-    restore: MutTileTensor[.uint32, address_space=.GENERIC, ...],
-    ids: MutTileTensor[.int32, address_space=.GENERIC, ...],
-    stats: MutTileTensor[.uint32, address_space=.GENERIC, ...],
-    topk: ImmTileTensor[.int32, address_space=.GENERIC, ...],
-    window: MutTileTensor[.bfloat16, address_space=.GENERIC, ...],
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    latent: ImmTileTensor[.float32, address_space=.generic, ...],
+    order: MutTileTensor[.uint32, address_space=.generic, ...],
+    start: MutTileTensor[.uint32, address_space=.generic, ...],
+    restore: MutTileTensor[.uint32, address_space=.generic, ...],
+    ids: MutTileTensor[.int32, address_space=.generic, ...],
+    stats: MutTileTensor[.uint32, address_space=.generic, ...],
+    topk: ImmTileTensor[.int32, address_space=.generic, ...],
+    window: MutTileTensor[.bfloat16, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """The same one-launch sort+gather+quantize, plus the gate/up window.
@@ -360,8 +360,8 @@ def launch_sort_fused_window(
 
 
 def launch_window_cast(
-    window: MutTileTensor[.bfloat16, address_space=.GENERIC, ...],
-    latent: ImmTileTensor[.float32, address_space=.GENERIC, ...],
+    window: MutTileTensor[.bfloat16, address_space=.generic, ...],
+    latent: ImmTileTensor[.float32, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """The window narrowing as a launch of its own, one per layer.

@@ -75,7 +75,14 @@ from max.pipelines.architectures.gemma4.vision_model.vision_model import (
     Gemma4VisionModel,
 )
 from max.pipelines.architectures.gemma4_modulev3.modules import Gemma4Decoder
-from max.pipelines.architectures.inkling_modulev3.modules import InklingVision
+from max.pipelines.architectures.glm5_next import hybrid_layout
+from max.pipelines.architectures.glm5_next.vision.config import (
+    Glm5NextVisionConfig,
+)
+from max.pipelines.architectures.glm5_next.vision.tower import (
+    Glm5NextVisionEncoder,
+)
+from max.pipelines.architectures.inkling.modules import InklingVision
 from max.pipelines.architectures.lfm2_vl.model_config import (
     ATTN_CACHE_KEY as LFM2_VL_ATTN_CACHE_KEY,
 )
@@ -137,6 +144,7 @@ from max.pipelines.lib.module_registration import (
     device_mesh,
 )
 from max.pipelines.lib.registration_runtime import batch_context_length_types
+from max.tensor.sharding import DeviceMesh
 from max.tensor.tensor_spec_serialization import (
     layout_to_json,
     layouts_from_json,
@@ -433,6 +441,52 @@ def _mimo_v2() -> tuple[_InputTree, _InputTypes]:
     return types, tuple(tree.leaves(types))
 
 
+def _glm5_next(devices: list[DeviceRef]) -> tuple[_InputTree, _InputTypes]:
+    """GLM-5.3-Flash registered by role.
+
+    Its sparse MLA and indexer caches sit beside the KDA state, and it takes
+    images, its context length and the expert exchange.
+    """
+    kv_params = hybrid_layout.construct_kv_params(
+        huggingface_config=_fake(
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            kv_lora_rank=512,
+            qk_rope_head_dim=0,
+            index_head_dim=128,
+            index_kpool=4,
+            index_topk=64,
+            layer_types=["linear_attention", "deepseek_sparse_attention"],
+            linear_attn_config={
+                "num_heads": 2,
+                "head_dim": 128,
+                "short_conv_kernel_size": 4,
+            },
+        ),
+        pipeline_config=_fake(
+            speculative=None, model=_fake(data_parallel_degree=1)
+        ),
+        devices=devices,
+        kv_cache_config=KVCacheConfig(state_pool_dtype="float32"),
+        cache_dtype=DType.float8_e4m3fn,
+    )
+    mesh = DeviceMesh(
+        tuple(Accelerator(device.id) for device in devices),
+        (len(devices),),
+        ("tp",),
+    )
+    types = decoder_input_types(
+        kv_params,
+        devices[0],
+        vision=decoder_vision_input_types(mesh, DType.bfloat16, _HIDDEN),
+        batch_context_lengths=BatchContext(
+            length=batch_context_length_types(1)
+        ),
+        ep=EPBatchManager(_ep_config()).input_tree(),
+    )
+    return types, tuple(tree.leaves(types))
+
+
 def _distributed_llama3() -> tuple[_InputTree, _InputTypes]:
     devices = _gpus(2)
     model = _model(DistributedLlama3, config=_fake(devices=devices))
@@ -489,6 +543,7 @@ def _gemma4_modulev3() -> tuple[_InputTree, _InputTypes]:
     config = _fake(
         unquantized_dtype=DType.bfloat16,
         text_config=_fake(hidden_size=_HIDDEN),
+        vision_config=_fake(),
     )
     mesh = _fake(devices=devices)
     types = decoder_input_types(
@@ -567,13 +622,13 @@ def _lfm2_vl() -> tuple[_InputTree, _InputTypes]:
 
 def _deepseek_v41_artifact(replicas: int) -> tuple[_InputTree, _InputTypes]:
     """The V4.1 producer's eager DP/EP inputs, including startup resources."""
-    from max.pipelines.architectures.deepseekV41_modulev3.interface import (
+    from max.pipelines.architectures.deepseekV41.interface import (
         V41Config,
         build_kv_params,
         extra_inputs,
         kv_cache_config,
     )
-    from max.pipelines.architectures.deepseekV41_modulev3.registration import (
+    from max.pipelines.architectures.deepseekV41.registration import (
         DeepseekV41RequestState,
         RegisteredDeepseekV41Decoder,
     )
@@ -672,6 +727,7 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
     "registered_decoder_total_context": _registered_decoder_total_context,
     "nemotron_h_single_device": lambda: _nemotron_h(_gpus(1)),
     "nemotron_h_multi_device": lambda: _nemotron_h(_gpus(2)),
+    "glm5_next_multi_device": lambda: _glm5_next(_gpus(2)),
     "lfm2_vl_single_device": _lfm2_vl,
     "mimo_v2": _mimo_v2,
     "flint": _flint,
@@ -692,6 +748,13 @@ def _qwen_vl_vision(cls: Any, patch_dim: int) -> _InputTree:
     return cls.input_tree(
         _fake(devices=_gpus(2), patch_embed=_fake(patch_dim=patch_dim))
     )
+
+
+def _glm5_next_vision() -> _InputTree:
+    model = _fake(
+        vision_config=Glm5NextVisionConfig(), device_ref=DeviceRef.GPU(0)
+    )
+    return Glm5NextVisionEncoder.input_types(model)
 
 
 def _lfm2_vl_vision() -> _InputTree:
@@ -729,6 +792,7 @@ def _muse_glimmer_vision() -> _InputTree:
 
 
 _VISION_CASES: dict[str, Callable[[], _InputTree]] = {
+    "glm5_next": _glm5_next_vision,
     "inkling": _inkling_vision,
     "gemma4": _gemma4_vision,
     "muse_glimmer": _muse_glimmer_vision,
@@ -897,7 +961,7 @@ def test_every_per_step_dim_has_a_maximum(name: str) -> None:
     dims = per_step_dims(_input_signature(_CASES[name]()[0])[0])
     owners: dict[str, int] = {}
     if name.startswith("deepseekV41_artifact_"):
-        from max.pipelines.architectures.deepseekV41_modulev3.registration import (
+        from max.pipelines.architectures.deepseekV41.registration import (
             DeepseekV41RequestState,
         )
 

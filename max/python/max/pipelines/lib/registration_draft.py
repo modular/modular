@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar
 
 from max import functional as F
+from max.dtype import DType
 from max.graph.weights import WeightData
 from max.nn import Module as ModuleV3
 from max.nn.legacy.layer import Module as GraphApiModule
@@ -47,11 +48,14 @@ if TYPE_CHECKING:
     from .interfaces.pipeline_model import ModelLoadContext
 
 __all__ = [
+    "ConfigAwareDraftProposerFactory",
     "DraftProposerFactory",
     "DraftRegistration",
     "RegisteredDraftBuilder",
     "TargetHiddenStates",
     "default_target_hidden_states",
+    "method_requires_checkpoint_width",
+    "registered_draft",
 ]
 
 _ModuleT = TypeVar("_ModuleT")
@@ -84,6 +88,28 @@ class DraftProposerFactory(Protocol[_ModuleT_contra, _ConfigT_contra]):
             target_text_config: The target's text config, whose logit and
                 embedding scales a draft that projects through the
                 target's head applies.
+        """
+        ...
+
+
+class ConfigAwareDraftProposerFactory(
+    Protocol[_ModuleT_contra, _ConfigT_contra]
+):
+    """Returns the proposer, reading the target's top-level config."""
+
+    def __call__(
+        self,
+        module: _ModuleT_contra,
+        config: _ConfigT_contra,
+        *,
+        speculative: SpeculativeConfig,
+        takes_distributed_inputs: bool,
+        target_text_config: AutoConfig,
+        huggingface_config: AutoConfig,
+    ) -> SequentialProposer[Any, Any, Any, Any] | BlockProposer[Any, Any]:
+        """Returns what :class:`DraftProposerFactory` documents.
+
+        Adds ``huggingface_config``, the target's top-level config.
         """
         ...
 
@@ -128,12 +154,8 @@ class DraftRegistration(Generic[_ModuleT, _ConfigT]):
     """Finalizes the draft's config from its checkpoint, before the module
     is constructed."""
     create_proposer: DraftProposerFactory[_ModuleT, _ConfigT] | None = None
-    """Returns the draft's proposer, for a draft the method's own proposer
-    can't drive. It is a fallback: a target adapter's proposer, when the
-    target's architecture has one, runs instead. ``None`` runs the method's
-    own, as :func:`~max.pipelines.speculative.proposers.sequential_proposer`
-    and :func:`~max.pipelines.speculative.proposers.block_proposer` pick
-    it."""
+    """The target adapter takes precedence, followed by
+    ``create_config_aware_proposer``, ``create_proposer``, then the method's own."""
     target_hidden_states: Callable[
         [SpeculativeConfig, _ConfigT], TargetHiddenStates
     ] = default_target_hidden_states
@@ -154,6 +176,50 @@ class DraftRegistration(Generic[_ModuleT, _ConfigT]):
     are logged as warnings instead.
     """
 
+    pairs_with: Callable[[SupportedArchitecture], bool] | None = None
+    """Whether the draft accepts a target. ``None`` accepts every target
+    with a matching module API."""
+
+    create_config_aware_proposer: (
+        ConfigAwareDraftProposerFactory[_ModuleT, _ConfigT] | None
+    ) = None
+    """Returns the draft's proposer, given the target's top-level config
+    beside its text config. Mutually exclusive with ``create_proposer``."""
+
+    export_requires_checkpoint_width: bool = False
+    """Whether the draft refuses any export width but its checkpoint's."""
+
+    registered_only: bool = False
+    """Whether only this registration serves the draft's method, which then
+    sits in ``REGISTERED_DRAFT_METHODS``."""
+    state_pool_dtype: DType | None = None
+    """The recurrent-state pool dtype this pairing requires, knob aside.
+
+    ``None`` leaves the model's own default. A pairing whose recurrence
+    rounds to the pool at a call boundary names the dtype that keeps its
+    state trajectory independent of the draft's chunking.
+    """
+
+    separate_checkpoint_drafter: bool = False
+    """Whether the drafter ships as its own checkpoint, whose files an
+    export records in its sidecar."""
+
+    def __post_init__(self) -> None:
+        """Refuses a registration that names two proposer factories.
+
+        Raises:
+            ValueError: If both ``create_proposer`` and
+                ``create_config_aware_proposer`` are set.
+        """
+        if (
+            self.create_proposer is not None
+            and self.create_config_aware_proposer is not None
+        ):
+            raise ValueError(
+                "DraftRegistration takes at most one proposer factory: "
+                "set create_proposer or create_config_aware_proposer."
+            )
+
     def bind_shared_modules(self, target: object, draft: object) -> None:
         """Aliases declared target modules onto the draft before tracing.
 
@@ -173,6 +239,49 @@ class DraftRegistration(Generic[_ModuleT, _ConfigT]):
             bindings.append((name, source))
         for slot, source in bindings:
             setattr(draft, slot, source)
+
+
+def registered_draft(
+    method: SpeculativeMethod | None,
+) -> DraftRegistration[Any, Any] | None:
+    """Returns the registered draft that serves ``method``, if any.
+
+    Reads the architectures registered so far; several drafts may serve one
+    method, and the first registered answers.
+    """
+    # Imported here: drafts register lazily with their architecture, and the
+    # registry module imports this package.
+    from .registry import PIPELINE_REGISTRY
+
+    if method is None:
+        return None
+    for arch in PIPELINE_REGISTRY.architectures.values():
+        if arch.draft is not None and arch.draft.method == method:
+            return arch.draft
+    return None
+
+
+def method_requires_checkpoint_width(
+    method: SpeculativeMethod | None,
+) -> bool:
+    """Returns whether ``method`` has a checkpoint-width draft registered.
+
+    A registry walk alone: no target architecture resolves, so no
+    checkpoint read pays for it. Methods with no such registration cannot
+    pair a checkpoint-width draft, whatever their target.
+    """
+    # Imported here: drafts register lazily with their architecture, and
+    # the registry module imports this package.
+    from .registry import PIPELINE_REGISTRY
+
+    if method is None:
+        return False
+    return any(
+        arch.draft is not None
+        and arch.draft.method == method
+        and arch.draft.export_requires_checkpoint_width
+        for arch in PIPELINE_REGISTRY.architectures.values()
+    )
 
 
 @dataclass

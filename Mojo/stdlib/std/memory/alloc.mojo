@@ -489,7 +489,7 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         """
         self.write_to(writer)
 
-    comptime _KgenNichedFieldName = "_layout".value
+    comptime _kgen_niched_field_name = "_layout".value
 
 
 struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
@@ -655,7 +655,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         """
         return len(self._alloc)
 
-    comptime _KgenNichedFieldName = "_alloc".value
+    comptime _kgen_niched_field_name = "_alloc".value
 
 
 struct ThinAllocation[T: AnyType](
@@ -815,7 +815,7 @@ struct ThinAllocation[T: AnyType](
         """
         self.write_to(writer)
 
-    comptime _KgenNichedFieldName = "_ptr".value
+    comptime _kgen_niched_field_name = "_ptr".value
 
 
 def _alloc_bytes(
@@ -852,18 +852,19 @@ def unsafe_alloc[
     Safety:
 
     - The returned memory is uninitialized; reading before writing is undefined.
-    - The returned pointer has an empty mutable origin; you must call `free()`
-      to release it.
+    - The returned pointer has an empty mutable origin; you must call
+      `unsafe_free()` to release it. Do not pass it to `dealloc()`.
 
     Example:
 
     ```mojo
+    from std.memory.alloc import unsafe_alloc
+
     var ptr = unsafe_alloc[Int32](4)
-    ptr.store(0, Int32(42))
-    ptr.store(1, Int32(7))
-    ptr.store(2, Int32(9))
-    var a = ptr.load(0)
-    print(a[0], ptr.load(1)[0], ptr.load(2)[0])
+    ptr.unsafe_store(0, Int32(42))
+    ptr.unsafe_store(1, Int32(7))
+    ptr.unsafe_store(2, Int32(9))
+    print(ptr.unsafe_load(0), ptr.unsafe_load(1), ptr.unsafe_load(2))
     ptr.unsafe_free()
     ```
     """

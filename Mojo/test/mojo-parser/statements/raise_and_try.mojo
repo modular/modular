@@ -54,6 +54,15 @@ def eatError(err: Error):
     pass
 
 
+def deprecatedConditionalClauses(value: Bool):
+    # expected-warning @+1 {{semicolon-separated clauses in 'if' and 'guard' statements are deprecated}}
+    if value; value:
+        pass
+    # expected-warning @+1 {{semicolon-separated clauses in 'if' and 'guard' statements are deprecated}}
+    guard value; value else:
+        return
+
+
 # CHECK-LABEL: lit.fn @"tryExceptArgDef
 def tryExceptArgDef():
     try:
@@ -306,7 +315,7 @@ def typed_except():
         # CHECK-NEXT: %[[FLOAT_ERROR_ALIAS:.*]] = kgen.rebind %[[FLOAT_ERROR]]
         # CHECK-NEXT: lit.ref.store %[[FLOAT_ERROR_ALIAS]], %err : {{.*}}Float32
         raise_int()
-    except Float32 __as err:
+    except Float32 as err:
         # CHECK: } except {
         # CHECK-NEXT: %converted = lit.var.decl "converted" var : !lit.ref{{.*}}Float32
         # CHECK-NEXT: %[[EXCEPT_ERROR:.*]] = lit.ref.load %err : {{.*}}Float32
@@ -319,7 +328,7 @@ def inferred_except_as():
     # CHECK: %err = lit.var.decl "err" var : !lit.ref{{.*}}Int
     try:
         raise_int()
-    except __as err:
+    except as err:
         var converted: Int = err
 
 
@@ -350,11 +359,11 @@ def multiple_typed_handlers(first: Bool):
         else:
             # CHECK: lit.raise handler 1
             raise_second_error()
-    except FirstError __as error:
+    except FirstError as error:
         # CHECK: } except {
         # CHECK: lit.ownership.use %error : !lit.ref<!FirstError
         _ = error
-    except SecondError __as error:
+    except SecondError as error:
         # CHECK: } except {
         # CHECK: lit.ownership.use %error_0 : !lit.ref<!SecondError
         _ = error
@@ -369,6 +378,7 @@ def typed_handler_with_catch_all(first: Bool):
             raise_int()
     except FirstError:
         pass
+    # expected-warning @+1 {{'__as' is deprecated; use 'as'}}
     except __as error:
         # CHECK: lit.ownership.use %error : {{.*}}Int
         _ = error

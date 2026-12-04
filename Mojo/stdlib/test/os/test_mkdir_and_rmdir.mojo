@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 import std.os
+from std.io import IOError
 from std.os.path import exists
 from std.pathlib import Path
 
@@ -30,7 +31,9 @@ def create_and_delete(path: String) raises:
 
     std.os.rmdir(path)
     # trying to delete non existing dir
-    with assert_raises(contains="No such file or directory"):
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .not_found
+    ):
         std.os.rmdir(path)
 
 
@@ -50,7 +53,9 @@ def _test_mkdir_and_rmdir_str(path: String) raises:
 
     std.os.rmdir(path)
     # trying to delete non existing dir
-    with assert_raises(contains="No such file or directory"):
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .not_found
+    ):
         std.os.rmdir(path)
 
 
@@ -69,7 +74,9 @@ def _test_mkdir_and_rmdir_path(path: Path) raises:
 
     std.os.rmdir(path)
     # trying to delete non existing dir
-    with assert_raises(contains="No such file or directory"):
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .not_found
+    ):
         std.os.rmdir(path)
 
 
@@ -84,7 +91,9 @@ def _test_makedirs_and_removedirs(path: Path) raises:
     )
     std.os.makedirs(path, exist_ok=True)
     assert_true(exists(path))
-    with assert_raises():
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .already_exists
+    ):
         std.os.makedirs(path)
     # Make sure this doesn't throw error
     std.os.makedirs(path, exist_ok=True)

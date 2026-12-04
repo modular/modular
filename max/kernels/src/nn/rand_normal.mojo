@@ -61,7 +61,7 @@ def random_normal[
     shape: Coord,
     mean: Float32,
     stddev: Float32,
-    seed_ptr: ImmPointer[UInt64, ImmutAnyOrigin],
+    seed_ptr: ImmPointer[UInt64, ImmAnyOrigin],
     ctx: DeviceContext,
     output_fn: OutputFn,
 ) raises:
@@ -180,7 +180,7 @@ def _random_normal_gpu[
     numel: Int,
     mean: Float32,
     stddev: Float32,
-    seed_ptr: ImmPointer[UInt64, ImmutAnyOrigin],
+    seed_ptr: ImmPointer[UInt64, ImmAnyOrigin],
     ctx: DeviceContext,
     output_fn: OutputFn,
 ) raises:

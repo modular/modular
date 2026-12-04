@@ -488,7 +488,7 @@ def _rope_split_store_ragged_with_position_ids[
     comptime head_size = kv_params.head_size
     comptime target_simd_width = simd_width_of[dtype, target=context.target]()
     comptime kernel_simd_width = gcd(target_simd_width, head_size)
-    comptime if case .Some(sections) = mrope_section:
+    comptime if case .some(sections) = mrope_section:
         comptime for i in range(len(sections)):
             comptime assert (
                 Int(sections[i]) % kernel_simd_width == 0
@@ -497,7 +497,7 @@ def _rope_split_store_ragged_with_position_ids[
     def get_freq_pos(
         dim_idx: Int, global_token_idx: Int, cache_pos: Int
     ) {var position_ids} -> Int:
-        comptime if case .Some(sections) = mrope_section:
+        comptime if case .some(sections) = mrope_section:
             var section_idx = 0
             comptime for i in range(len(sections)):
                 comptime val = Int(sections[i])

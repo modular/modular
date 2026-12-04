@@ -34,7 +34,8 @@ def _namespace(ctx):
     return ".".join(package_parts[len(package_parts) - up_dirs:])
 
 def _mojo_doc_implementation(ctx):
-    mojo_toolchain = ctx.toolchains["@rules_mojo//:toolchain_type"].mojo_toolchain_info
+    toolchain = ctx.toolchains["@rules_mojo//:toolchain_type"]
+    mojo_toolchain = toolchain.mojo_toolchain_info
 
     import_paths, transitive_mojodeps, _ = collect_mojoinfo(ctx.attr.deps + mojo_toolchain.implicit_deps)
     root_directory = ctx.files.srcs[0].dirname
@@ -68,7 +69,7 @@ def _mojo_doc_implementation(ctx):
         progress_message = "%{label} generating mojodoc.json",
         env = {
             "MODULAR_HOME": ".",  # Make sure any cache files are written to somewhere bazel will cleanup
-        },
+        } | getattr(toolchain, "build_env", {}),
         use_default_shell_env = True,
     )
 

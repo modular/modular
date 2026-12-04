@@ -42,7 +42,7 @@ from layout import (
     stack_allocation,
 )
 from layout.math import outer_product_acc
-from layout.tensor_core import TensorCore
+from layout.tensor_core import TensorCore, get_mma_shape
 from layout.tile_io import GenericToSharedAsyncTileCopier, copy_dram_to_sram
 
 from extensibility import Input, Output, Tensor, TileTensorable
@@ -299,10 +299,10 @@ def tiled_matrix_multiplication[
     var dst = c.tile[BM, BN](block_idx.y, block_idx.x)
 
     # Allocate shared memory for tiles of input matrices A and B
-    var a_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var b_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
@@ -405,15 +405,15 @@ def tiled_register_matrix_multiplication[
     var dst = c.tile[BM, BN](block_idx.y, block_idx.x).tile[TM, 1](row, col)
 
     # Allocate shared memory for tiles of A and B.
-    var a_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var b_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
     # Allocate a register tile to store the partial results.
-    var dst_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var dst_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM]()
     )
     dst_reg.copy_from(dst)
@@ -522,22 +522,22 @@ def block_tiled_matrix_multiplication[
         partition_row, partition_col
     )
 
-    var a_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var b_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
-    var dst_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var dst_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM, TN]()
     )
     dst_reg.copy_from(dst)
 
-    var a_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var a_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM]()
     )
-    var b_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var b_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TN]()
     )
 
@@ -640,23 +640,23 @@ def block_tiled_vectorized_matrix_multiplication[
 
     # Allocate shared memory for tiles of A and B.
     # Use column-major layout for A to get the transpose.
-    var a_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
         col_major[BM, BK]()
     )
-    var b_smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
     # Allocate register tiles to store the partial results and operands.
-    var dst_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var dst_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM, TN]()
     )
     dst_reg.copy_from(dst)
 
-    var a_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var a_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM]()
     )
-    var b_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var b_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TN]()
     )
 
@@ -783,20 +783,26 @@ def tensor_core_matrix_multiplication[
         WM % MMA_M == 0 and WN % MMA_N == 0 and K % MMA_K == 0
     ), "Warp tile should be an integer multiple of instruction shape"
 
-    # Create tensor core operation object
-    var mma_op = TensorCore[A.dtype, C.dtype, coord[MMA_M, MMA_N, MMA_K]]()
+    # Create the tensor core operation: accumulator type first, then input
+    # type, then the instruction shape.
+    comptime MmaOp = TensorCore[C.dtype, A.dtype, coord[MMA_M, MMA_N, MMA_K]]
+    var mma_op = MmaOp()
+
+    # Accumulator values each lane holds for one MMA tile: MMA_M * MMA_N
+    # divided by the warp size.
+    comptime c_frag_size = MmaOp.c_reg_type.length
 
     # Allocate shared memory for tiles of A and B
-    var A_sram_tile = stack_allocation[A.dtype, address_space=.SHARED](
+    var A_sram_tile = stack_allocation[A.dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var B_sram_tile = stack_allocation[B.dtype, address_space=.SHARED](
+    var B_sram_tile = stack_allocation[B.dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
     # Allocate register storage in the tensor-core accumulator order.
-    var c_reg = stack_allocation[C.dtype, address_space=.LOCAL](
-        row_major[WM // MMA_M, (WN * 4) // MMA_N]()
+    var c_reg = stack_allocation[C.dtype, address_space=.local](
+        row_major[WM // MMA_M, (WN // MMA_N) * c_frag_size]()
     ).fill(0)
 
     # Iterate over tiles of A and B in the K dimension
@@ -826,7 +832,7 @@ def tensor_core_matrix_multiplication[
             comptime for mma_m in range(WM // MMA_M):
                 comptime for mma_n in range(WN // MMA_N):
                     # Get the register tile for the current MMA operation
-                    var c_reg_m_n = c_reg.tile[1, 4](mma_m, mma_n)
+                    var c_reg_m_n = c_reg.tile[1, c_frag_size](mma_m, mma_n)
 
                     # Get the MMA tiles of A and B
                     var A_mma_tile = A_warp_tile.tile[MMA_M, MMA_K](
@@ -850,7 +856,7 @@ def tensor_core_matrix_multiplication[
     comptime for mma_m in range(WM // MMA_M):
         comptime for mma_n in range(WN // MMA_N):
             var C_mma_tile = C_warp_tile.tile[MMA_M, MMA_N](mma_m, mma_n)
-            var c_reg_m_n = c_reg.tile[1, 4](mma_m, mma_n)
+            var c_reg_m_n = c_reg.tile[1, c_frag_size](mma_m, mma_n)
             mma_op.store_d(C_mma_tile, c_reg_m_n)
 
 
@@ -1094,11 +1100,15 @@ struct MatrixMultiplication[algorithm: StaticString]:
                     comptime WM = 32
                     comptime warp_size = gpu_ctx.default_device_info.warp_size
                     comptime WN = warp_size
-                    # different MMA shapes for AMD and NVIDIA, see:
-                    # https://max.modular.com/api/mojo/layout/tensor_core/TensorCore/
-                    comptime MMA_M = 16
-                    comptime MMA_N = 16 if gpu_ctx.target.is_amd_gpu() else 8
-                    comptime MMA_K = 4
+                    # The instruction shape depends on the GPU vendor and the
+                    # input type: 16x8x8 on NVIDIA and 16x16x4 on AMD CDNA
+                    # for float32 inputs.
+                    comptime mma_shape = get_mma_shape[
+                        output.dtype, output.dtype
+                    ]()
+                    comptime MMA_M = mma_shape[0]
+                    comptime MMA_N = mma_shape[1]
+                    comptime MMA_K = mma_shape[2]
                     comptime NUM_WARPS = (BM // WM) * (BN // WN)
                     comptime tensor_core_matmul_kernel = tensor_core_matrix_multiplication[
                         output.dtype,

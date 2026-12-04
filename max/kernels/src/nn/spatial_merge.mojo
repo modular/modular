@@ -201,9 +201,9 @@ def spatial_merge_kernel[
 def spatial_merge[
     dtype: DType,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[dtype, address_space=.GENERIC, ...],
-    grid_thw: TileTensor[.int64, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[dtype, address_space=.generic, ...],
+    grid_thw: TileTensor[.int64, address_space=.generic, ...],
     hidden_size: Int,
     merge_size: Int,
     ctx: DeviceContext,

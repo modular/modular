@@ -22,7 +22,7 @@ params:
 # the benchmark. The arms are BF16 either way: this benchmark dispatches with
 # `BF16TokenFormat`, so a dtype sweep here would rerun identical code.
 
-- hidden_size: [3576, 7168]
+- hidden_size: [3584, 7168]
   top_k: [8]
   n_experts: [128, 256]
   n_ranks: [8]

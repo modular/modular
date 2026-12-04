@@ -87,8 +87,8 @@ def run[
         params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var num_keys = seq_len + cache_len

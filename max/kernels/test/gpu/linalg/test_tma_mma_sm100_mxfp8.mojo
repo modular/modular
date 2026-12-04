@@ -139,7 +139,7 @@ def block_scaled_mxfp8_kernel[
         stride_types=BSmemLayout._stride_types,
     ]()
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=128]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=128]()
     var a_smem = smem.unsafe_bitcast[Scalar[a_type]]()
 
     comptime assert BM == BK == 128 and BN in (

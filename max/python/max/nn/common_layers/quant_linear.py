@@ -190,9 +190,19 @@ class QuantizedQKVLinear(QKVLinear):
         )
 
 
-def tensor_parallel_mlp(layer: QuantizedMLP) -> QuantizedMLP:
-    """Parallelize the quantized MLP across the tensor dimension."""
-    layer.gate_proj = col_parallel(layer.gate_proj)  # type: ignore[type-var]
-    layer.up_proj = col_parallel(layer.up_proj)  # type: ignore[type-var]
-    layer.down_proj = row_parallel(layer.down_proj)  # type: ignore[type-var]
+def tensor_parallel_mlp(
+    layer: QuantizedMLP, tp_axis: str | None = None
+) -> QuantizedMLP:
+    """Parallelizes the quantized MLP across the tensor dimension.
+
+    Args:
+        layer: The MLP to split.
+        tp_axis: The mesh axis to split over. Defaults to the ``tp`` axis.
+
+    Returns:
+        ``layer``, with its feed-forward axis split over ``tp_axis``.
+    """
+    layer.gate_proj = col_parallel(layer.gate_proj, tp_axis)  # type: ignore[type-var]
+    layer.up_proj = col_parallel(layer.up_proj, tp_axis)  # type: ignore[type-var]
+    layer.down_proj = row_parallel(layer.down_proj, tp_axis)  # type: ignore[type-var]
     return layer

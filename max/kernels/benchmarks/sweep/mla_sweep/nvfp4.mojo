@@ -91,8 +91,8 @@ def _fill_packed_kernel(
 
 
 def _dequant_kernel(
-    packed: Pointer[UInt8, ImmutAnyOrigin],
-    scales: Pointer[Scalar[DType.float8_e4m3fn], ImmutAnyOrigin],
+    packed: Pointer[UInt8, ImmAnyOrigin],
+    scales: Pointer[Scalar[DType.float8_e4m3fn], ImmAnyOrigin],
     mirror: Pointer[Scalar[DType.float8_e4m3fn], MutAnyOrigin],
     rows: Int64,
     page_size: Int64,
@@ -130,7 +130,7 @@ def _dequant_kernel(
 
 def _permute_blocks_kernel(
     dst: Pointer[UInt32, MutAnyOrigin],
-    src: Pointer[UInt32, ImmutAnyOrigin],
+    src: Pointer[UInt32, ImmAnyOrigin],
     n: Int64,
     mult: Int64,
     offset: Int64,
@@ -151,8 +151,8 @@ def _permute_blocks_kernel(
 
 def _interleave_kernel(
     dst: Pointer[Int32, MutAnyOrigin],
-    values: Pointer[Int32, ImmutAnyOrigin],
-    scales: Pointer[Int32, ImmutAnyOrigin],
+    values: Pointer[Int32, ImmAnyOrigin],
+    scales: Pointer[Int32, ImmAnyOrigin],
     tokens: Int64,
     top_k: Int64,
 ):

@@ -1867,9 +1867,6 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPUnionUnwrap(UnionUnwrapOp op) {
     builder->replaceOpWithNewOp<LLVM::UndefOp>(op, contentType);
     return success();
   }
-  assert((contentType.getBody().size() == 1 ||
-          contentType.getBody().size() == 2) &&
-         "must have 1 or 2 fields for union struct");
   FailureOr<Value> ptr =
       materializeLLVMUnionAlloca(typeConverter->getTarget(), *builder, op,
                                  op.getValue().getType(), contentType);

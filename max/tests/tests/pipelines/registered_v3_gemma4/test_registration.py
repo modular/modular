@@ -186,7 +186,7 @@ def _finalize(
 def test_finalize_completes_a_copy_of_the_text_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The text config's rope_theta raises when read, as a full copy reads it.
+    # Finalizing copies the text config, leaving the planning config alone.
     planning = _planning_text_config()
     config = _finalize(planning, monkeypatch)
     assert config.text_config is not planning
@@ -258,6 +258,33 @@ def test_unified_checkpoint_skips_only_the_vision_tower() -> None:
     assert not Gemma4Vision.is_enabled(config)
     config.vision_config = object()
     assert Gemma4Vision.is_enabled(config)
+
+
+def test_a_decoder_without_a_vision_tower_takes_no_image_inputs() -> None:
+    config: Any = SimpleNamespace(vision_config=None)
+    mesh: Any = SimpleNamespace(devices=[])
+    assert Gemma4Decoder.vision_input_types(config, mesh) is None
+
+
+def test_a_decoder_without_image_inputs_passes_none_for_them() -> None:
+    calls: list[tuple[object, ...]] = []
+
+    def model(*args: object) -> tuple[object, ...]:
+        calls.append(args)
+        return (SimpleNamespace(local_shards=["logits"]),)
+
+    decoder: Any = object.__new__(Gemma4Decoder)
+    decoder.model = model
+    inputs: Any = SimpleNamespace(
+        tokens="tokens",
+        return_n_logits="n",
+        input_row_offsets="offsets",
+        vision=None,
+        kv=("k", "v"),
+    )
+    outputs = decoder.forward(inputs)
+    assert calls == [("tokens", "n", "offsets", None, None, "k", "v")]
+    assert outputs.next_token_logits == "logits"
 
 
 def _pipeline_config(checkpoint: Path) -> Any:
@@ -529,3 +556,9 @@ def test_the_spec_target_verifies_the_wrapped_language_model(
     batch = NonCallableMock(spec=SequentialBatch)
     verify(batch)
     assert calls == [(language_model, batch)]
+
+
+def test_the_spec_target_takes_image_inputs_only_with_a_vision_tower() -> None:
+    takes = spec_adapters.ADAPTER.takes_vision_inputs
+    assert not takes(SimpleNamespace(vision_config=None))
+    assert takes(SimpleNamespace(vision_config=object()))

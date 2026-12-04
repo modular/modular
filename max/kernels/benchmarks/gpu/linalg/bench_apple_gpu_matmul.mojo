@@ -186,7 +186,7 @@ def _bench_shape[
 
     var tb_str = String("T") if transpose_b else String("N")
     var route = String("auto")
-    if case .Some(force_split_k) = force_split_k:
+    if case .some(force_split_k) = force_split_k:
         route = String("split") if force_split_k else String("single")
     var transpose_label = " N" + tb_str
     var route_label = "[" + route + "]:"

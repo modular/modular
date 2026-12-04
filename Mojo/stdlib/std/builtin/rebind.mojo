@@ -18,6 +18,7 @@ These are Mojo built-ins, so you don't need to import them.
 import std.memory
 
 
+@__unsafe_nested_origins_read_none
 @always_inline("builtin")
 def rebind[
     src_type: TrivialRegisterPassable,
@@ -45,6 +46,7 @@ def rebind[
     return __mlir_op.`kgen.rebind`[_type=dest_type](src)
 
 
+@__unsafe_nested_origins_read_none
 @inline(.nodebug)
 def rebind[
     src_type: AnyType,
@@ -75,6 +77,7 @@ def rebind[
     return __get_litref_as_mvalue(rebound)
 
 
+@__unsafe_nested_origins_read_none
 @inline(.nodebug)
 def rebind_var[
     src_type: AnyType,

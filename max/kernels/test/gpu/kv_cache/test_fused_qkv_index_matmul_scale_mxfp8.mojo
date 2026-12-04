@@ -140,8 +140,8 @@ def execute_dual_cache_fused[
         main_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime IndexCollection = PagedKVCacheCollection[
@@ -149,8 +149,8 @@ def execute_dual_cache_fused[
         index_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -553,8 +553,8 @@ def test_single_cache_band_boundaries[q_heads: Int](ctx: DeviceContext) raises:
         params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 

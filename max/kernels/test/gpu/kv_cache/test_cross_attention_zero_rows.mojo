@@ -112,8 +112,8 @@ def execute_cross_attention_zero_rows[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = PagedCollection(

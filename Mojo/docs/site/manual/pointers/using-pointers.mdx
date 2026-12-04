@@ -411,7 +411,7 @@ struct Pointer[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ]
 ```
 
@@ -500,7 +500,7 @@ To check whether an optional pointer is null and unwrap it, use
 [`if case`](/docs/manual/control-flow/#matching-optional-values):
 
 ```mojo
-if case .Some(p) = ptr:
+if case .some(p) = ptr:
     # ptr is not None — safe to unwrap
     print(p[])
 ```

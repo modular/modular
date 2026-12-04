@@ -482,8 +482,8 @@ def test_quantized[
     randint(
         b_host_ptr.unsafe_ptr().unsafe_bitcast[UInt32](),
         N * (K // pack_factor),
-        Int(UInt32.MIN),
-        Int(UInt32.MAX),
+        Int(UInt32.min),
+        Int(UInt32.max),
     )
 
     var a_device = ctx.enqueue_create_buffer[a_type](a_size)
@@ -718,14 +718,14 @@ def test_quantized[
 
 def _find_required(text: StringSpan, needle: StaticString) raises -> Int:
     """Returns where `needle` first occurs in `text`."""
-    guard case .Some(index) = text.find(needle) else:
+    guard case .some(index) = text.find(needle) else:
         raise Error(t"expected to find {needle}")
     return index
 
 
 def _rfind_required(text: StringSpan, needle: StaticString) raises -> Int:
     """Returns where `needle` last occurs in `text`."""
-    guard case .Some(index) = text.rfind(needle) else:
+    guard case .some(index) = text.rfind(needle) else:
         raise Error(t"expected to find {needle}")
     return index
 

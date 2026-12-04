@@ -23,8 +23,9 @@ from max.gpu.sync.sync import (
 )
 
 from .._trait import MaxPlugin, MaxPluginHooks
-from max._driver.max_license.hal._plugin.metal.metal_plugin import (
-    MetalHalPluginHooks,
+from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    GPUExecutionConfiguration,
 )
 
 
@@ -116,7 +117,10 @@ struct MetalMaxPlugin(MaxPlugin):
 struct MetalMaxPluginHooks(MaxPluginHooks):
     comptime warp_size = 32
 
-    comptime HalHooks = MetalHalPluginHooks
+    comptime ExecutionConfigType = GPUExecutionConfiguration[
+        has_constant_memory=True
+    ]
+    comptime extensions = MetalHALExtensions
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
     comptime syncwarp_fn: OptionalReg[_SyncwarpPluginHookFnType] = _syncwarp
 

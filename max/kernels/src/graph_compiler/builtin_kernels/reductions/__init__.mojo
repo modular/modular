@@ -24,9 +24,6 @@ import extensibility
 # Kernel imports
 # ===-----------------------------------------------------------------------===#
 from builtin_kernels.rowwise_reductions import (
-    reduce_argmax,
-    reduce_argmin,
-    reduce_min_and_max,
     top_token_columns,
     TopTokenColumns,
     TopTokenLogitColumns,
@@ -38,14 +35,11 @@ from max.gpu.host.info import is_cpu, is_gpu
 from nn import arg_nonzero
 from nn.argsort import argsort
 from nn.cumsum import cumsum
-from nn.gather_scatter import _unsafe_normalize_neg_index
 from nn.normalization import apply_qk_rms_norm, group_norm
 from builtin_kernels.rowwise_normalization import (
-    layer_norm,
     layer_norm_rope_ragged,
     rms_norm_residual_add,
     row_mean_of_squares_qk,
-    row_mean_of_squares,
 )
 from nn.topk import _top_k_cpu, top_k, top_k_shape_impl, topk_gpu
 from nn.topk_per_row import TOPK_PER_ROW_MAX_K, topk_per_row_gpu
@@ -80,144 +74,16 @@ comptime logger = Logger()
 """Logger for the reductions module."""
 
 from std.utils import IndexList
-from std.utils.coord import ComptimeInt, Coord, coord_to_index_list
+from std.utils.coord import (
+    ComptimeInt,
+    Coord,
+    DynamicCoord,
+    coord_to_index_list,
+)
 from layout import UNKNOWN_VALUE
 from std.utils.index import Index
 
 # ===-----------------------------------------------------------------------===#
-
-
-@extensibility.register("mo.reduce.arg_max")
-struct ArgMax:
-    """Registers the `mo.reduce.arg_max` graph op with the graph compiler."""
-
-    @staticmethod
-    def execute[
-        axis: Int,
-        _trace_name: StaticString,
-    ](
-        output: Some[Output & Fused & StoreAccess & Tensor],
-        input: Some[Input & Fused & LoadAccess & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        """Executes the `mo.reduce.arg_max` graph op.
-
-        Parameters:
-            axis: Dimension along which to reduce.
-            _trace_name: Name used for tracing and debugging.
-
-        Args:
-            output: Output tensor receiving the result.
-            input: Input tensor to reduce.
-            ctx: Device context used to enqueue the kernel.
-
-        Raises:
-            Error: If the operation parameters are invalid.
-        """
-        # `axis` is normalized at comptime (Row `reduce_dim` is comptime);
-        # the new impl handles CPU + GPU and any axis.
-        comptime dtype = type_of(input).dtype
-        comptime rank = type_of(input).rank
-        comptime assert type_of(output).rank == rank
-        comptime reduce_dim = axis if axis >= 0 else axis + rank
-
-        # Project the host proxy to its access-enabled view so the closures can
-        # load/store on the GPU lane the reduction dispatches to internally.
-        comptime assert conforms_to(type_of(input), UnsafeFusedView)
-        var in_view = unsafe_fused_view(input)
-        comptime assert conforms_to(type_of(in_view), Loadable)
-        comptime assert conforms_to(type_of(output), UnsafeFusedView)
-        var out_view = unsafe_fused_view(output)
-        comptime assert conforms_to(type_of(out_view), Storable)
-
-        @inline(.always)
-        def input_fn[
-            width: Int, alignment: Int
-        ](coords: Coord) {var in_view} -> SIMD[dtype, width]:
-            return rebind[SIMD[dtype, width]](
-                in_view.load[width=width, element_alignment=alignment](coords)
-            )
-
-        @inline(.always)
-        def output_fn[
-            width: SIMDLength
-        ](coords: Coord, val: SIMD[.int64, width]) {var out_view}:
-            out_view.store[width=width](
-                coords, val.cast[type_of(out_view).dtype]()
-            )
-
-        reduce_argmax[
-            dtype,
-            reduce_dim=reduce_dim,
-            name=_trace_name,
-        ](input_fn, output_fn, input.shape().flatten(), ctx)
-
-
-@extensibility.register("mo.reduce.arg_min")
-struct ArgMin:
-    """Registers the `mo.reduce.arg_min` graph op with the graph compiler."""
-
-    @staticmethod
-    def execute[
-        axis: Int,
-        _trace_name: StaticString,
-    ](
-        output: Some[Output & Fused & StoreAccess & Tensor],
-        input: Some[Input & Fused & LoadAccess & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        """Executes the `mo.reduce.arg_min` graph op.
-
-        Parameters:
-            axis: Dimension along which to reduce.
-            _trace_name: Name used for tracing and debugging.
-
-        Args:
-            output: Output tensor receiving the result.
-            input: Input tensor to reduce.
-            ctx: Device context used to enqueue the kernel.
-
-        Raises:
-            Error: If the operation parameters are invalid.
-        """
-        # `axis` is normalized at comptime (Row `reduce_dim` is comptime);
-        # the new impl handles CPU + GPU and any axis.
-        comptime dtype = type_of(input).dtype
-        comptime rank = type_of(input).rank
-        comptime assert type_of(output).rank == rank
-        comptime reduce_dim = axis if axis >= 0 else axis + rank
-
-        # Project the host proxy to its access-enabled view so the closures can
-        # load/store on the GPU lane the reduction dispatches to internally.
-        comptime assert conforms_to(type_of(input), UnsafeFusedView)
-        var in_view = unsafe_fused_view(input)
-        comptime assert conforms_to(type_of(in_view), Loadable)
-        comptime assert conforms_to(type_of(output), UnsafeFusedView)
-        var out_view = unsafe_fused_view(output)
-        comptime assert conforms_to(type_of(out_view), Storable)
-
-        @inline(.always)
-        def input_fn[
-            width: Int, alignment: Int
-        ](coords: Coord) {var in_view} -> SIMD[dtype, width]:
-            return rebind[SIMD[dtype, width]](
-                in_view.load[width=width, element_alignment=alignment](coords)
-            )
-
-        @inline(.always)
-        def output_fn[
-            width: SIMDLength
-        ](coords: Coord, val: SIMD[.int64, width]) {var out_view}:
-            out_view.store[width=width](
-                coords,
-                rebind[SIMD[type_of(out_view).dtype, width]](val),
-            )
-
-        reduce_argmin[
-            dtype,
-            reduce_dim=reduce_dim,
-            name=_trace_name,
-        ](input_fn, output_fn, input.shape().flatten(), ctx)
 
 
 @extensibility.register("mo.arg_nonzero")
@@ -249,107 +115,16 @@ struct ArgNonZero:
 
 
 @extensibility.register_shape_function("mo.arg_nonzero")
-def arg_nonzero_shape(input_buffer: Some[TileTensorable]) -> IndexList[2]:
+def arg_nonzero_shape(input_buffer: Some[TileTensorable]) -> Coord[Int, Int]:
     """Computes the output shape for the `mo.arg_nonzero` graph op.
 
     Args:
         input_buffer: Input tensor whose nonzero element indices are returned.
 
     Returns:
-        The output shape as a rank-2 `IndexList` of nonzero element indices.
+        The two-element output shape of the nonzero element indices.
     """
-    return coord_to_index_list(
-        arg_nonzero.arg_nonzero_shape(input_buffer.to_tile_tensor())
-    )
-
-
-@extensibility.register("reduction.row_mean_of_squares")
-struct RowMeanOfSquares:
-    """Per-row mean of squares over the last axis, accumulated in float32.
-
-    For input `x` of shape `[M, N]` computes `out[m, 0] = sum_n(x[m,n]^2) / N`
-    and writes a `[M, 1]` `output.dtype` result (typically float32). The square
-    and accumulation always run in the input's accumulation type (float32 for
-    bfloat16/float16/float32 inputs), independent of the output dtype.
-    """
-
-    @staticmethod
-    def execute(
-        output: Some[Output & Tensor],
-        input: Some[Input & Fused & LoadAccess & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        """Executes the `reduction.row_mean_of_squares` graph op.
-
-        Args:
-            output: Output tensor of shape `[M, 1]` receiving the per-row
-                mean of squares.
-            input: Input tensor of shape `[M, N]` to compute over.
-            ctx: Device context used to enqueue the kernel.
-
-        Raises:
-            Error: If `output` does not have shape `[input_rows, 1]`.
-        """
-        comptime assert conforms_to(type_of(output), TileTensorable)
-        comptime in_dtype = type_of(input).dtype
-        comptime out_dtype = type_of(output).dtype
-        comptime assert type_of(output).rank == 2
-        comptime assert type_of(input).rank == 2
-
-        if (
-            Int(output.shape()[0].value()) != Int(input.shape()[0].value())
-            or Int(output.shape()[1].value()) != 1
-        ):
-            raise Error("output must have shape [input_rows, 1]")
-
-        # Project the host proxy to its access-enabled view so the closure can
-        # load on the GPU lane.
-        comptime assert conforms_to(type_of(input), UnsafeFusedView)
-        var input_view = unsafe_fused_view(input)
-        comptime assert conforms_to(type_of(input_view), Loadable)
-        var output_tile = output.to_tile_tensor()
-
-        @inline(.always)
-        def input_fn[
-            width: Int, alignment: Int
-        ](coords: Coord) {var input_view} -> SIMD[in_dtype, width]:
-            return rebind[SIMD[in_dtype, width]](
-                input_view.load[width=width, element_alignment=alignment](
-                    coords
-                )
-            )
-
-        @inline(.always)
-        def output_fn[
-            width: SIMDLength
-        ](coords: Coord, val: SIMD[out_dtype, width]) {var output_tile}:
-            # `output` is `[M, 1]`, so `width` adjacent rows (tiled tier) at
-            # column 0 sit contiguously -- one vector store, no lane splitting.
-            output_tile.store[width=width, alignment=align_of[out_dtype]()](
-                Coord(Int(coords[0]), 0),
-                rebind[SIMD[output_tile.dtype, width]](val),
-            )
-
-        row_mean_of_squares[in_dtype, out_dtype, 2](
-            input_fn, output_fn, input.shape().flatten(), ctx
-        )
-
-
-@extensibility.register_shape_function("reduction.row_mean_of_squares")
-def reduce_row_mean_of_squares_shape(input: Some[Tensor]) -> IndexList[2]:
-    """Computes the output shape for the `reduction.row_mean_of_squares` graph op.
-
-    Args:
-        input: Two-dimensional input tensor of shape `[M, N]` whose
-            per-row mean of squares produces a `[M, 1]` output.
-
-    Returns:
-        The output shape `[M, 1]` after computing the per-row
-        mean of squares.
-    """
-    comptime assert type_of(input).rank == 2, "input must be rank 2"
-    var input_shape = coord_to_index_list(input.shape())
-    return Index(input_shape[0], 1)
+    return arg_nonzero.arg_nonzero_shape(input_buffer.to_tile_tensor())
 
 
 @extensibility.register("reduction.row_mean_of_squares_qk")
@@ -360,7 +135,7 @@ struct RowMeanOfSquaresQK:
     possibly different column counts), computes `out[m, 0] = mean_n(q[m,n]^2)`
     and `out[m, 1] = mean_n(k[m,n]^2)` into a `[M, 2]` output. The square and
     accumulation always run in float32. This is a single-launch fusion of two
-    `reduction.row_mean_of_squares` ops plus a concat, used for cross-head
+    `row_mean_of_squares` reductions plus a concat, used for cross-head
     QK-RMSNorm statistics under tensor parallelism.
     """
 
@@ -563,140 +338,6 @@ struct ApplyQKRMSNorm:
         )
 
 
-@extensibility.register("mo.reduce.layer_norm")
-struct LayerNorm:
-    """Registers the `mo.reduce.layer_norm` graph op with the graph compiler."""
-
-    @staticmethod
-    def execute(
-        output: Some[Output & Fused & StoreAccess & Tensor],
-        input: Some[Input & Fused & LoadAccess & Tensor],
-        gamma: Some[Input & Tensor],
-        beta: Some[Input & Tensor],
-        epsilon: Float32,
-        ctx: DeviceContext,
-    ) raises:
-        """Executes the `mo.reduce.layer_norm` graph op.
-
-        Args:
-            output: Output tensor receiving the result.
-            input: Input tensor to reduce.
-            gamma: Per-column scale weights.
-            beta: Per-column shift weights.
-            epsilon: Small constant for numerical stability.
-            ctx: Device context used to enqueue the kernel.
-
-        Raises:
-            Error: If the operation parameters are invalid.
-        """
-        comptime assert conforms_to(type_of(gamma), TileTensorable)
-        comptime assert conforms_to(type_of(beta), TileTensorable)
-        comptime dtype = type_of(input).dtype
-        comptime rank = type_of(input).rank
-        comptime assert type_of(output).dtype == dtype
-        comptime assert type_of(output).rank == rank
-        comptime assert type_of(gamma).rank == 1
-        comptime assert type_of(beta).rank == 1
-
-        # Project the host proxies to their access-enabled views so the
-        # closures can load and store on the GPU lane.
-        comptime assert conforms_to(type_of(input), UnsafeFusedView)
-        var input_view = unsafe_fused_view(input)
-        comptime assert conforms_to(type_of(input_view), Loadable)
-        comptime assert conforms_to(type_of(output), UnsafeFusedView)
-        var output_view = unsafe_fused_view(output)
-        comptime assert conforms_to(type_of(output_view), Storable)
-
-        if output.shape() != input.shape():
-            raise Error("Input and output buffers are not same shape")
-        if Int(gamma.shape()[0].value()) != Int(
-            input.shape()[rank - 1].value()
-        ):
-            raise Error("Gamma size does not match dimension of reduction.")
-        if Int(beta.shape()[0].value()) != Int(input.shape()[rank - 1].value()):
-            raise Error("Beta size does not match dimension of reduction.")
-
-        @inline(.always)
-        def input_fn[
-            width: Int, alignment: Int
-        ](coords: Coord) {var input_view} -> SIMD[dtype, width]:
-            return rebind[SIMD[dtype, width]](
-                input_view.load[width=width, element_alignment=alignment](
-                    coords
-                )
-            )
-
-        @inline(.always)
-        def output_fn[
-            width: SIMDLength, alignment: Int
-        ](coords: Coord, val: SIMD[dtype, width]) {var output_view}:
-            output_view.store[width=width, element_alignment=alignment](
-                coords,
-                rebind[SIMD[type_of(output_view).dtype, width]](val),
-            )
-
-        # gamma / beta are passed as tile tensors (the Row body loads them
-        # via a strided load); gamma's producer fusion, if any, is not used.
-        # Pass the static row width when known so the Row register-caches the
-        # input strip (`keep_tile`), avoiding a second global read of the input in
-        # the map phase; a dynamic width falls back to streaming inside the
-        # kernel.
-        comptime ln_cols = type_of(input)._shape_types[rank - 1].static_value
-
-        comptime if ln_cols != UNKNOWN_VALUE:
-            layer_norm[dtype, rank](
-                input_fn,
-                output_fn,
-                input.shape().flatten(),
-                ComptimeInt[ln_cols](),
-                gamma.to_tile_tensor[dtype](),
-                beta.to_tile_tensor[dtype](),
-                epsilon.cast[dtype](),
-                ctx,
-            )
-        else:
-            layer_norm[dtype, rank](
-                input_fn,
-                output_fn,
-                input.shape().flatten(),
-                Int(input.shape()[rank - 1].value()),
-                gamma.to_tile_tensor[dtype](),
-                beta.to_tile_tensor[dtype](),
-                epsilon.cast[dtype](),
-                ctx,
-            )
-
-
-@extensibility.register_shape_function("mo.reduce.layer_norm")
-def reduce_layer_norm_shape(
-    input: Some[Tensor],
-    gamma: Some[Tensor],
-    beta: Some[Tensor],
-    epsilon: Float32,
-) -> type_of(input.shape()):
-    """Computes the output shape for the `mo.reduce.layer_norm` graph op.
-
-    Args:
-        input: Input tensor normalized across the last dimension.
-        gamma: Per-column scale weights applied after normalization.
-        beta: Per-column shift weights applied after scaling.
-        epsilon: Small constant added inside the normalization variance
-            for numerical stability.
-
-    Returns:
-        The output shape, which matches the `input` shape.
-    """
-    comptime assert (
-        type_of(gamma).dtype == type_of(input).dtype
-    ), "gamma dtype must match input dtype"
-    comptime assert (
-        type_of(beta).dtype == type_of(input).dtype
-    ), "beta dtype must match input dtype"
-    comptime assert type_of(gamma).rank == 1, "gamma must be rank 1"
-    comptime assert type_of(beta).rank == 1, "beta must be rank 1"
-    return input.shape()
-
-
 @extensibility.register("mo.composite.layer_norm_rope_ragged")
 struct LayerNormRopeRagged:
     """Registers the `mo.composite.layer_norm_rope_ragged` graph op with the graph compiler.
@@ -817,55 +458,6 @@ struct LayerNormRopeRagged:
             )
 
 
-@extensibility.register_shape_function("mo.composite.layer_norm_rope_ragged")
-def composite_layer_norm_rope_ragged_shape(
-    input: Some[Tensor],
-    gamma: Some[Tensor],
-    beta: Some[Tensor],
-    epsilon: Float32,
-    input_row_offsets: Some[Tensor],
-    start_pos: Some[Tensor],
-    freqs_cis: Some[Tensor],
-) -> type_of(input.shape()):
-    """Computes the output shape for the `mo.composite.layer_norm_rope_ragged` graph op.
-
-    Args:
-        input: Activation tensor normalized by LayerNorm then partially
-            rotated by ragged RoPE.
-        gamma: Per-column scale weights applied after normalization.
-        beta: Per-column shift weights applied after scaling.
-        epsilon: Small constant added inside the normalization variance for
-            numerical stability.
-        input_row_offsets: Ragged batch boundaries.
-        start_pos: Per-sequence cache length used for the RoPE position
-            lookup.
-        freqs_cis: RoPE frequency table; its width sets the rotated prefix.
-
-    Returns:
-        The output shape, which matches the `input` shape.
-    """
-    comptime assert (
-        type_of(gamma).dtype == type_of(input).dtype
-    ), "gamma dtype must match input dtype"
-    comptime assert (
-        type_of(beta).dtype == type_of(input).dtype
-    ), "beta dtype must match input dtype"
-    comptime assert type_of(gamma).rank == 1, "gamma must be rank 1"
-    comptime assert type_of(beta).rank == 1, "beta must be rank 1"
-    comptime assert (
-        type_of(input_row_offsets).dtype == .uint32
-    ), "input_row_offsets must be uint32"
-    comptime assert (
-        type_of(input_row_offsets).rank == 1
-    ), "input_row_offsets must be rank 1"
-    comptime assert (
-        type_of(start_pos).dtype == .uint32
-    ), "start_pos must be uint32"
-    comptime assert type_of(start_pos).rank == 1, "start_pos must be rank 1"
-    comptime assert type_of(freqs_cis).rank == 2, "freqs_cis must be rank 2"
-    return input.shape()
-
-
 @extensibility.register("mo.reduce.group_norm")
 struct ReduceGroupNorm:
     """Registers the `mo.reduce.group_norm` graph op with the graph compiler."""
@@ -949,137 +541,6 @@ struct ReduceGroupNorm:
             output=output.to_tile_tensor[dtype](),
             ctx=ctx,
         )
-
-
-@extensibility.register_shape_function("mo.reduce.group_norm")
-def reduce_group_norm_shape(
-    input: Some[Tensor],
-    gamma: Some[Tensor],
-    beta: Some[Tensor],
-    epsilon: Float32,
-    num_groups: Int32,
-) -> type_of(input.shape()):
-    """Computes the output shape for the `mo.reduce.group_norm` graph op.
-
-    Args:
-        input: Input tensor normalized across grouped channels.
-        gamma: Per-channel scale weights applied after normalization.
-        beta: Per-channel shift weights applied after scaling.
-        epsilon: Small constant added inside the normalization variance
-            for numerical stability.
-        num_groups: Number of groups the channel dimension is split
-            into for computing mean and variance.
-
-    Returns:
-        The output shape, which matches the `input` shape.
-    """
-    comptime assert (
-        type_of(gamma).dtype == type_of(input).dtype
-    ), "gamma dtype must match input dtype"
-    comptime assert (
-        type_of(beta).dtype == type_of(input).dtype
-    ), "beta dtype must match input dtype"
-    comptime assert type_of(gamma).rank == 1, "gamma must be rank 1"
-    comptime assert type_of(beta).rank == 1, "beta must be rank 1"
-    return input.shape()
-
-
-@extensibility.register("mo.reduce.reduce_min_and_max")
-struct ReduceMinAndMax:
-    """Registers the `mo.reduce.reduce_min_and_max` graph op with the graph compiler.
-    """
-
-    @staticmethod
-    def execute[
-        _trace_name: StaticString,
-        axis: Int,
-    ](
-        output: Some[Output & Tensor],
-        input: Some[Input & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        """Given a tensor of shape [A, B, C, D] and reducing along dimension 'C'
-        writes to a tensor of shape [A, B, 2, D] where [:, :, 0, :] contains
-        the minimum reduction and [:, :, 1, :] contains the maximum reduction.
-        """
-        comptime assert conforms_to(type_of(output), TileTensorable)
-        comptime assert conforms_to(type_of(input), TileTensorable)
-        comptime dtype = type_of(output).dtype
-        comptime rank = type_of(output).rank
-        comptime assert type_of(input).rank == rank
-
-        comptime norm_axis = axis + rank if axis < 0 else axis
-        comptime assert (
-            0 <= norm_axis < rank
-        ), "axis must be between [0, <input rank>)"
-
-        var output_tile = output.to_tile_tensor()
-        var input_tile = input.to_tile_tensor[dtype]()
-        comptime input_alignment = type_of(input).alignment
-
-        @inline(.always)
-        def input_fn[
-            width: Int, alignment: Int
-        ](coords: Coord) {var input_tile} -> SIMD[dtype, width]:
-            return input_tile.load[
-                width=width,
-                alignment=min(input_alignment, alignment * align_of[dtype]()),
-            ](coords)
-
-        # The op packs both reductions into one `[..., 2, ...]` output tensor:
-        # min at slot 0, max at slot 1 of the reduced axis.
-        @inline(.always)
-        def output_min_fn[
-            width: SIMDLength
-        ](coords: Coord, val: SIMD[dtype, width]) {var output_tile}:
-            output_tile.store[width=width, alignment=align_of[dtype]()](
-                coords.replace[norm_axis](Int(0)),
-                rebind[SIMD[output_tile.dtype, width]](val),
-            )
-
-        @inline(.always)
-        def output_max_fn[
-            width: SIMDLength
-        ](coords: Coord, val: SIMD[dtype, width]) {var output_tile}:
-            output_tile.store[width=width, alignment=align_of[dtype]()](
-                coords.replace[norm_axis](Int(1)),
-                rebind[SIMD[output_tile.dtype, width]](val),
-            )
-
-        reduce_min_and_max[
-            dtype,
-            reduce_dim=norm_axis,
-            name=_trace_name,
-        ](
-            input_fn,
-            output_min_fn,
-            output_max_fn,
-            input.shape().flatten(),
-            ctx,
-        )
-
-
-@extensibility.register_shape_function("mo.reduce.reduce_min_and_max")
-def reduce_reduce_min_and_max_shape[
-    axis: Int,
-](input: Some[Tensor]) -> IndexList[type_of(input).rank]:
-    """Computes the output shape for the `mo.reduce.reduce_min_and_max` graph op.
-
-    Parameters:
-        axis: Dimension along which to compute the min and max reduction.
-
-    Args:
-        input: Input tensor reduced along `axis` by minimum and maximum.
-
-    Returns:
-        The output shape with `axis` replaced by 2 (for min and max).
-    """
-    var new_shape = rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(input.shape())
-    )
-    new_shape[_unsafe_normalize_neg_index(axis, type_of(input).rank)] = 2
-
-    return new_shape
 
 
 @extensibility.register("mo.composite.rms_norm_residual_add")
@@ -1256,25 +717,6 @@ struct RMSNormResidualAdd:
             )
 
 
-@extensibility.register_shape_function("mo.composite.rms_norm_residual_add")
-def composite_rms_norm_residual_add_shape(
-    input: Some[Tensor],
-    residual_input: Some[Tensor],
-    gamma: Some[Tensor],
-) -> type_of(input.shape()):
-    comptime assert (
-        type_of(residual_input).dtype == type_of(input).dtype
-    ), "residual_input dtype must match input dtype"
-    comptime assert (
-        type_of(residual_input).rank == type_of(input).rank
-    ), "residual_input rank must match input rank"
-    comptime assert (
-        type_of(gamma).dtype == type_of(input).dtype
-    ), "gamma dtype must match input dtype"
-    comptime assert type_of(gamma).rank == 1, "gamma must be rank 1"
-    return input.shape()
-
-
 @extensibility.register("mo.bottom_k")
 struct BottomK:
     """Registers the `mo.bottom_k` graph op with the graph compiler."""
@@ -1331,7 +773,7 @@ def bottom_k_shape(
     k: Scalar,
     axis: Scalar,
     sorted: Scalar[.bool],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.bottom_k` graph op.
 
     Args:
@@ -1343,13 +785,11 @@ def bottom_k_shape(
     Returns:
         The output shape after selecting the bottom-k values along `axis`.
     """
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            top_k_shape_impl(
-                input.to_tile_tensor(),
-                Int(k),
-                Int(axis),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        top_k_shape_impl(
+            input.to_tile_tensor(),
+            Int(k),
+            Int(axis),
         )
     )
 
@@ -1415,7 +855,7 @@ def top_k_shape(
     k: Scalar,
     axis: Scalar,
     sorted: Scalar[.bool],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.top_k` graph op.
 
     Args:
@@ -1427,13 +867,11 @@ def top_k_shape(
     Returns:
         The output shape after selecting the top-k values along `axis`.
     """
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            top_k_shape_impl(
-                input.to_tile_tensor(),
-                Int(k),
-                Int(axis),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        top_k_shape_impl(
+            input.to_tile_tensor(),
+            Int(k),
+            Int(axis),
         )
     )
 

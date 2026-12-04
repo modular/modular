@@ -115,3 +115,10 @@ mo.graph @arg_min(%input: !mo.tensor<[?, ?, 5], f32>) -> (!mo.tensor<[?, ?, 1], 
   %output = mo.reduce.arg_min(%input) [axis = 2] : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], si64>
   mo.output %output : !mo.tensor<[?, ?, 1], si64>
 }
+
+// CHECK: mo.graph @reduce_mean_var(%[[INPUT:.*]]: !mo.tensor<[4, 3, 5], f32>)
+mo.graph @reduce_mean_var(%input: !mo.tensor<[4, 3, 5], f32>) -> (!mo.tensor<[4, 3, 1], f32>, !mo.tensor<[4, 3, 1], f32>, !mo.tensor<[4, 3, 1], f32>) {
+  // CHECK-NEXT: mo.reduce.mean_var(%[[INPUT]]) : (!mo.tensor<[4, 3, 5], f32>) -> (!mo.tensor<[4, 3, 1], f32>, !mo.tensor<[4, 3, 1], f32>, !mo.tensor<[4, 3, 1], f32>)
+  %count, %mean, %m2 = mo.reduce.mean_var(%input) : (!mo.tensor<[4, 3, 5], f32>) -> (!mo.tensor<[4, 3, 1], f32>, !mo.tensor<[4, 3, 1], f32>, !mo.tensor<[4, 3, 1], f32>)
+  mo.output %count, %mean, %m2 : !mo.tensor<[4, 3, 1], f32>, !mo.tensor<[4, 3, 1], f32>, !mo.tensor<[4, 3, 1], f32>
+}

@@ -2,7 +2,7 @@ load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag")
 load("@mojo//:mojo.bzl", "ALL_MOJOPKGS")
 load("@mojo_gpu_toolchains//:gpus.bzl", "SUPPORTED_GPUS")
-load("//bazel:api.bzl", "modular_cc_library", "mojo_binary", "requirement")
+load("//bazel:api.bzl", "mojo_binary", "requirement")
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG", "ASYNCRT_PROFILING_OPTIONS", "DEFAULT_GPU_MEMORY", "MODULAR_CONFIGS", "TOP_LEVEL_TAG")
 
 # gazelle:default_visibility :see_docs_and_update_this_for_your_package
@@ -453,9 +453,15 @@ filegroup(
     tags = [TOP_LEVEL_TAG],
 )
 
-# The gated accelerator backend lives outside this tree; nothing to link here.
-modular_cc_library(
-    name = "accel_registration",
+# Opt-in accelerator backend support.
+# The value names which backend, so at most one is selected.
+# Selects its compiler plugin and its third-party dependency edges,
+# so a default build neither fetches nor builds them.
+# Each backend matches the value from its own plugin,
+# so no shared build file spells out the set.
+string_flag(
+    name = "accel_backend",
+    build_setting_default = "",
     tags = [ALLOW_UNUSED_TAG],
 )
 

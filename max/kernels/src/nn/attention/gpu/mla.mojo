@@ -134,6 +134,7 @@ from nn.softmax import (
     _exp_concrete,
     _online_softmax_iter_for_mma_output,
 )
+from .amd_structured.attention import row_lse
 from .amd_structured.config import mla_decode_dma_warp
 from .amd_structured.mla_decode import Attention
 from .amd_structured.mla_prefill import Attention
@@ -319,17 +320,17 @@ trait MLAKernels:
         *,
         skip_masked_tiles: Bool = False,
     ](
-        output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         max_cache_valid_length: Int,
         scale: Float32,
         ctx: DeviceContext,
         scalar_args_buf: NullableTileTensor[
-            DType.int64, address_space=.GENERIC, ...
+            DType.int64, address_space=.generic, ...
         ],
         kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
@@ -516,13 +517,13 @@ trait MLAKernels:
         cache_depth: Int = 576,
         _ndbuffer_mha_operand: Bool = False,
     ](
-        output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         v: v_t,
         k_rope: k_rope_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
@@ -621,17 +622,17 @@ struct AMDMLA(MLAKernels):
         *,
         skip_masked_tiles: Bool = False,
     ](
-        output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         max_cache_valid_length: Int,
         scale: Float32,
         ctx: DeviceContext,
         scalar_args_buf: NullableTileTensor[
-            DType.int64, address_space=.GENERIC, ...
+            DType.int64, address_space=.generic, ...
         ],
         kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
@@ -787,9 +788,22 @@ struct AMDMLA(MLAKernels):
         ), "skip_masked_tiles is only implemented for SM100."
         if selection_lag != 0:
             raise Error("selection_lag is only implemented for SM100.")
-        comptime assert (
-            LseOutPtrType.is_null
-        ), "the MLA decode LSE output is only implemented for SM100."
+        comptime if not LseOutPtrType.is_null:
+            # The LSE rides the per-row softmax stats this kernel already
+            # produces: each CTA writes its own rows while split-K is off and
+            # `mla_splitk_reduce` writes them when it is on. Anything that
+            # would move, drop or blend a row is refused here rather than
+            # silently writing a wrong plane.
+            comptime assert (
+                LseOutPtrType.dtype == .float32
+            ), "the MLA decode LSE output is float32"
+            comptime assert (
+                AttnSinkPtrType.is_null
+            ), "the MLA decode LSE output does not fold in an attention sink"
+            comptime assert not ragged, (
+                "the MLA decode LSE output does not remap a ragged Q yet;"
+                " pass a dense [batch, seq_len, num_heads, depth] Q."
+            )
         var batch_size: Int
         comptime if ragged:
             batch_size = Int(valid_length.dim[0]()) - 1
@@ -829,6 +843,15 @@ struct AMDMLA(MLAKernels):
         # per-block compute (more MFMAs, more SMEM round-trip) loses out.
         # See heuristic dispatch below.
         comptime amd_fp8 = q.dtype.is_float8()
+
+        # With the LSE output a caller passes an upper bound on the per-token
+        # key count (`split_len_bound`), so split-K is sized from the bound
+        # instead of the live length, as the SM100 dispatcher does. The
+        # kernel still reads every key: a loose bound only costs parallelism.
+        var split_k_len = max_cache_valid_length
+        comptime if not LseOutPtrType.is_null:
+            if split_len_bound > 0:
+                split_k_len = min(split_k_len, split_len_bound)
 
         @inline(.always)
         def launch_with_BM[
@@ -927,6 +950,7 @@ struct AMDMLA(MLAKernels):
                 _is_cache_length_accurate=_is_cache_length_accurate,
                 decoding_warp_split_k=decoding_warp_split_k,
                 q_seq_len=q_seq_len,
+                LseO=LseOutPtrType,
             ]
 
             # Pick num_partitions for split-K. Only AMD has a tuned heuristic
@@ -934,7 +958,7 @@ struct AMDMLA(MLAKernels):
             # The AMD default assumes block-M 32 whichever BM launches; see
             # `AMD_MLA_BF16_DECODE_BLOCK_M`.
             var num_partitions_value: Int
-            if case .Some(num_partitions) = num_partitions:
+            if case .some(num_partitions) = num_partitions:
                 num_partitions_value = num_partitions
             else:
                 # MLA: kv_num_heads == 1, so heads_per_group == num_heads.
@@ -944,7 +968,7 @@ struct AMDMLA(MLAKernels):
                 # models the multi-tile grid, so it keeps num_m_tiles=1.
                 num_partitions_value = mha_decoding_num_partitions(
                     batch_size,
-                    max_cache_valid_length,
+                    split_k_len,
                     num_heads,
                     ctx,
                     is_mla=True,
@@ -977,6 +1001,7 @@ struct AMDMLA(MLAKernels):
                     Int32(max_cache_valid_length),
                     valid_length.as_imm(),
                     mask_functor,
+                    lse_out,
                     grid_dim=(1, num_blocks_y, batch_size),
                     block_dim=(num_threads, 1, 1),
                     shared_mem_bytes=shared_mem_bytes,
@@ -1019,6 +1044,7 @@ struct AMDMLA(MLAKernels):
                     Int32(max_cache_valid_length),
                     valid_length.as_imm(),
                     mask_functor,
+                    lse_out,
                     grid_dim=(
                         num_partitions_value,
                         num_blocks_y,
@@ -1099,6 +1125,7 @@ struct AMDMLA(MLAKernels):
                     use_exp2=reduce_use_exp2,
                     q_seq_len=q_seq_len,
                     ragged=ragged,
+                    LseO=LseOutPtrType,
                 ]
                 comptime kernel_reduce_128 = mla_splitk_reduce[
                     intermediate_dtype,
@@ -1112,6 +1139,7 @@ struct AMDMLA(MLAKernels):
                     use_exp2=reduce_use_exp2,
                     q_seq_len=q_seq_len,
                     ragged=ragged,
+                    LseO=LseOutPtrType,
                 ]
                 comptime kernel_reduce_256 = mla_splitk_reduce[
                     intermediate_dtype,
@@ -1125,6 +1153,7 @@ struct AMDMLA(MLAKernels):
                     use_exp2=reduce_use_exp2,
                     q_seq_len=q_seq_len,
                     ragged=ragged,
+                    LseO=LseOutPtrType,
                 ]
                 if num_partitions_value <= 64:
                     ctx.enqueue_function[kernel_reduce_64](
@@ -1135,6 +1164,7 @@ struct AMDMLA(MLAKernels):
                         Int32(batch_size),
                         Int32(num_partitions_value),
                         valid_length.as_imm(),
+                        lse_out,
                         grid_dim=(D_TILES, _split_k_rows, batch_size),
                         block_dim=(W_PARTS_64 * warp_size, 1, 1),
                         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -1148,6 +1178,7 @@ struct AMDMLA(MLAKernels):
                         Int32(batch_size),
                         Int32(num_partitions_value),
                         valid_length.as_imm(),
+                        lse_out,
                         grid_dim=(D_TILES, _split_k_rows, batch_size),
                         block_dim=(W_PARTS_128 * warp_size, 1, 1),
                         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -1161,6 +1192,7 @@ struct AMDMLA(MLAKernels):
                         Int32(batch_size),
                         Int32(num_partitions_value),
                         valid_length.as_imm(),
+                        lse_out,
                         grid_dim=(D_TILES, _split_k_rows, batch_size),
                         block_dim=(W_PARTS_256 * warp_size, 1, 1),
                         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -1339,13 +1371,13 @@ struct AMDMLA(MLAKernels):
         cache_depth: Int = 576,
         _ndbuffer_mha_operand: Bool = False,
     ](
-        output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         v: v_t,
         k_rope: k_rope_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
@@ -1558,17 +1590,17 @@ struct SM100MLA(MLAKernels):
         *,
         skip_masked_tiles: Bool = False,
     ](
-        output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         max_cache_valid_length: Int,
         scale: Float32,
         ctx: DeviceContext,
         scalar_args_buf: NullableTileTensor[
-            DType.int64, address_space=.GENERIC, ...
+            DType.int64, address_space=.generic, ...
         ],
         kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
@@ -1654,7 +1686,7 @@ struct SM100MLA(MLAKernels):
         # TileTensor always has static shapes for the last two dims.
 
         var sm100_num_partitions = num_partitions
-        if case .Some(capture_num_partitions) = num_partitions_in:
+        if case .some(capture_num_partitions) = num_partitions_in:
             sm100_num_partitions = Optional[Int](capture_num_partitions)
         if scalar_args_buf.ptr:
             # Capturable path: GPU buffer is pre-computed, compute host-side
@@ -1804,13 +1836,13 @@ struct SM100MLA(MLAKernels):
         cache_depth: Int = 576,
         _ndbuffer_mha_operand: Bool = False,
     ](
-        output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         v: v_t,
         k_rope: k_rope_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
@@ -1905,17 +1937,17 @@ struct LegacyNVMLA(MLAKernels):
         *,
         skip_masked_tiles: Bool = False,
     ](
-        output: TileTensor[mut=True, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         max_cache_valid_length: Int,
         scale: Float32,
         ctx: DeviceContext,
         scalar_args_buf: NullableTileTensor[
-            DType.int64, address_space=.GENERIC, ...
+            DType.int64, address_space=.generic, ...
         ],
         kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
@@ -2117,7 +2149,7 @@ struct LegacyNVMLA(MLAKernels):
 
             # No tuned split-K heuristic here; the default is one partition.
             var num_partitions_value: Int
-            if case .Some(num_partitions) = num_partitions:
+            if case .some(num_partitions) = num_partitions:
                 num_partitions_value = num_partitions
             else:
                 num_partitions_value = 1
@@ -2246,13 +2278,13 @@ struct LegacyNVMLA(MLAKernels):
         cache_depth: Int = 576,
         _ndbuffer_mha_operand: Bool = False,
     ](
-        output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-        q: TileTensor[dtype, address_space=.GENERIC, ...],
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
         k: k_t,
         v: v_t,
         k_rope: k_rope_t,
         mask_functor: mask_t,
-        valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
@@ -2373,15 +2405,15 @@ def flare_mla_decoding[
     skip_masked_tiles: Bool = False,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
     k: cache_t,
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     scale: Float32,
     ctx: DeviceContext,
     scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
     q_max_seq_len: OptionalReg[Int] = None,
     kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
@@ -2609,7 +2641,7 @@ def flare_mla_decoding[
         var max_prompt_len: Int
         var num_keys = Int(k.max_context_length())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         else:
             max_prompt_len = Int(k.max_prompt_length())
@@ -2622,7 +2654,7 @@ def flare_mla_decoding[
             comptime rope_aware_config = MHAConfig[dtype](config.num_heads, 576)
             # Build extra_k_operand when extra_k is provided.
             var extra_k_operand: OptionalReg[type_of(k_operand)] = None
-            if case .Some(extra_k) = extra_k:
+            if case .some(extra_k) = extra_k:
                 extra_k_operand = KVCacheMHAOperand(extra_k)
 
             kernels.decode_dispatch[
@@ -2670,7 +2702,7 @@ def flare_mla_decoding[
         else:
             # Build extra_k_operand when extra_k is provided.
             var extra_k_operand: OptionalReg[type_of(k_operand)] = None
-            if case .Some(extra_k) = extra_k:
+            if case .some(extra_k) = extra_k:
                 extra_k_operand = KVCacheMHAOperand(extra_k)
 
             kernels.decode_dispatch[
@@ -2724,20 +2756,24 @@ def flare_mla_decoding[
     //,
     config: MHAConfig[dtype],
     decoding_warp_split_k: Bool = False,
+    # Presence of `lse_out` (inferred from it); see `mla_decoding_amd`.
+    LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
     *,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
     scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
     # if not set, we select num_partitions based on heuristics
     num_partitions: Optional[Int] = None,
+    lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
+    split_len_bound: Int = 0,
 ) raises:
     comptime assert q.rank == 4, "only support rank 4 inputs."
 
@@ -2776,6 +2812,8 @@ def flare_mla_decoding[
         scalar_args_buf,
         kv_input_row_offsets=None,
         num_partitions=num_partitions,
+        lse_out=lse_out,
+        split_len_bound=split_len_bound,
     )
 
 
@@ -2785,18 +2823,22 @@ def flare_mla_decoding_rows[
     dtype: DType,
     //,
     config: MHAConfig[dtype],
+    # Presence of `lse_out` (inferred from it); see `mla_decoding_amd`.
+    LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
     k: k_t,
     num_keys: Int,
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
     scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
     num_partitions: Optional[Int] = None,
+    lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
+    split_len_bound: Int = 0,
 ) raises:
     """Runs MLA decode over a K operand with `num_keys` keys per entry.
 
@@ -2810,6 +2852,8 @@ def flare_mla_decoding_rows[
         mask_t: The mask type (inferred).
         dtype: Q's element type (inferred).
         config: The attention configuration.
+        LseOutPtrType: `OptionalPointer` type of `lse_out` (inferred,
+            defaults to `NullPointer`).
 
     Args:
         output: `[batch, 1, num_heads, v_depth]` output.
@@ -2821,6 +2865,10 @@ def flare_mla_decoding_rows[
         ctx: The device context.
         scalar_args_buf: Precomputed dispatch scalars, or null.
         num_partitions: Split-K partition count; `None` picks heuristically.
+        lse_out: Optional `[batch, num_heads]` float32 attention LSE in base
+            2, or null.
+        split_len_bound: With `lse_out`, an upper bound on the per-entry key
+            count that sizes split-K in place of `num_keys` (0 keeps it).
     """
     comptime assert q.rank == 4, "only support rank 4 inputs."
     # Only the AMD decode loader honors `rows_indexed`; the SM100 kernels
@@ -2854,6 +2902,8 @@ def flare_mla_decoding_rows[
         scalar_args_buf,
         kv_input_row_offsets=None,
         num_partitions=num_partitions,
+        lse_out=lse_out,
+        split_len_bound=split_len_bound,
     )
 
 
@@ -2891,8 +2941,10 @@ def mla_splitk_reduce[
     # False (and S=1) keeps the padded-dense `[B, num_rows, depth]` store
     # byte-identically.
     ragged: Bool = False,
+    # Presence of the `float32` LSE output; see `mla_decoding_amd`.
+    LseO: OptionalPointer = NullPointer[DType.float32],
 ](
-    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmutAnyOrigin],
+    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmAnyOrigin],
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
     exp_sum_ptr: MutPointer[
         Scalar[get_accum_type[output_type]()], MutAnyOrigin
@@ -2903,7 +2955,8 @@ def mla_splitk_reduce[
     # input_row_offsets `[batch_size + 1]`. Read only on the `ragged and
     # q_seq_len > 1` path (remap the final store, skip short-sequence pad rows);
     # a zero-length placeholder otherwise.
-    valid_length_tt: TileTensor[.uint32, ValidLT, ImmutAnyOrigin],
+    valid_length_tt: TileTensor[.uint32, ValidLT, ImmAnyOrigin],
+    lse_out: LseO = null_pointer[LseO](),
 ):
     var _batch_size = Int(batch_size)
     var _num_partitions = Int(num_partitions)
@@ -2969,10 +3022,10 @@ def mla_splitk_reduce[
     )
 
     var scales_tt = tt_stack_allocation[
-        dtype=accum_type, address_space=.SHARED
+        dtype=accum_type, address_space=.shared
     ](row_major[MAX_PARTITIONS]())
     var warp_partial_tt = tt_stack_allocation[
-        dtype=accum_type, address_space=.SHARED
+        dtype=accum_type, address_space=.shared
     ](row_major[W_PARTS, depth_per_cta]())
 
     var d_tile_idx = block_idx.x
@@ -3044,6 +3097,20 @@ def mla_splitk_reduce[
                 local_sum += r
 
             var exp_sum = warp.sum(local_sum)
+            comptime if not LseO.is_null:
+                # The LSE of the (batch, row) this CTA reduces, from the stats
+                # step 1 already has: split-K on, the reducer is the only
+                # writer of the plane (`mla_decoding_amd` leaves it alone).
+                # `qk_max_global` was zeroed for an all-empty row, whose
+                # `exp_sum` is 0, so `row_lse` still yields -inf there.
+                # Every depth tile reads the same stats, so one stores.
+                if d_tile_idx == 0 and lane_idx == 0:
+                    var lse = rebind[MutPointer[Float32, MutAnyOrigin]](
+                        lse_out.value()
+                    )
+                    lse[out_row] = row_lse(
+                        Float32(exp_sum), Float32(qk_max_global)
+                    )
             var inv_global_exp_sum: Scalar[accum_type] = 0
             if exp_sum > 0:
                 inv_global_exp_sum = recip(exp_sum)
@@ -3151,6 +3218,8 @@ def mla_decoding_amd[
     # MTP (multi-token prediction): number of query tokens (S) folded into the
     # MMA M dimension. Default 1 = single-token decode.
     q_seq_len: Int = 1,
+    # Presence of the `float32` LSE output (see `mla_splitk_reduce`).
+    LseO: OptionalPointer = NullPointer[DType.float32],
 ](
     q_ptr: MutPointer[Scalar[q_type], MutAnyOrigin],
     k: k_t,
@@ -3162,9 +3231,10 @@ def mla_decoding_amd[
     num_partitions_dev: Int32,
     max_cache_valid_length_dev: Int32,  # longest KV cache entry
     valid_length_tt: TileTensor[
-        .uint32, ValidLT, ImmutAnyOrigin
+        .uint32, ValidLT, ImmAnyOrigin
     ],  # valid length per batch
     mask: mask_t,
+    lse_out: LseO = null_pointer[LseO](),
 ):
     """MLA decoding kernel that computes single-batch attention per CTA.
 
@@ -3209,6 +3279,7 @@ def mla_decoding_amd[
             reduction within the decode kernel (defaults to `False`).
         q_seq_len: Number of query tokens (S) folded into the MMA M
             dimension for MTP; 1 for single-token decode (defaults to 1).
+        LseO: Presence of the LSE output `lse_out`.
 
     Args:
         q_ptr: Pointer to the query tensor with shape `[batch,
@@ -3231,6 +3302,9 @@ def mla_decoding_amd[
             sequence lengths. For ragged inputs, carries cumulative row
             offsets.
         mask: Mask functor instance applied to attention scores.
+        lse_out: `[rows, num_heads]` float32 LSE plane, or null. Unsplit, this
+            kernel writes its rows; split-K leaves them to
+            `mla_splitk_reduce`.
     """
     var batch_size = Int(batch_size_dev)
     var num_partitions = Int(num_partitions_dev)
@@ -3356,6 +3430,11 @@ def mla_decoding_amd[
             exp_sum_batch_ptr,
             qk_max_batch_ptr,
             num_partitions,
+            lse_ptr=lse_out,
+            # The LSE plane is keyed by output row, so this CTA's first row is
+            # where its batch element starts; split-K re-keys the plane by row
+            # in the reducer.
+            lse_row_base=q_seq_len * batch_idx,
         )
 
 
@@ -3400,7 +3479,7 @@ def mla_decoding_legacy[
     num_partitions_dev: Int32,
     max_cache_valid_length_dev: Int32,  # longest KV cache entry
     valid_length_tt: TileTensor[
-        .uint32, ValidLT, ImmutAnyOrigin
+        .uint32, ValidLT, ImmAnyOrigin
     ],  # valid length per batch
     mask: mask_t,
 ):
@@ -3677,12 +3756,12 @@ def mla_decoding_single_batch[
     comptime q_smem_size = BM * depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
 
     comptime kv_smem_size = BN * depth
@@ -3704,7 +3783,7 @@ def mla_decoding_single_batch[
         k_type,
         type_of(kv_nope_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, kv_nope_smem_layout, bound=nope_dim, stride=BK)
 
@@ -3714,7 +3793,7 @@ def mla_decoding_single_batch[
         k_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, v_smem_layout, bound=BN * nope_dim)
 
@@ -3725,7 +3804,7 @@ def mla_decoding_single_batch[
         k_type,
         type_of(k_rope_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](
         k_smem.unsafe_offset(BN * nope_dim),
@@ -3745,13 +3824,13 @@ def mla_decoding_single_batch[
     comptime p_frag_size = frag_size[2]
     comptime p_frag_simdwidth = p_frag_size // 2
 
-    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, p_frag_size]()
     )
 
     comptime num_output_rows = num_m_mmas * (WN_O // MMA_N)  # num_n_mmas
     comptime num_output_rows_full = num_output_rows
-    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_output_rows_full, p_frag_size]()
     ).fill(0)
 
@@ -3777,7 +3856,7 @@ def mla_decoding_single_batch[
     comptime p_smem_size = BM * BN
     comptime p_smem_layout = row_major[BM, BK]()
     var p_smem_iter = TileTensorIter[
-        k_type, type_of(p_smem_layout), _, address_space=.SHARED
+        k_type, type_of(p_smem_layout), _, address_space=.shared
     ](p_smem, p_smem_layout, bound=BM * BN)
 
     # Each warp group needs separate maximum and sum slots.
@@ -4152,25 +4231,25 @@ def mla_decoding_single_batch[
 
 @inline(.always)
 def _ragged_kv_view(
-    src: TileTensor[address_space=.GENERIC, ...],
+    src: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[
     src.dtype,
     RowMajorLayout[*Coord[Int, Int, Int].element_types],
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
 ]:
     """Rebuild a ragged K/V buffer as a rank-3 row-major TileTensor view.
 
     The MLA prefill K/V operands are contiguous row-major
     `[total_keys, num_heads, depth]` tensors. Rebuilding the view directly
     from the source pointer normalizes the origin, address space, and
-    linear-index type to the canonical GENERIC + `ImmutAnyOrigin` form the
+    linear-index type to the canonical GENERIC + `ImmAnyOrigin` form the
     `RaggedMHAOperand` buffer field expects.
     """
     return rebind[
         TileTensor[
             src.dtype,
             RowMajorLayout[*Coord[Int, Int, Int].element_types],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
         ]
     ](
         src.reshape(
@@ -4181,9 +4260,9 @@ def _ragged_kv_view(
 
 @inline(.always)
 def _ragged_offsets_view(
-    src: TileTensor[.uint32, address_space=.GENERIC, ...],
+    src: TileTensor[.uint32, address_space=.generic, ...],
 ) -> TileTensor[
-    .uint32, RowMajorLayout[*Coord[Int].element_types], ImmutAnyOrigin
+    .uint32, RowMajorLayout[*Coord[Int].element_types], ImmAnyOrigin
 ]:
     """Rebuild ragged cache-row-offsets as a rank-1 row-major TileTensor view.
 
@@ -4191,27 +4270,27 @@ def _ragged_offsets_view(
     """
     return rebind[
         TileTensor[
-            .uint32, RowMajorLayout[*Coord[Int].element_types], ImmutAnyOrigin
+            .uint32, RowMajorLayout[*Coord[Int].element_types], ImmAnyOrigin
         ]
     ](src.reshape(row_major(Int(src.dim[0]()))))
 
 
 @inline(.always)
 def _ragged_scales_view(
-    src: TileTensor[address_space=.GENERIC, ...],
+    src: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[
-    src.dtype, RowMajorLayout[*Coord[Int, Int].element_types], ImmutAnyOrigin
+    src.dtype, RowMajorLayout[*Coord[Int, Int].element_types], ImmAnyOrigin
 ]:
     """Rebuild a ragged per-token scale buffer as a rank-2 row-major view.
 
     Mirrors `_ragged_kv_view` for the rank-2 `[total_keys, 1]` `k_scales`
-    operand, normalizing to the GENERIC + `ImmutAnyOrigin` scale-buffer form.
+    operand, normalizing to the GENERIC + `ImmAnyOrigin` scale-buffer form.
     """
     return rebind[
         TileTensor[
             src.dtype,
             RowMajorLayout[*Coord[Int, Int].element_types],
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
         ]
     ](src.reshape(row_major(Int(src.dim[0]()), Int(src.dim[1]()))))
 
@@ -4228,14 +4307,14 @@ def flare_mla_prefill[
     *,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[mut=False, address_space=.generic, ...],
+    v: TileTensor[mut=False, address_space=.generic, ...],
     k_rope: cache_t,
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
-    cache_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
+    cache_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
     scale: Float32,
     ctx: DeviceContext,
     q_max_seq_len: OptionalReg[Int] = None,
@@ -4362,7 +4441,7 @@ def flare_mla_prefill[
     ):
         var max_prompt_len: Int
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         else:
             max_prompt_len = Int(k_rope.max_prompt_length())
@@ -4416,15 +4495,15 @@ def flare_mla_prefill[
     *,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
-    k_rope: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
+    k_rope: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -4487,7 +4566,7 @@ def flare_mla_prefill[
     ):
         var max_prompt_len: Int = Int(q.dim[0]())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         var cro_buf = _ragged_offsets_view(cache_row_offsets)
         var k_operand = RaggedMHAOperand(_ragged_kv_view(k), cro_buf)
@@ -4539,16 +4618,16 @@ def flare_mla_prefill[
     *,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
-    k_rope: TileTensor[address_space=.GENERIC, ...],
-    k_rope_scales: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
+    k_rope: TileTensor[address_space=.generic, ...],
+    k_rope_scales: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -4602,7 +4681,7 @@ def flare_mla_prefill[
     ):
         var max_prompt_len: Int = Int(q.dim[0]())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         var cro_buf = _ragged_offsets_view(cache_row_offsets)
         var k_operand = RaggedMHAOperand(_ragged_kv_view(k), cro_buf)
@@ -4655,18 +4734,18 @@ def flare_mla_prefill[
     scale_dtype: DType,
     //,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q_nope: TileTensor[dtype, address_space=.GENERIC, ...],
-    q_rope: TileTensor[address_space=.GENERIC, ...],
-    q_scale: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    k_scales: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
-    k_rope: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q_nope: TileTensor[dtype, address_space=.generic, ...],
+    q_rope: TileTensor[address_space=.generic, ...],
+    q_scale: TileTensor[scale_dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    k_scales: TileTensor[scale_dtype, address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
+    k_rope: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -4715,7 +4794,7 @@ def flare_mla_prefill[
             "q_scale must be a per token scale 2D tensor of [batch_size *"
             " seq_len, 1]"
         )
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
 
         comptime assert k_scales.rank == 2, (
@@ -4791,18 +4870,18 @@ def flare_mla_prefill[
     scale_dtype: DType,
     //,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q_nope: TileTensor[dtype, address_space=.GENERIC, ...],
-    q_rope: TileTensor[address_space=.GENERIC, ...],
-    q_scale: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    k_scales: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q_nope: TileTensor[dtype, address_space=.generic, ...],
+    q_rope: TileTensor[address_space=.generic, ...],
+    q_scale: TileTensor[scale_dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    k_scales: TileTensor[scale_dtype, address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
     k_rope: cache_t,
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -4847,7 +4926,7 @@ def flare_mla_prefill[
     ):
         var max_prompt_len: Int
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         else:
             max_prompt_len = Int(k_rope.max_prompt_length())
@@ -4946,7 +5025,7 @@ def mla_prefill_amd[
     scale: Float32,
     batch_size: Int32,
     seq_len_arg: Int32,
-    valid_length_tt: TileTensor[.uint32, valid_layout, ImmutAnyOrigin],
+    valid_length_tt: TileTensor[.uint32, valid_layout, ImmAnyOrigin],
     cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]],
     mask: mask_t,
     num_splits: Int32 = 1,
@@ -4993,7 +5072,7 @@ def mla_prefill_amd[
             start_pos = UInt32(k_rope.cache_length(batch_idx))
             num_keys = Int(start_pos) + seq_len
 
-        if case .Some(cache_offsets_nd) = cache_offsets:
+        if case .some(cache_offsets_nd) = cache_offsets:
             cache_start_pos = cache_offsets_nd[batch_idx][0]
 
         var q_batch_offset = start_of_seq * q_depth * config.num_heads
@@ -5209,7 +5288,7 @@ def mla_prefill_legacy[
     scale: Float32,
     batch_size: Int32,
     seq_len_arg: Int32,
-    valid_length_tt: TileTensor[.uint32, valid_layout, ImmutAnyOrigin],
+    valid_length_tt: TileTensor[.uint32, valid_layout, ImmAnyOrigin],
     cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]],
     mask: mask_t,
 ):
@@ -5247,7 +5326,7 @@ def mla_prefill_legacy[
             start_pos = UInt32(k_rope.cache_length(batch_idx))
             num_keys = Int(start_pos) + seq_len
 
-        if case .Some(cache_offsets_nd) = cache_offsets:
+        if case .some(cache_offsets_nd) = cache_offsets:
             cache_start_pos = cache_offsets_nd[batch_idx][0]
 
         var q_batch_offset = start_of_seq * q_depth * config.num_heads
@@ -5390,12 +5469,12 @@ def mla_prefill_single_batch[
     comptime q_smem_size = BM * q_depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
     # There is one pre-allocated dynamic shared buffer.
     # Need to explicitly offset key after at query's end.
@@ -5408,7 +5487,7 @@ def mla_prefill_single_batch[
         k_type,
         type_of(k_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, k_smem_layout, bound=k_smem_size)
 
@@ -5421,7 +5500,7 @@ def mla_prefill_single_batch[
         v_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](v_smem, v_smem_layout, bound=v_smem_size)
 
@@ -5467,11 +5546,11 @@ def mla_prefill_single_batch[
     comptime p_frag_size = frag_size[2]
     comptime p_frag_simdwidth = p_frag_size // 2
 
-    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, p_frag_size]()
     )
 
-    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas_output, p_frag_size]()
     ).fill(0)
 
@@ -5502,7 +5581,7 @@ def mla_prefill_single_batch[
         v_type,
         type_of(p_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](p_smem, p_smem_layout, bound=BM * BN)
 
@@ -5905,7 +5984,7 @@ def mla_prefill_single_batch[
                 accum_type,
                 type_of(p_reg_tile_layout),
                 _,
-                address_space=.LOCAL,
+                address_space=.local,
             ](
                 p_reg_tile,
                 p_reg_tile_layout,

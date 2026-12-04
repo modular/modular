@@ -18,7 +18,6 @@ from std.pathlib import Path
 
 from std.testing import (
     TestSuite,
-    assert_equal,
     assert_false,
     assert_raises,
     assert_true,
@@ -54,12 +53,10 @@ def test_remove() raises:
     # trying to delete non existing file
     with assert_raises(contains=String(t"unlink {my_file_name}: ")):
         remove(my_file_name)
-    try:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .not_found
+    ):
         remove(my_file_path)
-    except e:
-        assert_equal(e.kind(), .not_found)
-    else:
-        raise Error("removing a missing file succeeded")
 
     create_file_and_test_delete_path[remove, "remove"](my_file_name)
     create_file_and_test_delete_path[unlink, "unlink"](my_file_name)

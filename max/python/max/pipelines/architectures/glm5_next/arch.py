@@ -14,10 +14,12 @@
 
 Text, images and video. The vision tower compiles beside the decoder, and its
 rows are scattered onto the image and video-frame placeholders after the
-embedding.
+embedding. Mach serves the model from this pipeline's export.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.lib import GraphRole, SupportedArchitecture
@@ -27,9 +29,7 @@ from .batch_processor import Glm5NextBatchProcessor
 from .context import Glm5NextTextAndVisionContext
 from .model_config import Glm5NextConfig
 from .modules import Glm5NextDecoder
-from .reasoning import GlmReasoningParser  # noqa: F401  registers "glm5_next"
 from .tokenizer import Glm5NextTokenizer
-from .tool_parser import GlmToolParser  # noqa: F401  registers "glm5_next"
 from .vision.tower import Glm5NextVisionEncoder
 from .weight_adapters import glm5_next_weight_rules
 
@@ -69,16 +69,16 @@ glm5_next_arch = SupportedArchitecture(
     # accepted drafts move past.
     prefix_caching_under_spec=False,
     checkpoint_drafts={"mtp": "MTPGlm5NextDraftModel"},
-    # Mach binds the fused graph by this name, the graph-API pairing's.
+    # Keeps the fused graph's name stable, the graph-API pairing's.
     spec_decode_graph_names={"mtp": "glm5_next_with_mtp_graph"},
     multi_gpu_supported=True,
     supports_empty_batches=True,
     requires_max_batch_context_length=True,
-    # GLM-5.x's `<think>` reasoning and `<tool_call>` formats, as the "glm45"
-    # parsers read them, registered under this package's own name.
-    tool_parser="glm5_next",
-    reasoning_parser="glm5_next",
-    default_structured_output_backend="xgrammar",
-    default_structured_output_any_whitespace=True,
+    # The `<think>` reasoning and `<tool_call>` formats of GLM-5.3, whose chat
+    # template Flash shares. The file is a copy of `glm5_1/formatspec.json`,
+    # which the orchestrator compiles as `formatspec::GLM5_3`. A formatspec
+    # unit test fails when the two differ.
+    format_spec=Path(__file__).parent / "formatspec.json",
     supports_device_graph_capture=True,
+    mach_only=True,
 )

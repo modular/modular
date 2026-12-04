@@ -26,9 +26,6 @@ from typing import Any
 
 import dsml_fixtures
 import pytest
-from max.pipelines.architectures.deepseekV4.tool_parser import (
-    DeepseekV4ToolParser,
-)
 from max.pipelines.architectures.deepseekV41 import deepseekV41_arch
 from max.pipelines.architectures.deepseekV41.encoding_dsv41 import (
     encode_messages,
@@ -235,17 +232,14 @@ def test_namespaced_call_keeps_its_qualified_name() -> None:
     assert calls == [(call.name, call.arguments)]
 
 
-def test_v4_and_v41_tags_are_not_interchangeable() -> None:
+def test_v4_tags_are_rejected() -> None:
     v4_text = (
         _WELL_FORMED.replace("｜DSML｜ calls", "｜DSML｜tool_calls")
         .replace("｜DSML｜ invoke", "｜DSML｜invoke")
         .replace("｜DSML｜ parameter", "｜DSML｜parameter")
     )
-    assert DeepseekV4ToolParser().parse_complete(v4_text).tool_calls
     with pytest.raises(ValueError):
         DeepseekV41ToolParser().parse_complete(v4_text)
-    with pytest.raises(ValueError):
-        DeepseekV4ToolParser().parse_complete(_WELL_FORMED)
 
 
 _PARAM = (

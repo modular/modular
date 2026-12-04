@@ -10,7 +10,7 @@ package(default_visibility = [
 exports_files(
     ["testdata/vision_metadata.json"],
     visibility = [
-        "//mach:__subpackages__",
+        "//max/mach:__subpackages__",
         "//orchestrator/crates/orchestrator:__pkg__",
         "//orchestrator/crates/orchestrator-engine:__pkg__",
     ],
@@ -114,7 +114,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/deepseekV3",
         "//max/python/max/pipelines/architectures/deepseekV3_2",
         "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
-        "//max/python/max/pipelines/architectures/deepseekV41_modulev3",
+        "//max/python/max/pipelines/architectures/deepseekV41",
         "//max/python/max/pipelines/architectures/eagle_common",
         "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/flint",
@@ -122,9 +122,10 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/gemma3multimodal",
         "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/architectures/gpt_oss",
         "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
-        "//max/python/max/pipelines/architectures/inkling_modulev3",
+        "//max/python/max/pipelines/architectures/inkling",
         "//max/python/max/pipelines/architectures/granite",
         "//max/python/max/pipelines/architectures/granite_modulev3",
         "//max/python/max/pipelines/architectures/hy_v4",
@@ -150,10 +151,10 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/phi3_modulev3",
         "//max/python/max/pipelines/architectures/qwen2",
         "//max/python/max/pipelines/architectures/qwen2_5vl",
-        "//max/python/max/pipelines/architectures/qwen3",
         "//max/python/max/pipelines/architectures/qwen3_5",
         "//max/python/max/pipelines/architectures/qwen3_embedding",
         "//max/python/max/pipelines/architectures/qwen3_embedding_modulev3",
+        "//max/python/max/pipelines/architectures/ricursiveforcausallm",
         "//max/python/max/pipelines/architectures/step3p5",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
@@ -376,5 +377,13 @@ exports_files(
         "testdata/graph_group_kinds.json",
         "testdata/vision_input_trees.json",
     ],
-    visibility = ["//mach:__subpackages__"],
+    visibility = ["//max/mach:__subpackages__"],
+)
+
+exports_files(
+    ["testdata/partial_block_speculative.json"],
+    visibility = [
+        "//max/mach/crates/engine-executor:__pkg__",
+        "//max/tests/tests/pipelines/muse_spark:__pkg__",
+    ],
 )

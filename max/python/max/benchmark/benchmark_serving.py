@@ -72,6 +72,7 @@ from max.benchmark.benchmark_shared.datasets.chat_judge import (
 from max.benchmark.benchmark_shared.datasets.image_augmentation import (
     augment_samples_with_images,
 )
+from max.benchmark.benchmark_shared.datasets.interface import BenchmarkDataset
 from max.benchmark.benchmark_shared.datasets.response_format_augmentation import (
     augment_samples_with_response_format,
     move_first_turn_response_format,
@@ -300,11 +301,11 @@ def under_nsys_tracing(
         subprocess.run(stop_cmd, check=True)
 
 
-def _benchmark_request_total(samples: Samples) -> int:
+def _benchmark_request_total(samples: Samples, max_requests: int) -> int:
     """Return the number of requests a benchmark run will issue for *samples*."""
     if isinstance(samples, RequestSamples):
         # single-turn chat scenario
-        return len(samples.requests)
+        return min(len(samples.requests), max_requests)
     # multi-turn chat scenario
     return sum(session.num_turns for session in samples.chat_sessions)
 
@@ -616,7 +617,7 @@ async def _benchmark_with_client(
         request_driver = benchmark_stack.enter_context(
             progressbar_request_driver(
                 base_driver,
-                _benchmark_request_total(session.samples),
+                _benchmark_request_total(session.samples, args.num_prompts),
                 disable_tqdm=args.disable_tqdm,
             )
         )
@@ -652,7 +653,7 @@ async def _benchmark_with_client(
                 )
             # single-turn chat scenario
             all_outputs = await run_single_turn_benchmark(
-                input_requests=session.samples.requests,
+                input_requests=session.samples.requests[: args.num_prompts],
                 benchmark_task=session.benchmark_task,
                 request_rate=request_rate,
                 burstiness=args.burstiness,
@@ -1179,6 +1180,7 @@ def _run_prefix_len(
 
 def _sample_for_seed(
     args: ServingBenchmarkConfig,
+    benchmark_dataset: BenchmarkDataset,
     benchmark_task: BenchmarkTask,
     tokenizer: PreTrainedTokenizerBase | None,
     chat: bool,
@@ -1189,6 +1191,7 @@ def _sample_for_seed(
     np.random.seed(seed)
     samples = sample_requests(
         args=args,
+        benchmark_dataset=benchmark_dataset,
         benchmark_task=benchmark_task,
         tokenizer=tokenizer,
         chat=chat,
@@ -1236,7 +1239,10 @@ def _sample_for_seed(
     return samples
 
 
-def _build_session(args: ServingBenchmarkConfig) -> BenchmarkSession:
+def _build_session(
+    args: ServingBenchmarkConfig,
+    server_liveness: Callable[[], bool] | None,
+) -> BenchmarkSession:
     assert args.model is not None
     set_ulimit()
     model_id = args.model
@@ -1281,6 +1287,11 @@ def _build_session(args: ServingBenchmarkConfig) -> BenchmarkSession:
         base_url = f"http://{args.host}:{args.port}"
 
     api_url = f"{base_url}{endpoint}"
+    # Built before the server wait, so its download overlaps startup.
+    benchmark_dataset = BenchmarkDataset.from_flags(
+        dataset_name=args.dataset_name,
+        dataset_path=args.dataset_path,
+    )
     tokenizer: PreTrainedTokenizerBase | None = None
 
     if benchmark_task == "text-generation":
@@ -1289,21 +1300,37 @@ def _build_session(args: ServingBenchmarkConfig) -> BenchmarkSession:
         tokenizer_revision = args.tokenizer_revision or resolve_revision(
             tokenizer_id
         )
-        model_max_length = args.model_max_length
-        if model_max_length is None:
-            # Best-effort: when the server is already up (e.g. benchmarking a
-            # running deployment), adopt its real context limit so the
-            # context-length guards derived from tokenizer.model_max_length
-            # bind even when the tokenizer reports the HF unbounded sentinel.
-            #
-            # --dry-run asks this too. It returns before the later clamp in
-            # main_with_parsed_args, so this is its only chance to learn the
-            # real bound, and without it a preview reports a workload the
-            # server would truncate. Costs one 2s-timeout request when no
-            # server is listening.
+        logger.info(f"getting tokenizer. api url: {api_url}")
+        tokenizer = get_tokenizer(
+            tokenizer_id,
+            revision=tokenizer_revision,
+            local_files_only=args.tokenizer_local_files_only,
+            model_max_length=args.model_max_length,
+            trust_remote_code=args.trust_remote_code,
+        )
+        if args.model_max_length is None:
+            # Samplers fit the workload to tokenizer.model_max_length, so it
+            # must be the server's real limit before sampling, even when the
+            # tokenizer reports the HF unbounded sentinel. A server that is
+            # already up answers at once. A dry run previews the workload
+            # without a server, so it does not wait.
             model_max_length = fetch_server_max_model_len(
                 base_url, model_id, timeout_s=2.0
             )
+            if model_max_length is None and not args.dry_run:
+                # The server is still starting, and sampling needs its limit.
+                logger.info("Waiting for the server before sampling")
+                wait_for_server_ready(
+                    args.host,
+                    args.port,
+                    timeout_s=args.server_ready_timeout_s,
+                    backend=args.backend,
+                    liveness_check=server_liveness,
+                    base_url=args.base_url,
+                )
+                model_max_length = fetch_server_max_model_len(
+                    base_url, model_id
+                )
             if model_max_length is not None:
                 logger.info(
                     "Using server-reported max_model_len=%d from %s/v1/models",
@@ -1318,24 +1345,20 @@ def _build_session(args: ServingBenchmarkConfig) -> BenchmarkSession:
                     local_files_only=args.tokenizer_local_files_only,
                 )
                 logger.warning(
-                    "No server reachable at %s; sampling against %s. A"
-                    " deployment's KV budget may plan lower.",
+                    "No context limit from a server at %s; sampling against"
+                    " %s. A deployment's KV budget may plan lower.",
                     base_url,
                     "the model config's max_position_embeddings"
                     f" ({model_max_length})"
                     if model_max_length is not None
                     else "the tokenizer's own context limit",
                 )
-        logger.info(f"getting tokenizer. api url: {api_url}")
-        tokenizer = get_tokenizer(
-            tokenizer_id,
-            revision=tokenizer_revision,
-            local_files_only=args.tokenizer_local_files_only,
-            model_max_length=model_max_length,
-            trust_remote_code=args.trust_remote_code,
-        )
+            if model_max_length is not None:
+                tokenizer.model_max_length = model_max_length
 
-    samples = _sample_for_seed(args, benchmark_task, tokenizer, chat, args.seed)
+    samples = _sample_for_seed(
+        args, benchmark_dataset, benchmark_task, tokenizer, chat, args.seed
+    )
 
     lora_manager = None
     if args.lora_paths:
@@ -1499,8 +1522,6 @@ def _emit_engine_state(
         logger.info("Wrote engine state to %s", args.engine_state_json)
     if into_stats:
         assert args.workload_stats_json is not None
-        # Recomputed from the samples this run sent: the sweep samples again
-        # for each concurrency level, and num_prompts can change with it.
         stats = _compute_session_stats(args, session).model_copy(
             update={"engine_state": state}
         )
@@ -1589,20 +1610,8 @@ def _run_benchmark_sweep(
                 f"Using num_prompts = {end_condition.num_prompts_multiplier}"
                 f" * {mc} = {num_prompts}"
             )
-        # Sampling, the run itself, and the result JSON read the count
-        # from args.
+        # The run itself and the result JSON read the count from args.
         args.num_prompts = num_prompts
-
-        # Every level samples from the base seed, so a sweep compares the
-        # server across loads on one workload. num_prompts can change with
-        # the level, so sample again rather than reuse the session's draw.
-        session.samples = _sample_for_seed(
-            args,
-            session.benchmark_task,
-            session.tokenizer,
-            session.endpoint == "/v1/chat/completions",
-            args.seed,
-        )
 
         for rr in args.request_rate:
             iteration_results: list[BenchmarkResult] = []
@@ -1618,6 +1627,10 @@ def _run_benchmark_sweep(
                     )
 
                 logger.info("mc=%s seed=%d", mc, args.seed)
+                # Every run draws its arrival times from the seed, so runs
+                # at different loads pace the same workload alike.
+                random.seed(args.seed)
+                np.random.seed(args.seed)
 
                 result, ok = uvloop.run(benchmark(args, session, mc, rr))
                 iteration_results.append(result)
@@ -1719,7 +1732,7 @@ def main_with_parsed_args(
         default=end_condition.num_prompts_for(1),
     )
 
-    session = _build_session(args)
+    session = _build_session(args, server_liveness)
 
     # Once per invocation: a sweep would otherwise repeat it at every point.
     warn_if_warmup_count_ignored(
@@ -1729,8 +1742,6 @@ def main_with_parsed_args(
     )
 
     if args.dry_run:
-        # Dry-run exits before the server-ready clamp below, so the
-        # tokenizer's limit is the tightest bound it can apply.
         stats = _compute_session_stats(args, session)
         _emit_workload_stats(args, session, stats)
         if args.print_inputs_and_outputs:
@@ -1754,29 +1765,6 @@ def main_with_parsed_args(
         base_url=args.base_url,
     )
 
-    # The server may not have been up during session build (it is launched
-    # concurrently with dataset sampling). Now that it is ready, adopt its
-    # context limit when it is tighter than the tokenizer's, so the
-    # multi-turn max_chat_len guards bind to the real bound.
-    if args.model_max_length is None and session.tokenizer is not None:
-        max_model_len = fetch_server_max_model_len(
-            session.base_url, session.model_id
-        )
-        if (
-            max_model_len is not None
-            and max_model_len < session.tokenizer.model_max_length
-        ):
-            logger.info(
-                "Clamping tokenizer model_max_length %d to server-reported"
-                " max_model_len %d",
-                session.tokenizer.model_max_length,
-                max_model_len,
-            )
-            session.tokenizer.model_max_length = max_model_len
-
-    # After the clamp above, which may have just tightened the limit the
-    # stats cut multi-turn sessions at, and still before any request is
-    # sent: the stats must describe what this run will actually send.
     if args.print_workload_stats or args.workload_stats_json:
         _emit_workload_stats(
             args, session, _compute_session_stats(args, session)

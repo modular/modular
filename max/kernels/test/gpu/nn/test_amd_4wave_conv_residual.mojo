@@ -38,7 +38,7 @@ from nn.conv.gpu.nvidia.sm100.conv_config import Conv2dProblemShape
 def _permute_filter_frsc_to_kpadded_host[
     dtype: DType
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
     *,
     F: Int,

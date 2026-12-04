@@ -31,6 +31,8 @@ from max.pipelines.speculative import proposers, spec_adapters
         ("Qwen3_5ForConditionalGeneration", "mtp"),
         ("Qwen3_5ForConditionalGeneration", "dflash2"),
         ("NemotronHForCausalLM_ModuleV3", "dspark"),
+        # Its recurrent leaf is the artifact's Engram lookback history.
+        ("DeepseekV41ForCausalLM", "dspark"),
     ],
 )
 def test_a_recurrent_target_commits_long_rows(

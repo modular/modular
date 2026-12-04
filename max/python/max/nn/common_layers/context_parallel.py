@@ -288,10 +288,6 @@ def dcp_rank_tensor(mesh: DeviceMesh, dcp: int) -> Tensor:
     )
 
 
-def _pack_selection(rows: Tensor, lengths: Tensor) -> Tensor:
-    return F.concat([rows, F.unsqueeze(lengths, 1)], axis=1)
-
-
 def _unpack_selection(selection: Tensor, width: int) -> tuple[Tensor, Tensor]:
     return selection[:, :width], selection[:, width]
 
@@ -315,10 +311,9 @@ def merge_topk(local_rows: Tensor, local_scores: Tensor, dcp: int) -> Tensor:
     k = int(local_scores.shape[1])
     halves = int(local_rows.shape[1]) // k
     gathered = gather_topk_scores(local_scores, dcp)
-    rows, lengths = cp_merge_topk(
+    return cp_merge_topk(
         local_rows, gathered, dcp_rank_tensor(mesh, dcp), dcp, halves
     )
-    return F.call_on_mesh(_pack_selection, mesh)(rows, lengths)
 
 
 def split_selection(selection: Tensor, width: int) -> tuple[Tensor, Tensor]:

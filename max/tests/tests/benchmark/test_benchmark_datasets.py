@@ -31,6 +31,7 @@ from huggingface_hub import errors as hf_hub_errors
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.datasets import (
     DATASET_REGISTRY,
+    AgenticCodeBenchmarkDataset,
     ArtificialAnalysisBenchmarkDataset,
     ArxivSummarizationBenchmarkDataset,
     AxolotlBenchmarkDataset,
@@ -325,6 +326,12 @@ def test_benchmark_dataset_from_flags_nonexistent_path(
     mock_exists.assert_called_once_with("/nonexistent/path.json")
 
 
+def test_local_dataset_without_a_path_names_the_flag() -> None:
+    """A dataset that reads a local file asks for --dataset-path."""
+    with pytest.raises(ValueError, match=r"'local-image'.*--dataset-path"):
+        BenchmarkDataset.from_flags(dataset_name="local-image")
+
+
 @pytest.mark.parametrize(
     "dataset_name",
     [
@@ -452,6 +459,124 @@ def test_random_sample_requests() -> None:
     assert len(samples.requests) == 2
     for request in samples.requests:
         assert isinstance(request, SampledRequest)
+
+
+@pytest.mark.parametrize("sys_prompt_ratio", [0.0, 0.9])
+def test_random_sample_requests_caps_prompts_with_one_warning(
+    caplog: pytest.LogCaptureFixture, sys_prompt_ratio: float
+) -> None:
+    """Over-length requests are shortened to fit, reported in one warning."""
+    # 0.95 * 100 = 95 usable tokens, so an 80-token prompt with 40 output
+    # tokens is shortened to 55, system prompt included.
+    tok = FakeTokenizer(model_max_length=100)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+    num_requests = 3
+
+    module = "max.benchmark.benchmark_shared.datasets.random"
+    with caplog.at_level(logging.INFO, logger=module):
+        with TokenizerPool(tok, loader=fake_loader) as pool:
+            samples = dataset.sample_requests(
+                num_requests=num_requests,
+                tokenizer=tok,
+                pool=pool,
+                input_len="80",
+                output_len="40",
+                sys_prompt_ratio=sys_prompt_ratio,
+                max_num_unique_sys_prompt=1,
+            )
+
+    prompt_lens = [request.prompt_len for request in samples.requests]
+    output_lens = [request.output_len for request in samples.requests]
+    assert prompt_lens == [55] * num_requests
+    assert output_lens == [40] * num_requests
+    capping_logs = [
+        record
+        for record in caplog.records
+        if "Shortened the prompts" in record.getMessage()
+    ]
+    assert len(capping_logs) == 1
+    assert capping_logs[0].levelno == logging.WARNING
+    expected_count = f"{num_requests} of {num_requests} requests"
+    assert expected_count in capping_logs[0].getMessage()
+
+
+def test_random_sample_requests_rejects_output_that_fills_context() -> None:
+    """An output length that leaves no room for a prompt fails fast."""
+    tok = FakeTokenizer(model_max_length=100)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        with pytest.raises(
+            ValueError,
+            match=(
+                r"Output length 92 \(longest sampled from output_len='92'\)"
+                r" leaves no room for a prompt of at least 4"
+                r" tokens: 92 \+ 4 exceeds 95 tokens \(0\.95 x model max"
+                r" length 100\)\."
+            ),
+        ):
+            dataset.sample_requests(
+                num_requests=2,
+                tokenizer=tok,
+                pool=pool,
+                input_len="80",
+                output_len="92",
+                sys_prompt_ratio=0.0,
+                max_num_unique_sys_prompt=1,
+            )
+
+
+@pytest.mark.parametrize("sys_prompt_ratio", [-0.1, 1.5])
+def test_random_sample_requests_rejects_sys_prompt_ratio_out_of_range(
+    sys_prompt_ratio: float,
+) -> None:
+    """A system-prompt ratio outside [0, 1] fails fast."""
+    tok = FakeTokenizer(model_max_length=100)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        with pytest.raises(
+            ValueError,
+            match=(
+                rf"sys_prompt_ratio must be in \[0, 1\],"
+                rf" got {sys_prompt_ratio}"
+            ),
+        ):
+            dataset.sample_requests(
+                num_requests=2,
+                tokenizer=tok,
+                pool=pool,
+                input_len="20",
+                output_len="10",
+                sys_prompt_ratio=sys_prompt_ratio,
+                max_num_unique_sys_prompt=1,
+            )
+
+
+def test_random_sample_requests_accepts_output_that_leaves_min_input() -> None:
+    """An output length that leaves exactly min_input_len tokens is allowed."""
+    # min_input_len is above FakeTokenizer's 4-token encode floor, so an
+    # empty prompt cannot pass as a full-length one.
+    tok = FakeTokenizer(model_max_length=100)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        samples = dataset.sample_requests(
+            num_requests=2,
+            tokenizer=tok,
+            pool=pool,
+            input_len="80",
+            output_len="89",
+            min_input_len=6,
+            sys_prompt_ratio=0.0,
+            max_num_unique_sys_prompt=1,
+        )
+
+    assert [request.prompt_len for request in samples.requests] == [6, 6]
 
 
 def test_random_sample_requests_with_images() -> None:
@@ -700,6 +825,44 @@ def test_huggingface_benchmark_dataset_base_class(mock_download: Mock) -> None:
     dataset.fetch()  # Should not raise
 
 
+def test_code_debug_pinned_output_lengths_survive_skipped_prompts(
+    tmp_path: Path,
+) -> None:
+    """A skipped prompt must not consume a pinned output length.
+
+    ``--output-lengths N`` builds a list exactly ``num_requests`` long, so
+    each accepted request takes the next entry, not the entry at its
+    position in the dataset.
+    """
+    pinned_output_lengths = [100, 200]
+    dataset_file = tmp_path / "code_debug.jsonl"
+    rows = [
+        {
+            "id": row_id,
+            "context": "x" * context_chars,
+            "input": "",
+            "answer": ["foo"],
+            "options": ["foo", "bar", "baz", "qux"],
+        }
+        for row_id, context_chars in enumerate([5000, 1, 1])
+    ]
+    dataset_file.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    dataset = CodeDebugBenchmarkDataset()
+    dataset.dataset_path = str(dataset_file)
+
+    samples = dataset.sample_requests(
+        num_requests=len(pinned_output_lengths),
+        tokenizer=FakeTokenizer(model_max_length=2000),
+        output_lengths=pinned_output_lengths,
+        shuffle=False,
+    )
+
+    assert [
+        request.output_len for request in samples.requests
+    ] == pinned_output_lengths
+    assert all(request.ignore_eos for request in samples.requests)
+
+
 def test_dataset_inheritance_hierarchy() -> None:
     """Test that datasets inherit from the correct base classes."""
     # Test local datasets
@@ -928,6 +1091,61 @@ def test_random_multiturn_emits_zero_prefix_turns() -> None:
         )
 
     assert all(s.prefix_turns == 0 for s in samples.chat_sessions)
+
+
+def test_random_multiturn_truncation_logged_once_as_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Sessions stopped early at the context limit are reported in one
+    warning with counts, plus one debug line per truncated session."""
+    # 0.95 * 200 = 190 usable tokens and each turn takes 32 + 16 = 48, so a
+    # session fits 3 turns. Sessions planned at 2 turns fit; sessions planned
+    # at 5 keep 3 and drop 2.
+    np.random.seed(42)
+    tok = FakeTokenizer(model_max_length=200)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+    num_sessions = 20
+
+    module = "max.benchmark.benchmark_shared.datasets.random"
+    with caplog.at_level(logging.DEBUG, logger=module):
+        with TokenizerPool(tok, loader=fake_loader) as pool:
+            samples = dataset.gen_multiturn_random_requests(
+                input_len=32,
+                output_len=16,
+                num_chat_sessions=num_sessions,
+                num_turns="Cat(2:1,5:1)",
+                delay_between_chat_turns=None,
+                pool=pool,
+                sys_prompt_ratio=0.0,
+                max_num_unique_sys_prompt=1,
+            )
+
+    kept_turns = [len(s.messages) // 2 for s in samples.chat_sessions]
+    assert set(kept_turns) == {2, 3}
+    num_truncated = kept_turns.count(3)
+    num_planned_turns = 2 * (num_sessions - num_truncated) + 5 * num_truncated
+    truncation_logs = [
+        record
+        for record in caplog.records
+        if "chat sessions early" in record.getMessage()
+    ]
+    assert len(truncation_logs) == 1
+    assert truncation_logs[0].levelno == logging.WARNING
+    message = truncation_logs[0].getMessage()
+    assert f"Stopped {num_truncated} of {num_sessions} chat sessions" in message
+    assert (
+        f"dropped {2 * num_truncated} of {num_planned_turns} turns" in message
+    )
+    assert "truncated sessions kept 3 turns." in message
+    per_session_logs = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.DEBUG
+        and "of 5 turns; turn 4 would bring the context to 192 tokens"
+        in record.getMessage()
+    ]
+    assert len(per_session_logs) == num_truncated
 
 
 def test_resolve_constant_delay_ms() -> None:
@@ -2391,3 +2609,62 @@ def test_fitted_output_ceiling_precedes_context_budget(
             if message.source == "assistant"
         ]
         assert outputs == [64, 64, 64]
+
+
+def _agentic_code_dataset(
+    tmp_path: Path, num_turns: int
+) -> AgenticCodeBenchmarkDataset:
+    """Writes a one-session agentic_code file with ``num_turns`` valid turns."""
+    turns = [
+        {
+            "messages": [{"role": "user", "content": f"turn {turn_index}"}],
+            "input_tokens": 10,
+            "output_tokens": 5,
+        }
+        for turn_index in range(num_turns)
+    ]
+    dataset_file = tmp_path / "agentic_code.json"
+    dataset_file.write_text(json.dumps({"sessions": [{"turns": turns}]}))
+    dataset = AgenticCodeBenchmarkDataset()
+    dataset.dataset_path = str(dataset_file)
+    return dataset
+
+
+def test_agentic_code_pinned_output_lengths_cover_only_sampled_requests(
+    tmp_path: Path,
+) -> None:
+    """Pinned output lengths need one entry per sampled request.
+
+    ``--output-lengths N`` builds a list exactly ``num_requests`` long, which
+    is shorter than the dataset's valid turns whenever a run samples a subset.
+    """
+    pinned_output_lengths = [100, 200]
+    dataset = _agentic_code_dataset(
+        tmp_path, num_turns=len(pinned_output_lengths) + 1
+    )
+
+    samples = dataset.sample_requests(
+        num_requests=len(pinned_output_lengths),
+        tokenizer=FakeTokenizer(),
+        output_lengths=pinned_output_lengths,
+        shuffle=False,
+    )
+
+    assert [
+        request.output_len for request in samples.requests
+    ] == pinned_output_lengths
+    assert all(request.ignore_eos for request in samples.requests)
+
+
+def test_agentic_code_rejects_too_few_pinned_output_lengths(
+    tmp_path: Path,
+) -> None:
+    dataset = _agentic_code_dataset(tmp_path, num_turns=3)
+
+    with pytest.raises(ValueError, match="2 requests will be sampled"):
+        dataset.sample_requests(
+            num_requests=2,
+            tokenizer=FakeTokenizer(),
+            output_lengths=[100],
+            shuffle=False,
+        )

@@ -64,6 +64,26 @@ struct DedupeCapturingClosureCaptures
   }
 };
 
+// Drops each output nothing outside the kernel reads, with the stores that
+// write it:
+//
+//   %a, %b = map.iter.elementwise          %a = map.iter.elementwise
+//       outputs (%oa, %ob) {                   outputs (%oa) {
+//     map.store %oa[%i] = %x          =>     map.store %oa[%i] = %x
+//     map.store %ob[%i] = %y                }
+//   }                                      mo.output %a
+//   mo.output %a
+struct DropUnusedStructuredIterOutputs
+    : OpInterfaceRewritePattern<StructuredIterOpInterface> {
+  using OpInterfaceRewritePattern::OpInterfaceRewritePattern;
+
+  LogicalResult matchAndRewrite(StructuredIterOpInterface op,
+                                PatternRewriter &rewriter) const override {
+    Operation *kernel = op.getOperation();
+    return success(op.dropUnreadOutputs(rewriter).getOperation() != kernel);
+  }
+};
+
 // Drops captures whose shadowed block arg has no use. Unlike an opaque's
 // inputs, a capture carries no scheduling edge, so this is always safe.
 struct DropDeadCapturingClosureCaptures
@@ -311,9 +331,11 @@ bool IterOpInterface::dedupeInputs(RewriterBase &rewriter) {
   return true;
 }
 
-// Applies to every op implementing `IterOpInterface`.
+// Applies to every op implementing `IterOpInterface` or
+// `StructuredIterOpInterface`.
 void MAPDialect::getCanonicalizationPatterns(RewritePatternSet &results) const {
-  results.add<DedupeIterInputs>(results.getContext());
+  results.add<DedupeIterInputs, DropUnusedStructuredIterOutputs>(
+      results.getContext());
 }
 
 void IterOpaqueOp::getCanonicalizationPatterns(RewritePatternSet &results,

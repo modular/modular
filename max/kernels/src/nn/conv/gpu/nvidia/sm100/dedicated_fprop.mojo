@@ -136,7 +136,7 @@ def create_act_im2col_tma[
     swizzle: TensorMapSwizzle,
 ](
     ctx: DeviceContext,
-    activation: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    activation: TileTensor[mut=True, act_type, address_space=.generic, ...],
     problem: Conv2dProblemShape,
 ) raises -> TMATensorTileIm2col[act_type, coord[bm, bk], coord[pix, bk]]:
     """The im2col descriptor for an NHWC activation.
@@ -208,7 +208,7 @@ def stage_accumulator[
     dtype: DType, cols: Int, rows: Int, swizzle_mode: TensorMapSwizzle
 ](
     taddr: UInt32,
-    dst: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    dst: MutPointer[Scalar[dtype], _, address_space=.shared],
     warp: Int,
 ):
     """Moves `cols` accumulator columns of one warp from tensor memory to a
@@ -272,7 +272,7 @@ def _stsm[
     dtype: DType, cols: Int, n: Int, swizzle_mode: TensorMapSwizzle
 ](
     vec: Array[Scalar[.float32], n],
-    dst: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    dst: MutPointer[Scalar[dtype], _, address_space=.shared],
 ):
     comptime swizzle = make_swizzle[dtype, swizzle_mode]()
     comptime row = 32 // size_of[dtype]()

@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from pathlib import Path
+
 import pytest
 import reasoning_parser_selection
 from pytest import MonkeyPatch
@@ -80,20 +82,6 @@ def test_hf_repos_for_model_prefers_recipe_casing() -> None:
     assert repos[0] == "meta-llama/Llama-3.1-8B-Instruct"
 
 
-def test_variant_lookup_is_case_insensitive() -> None:
-    for key in MODEL_RECIPES:
-        assert MODEL_RECIPES.get(key.lower()) is not None
-        assert MODEL_RECIPES.get(key.upper()) is not None
-
-
-def test_variants_preserve_key_model_path_and_speculation() -> None:
-    mtp_recipe = smoke_test._load_recipe(
-        MODEL_RECIPES["nvidia/GLM-5.2-NVFP4__mtp_tpep"]
-    )
-    assert mtp_recipe.speculative is not None
-    assert mtp_recipe.speculative.num_speculative_tokens == 5
-
-
 def test_recipe_gpu_overrides_scale_matching_parallelism() -> None:
     recipe = smoke_test._load_recipe(
         "max/pipelines/architectures/minimax_m2/recipes/minimax_m2_nvfp4_8x_b200.yaml"
@@ -113,7 +101,7 @@ def test_recipe_gpu_overrides_scale_matching_parallelism() -> None:
 
 def test_recipe_gpu_overrides_preserve_intentional_fixed_parallelism() -> None:
     recipe = smoke_test._load_recipe(
-        "max/pipelines/architectures/glm5_1/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml"
+        "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml"
     )
 
     args = smoke_test._recipe_gpu_overrides(recipe, gpu_count=4)
@@ -176,14 +164,9 @@ def test_max_enables_vmm_on_amd_up_to_4_gpus(monkeypatch: MonkeyPatch) -> None:
     assert vmm(("NVIDIA B200", 4)) is None
 
 
-def test_vllm_minimax_keeps_flashinfer_workaround(
-    monkeypatch: MonkeyPatch,
-) -> None:
+def test_vllm_translates_recipe_parallelism(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
 
-    # MiniMaxAI/MiniMax-M2.7 has no MODEL_RECIPES entry anymore (retired from
-    # CI), but the "minimax-m2" vLLM workaround this test targets is specific
-    # to that architecture family, so pass the still-present recipe directly.
     cmd, _ = smoke_test.get_server_cmd(
         "vllm",
         "MiniMaxAI/MiniMax-M2.7",
@@ -197,9 +180,6 @@ def test_vllm_minimax_keeps_flashinfer_workaround(
     assert "--gpu-memory-utilization" in cmd
     assert "0.8" in cmd
     assert "--data-parallel-size=8" in cmd
-    assert "--attention-backend" in cmd
-    assert "FLASH_ATTN" in cmd
-    assert "VLLM_USE_FLASHINFER_MOE_FP8=0" in cmd
 
 
 def test_container_args_per_vendor(monkeypatch: MonkeyPatch) -> None:
@@ -248,7 +228,7 @@ def test_sglang_uses_tp_for_recipe_with_tensor_parallel_attention(
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "nvidia/GLM-5.2-NVFP4__mtp_tpep",
-        serve_image="lmsysorg/sglang:v0.5.18",
+        serve_image="lmsysorg/sglang:v1.0.0",
         gpu_spec=("NVIDIA B200", 8),
     )
 
@@ -262,14 +242,24 @@ def test_sglang_uses_tp_for_recipe_with_tensor_parallel_attention(
 
 
 def test_sglang_uses_data_parallel_attention_for_recipe_dp(
-    monkeypatch: MonkeyPatch,
+    monkeypatch: MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    recipe = tmp_path / "dp4_ep4.yaml"
+    recipe.write_text(
+        "model:\n"
+        "  model_path: deepseek-ai/DeepSeek-V4.1-Flash-1017\n"
+        "  device_specs: [0, 1, 2, 3]\n"
+        "  data_parallel_degree: 4\n"
+        "runtime:\n"
+        "  ep_size: 4\n"
+    )
 
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
-        "nvidia/DeepSeek-V4.1-Flash-NVFP4",
-        serve_image="lmsysorg/sglang:v0.5.18",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        serve_image="lmsysorg/sglang:v1.0.0",
+        recipe_path=str(recipe),
         gpu_spec=("NVIDIA B200", 4),
     )
 
@@ -289,7 +279,7 @@ def test_sglang_uses_recipe_memory_cap(monkeypatch: MonkeyPatch) -> None:
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "meta-llama/Llama-3.1-8B-Instruct__dflash",
-        serve_image="lmsysorg/sglang:v0.5.18",
+        serve_image="lmsysorg/sglang:v1.0.0",
         gpu_spec=("NVIDIA B200", 8),
     )
 
@@ -325,31 +315,6 @@ def test_max_get_server_cmd_variant_resolves_yaml(
     cfg_idx = cmd.index("--config-file")
     assert cmd[cfg_idx + 1] == recipe_path
     assert "--trust-remote-code" not in cmd
-
-
-def test_max_ci_validates_every_request(monkeypatch: MonkeyPatch) -> None:
-    """A smoke run built from the checkout validates requests, not just init."""
-    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: True)
-
-    cmd, _ = smoke_test.get_server_cmd(
-        "max-ci", "google/gemma-3-27b-it__modulev3", gpu_spec=("NVIDIA B200", 1)
-    )
-
-    assert "--eager-usage-validator" in cmd
-    assert cmd[cmd.index("--eager-usage-validator") + 1] == "enabled"
-
-
-def test_released_max_does_not_get_eager_usage_validator(
-    monkeypatch: MonkeyPatch,
-) -> None:
-    """The flag is newer than the wheels ``max`` installs, so it stays off."""
-    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
-
-    cmd, _ = smoke_test.get_server_cmd(
-        "max", "google/gemma-3-27b-it__modulev3", gpu_spec=("NVIDIA B200", 1)
-    )
-
-    assert "--eager-usage-validator" not in cmd
 
 
 def test_merge_serve_extra_args_appends_when_absent() -> None:
@@ -405,47 +370,6 @@ def test_merge_serve_extra_args_does_not_mutate_input() -> None:
     snapshot = list(args)
     smoke_test.merge_serve_extra_args(args, "--kv-connector-config=tiered.json")
     assert args == snapshot
-
-
-@pytest.mark.parametrize("framework", ["max", "max-ci"])
-def test_flint_smoke_uses_explicit_recipe(
-    monkeypatch: MonkeyPatch, framework: str
-) -> None:
-    monkeypatch.setattr(
-        smoke_test, "_inside_bazel", lambda: framework == "max-ci"
-    )
-    model = "RecursiveSI/flint"
-    cmd, _ = smoke_test.get_server_cmd(
-        framework, model, gpu_spec=("NVIDIA B200", 1)
-    )
-
-    assert "--prefer-module-v3" in cmd
-    recipe_path = cmd[cmd.index("--config-file") + 1]
-    assert recipe_path == MODEL_RECIPES[model]
-
-
-@pytest.mark.parametrize("framework", ["max", "max-ci"])
-def test_lfm3_smoke_uses_architecture_defaults(
-    monkeypatch: MonkeyPatch, framework: str
-) -> None:
-    monkeypatch.setattr(
-        smoke_test, "_inside_bazel", lambda: framework == "max-ci"
-    )
-    cmd, _ = smoke_test.get_server_cmd(
-        framework, "LiquidAI/LFM3-1.7B", gpu_spec=("NVIDIA B200", 1)
-    )
-
-    assert cmd[cmd.index("--model") + 1] == "LiquidAI/LFM3-1.7B"
-    assert "--config-file" not in cmd
-    assert not {
-        "--max-length",
-        "--max-batch-size",
-        "--max-batch-input-tokens",
-        "--device-graph-capture",
-        "--no-device-graph-capture",
-        "--enable-overlap-scheduler",
-        "--no-enable-overlap-scheduler",
-    }.intersection(cmd)
 
 
 CASCADE_KEY = "google/gemma-4-31B-it__cascade"

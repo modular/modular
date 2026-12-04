@@ -14,11 +14,12 @@
 from std.collections.string._utf8 import (
     _count_utf8_continuation_bytes,
     _is_utf8_continuation_byte,
-    _is_valid_utf8_comptime,
-    _is_valid_utf8_runtime,
     _utf8_byte_type,
+    _validate_utf8_comptime,
+    _validate_utf8_runtime,
     BIGGEST_UTF8_FIRST_BYTE,
 )
+from std.collections.string import UTF8Error
 
 from std.testing import assert_equal, assert_false, assert_raises, assert_true
 from std.testing import TestSuite
@@ -103,18 +104,32 @@ comptime BAD_SEQUENCES: List[List[Byte]] = [
 # ===----------------------------------------------------------------------=== #
 
 
+def _comptime_valid_up_to(span: Span[Byte, _]) -> Int:
+    try:
+        _validate_utf8_comptime(span)
+    except e:
+        return e.valid_up_to()
+    return len(span)
+
+
+def _runtime_valid_up_to(span: Span[Byte, _]) -> Int:
+    try:
+        _validate_utf8_runtime(span)
+    except e:
+        return e.valid_up_to()
+    return len(span)
+
+
 def validate_utf8[span: Span[Byte, _]]() raises -> Bool:
-    comptime comp_time = _is_valid_utf8_comptime(span)
-    var runtime = _is_valid_utf8_runtime(span)
-    assert_equal(comp_time, runtime)
-    return comp_time
+    comptime comp_time = _comptime_valid_up_to(span)
+    assert_equal(comp_time, _runtime_valid_up_to(span))
+    return comp_time == len(span)
 
 
 def validate_utf8(span: Span[Byte, _]) raises -> Bool:
-    var comp_time = _is_valid_utf8_comptime(span)
-    var runtime = _is_valid_utf8_runtime(span)
-    assert_equal(comp_time, runtime)
-    return comp_time
+    var comp_time = _comptime_valid_up_to(span)
+    assert_equal(comp_time, _runtime_valid_up_to(span))
+    return comp_time == len(span)
 
 
 def test_utf8_validation() raises:
@@ -213,8 +228,35 @@ def test_stringslice_from_utf8() raises:
         _ = StringSpan(from_utf8=Span(sequence))
 
     for sequence in materialize[BAD_SEQUENCES]():
-        with assert_raises(contains="buffer is not valid UTF-8"):
+        with assert_raises[UTF8Error]():
             _ = StringSpan(from_utf8=Span(sequence))
+
+
+def test_valid_up_to_across_simd_blocks() raises:
+    # The SIMD validator finds the block with the error, then scans back up to
+    # 3 bytes for the exact index. Move each bad sequence across the block
+    # boundaries, after ASCII and after a 4-byte codepoint, and end the input
+    # at the bad sequence or 40 bytes after it.
+    for prefix_len in range(80):
+        for wide in [False, True]:
+            var prefix = List((String("a") * prefix_len).as_bytes())
+            if wide:
+                prefix += List("🔥".as_bytes())
+            for bad in materialize[BAD_SEQUENCES]():
+                var expected = len(prefix) + _comptime_valid_up_to(Span(bad))
+                for suffix_len in [0, 40]:
+                    var sequence = prefix + bad.copy()
+                    sequence += List((String("b") * suffix_len).as_bytes())
+                    assert_equal(
+                        _comptime_valid_up_to(Span(sequence)), expected
+                    )
+                    assert_equal(_runtime_valid_up_to(Span(sequence)), expected)
+
+
+def test_utf8_error_message() raises:
+    assert_equal(
+        String(UTF8Error(valid_up_to=2)), "invalid UTF-8 at byte index 2"
+    )
 
 
 def test_combination_good_utf8_sequences() raises:
@@ -277,7 +319,7 @@ def test_count_utf8_continuation_bytes() raises:
     for i in range(c, b2):
         assert_true(_is_utf8_continuation_byte(i))
 
-    for i in range(b2, UInt8.MAX):
+    for i in range(b2, UInt8.max):
         assert_false(_is_utf8_continuation_byte(i))
 
     def _test(amnt: Int, items: List[UInt8]) raises:

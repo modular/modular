@@ -57,7 +57,7 @@ def generic_arg[T: SimpleTrait](x: T) -> Index:
 # CHECK-NEXT: <2>
 
 # CHECK: kgen.func @"{{.*}}generic_arg
-# CHECK-SAME: %arg0: index
+# CHECK-SAME: %arg0: !kgen.struct<(index)>
 # CHECK-NEXT: <3>
 
 

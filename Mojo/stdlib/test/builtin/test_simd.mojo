@@ -152,7 +152,7 @@ def test_cast_init() raises:
 
 
 def test_init_from_index() raises:
-    comptime a = UInt.MAX
+    comptime a = UInt.max
     comptime a_str = String(a)
     assert_equal(a_str, String(UInt128(a)))
     assert_equal(a_str, String(Int128(a)))
@@ -360,14 +360,14 @@ def test_simd_repr_and_write_repr_to() raises:
     _test_repr(UInt(7), "UInt(7)")
 
     # Integer boundary values (min/max for different sizes)
-    _test_repr(Int8.MIN, "Int8(-128)")
-    _test_repr(Int8.MAX, "Int8(127)")
-    _test_repr(UInt8.MAX, "UInt8(255)")
-    _test_repr(Int64.MIN, "Int64(-9223372036854775808)")
+    _test_repr(Int8.min, "Int8(-128)")
+    _test_repr(Int8.max, "Int8(127)")
+    _test_repr(UInt8.max, "UInt8(255)")
+    _test_repr(Int64.min, "Int64(-9223372036854775808)")
 
     # size > 1 keeps the verbose `SIMD[...]` form.
     _test_repr(
-        SIMD[.uint32, 2](0, UInt32.MAX),
+        SIMD[.uint32, 2](0, UInt32.max),
         "SIMD[DType.uint32, 2](0, 4294967295)",
     )
 
@@ -403,7 +403,7 @@ def test_simd_repr_and_write_repr_to() raises:
 
     # Float special values (inf, -inf, nan, -0.0)
     _test_repr(
-        SIMD[.float32, 4](Float32.MAX, Float32.MIN, -0.0, nan[.float32]()),
+        SIMD[.float32, 4](Float32.max, Float32.min, -0.0, nan[.float32]()),
         "SIMD[DType.float32, 4](inf, -inf, -0.0, nan)",
     )
 
@@ -1375,8 +1375,8 @@ def test_extract() raises:
 
 def test_limits() raises:
     def test_integral_overflow[dtype: DType]() raises:
-        var max_value = Scalar[dtype].MAX
-        var min_value = Scalar[dtype].MIN
+        var max_value = Scalar[dtype].max
+        var min_value = Scalar[dtype].min
         assert_equal(max_value + 1, min_value)
 
     test_integral_overflow[.int]()
@@ -1412,12 +1412,12 @@ def test_abs() raises:
         SIMD[.bool, 4](True, False, True, False),
     )
     # Test signed minimum representable values
-    assert_equal(abs(Int8.MIN), Int8.MIN)
-    assert_equal(abs(Int16.MIN), Int16.MIN)
-    assert_equal(abs(Int32.MIN), Int32.MIN)
-    assert_equal(abs(Int64.MIN), Int64.MIN)
-    assert_equal(abs(Int128.MIN), Int128.MIN)
-    assert_equal(abs(Int256.MIN), Int256.MIN)
+    assert_equal(abs(Int8.min), Int8.min)
+    assert_equal(abs(Int16.min), Int16.min)
+    assert_equal(abs(Int32.min), Int32.min)
+    assert_equal(abs(Int64.min), Int64.min)
+    assert_equal(abs(Int128.min), Int128.min)
+    assert_equal(abs(Int256.min), Int256.min)
 
 
 def test_clamp() raises:
@@ -1708,6 +1708,21 @@ def test_reduce() raises:
     test_dtype[.bfloat16]()
 
 
+def test_reduce_operand_order() raises:
+    # A reduce closure need not commute. Each step passes lane `i` as `lhs`
+    # and lane `i + width / 2` as `rhs`.
+    def combine[
+        width: SIMDLength
+    ](lhs: SIMD[.int32, width], rhs: SIMD[.int32, width]) -> SIMD[
+        .int32, width
+    ]:
+        return lhs * 2 + rhs
+
+    var x = SIMD[.int32, 8](1, 2, 3, 4, 5, 6, 7, 8)
+    assert_equal(x.reduce[2](combine), SIMD[.int32, 2](27, 36))
+    assert_equal(x.reduce(combine), 90)
+
+
 def test_reduce_bit_count() raises:
     var int_0xFFFF = Int32(0xFFFF)
     assert_equal(int_0xFFFF.reduce_bit_count(), 16)
@@ -1942,25 +1957,25 @@ def test_powf_large_whole_exponent() raises:
 
 
 def test_pow_large_integer_exponent() raises:
-    # Integer exponents too large for an Int32, and each type's `MIN`.
+    # Integer exponents too large for an Int32, and each type's `min`.
     comptime inf = FloatLiteral.infinity
     assert_equal(Float64(2.0) ** Int64(4294967296), inf)
     assert_equal(Float64(0.5) ** Int64(4294967296), 0.0)
     assert_equal(Float64(-2.0) ** Int64(4294967297), -inf)
     assert_equal(Float64(2.0) ** Int64(-4294967295), 0.0)
     assert_equal(Float64(2.0) ** Int64(-2147483649), 0.0)
-    assert_equal(Float64(2.0) ** Int32.MIN, 0.0)
-    assert_equal(Float64(2.0) ** Int64.MIN, 0.0)
-    assert_equal(Float64(-1.0) ** Int64.MIN, 1.0)
-    assert_equal(Float64(-1.0) ** Int64.MAX, -1.0)
-    assert_equal(Float64(1.0) ** UInt64.MAX, 1.0)
-    assert_equal(Float64(2.0) ** Int8.MIN, 2.938735877055719e-39)
+    assert_equal(Float64(2.0) ** Int32.min, 0.0)
+    assert_equal(Float64(2.0) ** Int64.min, 0.0)
+    assert_equal(Float64(-1.0) ** Int64.min, 1.0)
+    assert_equal(Float64(-1.0) ** Int64.max, -1.0)
+    assert_equal(Float64(1.0) ** UInt64.max, 1.0)
+    assert_equal(Float64(2.0) ** Int8.min, 2.938735877055719e-39)
 
     # Integer results wrap modulo 2^64, as for any other `Int64` product.
     assert_equal(Int64(3) ** Int64(4294967296), 2491309678558969857)
     assert_equal(Int64(7) ** Int64(4294967297), -5799782102597631993)
-    assert_equal(Int64(-3) ** Int64.MAX, 6148914691236517205)
-    assert_equal(UInt64(3) ** UInt64.MAX, 12297829382473034411)
+    assert_equal(Int64(-3) ** Int64.max, 6148914691236517205)
+    assert_equal(UInt64(3) ** UInt64.max, 12297829382473034411)
 
 
 def test_rpow() raises:
@@ -2579,12 +2594,12 @@ def test_is_power_of_two() raises:
     )
 
     # Test edge cases: negative numbers and boundary values
-    var signed_edge_cases = SIMD[.int32, 4](-4, -1, Int32.MAX, Int32(2**31))
+    var signed_edge_cases = SIMD[.int32, 4](-4, -1, Int32.max, Int32(2**31))
     var signed_results = signed_edge_cases.is_power_of_two()
     var expected_signed = SIMD[.bool, 4](False, False, False, False)
     assert_equal(signed_results, expected_signed)
 
-    assert_equal(Int64.MIN.is_power_of_two(), False)
+    assert_equal(Int64.min.is_power_of_two(), False)
 
 
 def test_comptime() raises:

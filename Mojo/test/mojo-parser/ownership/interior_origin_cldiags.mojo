@@ -15,6 +15,7 @@
 #
 # ===----------------------------------------------------------------------=== #
 
+# RUN: %parse-mojo-isolated %s | FileCheck %s
 # RUN: %parse-mojo-isolated %s -mlir-print-debuginfo | kgen-opt -lower-semantic-cf -check-lifetimes -verify-parameters -verify-diagnostics
 
 def use_any[*Ts: AnyType](*args: *Ts): pass
@@ -149,20 +150,20 @@ def test_field_sensitive_nested_invalidation():
     # expected-error @+1 {{use of invalidated interior reference 'list_of_two_intlists["element"].first["element"]'}}
     first_list_elt += 4
 
-def test_dominance_lifetime():
+def test_rederived_lifetime():
     var list = MyList[Int]()
     ref elt_ref2 = list[]
     elt_ref2 += 4 # This works
-    list.mutate()
+    list.mutate()  # expected-note {{origin was invalidated here}}
 
-    ref elt_ref3 = list[]  # expected-note {{origin was defined here, after the reference was formed}}
+    ref elt_ref3 = list[]
     elt_ref3 += 4   # This works because the ref was refreshed.
 
     # This is an error because the ref is invalidated.
     # expected-error @+1 {{use of invalidated interior reference 'list["element"]'}}
     elt_ref2 += 4
 
-def test_dominance_lifetime2(cond: Bool):
+def test_rederived_lifetime2(cond: Bool):
     var list = MyList[Int]()
     ref elt_ref = list[]
     elt_ref += 4 # This works
@@ -179,8 +180,8 @@ def test_dominance_lifetime2(cond: Bool):
     # This is not fine, because the list is mutated, potentially invalidating
     # elt_ref.  It gets reinitialized within the body, but that doesn't make
     # elt_ref valid again!
-    if cond: # expected-note {{origin was defined inside this control structure}}
-        list.mutate()
+    if cond:
+        list.mutate()  # expected-note {{origin was invalidated here}}
         ref elt_ref_a = list[]
         elt_ref_a += 4   # This works because the ref was refreshed.
     else:
@@ -192,7 +193,7 @@ def test_dominance_lifetime2(cond: Bool):
     # expected-error @+1 {{use of invalidated interior reference 'list["element"]'}}
     elt_ref += 4
 
-# This verifies we're handling hlcf.if dominance correctly.
+# This verifies we're handling references rederived in hlcf.if correctly.
 def test_rederive_in_controlled_block(list: MyList[Int]) -> Int:
     if list[] > 0:
         return list[]
@@ -217,6 +218,11 @@ def test_vardecl_store_handling(list: MyList[Int]):
     var p: type_of(Pointer(to=list[]))
     p = Pointer(to=list[])
     _ = p
+
+# An interior origin of a static origin: global memory is never invalidated,
+# only mutated.
+def test_static_origin_base(ref[ImmStaticOrigin] list: MyList[Int]):
+    use_any(list[])
 
 def test_bad_io_concrete[attr: StringLiteral](ptr: Pointer[Int, _]) -> Int:
     var str = String()
@@ -270,6 +276,140 @@ def test_problem_4374():
     var p = Pointer(to=lst[])
     _ = p[]
 
+def test_store_through_invalidated_ref():
+    var list = MyList[Int]()
+    ref r = list[]
+    list.mutate()  # expected-note {{origin was invalidated here}}
+
+    # Storing through 'r' does not make it valid again.
+    # expected-error @+1 {{use of invalidated interior reference 'list["element"]'}}
+    r = 5
+
+def test_store_pointer_through_invalidated_ref():
+    var other = MyList[Int]()
+    var list = MyList[type_of(Pointer(to=other[]))]()
+    ref r = list[]
+    list.mutate()  # expected-note {{origin was invalidated here}}
+
+    # The stored value holds an interior origin, but 'r' is still invalid.
+    # expected-error @+1 {{use of invalidated interior reference 'list["element"]'}}
+    r = Pointer(to=other[])
+
+@fieldwise_init
+struct TwoPointers[a: MutOrigin, b: MutOrigin]:
+    var first: Pointer[Int, Self.a]
+    var second: Pointer[Int, Self.b]
+
+def test_variable_with_two_origins():
+    var list1 = MyList[Int]()
+    var list2 = MyList[Int]()
+    var both = TwoPointers(Pointer(to=list1[]), Pointer(to=list2[]))
+    list1.mutate()  # expected-note {{origin was invalidated here}}
+
+    # The whole variable is invalidated, including the pointer into 'list2'.
+    # expected-error @+1 {{use of invalidated interior reference 'list1["element"]'}}
+    use_any(both.second[])
+
+# A value is tracked through the interior origins that its type names, so a
+# field must not name one that the type of its struct does not. Related to
+# MOCO-4438.
+# expected-error @+1 {{interior origin 'origin._mlir_origin["element"]' in a field type must also be in the type of its struct}}
+struct HiddenElementPointer[mut: Bool, //, origin: Origin[mut=mut]]:
+    var element: Pointer[Int, Self.origin._get_owned_interior["element"]]
+
+    def __init__(out self, ref[Self.origin] list: MyList[Int]):
+        # expected-error @+1 {{interior origin 'origin._mlir_origin["element"]' in a field type must also be in the type of its struct}}
+        self.element = Pointer(to=list[])
+
+def test_hidden_interior_origin_field(list: MyList[Int]):
+    var hidden = HiddenElementPointer(list)
+    # expected-error @+1 {{interior origin 'list["element"]' in a field type must also be in the type of its struct}}
+    use_any(hidden.element[])
+
+# ===----------------------------------------------------------------------=== #
+# Control flow and reassignment
+# ===----------------------------------------------------------------------=== #
+
+# MOCO-4986
+def test_nested_if_join(var list: List[Int], c1: Bool, c2: Bool):
+    use_any(list[0])
+    if c1:
+        ref r = list[0]
+        if c2:
+            list.append(1)  # expected-note {{origin was invalidated here}}
+            use_any(list[0])
+        # expected-error @+1 {{use of invalidated interior reference 'list["element"]'}}
+        use_any(r)
+
+# MOCO-5058
+def test_reference_formed_before_loop(var list: List[Int], cond: Bool):
+    ref r = list[0]
+    while cond:
+        # expected-error @+1 {{use of invalidated interior reference 'list["element"]'}}
+        use_any(r)
+        list.append(1)  # expected-note {{origin was invalidated here}}
+        use_any(list[0])
+
+# MOCO-5059
+def test_pointer_assigned_in_if_arms(var list: List[Int], cond: Bool):
+    var p: type_of(Pointer(to=list[0]))
+    if cond:
+        p = Pointer(to=list[0])
+    else:
+        p = Pointer(to=list[0])
+    list.append(1)  # expected-note {{origin was invalidated here}}
+    use_any(list[0])
+    # expected-error @+1 {{use of invalidated interior reference 'list["element"]'}}
+    use_any(p[])
+
+# MOCO-5059
+def test_repoint_after_mutation(var list: List[Int]):
+    var p = Pointer(to=list[0])
+    use_any(p[])
+    list.append(1)
+    p = Pointer(to=list[0])
+    use_any(p[])
+
+# MOCO-5391
+def test_formed_on_one_path(list: List[Int], cond: Bool):
+    var maybe: Optional[type_of(Pointer(to=list[0]))] = None
+    if cond:
+        maybe = Pointer(to=list[0])
+    use_any(maybe)
+
+# MOCO-5391
+def test_formed_in_each_arm(a: List[Int], b: List[Int], cond: Bool):
+    var p = Pointer(to=a[0]) if cond else Pointer(to=b[0])
+    use_any(p[])
+
+def append_and_get(mut list: List[Int]) -> ref[list[0]] Int:
+    list.append(1)
+    return list[0]
+
+# The mutation in the arm comes before the reference that the arm forms.
+def test_formed_after_mutation_in_arm(var list: List[Int], cond: Bool):
+    var p = Pointer(to=append_and_get(list)) if cond else Pointer(to=list[0])
+    use_any(p[])
+
+# MOCO-5402
+def forward_iter[T: Iterable](
+    ref iterable: T
+) -> T.IteratorType[origin_of(iterable)]:
+    return iterable.__iter__()
+
+def test_formed_by_generic_call(list: List[Int]):
+    var it = forward_iter(list)
+    use_any(it)
+
+# MOCO-5403
+def test_type_names_interior_origin(var list: List[Int]):
+    var pointers: Optional[type_of(Pointer(to=list[0]))] = None
+    use_any(pointers)
+
+    list.append(1)  # expected-note {{origin was invalidated here}}
+    # expected-error @+1 {{use of invalidated interior reference 'list["element"]'}}
+    use_any(pointers)
+
 # ===----------------------------------------------------------------------=== #
 # Closures
 # ===----------------------------------------------------------------------=== #
@@ -299,8 +439,8 @@ def test_nested_fn4():
     def inner() {var p, imm}:
         _ = p == p  # Should be fine.
 
-    base.mutate()
-    _ = base[] # expected-note {{origin was defined here, after the reference was formed}}
+    base.mutate() # expected-note {{origin was invalidated here}}
+    _ = base[]
     inner() # expected-error {{use of invalidated interior reference 'base["element"]'}}
 
 def test_loop_iteration(var list: List[Int]):
@@ -450,3 +590,104 @@ def test_ref_argument_invalidates_nested_origin():
     inspect_view(view)  # expected-note {{origin was invalidated here}}
     # expected-error @+1 {{use of invalidated interior reference 'list["element"]["element"]'}}
     elt += 4
+
+# ===----------------------------------------------------------------------=== #
+# Default trait wrappers and covariance thunks
+# ===----------------------------------------------------------------------=== #
+
+trait Accessor:
+    def get(ref self) -> ref[origin_of(self)._get_owned_interior["payload"]] Int:
+        abort()
+
+
+@fieldwise_init
+struct Box(Accessor, Movable):
+    var value: Int
+
+    # The inherited wrapper must establish the interior returned by its default.
+    # CHECK: lit.fn @"get{{.*}}Box%)Accessor"defines_interior_origins
+
+
+def read(mut box: Box):
+    ref first = box.get()
+    ref second = box.get()
+    first += 1
+    second += 1
+
+
+def invalidate(mut box: Box):
+    ref x = box.get()
+    box = Box(5)  # expected-note {{origin was invalidated here}}
+    # expected-error @+1 {{use of invalidated interior reference 'box["payload"]'}}
+    x += 1
+
+
+trait SubtreeAccessor:
+    def project(ref self) -> ref[origin_of(self).subtree] Int:
+        ...
+
+
+@fieldwise_init
+struct Narrow(SubtreeAccessor, Movable):
+    var data: Pointer[Int, MutUntrackedOrigin]
+
+    def project(
+        ref self,
+    ) -> ref[origin_of(self)._get_owned_interior["payload"]] Int:
+        return self.data._get_ref_with_unsafe_interior_origin["payload"](self)
+
+
+def through_trait[T: SubtreeAccessor](mut value: T) -> Int:
+    ref first = value.project()
+    ref second = value.project()
+    return first + second
+
+
+def use_projection(mut value: Narrow) -> Int:
+    return through_trait(value)
+
+
+# Covariance widens the interior to the trait's subtree result. The thunk
+# derives that result's definition effect.
+# CHECK: lit.fn @"def{{.*}}Narrow%)"defines_interior_origins
+# CHECK-SAME: refresult -> !lit.ref<!Int, {{[^>]*}}#lit.origin.subtree
+# CHECK-SAME: kgen.transparent_thunk_callee_expr
+
+# ===----------------------------------------------------------------------=== #
+# Guard case bindings never warn about being unused
+# ===----------------------------------------------------------------------=== #
+
+# A `guard case` pattern clause that a later clause follows binds through its
+# own declaration, which duplicates the hoisted one. The hoisted declaration
+# stands for the user's binding, so no use site may warn about the binding
+# being unused.
+
+
+def test_guard_binding_used_after_only(x: Optional[Int], c: Bool) -> Int:
+    guard case .some(v) = x; c else:
+        return 0
+    return v
+
+
+def test_guard_binding_used_in_later_clause_only(x: Optional[Int]) -> Int:
+    guard case .some(v) = x; v > 0 else:
+        return 0
+    return 1
+
+
+def test_guard_binding_used_nowhere(x: Optional[Int], c: Bool) -> Int:
+    guard case .some(v) = x; c else:
+        return 0
+    return 2
+
+
+def test_guard_binding_used_in_both(x: Optional[Int]) -> Int:
+    guard case .some(v) = x; v > 0 else:
+        return 0
+    return v
+
+
+def test_guard_var_binding_used_after_only(x: Optional[Int], c: Bool) -> Int:
+    guard case .some(var v) = x; c else:
+        return 0
+    return v

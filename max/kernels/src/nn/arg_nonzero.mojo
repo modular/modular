@@ -111,7 +111,7 @@ def _arg_nonzero_count_kernel[
     CountsEngine: TensorEngine,
 ](
     input_buffer: TileTensor[
-        dtype, InputLayout, ImmutAnyOrigin, Engine=InputEngine
+        dtype, InputLayout, ImmAnyOrigin, Engine=InputEngine
     ],
     counts: TileTensor[
         mut=True,
@@ -201,7 +201,7 @@ def _arg_nonzero_emit_kernel[
     OffsetsEngine: TensorEngine,
 ](
     input_buffer: TileTensor[
-        dtype, InputLayout, ImmutAnyOrigin, Engine=InputEngine
+        dtype, InputLayout, ImmAnyOrigin, Engine=InputEngine
     ],
     output_buffer: TileTensor[
         mut=True,
@@ -211,7 +211,7 @@ def _arg_nonzero_emit_kernel[
         Engine=OutputEngine,
     ],
     offsets: TileTensor[
-        DType.int64, OffsetsLayout, ImmutAnyOrigin, Engine=OffsetsEngine
+        DType.int64, OffsetsLayout, ImmAnyOrigin, Engine=OffsetsEngine
     ],
     tile_len_arg: Int64,
     num_elements_arg: Int64,

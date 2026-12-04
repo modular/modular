@@ -95,11 +95,11 @@ def gemv_tma_kernel[
     var descriptor_b_ptr = Pointer(to=descriptor_b).unsafe_bitcast[NoneType]()
 
     var a_smem_base = rebind[
-        MutPointer[Scalar[dtype], address_space=.SHARED, MutUntrackedOrigin]
+        MutPointer[Scalar[dtype], address_space=.shared, MutUntrackedOrigin]
     ](
         external_memory[
             Scalar[dtype],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="tmem_A_dynamic_shared_memory",
         ]()

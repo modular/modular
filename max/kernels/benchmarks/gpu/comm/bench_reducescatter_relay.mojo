@@ -209,7 +209,7 @@ def main() raises:
         list_of_ctx[gpu_idx].synchronize()
 
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var in_ptrs = List[PtrType](capacity=WORLD)
     var out_ptrs = List[PtrType](capacity=WORLD)
     var res_ptrs = List[SrcPtrType](capacity=WORLD)
@@ -223,7 +223,7 @@ def main() raises:
         )
 
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(max_input)), ImmutAnyOrigin
+        dtype, type_of(row_major(max_input)), ImmAnyOrigin
     ]
     comptime OutTileType = TileTensor[
         dtype, type_of(row_major(max_part)), MutAnyOrigin

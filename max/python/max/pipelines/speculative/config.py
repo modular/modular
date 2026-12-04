@@ -53,7 +53,7 @@ draft slots before any real draft exists. Defined here so the graph side
 """
 
 SpeculativeMethod = Literal[
-    "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly"
+    "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly", "dspine"
 ]
 """The supported methods for speculative decoding."""
 
@@ -123,8 +123,9 @@ class SpeculativeConfig(ConfigModel):
     )
     """The speculative decoding method to use.
 
-    One of ``"eagle"``, ``"mtp"``, ``"dflash"``, ``"dflash2"``, ``"dspark"``,
-    or ``"dfly"``. When ``None``, speculative decoding is disabled.
+    One of ``"eagle"``, ``"mtp"``, ``"dflash"``, ``"dflash2"``,
+    ``"dspark"``, ``"dfly"``, or ``"dspine"``. When ``None``, speculative
+    decoding is disabled.
     """
 
     num_speculative_tokens: int | None = Field(
@@ -133,15 +134,18 @@ class SpeculativeConfig(ConfigModel):
         validate_default=True,
         description=(
             "The number of speculative tokens. Unset selects a per-method "
-            "default: 2 for ``eagle``/``mtp``, and the draft checkpoint's "
-            "trained width for ``dflash`` and ``dspark``."
+            "default: 2 for ``eagle``/``mtp``, and for the "
+            "checkpoint-resolved block methods (``dflash``, ``dflash2``, "
+            "``dspark`` and ``dspine``) the selected architecture resolves "
+            "the default; some checkpoints need an explicit width."
         ),
     )
     """The number of tokens the draft proposes per verification pass.
 
     ``None`` means unset: ``eagle`` and ``mtp`` resolve it to ``2`` at
     construction, while ``dflash``-style block drafts leave it for the
-    architecture to resolve from the draft checkpoint's trained width.
+    selected architecture to resolve; some checkpoints need an explicit
+    width.
     Larger values can raise the average draft acceptance length and peak
     speedup, but they may hurt acceptance rates at later positions and
     increase kernel latencies from the additional tokens.
@@ -632,9 +636,10 @@ class SpeculativeConfig(ConfigModel):
         """Returns whether the draft proposes a block of tokens per step.
 
         True for every method outside the one-token-per-step methods
-        (``"eagle"``, ``"mtp"``): ``"dflash"``, ``"dflash2"``, ``"dspark"``
-        and ``"dfly"``. Pipeline-class selection and KV cache sizing branch on
-        this; selecting a fused graph branches on the method itself.
+        (``"eagle"``, ``"mtp"``): ``"dflash"``, ``"dflash2"``,
+        ``"dspark"``, ``"dfly"`` and ``"dspine"``. Pipeline-class selection
+        and KV cache sizing branch on this; selecting a fused graph
+        branches on the method itself.
         """
         return (
             self.speculative_method is not None

@@ -414,10 +414,10 @@ struct _IntervalNode[
             The depth of this interval node.
         """
         var left_depth = 0
-        if case .Some(left) = self.left():
+        if case .some(left) = self.left():
             left_depth = left[].depth()
         var right_depth = 0
-        if case .Some(right) = self.right():
+        if case .some(right) = self.right():
             right_depth = right[].depth()
         return 1 + max(left_depth, right_depth)
 
@@ -477,16 +477,16 @@ struct IntervalTree[
 
     def __deinit__(deinit self):
         """Destructor that frees the interval tree's memory."""
-        if case .Some(root) = self._root:
+        if case .some(root) = self._root:
             Self._del_helper(root)
 
     @staticmethod
     def _del_helper(
         node: Pointer[_IntervalNode[Self.T, Self.U], MutUntrackedOrigin],
     ):
-        if case .Some(left) = node[].left():
+        if case .some(left) = node[].left():
             Self._del_helper(left)
-        if case .Some(right) = node[].right():
+        if case .some(right) = node[].right():
             Self._del_helper(right)
         node.unsafe_deinit_pointee()
         dealloc(
@@ -519,16 +519,16 @@ struct IntervalTree[
         assert Bool(self._root), "node is not set"
         var rotation_node_nn = rotation_node.value()
         var rotation_right_child = rotation_node_nn[].right()
-        guard case .Some(rotation_right_child_nn) = rotation_right_child else:
+        guard case .some(rotation_right_child_nn) = rotation_right_child else:
             abort("right child is not set")
         rotation_node_nn[].right() = rotation_right_child_nn[].left()
 
-        if case .Some(left) = rotation_right_child_nn[].left():
+        if case .some(left) = rotation_right_child_nn[].left():
             left[].parent() = rotation_node
 
         rotation_right_child_nn[].parent() = rotation_node_nn[].parent()
 
-        if case .Some(parent) = rotation_node_nn[].parent():
+        if case .some(parent) = rotation_node_nn[].parent():
             if rotation_node == parent[].left():
                 parent[].left() = rotation_right_child
             else:
@@ -540,12 +540,12 @@ struct IntervalTree[
         rotation_node_nn[].parent() = rotation_right_child
 
         rotation_node_nn[].max_end = rotation_node_nn[].interval.end.copy()
-        if case .Some(left) = rotation_node_nn[].left():
+        if case .some(left) = rotation_node_nn[].left():
             rotation_node_nn[].max_end = max(
                 rotation_node_nn[].max_end,
                 left[].max_end,
             )
-        if case .Some(right) = rotation_node_nn[].right():
+        if case .some(right) = rotation_node_nn[].right():
             rotation_node_nn[].max_end = max(
                 rotation_node_nn[].max_end,
                 right[].max_end,
@@ -554,12 +554,12 @@ struct IntervalTree[
         rotation_right_child_nn[].max_end = (
             rotation_right_child_nn[].interval.end.copy()
         )
-        if case .Some(left) = rotation_right_child_nn[].left():
+        if case .some(left) = rotation_right_child_nn[].left():
             rotation_right_child_nn[].max_end = max(
                 rotation_right_child_nn[].max_end,
                 left[].max_end,
             )
-        if case .Some(right) = rotation_right_child_nn[].right():
+        if case .some(right) = rotation_right_child_nn[].right():
             rotation_right_child_nn[].max_end = max(
                 rotation_right_child_nn[].max_end,
                 right[].max_end,
@@ -589,16 +589,16 @@ struct IntervalTree[
         assert Bool(self._root), "root node is not set"
         var rotation_node_nn = rotation_node.value()
         var rotation_left_child = rotation_node_nn[].left()
-        guard case .Some(rotation_left_child_nn) = rotation_left_child else:
+        guard case .some(rotation_left_child_nn) = rotation_left_child else:
             abort("left child node is not set")
         rotation_node_nn[].left() = rotation_left_child_nn[].right()
 
-        if case .Some(right) = rotation_left_child_nn[].right():
+        if case .some(right) = rotation_left_child_nn[].right():
             right[].parent() = rotation_node
 
         rotation_left_child_nn[].parent() = rotation_node_nn[].parent()
 
-        if case .Some(parent) = rotation_node_nn[].parent():
+        if case .some(parent) = rotation_node_nn[].parent():
             if rotation_node == parent[].right():
                 parent[].right() = rotation_left_child
             else:
@@ -610,12 +610,12 @@ struct IntervalTree[
         rotation_node_nn[].parent() = rotation_left_child
 
         rotation_node_nn[].max_end = rotation_node_nn[].interval.end.copy()
-        if case .Some(left) = rotation_node_nn[].left():
+        if case .some(left) = rotation_node_nn[].left():
             rotation_node_nn[].max_end = max(
                 rotation_node_nn[].max_end,
                 left[].max_end,
             )
-        if case .Some(right) = rotation_node_nn[].right():
+        if case .some(right) = rotation_node_nn[].right():
             rotation_node_nn[].max_end = max(
                 rotation_node_nn[].max_end,
                 right[].max_end,
@@ -624,7 +624,7 @@ struct IntervalTree[
         rotation_left_child_nn[].max_end = (
             rotation_left_child_nn[].interval.end.copy()
         )
-        if case .Some(left) = rotation_left_child_nn[].left():
+        if case .some(left) = rotation_left_child_nn[].left():
             rotation_left_child_nn[].max_end = max(
                 rotation_left_child_nn[].max_end,
                 left[].max_end,
@@ -669,7 +669,7 @@ struct IntervalTree[
         var parent_node = Self._IntervalNodePointer()
         # current_node traverses down the tree until we find an empty spot
         var current_node = self._root
-        while case .Some(var cur) = current_node:
+        while case .some(var cur) = current_node:
             parent_node = current_node
             if new_node[] < cur[]:
                 current_node = cur[].left()
@@ -681,7 +681,7 @@ struct IntervalTree[
             )
 
         new_node[].parent() = parent_node
-        if case .Some(parent) = parent_node:
+        if case .some(parent) = parent_node:
             if new_node[] < parent[]:
                 parent[].left() = new_node
             else:
@@ -716,7 +716,7 @@ struct IntervalTree[
                 # Get uncle node (parent's sibling)
                 var uncle_node = grandparent[].right()
                 match uncle_node:
-                    case .Some(uncle) if uncle[]._is_red:
+                    case .some(uncle) if uncle[]._is_red:
                         # Case 1: Uncle is red - recolor parent, uncle and grandparent
                         parent[]._is_red = False
                         uncle[]._is_red = False
@@ -738,7 +738,7 @@ struct IntervalTree[
                 # Mirror case - parent is right child of grandparent
                 var uncle_node = grandparent[].left()
                 match uncle_node:
-                    case .Some(uncle) if uncle[]._is_red:
+                    case .some(uncle) if uncle[]._is_red:
                         # Case 1: Uncle is red - recolor
                         parent[]._is_red = False
                         uncle[]._is_red = False
@@ -825,7 +825,7 @@ struct IntervalTree[
             indent: The current indentation string.
             is_last: Whether this node is the last child of its parent.
         """
-        if case .Some(node) = node:
+        if case .some(node) = node:
             writer.write(indent)
             var next_indent = indent
             if is_last:
@@ -845,7 +845,7 @@ struct IntervalTree[
         Returns:
             The depth of the interval tree.
         """
-        if case .Some(root) = self._root:
+        if case .some(root) = self._root:
             return root[].depth()
         return 0
 
@@ -860,7 +860,7 @@ struct IntervalTree[
             u: The node to transplant.
             v: The node to transplant to.
         """
-        if case .Some(parent) = u.value()[].parent():
+        if case .some(parent) = u.value()[].parent():
             if u == parent[].left():
                 parent[].left() = v
             else:
@@ -868,7 +868,7 @@ struct IntervalTree[
         else:
             self._root = v
 
-        if case .Some(v) = v:
+        if case .some(v) = v:
             v[].parent() = u.value()[].parent()
 
     def search(self, interval: Tuple[Self.T, Self.T]) raises -> List[Self.U]:
@@ -908,13 +908,13 @@ struct IntervalTree[
 
         while work_list:
             var current_node = work_list.pop()
-            if case .Some(node) = current_node:
+            if case .some(node) = current_node:
                 if node[].interval.overlaps(interval):
                     result.append(node[].data.copy())
-                if case .Some(left) = node[].left():
+                if case .some(left) = node[].left():
                     if left[].interval.start <= interval.end:
                         work_list.append(left)
-                if case .Some(right) = node[].right():
+                if case .some(right) = node[].right():
                     if right[].max_end >= interval.start:
                         work_list.append(right)
 

@@ -56,7 +56,7 @@ def conv2d_f96_dispatch[
     nhwc_coords: Bool = False,
     round_first: Bool = False,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
     filter: TileTensor[filter_type, ...],
     output: TileTensor[mut=True, output_type, ...],
     pad_h: Int,

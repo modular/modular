@@ -1,0 +1,16 @@
+{
+  "speculative_method": "dspark",
+  "num_speculative_tokens": 3,
+  "draft_query_len": 7,
+  "draft_proposal": "argmax",
+  "acceptance_mode": "greedy",
+  "reasoning_parser": null,
+  "proposer": "block",
+  "verify_widths": [
+    3
+  ],
+  "mixed_verify_width": null,
+  "verify_takes_prefill_rows": false,
+  "verify_commits_long_rows": false,
+  "successor_replay": false
+}

@@ -276,9 +276,9 @@ struct Q4sym[
         *input_shape_types: CoordLike
     ](
         input_tt: TileTensor[
-            mut=False, Self.float_dtype, address_space=.GENERIC, ...
+            mut=False, Self.float_dtype, address_space=.generic, ...
         ],
-        output_tt: TileTensor[mut=True, .uint8, address_space=.GENERIC, ...],
+        output_tt: TileTensor[mut=True, .uint8, address_space=.generic, ...],
         input_shape: Coord[*input_shape_types],
     ):
         """
@@ -355,9 +355,9 @@ struct Q4sym[
     def dequantize_and_write_to_tensor[
         *output_shape_types: CoordLike
     ](
-        input_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+        input_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
         output_tt: TileTensor[
-            mut=True, Self.float_dtype, address_space=.GENERIC, ...
+            mut=True, Self.float_dtype, address_space=.generic, ...
         ],
         output_shape: Coord[*output_shape_types],
     ):
@@ -452,7 +452,7 @@ struct block_Q4_K:
 
 
 def scale_min_k4(
-    src_ptr: Pointer[block_Q4_K, address_space=.GENERIC, ...],
+    src_ptr: Pointer[block_Q4_K, address_space=.generic, ...],
     g: Int,
 ) -> Tuple[Float32, Float32]:
     """Extracts the 6-bit quantized scale and min for group `g` from a Q4_K block.
@@ -481,8 +481,8 @@ def scale_min_k4(
 
 
 def q4_k_dequantize_impl(
-    input_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    output_tt: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    input_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    output_tt: TileTensor[mut=True, .float32, address_space=.generic, ...],
 ):
     """Dequantizes a Q4_K encoded tensor into a float32 output tensor.
 
@@ -574,8 +574,8 @@ struct block_Q6_K:
 def q6_k_dequantize_impl[
     *output_shape_types: CoordLike
 ](
-    input_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    output_tt: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    input_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    output_tt: TileTensor[mut=True, .float32, address_space=.generic, ...],
     output_shape: Coord[*output_shape_types],
 ):
     """Dequantizes a Q6_K encoded tensor into a float32 output tensor.

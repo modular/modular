@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 # RUN: not %mojo-no-debug --target-accelerator=nvidia:sm80 %s 2>&1 | FileCheck %s
 
+from std.sys.info import CompilationTarget
 from max._driver import Driver
-from max._driver.max_license.hal.device import DeviceSpec
 from max._driver.max_license.hal.queue import Queue
 from max.gpu.host import GridBlockLaunchConfig
 
@@ -22,7 +22,7 @@ def fill(result: MutPointer[Float32, MutUntrackedOrigin], n: Int):
     pass
 
 
-def launch[spec: DeviceSpec](queue: Queue[spec]) raises:
+def launch[target: CompilationTarget](queue: Queue[target]) raises:
     # `Int` is 8 bytes on the host but may be 4 on the device.
     # CHECK: argument #1 is an `Int` or `UInt`, whose width differs between host and device; use a fixed-width type such as `Int32` or `Int64`
     queue.execute[fill](

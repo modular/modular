@@ -138,8 +138,7 @@ def FnOriginMetadataAttr : DialectAttribute<(attr
   VarInt:$numImplicitOriginDecls,
   TypedAttr:$captureOrigins,
   Bool:$definesInteriorOrigins,
-  Bool:$isUnsafeNestedOriginsReadOnly,
-  Bool:$isEnforcedNestedOriginsReadOnly,
+  EnumAttr<"NestedOriginAccess">:$nestedOriginAccess,
   ConcreteAttrArray<"OriginAccessSetAttr">:$accessSets
 )> {
   let cBuilder = "get<$_resultType>(context, $_args)";
@@ -232,6 +231,12 @@ def WrappedOriginMutCastAttr : DialectAttribute<(attr
 def WrappedOriginFieldAttr : DialectAttribute<(attr
   TypedAttr:$base,
   StringAttr:$field,
+  ConcreteType<"OriginType">:$type
+)>;
+
+def WrappedOriginElementAttr : DialectAttribute<(attr
+  TypedAttr:$base,
+  TypedAttr:$index,
   ConcreteType<"OriginType">:$type
 )>;
 
@@ -333,6 +338,7 @@ def LITDialectAttributes : DialectAttributes<"lit"> {
     WrappedOriginSubtreeAttr,
     ImplicitConversionKindAttr,
     ImportPathAttr,
+    WrappedOriginElementAttr,
   ];
 }
 

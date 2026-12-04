@@ -138,7 +138,7 @@ comptime _null[
     T: AnyType,
     origin: Origin[mut=mut] = MutUntrackedOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[Pointer[T, origin, address_space=address_space]]()
 """An empty `Optional[Pointer[T, origin]]`, equivalent to the C `NULL`.
 
@@ -146,7 +146,7 @@ comptime _null[
 from std.ffi import _null
 
 def maybe_write(nullable: Optional[MutPointer[Int, _]]):
-    if case .Some(ptr) = nullable:
+    if case .some(ptr) = nullable:
         ptr[] = 42
 
 maybe_write(_null[Int])
@@ -451,7 +451,7 @@ struct OwnedDLHandle(Boolable, Movable):
             ' `get_function[def(Arg) abi("C") -> Ret](name)` to'
             " `get_function[Ret](name)`."
         )
-        guard case .Some(ptr) = self._handle.get_symbol[NoneType](
+        guard case .some(ptr) = self._handle.get_symbol[NoneType](
             cstr_name=name.as_c_string_span()
         ) else:
             raise Error(t"symbol not found: {name}")
@@ -512,7 +512,7 @@ struct OwnedDLHandle(Boolable, Movable):
 
         var lib = OwnedDLHandle("libcounters.so")
         var counter = lib.get_symbol[c_int]("live_connections")
-        if case .Some(ptr) = counter:
+        if case .some(ptr) = counter:
             print(ptr[])
         ```
 
@@ -554,7 +554,7 @@ struct OwnedDLHandle(Boolable, Movable):
         Returns:
             An optional pointer to the symbol, or `None` if not found.
         """
-        guard case .Some(res) = self._handle.get_symbol[result_type](
+        guard case .some(res) = self._handle.get_symbol[result_type](
             cstr_name=cstr_name
         ) else:
             return None
@@ -794,7 +794,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         Returns:
             A handle to the function.
         """
-        guard case .Some(opaque_function_ptr) = self.get_symbol[NoneType](
+        guard case .some(opaque_function_ptr) = self.get_symbol[NoneType](
             cstr_name=cstr_name
         ) else:
             abort(t"symbol not found: {cstr_name}")
@@ -1055,7 +1055,7 @@ def _find_dylib[name: StaticString = ""](*paths: Path) -> OwnedDLHandle:
 # NOTE: This is vending shared mutable pointers to the client without locking.
 # This is not guaranteeing any sort of thread safety.
 struct _Global[
-    StorageType: Movable,
+    StorageType: AnyType,
     //,
     name: StaticString,
     init_fn: def() thin -> StorageType,
@@ -1070,11 +1070,9 @@ struct _Global[
     def _init_wrapper() -> (
         Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
     ):
-        # Heap allocate space to store this "global"
-        # TODO:
-        #   Any way to avoid the move, e.g. by calling this function
-        #   with the ABI destination result pointer already set to `ptr`?
-        var ptr = OwnedPointer(Self.init_fn())
+        var ptr = OwnedPointer(
+            init_with=lambda () -> Self.StorageType: Self.init_fn()
+        )
 
         var storage = ptr^.unsafe_take_allocation().unsafe_leak()
         var opaque = storage.unsafe_bitcast[NoneType]()
@@ -1085,7 +1083,7 @@ struct _Global[
         opaque_ptr: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
     ):
         # Deinitialize and deallocate the storage.
-        if case .Some(opaque_ptr) = opaque_ptr:
+        if case .some(opaque_ptr) = opaque_ptr:
             dealloc(
                 ThinAllocation(
                     unsafe_owned_ptr=opaque_ptr.unsafe_bitcast[
@@ -1100,7 +1098,7 @@ struct _Global[
             Self.name, Self._init_wrapper, Self._deinit_wrapper
         ]()
 
-        comptime if case .Some(on_error_msg) = Self.on_error_msg:
+        comptime if case .some(on_error_msg) = Self.on_error_msg:
             if not ptr:
                 raise on_error_msg()
 
@@ -1128,7 +1126,7 @@ struct _Global[
             Self._deinit_wrapper,
         )
 
-        comptime if case .Some(on_error_msg) = Self.on_error_msg:
+        comptime if case .some(on_error_msg) = Self.on_error_msg:
             if not ptr:
                 raise on_error_msg()
 

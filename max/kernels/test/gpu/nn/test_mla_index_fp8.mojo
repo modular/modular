@@ -470,8 +470,8 @@ def test_mla_index_fp8_paged_variable_lengths[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,
@@ -939,7 +939,7 @@ def test_mla_index_fp8_paged_variable_lengths[
             ), "the SM100 host reference reads depth-wide rows"
             var sc_size = total_seq_len * total_num_keys_max
             var sc_buf = ctx.enqueue_create_buffer[.float32](sc_size)
-            sc_buf.enqueue_fill(-Float32.MAX)
+            sc_buf.enqueue_fill(-Float32.max)
             var sc_tile = TileTensor(
                 sc_buf, row_major(total_seq_len, total_num_keys_max)
             )
@@ -1096,7 +1096,7 @@ def test_mla_index_fp8_paged_variable_lengths[
 
     comptime if check_scores and _has_gfx950_accelerator():
         comptime assert num_layers == 1, "the host reference reads layer 0"
-        comptime fill = -Float32.MAX
+        comptime fill = -Float32.max
         # Columns past the widest row's candidates: a store that misses the
         # row stride or runs past the key bound lands where the fill must stay.
         var stride = total_num_keys_max // kpool + 3
@@ -1243,7 +1243,7 @@ struct _SelStats(Copyable, Movable):
         self.deficit_sum = 0.0
         self.deficit_max = 0.0
         self.gap_max = 0.0
-        self.spread_min = Float32.MAX
+        self.spread_min = Float32.max
         self.fp_a = 0
         self.fp_b = 0
 
@@ -1580,8 +1580,8 @@ def test_mla_index_frozen_metadata_equivalence[
             kv_params,
             page_size,
             MutAnyOrigin,
-            ImmutAnyOrigin,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
+            ImmAnyOrigin,
             MutAnyOrigin,
             scale_dtype_=DType.float32,
             quantization_granularity_=128,
@@ -1861,8 +1861,8 @@ def test_mla_index_chunked_equivalence[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,

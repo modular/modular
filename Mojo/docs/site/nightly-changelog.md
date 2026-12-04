@@ -22,31 +22,23 @@ This version is still a work in progress.
   remain in scope on the normal path. This is analogous to features in Rust and
   Swift, and also supports `comptime guard`.
 
-- Added compile-time verification for the experimental
-  `@__nested_origins_read_only` decorator and
-  `__accesses("__nested_origins_read_only")` function-type clause. Mojo rejects
-  functions that claim read-only access but mutate or consume caller-provided
-  storage through parameters, aliases, embedded origins, or captures. The
-  legacy `@__unsafe_nested_origins_read_only` decorator remains unchecked
-  during migration.
-
 - `try` blocks now unify heterogeneous raised error types rather than selecting
   the first raised type. Mojo selects a common type when one exists, otherwise
   uses `Error`. It emits a compile-time error when the raised types cannot be
   unified.
 
-- Experimental support for multiple typed `except` clauses lets `try` blocks
-  handle errors where recovery differs:
+- `try` blocks now support multiple typed `except` clauses. This allows `try`
+  blocks to handle errors where recovery differs:
 
   ```mojo
   try:
       read_input()
       parse_input()
-  except IOError __as error:
+  except IOError as error:
       recover_io(error)
-  except ParseError __as error:
+  except ParseError as error:
       report_parse_error(error)
-  except __as error:
+  except as error:
       report_other_error(error)
   ```
 
@@ -73,7 +65,7 @@ This version is still a work in progress.
   `deinit self`, similar to the non-error `__exit__`.
 
 - You can bind a non-`Movable` payload from an rvalue enum or tuple subject
-  with a `var` case binding, enabling `case .Some(var value):` and
+  with a `var` case binding, enabling `case .some(var value):` and
   `case (var x, var y):` without copies. This allows `match` and `if case`
   statements to work with non-movable and linear types, and reduces copies in
   general.
@@ -81,6 +73,9 @@ This version is still a work in progress.
 - You can destructure a tuple of transferred non-copyable values into a `var`
   pattern without copies, such as `var (x, y) = (a^, b^)`. This includes
   movable types that are not `Copyable`.
+
+- Added element-specific origins for tuple and variadic pack indexing, allowing
+  distinct elements to be passed simultaneously as mutable arguments.
 
 - Comparisons now try the reflected method on the right operand when the left
   operand does not support the comparison. For example, `0 < value` can call
@@ -224,6 +219,21 @@ This version is still a work in progress.
   namespace, assuming it has been precompiled to be built at that namespace.
   See the help for `mojo precompile --namespace` for more information.
 
+- The compiler-generated flags that tell whether a type's destructor, move
+  constructor, and copy constructor are trivial are renamed to match their
+  traits, with an `unsafe` prefix because overriding them is unsafe:
+
+  - `__del__is_trivial` is now `__unsafe_is_trivially_deinitable`
+    ([`Deinitable`](/docs/std/traits/deinitable/Deinitable/)).
+  - `__move_ctor_is_trivial` is now `__unsafe_is_trivially_movable`
+    ([`Movable`](/docs/std/traits/movable/Movable/)).
+  - `__copy_ctor_is_trivial` is now `__unsafe_is_trivially_copyable`
+    ([`Copyable`](/docs/std/traits/copyable/Copyable/)).
+
+  The compiler ignores a struct member that still uses an old name, so rename
+  any override. To read a flag, use `IsTriviallyDeinitable`,
+  `IsTriviallyMovable`, or `IsTriviallyCopyable`.
+
 ## Library stabilizations
 
 <!-- rumdl-disable MD013 -->
@@ -266,8 +276,52 @@ This version is still a work in progress.
 
 ## Library changes
 
-- The following enum-like types now use `snake_case` member names. The
-  uppercase names remain as deprecated aliases:
+- `Dict` has a new `keep_if()` method, which removes in place every entry for
+  which a predicate returns `False`. The predicate gets each key and a
+  mutable reference to its value, so it can also update the entries it
+  keeps:
+
+  ```mojo
+  var d = {"a": 1, "b": 2, "c": 3, "d": 4}
+
+  def keep_even(key: String, mut value: Int) -> Bool:
+      return value % 2 == 0
+
+  d.keep_if(keep_even)  # {"b": 2, "d": 4}
+  ```
+
+- `assert_raises()` can now check the type and the value of the raised
+  error. `assert_raises[T]()` passes when the block raises an error of type
+  `T`. `assert_raises(error=...)` passes when the block raises an `Equatable`
+  error equal to the expected one. `assert_raises(check=...)` passes when the
+  block raises an error of the type `check` takes, and `check` returns `True`
+  for it, so the error type doesn't need to be `Equatable`. An error that
+  doesn't match propagates out of the `with` block:
+
+  ```mojo
+  @fieldwise_init
+  struct ParseError(Copyable, Equatable, Writable):
+      var position: Int
+
+  # Passes: the error type matches.
+  with assert_raises[ParseError]():
+      raise ParseError(position=2)
+
+  # Passes: the error type and value match.
+  with assert_raises(error=ParseError(position=2)):
+      raise ParseError(position=2)
+
+  # Passes: the error type matches and `check` returns `True`.
+  with assert_raises(check=lambda (e: ParseError) -> Bool: e.position == 2):
+      raise ParseError(position=2)
+
+  # Fails: the error value differs, so the `ParseError` propagates.
+  with assert_raises(error=ParseError(position=2)):
+      raise ParseError(position=5)
+  ```
+
+- The following types now use `snake_case` member names. The uppercase names
+  remain as deprecated aliases:
 
   - `Ordering`: `not_atomic`, `unordered`, `relaxed`, `acquire`, `release`,
     `acquire_release`, and `sequential`.
@@ -278,6 +332,93 @@ This version is still a work in progress.
   - `Level` in `std.logger`: `notset`, `trace`, `debug`, `info`, `warning`,
     `error`, and `critical`.
   - `TestResult` in `std.testing.suite`: `pass`, `fail`, and `skip`.
+  - `Mode` in `std.benchmark`: `benchmark` and `test`.
+  - `BenchMetric` in `std.benchmark`: `defaults`.
+  - `BenchConfig` in `std.benchmark`: `verbose_timing_labels`.
+  - `BlockingSpinLock` in `std.utils`: `unlocked`.
+  - `PrefetchLocality`, `PrefetchRW`, and `PrefetchCache` in `std.sys`:
+    `none`, `low`, `medium`, `high`, `read`, `write`, `instruction`, and
+    `data`.
+  - `AddressSpace`: `generic`, `global`, `shared`, `constant`, `local`,
+    `shared_cluster`, and `buffer_resource`. Although `global` is a
+    keyword, you can write `AddressSpace.global` and `.global` without
+    backticks. Match patterns, `String()`, and `repr()` use the new names
+    too, so a pattern such as `case .SHARED:` must become `case .shared:`.
+  - `SIMD`: `max`, `min`, `max_finite`, and `min_finite`. Every scalar alias
+    has them too, as in `Int.max` and `Float32.max_finite`.
+  - `Bool`: `max` and `min`.
+  - `String`: `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`,
+    `digits`, `hex_digits`, `oct_digits`, `punctuation`, and `printable`.
+  - `ErrNo` in `std.ffi`: `success`. The error members keep their C
+    `errno.h` names, such as `ENOENT`.
+
+- The following value parameters now use `snake_case` names, as the stdlib
+  style guide requires for value and origin parameters. A caller that passes
+  one of them by keyword must use the new name:
+
+  - `TypeList.reduce` and `TypeList.reduce_idx`: `initial` and `reducer`
+    (were `BaseVal` and `Reducer`).
+  - `TypeList.filter_idx`: `predicate` (was `Predicate`).
+  - `TypeList.map_to_values`: `mapper` (was `Mapper`).
+  - `ParameterList.tabulate`: `mapper` (was `Mapper`).
+  - `ParameterList.reduce`: `initial` and `reducer` (were `BaseVal` and
+    `Reducer`).
+  - `exp_approx_f32()`: `width` (was `W`).
+  - `assert_equal()` for lists of `StringSpan`: `lhs_origin` and
+    `rhs_origin` (were `O1` and `O2`).
+
+- These module-level type aliases now use `PascalCase` names, like other
+  type aliases. The old names remain as deprecated aliases:
+
+  - `std.hash`: `default_hasher` is now `DefaultHasher`, and
+    `default_comp_time_hasher` is now `DefaultComptimeHasher`.
+  - `std.python.bindings`: `MOJO_PYTHON_TYPE_OBJECTS` is now
+    `MojoPythonTypeObjects`.
+
+- The `Optional` and `OptionalReg` cases are now `some` and `none`, following
+  the snake_case naming of other stdlib members. This is a breaking change:
+  patterns that spell `.Some` or `.None` no longer compile. Update each
+  pattern to the lowercase name:
+
+  ```mojo
+  # Before
+  if case .Some(x) = opt:
+      print(x)
+  match opt:
+      case .Some(x):
+          print(x)
+      case .None:
+          print("empty")
+
+  # After
+  if case .some(x) = opt:
+      print(x)
+  match opt:
+      case .some(x):
+          print(x)
+      case .none:
+          print("empty")
+  ```
+
+  The qualified forms change the same way: `case Optional.Some(x):` becomes
+  `case Optional.some(x):`. Constructing an `Optional` doesn't change:
+  `Optional(x)`, `x`, and `None` still work.
+
+  The error for an old spelling names the new one and carries a fix-it, so an
+  editor can update each pattern for you:
+
+  ```text
+  error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
+  ```
+
+  To update a whole project at once, rewrite the old names on lines that
+  contain `case`. The `case` filter leaves other `.None` attributes alone,
+  such as `None` on a Python module:
+
+  ```sh
+  find . -name '*.mojo' -exec perl -pi -e \
+    'if (/\bcase\b/) { s/\.Some\b/.some/g; s/\.None\b/.none/g }' {} +
+  ```
 
 - An optional mutable pointer now implicitly converts to an optional
   immutable pointer, as `Pointer` does.
@@ -301,6 +442,13 @@ This version is still a work in progress.
 - `Iterator` has a new `count()` method that consumes the iterator and returns
   how many elements it yielded, e.g. `iter(my_list).count()`. It is O(n); an
   iterator that knows its remaining length can override it.
+
+- `Iterator` has new `fold()` and `reduce()` methods that consume the iterator
+  and combine its elements into one value. `fold()` starts from an initial
+  value, for example `iter(nums).fold(0, Int.__add__)`. `reduce()` starts
+  from the first element and returns `None` for an empty iterator. If the
+  combining function raises, the method propagates the error with its original
+  type; if it doesn't raise, neither does the method.
 
 - `List(length=, fill_with=)` and `Array(fill_with=)` now accept a function
   that raises. If it raises, the initializer destroys the elements it already
@@ -405,6 +553,10 @@ This version is still a work in progress.
   files now raise `IOError` too. `FileHandle.read()` and `Path.read_text()`
   still raise `Error`, because decoding UTF-8 can fail.
 
+- `String(from_utf8=)` and `StringSpan(from_utf8=)` now raise `UTF8Error`,
+  whose `valid_up_to()` returns the byte index where the invalid UTF-8
+  starts.
+
 - Added `BorrowedFileDescriptor` to `std.io`, a copyable, non-owning view
   of a `FileDescriptor` that carries the owner's origin, so it can be
   passed around without closing the descriptor or outliving its owner.
@@ -445,6 +597,12 @@ This version is still a work in progress.
   deprecated. Use `StringSpan` instead. `StringSpan` is always immutable, so
   the `Imm` variants are redundant.
 
+- `ImmutAnyOrigin` is deprecated. Use `ImmAnyOrigin` instead, which matches
+  the `Imm` prefix of the other immutable origin aliases.
+
+- `Dict.setdefault()` is renamed to `Dict.get_or_insert()`, which says what
+  it does. `setdefault()` remains as a deprecated alias.
+
 - `Span` now conforms to `Equatable` when its element type does.
 
 - `stdin`, `stdout`, and `stderr` are now `BorrowedFileDescriptor` values,
@@ -474,7 +632,7 @@ This version is still a work in progress.
 
   ```mojo
   var line = String("key=value")
-  if case .Some(eq) = line.find("="):
+  if case .some(eq) = line.find("="):
       print(line[byte=:eq])  # key
   print("!" in line)  # False
   ```
@@ -741,6 +899,11 @@ Most code that no longer compiles matches one of these patterns:
 - On Apple GPUs, building a `SIMD` from device-buffer elements in a kernel, as
   in `SIMD[DType.float32, 2](src[i], src[i])`, no longer reads zeros.
 
+- References to enum or union payloads bound by `match` or `if case`, including
+  `Optional`'s, are now invalidated when the subject is reassigned. The
+  compiler now rejects a use of such a reference afterward; before, it compiled
+  and read a destroyed or replaced payload.
+
 - `SIMD.slice()` no longer passes `llvm.vector.extract` an offset that is not
   a multiple of the output width, which LLVM rejects. A wide slice at such an
   offset, like `slice[16, offset=8]()` on a 32-element vector, now takes the
@@ -813,3 +976,10 @@ Most code that no longer compiles matches one of these patterns:
 - Fixed the lifetime checker to now invalidate uses of an interior reference
   after its owner was mutated through a type holding the origin as a parameter.
   This includes closures which capture `mut` data.
+
+- Fixed `sinh()` and `cosh()` returning NaN or infinity for large finite
+  inputs, and improved their accuracy for `float16`, `bfloat16`, `float32`,
+  and `float64` inputs.
+
+- Fixed `exp()` for `float64` inputs of large magnitude, which was accurate to
+  only about 10 significant digits.

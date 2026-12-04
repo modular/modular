@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
+import struct
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -57,6 +59,7 @@ from max._artifact.export import (
     pipeline_kv_cache,
     pipeline_modules,
     pipeline_sampling_defaults,
+    pipeline_weight_census,
     serves_prefix_caching,
     ships_overlap_helpers,
     verify_step_prefill_budget,
@@ -71,6 +74,7 @@ from max._artifact.kv_cache import (
     MHAKVCache,
     MLAKVCache,
     MSAIndexKVCache,
+    MSAKVCache,
     RecurrentStateCache,
     StateRegion,
 )
@@ -86,6 +90,7 @@ from max._artifact.vision import (
     Span,
     VisionMetadata,
 )
+from max._artifact.weight_census import TensorRecord
 from max.driver import CPU, Device, DeviceSpec
 from max.dtype import DType
 from max.engine import InferenceSession, Model
@@ -137,8 +142,14 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
 )
+from max.pipelines.lib.weight_transform import (
+    CheckpointRole,
+    WeightEntry,
+    WeightNaming,
+    WeightTransform,
+)
 from max.pipelines.sampling import SamplingConfig
-from max.pipelines.speculative import SpeculativeConfig
+from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.config import VerifyWidthRange
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding.types import as_layout
@@ -720,8 +731,8 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
         "beam_modulev3",
         "deepseekV41",
         "gemma4",
-        "glm5_1",
-        "inkling_modulev3",
+        "glm5_1_modulev3",
+        "inkling",
         "laguna",
         "lfm3",
         "mimo_v2_modulev3",
@@ -898,6 +909,15 @@ def test_prefix_caching_follows_the_checkpoint_architecture() -> None:
     )
     assert not serves_prefix_caching(
         replace(llama_arch, required_arguments={"enable_prefix_caching": False})
+    )
+    # An architecture whose window caches only the artifact's engine
+    # rebuilds on a hit serves prefix caching there alone.
+    assert serves_prefix_caching(
+        replace(
+            llama_arch,
+            required_arguments={"enable_prefix_caching": False},
+            prefix_caching_in_artifacts=True,
+        )
     )
 
 
@@ -1197,6 +1217,49 @@ def test_engine_config_records_the_verify_widths_of_the_width_policy(
     assert speculative is not None
     assert speculative.verify_widths == widths
     assert speculative.mixed_verify_width == mixed
+
+
+@pytest.mark.parametrize("dcp", [2, 4, 8])
+def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
+    """A GLM DCP export records the prefill row its adapter declares.
+
+    The engine config builder reads the verify facts off the GLM adapter,
+    as the spec-decode pipeline model does, so a GLM MTP export at any
+    decode context degree records the prefill row the DCP `.cp` MLA ops
+    commit, with the mixed verify width a mixed step serves.
+    """
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method="mtp",
+            num_speculative_tokens=3,
+        ),
+        data_parallel_degree=1,
+        decode_context_parallel_degree=dcp,
+    )
+    facts = SpecGraphFacts(
+        verify_takes_prefill_rows=spec_adapters.verify_takes_prefill_rows(
+            "GlmMoeDsaForCausalLM", "mtp", config.model
+        ),
+        verify_commits_long_rows=spec_adapters.verify_commits_long_rows(
+            "GlmMoeDsaForCausalLM", "mtp"
+        ),
+        successor_replay=spec_adapters.successor_replay(
+            "GlmMoeDsaForCausalLM", "mtp"
+        ),
+    )
+    engine = pipeline_engine_config(
+        config,
+        _plan(dcp),
+        context_parallel=ContextParallel(degree=dcp, interleave=1),
+        verify_facts=facts,
+    )
+    assert engine.parallel.dcp == dcp
+    speculative = engine.speculative
+    assert speculative is not None
+    assert speculative.verify_takes_prefill_rows is True
+    assert speculative.mixed_verify_width is not None
+    assert speculative.mixed_verify_width > 0
 
 
 @pytest.mark.parametrize(
@@ -1534,6 +1597,80 @@ def _mha(num_layers: int, window_size: int | None = None) -> MHAKVCacheParams:
         devices=[DeviceRef.CPU()],
         window_size=window_size,
     )
+
+
+def test_a_request_private_window_records_its_leaf_private(
+    tmp_path: Path,
+) -> None:
+    window = replace(_mha(2, window_size=256), request_private=True)
+    layout = pipeline_kv_cache(
+        MultiKVCacheParams.from_params({"swa": window, "full": _mha(2)})
+    )
+    assert [
+        (leaf.group, leaf.request_private)
+        for cache in layout.caches
+        for leaf in cache.leaves
+    ] == [("sliding_window", True), ("full", False)]
+    dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
+    caches = json.loads((dest / "artifact.json").read_text())["kv_cache"][
+        "caches"
+    ]
+    flags = [cache["leaves"][0].get("request_private") for cache in caches]
+    assert flags == [True, None]
+    assert deserialize(dest).kv_cache == layout
+
+
+def test_only_a_window_cache_is_request_private() -> None:
+    with pytest.raises(ValueError, match="Only a window cache"):
+        replace(_mha(2), request_private=True)
+
+
+def test_mha_graph_geometry_survives_export(tmp_path: Path) -> None:
+    legacy = _mha(1)
+    draft = replace(legacy, num_q_heads=128, attention_mask_window=2048)
+    layout = pipeline_kv_cache(
+        MultiKVCacheParams.from_params({"draft": draft, "legacy": legacy})
+    )
+    dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
+    opted, old = json.loads((dest / "artifact.json").read_text())["kv_cache"][
+        "caches"
+    ]
+    assert (opted["num_q_heads"], opted["attention_mask_window"]) == (128, 2048)
+    assert opted["window_size"] is None
+    assert "num_q_heads" not in old and "attention_mask_window" not in old
+    decoded = deserialize(dest).kv_cache
+    assert decoded is not None
+    masked, plain = decoded.caches
+    assert isinstance(masked, MHAKVCache) and isinstance(plain, MHAKVCache)
+    assert (masked.num_q_heads, masked.attention_mask_window) == (128, 2048)
+    assert masked.window_size is None
+    assert plain.num_q_heads is None and plain.attention_mask_window is None
+
+
+@pytest.mark.parametrize(
+    "kind,field,value",
+    [("msa", "num_q_heads", 128), ("msa_index", "attention_mask_window", None)],
+)
+def test_sparse_records_reject_mha_fields(
+    kind: str, field: str, value: int | None
+) -> None:
+    layout = pipeline_kv_cache(_mha(1))
+    raw = json.loads(json.dumps(layout.__serialize__()))
+    record = raw["caches"][0]
+    record["kind"] = kind
+    assert KVCacheLayout.__deserialize__(raw).caches[0].kind == kind
+    record[field] = value
+    with pytest.raises(ArtifactError, match=field):
+        KVCacheLayout.__deserialize__(raw)
+
+
+@pytest.mark.parametrize("cls", [MSAKVCache, MSAIndexKVCache])
+def test_sparse_writer_rejects_mha_geometry(cls: type[MHAKVCache]) -> None:
+    leaf = pipeline_kv_cache(_mha(1)).caches[0]
+    assert isinstance(leaf, MHAKVCache)
+    sparse = cls(**(vars(leaf) | {"num_q_heads": 128}))
+    with pytest.raises(ArtifactError, match="num_q_heads"):
+        KVCacheLayout(page_size=128, caches=(sparse,)).__serialize__()
 
 
 def test_kv_cache_records_every_cache_in_graph_order() -> None:
@@ -1897,3 +2034,93 @@ def test_fused_export_preserves_the_targets_unbounded_dim_error() -> None:
     )
     with pytest.raises(ValueError, match="target cannot bound model_rows"):
         batch_processor_dims(model, decoder)
+
+
+def _safetensors(
+    path: Path, tensors: Mapping[str, tuple[str, list[int]]]
+) -> Path:
+    """Writes a safetensors file of one-byte zero-filled tensors."""
+    header: dict[str, Any] = {}
+    offset = 0
+    for name, (dtype, shape) in tensors.items():
+        size = math.prod(shape)
+        header[name] = {
+            "dtype": dtype,
+            "shape": shape,
+            "data_offsets": [offset, offset + size],
+        }
+        offset += size
+    raw = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + bytes(offset))
+    return path
+
+
+def _census_config(
+    target: list[Path], draft: list[Path] | None = None
+) -> PipelineConfig:
+    def model(paths: list[Path]) -> SimpleNamespace:
+        return SimpleNamespace(resolved_weight_paths=lambda: paths)
+
+    return cast(
+        PipelineConfig,
+        SimpleNamespace(
+            model=model(target),
+            draft_model=model(draft) if draft is not None else None,
+        ),
+    )
+
+
+def _naming(*roles: CheckpointRole) -> WeightNaming:
+    return WeightNaming(
+        {"decoder": [WeightEntry(role, WeightTransform([])) for role in roles]}
+    )
+
+
+def test_weight_census_records_the_targets_headers(tmp_path: Path) -> None:
+    """The census holds every tensor of the target's files, by header."""
+    files = [
+        _safetensors(tmp_path / "a.safetensors", {"w": ("BF16", [4, 2])}),
+        _safetensors(tmp_path / "b.safetensors", {"b": ("F32", [2])}),
+    ]
+    census = pipeline_weight_census(
+        _census_config(files), _naming(CheckpointRole.TARGET)
+    )
+    assert census is not None
+    assert list(census.checkpoints) == [CheckpointRole.TARGET]
+    assert census.checkpoints[CheckpointRole.TARGET].tensors == {
+        "w": TensorRecord("BF16", (4, 2)),
+        "b": TensorRecord("F32", (2,)),
+    }
+
+
+def test_weight_census_records_a_named_draft_of_its_own(tmp_path: Path) -> None:
+    """A draft is recorded when an entry names it and its files are its own."""
+    target = [_safetensors(tmp_path / "t.safetensors", {"w": ("BF16", [4])})]
+    draft = [_safetensors(tmp_path / "d.safetensors", {"fc": ("BF16", [2])})]
+    both = _naming(CheckpointRole.TARGET, CheckpointRole.DRAFT)
+    census = pipeline_weight_census(_census_config(target, draft), both)
+    assert census is not None
+    assert census.checkpoints[CheckpointRole.DRAFT].tensors == {
+        "fc": TensorRecord("BF16", (2,))
+    }
+    # Unnamed, or read from the target's own files: no draft census.
+    for config, naming in [
+        (_census_config(target, draft), _naming(CheckpointRole.TARGET)),
+        (_census_config(target, target), both),
+    ]:
+        census = pipeline_weight_census(config, naming)
+        assert census is not None
+        assert list(census.checkpoints) == [CheckpointRole.TARGET]
+
+
+def test_weight_census_skips_a_checkpoint_that_is_not_safetensors(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A GGUF checkpoint is not recorded, and the artifact has no census."""
+    gguf = tmp_path / "model.gguf"
+    gguf.write_bytes(b"GGUF")
+    census = pipeline_weight_census(
+        _census_config([gguf]), _naming(CheckpointRole.TARGET)
+    )
+    assert census is None
+    assert "records no census" in caplog.text

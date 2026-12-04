@@ -614,7 +614,7 @@ def _pack_matmul_b_shape_func_impl[
     c_type: DType,
     transpose_in_0: Bool,
 ](
-    b_input: TileTensor[mut=False, address_space=.GENERIC, ...],
+    b_input: TileTensor[mut=False, address_space=.generic, ...],
     kernel_type_m: Int = 0,
 ) -> DynamicCoord[.int, 2]:
     """Computes the padded shape required by `pack_b` directly from TileTensor
@@ -662,8 +662,8 @@ def pack_b[
     b_type: DType,
     c_type: DType,
 ](
-    dst: TileTensor[mut=True, b_type, address_space=.GENERIC, ...],
-    src: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
+    dst: TileTensor[mut=True, b_type, address_space=.generic, ...],
+    src: TileTensor[mut=False, b_type, address_space=.generic, ...],
     tile_n: Int,
     tile_k: Int,
 ):
@@ -791,8 +791,8 @@ def _pack_b_ndbuffer_impl[
     c_type: DType,
     transposed: Bool,
 ](
-    b_input: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    output_buffer: TileTensor[mut=True, b_type, address_space=.GENERIC, ...],
+    b_input: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    output_buffer: TileTensor[mut=True, b_type, address_space=.generic, ...],
     kernel_type_m: Int,
 ) raises:
     """TileTensor implementation of `_pack_b_ndbuffer_impl`.
@@ -824,7 +824,8 @@ def _pack_b_ndbuffer_impl[
 
         comptime if use_apple_accelerate_lib[c_type, a_type, b_type]():
             comptime if not transposed:
-                var perm_ptr = unsafe_stack_allocation[2, Int]()
+                var perm_storage = Array[Int, 2](uninitialized=True)
+                var perm_ptr = perm_storage.unsafe_ptr()
                 perm_ptr[0] = 1
                 perm_ptr[1] = 0
 
@@ -867,7 +868,7 @@ def pack_matmul_b_shape_func[
     c_type: DType,
     transpose_in_0: Bool,
 ](
-    b_input: TileTensor[mut=False, address_space=.GENERIC, ...],
+    b_input: TileTensor[mut=False, address_space=.generic, ...],
     kernel_type_m: Int = 0,
 ) -> DynamicCoord[.int, 2]:
     """TileTensor primary implementation of `pack_matmul_b_shape_func`.
@@ -899,8 +900,8 @@ def pack_b_ndbuffer[
     a_type: DType,
     c_type: DType,
 ](
-    b_input: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    output_buffer: TileTensor[mut=True, b_type, address_space=.GENERIC, ...],
+    b_input: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    output_buffer: TileTensor[mut=True, b_type, address_space=.generic, ...],
     kernel_type_m: Int = 0,
 ) raises:
     """TileTensor primary implementation of `pack_b_ndbuffer`.
@@ -933,8 +934,8 @@ def pack_transposed_b_ndbuffer[
     a_type: DType,
     c_type: DType,
 ](
-    b_input: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    output_buffer: TileTensor[mut=True, b_type, address_space=.GENERIC, ...],
+    b_input: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    output_buffer: TileTensor[mut=True, b_type, address_space=.generic, ...],
     kernel_type_m: Int = 0,
 ) raises:
     """TileTensor primary implementation of `pack_transposed_b_ndbuffer`.
@@ -1057,7 +1058,7 @@ struct BTileGenerator[
     ) -> TileTensor[
         Self.b_type,
         Self.PackedTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=DefaultEngine[element_width=1],
     ]:
         """Get a packed matrix (B) tile.

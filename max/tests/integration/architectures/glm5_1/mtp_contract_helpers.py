@@ -26,20 +26,20 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.kv_cache.cache_params import MLAKVCacheParams
-from max.pipelines.architectures.deepseekV3_2_modulev3.deepseekV3_2 import (
-    DeepseekV3_2TextModel,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.layers.sparse_mla import (
-    Selection,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
-    DeepseekV3_2Config,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.nextn import (
-    DeepseekV3_2NextN,
-)
 from max.pipelines.architectures.glm5_1_modulev3 import spec_adapters
 from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
+from max.pipelines.architectures.glm5_1_modulev3.layers.sparse_mla import (
+    Selection,
+)
+from max.pipelines.architectures.glm5_1_modulev3.model_config import (
+    Glm5_1Config,
+)
+from max.pipelines.architectures.glm5_1_modulev3.nextn import (
+    Glm5_1NextN,
+)
+from max.pipelines.architectures.glm5_1_modulev3.text_model import (
+    Glm5_1TextModel,
+)
 from max.pipelines.speculative import driver as spec_driver
 from max.pipelines.speculative.driver import (
     DistributedInputs,
@@ -127,10 +127,10 @@ def _replicas(mesh: DeviceMesh) -> int:
     return mesh.num_devices
 
 
-def cpu_config(mesh: DeviceMesh) -> DeepseekV3_2Config:
+def cpu_config(mesh: DeviceMesh) -> Glm5_1Config:
     """Builds a decoder configuration with MLA caches on the given mesh."""
     devices = [DeviceRef.CPU()] * mesh.num_devices
-    return DeepseekV3_2Config(
+    return Glm5_1Config(
         dtype=DType.float32,
         # MLA params because the target's caches are MLA; the concrete type
         # also satisfies the abstract hooks the base class declares.
@@ -150,9 +150,9 @@ def cpu_config(mesh: DeviceMesh) -> DeepseekV3_2Config:
     )
 
 
-def text_model(mesh: DeviceMesh) -> DeepseekV3_2TextModel:
+def text_model(mesh: DeviceMesh) -> Glm5_1TextModel:
     """Builds the decoder state needed by the adapter and projection checks."""
-    model = object.__new__(DeepseekV3_2TextModel)
+    model = object.__new__(Glm5_1TextModel)
     model.mesh = mesh
     model.config = cpu_config(mesh)
     model.ep_config = None
@@ -453,7 +453,7 @@ def check_decode_replica_rows(dp: int, tp: int) -> None:
     proposer = object.__new__(spec_adapters.Glm5_1MTPProposer)
     proposer.mesh = mesh
     proposer.language_model = text_model(mesh)
-    proposer.draft = object.__new__(DeepseekV3_2NextN)
+    proposer.draft = object.__new__(Glm5_1NextN)
     proposer.draft.config = cpu_config(mesh)
     proposer.draft.ep_config = None
     with (

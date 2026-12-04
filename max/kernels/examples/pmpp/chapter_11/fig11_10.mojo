@@ -61,7 +61,7 @@ def block_scan(val: Float32) -> Float32:
     var result = warp_scan(val)
 
     # Allocate shared memory for warp sums
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var warp_sums_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var warp_sums_s = warp_sums_s_storage.unsafe_ptr()
 

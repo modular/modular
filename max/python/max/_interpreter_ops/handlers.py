@@ -1299,9 +1299,9 @@ _register_reduce_axis_handlers()
 # Layer norm operations
 
 
-@register_op_handler(mo.ReduceLayerNormOp)
+@register_op_handler(mo.CompositeReduceLayerNormOp)
 def _handle_layer_norm(
-    op: mo.ReduceLayerNormOp, inputs: Sequence[Buffer | None]
+    op: mo.CompositeReduceLayerNormOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
     """Routes eager layer_norm through a GC model.
 

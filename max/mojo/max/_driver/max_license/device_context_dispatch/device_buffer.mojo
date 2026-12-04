@@ -21,9 +21,13 @@ from std.ffi import external_call
 from std.memory import ArcPointer, Pointer, alloc
 from std.os import abort
 from std.sys import is_gpu, size_of
+from std.utils import Variant
 
-from max._driver.max_license.hal import Buffer, Context, get_device_spec
-from max._driver.max_license.hal.extensions.traits import SupportsHostPointerV1
+from max._driver.max_license.hal import Buffer
+from max._driver.max_license.hal.extensions.traits import (
+    SupportsHostPointerV1,
+    SupportsTensorMapV1,
+)
 from max.gpu.host._driver_handles import (
     _DeviceBufferPtr as _HALDeviceBufferPtr,
 )
@@ -44,34 +48,6 @@ from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
     _HostBufferInner,
 )
-
-
-@fieldwise_init
-struct _HALBufferInner(Movable):
-    """Owning wrapper around a non-owning HAL Buffers.
-
-    Owns the `Buffer` and holds a reference to the parent `Context` so
-    destruction can call `Context.free_sync`.
-    """
-
-    var _buffer: Buffer[get_device_spec[0]()]
-    var _context: ArcPointer[Context[get_device_spec[0]()]]
-    var _device_addr: UInt64
-    # For sub-buffer views: keeps the parent allocation alive for the view's
-    # lifetime (a view's own `_buffer` is a non-owning wrapper). A `List` (heap
-    # storage) rather than `Optional` so the struct does not embed itself.
-    var _parent: List[ArcPointer[_HALBufferInner]]
-    # Same, for `DeviceBuffer` views over a `HostBuffer`'s pinned allocation,
-    # which the HAL C exports create for the C++ `DeviceContext`.
-    var _parent_host: List[ArcPointer[_HostBufferInner]]
-
-    def __deinit__(deinit self):
-        try:
-            self._context[].free_sync(self._buffer^)
-        except e:
-            print("warning: free_sync failed:", e)
-        # Release the parent only after the view's wrapper is freed.
-        _ = self._parent^
 
 
 def _sub_buffer_byte_range(
@@ -97,6 +73,34 @@ def _sub_buffer_byte_range(
     if offset < 0 or size < 0 or size > max_elems or offset > max_elems - size:
         raise Error("create_sub_buffer: view is out of range")
     return (offset * elem_size, size * elem_size)
+
+
+@fieldwise_init
+struct _HALBufferInner(Movable):
+    """Owning wrapper around a non-owning HAL Buffers.
+
+    Owns the `Buffer`, and frees it through the `Context` the `Buffer` holds.
+    """
+
+    comptime Parent = Variant[ArcPointer[Self], ArcPointer[_HostBufferInner]]
+    """The allocation a sub-buffer view keeps alive: a `DeviceBuffer`'s, or a
+    `HostBuffer`'s pinned allocation, which the HAL C exports view as a
+    `DeviceBuffer` for the C++ `DeviceContext`."""
+
+    var _buffer: Buffer.Unknown
+    var _device_addr: UInt64
+    # For sub-buffer views: keeps the parent allocation alive for the view's
+    # lifetime (a view's own `_buffer` is a non-owning wrapper).
+    var _parent: Optional[Self.Parent]
+
+    def __deinit__(deinit self):
+        var context = self._buffer._context
+        try:
+            context[].free_sync(self._buffer^)
+        except e:
+            print("warning: free_sync failed:", e)
+        # Release the parent only after the view's wrapper is freed.
+        _ = self._parent^
 
 
 @fieldwise_init
@@ -181,7 +185,7 @@ struct DeviceBuffer[dtype: DType](
             Self._DevicePtr(unsafe_from_address=Int(addr)),
             ctx.into_unknown_target(),
             ArcPointer(
-                _HALBufferInner(buffer^, ctx._impl._context, addr, [], [])
+                _HALBufferInner(buffer^.into_unknown_target(), addr, None)
             ),
         )
 
@@ -241,7 +245,7 @@ struct DeviceBuffer[dtype: DType](
                 Self._DevicePtr(unsafe_from_address=Int(addr)),
                 ctx.into_unknown_target(),
                 ArcPointer(
-                    _HALBufferInner(buffer^, ctx._impl._context, addr, [], [])
+                    _HALBufferInner(buffer^.into_unknown_target(), addr, None)
                 ),
             )
         except e:
@@ -357,7 +361,7 @@ struct DeviceBuffer[dtype: DType](
             The buffer's identity.
         """
         comptime guard not use_legacy_backend() else:
-            if case .Some(handle) = self._legacy_buffer()._handle:
+            if case .some(handle) = self._legacy_buffer()._handle:
                 return Int(handle)
             return 0
 
@@ -380,7 +384,8 @@ struct DeviceBuffer[dtype: DType](
             return len(self._impl)
 
         return (
-            Int(self._impl._inner[]._buffer.byte_size) // size_of[Self.dtype]()
+            Int(self._impl._inner[]._buffer._core.byte_size)
+            // size_of[Self.dtype]()
         )
 
     # ===-------------------------------------------------------------------===#
@@ -401,7 +406,8 @@ struct DeviceBuffer[dtype: DType](
             view_type: Element dtype of the sub-buffer.
 
         Args:
-            offset: Offset in bytes from the start of this buffer.
+            offset: Offset from the start of this buffer, in elements of
+                `view_type`.
             size: Size of the sub-buffer in elements of `view_type`.
 
         Returns:
@@ -419,7 +425,7 @@ struct DeviceBuffer[dtype: DType](
             offset,
             size,
             size_of[view_type](),
-            self._impl._inner[]._buffer.byte_size,
+            self._impl._inner[]._buffer._core.byte_size,
         )
         var view = DeviceBuffer[view_type](
             self.context(),
@@ -433,7 +439,7 @@ struct DeviceBuffer[dtype: DType](
         )
         # The view's wrapper is non-owning; retaining the parent's inner keeps
         # the shared allocation alive for the view's lifetime.
-        view._impl._inner[]._parent = [self._impl._inner]
+        view._impl._inner[]._parent = _HALBufferInner.Parent(self._impl._inner)
         return view^
 
     def unsafe_ptr[
@@ -489,9 +495,11 @@ struct DeviceBuffer[dtype: DType](
         comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
         # A backend without the extension raises rather than failing to
         # compile, matching the legacy `DeviceContext`.
-        comptime Ext = type_of(self._impl._inner[]._context[].extensions())
+        # The buffer's own context has its target erased, so it has no
+        # extensions. The buffer's `DeviceContext` still has them.
+        comptime Ext = type_of(self._impl._ctx._impl._context[].extensions())
         comptime if conforms_to(Ext, SupportsHostPointerV1):
-            ref ext = self._impl._inner[]._context[].extensions()
+            ref ext = self._impl._ctx._impl._context[].extensions()
             var host_ptr = ext.unsafe_host_ptr(self._impl._inner[]._buffer)
             return (
                 host_ptr.unsafe_bitcast[Scalar[Self.dtype]]()
@@ -536,8 +544,10 @@ struct DeviceBuffer[dtype: DType](
         # wrapper handle (freed when the last reference drops) no longer frees
         # the memory.
         try:
-            _ = self._impl._ctx._impl._context[].unwrap_memory(
-                self._impl._inner[]._buffer
+            _ = (
+                self._impl._inner[]
+                ._buffer._context[]
+                .unwrap_memory(self._impl._inner[]._buffer)
             )
         except e:
             abort("DeviceBuffer.take_ptr: failed to release ownership")
@@ -735,7 +745,7 @@ struct DeviceBuffer[dtype: DType](
             return self._impl^.take_handle()
 
         var ptr = self._impl._device_ptr
-        var byte_size = Int(self._impl._inner[]._buffer.byte_size)
+        var byte_size = Int(self._impl._inner[]._buffer._core.byte_size)
         var box = alloc[DeviceBuffer[Self.dtype]]({length = 1}).unsafe_leak()
         box.unsafe_write(self^)
         return external_call[
@@ -776,22 +786,29 @@ struct DeviceBuffer[dtype: DType](
             )
             return
 
-        # Same-width reinterpret of the callers' signed arrays to the C ABI's
-        # unsigned element types.
-        self._impl._ctx._impl._context[].tensor_map_encode_tiled(
-            tensor_map,
-            data_type,
-            rank,
-            self._impl._inner[]._device_addr,
-            global_dim.unsafe_bitcast[UInt64](),
-            global_strides.unsafe_bitcast[UInt64](),
-            box_dim.unsafe_bitcast[UInt32](),
-            element_strides.unsafe_bitcast[UInt32](),
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
+        ref ctx = self._impl._ctx._impl._context[]
+        comptime Ext = type_of(ctx.extensions())
+        comptime if conforms_to(Ext, SupportsTensorMapV1):
+            # Same-width reinterpret of the callers' signed arrays to the C
+            # ABI's unsigned element types.
+            ctx.extensions().encode_tensor_map_tiled(
+                ctx.raw_driver()[],
+                ctx.handle(),
+                tensor_map,
+                data_type,
+                rank,
+                self._impl._inner[]._device_addr,
+                global_dim.unsafe_bitcast[UInt64](),
+                global_strides.unsafe_bitcast[UInt64](),
+                box_dim.unsafe_bitcast[UInt32](),
+                element_strides.unsafe_bitcast[UInt32](),
+                interleave,
+                swizzle,
+                l2_promotion,
+                oob_fill,
+            )
+        else:
+            raise Error("this device's plugin has no tensor map encoder")
 
     def _tensor_map_encode_im2col(
         self,
@@ -833,23 +850,30 @@ struct DeviceBuffer[dtype: DType](
             )
             return
 
-        self._impl._ctx._impl._context[].tensor_map_encode_im2col(
-            tensor_map,
-            data_type,
-            rank,
-            self._impl._inner[]._device_addr,
-            global_dim.unsafe_bitcast[UInt64](),
-            global_strides.unsafe_bitcast[UInt64](),
-            pixel_box_lower_corner,
-            pixel_box_upper_corner,
-            channels_per_pixel,
-            pixels_per_column,
-            element_strides.unsafe_bitcast[UInt32](),
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
+        ref ctx = self._impl._ctx._impl._context[]
+        comptime Ext = type_of(ctx.extensions())
+        comptime if conforms_to(Ext, SupportsTensorMapV1):
+            ctx.extensions().encode_tensor_map_im2col(
+                ctx.raw_driver()[],
+                ctx.handle(),
+                tensor_map,
+                data_type,
+                rank,
+                self._impl._inner[]._device_addr,
+                global_dim.unsafe_bitcast[UInt64](),
+                global_strides.unsafe_bitcast[UInt64](),
+                pixel_box_lower_corner,
+                pixel_box_upper_corner,
+                channels_per_pixel,
+                pixels_per_column,
+                element_strides.unsafe_bitcast[UInt32](),
+                interleave,
+                swizzle,
+                l2_promotion,
+                oob_fill,
+            )
+        else:
+            raise Error("this device's plugin has no tensor map encoder")
 
     def map_to_host(
         self,

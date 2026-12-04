@@ -103,8 +103,8 @@ def _fieldwise_reflection_eq[T: Equatable](this: T, other: T) -> Bool:
             FieldType, Equatable
         ), _field_conforms_to_error[
             Parent=T,
-            FieldIndex=i,
-            ParentConformsTo="Equatable",
+            field_index=i,
+            parent_conforms_to="Equatable",
         ]()
         if r.field_ref[i](this) != r.field_ref[i](other):
             return False

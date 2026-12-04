@@ -119,9 +119,10 @@ from max._artifact.vision import VisionMetadata
 from max.driver import Buffer, Device
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.graph import BufferType, DeviceRef, TensorType, Type
+from max.graph import BufferType, DeviceRef, StaticDim, TensorType, Type
 from max.graph.weights import WeightsAdapter
 from max.nn import Module
+from max.nn._weight_utils import declaring_parameters
 from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
@@ -298,11 +299,13 @@ def construct_module(
     """Constructs a registered module as ``module_cls(config)`` on ``mesh``.
 
     The caller enters ``F.lazy()``, so the module holds no weights until it
-    compiles.
+    compiles. Its parameters are declared rather than valued for the same
+    reason: this module exists to be compiled, and ``Module.compile``
+    discards whatever value a parameter was built with.
     """
     # A registered module takes its config, which type[Module] can't say.
     constructor: Any = module_cls
-    with default_device(mesh):
+    with default_device(mesh), declaring_parameters():
         module = constructor(config)
     assert isinstance(module, Module)
     return module
@@ -343,11 +346,28 @@ def token_position_type(
 ) -> TensorType | None:
     """Returns a registered decoder's ``token_positions`` input type.
 
-    A decoder that sets ``token_position_dtype`` takes each ragged token's
-    absolute position, ``[total_seq_len]``. One with a
-    ``token_position_type(config, device_ref)`` classmethod declares its
-    own, such as M-RoPE's ``[3, total_seq_len]`` positions, or ``None`` for
-    a config that takes none. Its batch processor fills them.
+    The type describes
+    :attr:`~max.pipelines.lib.role_contracts.DecoderInputs.token_positions`,
+    which the decoder's batch processor fills. A
+    ``token_position_type(config, device_ref)`` classmethod on the decoder
+    takes precedence and returns the type itself, such as M-RoPE's
+    ``[3, total_seq_len]`` positions, or ``None`` for a config that takes
+    none. Otherwise a ``token_position_dtype`` attribute declares each
+    ragged token's absolute position, a ``[total_seq_len]`` tensor of that
+    dtype on ``device_ref``.
+
+    Args:
+        module_cls: The registered decoder class.
+        config: The decoder's config, passed to its ``token_position_type``
+            classmethod.
+        device_ref: The device of a ``token_position_dtype`` declaration.
+            The ``token_position_type`` classmethod receives it too and can
+            declare another device.
+
+    Returns:
+        The tensor type of the ``token_positions`` input, or ``None`` when
+        the decoder declares neither attribute or its classmethod returns
+        ``None``.
     """
     declared = getattr(module_cls, "token_position_type", None)
     if declared is not None:
@@ -1215,6 +1235,10 @@ class ModuleV3DecoderPipelineModel(
     _runtime: ModuleRuntime
     _vision_module: Any = None
     _vision_config: object | None = None
+    _unencoded_vision: (
+        VisionInputs[TensorLayout] | VisionInputs[TensorType] | None
+    ) = None
+    _empty_vision: tuple[list[Buffer], list[Buffer]] | None = None
 
     batch_processor_cls: ClassVar[type[BatchProcessor[Any, Any]] | None] = (
         DecoderBatchProcessor
@@ -1640,6 +1664,12 @@ class ModuleV3DecoderPipelineModel(
         )
         lora_types: list[TensorType] = []
         input_layout = getattr(decoder_cls, "input_layout", None)
+        vision_types = self._decoder_vision_inputs(model_config)
+        # A decoder can declare image inputs that no VISION module fills.
+        self._unencoded_vision = (
+            vision_types if self._vision_module is None else None
+        )
+        self._empty_vision = None
         with F.lazy(), default_dtype(module_default_dtype):
             decoder = self._instantiate_module(model_config)
             if lora_manager is not None:
@@ -1652,7 +1682,7 @@ class ModuleV3DecoderPipelineModel(
             self.kv_params,
             self.device_refs[0],
             data_parallel_degree=self._data_parallel_degree,
-            vision=self._decoder_vision_inputs(model_config),
+            vision=vision_types,
             token_positions=token_position_type(
                 decoder_cls, model_config, self.device_refs[0]
             ),
@@ -1686,6 +1716,8 @@ class ModuleV3DecoderPipelineModel(
             last_stage=stage is None or stage.is_last,
             ep_mesh=self._runtime.mesh,
         )
+        # Compile the decoder's own kernel packages into its graph.
+        custom_extensions = getattr(decoder, "custom_extensions", ())
         if stage is not None:
             # A stage holds only its own layers.
             declared = dict(graph.parameters)
@@ -1699,6 +1731,7 @@ class ModuleV3DecoderPipelineModel(
             graph_name(decoder_cls),
             (decoder_inputs,),
             weights=_cast_to_parameter_dtypes(graph, state_dict),
+            custom_extensions=list(custom_extensions),
             signal_buffer_index=_signal_buffer_index(
                 decoder_inputs, input_layout
             ),
@@ -1716,6 +1749,31 @@ class ModuleV3DecoderPipelineModel(
         if vision_spec is not None:
             specs[GraphRole.VISION] = vision_spec
         return specs
+
+    def prepare_initial_token_inputs(
+        self,
+        replica_batches: Sequence[Sequence[TextContext]],
+        kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = None,
+        return_n_logits: int = 1,
+    ) -> ModelInputs:
+        """Prepares the batch through the batch processor.
+
+        A decoder graph that declares image inputs takes them on every
+        batch. Without a ``VISION`` module the pipeline's vision cache never
+        sets them, so each batch gets empty ones here.
+        """
+        inputs = super().prepare_initial_token_inputs(
+            replica_batches, kv_cache_inputs, return_n_logits
+        )
+        if self._unencoded_vision is not None:
+            if self._empty_vision is None:
+                self._empty_vision = _empty_vision_buffers(
+                    self._unencoded_vision
+                )
+            inputs.vision_embeddings, inputs.vision_scatter_indices = (
+                self._empty_vision
+            )
+        return inputs
 
     def execute(self, model_inputs: ModelInputs) -> ModelOutputs:
         """Runs the decoder on the prepared batch.
@@ -1926,6 +1984,27 @@ class BlockDiffusionPipelineModel(ModuleV3DecoderPipelineModel):
             outputs.top_k_indices,
             outputs.entropy,
         )
+
+
+def _empty_vision_buffers(
+    vision: VisionInputs[TensorLayout] | VisionInputs[TensorType],
+) -> tuple[list[Buffer], list[Buffer]]:
+    """Returns zero-row image inputs, a buffer per device each type names."""
+
+    def empty(leaf: TensorLayout | TensorType) -> list[Buffer]:
+        local = leaf.local_types if isinstance(leaf, TensorLayout) else [leaf]
+        return [
+            Buffer.zeros(
+                shape=[
+                    int(dim) if isinstance(dim, StaticDim) else 0
+                    for dim in local_type.shape
+                ],
+                dtype=local_type.dtype,
+            ).to(local_type.device.to_device())
+            for local_type in local
+        ]
+
+    return empty(vision.embeddings), empty(vision.scatter_indices)
 
 
 def _vision_enabled(

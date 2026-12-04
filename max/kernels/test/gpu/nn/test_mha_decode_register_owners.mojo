@@ -30,7 +30,7 @@ from nn.attention.mha_operand import TileTensorMHAOperand, MHAOperand
 def _decode_kernel[
     dtype: DType, k_t: MHAOperand, v_t: MHAOperand
 ](
-    q: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output: MutPointer[Scalar[dtype], MutAnyOrigin],

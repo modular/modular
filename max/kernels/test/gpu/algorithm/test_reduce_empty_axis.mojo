@@ -39,9 +39,8 @@ buffer.
 Ambiguous-monoid note (`max`/`argmax`): `numpy.amax` raises on an empty
 axis; this codebase does not special-case it. Every `ReduceOp` monoid's
 `__init__` is a required, unconditional identity (`ReduceMax`:
-`min_finite`; `ArgMax`: `Int64.MAX`, clamped to index `0` by
-`_in_range_index` — the same clamp `test_arg_reduce_nan.mojo` already
-exercises for an all-NaN row, since "no candidate ever won" covers both
+`min_finite`; `ArgMax`: index `0` — the result `test_arg_reduce_nan.mojo`
+already checks for an all-NaN row, since "no candidate ever won" covers both
 cases identically), and `rowwise.launch` runs one generic code path for
 every monoid. Special-casing max/min/argmax/argmin to raise instead would
 mean a second code path (a host-side shape check ahead of dispatch) that
@@ -125,8 +124,8 @@ def _test_reduce_argmax_stale_buffer_gpu[dtype: DType = DType.float32]() raises:
         assert_equal(out_h[0], Int64(winner_idx))
         assert_equal(out_h[1], Int64(winner_idx))
 
-        # Run 2: SAME `out_d`, empty axis. Must become `0` (the
-        # `_in_range_index`-clamped identity), not the stale `winner_idx`.
+        # Run 2: SAME `out_d`, empty axis. Must become `0` (the identity
+        # index), not the stale `winner_idx`.
         reduce_argmax[dtype, reduce_dim=1](
             input_fn, output_fn, Coord(num_rows, 0), ctx
         )
@@ -151,12 +150,9 @@ def _test_reduce_argmax_empty_non_inner_axis_gpu[
 
     An empty axis with a contiguous inner dim picks the *tiled* tier (one
     thread owns `emit_tile_width` adjacent output columns), whose
-    `rowwise.pjoin` no-ops by design -- so the monoid's own
-    `_in_range_index` finalization never runs and the identity index reaches
-    the tensor unless the entry point clamps at the emit site. The shape
-    below is the one the nightly kernel fuzzer shrank to (`rank=3
-    reduce_dim=1 d0=64 d1=0 d2=16`); on a device that picks the cooperative
-    tier instead, that tier's own clamp satisfies the same assertion.
+    `rowwise.pjoin` no-ops by design, so the identity index reaches the
+    tensor as is. The shape below is the one the nightly kernel fuzzer shrank
+    to (`rank=3 reduce_dim=1 d0=64 d1=0 d2=16`).
     """
     with DeviceContext() as ctx:
         comptime out_dtype = DType.int64
@@ -218,7 +214,7 @@ def _test_reduce_argmax_empty_non_inner_axis_gpu[
             assert_equal(out_h[r], Int64(winner_idx))
 
         # Run 2: SAME `out_d`, empty axis. Every output must become `0`
-        # (the `_in_range_index`-clamped identity), not the stale winner.
+        # (the identity index), not the stale winner.
         reduce_argmax[dtype, reduce_dim=1](
             input_fn, output_fn, Coord(outer, 0, inner), ctx
         )

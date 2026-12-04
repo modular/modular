@@ -15,7 +15,7 @@ name: MAX bug report
 description: Create a bug report to help us improve MAX
 title: "[BUG]: "
 labels:
-  - "bug,max,Needs Triage"
+  - "bug,max,needs: triage"
 body:
   - type: markdown
     attributes:

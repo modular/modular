@@ -26,23 +26,43 @@ __all__ = ["DrafterExport", "sampleable_vocab_size"]
 
 @dataclass(frozen=True)
 class DrafterExport:
-    """What an export built into the graph from the drafter.
+    """Records the drafter settings a speculative graph compiles in.
 
-    An exporter records it in the graph's sidecar, with the hashes of the
-    files in ``directory`` for the serving engine to check at load time.
+    A drafter's build returns one beside its config, and the speculative
+    pipeline model exposes it as ``drafter_export``. An exporter records it
+    in the graph's sidecar, with the hashes of the files in ``directory``
+    for the serving engine to check at load time.
     """
 
     directory: Path
     """The drafter directory whose files the graph was built from."""
+
     target_layer_ids: list[int]
+    """The ids of the target decoder layers whose outputs the drafter
+    reads."""
+
     num_speculative_tokens: int
-    """The verify width of the speculative graph."""
+    """The number of tokens the graph drafts per step, from
+    :attr:`~max.pipelines.speculative.SpeculativeConfig.draft_width`."""
+
     spec_block_size: int
-    """The drafter's block width."""
+    """The drafter's block width, in tokens."""
 
 
 def sampleable_vocab_size(pipeline_config: PipelineConfig) -> int:
-    """Returns the tokenizer's size; ``lm_head`` rows past it are padding."""
+    """Returns the size of the pipeline's tokenizer.
+
+    The target's ``lm_head`` rows at or past this index are padding. The
+    speculative adapters that take this size mask the logits of those rows
+    before sampling.
+
+    Args:
+        pipeline_config: The pipeline config whose
+            ``model.huggingface_model_repo`` names the tokenizer.
+
+    Returns:
+        The number of tokens in the tokenizer, including added tokens.
+    """
     # Imported here: the registry module imports this package, so a
     # module-level import would cycle.
     from max.pipelines.lib.registry import PIPELINE_REGISTRY

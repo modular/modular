@@ -13,6 +13,7 @@
 
 from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
+from std.collections.optional import EmptyOptionalError
 from std.traits import (
     IsTriviallyCopyable,
     IsTriviallyDeinitable,
@@ -138,9 +139,9 @@ def _describe_optional_reg[
     T: TrivialRegisterPassable & Writable
 ](value: OptionalReg[T]) -> String:
     match value:
-        case .Some(payload):
+        case .some(payload):
             return String("some:", payload)
-        case .None:
+        case .none:
             return "none"
 
 
@@ -149,20 +150,20 @@ def test_optional_reg_pattern_matching() raises:
     assert_equal(_describe_optional_reg(OptionalReg[Int]()), "none")
 
     var counter: OptionalReg[Int] = 1
-    if case .Some(ref count) = counter:
+    if case .some(ref count) = counter:
         count += 41
     assert_equal(counter.value(), 42)
 
     var target = 5
     comptime PointerType = Pointer[Int, origin_of(target)]
     var ptr: OptionalReg[PointerType] = PointerType(to=target)
-    if case .Some(p) = ptr:
+    if case .some(p) = ptr:
         assert_equal(p[], 5)
     else:
         raise Error("expected a pointer")
 
     ptr = None
-    if case .Some(_) = ptr:
+    if case .some(_) = ptr:
         raise Error("expected no pointer")
 
 
@@ -311,7 +312,7 @@ def test_optional_unwrap() raises:
     assert_true(a)
     assert_equal(123, a[])
     a = Optional[Int](None)
-    with assert_raises(contains="EmptyOptionalError"):
+    with assert_raises[EmptyOptionalError[Int]]():
         _ = a[]
 
 
@@ -328,8 +329,8 @@ def test_optional_iter() raises:
     assert_equal(it.bounds()[0], 1)
     assert_equal(it.bounds()[1].value(), 1)
     assert_equal(it.__next__(), 10)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var called = False
     var o2 = Optional(20)
@@ -343,8 +344,8 @@ def test_optional_iter_empty() raises:
     var it = o.__iter__()
     assert_equal(it.bounds()[0], 0)
     assert_equal(it.bounds()[1].value(), 0)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var called = False
     var o2 = Optional[Int](None)
@@ -415,7 +416,7 @@ def test_optional_reg_to_optional_implicit_conversion_nicheable() raises:
     assert_true(conforms_to(PointerType, UnsafeNicheable))
 
     var some: Optional[PointerType] = OptionalReg(PointerType(to=target))
-    if case .Some(ptr) = some:
+    if case .some(ptr) = some:
         assert_equal(ptr[], 5)
     else:
         raise Error("expected a pointer")
@@ -782,6 +783,47 @@ def test_large_nested_optional_moves() raises:
     assert_equal(moved.b.value().head, 9)
     for i in range(128):
         assert_equal(moved.b.value().words[i], 9 + i)
+
+
+def test_payload_references_alias() raises:
+    # Every payload accessor and pattern binding references the same storage,
+    # and obtaining one does not invalidate an earlier one.
+    var opt = Optional(10)
+    ref a = opt.value()
+    ref b = opt.unsafe_value()
+    ref c = opt[]
+    a += 1
+    b += 1
+    c += 1
+    match opt:
+        case .some(ref payload):
+            payload += 1
+        case _:
+            pass
+    if case .some(ref payload) = opt:
+        payload += 1
+    assert_equal(a, 15)
+    assert_equal(b, 15)
+    assert_equal(c, 15)
+    assert_equal(opt.value(), 15)
+
+
+def test_guard_case_binding() raises:
+    var opt = Optional(5)
+    guard case .some(payload) = opt else:
+        raise Error("expected a payload")
+    assert_equal(payload, 5)
+    # Reassigning the subject after the binding's last use is allowed.
+    opt = Optional(9)
+    assert_true(opt)
+    assert_equal(opt.value(), 9)
+
+
+def test_optional_reg_guard_case_binding() raises:
+    var opt = OptionalReg[Int](90)
+    guard case .some(payload) = opt else:
+        raise Error("expected a payload")
+    assert_equal(payload, 90)
 
 
 def main() raises:

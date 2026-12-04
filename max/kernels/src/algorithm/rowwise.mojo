@@ -671,7 +671,8 @@ def launch[
             `row.reduce` phases before a final per-element write).
             Asserted `> 0`.
         computationally_expensive: GPU author hint — flips the block tier's
-            SIMD-full threshold for compute-heavy bodies. CPU ignores.
+            SIMD-full threshold for compute-heavy bodies, and lowers a
+            reduce-shaped body's warp-tier chunk cap. CPU ignores.
         dtype_size: Normalize-shaped (`num_phases > 1`) only. Byte size
             of the body's primary dtype (`size_of[dtype]()`), used by the
             GPU phase-aware split-K byte gate; any value `> 0` also opts
@@ -981,7 +982,7 @@ struct RowCache[
                 Int(warp_id()) * Self.cols
             ) if Self.params._tier == ReduceTier.Warp else 0
             var sh = MutPointer[
-                Scalar[Self.T], MutUntrackedOrigin, address_space=.SHARED
+                Scalar[Self.T], MutUntrackedOrigin, address_space=.shared
             ](unsafe_from_address=self._shmem_addr)
             return sh.unsafe_load[width=w, alignment=al](
                 warp_off + Int(coord[Self.axis])
@@ -1203,7 +1204,7 @@ struct Row[
         """Runs one reduction phase: folds `contribute(tile, idx)` into
         `M` across the row, cross-thread-joins, and returns the joined
         state. The body reads `M`'s result fields (e.g. `ReduceSum.acc[0]`,
-        `Welford.mean[0]`, `ArgMin.best_idx`).
+        `Welford.mean[0]`, `ArgMin.acc_indices[0]`).
 
         `contribute` is a value closure (its copy-captured state rides the
         value); the tier loop's `reduce_tile` captures it directly.
@@ -1610,7 +1611,7 @@ struct Row[
                     Scalar[T],
                     name=_STAGED_SHMEM_NAME,
                     alignment=align_of[SIMD[T, Self._W]](),
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ]()
                 var warp_off = (
                     Int(warp_id()) * Self._cols

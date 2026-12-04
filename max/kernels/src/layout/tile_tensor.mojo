@@ -15,7 +15,13 @@
 from std.bit import log2_floor
 from std.math import align_up, ceildiv, nan
 from std.math.uutils import umod
-from std.sys import align_of, simd_width_of, is_gpu, size_of
+from std.sys import (
+    CompilationTarget,
+    align_of,
+    simd_width_of,
+    is_gpu,
+    size_of,
+)
 from std.os import abort
 
 from std.builtin.builtin_slice import ContiguousSlice
@@ -26,6 +32,7 @@ from std.collections._conditional import _ComptimeConditional
 from std.memory import unsafe_stack_allocation as _std_stack_allocation
 from std.memory.pointer import unsafe_cast
 from max.gpu.host import DeviceBuffer, DeviceContext, DevicePointer, HostBuffer
+from max.gpu.host._launch_args import DeviceArgAcceptor, SlotLayout
 from max.gpu.memory import CacheEviction, Fill, async_copy
 from layout._fillers import BATCH_SIZE
 from std.sys import prefetch
@@ -36,7 +43,9 @@ from std.utils.coord import Coord, DynamicCoord, _coerce_dynamic
 from .swizzle import Swizzle
 
 from .tensor_engine import (
+    DeviceArgEngine,
     DevicePointerEngine,
+    StaticTileOffset,
     StorageIO,
     TensorOps,
     TensorEngine,
@@ -80,8 +89,8 @@ def _default_invariant[mut: Bool, address_space: AddressSpace]() -> Bool:
     return (
         is_gpu()
         and not mut
-        and address_space != AddressSpace.SHARED
-        and address_space != AddressSpace.LOCAL
+        and address_space != AddressSpace.shared
+        and address_space != AddressSpace.local
     )
 
 
@@ -623,7 +632,7 @@ comptime ImmTileTensor[
     origin: ImmOrigin,
     *,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ] = TileTensor[
     dtype,
@@ -660,7 +669,7 @@ comptime MutTileTensor[
     origin: MutOrigin,
     *,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ] = TileTensor[
     dtype,
@@ -720,9 +729,10 @@ struct TileTensor[
     origin: Origin[mut=mut],
     *,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ](
+    DeviceArgAcceptor,
     DevicePassable,
     ImplicitlyCopyable,
     MutabilityKnown,
@@ -804,12 +814,15 @@ struct TileTensor[
         tile_shape_types: TypeList[Trait=CoordLike, ...],
         *,
         linear_idx_type: DType = .int,
+        coord_types: TypeList[Trait=CoordLike, ...] = TypeList.splat[
+            Trait=CoordLike, Self.rank, Scalar[linear_idx_type]
+        ](),
     ] = TileTensor[
         Self.dtype,
         Self.LayoutType._NestedTileLayout[tile_shape_types],
         Self.origin,
-        Engine=Self.Engine.OffsetResultType[
-            TypeList.of[Scalar[linear_idx_type]]()
+        Engine=Self._TileEngineType[
+            tile_shape_types, coord_types, linear_idx_type
         ],
         address_space=Self.address_space,
     ]
@@ -823,6 +836,37 @@ struct TileTensor[
             `.tile[]` method).
         linear_idx_type: Integer type keying the offset-derived storage of the
             result (see `OffsetViewType`). Defaults to `DType.int`.
+        coord_types: The coordinate element types of the tile position, which
+            a `StaticTileOffset` engine's `TileOffsetResultType` can use.
+            Defaults to runtime scalars.
+    """
+
+    comptime _TileEngineType[
+        tile_shape_types: TypeList[Trait=CoordLike, ...],
+        coord_types: TypeList[Trait=CoordLike, ...],
+        linear_idx_type: DType,
+    ]: TensorEngine = downcast[
+        Self.Engine, StaticTileOffset
+    ].TileOffsetResultType[
+        Self.LayoutType,
+        tile_shape_types,
+        coord_types,
+        linear_idx_type,
+        Self.address_space,
+    ] if conforms_to(
+        Self.Engine, StaticTileOffset
+    ) else Self.Engine.OffsetResultType[
+        TypeList.of[Scalar[linear_idx_type]]()
+    ]
+    """The engine of a tile of this tensor.
+
+    A `StaticTileOffset` engine names it in `TileOffsetResultType`. Any other
+    engine uses the engine `offset` gives for one runtime element offset.
+
+    Parameters:
+        tile_shape_types: The coordinate element types of the tile shape.
+        coord_types: The coordinate element types of the tile position.
+        linear_idx_type: The integer type of the parent's linear index.
     """
 
     comptime shape_known = Self.LayoutType.shape_known
@@ -906,6 +950,29 @@ struct TileTensor[
         else:
             return TypeList.of[Self]().contains[T]()
 
+    @doc_hidden
+    @staticmethod
+    def _accepts_device_arg[ActualT: DevicePassable]() -> Bool:
+        comptime if conforms_to(Self.Engine, DeviceArgEngine):
+            return downcast[Self.Engine, DeviceArgEngine]._accepts_device_arg[
+                ActualT, Self.dtype, Self.LayoutType
+            ]()
+        else:
+            return False
+
+    @doc_hidden
+    @staticmethod
+    def _device_arg_slot[
+        ActualT: DevicePassable, target: CompilationTarget
+    ]() -> SlotLayout:
+        comptime assert conforms_to(Self.Engine, DeviceArgEngine), (
+            "the launcher only asks for a slot after `_accepts_device_arg`"
+            " returns True, which needs a `DeviceArgEngine`"
+        )
+        return downcast[Self.Engine, DeviceArgEngine]._device_arg_slot[
+            ActualT, target
+        ]()
+
     @staticmethod
     def get_type_name() -> String:
         """
@@ -930,7 +997,7 @@ struct TileTensor[
         Self.LayoutType,
         Self.origin,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     """Type alias for this tensor with GENERIC address space.
@@ -944,7 +1011,7 @@ struct TileTensor[
         Self.LayoutType,
         _,
         Engine=DevicePointerEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     """Type alias for this tensor backed by `DevicePointerEngine`.
@@ -1163,7 +1230,7 @@ struct TileTensor[
         from layout.owned_tensor import OwnedGPUTensor
 
         def kernel():
-            var owned = OwnedGPUTensor[.float32, .SHARED](row_major[4, 8]())
+            var owned = OwnedGPUTensor[.float32, .shared](row_major[4, 8]())
             var tile = TileTensor(owned)
             tile[1, 2] = 7.0
         ```
@@ -2325,7 +2392,7 @@ struct TileTensor[
 
             var src = TileTensor(src_ptr, row_major[4, 4]())
             var smem = stack_allocation[
-                dtype = DType.float32, address_space = .SHARED
+                dtype = DType.float32, address_space = .shared
             ](row_major[4, 4]())
 
             # Each of the 4 threads copies its own 2x2 fragment.
@@ -2355,12 +2422,12 @@ struct TileTensor[
         - A synchronization barrier is required before using the copied data.
         """
         comptime assert (
-            Self.address_space == .SHARED
+            Self.address_space == .shared
         ), "Async is only supported for destinations in shared memory"
 
         comptime assert (
-            src.address_space == AddressSpace.GENERIC
-            or src.address_space == AddressSpace.GLOBAL
+            src.address_space == AddressSpace.generic
+            or src.address_space == AddressSpace.global
         ), (
             "Async source must be in the generic or global address space;"
             " cp.async reads from global memory"
@@ -2390,7 +2457,7 @@ struct TileTensor[
         # hand-rolled `Swizzle(bits, base, shift)` with
         # `base < log2_floor(element_size)` would silently produce misaligned
         # offsets and trigger CUDA_ERROR_MISALIGNED_ADDRESS.
-        comptime if case .Some(swizzle_fn) = swizzle:
+        comptime if case .some(swizzle_fn) = swizzle:
             comptime assert swizzle_fn.base >= log2_floor(Self.element_size), (
                 "swizzle.base is too small for the requested element_size:"
                 " cp.async would receive misaligned offsets. Construct the"
@@ -2416,12 +2483,12 @@ struct TileTensor[
         # cleanly; without it the inferred dtype is a comptime expression that
         # fails to unify across the two pointer arguments.
         var dst_ptr = (
-            self.ptr.unsafe_address_space_cast[.SHARED]()
+            self.ptr.unsafe_address_space_cast[.shared]()
             .unsafe_mut_cast[True]()
             .unsafe_bitcast[Scalar[Self.dtype]]()
         )
         var src_ptr = src.ptr.unsafe_address_space_cast[
-            .GLOBAL
+            .global
         ]().unsafe_bitcast[Scalar[Self.dtype]]()
 
         comptime for i in range(num_vecs):
@@ -2433,7 +2500,7 @@ struct TileTensor[
             )
 
             var swizzled_idx: Scalar[Self.linear_idx_type]
-            comptime if case .Some(swizzle_fn) = swizzle:
+            comptime if case .some(swizzle_fn) = swizzle:
                 # The destination address is swizzled in absolute tile
                 # coordinates (`base_offset` + the in-window position), then
                 # rebased back onto the fragment. Only the in-window position
@@ -2509,7 +2576,7 @@ struct TileTensor[
                     dst_ptr.unsafe_offset(swizzled_idx),
                 )
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_none
     def _distance(
         self,
         other: TileTensor[
@@ -2580,7 +2647,9 @@ struct TileTensor[
     def tile[
         *tile_sizes: Int
     ](self, coordinates: Coord) -> Self.TileResultType[
-        _IntToComptimeInt[*tile_sizes], linear_idx_type=Self.linear_idx_type
+        _IntToComptimeInt[*tile_sizes],
+        linear_idx_type=Self.linear_idx_type,
+        coord_types=coordinates.element_types,
     ]:
         """Extract a sub-tile (CuTe `local_tile`). Works on both flat
         and nested parent layouts.
@@ -2659,7 +2728,9 @@ struct TileTensor[
     ](
         self, tile_shape: Coord[*tile_shape_types], coordinates: Coord
     ) -> Self.TileResultType[
-        tile_shape_types, linear_idx_type=Self.linear_idx_type
+        tile_shape_types,
+        linear_idx_type=Self.linear_idx_type,
+        coord_types=coordinates.element_types,
     ]:
         """Extract a tile (sub-tensor) with shape specified as a Coord argument.
 
@@ -3959,7 +4030,7 @@ struct TileTensor[
             " DevicePointerEngine"
         )
         comptime assert (
-            Self.address_space == Self.address_space.GENERIC
+            Self.address_space == Self.address_space.generic
         ), "DeviceBuffer is only used on GENERIC address space"
         return DeviceBuffer[Self.dtype](
             ctx,
@@ -4171,7 +4242,7 @@ struct NullableTileTensor[
     origin: Origin[mut=mut],
     *,
     Engine: TensorEngine,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ](ImplicitlyCopyable, RegisterPassable):
     """A TileTensor variant whose pointer may be absent (null).
@@ -4275,7 +4346,7 @@ struct NullableTileTensor[
         Self.LayoutType,
         Self.origin,
         Engine=Self.Engine,
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     """Type alias for this tensor with GENERIC address space.
@@ -4368,7 +4439,7 @@ struct NullableTileTensor[
         comptime assert (
             name == "ptr"
         ), "NullableTileTensor.__getattr_param__ only support 'ptr'"
-        if case .Some(storage) = self._storage:
+        if case .some(storage) = self._storage:
             result = Self.Engine.unsafe_ptr(storage)
         else:
             result = None
@@ -4383,7 +4454,7 @@ struct NullableTileTensor[
     ](self) -> Optional[
         Self.Engine.StorageType[to_dtype, to_origin, to_address_space]
     ]:
-        if case .Some(storage) = self._storage:
+        if case .some(storage) = self._storage:
             return Self.Engine.unsafe_cast[
                 to_dtype, to_origin, to_address_space
             ](storage)
@@ -4486,7 +4557,7 @@ comptime _ComptimeConditionalTileTensor[
     *,
     engaged: Bool = False,
     Engine: TensorEngine = DefaultEngine[element_width=1],
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     linear_idx_type: DType = _get_index_type[LayoutType](address_space),
 ] = _ComptimeConditional[
     TileTensor[
@@ -4506,7 +4577,7 @@ def stack_allocation[
     LayoutType: TensorLayout,
     //,
     dtype: DType,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
     alignment: Int = align_of[dtype](),
 ](var layout: LayoutType) -> TileTensor[
     dtype, LayoutType, MutUntrackedOrigin, address_space=address_space
@@ -4649,7 +4720,7 @@ def _distribute[
     # widen at that boundary and narrow back after.
     var swizzled_offset = offset
 
-    comptime if case .Some(swizzle_fn) = swizzle:
+    comptime if case .some(swizzle_fn) = swizzle:
         comptime element_size = data_layout_tensor.element_size
         swizzled_offset = Scalar[data_layout_tensor.linear_idx_type](
             swizzle_fn(Int(offset) // element_size) * element_size
@@ -4748,7 +4819,7 @@ def _distribute_with_offset[
     # the former is the unit in distribution.
     var swizzled_offset = offset
 
-    comptime if case .Some(swizzle_fn) = swizzle:
+    comptime if case .some(swizzle_fn) = swizzle:
         comptime element_size = data_layout_tensor.element_size
         swizzled_offset = swizzle_fn(offset // element_size) * element_size
 
@@ -4833,7 +4904,9 @@ def _tile[
     tile_shape: Coord[*tile_shape_types],
     tile_coords: Coord[*coord_types],
 ) -> data_layout_tensor.TileResultType[
-    tile_shape_types, linear_idx_type=data_layout_tensor.linear_idx_type
+    tile_shape_types,
+    linear_idx_type=data_layout_tensor.linear_idx_type,
+    coord_types=coord_types,
 ]:
     """Extract a sub-tile that keeps the nested modes it spans. See
     `TileTensor.tile`.
@@ -4880,8 +4953,31 @@ def _tile[
             )
 
     comptime ResultType = data_layout_tensor.TileResultType[
-        tile_shape_types, linear_idx_type=data_layout_tensor.linear_idx_type
+        tile_shape_types,
+        linear_idx_type=data_layout_tensor.linear_idx_type,
+        coord_types=coord_types,
     ]
+    comptime Engine = type_of(data_layout_tensor).Engine
+    comptime ResultStorage = ResultType.Engine.StorageType[
+        data_layout_tensor.dtype,
+        data_layout_tensor.origin,
+        data_layout_tensor.address_space,
+    ]
+    var storage: ResultStorage
+    comptime if conforms_to(Engine, StaticTileOffset):
+        storage = rebind[ResultStorage](
+            downcast[Engine, StaticTileOffset].tile_offset(
+                data_layout_tensor._storage,
+                data_layout_tensor.layout,
+                tile_shape,
+                tile_coords,
+                offset,
+            )
+        )
+    else:
+        storage = rebind[ResultStorage](
+            data_layout_tensor._offset_storage(offset)
+        )
     comptime ParentIsFlat = (
         data_layout_tensor.LayoutType.rank
         == data_layout_tensor.LayoutType.flat_rank
@@ -4897,10 +4993,7 @@ def _tile[
             shape=tile_shape,
             stride=data_layout_tensor.layout.stride_coord(),
         )
-        return ResultType(
-            data_layout_tensor._offset_storage(offset),
-            rebind[ResultType.LayoutType](tile_layout),
-        )
+        return ResultType(storage, rebind[ResultType.LayoutType](tile_layout))
     else:
         # Nested parent: a nested mode keeps only the leaves the tile spans,
         # so its result types differ from the parent's and the layout is
@@ -4948,8 +5041,7 @@ def _tile[
                     )
                 )
         return ResultType(
-            data_layout_tensor._offset_storage(offset),
-            rebind[ResultType.LayoutType](Layout(shape, stride)),
+            storage, rebind[ResultType.LayoutType](Layout(shape, stride))
         )
 
 
@@ -5267,8 +5359,8 @@ def _get_index_type[
         return .int32
 
     if address_space in (
-        AddressSpace.SHARED,
-        AddressSpace.CONSTANT,
+        AddressSpace.shared,
+        AddressSpace.constant,
     ):
         return .int32
     return .int64

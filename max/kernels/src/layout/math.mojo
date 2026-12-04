@@ -157,7 +157,7 @@ def _reduce_tile_tensor[
     ), "Non-reduction dimensions must match"
 
     comptime for i in range(output_size):
-        var value = SIMD[outp.dtype, outp.element_size].MIN if is_max else SIMD[
+        var value = SIMD[outp.dtype, outp.element_size].min if is_max else SIMD[
             outp.dtype, outp.element_size
         ](0)
         comptime for j in range(reduction_size):

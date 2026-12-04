@@ -348,8 +348,8 @@ TEST_F(DriverPluginContextTest, QueueCopySync) {
 }
 
 TEST_F(DriverPluginContextTest, QueueAsyncAllocSync) {
-  if (api == "HIP")
-    GTEST_SKIP() << "Unimplemented for " << api;
+  if (!memory_async_group.present())
+    GTEST_SKIP() << "plugin does not export queue-ordered allocation";
 
   constexpr size_t size = 128;
   std::array<uint8_t, size> src;
@@ -1486,4 +1486,39 @@ TEST_F(DriverPluginFlagTest, FlagNullArgs) {
   EXPECT_EQ(flags.destroy(nullptr, flag), M_DRIVER_STATUS_BAD_CONTEXT);
   EXPECT_EQ(flags.destroy(contexts[0], nullptr), M_DRIVER_STATUS_INVALID_ARG);
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
+}
+
+namespace {
+std::string traceCapturePath() {
+  const char *dir = std::getenv("TEST_TMPDIR");
+  return std::string(dir ? dir : "/tmp") + "/plugin_test.gputrace";
+}
+} // namespace
+
+TEST_F(DriverPluginContextTest, TraceCaptureNullArgs) {
+  if (!trace_capture_group.present())
+    GTEST_SKIP() << "plugin does not export trace capture";
+  EXPECT_EQ(trace_capture_start(nullptr, traceCapturePath().c_str()),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(trace_capture_start(contexts[0], nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(trace_capture_stop(nullptr), M_DRIVER_STATUS_BAD_CONTEXT);
+}
+
+TEST_F(DriverPluginContextTest, TraceCaptureStopWithoutStartFails) {
+  if (!trace_capture_group.present())
+    GTEST_SKIP() << "plugin does not export trace capture";
+  EXPECT_NE(trace_capture_stop(contexts[0]), M_DRIVER_STATUS_SUCCESS);
+}
+
+TEST_F(DriverPluginContextTest, TraceCaptureRoundTrip) {
+  if (!trace_capture_group.present())
+    GTEST_SKIP() << "plugin does not export trace capture";
+  std::string path = traceCapturePath();
+  M_driver_status_t startStatus =
+      trace_capture_start(contexts[0], path.c_str());
+  if (startStatus == M_DRIVER_STATUS_UNSUPPORTED)
+    GTEST_SKIP() << "the plugin cannot capture in this process";
+  ASSERT_SUCCESS(startStatus);
+  EXPECT_SUCCESS(trace_capture_stop(contexts[0]));
 }

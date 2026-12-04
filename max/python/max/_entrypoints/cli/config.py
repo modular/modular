@@ -469,9 +469,9 @@ def pipeline_config_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         type=str,
         default=None,
         help=(
-            "On-the-fly quantizer format, such as ``nvfp4``. With "
-            "``--targets``, builds a QuantConfig (source=QUANTIZE) on the "
-            "pipeline config so those linears quantize inside the graph."
+            "On-the-fly quantizer format: ``nvfp4``, ``mxfp8``, or ``mxfp4``."
+            " With ``--targets``, the matching linear layers quantize inside"
+            " the graph."
         ),
     )
     @click.option(
@@ -480,8 +480,10 @@ def pipeline_config_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         multiple=True,
         default=(),
         help=(
-            "Tensor-name regex of a linear to quantize (repeatable). "
-            "Required with ``--quantization-format``."
+            "Regex searched for in each linear layer's module path, such as"
+            " ``language_model.layers.0.mlp.down_proj``, which can differ from"
+            " the checkpoint's tensor name. Matching layers are quantized."
+            " Repeatable. Required with ``--quantization-format``."
         ),
     )
     @click.option(

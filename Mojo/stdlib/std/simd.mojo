@@ -64,7 +64,7 @@ from std.sys import (
 )
 from std.sys.info import is_32bit
 
-from std.bit import bit_width, byte_swap, pop_count
+from std.bit import bit_width, byte_swap, log2_floor, pop_count
 from std.builtin._format_float import _write_float
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.format_int import _write_int
@@ -545,6 +545,7 @@ struct TryCastSIMDError(TrivialRegisterPassable, Writable):
 
 @stable(since="1.1")
 @lldb_formatter_wrapping_type
+@__transparent_wrapper
 struct SIMD[dtype: DType, length: SIMDLength](
     Absable,
     Boolable,
@@ -728,17 +729,33 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime MAX = Self(_max_or_inf[Self.dtype]())
+    comptime max = Self(_max_or_inf[Self.dtype]())
     """Gets the maximum value for the SIMD value, potentially +inf."""
 
-    comptime MIN = Self(_min_or_neg_inf[Self.dtype]())
+    comptime min = Self(_min_or_neg_inf[Self.dtype]())
     """Gets the minimum value for the SIMD value, potentially -inf."""
 
-    comptime MAX_FINITE = Self(_max_finite[Self.dtype]())
+    comptime max_finite = Self(_max_finite[Self.dtype]())
     """Returns the maximum finite value of SIMD value."""
 
-    comptime MIN_FINITE = Self(_min_finite[Self.dtype]())
+    comptime min_finite = Self(_min_finite[Self.dtype]())
     """Returns the minimum (lowest) finite value of SIMD value."""
+
+    @deprecated(use=max)
+    comptime MAX = Self.max
+    """Alias for `max`."""
+
+    @deprecated(use=min)
+    comptime MIN = Self.min
+    """Alias for `min`."""
+
+    @deprecated(use=max_finite)
+    comptime MAX_FINITE = Self.max_finite
+    """Alias for `max_finite`."""
+
+    @deprecated(use=min_finite)
+    comptime MIN_FINITE = Self.min_finite
+    """Alias for `min_finite`."""
 
     comptime _Mask = SIMD[.bool, Self.length]
 
@@ -2305,7 +2322,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         return Self(mlir_value=__mlir_op.`pop.abs`(self._mlir_value))
 
-    @always_inline("builtin")
+    @inline(.nodebug)
     def __round__(self) -> Self:
         """Performs elementwise rounding on the elements of a SIMD vector.
 
@@ -2317,6 +2334,12 @@ struct SIMD[dtype: DType, length: SIMDLength](
         Returns:
             The elementwise rounded value of this SIMD vector.
         """
+        if not __is_run_in_comptime_interpreter:
+            comptime if case .some(f) = CurrentPlugin.unary_math_fn[
+                .round, Self.dtype, Self.length
+            ]:
+                return f(self)
+
         return Self(mlir_value=__mlir_op.`pop.round`(self._mlir_value))
 
     @inline(.nodebug)
@@ -2499,7 +2522,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
             return self._refine[target]()
 
         if not __is_run_in_comptime_interpreter:
-            comptime if case .Some(f) = CurrentPlugin.cast_fn[
+            comptime if case .some(f) = CurrentPlugin.cast_fn[
                 Self.dtype, target
             ]:
                 return f(self)
@@ -3409,6 +3432,22 @@ struct SIMD[dtype: DType, length: SIMDLength](
         comptime if Self.length == size_out:
             return self._refine[new_size=size_out]()
         else:
+            # Rotate the whole vector because some backends scalarize a
+            # half-register vector. Each step still pairs lane `i` with lane
+            # `i + half`, so the low lanes match a split exactly. The comptime
+            # interpreter cannot fold `llvm.vector.splice`, and `rotate_left`
+            # without subvector intrinsics recurses into `reduce`, so both
+            # keep the split.
+            comptime if CurrentPlugin.lowers_subvector_intrinsics:
+                if not __is_run_in_comptime_interpreter:
+                    var reduced = self
+                    comptime for i in range(
+                        log2_floor(Int(Self.length) // size_out)
+                    ):
+                        comptime half = Int(Self.length) >> (i + 1)
+                        reduced = func(reduced, reduced.rotate_left[half]())
+                    return reduced.slice[size_out]()
+
             var lhs, rhs = self.split()
             return func(lhs, rhs).reduce[size_out](func)
 
@@ -4078,7 +4117,7 @@ def _powi(
             )
 
     var a = base
-    # Negating in the unsigned type gives `MIN` a magnitude too.
+    # Negating in the unsigned type gives `min` a magnitude too.
     var b = exp.cast[_unsigned_integral_type_of[exp.dtype]()]()
     if exp < 0:
         b = 0 - b
@@ -4124,7 +4163,7 @@ def _convert_f32_to_float8_ue8m0[
 
     # Kernels call this directly rather than through `SIMD.cast`.
     if not __is_run_in_comptime_interpreter:
-        comptime if case .Some(f) = CurrentPlugin.cast_fn[dtype, target]:
+        comptime if case .some(f) = CurrentPlugin.cast_fn[dtype, target]:
             return f(val)
 
     # The precompiled snippet rounds toward +infinity, as this conversion
@@ -4157,7 +4196,7 @@ def _convert_float8_ue8m0_to_f32[
 
     # `SIMD.cast` converts to other dtypes through this helper.
     if not __is_run_in_comptime_interpreter:
-        comptime if case .Some(f) = CurrentPlugin.cast_fn[dtype, target]:
+        comptime if case .some(f) = CurrentPlugin.cast_fn[dtype, target]:
             return f(val)
 
     var exp = val.to_bits[DType.uint8]()

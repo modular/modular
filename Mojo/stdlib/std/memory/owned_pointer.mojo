@@ -128,7 +128,7 @@ struct OwnedPointer[T: AnyType](
         " in-place initializers."
     )
     def __init__[
-        _T: Copyable, U: NoneType = None
+        _T: Copyable, _low_priority: NoneType = None
     ](out self: OwnedPointer[_T], value: _T) where not conforms_to(
         _T, ImplicitlyCopyable
     ):
@@ -136,7 +136,8 @@ struct OwnedPointer[T: AnyType](
 
         Parameters:
             _T: The type of the data to store.
-            U: A dummy type parameter, to lower the selection priority of this ctor.
+            _low_priority: A dummy parameter that lowers the selection priority of
+                this constructor.
 
         Args:
             value: The value to copy into the `OwnedPointer`.
@@ -241,9 +242,9 @@ struct OwnedPointer[T: AnyType](
     # ===-------------------------------------------------------------------===#
 
     def __getitem__(
-        ref[AddressSpace.GENERIC] self,
+        ref[AddressSpace.generic] self,
     ) -> ref[
-        Self._InteriorOrigin[origin_of(self)], AddressSpace.GENERIC
+        Self._InteriorOrigin[origin_of(self)], AddressSpace.generic
     ] Self.T:
         """Returns a reference to the pointers's underlying data with parametric mutability.
 
@@ -333,4 +334,4 @@ struct OwnedPointer[T: AnyType](
             TypeNames[Self.T](),
         ).fields(Repr(self[]))
 
-    comptime _KgenNichedFieldName = "_inner".value
+    comptime _kgen_niched_field_name = "_inner".value

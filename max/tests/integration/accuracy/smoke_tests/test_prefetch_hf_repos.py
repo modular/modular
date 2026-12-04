@@ -12,12 +12,34 @@
 # ===----------------------------------------------------------------------=== #
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import huggingface_hub
 import pytest
 from pytest import MonkeyPatch
 from smoke_tests import prefetch_hf_repos
+
+
+def test_inherited_xet_opt_out_is_overridden() -> None:
+    env = os.environ.copy()
+    env["HF_HUB_DISABLE_XET"] = "0"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from smoke_tests import prefetch_hf_repos; "
+            "from huggingface_hub.constants import HF_HUB_DISABLE_XET; "
+            "assert HF_HUB_DISABLE_XET",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _snapshot(tmp_path: Path, *names: str) -> Path:

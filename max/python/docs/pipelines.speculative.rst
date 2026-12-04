@@ -65,6 +65,7 @@ Draft weights
    :template: autosummary/class.rst
 
    DraftAliases
+   DrafterExport
 
 .. autosummary::
    :nosignatures:
@@ -78,4 +79,5 @@ Draft weights
    :toctree: generated
    :template: autosummary/function.rst
 
+   sampleable_vocab_size
    validate_draft_state_dict

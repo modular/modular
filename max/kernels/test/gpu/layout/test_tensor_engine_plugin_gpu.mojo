@@ -60,7 +60,7 @@ comptime _HookTile = TileTensor[
     .float32,
     _Layout,
     _,
-    Engine=CurrentTensorEngine[_Layout, AddressSpace.GENERIC],
+    Engine=CurrentTensorEngine[_Layout, AddressSpace.generic],
 ]
 """A tile whose engine comes from the hook rather than a literal engine name.
 

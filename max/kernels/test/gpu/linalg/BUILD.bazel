@@ -230,6 +230,18 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),  # FIXME: PRDT-506
+    "test_grouped_gemv.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    "test_grouped_matmul_nvfp4.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    "test_grouped_matmul_mxfp8.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     "test_batched_matmul.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -329,6 +341,7 @@ _PDL_CONTRACT_GUARD_TESTS = [
 ]
 
 _B200_TESTS = [
+    "test_matmul_sm100_bf16_decode_band.mojo",
     "test_matmul_sm100_swiglu_pdl.mojo",
     "test_bulk_mma_pair_cta_sm100.mojo",
     "test_mma_ws_partial_sm100.mojo",
@@ -339,7 +352,9 @@ _B200_TESTS = [
     "test_matmul_sm100_fallback.mojo",
     "test_matmul_sm100_fp8_smallm_band_dispatch.mojo",
     "test_matmul_sm100_bf16_glm53_rows_dispatch.mojo",
+    "test_matmul_sm100_bf16_glm53_flash_dp8_rows.mojo",
     "test_matmul_sm100_bf16_muse_spark_tp8.mojo",
+    "test_matmul_sm100_bf16_kda_gate_prefill_row.mojo",
     "test_matmul_sm100_structured_quick.mojo",
     "test_matmul_sm100_blockwise_fp8.mojo",
     "test_matmul_sm100_blockwise_fp8_pdl.mojo",
@@ -508,6 +523,7 @@ _GPU_MEMORY = {
     "test_matmul_sm100_fp8.mojo": "3",
     "test_matmul_sm100_fp8_smallm_band_dispatch.mojo": "2",
     "test_matmul_sm100_bf16_glm53_rows_dispatch.mojo": "1",
+    "test_matmul_sm100_bf16_glm53_flash_dp8_rows.mojo": "2",
     "test_matmul_sm100_bf16_muse_spark_tp8.mojo": "2",
     "test_matmul_sm100_fused_bias_residual_dispatch.mojo": "2",
     "test_matmul_sm100_partial_n_tile_epilogue.mojo": "2",

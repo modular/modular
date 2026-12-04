@@ -112,8 +112,8 @@ def _check_decomposition[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var collection = Collection(
@@ -164,7 +164,7 @@ def _check_continuous_decomposition[
     )
 
     comptime Collection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
     var collection = Collection(
         rebind[Collection.blocks_tt_type](

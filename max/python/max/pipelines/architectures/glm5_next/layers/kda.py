@@ -47,12 +47,14 @@ from max.nn.kernels import (
     kda_chunk,
     kda_chunk_conv,
     kda_decode,
+    kda_gate_up,
+    kda_gate_up_servable,
     kda_verify_ring,
     kda_verify_ring_kgroup_conv,
     kda_verify_ring_kgroup_conv_servable,
 )
 from max.tensor import Tensor
-from max.tensor.sharding import NamedMapping
+from max.tensor.sharding import DeviceMapping, NamedMapping
 from max.tensor.sharding.action import PerShard
 
 from ..model_config import Glm5NextConfig
@@ -189,7 +191,7 @@ def _kda_operands(
     use it.
     """
     return _KdaOperands(
-        raw_gate=raw_gate.cast(DType.float32).reshape(head_shape),
+        raw_gate=raw_gate.reshape(head_shape),
         beta_logits=beta_logits.cast(DType.float32),
         a_log=a_log.cast(DType.float32),
         dt_bias=dt_bias.reshape(head_shape[1:]),
@@ -269,7 +271,7 @@ def _gated_norm(
     core: Tensor,
     norm_weight: Tensor,
     norm_eps: float,
-    output_gate: Tensor,
+    norm_gate: Tensor,
     head_shape: list[int],
     dtype: DType,
 ) -> Tensor:
@@ -279,7 +281,7 @@ def _gated_norm(
         norm_weight.cast(DType.float32),
         norm_eps,
         multiply_before_cast=False,
-    ) * F.sigmoid(output_gate.cast(DType.float32).reshape(head_shape))
+    ) * norm_gate.reshape(head_shape)
     return normed.cast(dtype).reshape([-1, head_shape[1] * head_shape[2]])
 
 
@@ -303,7 +305,7 @@ def _kgroup_conv_verify(
     gate_mode: KdaGateMode,
     capture: CaptureSink[KdaReplayInputs] | None,
     position: int | None,
-    output_gate: Tensor,
+    norm_gate: Tensor,
     norm_weight: Tensor,
     norm_eps: float,
 ) -> Tensor:
@@ -336,11 +338,10 @@ def _kgroup_conv_verify(
     normed_shape: list[DimLike] = [qkv.shape[0], head_shape[1] * head_shape[2]]
     # Both branches normalize by these, so they are made outside the cond: a
     # weight first read inside one branch is defined in that branch's region,
-    # and the other branch cannot use it. The gate projection's epilogue
-    # keeps computing the gate.
+    # and the other branch cannot use it.
     (norm_weight_value,) = norm_weight.graph_values
     norm_weight = Tensor.from_graph_value(norm_weight_value)
-    gate = F.sigmoid(output_gate.cast(DType.float32).reshape(head_shape))
+    gate = norm_gate.reshape(head_shape)
 
     def normed(out: Tensor) -> Tensor:
         return F.rebind(
@@ -439,7 +440,7 @@ def kda_core(
     conv_rows: Tensor,
     raw_gate: Tensor,
     beta_logits: Tensor,
-    output_gate: Tensor,
+    norm_gate: Tensor,
     a_log: Tensor,
     dt_bias: Tensor,
     norm_weight: Tensor,
@@ -459,11 +460,13 @@ def kda_core(
     """Runs one device's heads: conv, recurrence, gated norm.
 
     Every tensor is one device's, so the recurrence reads that device's own
-    pool rows and heads. Returns ``[total_tokens, local_heads * head_dim]`` in
-    ``q``'s dtype, the input of the row-parallel ``o_proj``. Both pools are
-    mutated in place, except under a verify (``verify_width`` set), which
-    records the recurrence into ``ring_pool`` and appends its replay inputs
-    to ``capture`` for the rollback.
+    pool rows and heads. ``raw_gate`` is the forget gate before ``dt_bias``
+    and ``norm_gate`` the output gate after its sigmoid, both float32.
+    Returns ``[total_tokens, local_heads * head_dim]`` in ``q``'s dtype, the
+    input of the row-parallel ``o_proj``. Both pools are mutated in place,
+    except under a verify (``verify_width`` set), which records the
+    recurrence into ``ring_pool`` and appends its replay inputs to
+    ``capture`` for the rollback.
     """
     dtype = q.dtype
     qkv_dim = int(q.shape[-1])
@@ -503,7 +506,7 @@ def kda_core(
             gate_mode,
             capture,
             position,
-            output_gate,
+            norm_gate,
             norm_weight,
             norm_eps,
         )
@@ -657,7 +660,7 @@ def kda_core(
     else:
         core = verify_ring()
     return _gated_norm(
-        core, norm_weight, norm_eps, output_gate, head_shape, dtype
+        core, norm_weight, norm_eps, norm_gate, head_shape, dtype
     )
 
 
@@ -721,6 +724,7 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             else x.mapping
         )
         verify = self.verify
+        raw_gate, norm_gate = self._gates(x, head_split)
         core = functools.partial(
             kda_core,
             head_dim=self.head_dim,
@@ -737,9 +741,9 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             self.v_conv1d,
             state.conv_pool,
             state.conv_rows,
-            self.f_b_proj(self.f_a_proj(x)),
+            raw_gate,
             self.b_proj(x),
-            self.g_b_proj(self.g_a_proj(x)),
+            norm_gate,
             self.A_log,
             self.dt_bias,
             self.o_norm.weight,
@@ -757,6 +761,32 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             ),
         )
         return self.o_proj(normed)
+
+    def _gates(
+        self, x: Tensor, head_split: DeviceMapping
+    ) -> tuple[Tensor, Tensor]:
+        """Returns the raw forget gate and the output gate after its sigmoid.
+
+        Both are float32, split by head as ``head_split`` says. Where the
+        build serves :func:`~max.nn.kernels.kda_gate_up`, both up-projections
+        take one op, which a verify's few tokens run as one launch.
+        """
+        f_down = self.f_a_proj(x)
+        g_down = self.g_a_proj(x)
+        f_up = self.f_b_proj.weight
+        g_up = self.g_b_proj.weight
+        if all(
+            kda_gate_up_servable(self.head_dim, t.dtype)
+            for t in (f_down, g_down, f_up, g_up)
+        ):
+            raw_gate, norm_gate = F.call_on_mesh(
+                kda_gate_up, x.mesh, out_specs=[head_split, head_split]
+            )(f_down, g_down, f_up, g_up)
+            return raw_gate, norm_gate
+        return (
+            self.f_b_proj(f_down).cast(DType.float32),
+            F.sigmoid(self.g_b_proj(g_down).cast(DType.float32)),
+        )
 
 
 def _shard_rows(t: Tensor) -> Tensor:

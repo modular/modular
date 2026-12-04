@@ -20,6 +20,7 @@
 ///     MOCK_VERSION_MAJOR and MOCK_VERSION_MINOR name
 ///   - status_message returns standard strings for all predefined codes
 ///   - no device pair is peer-accessible; enabling peer access is refused
+///   - trace capture is refused
 ///   - memory alloc returns malloc'd blocks; free calls free()
 ///   - queue/event/bundle/function operations succeed silently
 ///   - MOCK_FAIL_CALL names an entry point to refuse with
@@ -71,12 +72,22 @@ static int g_function_sentinel;
 
 static _Thread_local bool g_stall_armed = false;
 
+// One entry point a test counts the calls of, set by M_driver_mock_count_calls
+// rather than the environment, which a test cannot change safely while other
+// threads read it.
+static _Atomic(const char *) g_counted_call = NULL;
+static _Atomic int64_t g_call_count = 0;
+
 static long mock_stall_ms(void) {
   const char *env = getenv("MOCK_STALL_MS");
   return env != NULL ? atol(env) : 5000;
 }
 
+/// Called on entry by every entry point, so it also counts calls.
 static void mock_maybe_stall(const char *name) {
+  const char *counted = atomic_load(&g_counted_call);
+  if (counted != NULL && strcmp(counted, name) == 0)
+    atomic_fetch_add(&g_call_count, 1);
   if (!g_stall_armed)
     return;
   const char *target = getenv("MOCK_STALL_CALL");
@@ -93,6 +104,19 @@ static void mock_maybe_stall(const char *name) {
 /// to resolve out of this plugin; the runtime never calls it.
 M_DRIVER_API_EXPORT
 void M_driver_mock_arm_stall(void) { g_stall_armed = true; }
+
+/// Counts the calls to the entry point `name`, from zero, on every thread;
+/// null stops counting. `name` must outlive the count. Exported for tests.
+M_DRIVER_API_EXPORT
+void M_driver_mock_count_calls(const char *name) {
+  atomic_store(&g_counted_call, NULL);
+  atomic_store(&g_call_count, 0);
+  atomic_store(&g_counted_call, name);
+}
+
+/// The calls counted since the last M_driver_mock_count_calls.
+M_DRIVER_API_EXPORT
+int64_t M_driver_mock_call_count(void) { return atomic_load(&g_call_count); }
 
 /// Whether MOCK_FAIL_CALL names `name`, the entry point being called.
 static bool mock_refuses(const char *name) {
@@ -422,6 +446,28 @@ M_driver_context_enable_peer_access(M_driver_context_t context,
   if (!context || !peer)
     return M_DRIVER_STATUS_BAD_CONTEXT;
   return M_DRIVER_STATUS_INCOMPATIBLE;
+}
+
+// Apple builds load the Metal extension set, which binds trace capture,
+// against the mock, so exporting these lets tests reach the capture error
+// paths. The mock has no GPU to record, so every capture is refused.
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_trace_capture_start(M_driver_context_t context,
+                                               const char *path) {
+  mock_maybe_stall(__func__);
+  if (!context)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (!path)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  return M_DRIVER_STATUS_UNSUPPORTED;
+}
+
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_trace_capture_stop(M_driver_context_t context) {
+  mock_maybe_stall(__func__);
+  if (!context)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  return M_DRIVER_STATUS_INVALID_ARG;
 }
 
 // Mock implements a single global "current driver context" so tests can

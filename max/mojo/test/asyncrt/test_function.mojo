@@ -52,8 +52,8 @@ struct OneS(DevicePassable):
 
 
 def vec_func(
-    in0: Pointer[S, ImmutAnyOrigin],
-    in1: Pointer[S, ImmutAnyOrigin],
+    in0: Pointer[S, ImmAnyOrigin],
+    in1: Pointer[S, ImmAnyOrigin],
     output: Pointer[S, MutAnyOrigin],
     s: TwoS,
     len_dev: Int32,

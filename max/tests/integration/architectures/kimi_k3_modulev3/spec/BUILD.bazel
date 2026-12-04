@@ -58,12 +58,8 @@ modular_py_library(
     name = "_tiny_pair",
     srcs = ["_tiny_pair.py"],
     imports = ["."],
-    # The Mach fixture test (//mach/tools/gen-mef:k3_inferact_fixture_test)
-    # builds its export pair here, at the production widths the frozen
-    # contract pins.
     visibility = [
         "//:__pkg__",
-        "//mach/tools/gen-mef:__pkg__",
         "//max/tests:__subpackages__",
         "//oss/modular/max/tests:__subpackages__",
     ],
@@ -130,14 +126,12 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
         "//max/python/max/pipelines/kv_cache",
         "//max/python/max/pipelines/modeling",
         "//max/python/max/pipelines/request",
         "//max/python/max/pipelines/speculative",
-        "//max/tests/integration/architectures/kimi_k3_modulev3/dspark:dspark_test_data",
     ],
 )
 

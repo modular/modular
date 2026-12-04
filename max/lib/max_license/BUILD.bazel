@@ -55,6 +55,7 @@ modular_shared_library(
         "//MLRT:Driver/DeviceContext",
         "//MLRT:Driver/Runtime",
         "//Mojo:CompilerRT",
+        "//Mojo:KGENPassCLOptions",
         "//Support:Globals",
         "//bazel/internal:MLIR",
     ],
@@ -69,8 +70,8 @@ modular_shared_library(
         "//conditions:default": [],
     }),
     visibility = [
-        "//mach:__subpackages__",
         "//max:consumers",
+        "//max/mach:__subpackages__",
     ],
     # For mach's Rust crates, which can only link a library through CcInfo.
     with_import = True,

@@ -104,19 +104,19 @@ struct RawFileDescriptor(
     # UnsafeSingleNicheable
     # ===------------------------------------------------------------------===#
 
-    comptime _InvalidFd: c_int = -1
+    comptime _invalid_fd: c_int = -1
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def write_niche(memory: MutPointer[MaybeUninit[Self], _]):
-        memory.unsafe_bitcast[c_int]().write(Self._InvalidFd)
+        memory.unsafe_bitcast[c_int]().write(Self._invalid_fd)
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def isa_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> Bool:
-        return memory.unsafe_bitcast[c_int]()[] == Self._InvalidFd
+        return memory.unsafe_bitcast[c_int]()[] == Self._invalid_fd
 
     @inline(.always)
     def write_bytes(mut self, bytes: Span[Byte, _]):
@@ -306,7 +306,7 @@ struct FileDescriptor(
         """
         return self._value
 
-    comptime _KgenNichedFieldName = "_value".value
+    comptime _kgen_niched_field_name = "_value".value
 
 
 struct BorrowedFileDescriptor[origin: ImmOrigin](
@@ -413,4 +413,4 @@ struct BorrowedFileDescriptor[origin: ImmOrigin](
         """
         self._value.write_string(string)
 
-    comptime _KgenNichedFieldName = "_value".value
+    comptime _kgen_niched_field_name = "_value".value

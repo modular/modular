@@ -103,7 +103,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
         a_scales_type, a_scales_tile_shape, a_scales_desc_shape
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,
@@ -153,7 +153,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
 
     var a_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="tmem_test_dynamic_shared_memory",
     ]().as_unsafe_any_origin()
@@ -538,7 +538,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_wrapper[
         a_scales_type, a_scales_tile_shape, a_scales_desc_shape
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,

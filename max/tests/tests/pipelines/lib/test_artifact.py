@@ -15,9 +15,11 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import stat
+import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +68,11 @@ from max._artifact.serialization import deserialize, serialize
 from max._artifact.tokenizer import Tokenizer
 from max._artifact.value_types import sha256_file
 from max._artifact.vision import VisionMetadata
+from max._artifact.weight_census import (
+    CheckpointCensus,
+    TensorRecord,
+    WeightCensus,
+)
 from max.driver import DeviceSpec
 from max.dtype import DType
 from max.pipelines.lib import (
@@ -286,6 +293,110 @@ def test_weight_naming_round_trip(tmp_path: Path) -> None:
     sections = json.loads((dest / "artifact.json").read_text())
     assert sections == {"weight_loader": naming.__serialize__()}
     assert deserialize(dest).weight_loader == naming
+
+
+def _write_safetensors(
+    path: Path, tensors: Mapping[str, tuple[str, list[int]]]
+) -> None:
+    """Writes a safetensors file of zero-filled tensors (one byte each)."""
+    header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
+    offset = 0
+    for name, (dtype, shape) in tensors.items():
+        size = 1
+        for dim in shape:
+            size *= dim
+        header[name] = {
+            "dtype": dtype,
+            "shape": shape,
+            "data_offsets": [offset, offset + size],
+        }
+        offset += size
+    raw = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + bytes(offset))
+
+
+def test_weight_census_reads_the_safetensors_headers(tmp_path: Path) -> None:
+    _write_safetensors(
+        tmp_path / "a.safetensors",
+        {
+            "model.norm.weight": ("BF16", [4]),
+            "lm_head.weight": ("F8_E4M3", [8, 4]),
+        },
+    )
+    _write_safetensors(tmp_path / "b.safetensors", {"scale": ("F32", [])})
+    census = CheckpointCensus.from_safetensors(
+        [tmp_path / "a.safetensors", tmp_path / "b.safetensors"]
+    )
+    assert census.tensors == {
+        "model.norm.weight": TensorRecord("BF16", (4,)),
+        "lm_head.weight": TensorRecord("F8_E4M3", (8, 4)),
+        "scale": TensorRecord("F32", ()),
+    }
+    # Byte-order name order, dims comma-joined, a scalar's empty.
+    rows = (
+        "lm_head.weight\tF8_E4M3\t8,4\n"
+        "model.norm.weight\tBF16\t4\n"
+        "scale\tF32\t\n"
+    )
+    assert census.rows() == rows
+    assert census.sha256() == hashlib.sha256(rows.encode()).hexdigest()
+    assert CheckpointCensus.from_rows(rows) == census
+
+
+def test_weight_census_refuses_one_name_held_two_ways(tmp_path: Path) -> None:
+    _write_safetensors(tmp_path / "a.safetensors", {"w": ("BF16", [4])})
+    _write_safetensors(tmp_path / "b.safetensors", {"w": ("BF16", [8])})
+    with pytest.raises(ArtifactError, match="another file"):
+        CheckpointCensus.from_safetensors(
+            [tmp_path / "a.safetensors", tmp_path / "b.safetensors"]
+        )
+
+
+@pytest.mark.parametrize(
+    "rows, error",
+    [
+        ("b\tBF16\t1\na\tBF16\t1\n", "out of order"),
+        ("a\tBF16\t1\na\tBF16\t1\n", "out of order"),
+        ("a\tBF16\n", "expected name, dtype and dims"),
+        ("a\tBF16\tx\n", "malformed dims"),
+        ("a\tBF16\t1", "no newline"),
+    ],
+)
+def test_malformed_weight_census_rejected(rows: str, error: str) -> None:
+    with pytest.raises(ArtifactError, match=error):
+        CheckpointCensus.from_rows(rows)
+
+
+def test_weight_census_round_trip(tmp_path: Path) -> None:
+    target = CheckpointCensus(
+        {
+            "model.norm.weight": TensorRecord("BF16", (4,)),
+            "lm_head.weight": TensorRecord("BF16", (8, 4)),
+        }
+    )
+    draft = CheckpointCensus({"fc.weight": TensorRecord("BF16", (4, 4))})
+    census = WeightCensus(
+        {CheckpointRole.TARGET: target, CheckpointRole.DRAFT: draft}
+    )
+    dest = serialize(ModelArtifact(weight_census=census), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert sections == {
+        "weight_census": {
+            "draft": {
+                "sha256": draft.sha256(),
+                "tensors": {"$file": "weight_census/draft.tsv"},
+            },
+            "target": {
+                "sha256": target.sha256(),
+                "tensors": {"$file": "weight_census/target.tsv"},
+            },
+        }
+    }
+    # The census file is the rows its digest covers, so the file's checksum
+    # in metadata.json is the census digest.
+    metadata = json.loads((dest / "metadata.json").read_text())
+    assert metadata["files"]["weight_census/target.tsv"] == target.sha256()
+    assert deserialize(dest).weight_census == census
 
 
 def test_existing_destination_rejected(tmp_path: Path) -> None:
@@ -525,6 +636,7 @@ def test_component_types() -> None:
         "vision": VisionMetadata,
         "sampling_defaults": SamplingDefaults,
         "block_diffusion": BlockDiffusionMetadata,
+        "weight_census": WeightCensus,
     }
     assert FakeArtifact.component_types() == {
         **dict.fromkeys(ModelArtifact.component_slots()),
@@ -538,6 +650,7 @@ def test_component_types() -> None:
         "vision": VisionMetadata,
         "sampling_defaults": SamplingDefaults,
         "block_diffusion": BlockDiffusionMetadata,
+        "weight_census": WeightCensus,
         "scratch": FakeComponent,
         "extra": FakeComponent,
     }
@@ -1266,6 +1379,19 @@ def test_compressed_scratch_and_windowed_mla_caches_round_trip(
     assert caches[1]["slots_per_page"] == 64
     assert caches[2]["scratch"] is True
     assert deserialize(dest).kv_cache == layout
+
+
+def test_a_leaf_that_shares_its_pages_omits_request_private(
+    tmp_path: Path,
+) -> None:
+    dest = serialize(ModelArtifact(kv_cache=KV_CACHE), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert not any(
+        "request_private" in leaf
+        for cache in sections["kv_cache"]["caches"]
+        for leaf in cache["leaves"]
+    )
+    assert deserialize(dest).kv_cache == KV_CACHE
 
 
 def test_another_format_version_is_refused(tmp_path: Path) -> None:

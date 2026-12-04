@@ -24,6 +24,45 @@ def take_lambda_param[t: def(Int) thin -> Int]():
 def take_lambda_arg(T: Some[def(Int) -> Int]):
     pass
 
+def take_lambda_va_list(T: Some[def(*x: Int) -> Int]):
+    pass
+
+
+def take_lambda_va_pack(T: Some[def[*Ts: AnyType](*x: *Ts) -> Int]):
+    pass
+
+
+def take_lambda_mut_va_pack(T: Some[def[*Ts: AnyType](mut *x: *Ts) -> Int]):
+    pass
+
+
+def take_lambda_kwargs(T: Some[def(var **kw: Int) -> Int]):
+    pass
+
+
+def take_lambda_pos_kwargs(T: Some[def(x: Int, var **kw: Int) -> Int]):
+    pass
+
+
+def take_lambda_va_pack_kwargs(
+    T: Some[def[*Ts: AnyType](*x: *Ts, var **kw: Int) -> Int]
+):
+    pass
+
+
+def take_lambda_var_arg(T: Some[def(var x: Int) -> Int]):
+    pass
+
+
+# An untyped `*x` is a homogeneous variadic or a pack, depending on the
+# contextual type. It takes its element convention from the declaration, and
+# an untyped `var **kw` takes its dictionary type from the contextual type.
+# CHECK-LABEL: lit.struct.decl @"closure$main()::`lambda_7::__storage"
+# CHECK: lit.fn @"`lambda_7[{{.*}}%x: !lit.ref<!lit.struct<#VariadicPack {{.*}}> imm_mem|pack_vararg, *, %kw: !lit.ref<!lit.struct<#StringDict <:{{.*}} !Int>>, mut {{.*}}> owned_in_mem|kw_vararg) -> !Int
+# CHECK-LABEL: lit.struct.decl @"closure$main()::`lambda_4::__storage"
+# CHECK: lit.fn @"`lambda_4[{{.*}}%x: !lit.ref<!lit.struct<#VariadicPack {{.*}}> mut|pack_vararg) -> !Int
+# CHECK-LABEL: lit.struct.decl @"closure$main()::`lambda_3::__storage"
+# CHECK: lit.fn @"`lambda_3[{{.*}}%x: !lit.ref<!lit.struct<#VariadicPack {{.*}}> imm_mem|pack_vararg) -> !Int
 
 # A lambda that captures `y` becomes a closure struct that stores `y`. Its body
 # adds the argument to the captured value.
@@ -47,8 +86,25 @@ def take_lambda_arg(T: Some[def(Int) -> Int]):
 # CHECK-NEXT: %[[SUM:.*]] = lit.call tail @std::@builtin::@stubs::@SIMD::@"__add__(::SIMD[$0, $1],::SIMD[$0, $1])"{{.*}}(%0, %[[ONE]])
 # CHECK-NEXT: %[[RET:.*]] = kgen.rebind %[[SUM]] : !Int to !alias_Int1
 # CHECK-NEXT: lit.return %[[RET]] : !alias_Int1
+
+# CHECK-LABEL: lit.fn @"`lambda_2[LITImmOrigin,::Origin[False, $0]](::SIMD[DType.int, 1]*)`
+# CHECK-SAME: (%x: !lit.ref<!lit.struct<#VariadicList <{{.*}}:!AnyType !Int, {{.*}}> imm_mem|pos_vararg) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_5(kw:::SIMD[DType.int, 1]**)`
+# CHECK-SAME: (*, %kw: !lit.ref<!lit.struct<#StringDict <:{{.*}} !Int>>, mut {{.*}}> owned_in_mem|kw_vararg) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_6(::SIMD[DType.int, 1],kw:::SIMD[DType.int, 1]**)`
+# CHECK-SAME: (%x: !Int, *, %kw: !lit.ref<!lit.struct<#StringDict <:{{.*}} !Int>>, mut {{.*}}> owned_in_mem|kw_vararg) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_8(::SIMD[DType.int, 1]$)`
+# CHECK-SAME: (%x: !lit.ref<!Int, mut {{.*}}> owned_in_mem) -> !Int
 def main():
     take_lambda_param[lambda (x): x + 1]()
 
     var y = 1
     take_lambda_arg(lambda (x): x + y)
+
+    take_lambda_va_list(lambda (*x): 1)
+    take_lambda_va_pack(lambda [*Ts](*x): 1)
+    take_lambda_mut_va_pack(lambda [*Ts](mut *x): 1)
+    take_lambda_kwargs(lambda (var **kw): 1)
+    take_lambda_pos_kwargs(lambda (x, var **kw): x)
+    take_lambda_va_pack_kwargs(lambda [*Ts](*x, var **kw): 1)
+    take_lambda_var_arg(lambda (var x): x)

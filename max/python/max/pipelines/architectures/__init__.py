@@ -65,6 +65,10 @@ def register_all_models() -> None:
     symbol it is defined by. A module may appear more than once when it defines
     several architectures.
 
+    The community architectures that :mod:`max_contrib` declares are recorded
+    the same way when ``max[contrib]`` is installed. A community architecture
+    takes precedence over a built-in one with the same name.
+
     This function is called automatically when :mod:`max.pipelines` is imported,
     so you typically don't need to call it manually. It uses an internal flag to
     ensure architectures are only registered once, making repeated calls safe but
@@ -103,11 +107,6 @@ def register_all_models() -> None:
         ),
         _LazyArch("DeepseekV41ForCausalLM", ".deepseekV41", "deepseekV41_arch"),
         _LazyArch(
-            "DeepseekV41ForCausalLM_ModuleV3",
-            ".deepseekV41_modulev3",
-            "deepseekV41_modulev3_arch",
-        ),
-        _LazyArch(
             "DeepseekV32ForCausalLM_ModuleV3",
             ".deepseekV3_2_modulev3",
             "deepseekV3_2_modulev3_arch",
@@ -140,6 +139,11 @@ def register_all_models() -> None:
             "DFlyHYV4VLDraftModel", ".hy_v4.dfly_arch", "hy_v4_dfly_draft_arch"
         ),
         _LazyArch(
+            "DSpineDraftModel_ModuleV3",
+            ".dspine_modulev3",
+            "dspine_modulev3_draft_arch",
+        ),
+        _LazyArch(
             "DFlashKimiK25DraftModel",
             ".dflash_kimi_k25",
             "dflash_kimi_k25_draft_arch",
@@ -151,8 +155,13 @@ def register_all_models() -> None:
         ),
         _LazyArch(
             "DFlashMiMoV2DraftModel",
-            ".dflash_mimo_v2_modulev3",
-            "dflash_mimo_v2_modulev3_draft_arch",
+            ".mimo_v2_modulev3.dflash",
+            "mimo_v2_dflash_draft_arch",
+        ),
+        _LazyArch(
+            "DFlyHYV4FlashDraftModel",
+            ".dfly_hy_v4_flash",
+            "dfly_hy_v4_flash_draft_arch",
         ),
         _LazyArch(
             "DSparkDeepseekV4DraftModel",
@@ -163,11 +172,6 @@ def register_all_models() -> None:
             "DSparkDeepseekV41DraftModel",
             ".dspark_deepseekV41",
             "dspark_deepseekV41_draft_arch",
-        ),
-        _LazyArch(
-            "DSparkDeepseekV41DraftModel_ModuleV3",
-            ".dspark_deepseekV41_modulev3",
-            "dspark_deepseekV41_modulev3_draft_arch",
         ),
         _LazyArch(
             "DSparkMistralLarge4DraftModel_ModuleV3",
@@ -197,6 +201,11 @@ def register_all_models() -> None:
         ),
         _LazyArch("LlamaForCausalLMEagle", ".eagle_llama3", "eagle_llama_arch"),
         _LazyArch("FlintForCausalLM_ModuleV3", ".flint", "flint_arch"),
+        _LazyArch(
+            "RicursiveForCausalLM",
+            ".ricursiveforcausallm",
+            "ricursiveforcausallm_arch",
+        ),
         _LazyArch("Flux2Pipeline", ".flux2", "flux2_arch"),
         _LazyArch("Flux2KleinPipeline", ".flux2", "flux2_klein_arch"),
         _LazyArch(
@@ -204,7 +213,6 @@ def register_all_models() -> None:
             ".flux2_modulev3",
             "flux2_modulev3_arch",
         ),
-        _LazyArch("Gemma3ForCausalLM", ".gemma3", "gemma3_arch"),
         _LazyArch(
             "Gemma3ForCausalLM_ModuleV3",
             ".gemma3_modulev3",
@@ -261,9 +269,8 @@ def register_all_models() -> None:
             ".glm5_next",
             "glm5_next_arch",
         ),
-        _LazyArch("GlmMoeDsaForCausalLM", ".glm5_1", "glm5_1_arch"),
         _LazyArch(
-            "GlmMoeDsaForCausalLM_ModuleV3",
+            "GlmMoeDsaForCausalLM",
             ".glm5_1_modulev3",
             "glm5_1_modulev3_arch",
         ),
@@ -285,6 +292,11 @@ def register_all_models() -> None:
             "HYV4VLForConditionalGeneration_ModuleV3",
             ".hy_v4",
             "hy_v4_vl_arch",
+        ),
+        _LazyArch(
+            "HYV4FlashForConditionalGeneration_ModuleV3",
+            ".hy_v4_flash",
+            "hy_v4_flash_arch",
         ),
         _LazyArch(
             "Idefics3ForConditionalGeneration", ".idefics3", "idefics3_arch"
@@ -311,9 +323,9 @@ def register_all_models() -> None:
             "inkling2_dspark_draft_arch",
         ),
         _LazyArch(
-            "InklingForConditionalGeneration_ModuleV3",
-            ".inkling_modulev3",
-            "inkling_modulev3_arch",
+            "InklingForConditionalGeneration",
+            ".inkling",
+            "inkling_arch",
         ),
         _LazyArch("InternVLChatModel", ".internvl", "internvl_arch"),
         _LazyArch(
@@ -387,14 +399,14 @@ def register_all_models() -> None:
             "mtp_glm5_next_draft_arch",
         ),
         _LazyArch(
-            "MTPGlmMoeDsaDraftModel_ModuleV3",
+            "MTPGlmMoeDsaDraftModel",
             ".glm5_1_modulev3",
             "glm5_1_mtp_draft_arch",
         ),
         _LazyArch(
-            "MTPInklingDraftModel_ModuleV3",
-            ".mtp_inkling_modulev3",
-            "mtp_inkling_modulev3_draft_arch",
+            "MTPInklingDraftModel",
+            ".mtp_inkling",
+            "mtp_inkling_draft_arch",
         ),
         _LazyArch(
             "MTPQwen3_5DraftModel", ".mtp_qwen3_5", "mtp_qwen3_5_draft_arch"
@@ -483,8 +495,6 @@ def register_all_models() -> None:
             ".qwen2_5vl",
             "qwen2_5_vl_arch",
         ),
-        _LazyArch("Qwen3ForCausalLM", ".qwen3", "qwen3_arch"),
-        _LazyArch("Qwen3MoeForCausalLM", ".qwen3", "qwen3_moe_arch"),
         _LazyArch(
             "Qwen3_5ForConditionalGeneration", ".qwen3_5", "qwen3_5_arch"
         ),
@@ -525,15 +535,22 @@ def register_all_models() -> None:
             "qwen_image_edit_plus_arch",
         ),
         _LazyArch("Step3p5ForCausalLM", ".step3p5", "step3p5_arch"),
-        _LazyArch(
-            "UnifiedMTPGlmMoeDsaForCausalLM",
-            ".unified_mtp_glm5_2",
-            "unified_mtp_glm5_2_arch",
-        ),
         _LazyArch("WanPipeline", ".wan", "wan_arch"),
         _LazyArch("WanImageToVideoPipeline", ".wan", "wan_i2v_arch"),
         _LazyArch("ZImagePipeline", ".z_image_modulev3", "z_image_arch"),
     ]
+
+    # Community architectures, when `max[contrib]` is installed. They are
+    # recorded before the built-in table so `materialize` imports them first
+    # and keeps a community declaration over the built-in one of the same name.
+    try:
+        import max_contrib  # type: ignore[import-not-found]
+    except ModuleNotFoundError as error:
+        if error.name != "max_contrib":
+            raise
+    else:
+        for name, module, symbol in max_contrib.LAZY_ARCHITECTURES:
+            PIPELINE_REGISTRY.register_lazy(name, module, symbol)
 
     for entry in lazy_architectures:
         PIPELINE_REGISTRY.register_lazy(

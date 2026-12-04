@@ -632,12 +632,12 @@ operations that `append()` is allowed to perform on an arbitrary `T`.
 
 The relevant operation is the move constructor required by `Movable`.
 `Movable` should require move construction not to mutate origins nested in the
-value. The existing checked decorator illustrates the initial form of this
-requirement:
+value. The unsafe compatibility decorator illustrates the call-site behavior,
+but does not verify this requirement:
 
 ```mojo
 trait Movable:
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def __init__(out self, *, deinit move: Self):
         ...
 ```
@@ -657,10 +657,11 @@ an implementation can provide a narrower access set, but not a wider one.
 Synthesized move constructors satisfy the requirement compositionally when the
 move operations selected for their fields satisfy it.
 
-This guarantee lets `List.append()` make the same checked promise:
+Until access contracts can quantify over nested origins, `List.append()` can
+only make the same unchecked promise:
 
 ```mojo
-@__nested_origins_read_only
+@__unsafe_nested_origins_read_only
 def append[T: AnyType](mut self: List[T], var value: T)
   where conforms_to(T, Movable):
     ...
@@ -680,21 +681,21 @@ requirements. Copy construction and destruction need their own contracts;
 they do not inherit the `Movable` guarantee merely because they operate on the
 same type.
 
-Generic types are also not intrinsically opaque. A generic method can test for
-an additional conformance and downcast `T` to that trait:
+Generic types are also not intrinsically opaque. Suppose a generic method has a
+future quantified read-only nested-origin contract, tests for an additional
+conformance, and downcasts `T` to that trait:
 
 ```mojo
 trait MayMutateNestedOrigins:
     def update(mut self):
         ...
 
-@__nested_origins_read_only
 def update_if_supported[T: Movable](mut value: T):
     comptime if conforms_to(T, MayMutateNestedOrigins):
         rebind[downcast[T, MayMutateNestedOrigins]](value).update()
 ```
 
-This function must be rejected for the instantiations that enter the branch.
+Such a function must be rejected for the instantiations that enter the branch.
 The downcast makes the requirements of `MayMutateNestedOrigins` available, but
 it does not erase their access effects. Because `update()` has the conservative
 default contract, it can mutate origins nested in `value`, which exceeds the
@@ -726,20 +727,19 @@ The eventual spelling should distinguish access to the immediate value storage
 from access through every origin reachable inside that value. Conceptually,
 `append()` needs mutable access to the list and value slots but only immutable
 access through nested origins. The exact quantified-origin syntax is left for a
-follow-up proposal; the checked `@__nested_origins_read_only` decorator can
-serve as the implementation bridge.
+follow-up proposal. The unsafe decorator remains a compatibility bridge, but
+cannot enforce the contract in the function body.
 
 This direction can be implemented incrementally:
 
-1. Put the checked nested-origin contract on the `Movable` move requirement and
-   verify it on explicit and synthesized conformances.
+1. Add a quantified nested-origin contract to the `Movable` move requirement
+   and verify it on explicit and synthesized conformances.
 2. Propagate trait-requirement contracts through witness calls, conditional
    conformance checks, and downcasts. Diagnose a call whose target requirement
    exceeds the enclosing contract.
-3. Convert generic collection mutators from the unsafe decorator to the checked
-   decorator once all operations they invoke have checked requirements.
-4. Add an `accesses` form that quantifies over nested origins and use it to
-   replace the checked decorator with ordinary function-type semantics.
+3. Convert generic collection mutators from the unsafe decorator to quantified
+   access contracts once all operations they invoke have checked requirements.
+4. Add an `accesses` form that quantifies over nested origins.
 5. Add symbolic definition-time checking for generic branches whose access
    sets depend on conformance selection, building on access projection for
    generic wrappers.

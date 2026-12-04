@@ -21,7 +21,9 @@ import pytest
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import (
+    KVCacheQuantizationConfig,
     MHAKVCacheParams,
+    MLAKVCacheParams,
     MultiKVCacheParams,
     RecurrentStateParams,
     RecurrentStateRegion,
@@ -188,6 +190,42 @@ def test_the_slab_holds_no_more_pages_than_a_leaf_can_address(
     capped = JengaKVCacheManager._plan_geometry(params, BUDGET)
     assert capped.num_huge_blocks == cap
     assert capped.huge_page_bytes == uncapped.huge_page_bytes
+
+
+def _pooled_index(*, int32_value_row_ids: bool) -> MLAKVCacheParams:
+    """Hy4-flash's pooled FP8 indexer cache: 12 layers of 32-wide rows."""
+    return MLAKVCacheParams(
+        dtype=DType.float8_e4m3fn,
+        num_layers=12,
+        head_dim=32,
+        num_q_heads=32,
+        page_size=PAGE_SIZE,
+        devices=[DeviceRef.CPU()],
+        kvcache_quant_config=KVCacheQuantizationConfig(
+            scale_dtype=DType.float32, quantization_granularity=32
+        ),
+        int32_value_row_ids=int32_value_row_ids,
+    )
+
+
+def test_a_cache_read_at_64_bits_is_not_capped_at_int32_rows() -> None:
+    """A cache whose kernels do not fold rows into int32 keeps its budget.
+
+    Hy4-flash's index pool has 1,536 rows a page, so the int32 cap is
+    1,398,101 pages, about 69 GB, which a B200's budget exceeds.
+    """
+    budget = 90 * 1024**3
+    folded = _pooled_index(int32_value_row_ids=True)
+    leaf = folded.leaves()["full_group"]
+    assert leaf.max_pages == 1_398_101
+    capped = JengaKVCacheManager._plan_geometry(folded, budget)
+
+    wide = _pooled_index(int32_value_row_ids=False)
+    assert all(leaf.max_pages is None for leaf in wide.leaves().values())
+    geometry = JengaKVCacheManager._plan_geometry(wide, budget)
+    assert capped.num_huge_blocks < geometry.num_huge_blocks
+    pages = geometry.num_huge_blocks * geometry.ratios["full_group"]
+    assert pages * 1536 > 2**31
 
 
 def test_a_one_page_budget_raises_rather_than_advertising_one_token() -> None:

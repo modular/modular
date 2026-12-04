@@ -191,21 +191,29 @@ The following table shows our preferred case style for each kind of name. For
 a kind of name that the table doesn't list, follow the style of the surrounding
 code.
 
-| Code kind                                    | Example                                    | Case style   |
-|----------------------------------------------|--------------------------------------------|--------------|
-| `trait`                                      | `trait Copyable`                           | `PascalCase` |
-| Trait composition                            | `comptime KeyElement = Movable & Hashable` | `PascalCase` |
-| `struct` type                                | `struct Point`                             | `PascalCase` |
-| `__enum` type                                | `__enum IOErrorKind`                       | `PascalCase` |
-| `__union` type                               | `__union IpAddr`                           | `PascalCase` |
-| `__enum` or `__union` case                   | `case not_found`                           | `snake_case` |
-| Module-level `comptime` type alias           | `comptime Int8 = Scalar[DType.int8]`       | `PascalCase` |
-| Type parameter                               | `struct List[T: Movable]`                  | `PascalCase` |
-| Value parameter                              | `def repeat[count: Int]()`                 | `snake_case` |
-| Origin parameter                             | `struct CStringSpan[origin: ImmOrigin]`    | `snake_case` |
-| Function or method                           | `def engage_hyperdrive()`                  | `snake_case` |
-| Field                                        | `var capacity: Int`                        | `snake_case` |
-| Argument                                     | `def engage_hyperdrive(warp_factor: Int)`  | `snake_case` |
+| Code kind                                   | Example                                          | Case style   |
+|---------------------------------------------|--------------------------------------------------|--------------|
+| `trait`                                     | `trait Copyable`                                 | `PascalCase` |
+| Trait composition                           | `comptime KeyElement = Movable & Hashable`       | `PascalCase` |
+| `struct` type                               | `struct Point`                                   | `PascalCase` |
+| `__enum` type                               | `__enum IOErrorKind`                             | `PascalCase` |
+| `__union` type                              | `__union IpAddr`                                 | `PascalCase` |
+| `__enum` or `__union` case                  | `case not_found`                                 | `snake_case` |
+| Module or struct `comptime` value           | `comptime max_size = 64`                         | `snake_case` |
+| Module or struct `comptime` value generator | `comptime doubled[n: Int] = 2 * n`               | `snake_case` |
+| Module-level `comptime` type alias          | `comptime Int8 = Scalar[DType.int8]`             | `PascalCase` |
+| Module or struct `comptime` type generator  | `comptime Scalar[dtype: DType] = SIMD[dtype, 1]` | `PascalCase` |
+| Local `comptime` type                       | `comptime PayloadType = types[i]`                | `PascalCase` |
+| Type parameter                              | `struct List[T: Movable]`                        | `PascalCase` |
+| Variadic type parameter pack                | `def print[*Ts: Writable]()`                     | `PascalCase` |
+| Value parameter                             | `def repeat[count: Int]()`                       | `snake_case` |
+| Origin parameter                            | `struct CStringSpan[origin: ImmOrigin]`          | `snake_case` |
+| Function or method                          | `def engage_hyperdrive()`                        | `snake_case` |
+| Field                                       | `var capacity: Int`                              | `snake_case` |
+| Argument                                    | `def engage_hyperdrive(warp_factor: Int)`        | `snake_case` |
+
+A `comptime` generator is a `comptime` declaration that takes parameters. A
+type generator produces a type, and a value generator produces a value.
 
 Although these are our style conventions, not all code currently adheres to it.
 Any newly added Mojo code, however, should adhere to the style conventions.
@@ -347,14 +355,14 @@ Choose the form by what the code does when the value is absent:
 
 - It uses a default: `opt.or_else(default)`.
 - It leaves the scope with `return`, `raise`, `continue`, `break`, or
-  `abort()`: `guard case .Some(x) = opt else:`. The binding `x` stays in
+  `abort()`: `guard case .some(x) = opt else:`. The binding `x` stays in
   scope after the statement, so the main path keeps its indentation.
-- It uses the payload only when it's present: `if case .Some(x) = opt:`.
-- Both cases do work and continue: `match opt:` with `.Some(x)` and `.None`
+- It uses the payload only when it's present: `if case .some(x) = opt:`.
+- Both cases do work and continue: `match opt:` with `.some(x)` and `.none`
   cases.
 
 When the value can't be absent, write
-`guard case .Some(x) = opt else: abort("<reason>")` so the code states the
+`guard case .some(x) = opt else: abort("<reason>")` so the code states the
 invariant where it relies on it.
 
 ```mojo
@@ -364,7 +372,7 @@ if not opt:
 use(opt.value())
 
 # 🟢 Prefer
-guard case .Some(x) = opt else:
+guard case .some(x) = opt else:
     return -1
 use(x)
 ```
@@ -372,6 +380,39 @@ use(x)
 ```mojo
 var n = opt.value() if opt else 0 # 🔴 Avoid
 var n = opt.or_else(0)            # 🟢 Preferred
+```
+
+### Errors
+
+#### ℹ️ Raise a typed error from a library API, not `Error`
+
+Declare every raising library API with the error type it raises, for example
+`raises ParseError`. A plain `raises` raises `Error`, which carries only a
+message. A caller can't tell one failure from another without parsing that
+message, and a test can only match on its text.
+
+A typed error lets a caller handle each failure by its type and fields, and
+lets a test check it with `assert_raises[T]()`, `assert_raises(error=...)` or
+`assert_raises(check=...)` (see [Testing](#testing)).
+
+Use plain `raises` only at the top level of a program, such as
+`def main() raises` and test functions.
+
+```mojo
+# 🔴 Avoid
+def parse_int(s: StringSlice) raises -> Int:
+    ...
+    raise Error(t"invalid digit at position {i}")
+
+# 🟢 Prefer
+@fieldwise_init
+struct ParseError(Copyable, Equatable, Writable):
+    var position: Int
+
+
+def parse_int(s: StringSlice) raises ParseError -> Int:
+    ...
+    raise ParseError(position=i)
 ```
 
 ### Import statements
@@ -425,6 +466,29 @@ def binary_search(items: List[Int], target: Int) -> Int:
 
     debug_assert(is_sorted, "`binary_search` requires sorted input")
     ...
+```
+
+### Unsafe code
+
+#### ℹ️ Explain `unsafe_` calls with a `# SAFETY:` comment
+
+A function or method whose name starts with `unsafe_`, such as
+`unsafe_assume_init()`, `unsafe_load()`, or `unsafe_bitcast()`, skips a check
+and relies on a precondition that the compiler can't verify. Each time you call
+one, write a `# SAFETY:` comment above the call that explains why the
+precondition holds at that call site. One comment can cover several consecutive
+calls when the same facts make all of them safe.
+
+State the facts that make the call safe, not what the function does. If you
+can't state them, use a safe API instead.
+
+```mojo
+# 🔴 Avoid
+self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+# 🟢 Prefer
+# SAFETY: Every field is an integer, so all-zero bytes are a valid value.
+self = MaybeUninit[Self].zeroed().unsafe_assume_init()
 ```
 
 ### Target-specific code
@@ -502,6 +566,47 @@ def test_sort() raises:
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
 ```
+
+#### ℹ️ Check the type of a raised error, not its message
+
+Test a raising API with the typed `assert_raises` overloads:
+
+- `assert_raises[T]()` passes only when the block raises an error of type `T`.
+  Use it when the type alone identifies the failure, as with `StopIteration`
+  or `DictKeyError[K]`.
+- `assert_raises(error=...)` also checks that the raised error equals an
+  expected value. Use it when the error type is `Equatable` and its fields
+  identify the failure.
+- `assert_raises(check=...)` also passes the raised error to a function that
+  returns whether it is the expected one. Use it when the error type isn't
+  `Equatable`, or when only some of its fields identify the failure.
+
+Avoid `assert_raises(contains=...)`. A message match breaks when someone
+rewords the message, and it passes when a different failure produces matching
+text. Avoid a bare `assert_raises()` for the same reason: it passes on any
+error, including one from an unrelated bug.
+
+```mojo
+# 🔴 Avoid
+with assert_raises(contains="DictKeyError"):
+    _ = d["missing"]
+
+# 🟢 Prefer
+with assert_raises[DictKeyError[String]]():
+    _ = d["missing"]
+```
+
+```mojo
+def test_parse_int_rejects_letters() raises:
+    # 🟢 Prefer: the error's fields identify the failure.
+    with assert_raises(error=ParseError(position=2)):
+        _ = parse_int("12x")
+```
+
+The typed overloads match the block's static error type, so they never match
+an `Error` from a plain `raises` function. When the API under test raises
+`Error`, give it a typed error (see [Errors](#errors)) instead of matching on
+its message.
 
 #### Performance tests and benchmarks
 

@@ -120,6 +120,16 @@ trait PluginHooks:
     targets of different kinds.
     """
 
+    # TODO(DRIV-154): Remove once such a target has a `DeviceTypeEncoder` for
+    # its own layout.
+    comptime encode_device_types_with_host_layout: Bool = False
+    """Whether a `DeviceTypeEncoder` encodes this target's arguments with the
+    host's data layout instead of the target's own.
+
+    A stopgap for a target whose layout differs from the host's, such as a
+    device with narrower pointers, that has no encoder for its own layout yet.
+    """
+
     # ===------------------------------------------------------------------=== #
     # Math & Algorithm Operations
     # ===------------------------------------------------------------------=== #
@@ -130,12 +140,12 @@ trait PluginHooks:
     """Elementwise override for the `std.math` function `op`.
 
     Consulted by `exp`, `exp2`, `log`, `log2`, `sqrt`, `rsqrt`, `recip`,
-    `sin`, `cos`, and `tanh` for floating-point inputs, before the stdlib
-    converts the input to another `dtype`, so the hook sees the caller's
-    `dtype`. Returning `None` for an `op`, `dtype`, and `width` keeps the
-    stdlib's own lowering for that case. The hook is not called when the
-    function is evaluated at compile time, because the compile-time
-    interpreter cannot run backend intrinsics.
+    `sin`, `cos`, and `tanh` for floating-point inputs, and by `round` for
+    every `dtype`, before the stdlib converts the input to another `dtype`, so
+    the hook sees the caller's `dtype`. Returning `None` for an `op`, `dtype`,
+    and `width` keeps the stdlib's own lowering for that case. The hook is not
+    called when the function is evaluated at compile time, because the
+    compile-time interpreter cannot run backend intrinsics.
 
     An implementation matches on `op` without a wildcard case, naming the
     functions it leaves to the stdlib, so that adding a function to
@@ -259,7 +269,7 @@ trait PluginHooks:
     # ===------------------------------------------------------------------=== #
 
     comptime has_generic_address_space: Bool = True
-    """Whether a `GENERIC` pointer can reach memory in every address space.
+    """Whether a `generic` pointer can reach memory in every address space.
 
     NVIDIA and AMD GPUs resolve a generic pointer's address space at run time.
     A target without a generic address space, such as Metal, cannot: a pointer
@@ -323,7 +333,7 @@ trait PluginHooks:
     """Target-specific named address-space lookup.
 
     Resolves an address-space *name* that has no built-in constant on
-    `AddressSpace` (the GPU spaces `GENERIC`/`GLOBAL`/`SHARED`/...) to its
+    `AddressSpace` (the GPU spaces `generic`/`global`/`shared`/...) to its
     target-specific value — for example an accelerator-specific scratchpad
     space. `AddressSpace.<NAME>` consults this hook for any such name; leaving it
     `None` (the default) makes the name a compile-time error. This keeps the
@@ -423,8 +433,8 @@ trait PluginHooks:
 
     @staticmethod
     def debug_assert_emit_fn[
-        O: Origin
-    ](message: Pointer[Byte, O], length: Int, loc: SourceLocation):
+        origin: Origin
+    ](message: Pointer[Byte, origin], length: Int, loc: SourceLocation):
         """Emits a failed assertion's message in the target's own format.
 
         GPU targets use it to add the failing block and thread ids, and
@@ -432,7 +442,7 @@ trait PluginHooks:
         `_printf` fallback.
 
         Parameters:
-            O: The origin of the message pointer.
+            origin: The origin of the message pointer.
 
         Args:
             message: Pointer to the nul-terminated message bytes.

@@ -49,34 +49,34 @@ def bulk_tile_kernel[
     comptime BR = type_of(tc).b_reg_type.length
     comptime CR = type_of(tc).c_reg_type.length
     # Padding exercises scalar-aligned groups with non-vector-aligned strides.
-    var a_storage = stack_allocation[.float16, address_space=.LOCAL](
+    var a_storage = stack_allocation[.float16, address_space=.local](
         row_major[MG, AR + 1]()
     )
     var a = TileTensor(
         a_storage.unsafe_ptr(),
         Layout(coord[MG, AR], coord[AR + 1, 1]),
     )
-    var b_storage = stack_allocation[.float16, address_space=.LOCAL](
+    var b_storage = stack_allocation[.float16, address_space=.local](
         row_major[NG, BR + 1]()
     )
     var b = TileTensor(
         b_storage.unsafe_ptr(),
         Layout(coord[NG, BR], coord[BR + 1, 1]),
     )
-    var c_storage = stack_allocation[.float32, address_space=.LOCAL](
+    var c_storage = stack_allocation[.float32, address_space=.local](
         row_major[MG * NG, CR + 1]()
     )
     var c = TileTensor(
         c_storage.unsafe_ptr(),
         Layout(coord[MG * NG, CR], coord[CR + 1, 1]),
     )
-    var a_tile = stack_allocation[.float16, address_space=.LOCAL](
+    var a_tile = stack_allocation[.float16, address_space=.local](
         row_major[IM, IK]()
     )
-    var b_tile = stack_allocation[.float16, address_space=.LOCAL](
+    var b_tile = stack_allocation[.float16, address_space=.local](
         row_major[IK, IN]()
     )
-    var c_tile = stack_allocation[.float32, address_space=.LOCAL](
+    var c_tile = stack_allocation[.float32, address_space=.local](
         row_major[IM, IN]()
     )
     comptime for m in range(MG):
@@ -105,7 +105,7 @@ def bulk_tile_kernel[
         tc.mma(a.vectorize[1, AR](), b.vectorize[1, BR](), c.vectorize[1, CR]())
     comptime for m in range(MG):
         comptime for n in range(NG):
-            var fragment = stack_allocation[.float32, address_space=.LOCAL](
+            var fragment = stack_allocation[.float32, address_space=.local](
                 row_major[1, CR]()
             )
             comptime for reg in range(CR):

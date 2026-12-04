@@ -216,13 +216,13 @@ def test_combine[
         dispatch_send_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * n_tokens_per_rank * msg_bytes))
         dispatch_recv_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * max_recv_num_tokens * msg_bytes))
         dispatch_recv_count_bufs_list.append(ctx.enqueue_create_buffer[.uint64](n_slots * n_experts))
-        ctx.enqueue_memset(dispatch_recv_count_bufs_list[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(dispatch_recv_count_bufs_list[i], UInt64.max_finite)
 
         # Combine buffers
         combine_send_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * max_recv_num_tokens * combine_msg_bytes))
         combine_recv_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * n_tokens_per_rank * top_k * combine_msg_bytes))
         combine_recv_count_bufs_list.append(ctx.enqueue_create_buffer[.uint64](n_slots * n_experts))
-        ctx.enqueue_memset(combine_recv_count_bufs_list[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(combine_recv_count_bufs_list[i], UInt64.max_finite)
 
         # Shared atomic counter
         atomic_counters_list.append(ctx.enqueue_create_buffer[.int32](
@@ -347,7 +347,7 @@ def test_combine[
     def get_atomic_counters(dev_idx: Int, slot_idx: Int, out result: EPLocalSyncCounters[n_experts]) raises {mut atomic_counters_list, imm}:
         return EPLocalSyncCounters[n_experts](atomic_counters_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * EPLocalSyncCounters[n_experts].total_size()))
 
-    comptime get_topk_ids_tensor_result_type = TileTensor[.int32, type_of(topk_ids_layout), ImmutAnyOrigin]
+    comptime get_topk_ids_tensor_result_type = TileTensor[.int32, type_of(topk_ids_layout), ImmAnyOrigin]
     @inline(.always)
     def get_topk_ids_tensor(dev_idx: Int, slot_idx: Int, out result: get_topk_ids_tensor_result_type) raises {imm}:
         return type_of(result)(
@@ -355,7 +355,7 @@ def test_combine[
             layout=topk_ids_layout
         )
 
-    comptime get_input_tokens_tensor_result_type = TileTensor[input_type, type_of(input_tokens_layout), ImmutAnyOrigin]
+    comptime get_input_tokens_tensor_result_type = TileTensor[input_type, type_of(input_tokens_layout), ImmAnyOrigin]
     @inline(.always)
     def get_input_tokens_tensor(dev_idx: Int, slot_idx: Int, out result: get_input_tokens_tensor_result_type) raises {imm}:
         return type_of(result)(
@@ -561,10 +561,10 @@ def test_combine[
         var ctx = list_of_ctx[dev_idx]
         ctx.enqueue_memset(atomic_counters_list[dev_idx], Int32(0))
         ctx.enqueue_memset(
-            dispatch_recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE
+            dispatch_recv_count_bufs_list[dev_idx], UInt64.max_finite
         )
         ctx.enqueue_memset(
-            combine_recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE
+            combine_recv_count_bufs_list[dev_idx], UInt64.max_finite
         )
 
     # Each device resets its own recv counts on its own stream, but peers

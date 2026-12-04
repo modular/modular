@@ -111,8 +111,8 @@ def all_to_all_test[
     )
     var in_ptrs = Array[_, ngpus](
         fill_with=lambda (i: Int) {ref} -> ImmPointer[
-            Scalar[dtype], ImmutAnyOrigin
-        ]: rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            Scalar[dtype], ImmAnyOrigin
+        ]: rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
             in_bufs[i].unsafe_ptr()
         )
     )

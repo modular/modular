@@ -108,6 +108,13 @@ class JSONSchemaFormat(BaseModel):
     """Prefix emitted before every XML open and close tag."""
     xml_require_paired_tags: bool = False
     """Require declared, paired XML member tags instead of variable keys."""
+    xml_python_literals: bool = False
+    """Let a top-level ``qwen_xml`` value also spell ``None``, ``True`` and
+    ``False`` where its schema admits the value and no string arm takes the
+    word, for templates that render values with ``| string``."""
+    xml_nullable_members_optional: bool = False
+    """Let an object omit a required member whose schema admits ``null``,
+    for templates that leave ``null`` arguments out of the call."""
     any_whitespace: bool = True
     """Allow any whitespace between JSON elements."""
     indent: Optional[int] = None

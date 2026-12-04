@@ -40,7 +40,7 @@ def block_reduce[
     op: def(Float32, Float32) thin -> Float32
 ](
     val: Float32,
-    shared_mem: MutPointer[Float32, _, address_space=.SHARED],
+    shared_mem: MutPointer[Float32, _, address_space=.shared],
 ) -> Float32:
     var tid = thread_idx.x
     var smem = shared_mem
@@ -73,10 +73,10 @@ def softmax_kernel(
     var D_ptr = D
     var P_ptr = P
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var temp_store_storage = Array[Float32, BLOCK_SIZE](uninitialized=True)
     var temp_store = temp_store_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var broadcast_slot_storage = Array[Float32, 1](uninitialized=True)
     var broadcast_slot = broadcast_slot_storage.unsafe_ptr()
 

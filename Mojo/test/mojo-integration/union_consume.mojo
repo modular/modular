@@ -261,9 +261,9 @@ def make_moveonly() -> Optional[MoveOnly]:
 
 def consume_optional_moveonly(var o: Optional[MoveOnly]):
     match o^:
-        case .Some(var x):
+        case .some(var x):
             _ = x^
-        case .None:
+        case .none:
             pass
     # CHECK-LABEL: == optional move-only
     print("== optional move-only")

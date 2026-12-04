@@ -31,7 +31,7 @@ def unsafe_stack_allocation[
     dtype: DType,
     /,
     alignment: Int = align_of[dtype](),
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ]() -> Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=address_space]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.
@@ -68,7 +68,7 @@ def unsafe_stack_allocation[
     /,
     name: Optional[StaticString] = None,
     alignment: Int = align_of[type](),
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ]() -> Pointer[type, MutUntrackedOrigin, address_space=address_space]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.
@@ -90,7 +90,7 @@ def unsafe_stack_allocation[
         comptime global_name = name.or_else("_global_alloc")
 
         comptime match address_space:
-            case .SHARED:
+            case .shared:
                 return {
                     _mlir_value = __mlir_op.`pop.global_alloc`[
                         name=_get_kgen_string[global_name](),
@@ -104,7 +104,7 @@ def unsafe_stack_allocation[
                         alignment=alignment.__mlir_index__(),
                     ]()
                 }
-            case .CONSTANT:
+            case .constant:
                 # No need to annotation this global_alloc because constants in
                 # GPU shared memory won't prevent llvm module splitting to
                 # happen since they are immutables.
@@ -124,7 +124,7 @@ def unsafe_stack_allocation[
             # MSTDL-797: The NVPTX backend requires that `alloca` instructions
             # may only have generic address spaces. When allocating LOCAL
             # memory, addrspacecast the resulting pointer.
-            case .LOCAL:
+            case .local:
                 var generic_ptr = __mlir_op.`pop.stack_allocation`[
                     count=count.__mlir_index__(),
                     _type=Pointer[type, MutUntrackedOrigin]._mlir_type,
@@ -142,7 +142,7 @@ def unsafe_stack_allocation[
             case _:
                 pass
 
-    elif case .Some(hook) = CurrentPlugin.stack_allocation_fn[address_space]:
+    elif case .some(hook) = CurrentPlugin.stack_allocation_fn[address_space]:
         return hook[count, type, name=name, alignment=alignment]()
 
     # Perform a stack allocation of the requested size, alignment, and type.
@@ -163,7 +163,7 @@ def stack_allocation[
     dtype: DType,
     /,
     alignment: Int = align_of[dtype](),
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ]() -> Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=address_space]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.
@@ -193,7 +193,7 @@ def stack_allocation[
     /,
     name: Optional[StaticString] = None,
     alignment: Int = align_of[type](),
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ]() -> Pointer[type, MutUntrackedOrigin, address_space=address_space]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.

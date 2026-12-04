@@ -120,7 +120,7 @@ def _filter_shift[sig_bits: Int, r: Int]() -> Int:
 @inline(.always)
 def _zero[
     o: MutOrigin
-](hist: MutPointer[UInt32, o, address_space=.SHARED], n: Int, tid: Int):
+](hist: MutPointer[UInt32, o, address_space=.shared], n: Int, tid: Int):
     """Zeroes the first `n` bins of `hist`; the caller barriers after."""
     var z = tid
     while z < n:
@@ -132,8 +132,8 @@ def _zero[
 def _split[
     ho: MutOrigin, co: MutOrigin
 ](
-    hist: MutPointer[UInt32, ho, address_space=.SHARED],
-    ctl: MutPointer[UInt32, co, address_space=.SHARED],
+    hist: MutPointer[UInt32, ho, address_space=.shared],
+    ctl: MutPointer[UInt32, co, address_space=.shared],
     n: Int,
     need: Int,
     tid: Int,
@@ -177,9 +177,9 @@ def _round[
     co: MutOrigin,
     ko: MutOrigin,
 ](
-    hist: MutPointer[UInt32, ho, address_space=.SHARED],
-    ctl: MutPointer[UInt32, co, address_space=.SHARED],
-    keys: MutPointer[UInt64, ko, address_space=.SHARED],
+    hist: MutPointer[UInt32, ho, address_space=.shared],
+    ctl: MutPointer[UInt32, co, address_space=.shared],
+    keys: MutPointer[UInt64, ko, address_space=.shared],
     n_keys: Int,
     need: Int,
     mask: UInt64,
@@ -219,9 +219,9 @@ def _keep_pass[
     strict: Bool,
     by_phi: Bool,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
-    keys: MutPointer[UInt64, ko, address_space=.SHARED],
-    ctl: MutPointer[UInt32, co, address_space=.SHARED],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    keys: MutPointer[UInt64, ko, address_space=.shared],
+    ctl: MutPointer[UInt32, co, address_space=.shared],
     row: Int,
     count: Int,
     bound: UInt32,
@@ -301,9 +301,9 @@ def _plateau_ties[
     //,
     poison: Int,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
-    ctl: MutPointer[UInt32, co, address_space=.SHARED],
+    ctl: MutPointer[UInt32, co, address_space=.shared],
     row: Int,
     count: Int,
     bound: UInt32,
@@ -351,9 +351,9 @@ def _plateau_ties[
 def _filtered_select[
     in_dtype: DType, S: TopkSink, so: MutOrigin, //, sig_bits: Int, poison: Int
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
-    smem: MutPointer[UInt32, so, address_space=.SHARED],
+    smem: MutPointer[UInt32, so, address_space=.shared],
     N: Int,
     K: Int,
     count: Int,
@@ -389,7 +389,7 @@ def _filtered_select[
     # [0] split bin, [1] keys strictly above it, [2] keys in it, [3] kept-key
     # cursor, [4] output cursor, [5] tie-list cursor, [6] threshold column,
     # [7] ties taken per step.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var ctl_storage = Array[UInt32, 8](uninitialized=True)
     var ctl = ctl_storage.unsafe_ptr()
 
@@ -611,13 +611,13 @@ def filtered_topk_block[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     poison: Int = 0,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int,
     K: Int,
     row_bounds: RB,
     fallback: MutPointer[UInt8, MutAnyOrigin],
-    smem: MutPointer[UInt32, so, address_space=.SHARED],
+    smem: MutPointer[UInt32, so, address_space=.shared],
     row: Int,
     tid: Int,
 ):
@@ -665,7 +665,7 @@ def filtered_topk_block[
 def _filtered_topk_kernel[
     in_dtype: DType, RB: RowBound, poison: Int
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int32,
     K: Int32,
@@ -683,7 +683,7 @@ def _filtered_topk_kernel[
             row_bounds,
             fallback,
             external_memory[
-                UInt32, address_space=.SHARED, alignment=align_of[UInt64]()
+                UInt32, address_space=.shared, alignment=align_of[UInt64]()
             ](),
             Int(block_idx.x),
             Int(thread_idx.x),
@@ -694,12 +694,12 @@ def _filtered_topk_kernel[
 def _fallback_topk_kernel[
     in_dtype: DType, RB: RowBound
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
-    fallback: ImmPointer[UInt8, ImmutAnyOrigin],
+    fallback: ImmPointer[UInt8, ImmAnyOrigin],
 ):
     """The full select over the rows the filtered launch flagged; every other
     row's block exits at once."""
@@ -720,7 +720,7 @@ def filtered_topk_launch[
     in_dtype: DType, RB: RowBound, //, poison: Int = 0
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int,
     K: Int,
@@ -786,7 +786,7 @@ def filtered_topk_block_split[
     in_dtype: DType, RB: RowBound, //
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
     N: Int,
     K: Int,
@@ -849,7 +849,7 @@ struct FilteredTopk(IndexerTopk):
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
         out_idxs: MutPointer[Int32, MutAnyOrigin],
         n: Int,
         k: Int,

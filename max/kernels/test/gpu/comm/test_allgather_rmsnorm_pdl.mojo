@@ -298,7 +298,7 @@ def _run_chain[
         ctxs[i].synchronize()
 
     comptime ShardType = TileTensor[
-        T, type_of(row_major(Coord(Index(0, COLS)))), ImmutAnyOrigin
+        T, type_of(row_major(Coord(Index(0, COLS)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -307,11 +307,11 @@ def _run_chain[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        T, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        T, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
     var in_shards = Array[_, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[T], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[T], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(config.rank_units(i), COLS))),
@@ -361,7 +361,7 @@ def _run_chain[
                 row_major(Coord(Index(num_rows, COLS))),
             )
             var gamma_view = GammaType(
-                rebind[ImmPointer[Scalar[T], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[T], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 row_major(Coord(Index(COLS))),

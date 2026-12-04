@@ -362,7 +362,17 @@ class DSparkMistralLarge4Proposer(TensorAdapter):
         # holds the same block, so rank 0's copy is the block. Its shape is
         # already request-major -- the block's own depth is the trailing axis --
         # so the row count only needs naming as the driver's sequence count.
-        return tokens[0].reshape([batch.num_draft_seqs, self.block_size])
+        #
+        # The chain drafts in int32, because the Markov gather indexes with the
+        # token, but the engine's draft-token slot -- and the overlap feed that
+        # stages it -- are int64. The head is where a block leaves the drafter,
+        # so it is where the exported dtype is chosen; the steps above keep the
+        # narrow tokens they need.
+        return (
+            tokens[0]
+            .reshape([batch.num_draft_seqs, self.block_size])
+            .cast(DType.int64)
+        )
 
     def _write_context(
         self,

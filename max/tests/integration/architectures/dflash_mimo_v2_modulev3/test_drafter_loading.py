@@ -29,11 +29,11 @@ import pytest
 from max import functional as F
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.pipelines.architectures.dflash_mimo_v2_modulev3 import DFlashMiMoV2
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.context_writer import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash import DFlashMiMoV2
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.context_writer import (
     DFlashContextWriter,
 )
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.model_config import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.model_config import (
     DFlashMiMoV2Config,
 )
 from max.tensor import Tensor, default_device, default_dtype

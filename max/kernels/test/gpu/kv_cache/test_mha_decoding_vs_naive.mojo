@@ -178,7 +178,7 @@ def test_decode_kv_cache[
 
     # Build continuous collection
     comptime Collection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
     var kv_continuous = Collection(
         kv_block_continuous.device_tensor().as_unsafe_any_origin(),

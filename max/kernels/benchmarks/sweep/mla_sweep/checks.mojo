@@ -30,8 +30,8 @@ comptime _SUMS = 6
 
 
 def _agreement_kernel(
-    reference: Pointer[BFloat16, ImmutAnyOrigin],
-    candidate: Pointer[BFloat16, ImmutAnyOrigin],
+    reference: Pointer[BFloat16, ImmAnyOrigin],
+    candidate: Pointer[BFloat16, ImmAnyOrigin],
     n: Int64,
     partials: Pointer[Float64, MutAnyOrigin],
 ):
@@ -124,7 +124,7 @@ def agreement(
     var denom = sqrt(sums[1] * sums[2])
     return Agreement(
         sums[0] / denom if denom > 0 else 0.0,
-        sums[4] / sums[3] if sums[3] > 0 else Float64.MAX,
+        sums[4] / sums[3] if sums[3] > 0 else Float64.max,
         Int(sums[5]),
     )
 

@@ -20,14 +20,14 @@ def bad_decorator_arguments():
     @__address_space  # expected-error {{@__address_space takes a single positional 'AddressSpace' argument}}
     var a: Int = 0
 
-    @__address_space(.SHARED, .LOCAL)  # expected-error {{@__address_space takes a single positional 'AddressSpace' argument}}
+    @__address_space(.shared, .local)  # expected-error {{@__address_space takes a single positional 'AddressSpace' argument}}
     var b: Int = 0
 
-    @__address_space(space=.SHARED)  # expected-error {{@__address_space takes a single positional 'AddressSpace' argument}}
+    @__address_space(space=.shared)  # expected-error {{@__address_space takes a single positional 'AddressSpace' argument}}
     var c: Int = 0
 
-    @__address_space(.SHARED)
-    @__address_space(.LOCAL)  # expected-error {{@__address_space is specified more than once; remove the duplicate}}
+    @__address_space(.shared)
+    @__address_space(.local)  # expected-error {{@__address_space is specified more than once; remove the duplicate}}
     var d: Int = 0
 
 
@@ -37,18 +37,18 @@ def not_an_address_space():
 
 
 def unsupported_statement_shape():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a, b = 1, 2  # expected-error {{@__address_space only applies to a 'var' that declares a single name}}
 
 
 def other_decorators():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     @not_good
     var a: Int = 0  # expected-error {{'var' statement in function body does not support decorators; remove the decorator}}
 
 
 struct HasField:
-    @__address_space(.SHARED)  # expected-error {{struct fields can't have an address space; put @__address_space on the 'var' that holds the struct}}
+    @__address_space(.shared)  # expected-error {{struct fields can't have an address space; put @__address_space on the 'var' that holds the struct}}
     var x: Int
 
 
@@ -56,14 +56,14 @@ def use_field(h: HasField):
     pass
 
 
-@__address_space(.SHARED)  # expected-error {{@__address_space only applies to a 'var' in a function body}}
+@__address_space(.shared)  # expected-error {{@__address_space only applies to a 'var' in a function body}}
 def decorated_function():
-    @__address_space(.SHARED)  # expected-error {{@__address_space only applies to a 'var' in a function body}}
+    @__address_space(.shared)  # expected-error {{@__address_space only applies to a 'var' in a function body}}
     def nested():
         pass
 
 
-@__address_space(.SHARED)  # expected-error {{@__address_space only applies to a 'var' in a function body}}
+@__address_space(.shared)  # expected-error {{@__address_space only applies to a 'var' in a function body}}
 struct DecoratedStruct:
     var x: Int
 
@@ -75,15 +75,15 @@ def use_decorated_struct(s: DecoratedStruct):
 struct SharedOnly:
     var x: Int
 
-    # expected-note @below {{function declared here}}
-    def __init__(out[AddressSpace.SHARED] self):
+    # expected-note @below @times(4) {{function declared here}}
+    def __init__(out[AddressSpace.shared] self):
         self.x = 0
 
 
 def wrong_address_space_for_initializer[addr_space: AddressSpace]():
     var a = SharedOnly()  # expected-error {{invalid initialization: cannot initialize a value in address space '0' with an initializer for address space '2'}}
 
-    @__address_space(.LOCAL)
+    @__address_space(.local)
     var b = SharedOnly()  # expected-error {{invalid initialization: cannot initialize a value in address space '4' with an initializer for address space '2'}}
 
     @__address_space(addr_space)
@@ -98,7 +98,7 @@ def match_on_constructed_subject():
 
 
 def match_copies_out_of_shared():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = SharedOnly()
     match s:
         case var y:  # expected-error {{value of type 'SharedOnly' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'}}
@@ -116,7 +116,7 @@ struct CopyableAnywhere(ImplicitlyCopyable):
 
 
 def implicit_copy_out_of_shared():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = CopyableAnywhere()
     match s:
         case var y:  # expected-error {{non-implicitly trivially copyable value cannot be copied from a non-default address space}}
@@ -126,13 +126,13 @@ def implicit_copy_out_of_shared():
     _ = z.x
 
 
-# expected-note @below {{function declared here}}
-def takes_local(ref[_, AddressSpace.LOCAL] x: CopyableAnywhere):
+# expected-note @below @times(2) {{function declared here}}
+def takes_local(ref[_, AddressSpace.local] x: CopyableAnywhere):
     pass
 
 
 def wrong_address_space_for_argument[addr_space: AddressSpace]():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = CopyableAnywhere()
     # expected-error @below {{invalid call to 'takes_local': value passed to 'x' cannot be converted from 'CopyableAnywhere' to ref 'CopyableAnywhere'}}
     # expected-note @below {{operand address space '2' doesn't match expected address space '4'}}
@@ -157,32 +157,32 @@ struct LinearOnly(Deinitable where False else "LinearOnly must be consumed"):
 
 
 def non_trivial_deinit_in_address_space():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a: HasDeinit  # expected-error {{variable 'a' in address space '2' must have a trivially deinitable type, not 'HasDeinit'}}
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var b: Int
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var c: LinearOnly  # expected-error {{variable 'c' in address space '2' must have a trivially deinitable type, not 'LinearOnly'}}
 
     var d: HasDeinit
 
 
 def generic_type_needs_where_clause[T: Deinitable]():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a: T  # expected-error {{variable 'a' in address space '2' must have a trivially deinitable type; add 'where IsTriviallyDeinitable[T]'}}
 
 
 def generic_any_type_needs_where_clause[T: AnyType]():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a: T  # expected-error {{variable 'a' in address space '2' must have a trivially deinitable type; add 'where IsTriviallyDeinitable[T]'}}
 
 
 def generic_type_with_where_clause[
     T: Deinitable
 ]() where IsTriviallyDeinitable[T]:
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a: T
 
 
@@ -206,7 +206,7 @@ struct GlobalOnly(TrivialRegisterPassable):
     # expected-note @below {{cannot prove constraint for candidate}}
     def get[
         AS: AddressSpace
-    ](ref[_, AS] self) -> Int where AS == AddressSpace.GLOBAL:  # expected-note {{constraint declared here needs evidence for '(addr_space == AddressSpace.GLOBAL)'}}
+    ](ref[_, AS] self) -> Int where AS == AddressSpace.global:  # expected-note {{constraint declared here needs evidence for '(addr_space == AddressSpace.global)'}}
         return 1
 
 

@@ -56,7 +56,7 @@ struct Parameterized[p1: Int](Movable where False):
     def __init__(out self):
         pass
 
-    # expected-note @+1 {{function declared here}}
+    # expected-note @+1 @times(2) {{function declared here}}
     def method[B: Int](self, other: Parameterized[Self.p1 + B]):
         pass
 
@@ -268,7 +268,7 @@ struct DefaultParams[a: Int, b: Int = 7, msg: Int](Movable where False):
 
 
 @fieldwise_init
-struct DefaultParams2[a: Int, b: Int = 7](Movable where False):  # expected-note {{declared here}}
+struct DefaultParams2[a: Int, b: Int = 7](Movable where False):  # expected-note @times(2) {{declared here}}
     pass
 
 
@@ -288,7 +288,7 @@ def missing_bound_param():
 
 
 
-# expected-note @below {{declared here}}
+# expected-note @below @times(3) {{declared here}}
 def has_pos_only[a: Int, b: Int, /, c: Int = 9]():
     pass
 
@@ -318,7 +318,7 @@ def indirect_callable_pos_only[
 
 
 
-# expected-note @+2 {{declared here}}
+# expected-note @+2 @times(3) {{declared here}}
 @fieldwise_init
 struct KwParamStruct[a: Int, b: Int = 0](Movable where False):
     pass
@@ -358,7 +358,7 @@ def test_struct_kw_params3():
 
 
 
-# expected-note @+3 {{declared here}}
+# expected-note @+3 @times(4) {{declared here}}
 # expected-note @+2 {{def __init__(out self)    # note - generated function}}
 @fieldwise_init
 struct PosOnlyStruct[a: Int, b: Int, /, c: Int = 9](Movable where False):
@@ -443,7 +443,7 @@ struct MemParamType[p: Int](Movable where False):
     pass
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(3) {{function declared here}}
 def autoparams[a: Int](x: ParamType):
     pass
 
@@ -457,12 +457,12 @@ def autoparams_mem(x: MemParamType):
 def autoparams_variadic(*x: MemParamType):
     pass
 
-# expected-note @below {{'InferredParam' declared here}}
+# expected-note @below @times(2) {{'InferredParam' declared here}}
 struct InferredParam[p: Int, //, T: TrivialRegisterPassable, use: ParamType[p]](Movable where False):
     pass
 
 
-# expected-note @below {{declared here}}
+# expected-note @below @times(2) {{declared here}}
 struct MultiInferred[p: Int, q: Int, //, uP: ParamType[p], uQ: ParamType[q]](Movable where False):
     pass
 
@@ -554,7 +554,7 @@ def dont_miss_inference_conflict(b: SimpleSIMD[40, 1]):
     # expected-error @below {{no matching function in initialization}}
     var x = SimpleSIMD[50, 4](b)
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(12) {{function declared here}}
 def takes4(x: HasSize[4]): pass
 def get_int[A: Int]() -> Int: pass
 def get_int2[Type: AnyType, //](a: Type) -> Int: pass

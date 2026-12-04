@@ -86,9 +86,11 @@ def top_k() raises:
 
 def matmul() raises:
     print("Running matmul benchmark...")
-    comptime M = 1028
-    comptime K = 1028
-    comptime N = 1028
+    # The tiled kernels don't handle partial tiles, so each size is a
+    # multiple of every kernel's tile size.
+    comptime M = 1024
+    comptime K = 1024
+    comptime N = 1024
 
     comptime dtype = DType.float32
 
@@ -142,11 +144,26 @@ def matmul() raises:
         bench_matmul_kernel["block_tiled"]()
         bench_matmul_kernel["block_tiled_vectorized"]()
 
-        comptime if not target.is_apple_gpu():
+        comptime if _supports_tensor_cores(target):
             bench_matmul_kernel["tensor_core"]()
 
     bench.config.verbose_metric_names = False
     print(bench)
+
+
+def _is_amd_cdna(target: type_of(default_accelerator())) -> Bool:
+    # The same list as `_is_amd_cdna()` in `std.sys.info`. RDNA GPUs have no
+    # MFMA instructions, so TensorCore's loads and `mma()` don't compile there.
+    return (
+        target.is_amd_gpu["gfx90a"]()
+        or target.is_amd_gpu["gfx942"]()
+        or target.is_amd_gpu["gfx950"]()
+        or target.is_amd_gpu["gfx1250"]()
+    )
+
+
+def _supports_tensor_cores(target: type_of(default_accelerator())) -> Bool:
+    return target.is_nvidia_gpu() or _is_amd_cdna(target)
 
 
 def tensor_core_mma() raises:
@@ -172,7 +189,7 @@ def tensor_core_mma() raises:
         bench.config.num_repetitions = 1
 
     # TODO: Add NVIDIA GPU support
-    comptime if default_accelerator().is_amd_gpu():
+    comptime if _is_amd_cdna(default_accelerator()):
         var gpu_ctx = DeviceContext()
         var a_dev_buf = random_buffer[dtype](gpu_ctx, M * K)
         var b_dev_buf = random_buffer[dtype](gpu_ctx, K * N)

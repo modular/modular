@@ -18,14 +18,28 @@ from collections import OrderedDict
 
 import pytest
 from max.dtype import DType
-from max.graph import BufferType, DeviceRef, Graph, TensorType
+from max.graph import (
+    BufferType,
+    DeviceRef,
+    DimLike,
+    Graph,
+    StaticDim,
+    SymbolicDim,
+    TensorType,
+)
 from max.nn.kv_cache import MHAKVCacheParams
+from max.pipelines.speculative.ragged_token_merger import RaggedTokenMerger
 from max.pipelines.speculative.spec_input_types import (
     SpecDecodeInputTypeSpec,
     build_spec_decode_input_types,
     declared_spec_decode_inputs,
     decode_spec_decode_input_values,
     spec_decode_input_tree,
+)
+from max.pipelines.speculative.unified_graph_ops import (
+    broadcast_per_device,
+    merge_tokens_and_host_offsets,
+    shift_corrected_tokens,
 )
 
 CPU = DeviceRef.CPU()
@@ -141,4 +155,88 @@ def test_named_trailing_inputs_preserve_same_shaped_value_order() -> None:
         assert tuple(context) == ("z_first", "a_second")
         assert context["z_first"] is first
         assert context["a_second"] is second
+        graph.output()
+
+
+def test_a_host_token_domain_declares_tokens_and_sampling_on_the_host() -> None:
+    gpu = DeviceRef.GPU(0)
+    kv = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=64,
+        num_layers=2,
+        devices=[gpu],
+        n_kv_heads=8,
+    )
+    for host, want in ((False, gpu), (True, CPU)):
+        spec = SpecDecodeInputTypeSpec(
+            devices=[gpu], distributed=False, host_token_domain=host
+        )
+        declared = declared_spec_decode_inputs(spec, kv_params=kv)
+        for field in (declared.tokens, declared.draft_tokens, declared.seed):
+            assert field.device == want, (host, field)
+        assert declared.input_row_offsets.device == gpu
+
+
+def test_host_tokens_merge_to_device_offsets_that_broadcast() -> None:
+    gpus = [DeviceRef.GPU(i) for i in range(2)]
+    spec = SpecDecodeInputTypeSpec(
+        devices=gpus, distributed=True, host_token_domain=True
+    )
+    kv = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=64,
+        num_layers=2,
+        devices=gpus,
+        n_kv_heads=8,
+    )
+    types = build_spec_decode_input_types(spec, kv_params=kv)
+    with Graph("host_token_merge", input_types=types) as graph:
+        named = decode_spec_decode_input_values(
+            graph.inputs, spec, kv_params=kv
+        )
+        assert named.tokens.device == CPU
+        _, merged_offsets, _ = merge_tokens_and_host_offsets(
+            RaggedTokenMerger(gpus[0]),
+            named.tokens,
+            named.input_row_offsets,
+            named.draft_tokens,
+            named.host_input_row_offsets,
+        )
+        assert merged_offsets.device == gpus[0]
+        per_dev = broadcast_per_device(
+            merged_offsets, named.signal_buffers, len(gpus)
+        )
+        assert [v.device for v in per_dev] == gpus
+        graph.output()
+
+
+@pytest.mark.parametrize(
+    "dims, want",
+    [
+        ((5, 3, 2, 3), StaticDim(11)),
+        (
+            ("total_seq_len", "input_row_offsets_len", "batch_size", "steps"),
+            SymbolicDim("merged_seq_len"),
+        ),
+    ],
+)
+def test_only_a_symbolic_merge_names_its_length(
+    dims: tuple[DimLike, DimLike, DimLike, DimLike], want: DimLike
+) -> None:
+    tokens, offsets, rows, steps = dims
+    types = [
+        TensorType(DType.int64, [tokens], device=CPU),
+        TensorType(DType.uint32, [offsets], device=CPU),
+        TensorType(DType.int64, [rows, steps], device=CPU),
+        TensorType(DType.int64, [rows, 1], device=CPU),
+    ]
+    merger = RaggedTokenMerger(CPU)
+    with Graph("pinned_merge", input_types=types) as graph:
+        toks, offs, drafts, bonus = (v.tensor for v in graph.inputs)
+        merged, _, _ = merge_tokens_and_host_offsets(
+            merger, toks, offs, drafts, None
+        )
+        shifted = shift_corrected_tokens(merger, toks, offs, drafts, bonus)
+        assert merged.shape[0] == want
+        assert shifted.shape[0] == want
         graph.output()

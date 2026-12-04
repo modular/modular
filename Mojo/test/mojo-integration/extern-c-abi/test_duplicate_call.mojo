@@ -17,11 +17,6 @@
 # same `pop.external_call`, and the lowering pass must treat identical calls as
 # matching the already-declared LLVM function.
 #
-# Scenarios covered:
-#   - sret + byval MEMORY-class struct (Struct17/31/33 on x86-64)
-#   - two-register coerced struct (Struct12, Struct16)
-#   - single-register coerced small struct (Struct4)
-#
 # RUN: mkdir -p %t.dir
 # RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_duplicate_call
 # RUN: %t.dir/test_duplicate_call | FileCheck %s

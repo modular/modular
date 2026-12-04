@@ -57,7 +57,7 @@ def _get_fft_workarea(
     )
 
     var lookup = _get_global_or_null(fft_buffer_key)
-    if case .Some(lookup) = lookup:
+    if case .some(lookup) = lookup:
         # we found the allocated device buffer
         return lookup
 
@@ -88,7 +88,7 @@ def _get_fft_plan[
     )
 
     var lookup = _get_global_or_null(cached_plan_key)
-    if case .Some(lookup) = lookup:
+    if case .some(lookup) = lookup:
         # We found the plan in the cache, so just return it
         return cufftHandle(Int(lookup))
 
@@ -140,8 +140,8 @@ def _irfft[
     input_type: DType,
     output_type: DType,
 ](
-    input: TileTensor[input_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[input_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     n: Int,
     buffer_size_mb: Int,
     ctx: DeviceContext,
@@ -304,8 +304,8 @@ def irfft[
     input_type: DType,
     output_type: DType,
 ](
-    input: TileTensor[input_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[input_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     n: Int,
     buffer_size_mb: Int,
     ctx: DeviceContext,

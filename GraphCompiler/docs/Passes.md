@@ -108,9 +108,8 @@ the kernel during lowering. Custom ops can target these using
 `mo.custom [symbol = "MyOp"]` (see <ExtensibilityUserGuide.md>).
 
 The analysis parses Mojo packages/bytecode into MLIR, walks every
-function/struct, and builds multiple lookup tables with registered kernels,
-execute/shape/view functions, opaque-type map. By default, the main two
-components are loaded:
+function/struct, and builds lookup tables of the registered kernels and their
+execute/shape/view functions. By default, the main two components are loaded:
 
 - MOGGKernelAPI - a registry of hand‑fused/high‑level kernels and helpers.
   Normally, accessed via `mo.custom` and targeted in the PatternFusion pass.
@@ -1216,11 +1215,11 @@ explicit module loading and indexing.
 This is the final lowering step that turns the EmitMojo/JIT artifacts into
 runtime MGP ops. It runs immediately after JitCompileKernels. After the pass,
 all the symbolic information (e.g., kernel names, blob resources) accessed by
-`mogg` ops is finalized into `mgp` runtime ops with index-based access.
-Tracks module/kernel indices per load, rewrites executes in both init and
-execute blocks (finding the correct `!mgp.context`), replaces the module-load
-placeholder chain, removes `mogg.to_mgp_from_opaque` in execute, and fixes
-isolated-from-above bindings. Module loads are forced to CPU.
+`mogg` ops is finalized into `mgp` runtime ops with index-based access. Tracks
+module/kernel indices per load, rewrites executes in both init and execute
+blocks (finding the correct `!mgp.context`), replaces the module-load
+placeholder chain, and fixes isolated-from-above bindings. Module loads are
+forced to CPU.
 
 Source:
 <https://github.com/modularml/modular/blob/b71cbf8b216acc98960181ebedcd1a1a627b2288/GraphCompiler/lib/GraphCompiler/MOGGDialect/Transforms/LowerCompiledRoutines.cpp>

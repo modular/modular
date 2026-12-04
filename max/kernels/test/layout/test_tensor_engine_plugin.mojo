@@ -62,10 +62,10 @@ comptime _target[arch: StaticString] = TargetAccelerator.from_arch[
 # LOCAL. An accelerator is most likely to want a distinct engine across exactly
 # this split, so all three are pinned rather than just the default.
 comptime _SPACES = [
-    AddressSpace.GENERIC,
-    AddressSpace.GLOBAL,
-    AddressSpace.SHARED,
-    AddressSpace.LOCAL,
+    AddressSpace.generic,
+    AddressSpace.global,
+    AddressSpace.shared,
+    AddressSpace.local,
 ]
 
 
@@ -78,17 +78,17 @@ def test_current_target_resolves_to_default_engine() raises:
         CurrentLayoutPlugin == DefaultLayoutPlugin
     ), "the host build should select DefaultLayoutPlugin"
     comptime assert (
-        CurrentTensorEngine[_LAYOUT, AddressSpace.GENERIC] == _DEFAULT
+        CurrentTensorEngine[_LAYOUT, AddressSpace.generic] == _DEFAULT
     ), (
         "the default build must resolve to DefaultEngine; an arm has changed"
         " what every unannotated tile is backed by"
     )
     assert_equal(
-        CurrentTensorEngine[_LAYOUT, AddressSpace.GENERIC]._BASE_TYPE_NAME,
+        CurrentTensorEngine[_LAYOUT, AddressSpace.generic]._BASE_TYPE_NAME,
         "DefaultEngine",
     )
     assert_equal(
-        CurrentTensorEngine[_LAYOUT, AddressSpace.GENERIC].element_size, 1
+        CurrentTensorEngine[_LAYOUT, AddressSpace.generic].element_size, 1
     )
 
 

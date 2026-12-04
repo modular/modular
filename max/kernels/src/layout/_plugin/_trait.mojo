@@ -40,7 +40,7 @@ trait LayoutPluginHooks(Plugin):
 
     # TODO(GPUA-172): Delete once a backend's plugin defines what the built-in
     # address space names mean on it.
-    comptime global_address_space: AddressSpace = AddressSpace.GENERIC
+    comptime global_address_space: AddressSpace = AddressSpace.generic
     """The address space a kernel sees device global memory in."""
 
 

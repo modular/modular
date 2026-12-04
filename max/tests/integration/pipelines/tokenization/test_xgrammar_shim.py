@@ -3697,7 +3697,13 @@ def test_xml_root_declared_key_excluded_from_additional_branch() -> None:
 
 
 _XmlStyle = Literal[
-    "qwen_xml", "minimax_xml", "deepseek_xml", "glm_xml", "minimax_m3_xml"
+    "qwen_xml",
+    "minimax_xml",
+    "deepseek_xml",
+    "deepseek_v41_xml",
+    "glm_xml",
+    "hy_v4_xml",
+    "minimax_m3_xml",
 ]
 _M3_PREFIX = "]<]minimax[>["
 
@@ -4153,12 +4159,14 @@ def _compile_m3_xml_policy(
 @pytest.mark.parametrize("strict_mode", [False, True])
 @pytest.mark.parametrize("reject_unsupported", [False, True])
 @pytest.mark.parametrize("min_properties", [0, 1])
-def test_m3_variable_keys_require_an_explicit_paired_tag_policy(
+def test_m3_root_variable_keys_hold_under_either_tag_policy(
     paired: bool | None,
     strict_mode: bool,
     reject_unsupported: bool,
     min_properties: int,
 ) -> None:
+    # The root's members have no enclosing tag to hold them as a JSON leaf, so
+    # the paired-tag policy keeps its variable keys too (AGENT-920).
     schema = {
         "type": "object",
         "properties": {},
@@ -4167,17 +4175,6 @@ def test_m3_variable_keys_require_an_explicit_paired_tag_policy(
         "minProperties": min_properties,
         "maxProperties": 1,
     }
-    if paired and min_properties:
-        with pytest.raises(
-            Exception, match="variable keys whose tags cannot be paired"
-        ):
-            _compile_m3_xml_policy(
-                schema,
-                paired,
-                strict_mode=strict_mode,
-                reject_unsupported=reject_unsupported,
-            )
-        return
     compiled = _compile_m3_xml_policy(
         schema,
         paired,
@@ -4185,10 +4182,27 @@ def test_m3_variable_keys_require_an_explicit_paired_tag_policy(
         reject_unsupported=reject_unsupported,
     )
     assert _accepts(compiled, "") == (min_properties == 0)
-    assert _accepts(compiled, _m3_state("42")) == (not paired)
+    assert _accepts(compiled, _m3_state("42"))
     assert not _accepts(compiled, _m3_state("wrong"))
     assert not _accepts(compiled, _m3_state("42") * 2)
     assert not _accepts(compiled, f"{_M3_PREFIX}<other>42{_M3_PREFIX}</other>")
+    # Below the root, a paired object holds variable keys only as a JSON leaf.
+    nested = {
+        "type": "object",
+        "properties": {"m": schema},
+        "required": ["m"],
+        "additionalProperties": False,
+    }
+    if paired and min_properties:
+        with pytest.raises(
+            Exception, match="variable keys whose tags cannot be paired"
+        ):
+            _compile_m3_xml_policy(
+                nested,
+                paired,
+                strict_mode=strict_mode,
+                reject_unsupported=reject_unsupported,
+            )
 
 
 @pytest.mark.parametrize(
@@ -4228,6 +4242,242 @@ def test_m3_root_min_properties_keeps_undeclared_keys(
         _compile_m3_xml_policy(
             nested, True, reject_unsupported=reject_unsupported
         )
+
+
+@pytest.mark.parametrize("paired", [None, False, True])
+def test_m3_any_key_object_takes_any_tag_name(paired: bool | None) -> None:
+    # MiniMax-M3 spells a key as its member tag, so an object of undeclared
+    # keys takes any name its template writes, not only identifiers
+    # (AGENT-921). A tag delimiter or leading whitespace stays refused.
+    compiled = _compile_m3_xml_policy({"type": "object"}, paired)
+
+    def member(key: str) -> str:
+        return f"{_M3_PREFIX}<{key}>x{_M3_PREFIX}</{key}>"
+
+    for key in ("備考", "Offset (°C)", "メール通知", "some_key"):
+        assert _accepts(compiled, member(key)), key
+    # A tag that starts as the invoke head reads as the next call.
+    for key in ("a/b", " lead", "\u3000", "", 'invoke name="f"'):
+        assert not _accepts(compiled, member(key)), key
+    # False-schema properties stay out of the variable keys.
+    forbidding = _compile_m3_xml_policy(
+        {
+            "type": "object",
+            "properties": {"備考": False},
+            "additionalProperties": True,
+        },
+        paired,
+    )
+    assert _accepts(forbidding, member("備考2"))
+    assert not _accepts(forbidding, member("備考"))
+
+
+def _key_member(style: str, key: str, value: str) -> str:
+    # One string member as each flat XML style's template writes it.
+    bar = "\uff5c"
+    if style == "minimax_xml":
+        return f'<parameter name="{key}">{value}</parameter>'
+    if style == "glm_xml":
+        return f"<arg_key>{key}</arg_key><arg_value>{value}</arg_value>"
+    if style == "hy_v4_xml":
+        return (
+            f"<arg_key:opensource>{key}</arg_key:opensource>"
+            f"<arg_value:opensource>{value}</arg_value:opensource>"
+        )
+    if style == "deepseek_xml":
+        return (
+            f'<{bar}DSML{bar}parameter name="{key}" string="true">'
+            f"{value}</{bar}DSML{bar}parameter>"
+        )
+    if style == "deepseek_v41_xml":
+        return (
+            f'<{bar}DSML{bar} parameter name="{key}" string="true">'
+            f"{value}</{bar}DSML{bar} parameter>\n"
+        )
+    return f"<parameter={key}>\n{value}\n</parameter>\n"
+
+
+_KEY_STYLES: list[_XmlStyle] = [
+    "qwen_xml",
+    "glm_xml",
+    "hy_v4_xml",
+    "minimax_xml",
+    "deepseek_xml",
+    "deepseek_v41_xml",
+]
+
+
+@pytest.mark.parametrize("style", _KEY_STYLES)
+def test_xml_any_key_object_takes_any_key_the_template_writes(
+    style: _XmlStyle,
+) -> None:
+    # MAX Serve builds these styles for Qwen 3.5, GLM, MiniMax-M2 and
+    # DeepSeek, and Hy4's tool parser builds `hy_v4_xml` for a strict keyed
+    # tool. Each template writes an undeclared key verbatim, so the key
+    # is any name its reader takes back, not only an identifier (AGENT-920):
+    # otherwise the model rewrites `備考` as `remarks`. A delimiter, an
+    # angle bracket, a control character or leading whitespace stays refused;
+    # a trailing space is the stripping reader's to drop.
+    compiled = _compile_xml_arguments(
+        {"type": "object", "additionalProperties": {"type": "string"}},
+        style=style,
+    )
+    for key in ("備考", "Offset (°C)", "メール通知", "a/b", "é1", "trail "):
+        assert _accepts(compiled, _key_member(style, key, "x")), key
+    refused = ["", " lead", "a<b", "a\tb", "\u3000"]
+    if style != "qwen_xml":
+        # Qwen reads `<parameter=a>b>` as the key `a` and a value `b>`.
+        refused.append("a>b")
+    if style in ("minimax_xml", "deepseek_xml", "deepseek_v41_xml"):
+        refused.append('a"b')
+    for key in refused:
+        assert not _accepts(compiled, _key_member(style, key, "x")), key
+    # Declared names stay out of the undeclared keys, exactly.
+    declared = _compile_xml_arguments(
+        {
+            "type": "object",
+            "properties": {"備考": {"type": "string"}},
+            "required": ["備考"],
+            "minProperties": 2,
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    first = _key_member(style, "備考", "a")
+    for key in ("値", "備考2", "備", "備考 x"):
+        assert _accepts(declared, first + _key_member(style, key, "b")), key
+    # A stripping reader would read `備考 ` as the declared name.
+    for key in ("備考", "備考 "):
+        assert not _accepts(declared, first + _key_member(style, key, "b")), key
+    # A declared name ending in whitespace is excluded as the name a
+    # stripping reader reads it as, so no undeclared key carries a value
+    # past its schema.
+    spaced = _compile_xml_arguments(
+        {
+            "type": "object",
+            "properties": {"id ": {"type": "string", "maxLength": 1}},
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    assert _accepts(spaced, _key_member(style, "id x", "oops"))
+    for key in ("id", "id ", "id  "):
+        assert not _accepts(spaced, _key_member(style, key, "oops")), key
+
+
+@pytest.mark.parametrize("style", _KEY_STYLES)
+def test_xml_property_names_key_takes_the_styles_alphabet(
+    style: _XmlStyle,
+) -> None:
+    # propertyNames is generated in the style's key alphabet (AGENT-924).
+    compiled = _compile_xml_arguments(
+        {
+            "type": "object",
+            "propertyNames": {"maxLength": 4},
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    for key in ("備考", "°C", "a b"):
+        assert _accepts(compiled, _key_member(style, key, "x")), key
+    for key in ("abcde", " ab", "a<b"):
+        assert not _accepts(compiled, _key_member(style, key, "x")), key
+
+
+@pytest.mark.parametrize("style", _KEY_STYLES)
+def test_xml_property_names_pattern_key_holds_no_whitespace(
+    style: _XmlStyle,
+) -> None:
+    # The readers strip a key, and a pattern cannot be held to the edge
+    # rules, so `.` may not spell the leading, trailing or blank whitespace
+    # key the any-key rule refuses.
+    compiled = _compile_xml_arguments(
+        {
+            "type": "object",
+            "propertyNames": {"pattern": "^.+$"},
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    for key in ("y", "備考", "a.b"):
+        assert _accepts(compiled, _key_member(style, key, "x")), key
+    for key in (" lead", "trail ", "\u3000", "\u00a0y", "y\u2003"):
+        assert not _accepts(compiled, _key_member(style, key, "x")), key
+
+
+@pytest.mark.parametrize("style", _KEY_STYLES)
+def test_xml_regex_class_keeps_a_latin1_member_before_a_hex_digit(
+    style: _XmlStyle,
+) -> None:
+    # A class body has no separators, so `[\u00b0C]` printed as `[\xb0C]`
+    # read back as U+0B0C; a value pattern and a propertyNames one both go
+    # through the regex converter.
+    valued = _compile_xml_arguments(
+        {
+            "type": "object",
+            "properties": {"t": {"type": "string", "pattern": "^[\\u00b0C]+$"}},
+            "required": ["t"],
+            "additionalProperties": False,
+        },
+        style=style,
+    )
+    assert _accepts(valued, _key_member(style, "t", "°C°"))
+    assert not _accepts(valued, _key_member(style, "t", "\u0b0c"))
+    named = _compile_xml_arguments(
+        {
+            "type": "object",
+            "propertyNames": {"pattern": "^[\\u00b0A-F]+$"},
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    assert _accepts(named, _key_member(style, "°A", "x"))
+    assert not _accepts(named, _key_member(style, "\u0b0a", "x"))
+
+
+def test_qwen_3_5_builtin_takes_a_non_ascii_key() -> None:
+    # The MAX Serve Qwen 3.5 tool call end to end: an open object's key and a
+    # declared `°C` key, whose `\xb0` the grammar printer once merged with the
+    # `C` after it.
+    tag = xgr.get_builtin_structural_tag(
+        "qwen_3_5",
+        tools=_qwen_tool(
+            {
+                "type": "object",
+                "properties": {"Offset (°C)": {"type": "number"}},
+                "required": ["Offset (°C)"],
+                "additionalProperties": {"type": "string"},
+            }
+        ),
+        tool_choice="required",
+        reasoning=False,
+    )
+    compiled = _qwen_compiler().compile_structural_tag(tag)
+    call = (
+        "<tool_call>\n<function=f>\n"
+        + _key_member("qwen_xml", "Offset (°C)", "-2")
+        + _key_member("qwen_xml", "備考", "締切は金曜")
+        + "</function>\n</tool_call>"
+    )
+    matcher = xgr.GrammarMatcher(compiled)
+    assert matcher.accept_string(call)
+
+
+@pytest.mark.parametrize("paired", [None, False])
+def test_m3_property_names_key_takes_any_tag_name(paired: bool | None) -> None:
+    # An M3 object under propertyNames takes the tag-name alphabet too
+    # (AGENT-924), not the identifier charset.
+    compiled = _compile_m3_xml_policy(
+        {"type": "object", "propertyNames": {"maxLength": 40}}, paired
+    )
+
+    def member(key: str) -> str:
+        return f"{_M3_PREFIX}<{key}>x{_M3_PREFIX}</{key}>"
+
+    for key in ("備考", "Offset (°C)"):
+        assert _accepts(compiled, member(key)), key
+    for key in ("a/b", " lead", ""):
+        assert not _accepts(compiled, member(key)), key
 
 
 @pytest.mark.parametrize("paired", [None, False, True])

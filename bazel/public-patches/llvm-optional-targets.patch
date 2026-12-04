@@ -46,7 +46,7 @@ index f3bd939..1204efa 100644
      },
  )
 diff --git a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
-index 78b3c1a..5ad5ee4 100644
+index 51da292..2e8c01c 100644
 --- a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
 +++ b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
 @@ -18,7 +18,7 @@ load(":driver.bzl", "generate_driver_selects", "generate_driver_tools_def", "llv
@@ -58,7 +58,7 @@ index 78b3c1a..5ad5ee4 100644
  
  package(
      default_visibility = ["//visibility:public"],
-@@ -2733,7 +2733,7 @@ cc_library(
+@@ -2778,7 +2778,7 @@ cc_library(
      ],
  )
  
@@ -67,7 +67,7 @@ index 78b3c1a..5ad5ee4 100644
      {
          "name": "AArch64",
          "short_name": "AArch64",
-@@ -4106,7 +4106,12 @@ llvm_target_lib_list = [lib for lib in [
+@@ -4163,7 +4163,12 @@ llvm_target_lib_list = [lib for lib in [
              ),
          ],
      },
@@ -81,7 +81,7 @@ index 78b3c1a..5ad5ee4 100644
  
  cc_library(
      name = "x86_target_layering_problem_hdrs",
-@@ -4503,6 +4508,12 @@ gentbl_cc_library(
+@@ -4596,6 +4601,12 @@ gentbl_cc_library(
                  "lib/Target/" + target["name"] + "/*.cpp",
                  "lib/Target/" + target["name"] + "/*.h",
              ],
@@ -94,7 +94,7 @@ index 78b3c1a..5ad5ee4 100644
              allow_empty = True,
          ),
          hdrs = ["lib/Target/" + target["name"] + "/" + target["short_name"] + ".h"],
-@@ -4656,7 +4667,7 @@ gentbl_cc_library(
+@@ -4749,7 +4760,7 @@ gentbl_cc_library(
              ":" + target["name"] + "UtilsAndDesc",
          ],
      )],

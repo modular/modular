@@ -564,8 +564,8 @@ def _run_head(
         offsets = ops.constant(
             np.array([0, 1], dtype=np.uint32), DType.uint32, cpu
         )
-        draft_tokens = ops.constant(
-            np.zeros((1, 1), dtype=np.int64), DType.int64, cpu
+        draft_tokens = ops.constant(0, DType.int64, cpu).broadcast_to(
+            ["batch_size", 1]
         )
         if isinstance(head_return, tuple):
             values = tuple(
@@ -648,8 +648,8 @@ def test_pad_skipped_rows_fills_float_scores_with_zero(
             input_row_offsets=ops.constant(
                 np.array([0, 1], dtype=np.uint32), DType.uint32, cpu
             ),
-            draft_tokens=ops.constant(
-                np.zeros((1, 1), dtype=np.int64), DType.int64, cpu
+            draft_tokens=ops.constant(0, DType.int64, cpu).broadcast_to(
+                ["batch_size", 1]
             ),
             kv_collections=[],
             draft_kv_collections=[],

@@ -47,12 +47,12 @@ def bfs_kernel(
     """BFS kernel with private frontier and grid-strided loop."""
     # `Int` is not device-passable; widen the fixed-width arg.
     var num_prev_frontier = Int(num_prev_frontier_dev)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var curr_frontier_s_storage = Array[UInt32, PRIVATE_FRONTIER_CAPACITY](
         uninitialized=True
     )
     var curr_frontier_s = curr_frontier_s_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var num_curr_frontier_s_storage = Array[UInt32, 1](uninitialized=True)
     var num_curr_frontier_s = num_curr_frontier_s_storage.unsafe_ptr()
 
@@ -98,7 +98,7 @@ def bfs_kernel(
 
     barrier()
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var start_idx_ptr_storage = Array[UInt32, 1](uninitialized=True)
     var start_idx_ptr = start_idx_ptr_storage.unsafe_ptr()
     if thread_idx.x == 0:

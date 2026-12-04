@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The GLM-5.x decoder (ModuleV3), registered for the ``DECODER`` role."""
+"""The GLM-5.x decoder, registered for the ``DECODER`` role."""
 
 from __future__ import annotations
 
@@ -21,22 +21,17 @@ from max import tree
 from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
-from max.nn.common_layers.mesh_axis import DP
 from max.nn.kv_cache import KVCacheInputsPerDevice
+from max.pipelines.lib.data_parallel import replica_mapping
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
 from max.tensor import Tensor, default_dtype
-from max.tensor.sharding import (
-    DeviceMapping,
-    Replicated,
-    Unknown,
-)
 
-from ..deepseekV3_2_modulev3.deepseekV3_2 import (
-    DeepseekV3_2TextModel,
+from .model_config import Glm5_1Config
+from .text_model import (
+    Glm5_1TextModel,
     hisparse_inputs_from_values,
     replica_context_lengths,
 )
-from .model_config import Glm5_1Config
 
 
 class Glm5_1Decoder(
@@ -65,9 +60,7 @@ class Glm5_1Decoder(
             DType.bfloat16 if config.quant_config is not None else config.dtype
         )
         with default_dtype(dtype):
-            self.language_model = DeepseekV3_2TextModel(
-                config, config.ep_config
-            )
+            self.language_model = Glm5_1TextModel(config, config.ep_config)
         self.config = config
         self.kv_params = config.kv_params
 
@@ -105,13 +98,7 @@ class Glm5_1Decoder(
         assert isinstance(kv_tree, dict)
         # Replicas serve different requests, so their caches vary;
         # tensor-parallel devices all store the same latent cache.
-        kv_mapping = DeviceMapping(
-            mesh,
-            tuple(
-                Unknown() if name == DP else Replicated()
-                for name in mesh.axis_names
-            ),
-        )
+        kv_mapping = replica_mapping(mesh)
 
         def collection(name: str) -> PagedCacheValues:
             leaves = tree.leaves(kv_tree[name], leaf=KVCacheInputsPerDevice)

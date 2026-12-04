@@ -1343,7 +1343,7 @@ struct ConvDirectNHWC[
         var g = self.conv_shape.f_to_group(f_tile_offset)
 
         # Filter pointer to the current cf tile offset location.
-        # Use ImmutAnyOrigin to detach from self's filter_origin for aliasing.
+        # Use ImmAnyOrigin to detach from self's filter_origin for aliasing.
         var filter_ptr: Pointer[
             Scalar[Self.filter_type], type_of(self.filter.ptr).origin
         ]
@@ -3021,7 +3021,7 @@ def pack_filter_shape[
     dilations: Coord,
     paddings: Coord,
     num_groups: Int,
-](filter: TileTensor) -> DynamicCoord[DType.int, filter.flat_rank + 1]:
+](filter: TileTensor) -> DynamicCoord[DType.int, filter.rank + 1]:
     """
     Compute the shape of packed filter. The packed layout is FRSCf.
     shape_ref should be allocated with size 5 outside this kernel.
@@ -3048,6 +3048,7 @@ def pack_filter_shape[
     Returns:
         The output shape.
     """
+    comptime assert filter.rank == filter.flat_rank, "filter must be flat"
     comptime simd_size = simd_width_of[filter_type]()
 
     var F = Int(filter.dim[filter.flat_rank - 1]())  # RSCF layout
@@ -3084,7 +3085,7 @@ def pack_filter_shape[
     comptime micro_kernel_f_size = micro_kernel_width * simd_size
 
     # FSCf/FRSCf/FQRSCf layout.
-    var packed_shape = DynamicCoord[DType.int, filter.flat_rank + 1]()
+    var packed_shape = DynamicCoord[DType.int, filter.rank + 1]()
     packed_shape.replace_dynamic[0](
         num_groups * ceildiv(F_per_group, micro_kernel_f_size)
     )
@@ -3388,19 +3389,19 @@ def conv_shape[
     dilations_type: DType,
     paddings_type: DType,
 ](
-    input_buf: TileTensor[mut=False, input_type, address_space=.GENERIC, ...],
-    filter_buf: TileTensor[mut=False, filter_type, address_space=.GENERIC, ...],
+    input_buf: TileTensor[mut=False, input_type, address_space=.generic, ...],
+    filter_buf: TileTensor[mut=False, filter_type, address_space=.generic, ...],
     strides_buf: TileTensor[
-        mut=False, strides_type, address_space=.GENERIC, ...
+        mut=False, strides_type, address_space=.generic, ...
     ],
     dilations_buf: TileTensor[
-        mut=False, dilations_type, address_space=.GENERIC, ...
+        mut=False, dilations_type, address_space=.generic, ...
     ],
     paddings_buf: TileTensor[
-        mut=False, paddings_type, address_space=.GENERIC, ...
+        mut=False, paddings_type, address_space=.generic, ...
     ],
     num_groups_scalar: Scalar,
-) raises -> DynamicCoord[DType.int, input_buf.flat_rank]:
+) raises -> DynamicCoord[DType.int, input_buf.rank]:
     """
     Compute the output shape of a `conv` operation, and assert the inputs are
     compatible.
@@ -3464,7 +3465,7 @@ def conv_shape[
             "[convolution] output_channels must be divisible by num_groups"
         )
 
-    var output_shape = DynamicCoord[DType.int, input_buf.flat_rank]()
+    var output_shape = DynamicCoord[DType.int, input_buf.rank]()
     output_shape.replace_dynamic[0](batch_size)
     output_shape.replace_dynamic[input_buf.flat_rank - 1](output_channels)
 
@@ -3509,9 +3510,9 @@ def conv_nhwc_direct[
     conv_info_static: ConvInfoStatic[conv_info_rank],
     has_epilogue_fusion: Bool,
 ](
-    input: TileTensor[mut=False, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[mut=False, filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=False, input_type, address_space=.generic, ...],
+    filter: TileTensor[mut=False, filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     stride: Coord,
     dilation: Coord,
     pad_d: Coord,
@@ -3651,8 +3652,8 @@ def conv_nhwc_direct[
     filter_packed: Bool,
     conv_info_static: ConvInfoStatic[conv_info_rank],
 ](
-    input: TileTensor[mut=False, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[mut=False, filter_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=False, input_type, address_space=.generic, ...],
+    filter: TileTensor[mut=False, filter_type, address_space=.generic, ...],
     output_layout: OutputLayoutType,
     stride: Coord,
     dilation: Coord,
@@ -4080,7 +4081,7 @@ def _get_cudnn_meta(
 
     # Get or create the per-device cache dictionary.
     var ptr_meta = _get_global_or_null(cache_key)
-    if case .Some(ptr_meta) = ptr_meta:
+    if case .some(ptr_meta) = ptr_meta:
         var ptr = ptr_meta.unsafe_bitcast[CuDNNConvMeta]()
         check_cudnn_error(cudnnSetStream(ptr[].ptr_handle, CUDA(ctx.stream())))
         return ptr.as_unsafe_any_origin()
@@ -4210,7 +4211,7 @@ def _get_cached_cudnn_meta_nhwc_full(
     )
 
     var ptr_meta = _get_global_or_null(cache_key)
-    if case .Some(ptr_meta) = ptr_meta:
+    if case .some(ptr_meta) = ptr_meta:
         var ptr = ptr_meta.unsafe_bitcast[CachedCuDNNMetaNHWCFull]()
         check_cudnn_error(cudnnSetStream(ptr[].ptr_handle, CUDA(ctx.stream())))
         return ptr.as_unsafe_any_origin()
@@ -4621,7 +4622,7 @@ def _get_cached_miopen_meta[
     )
 
     var ptr_meta = _get_global_or_null(cache_key)
-    if case .Some(ptr_meta) = ptr_meta:
+    if case .some(ptr_meta) = ptr_meta:
         var ptr = ptr_meta.unsafe_bitcast[CachedMIOpenMeta[conv_rank]]()
         check_miopen_error(miopenSetStream(ptr[].handle, HIP(ctx.stream())))
         return ptr.as_unsafe_any_origin()
@@ -5114,7 +5115,7 @@ def conv_miopen[
 def _conv_compute_in_place[
     ComputeFnType: ConvSimdComputeFn, //
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
 ) raises:
@@ -5157,9 +5158,9 @@ def _conv_gpu_with_residual_epilogue[
     filter_is_fcrs: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
+    filter: TileTensor[filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     stride: Coord[Int, Int],
     dilation: Coord[Int, Int],
     symmetric_padding: Coord[Int, Int],
@@ -5286,9 +5287,9 @@ def _conv_gpu_sm100_fp16_dedicated[
     has_residual: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
+    filter: TileTensor[filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     stride: Coord[Int, Int],
     dilation: Coord[Int, Int],
     symmetric_padding: Coord[Int, Int],
@@ -5457,9 +5458,9 @@ def conv_gpu[
     has_residual: Bool = False,
     has_compute_fn: Bool = False,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
+    filter: TileTensor[filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     stride: Coord,
     dilation: Coord,
     padding: Coord,
@@ -7516,7 +7517,7 @@ def _conv3d_cudnn[
     var workspace_size_var: Int
 
     var ptr_cached = _get_global_or_null(cache_key)
-    if case .Some(ptr_cached) = ptr_cached:
+    if case .some(ptr_cached) = ptr_cached:
         # Cache hit — reuse previously selected algorithm.
         var entry = ptr_cached.unsafe_bitcast[_Conv3dAlgoCacheEntry]()
         algo = entry[].algo

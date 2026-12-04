@@ -21,7 +21,7 @@ from max.gpu.host import DeviceContext
 from std.itertools import product
 from std.memory.alloc import unsafe_alloc
 
-comptime INF_DIST = Float32.MAX
+comptime INF_DIST = Float32.max
 
 # ========================== KERNEL CODE ==========================
 
@@ -44,7 +44,7 @@ def floyd_warshall_kernel(
     var num_vertices = Int(num_vertices_dev)
     var curr_k = Int(curr_k_dev)
     # Allocate shared memory for row value - all threads in block share same i
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var k_row_shared_storage = Array[Float32, 1](uninitialized=True)
     var k_row_shared = k_row_shared_storage.unsafe_ptr()
 

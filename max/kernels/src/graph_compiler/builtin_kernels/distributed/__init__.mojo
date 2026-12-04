@@ -662,7 +662,7 @@ struct DistributedAllToAll:
             Int(signal_buffers[0].shape().product()), scratch_buffer_size_bytes
         )
 
-        comptime InPtr = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+        comptime InPtr = ImmPointer[Scalar[dtype], ImmAnyOrigin]
         var in_ptrs = Array[InPtr, num_devices](uninitialized=True)
         var out_ptrs = Array[
             MutPointer[Scalar[dtype], MutAnyOrigin], num_devices
@@ -1616,10 +1616,10 @@ struct DistributedAllReduceRMSNorm:
                         rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                             normed_buf.ptr
                         ),
-                        rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                             sum_buf.ptr
                         ),
-                        rebind[ImmPointer[Scalar[gamma_dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[gamma_dtype], ImmAnyOrigin]](
                             gamma_tensor.ptr
                         ),
                         Int32(rows),
@@ -2002,7 +2002,7 @@ struct DistributedReduceScatterRMSNorm:
             ],
             MutUntrackedOrigin,
         ]
-        comptime ResPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+        comptime ResPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
         var world_sum_bufs = Array[SumTensorType, num_devices](
             uninitialized=True
         )
@@ -3722,7 +3722,7 @@ struct DistributedAllReducePostNormResidualRMSNorm:
             # Lamport launcher.
             lamport_allreduce_post_norm_residual_rmsnorm(
                 index,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     inputs[index].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 residuals[index].to_tile_tensor[dtype]().as_imm(),
@@ -3730,7 +3730,7 @@ struct DistributedAllReducePostNormResidualRMSNorm:
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     outputs_normed[index].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gammas[index].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 gammas2[index].to_tile_tensor[dtype]().as_imm(),
@@ -3842,13 +3842,13 @@ struct LamportAllreduceRMSNorm:
                 ") -- one pack per thread required",
             )
 
-        var src = rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+        var src = rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
             act.to_tile_tensor[dtype]().ptr
         )
         var dst = rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
             output.to_tile_tensor[dtype]().ptr
         )
-        var gm = rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+        var gm = rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
             gamma.to_tile_tensor[dtype]().ptr
         )
 

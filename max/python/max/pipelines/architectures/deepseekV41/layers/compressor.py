@@ -10,20 +10,51 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Pools token projections into compressed KV latents.
+"""Pools raw token projections into pre-RoPE bf16 latents.
 
-Groups of adjacent tokens are merged into one normalized latent row, so
-attention over long contexts reads fewer KV entries.
+The pooling itself runs on the registered V4.1 ops:
+
+* ratio 1 -- ``attention.csa.compress``: one RMS-normalized latent per row;
+* ratio 2 -- ``attention.csa.compress.paged``: adjacent token pairs pool as
+  ``sum_i kv_i * softmax_i(score_i)`` in float32, RMS-normalize without a
+  bf16 rounding in between, then cast to bf16. A request's last raw rows
+  save into its per-request ``c2a_state`` scratch ring (one float32
+  ``2 * head_dim`` row per ring slot), and a request starting at an odd
+  position pools its first pair against the row its own previous forward
+  saved at ``start - 1`` -- the ratio-2 source carry,
+  preserved across multi-token prefill and incremental decode.
+
+The module owns the checkpoint's bf16 leaves
+(``attn.compressor.{wkv,norm,wgate}.weight``); the pooling math runs in
+fp32 against their promoted values, the same one-rounding promotion the
+HF reference's fp32-declared linears perform.
 """
 
-from max.dtype import DType
-from max.graph import DeviceRef, TensorType, TensorValue, ops
-from max.nn.kv_cache import PagedCacheValues
-from max.nn.legacy.layer import Module
-from max.nn.legacy.linear import Linear, linear
-from max.nn.legacy.norm.rms_norm import RMSNorm
+from __future__ import annotations
 
-from .ragged import V41RaggedRows as RaggedRows
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+from max import functional as F
+from max.dtype import DType
+from max.graph import TensorType, TensorValue, ops
+from max.nn import Module
+from max.nn.kv_cache import PagedCacheValues
+from max.tensor import Tensor
+from max.tensor.sharding import DeviceMesh
+
+from .norm import RMSNorm
+
+if TYPE_CHECKING:
+    from ..model_config import DeepseekV41Config
+    from .attention import RaggedRows
+
+__all__ = [
+    "Compressor",
+    "compressed_visibility",
+    "validate_chunk",
+    "workspace_bytes",
+]
 
 _KERNEL_HEAD_DIM = 512
 """The only latent width the pooling ops support."""
@@ -32,8 +63,8 @@ _KERNEL_HEAD_DIM = 512
 def workspace_bytes(compress_ratio: int, head_dim: int = 512) -> int:
     """Returns the pooling op's scratch bytes per token row.
 
-    The group's KV and score rows in float32, the bf16 latent staging, four
-    int32 group maps and a presence flag per group slot.
+    The group's KV and score rows in float32, the bf16 latent staging,
+    four int32 group maps and a presence flag per group slot.
     """
     return (
         2 * compress_ratio * head_dim * 4
@@ -43,250 +74,277 @@ def workspace_bytes(compress_ratio: int, head_dim: int = 512) -> int:
     )
 
 
-def ring_slots(state: PagedCacheValues, rows: RaggedRows) -> TensorValue:
-    """Returns each row's ``[T]`` int32 slot in its request's state ring.
+def compressed_visibility(
+    pos_q: Tensor, pos_k: Tensor, compress_ratio: int
+) -> Tensor:
+    """Whether entry ``pos_k`` (an *entry* index) is visible at ``pos_q``.
 
-    The slot is ``block * ring_rows + position % ring_rows``, where the block is
+    A query at token position ``pos_q`` sees entry ``j`` once every
+    token of its group is at or before the query: ``j <
+    (pos_q + 1) // ratio`` -- the HF reference's ``compress_lens``
+    mask (``model.py:562-567``), in one expression. ``pos_q``
+    broadcasts against ``pos_k``.
+    """
+    return pos_k < (pos_q + 1) // compress_ratio
+
+
+def validate_chunk(
+    starts: Sequence[int], lengths: Sequence[int], *, has_carry: Sequence[bool]
+) -> None:
+    """Host-side check: every odd-start request must own its predecessor.
+
+    A chunk starting at odd position ``P`` pools its first pair against
+    the raw row at ``P - 1``, which lives in the request's own state
+    ring; a request with no such row (a fresh sequence, whose ring holds
+    nothing it wrote) must be rejected before launch -- never silently
+    published from stale ring bytes.
+    """
+    for i, (start, length) in enumerate(zip(starts, lengths, strict=True)):
+        if length == 0:
+            continue
+        if start % 2 == 1 and not has_carry[i]:
+            raise ValueError(
+                f"chunk for request {i} starts at odd position {start} "
+                "without its predecessor row in the state ring; an "
+                "odd-start pair cannot be pooled"
+            )
+
+
+def _ring_slots(
+    state: PagedCacheValues, bid: TensorValue, positions: TensorValue
+) -> TensorValue:
+    """Each row's ``[T]`` int32 slot in its request's state ring.
+
+    ``block * ring_rows + position % ring_rows``, where the block is
     column zero of the ring leaf's lookup table.
     """
     ring_rows = int(state.kv_blocks.shape[3])
-    bid = ops.cast(rows.bid, DType.int32)
     first_col = ops.constant(0, DType.int32, bid.device).broadcast_to(bid.shape)
-    block = ops.gather_nd(
-        state.lookup_table, ops.stack([bid, first_col], axis=-1)
-    )
+    block = ops.gather_nd(state.lookup_table, ops.stack([bid, first_col], -1))
     return ops.cast(block, DType.int32) * ring_rows + ops.cast(
-        rows.positions % ring_rows, DType.int32
+        positions % ring_rows, DType.int32
     )
 
 
-def ring_save_slots(
-    state: PagedCacheValues, rows: RaggedRows, slots: TensorValue
+def _ring_save_slots(
+    ring_rows: int,
+    bid: TensorValue,
+    local: TensorValue,
+    lengths: TensorValue,
+    slots: TensorValue,
 ) -> TensorValue:
     """Masks ``slots`` to the rows that survive a ring wrap.
 
-    Rows outside their request's last ``ring_rows`` rows become ``-1``, so the
+    Rows outside their request's live ``ring_rows`` rows become ``-1``, so the
     ring save copies only the rows that survive a wrap.
+
+    The live upper bound matters as much as the wrap bound: a captured
+    decode pads its row axis past ``row_offsets[-1]``, and a padded
+    row's ``local`` is at or past its request's length, so the wrap
+    bound alone would let the padded rows wrap the ring and overwrite
+    the valid carry with padding garbage.
     """
-    ring_rows = int(state.kv_blocks.shape[3])
-    assert rows.lengths is not None
-    length = ops.gather(rows.lengths, rows.bid, axis=0)
-    keep = rows.local >= length - ring_rows
+    length = ops.gather(lengths, bid, axis=0)
+    keep = (local >= length - ring_rows) & (local < length)
     return ops.where(keep, slots, -1)
 
 
-class DeepseekV41Compressor(Module):
-    """Pools packed token rows and returns pre-RoPE BF16 latents.
+def _compress_pool(
+    raw: TensorValue,
+    positions: TensorValue,
+    offsets: TensorValue,
+    norm_weight: TensorValue,
+    bid: TensorValue,
+    local: TensorValue,
+    lengths: TensorValue,
+    *,
+    ratio: int,
+    epsilon: float,
+    state: PagedCacheValues | None = None,
+    layer_idx: TensorValue | None = None,
+) -> TensorValue:
+    """The ``attention.csa.compress`` / ``attention.csa.compress.paged`` invocation.
 
-    A group of ``compress_ratio`` consecutive tokens of a request pools into
-    one latent, written on the row of the token closing the group. At ratio
-    two a pair can straddle forwards: a request's last rows are saved to its
-    state ring, and a request starting at an odd position pools its first
-    pair with the row saved at the position before it. Nothing checks that
-    row's origin, so a request may resume at an odd position only when the
-    same request's last forward wrote that row.
+    A free function wrapped in :data:`compress_pool_op` so that a call with
+    :class:`~max.tensor.Tensor` arguments runs it on each device's shards.
+    ``state``, ``layer_idx`` and the scalars arrive as keyword-only closure
+    parameters, the :class:`~...layers.engram` lookup pattern.
+    """
+    if offsets.dtype != DType.uint32:
+        raise ValueError("CSA2 offsets must be uint32")
+    device = raw.device
+    rows = raw.shape[0]
+    out_types = [
+        TensorType(DType.bfloat16, [rows, _KERNEL_HEAD_DIM], device),
+        TensorType(
+            DType.uint8,
+            [rows * workspace_bytes(ratio, _KERNEL_HEAD_DIM)],
+            device,
+        ),
+    ]
+    values = [raw, ops.cast(positions, DType.int32), offsets]
+    if ratio == 1:
+        if state is not None or layer_idx is not None:
+            raise ValueError("ratio 1 takes no state ring")
+        return ops.custom(
+            "attention.csa.compress",
+            device=device,
+            values=[*values, norm_weight],
+            out_types=out_types,
+            parameters={"epsilon": epsilon},
+        )[0].tensor
+    if state is None or layer_idx is None:
+        raise ValueError("ratio 2 requires the state ring and layer index")
+    ring_rows = int(state.kv_blocks.shape[3])
+    slots = _ring_slots(state, bid, positions)
+    save_slots = _ring_save_slots(ring_rows, bid, local, lengths, slots)
+    return ops.inplace_custom(
+        "attention.csa.compress.paged",
+        device=device,
+        values=[
+            *values,
+            ops.cast(slots, DType.int32),
+            ops.cast(save_slots, DType.int32),
+            norm_weight,
+            state.kv_blocks,
+            state.page_stride,
+            layer_idx,
+        ],
+        out_types=out_types,
+        parameters={"epsilon": epsilon},
+    )[0].tensor
 
-    Args:
-        compress_ratio: One for plain normalization, or two for gated pairs.
-        eps: RMSNorm epsilon from the model configuration.
-        hidden_size: Model hidden size. Given together with ``device``, the
-            module owns the ``wkv`` projection, fused with ``wgate`` at ratio
-            two (:meth:`project`); omit both to supply ``raw`` directly.
-        device: Device of the projection weights; paired with
-            ``hidden_size``.
-        head_dim: Latent width; the pooling ops support only 512.
-        weight_dtype: Dtype of the ``wkv``/``wgate`` weights, bf16 or
-            float32; :meth:`project` multiplies the input in it.
 
-    Raises:
-        ValueError: If ``compress_ratio`` is not 1 or 2, ``head_dim`` is not
-            512, only one of ``hidden_size`` and ``device`` is given, or
-            ``weight_dtype`` is neither bf16 nor float32.
+compress_pool_op = F.functional(_compress_pool)
+
+
+class _Weight(Module[..., None]):
+    """A bare ``.weight`` leaf wrapping one parameter.
+
+    The checkpoint path ``...compressor.{wkv,norm,wgate}.weight`` maps attribute
+    -> sub-module -> ``weight``, so each parameter is a one-attribute module.
     """
 
+    def __init__(self, shape: Sequence[int], dtype: DType) -> None:
+        super().__init__()
+        self.weight = Tensor.zeros(shape, dtype=dtype)
+
+
+class Compressor(Module[..., tuple[Tensor, Tensor]]):
+    """Pools raw token projections into pre-RoPE bf16 latents.
+
+    Constructor signature: ``(config, ratio, mesh)``; parameters
+    ``wkv`` and ``norm`` at both ratios plus ``wgate`` at ratio 2,
+    exactly the names the checkpoint's
+    ``attn.compressor.{wkv,norm,wgate}.weight`` paths load into. All
+    weights are bf16 leaves; the pooling math runs in fp32 against
+    their promoted values.
+
+    Args:
+        config: The resolved model config (``hidden_size``, ``head_dim``
+            and ``rms_norm_eps`` are the only fields read).
+        ratio: 2 (gated pairs) or 1 (plain normalization).
+        mesh: The TP mesh the module is placed on.
+    """
+
+    wkv: _Weight
+    """``[head_dim, hidden]`` bf16 value projection (``.weight``)."""
+    wgate: _Weight
+    """``[head_dim, hidden]`` bf16 gate-score projection (``.weight``); ratio 2 only."""
+    norm: RMSNorm
+    """``[head_dim]`` bf16 learned per-element scale (``.weight``)."""
+
     def __init__(
-        self,
-        compress_ratio: int,
-        eps: float = 1e-20,
-        *,
-        hidden_size: int | None = None,
-        device: DeviceRef | None = None,
-        head_dim: int = 512,
-        weight_dtype: DType = DType.float32,
+        self, config: DeepseekV41Config, ratio: int, mesh: DeviceMesh
     ) -> None:
         super().__init__()
-        if compress_ratio not in (1, 2):
-            raise ValueError("CSA2 compression ratio must be 1 or 2")
-        if head_dim != _KERNEL_HEAD_DIM:
+        if ratio not in (1, 2):
+            raise ValueError(f"compress ratio must be 1 or 2, got {ratio}")
+        if config.head_dim != _KERNEL_HEAD_DIM:
             raise ValueError(
-                f"CSA2 compressor head_dim must be {_KERNEL_HEAD_DIM}, got"
-                f" {head_dim}"
+                f"CSA2 compressor head_dim must be {_KERNEL_HEAD_DIM}, got "
+                f"{config.head_dim}"
             )
-        if (hidden_size is None) != (device is None):
-            raise ValueError("hidden_size and device must be given together")
-        if weight_dtype not in (DType.bfloat16, DType.float32):
-            raise ValueError(
-                f"CSA2 compressor weights must be bf16 or float32, got"
-                f" {weight_dtype}"
-            )
-        self.compress_ratio = compress_ratio
-        self.head_dim = head_dim
-        self.eps = eps
-        self.norm = RMSNorm(head_dim, DType.float32, eps)
-        if hidden_size is not None:
-            assert device is not None
-            # Rows ``[wkv; wgate]``, the order of ``raw``, so one matmul
-            # projects both.
-            self.proj = Linear(
-                hidden_size, head_dim * compress_ratio, weight_dtype, device
+        self.config = config
+        self.ratio = ratio
+        self.mesh = mesh
+        self.hidden_size = config.hidden_size
+        self.head_dim = config.head_dim
+
+        self.wkv = _Weight([self.head_dim, self.hidden_size], DType.bfloat16)
+        self.norm = RMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        if ratio == 2:
+            self.wgate = _Weight(
+                [self.head_dim, self.hidden_size], DType.bfloat16
             )
 
-    def project(self, h: TensorValue) -> TensorValue:
-        """Projects hidden states into this compressor's ``raw`` input.
+    def project(self, h: Tensor) -> Tensor:
+        """Raw fp32 projections ``[T, head_dim * ratio]`` for pooling.
 
-        Requires construction with ``hidden_size`` and ``device``. The input
-        is cast to the weights' dtype, and the matmuls accumulate and return
-        float32 either way.
-
-        Args:
-            h: ``[..., hidden_size]`` hidden states of any float dtype.
-
-        Returns:
-            ``[..., head_dim * compress_ratio]`` float32, the ``raw`` input
-            of :meth:`__call__`.
+        ``wkv(h)`` first and, at ratio 2, ``wgate(h)`` second -- the
+        exact layout the pooling op consumes (values then gate scores,
+        both fp32; the checkpoint keeps both bf16 and the math runs
+        against the promoted fp32 weights, the same one-rounding
+        promotion the HF reference's fp32-declared linears perform).
         """
-        weight = self.proj.weight
-        return linear(
-            ops.cast(h, weight.dtype),
-            weight.to(h.device),
-            out_dtype=DType.float32,
-        )
+        h32 = F.cast(h, DType.float32)
+        kv = h32 @ F.cast(self.wkv.weight, DType.float32).T
+        if self.ratio == 1:
+            return kv
+        gate = h32 @ F.cast(self.wgate.weight, DType.float32).T
+        return F.concat([kv, gate], axis=-1)
 
-    def __call__(
+    def forward(
         self,
-        raw: TensorValue,
-        positions: TensorValue,
-        offsets: TensorValue,
+        raw: Tensor,
+        rows: RaggedRows,
         state: PagedCacheValues | None = None,
-        slots: TensorValue | None = None,
-        save_slots: TensorValue | None = None,
-        layer_idx: TensorValue | None = None,
-    ) -> TensorValue:
-        """Normalizes raw rows, pooling complete pairs when the ratio is two.
-
-        Ratio two pools the pair ``(2j, 2j + 1)`` per channel as
-        ``sum_i kv_i * softmax_i(score)`` in float32, RMS-normalizes the
-        float32 result without first rounding it to bf16, then casts to bf16.
-        The pooled row is emitted on the row closing the pair (odd position
-        ``2j + 1``); the caller applies RoPE at position ``2j``.
+        layer_idx: Tensor | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        """Pools raw rows into masked pre-RoPE latents.
 
         Args:
-            raw: FP32 projections, ``[T, head_dim * compress_ratio]``: the
-                ``wkv`` row, then (ratio two) the ``wgate`` score row.
-            positions: Absolute token positions, ``[T]``; each request's rows
-                are consecutive.
-            offsets: Packed uint32 request boundaries, ``[B + 1]``.
-            state: Ratio two only: the float32 state ring leaf, one
-                ``2 * head_dim`` row per ring slot.
-            slots: Ratio two only: ``[T]`` int32 ring slot of each row
-                (:func:`ring_slots`).
-            save_slots: Ratio two only: ``slots`` with ``-1`` on the rows that
-                are not saved to the ring (:func:`ring_save_slots`).
-            layer_idx: Ratio two only: host uint32 index of this layer in
+            raw: fp32 projections ``[T, head_dim * ratio]``
+                (:meth:`project`'s output): the ``wkv`` row, then (ratio
+                2) the ``wgate`` score row.
+            rows: The forward's ragged bookkeeping (``bid``, ``local``,
+                ``positions`` and per-request ``lengths`` tensors), as
+                the trunk computes them.
+            state: Ratio 2 only: this layer's ``c2a_state`` scratch ring
+                leaf, as graph values (``to_graph_values()``). Like
+                ``layer_idx``, dropped at ratio 1, so a caller can pass
+                both the same way at every layer.
+            layer_idx: Ratio 2 only: host uint32 index of this layer in
                 ``state``.
 
         Returns:
-            ``[T, head_dim]`` BF16 latent rows, zero on rows that close no
-            group.
-
-        Raises:
-            ValueError: On wrong input dtypes/widths or state arguments that
-                do not match the ratio.
+            ``(latent, valid)``: ``[T, head_dim]`` bf16 pre-RoPE latents
+            (rows that close no group zero) and the ``[T]`` bool
+            publication mask. A row publishes exactly when it closes a
+            group: at ratio 1 every row, at ratio 2 each row at an odd
+            position. Whether an odd-position row's pair actually pools
+            is the ring's contract (:func:`validate_chunk` guards it on
+            the host); the pooled latent itself is zero on rows that
+            close no group.
         """
-        if (
-            raw.dtype != DType.float32
-            or raw.shape[-1] != self.head_dim * self.compress_ratio
+        if raw.dtype != DType.float32 or raw.shape[-1] != self.head_dim * (
+            self.ratio
         ):
             raise ValueError(
                 "CSA2 raw projections have the wrong dtype or width"
             )
-        if offsets.dtype != DType.uint32:
-            raise ValueError("CSA2 offsets must be uint32")
-        given = [x is not None for x in (state, slots, save_slots, layer_idx)]
-        if any(given) != (self.compress_ratio == 2) or (
-            any(given) and not all(given)
-        ):
-            raise ValueError(
-                "Ratio two requires the state leaf, slots, save slots and"
-                " layer index; ratio one takes none"
-            )
-        device = raw.device
-        rows = raw.shape[0]
-        out_types = [
-            TensorType(DType.bfloat16, [rows, self.head_dim], device),
-            TensorType(
-                DType.uint8,
-                [rows * workspace_bytes(self.compress_ratio, self.head_dim)],
-                device,
-            ),
-        ]
-        values = [
+        latent = compress_pool_op(
             raw,
-            ops.cast(positions, DType.int32),
-            offsets,
-        ]
-        weight = self.norm.weight.cast(DType.float32).to(device)
-        if self.compress_ratio == 1:
-            return ops.custom(
-                "attention.csa.compress",
-                device=device,
-                values=[*values, weight],
-                out_types=out_types,
-                parameters={"epsilon": self.eps},
-            )[0].tensor
-        assert state is not None and slots is not None
-        assert save_slots is not None and layer_idx is not None
-        return ops.inplace_custom(
-            "attention.csa.compress.paged",
-            device=device,
-            values=[
-                *values,
-                ops.cast(slots, DType.int32),
-                ops.cast(save_slots, DType.int32),
-                weight,
-                state.kv_blocks,
-                state.page_stride,
-                layer_idx,
-            ],
-            out_types=out_types,
-            parameters={"epsilon": self.eps},
-        )[0].tensor
-
-
-def compressed_rope_positions(
-    positions: TensorValue, compress_ratio: int
-) -> TensorValue:
-    """Returns each row's compressed RoPE position: its group's first token.
-
-    Group ``j`` rotates at position ``j * ratio``. Identity for ratio one.
-    """
-    if compress_ratio == 1:
-        return positions
-    return positions - positions % compress_ratio
-
-
-def compressed_visibility(
-    pos_q: TensorValue, pos_k: TensorValue, compress_ratio: int
-) -> TensorValue:
-    """Returns whether compressed-cache row ``pos_k`` is visible to ``pos_q``.
-
-    The cache holds one row per raw token, with a group's pooled entry on the
-    row closing it (``(pos_k + 1) % ratio == 0``). An entry is visible once
-    its whole group is at or before the query (``pos_k <= pos_q``), so a
-    query at ``pos`` sees ``(pos + 1) // ratio`` entries. Broadcasts
-    ``pos_q`` against ``pos_k``.
-    """
-    visible = pos_k <= pos_q
-    if compress_ratio == 1:
-        return visible
-    return visible & ((pos_k + 1) % compress_ratio == 0)
+            rows.positions,
+            rows.offsets,
+            F.cast(self.norm.weight, DType.float32),
+            rows.bid,
+            rows.local,
+            rows.lengths,
+            ratio=self.ratio,
+            epsilon=self.norm.eps,
+            state=None if self.ratio == 1 else state,
+            layer_idx=None if self.ratio == 1 else layer_idx,
+        )
+        valid = (rows.positions + 1) % self.ratio == 0
+        return latent, valid

@@ -34,6 +34,7 @@ from max.nn import Module
 from max.nn._graph_ops.ep import _SHARED_EXPERT_STREAM_ID
 from max.nn.activation import GatedActivation
 from max.nn.common_layers._sharding import shard_and_stack
+from max.nn.common_layers.mesh_axis import DP
 from max.nn.common_layers.moe import MoEGate
 from max.nn.ep import (
     EPBuffers,
@@ -276,6 +277,16 @@ def _mesh(target: Device | DeviceMesh | DeviceMapping) -> DeviceMesh:
     if isinstance(target, DeviceMapping):
         return target.mesh
     return DeviceMesh.single(target)
+
+
+def _split_axis(mesh: DeviceMesh) -> str | None:
+    """Returns the axis to split a shared expert over; callers hold one axis.
+
+    A ``tp`` spec resolves to replicated on a data-parallel mesh, where every
+    device would then add the whole shared expert to its partial sum; there
+    the split is over ``dp``. ``None`` is the ``tp`` default.
+    """
+    return DP if DP in mesh.axis_names else None
 
 
 def _stack_experts(
@@ -638,6 +649,25 @@ class QuantizedMoE(Module[..., Tensor]):
             stream_id=_SHARED_EXPERT_STREAM_ID,
         )
 
+    @property
+    def needs_every_row(self) -> bool:
+        """Whether every device must hold every row of the input.
+
+        See :class:`~max.nn.common_layers.moe_exchange.SumsOverDevices`.
+        """
+        return False
+
+    def complete_rows(self, y: Tensor) -> Tensor:
+        """Completes a :meth:`forward` result that the devices hold in parts.
+
+        Args:
+            y: What :meth:`forward` returned for rows replicated on the mesh.
+
+        Returns:
+            The complete output rows, replicated on the mesh.
+        """
+        return y
+
     def forward(self, x: Tensor) -> Tensor:
         """Forward pass for the MoE layer.
 
@@ -672,7 +702,9 @@ class TensorParallelMoE(QuantizedMoE):
         self._initial_moe_dim = self.moe_dim
         self._set_mesh(self.mesh)
         if self.shared_experts is not None:
-            self.shared_experts = tensor_parallel_mlp(self.shared_experts)
+            self.shared_experts = tensor_parallel_mlp(
+                self.shared_experts, _split_axis(self.mesh)
+            )
         for n, expert in enumerate(self.experts):
             assert isinstance(expert, QuantizedMLP)
             self.experts[n] = tensor_parallel_mlp(expert)
@@ -826,6 +858,25 @@ class TensorParallelMoE(QuantizedMoE):
         router_idx, router_weight = self.gate(x)
         return self._routed_experts_out(x, router_idx, router_weight)
 
+    @property
+    def needs_every_row(self) -> bool:
+        """Whether every device must hold every row of the input.
+
+        Always, because each device holds a slice of every expert.
+        """
+        return True
+
+    def complete_rows(self, y: Tensor) -> Tensor:
+        """Sums the devices' partial outputs.
+
+        Args:
+            y: What :meth:`forward` returned.
+
+        Returns:
+            The complete output rows, replicated on the mesh.
+        """
+        return y.to(DeviceMapping.replicated(y.mesh))
+
     def forward(self, x: Tensor) -> Tensor:
         """Forward pass for the tensor-parallel MoE layer.
 
@@ -883,12 +934,15 @@ class ExpertParallelMoE(QuantizedMoE):
             and self.shared_experts is not None
             and ep_config.use_allreduce
             and not ep_config.fused_shared_expert
-            # The split is over the one TP axis; a DP axis would add the
-            # shared expert once per replica.
+            # The split is over the mesh's one axis; on a ``(dp, tp)`` mesh
+            # a split over ``tp`` would add the shared expert once per
+            # replica.
             and self.mesh.ndim == 1
         ):
             self.shard_shared_expert = True
-            self.shared_experts = tensor_parallel_mlp(self.shared_experts)
+            self.shared_experts = tensor_parallel_mlp(
+                self.shared_experts, _split_axis(self.mesh)
+            )
         if self.activation is not None:
             # The EP expert paths don't read it yet, so they would run SiLU.
             raise ValueError(
@@ -1349,6 +1403,28 @@ class ExpertParallelMoE(QuantizedMoE):
             [TensorValue(s) for s in sums],
             mapping=DeviceMapping(self.mesh, (Partial(),)),
         )
+
+    @property
+    def needs_every_row(self) -> bool:
+        """Whether every device must hold every row.
+
+        The all-reduce exchange has each device route every row to its own
+        experts; the peer-to-peer exchange dispatches a device's own rows.
+        """
+        return self.ep_config.use_allreduce
+
+    def complete_rows(self, y: Tensor) -> Tensor:
+        """Sums the devices' partial outputs under the all-reduce exchange.
+
+        Args:
+            y: What :meth:`forward` returned for rows replicated on the mesh.
+
+        Returns:
+            The complete output rows, replicated on the mesh.
+        """
+        if self.ep_config.use_allreduce:
+            return F.allreduce_sum(y)
+        return y
 
     def forward(
         self,

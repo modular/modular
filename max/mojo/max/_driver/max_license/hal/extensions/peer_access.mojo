@@ -17,16 +17,19 @@ from ..plugins import (
     ContextHandle,
     DeviceHandle,
     HALFunction,
+    HALSymbolGroup,
     OutParam,
     PluginResultCode,
-    RawPluginComponent,
 )
 from ..status import STATUS_SUCCESS, HALError
 from .traits import PeerAccessV1
 
 
-struct RawPluginPeerAccess(PeerAccessV1, RawPluginComponent):
+struct RawPluginPeerAccess(HALSymbolGroup, PeerAccessV1):
     """Peer-access entry points of `M_driver_peer.h`, shared by CUDA and HIP."""
+
+    comptime manifest_group = "peer_access"
+    comptime manifest_required = False
 
     var device_can_access_peer: HALFunction[
         "M_driver_device_can_access_peer",

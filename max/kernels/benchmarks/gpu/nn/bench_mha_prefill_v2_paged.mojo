@@ -185,8 +185,8 @@ def run_mha_prefill_v2_paged[
         KVCacheStaticParams(num_heads=kv_num_heads, head_size=depth),
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout

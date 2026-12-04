@@ -97,13 +97,13 @@ mkdir -p "$RESULTS"
 # SM100-only, so there is nothing AMD-safe to run under that oracle yet.
 default_targets() {
   case "$1" in
-    memcheck)    echo softmax rms_norm layer_norm reductions matmul mha_nullmask block_scaled_fp4 block_scaled_mxfp8 grouped_matmul_mxfp8 grouped_matmul_sm100_w4a8 mla_decode fused_rope_rmsnorm fused_qkv_matmul_mxfp8 fused_qkv_index_matmul_mxfp8 attn_res_mix ;;
+    memcheck)    echo softmax rms_norm reductions matmul mha_nullmask block_scaled_fp4 block_scaled_mxfp8 grouped_matmul_mxfp8 grouped_matmul_sm100_w4a8 mla_decode fused_rope_rmsnorm fused_qkv_matmul_mxfp8 fused_qkv_index_matmul_mxfp8 attn_res_mix ;;
     initcheck)   echo moe_indices topk_sampling ;;
     redzone)
       if [ "$FUZZ_VENDOR" = "amd" ]; then
-        echo softmax rms_norm layer_norm reductions mha_nullmask
+        echo softmax rms_norm reductions mha_nullmask
       else
-        echo softmax rms_norm layer_norm reductions matmul mha_nullmask block_scaled_fp4 attn_res_mix
+        echo softmax rms_norm reductions matmul mha_nullmask block_scaled_fp4 attn_res_mix
       fi
       ;;
     ref)

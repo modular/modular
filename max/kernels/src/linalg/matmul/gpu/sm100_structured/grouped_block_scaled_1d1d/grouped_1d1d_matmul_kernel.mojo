@@ -1290,7 +1290,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _load_sched_ctx(
-        ref[AddressSpace.SHARED] smem: Self.SmemType, slot_idx: Int
+        ref[AddressSpace.shared] smem: Self.SmemType, slot_idx: Int
     ) -> GroupedWorkContext1D1D:
         var s_m: UInt32 = 0
         var s_n: UInt32 = 0
@@ -1323,7 +1323,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _consume_sched_ctx(
-        ref[AddressSpace.SHARED] smem: Self.SmemType,
+        ref[AddressSpace.shared] smem: Self.SmemType,
         mut sched_ci: Int,
         mut sched_phase: UInt32,
     ) -> GroupedWorkContext1D1D:
@@ -1522,7 +1522,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _compute_sched_slot(
-        ref[AddressSpace.SHARED] smem: Self.SmemType,
+        ref[AddressSpace.shared] smem: Self.SmemType,
         num_active_experts: Int,
         a_offsets: Self.OffsetsTile,
         expert_ids: Self.ExpertIdsTile,
@@ -1612,7 +1612,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _publish_sched_slot(
-        ref[AddressSpace.SHARED] smem: Self.SmemType,
+        ref[AddressSpace.shared] smem: Self.SmemType,
         slot_idx: Int,
         sched_slot: SchedulerSlot,
     ):
@@ -1656,7 +1656,7 @@ struct Grouped1D1DMatmulKernel[
         K: UInt32,
         # Raw SFB pointer and strides for cp.async path (MMA_N < 64 only).
         # When group_size < SF_MN_GROUP_SIZE, cp.async replaces TMA for SFB.
-        sfb_global_ptr: ImmPointer[Scalar[Self.sfb_dtype], ImmutAnyOrigin],
+        sfb_global_ptr: ImmPointer[Scalar[Self.sfb_dtype], ImmAnyOrigin],
         sfb_n_stride: Int32,
         sfb_k_tiles: Int32,
         # Fused-SwiGLU+quant output sink. Pass `NullSwiGLUOutput[]()` for
@@ -1735,7 +1735,7 @@ struct Grouped1D1DMatmulKernel[
         # ===== Shared Memory Setup =====
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 
@@ -2393,7 +2393,7 @@ struct Grouped1D1DMatmulKernel[
                                     ](
                                         sfb_global_ptr.unsafe_offset(
                                             global_offset
-                                        ).unsafe_address_space_cast[.GLOBAL](),
+                                        ).unsafe_address_space_cast[.global](),
                                         sfb_smem_tile._storage.unsafe_offset(
                                             smem_offset
                                         ),
@@ -3051,13 +3051,13 @@ struct Grouped1D1DMatmulKernel[
                         Self.sf_tma_dtype,
                         type_of(sfa_tt).LayoutType,
                         MutAnyOrigin,
-                        address_space=.SHARED,
+                        address_space=.shared,
                     ](
                         rebind[
                             MutPointer[
                                 Scalar[Self.sf_tma_dtype],
                                 MutAnyOrigin,
-                                address_space=.SHARED,
+                                address_space=.shared,
                             ]
                         ](sfa_tt._storage),
                         sfa_tt.layout,
@@ -3083,13 +3083,13 @@ struct Grouped1D1DMatmulKernel[
                             Self.sf_tma_dtype,
                             type_of(sfb_tt).LayoutType,
                             MutAnyOrigin,
-                            address_space=.SHARED,
+                            address_space=.shared,
                         ](
                             rebind[
                                 MutPointer[
                                     Scalar[Self.sf_tma_dtype],
                                     MutAnyOrigin,
-                                    address_space=.SHARED,
+                                    address_space=.shared,
                                 ]
                             ](sfb_tt._storage),
                             sfb_tt.layout,
@@ -3448,7 +3448,7 @@ struct Grouped1D1DMatmulKernel[
                 .float32,
                 type_of(tok_rows_layout),
                 MutAnyOrigin,
-                address_space=AddressSpace.SHARED,
+                address_space=AddressSpace.shared,
                 linear_idx_type=DType.uint32,
             ](
                 c_tiles[0].unsafe_ptr().unsafe_bitcast[Float32](),

@@ -71,7 +71,9 @@ RING_DTYPE = DType.float32
 forward over the accepted prefix alone."""
 
 COMPILED_RING_LENS = (2, 4, 8)
-"""Ring lengths the ring kernels are compiled for."""
+"""Ring lengths this cache declares. The Kimi K3 cache shares this set, and
+the KDA ring kernels its verify runs compile only up to 8. 16 is
+gated-delta only."""
 
 _RING_RECORD_ALIGN = 32
 """Elements a ring record's stride is a multiple of, one 128-byte line."""

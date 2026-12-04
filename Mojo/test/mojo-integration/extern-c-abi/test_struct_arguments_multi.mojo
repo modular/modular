@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# C reference: c_abi_test_multi_args.c
 # RUN: mkdir -p %t.dir
 # RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_multi
 # RUN: %t.dir/test_multi | FileCheck %s
@@ -22,9 +21,6 @@
 from std.ffi import external_call
 
 
-# ============================================================================
-# Scalar preceding a 36-byte MEMORY-class struct
-# ============================================================================
 @fieldwise_init
 struct MultiInt36(TrivialRegisterPassable):
     var a: Int32
@@ -49,9 +45,6 @@ def test_scalar_then_memory_struct():
 # CHECK: scalar_then_memory_struct: 7987654321
 
 
-# ============================================================================
-# Scalar preceding a 4-byte struct with one byte of tail padding
-# ============================================================================
 @fieldwise_init
 struct MultiPadShort(TrivialRegisterPassable):
     var a: Int16
@@ -69,9 +62,6 @@ def test_scalar_then_padded_small():
 # CHECK: scalar_then_padded_small: 70305
 
 
-# ============================================================================
-# HFA arriving with the SIMD registers consumed
-# ============================================================================
 @fieldwise_init
 struct MultiHfa2D(TrivialRegisterPassable):
     var a: Float64
@@ -101,9 +91,6 @@ def test_eight_doubles_then_hfa2d():
 # CHECK: eight_doubles_then_hfa2d: 2604.0
 
 
-# ============================================================================
-# Trailing scalar after an HFA
-# ============================================================================
 @fieldwise_init
 struct MultiHfa4F(TrivialRegisterPassable):
     var a: Float32
@@ -125,9 +112,7 @@ def test_hfa4f_then_scalar():
 # CHECK: hfa4f_then_scalar: 3.0 4.5 6.0 9.0
 
 
-# ============================================================================
 # 24-byte homogeneous double aggregate: AAPCS D0-D2, SysV MEMORY
-# ============================================================================
 @fieldwise_init
 struct MultiHfa3D(TrivialRegisterPassable):
     var a: Float64
@@ -155,9 +140,6 @@ def test_hfa3d_two_scalars_return():
 # CHECK: hfa3d_two_scalars_return: 10.5 11.0 11.5
 
 
-# ============================================================================
-# Sub-eightbyte aggregate on the stack
-# ============================================================================
 @fieldwise_init
 struct MultiSubEightbyte(TrivialRegisterPassable):
     var a: Int8
@@ -188,9 +170,6 @@ def test_all_gprs_and_small_struct_then_int():
 # CHECK: all_gprs_and_small_struct_then_int: 43211111111
 
 
-# ============================================================================
-# Main - run all tests
-# ============================================================================
 def main():
     test_scalar_then_memory_struct()
     test_scalar_then_padded_small()

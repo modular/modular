@@ -184,7 +184,7 @@ def ReductionLoopInvariantCodeMotion : Pass<"map-rlicm", "MO::GraphOp"> {
   ];
 }
 
-def ReductionCSE : Pass<"map-rcse", "MO::GraphOp"> {
+def ReductionCommonSubexpressionElimination : Pass<"map-rcse", "MO::GraphOp"> {
   let summary = "Compute once what every phase of a rowwise kernel computes.";
   let description = [{
     Runs after fusion. Common subexpression elimination across the phases
@@ -253,9 +253,9 @@ def LoopInvariantViewMotion : Pass<"map-livm", "MO::GraphOp"> {
     Runs after `OutlineStructuredKernelBodies`, over every `map.iter.opaque`
     in the graph, including ones nested in control-flow regions. It anchors on
     `mo.graph` because a pass adaptor does not descend into an `mo.while`,
-    `mo.if` or `mo.parallel` body. The rewrite is mandatory: an unhoisted
-    index-transform op has no `LowerableToMOGGInterface` and strands
-    `map-to-mogg`.
+    `mo.if` or `mo.parallel` body. The rewrite is mandatory: an
+    index-transform op without `LowerableToMOGGInterface` left in the loop
+    strands `map-to-mogg`.
 
     For each `map.load` in a `map.iter.elementwise.body`, walks back from its index
     through any chain of `MAP::IndexTransformOpInterface` ops (today:
@@ -265,7 +265,13 @@ def LoopInvariantViewMotion : Pass<"map-livm", "MO::GraphOp"> {
     the load to index the hoisted tensor with the untransformed index. Loads
     that hoist an SSA-identical chain share one hoisted op.
 
-    Invariant: only index-transform ops that feed a store index survive.
+    A view that needs a contiguous source (a reshape) stays in the loop over
+    a view that isn't contiguous (a broadcast, slice or transpose), with the
+    ops between it and the loop index, when they all lower in the loop.
+
+    Invariant: only index-transform ops that feed a store index or a
+    `map.index.concat.select` index, or that lower inside the closure,
+    survive.
   }];
 
   let dependentDialects = [

@@ -21,6 +21,12 @@
 //                                                 %inv = mo.rsqrt(%s / N + eps)
 //                                                 %y = %xa * %inv * %w
 //
+//   %y = mo.composite.reduce.layer_norm(          %xa = mo.cast(%x)
+//          %x, %g, %b, %eps)               =>    %n, %mu, %m2 = mean_var(%xa)
+//                                                 %inv = rsqrt(%m2 / %n + eps)
+//                                                 %y = (%xa - %mu) * %inv
+//                                                      * %g + %b
+//
 //   %y = mo.composite.reduce.softmax(%x)          %xa = mo.cast(%x)
 //                                           =>    %m = mo.reduce.max(%xa)
 //                                                 %e = mo.exp(%xa - %m)
@@ -229,6 +235,83 @@ struct DecomposeRMSNorm final
   const MOGG::MojoRegistry &registry;
 };
 
+// As the hand-written layer_norm computed it, in `accum` =
+// get_accum_type[dtype]:
+//
+//   xa              = cast(x, accum)
+//   count, mean, m2 = reduce.mean_var(xa)                           per row
+//   inv             = rsqrt(m2 / count + cast(cast(epsilon, dtype), accum))
+//   y = cast((xa - mean) * inv * cast(gamma, accum) + cast(beta, accum), dtype)
+//
+// A row of one element is its own mean: count 1, m2 0.
+struct DecomposeLayerNorm final
+    : public OpRewritePattern<Composite::ReduceLayerNormOp> {
+  DecomposeLayerNorm(MLIRContext *ctx, const MOGG::MojoRegistry &registry)
+      : OpRewritePattern(ctx), registry(registry) {}
+
+  LogicalResult matchAndRewrite(Composite::ReduceLayerNormOp op,
+                                PatternRewriter &rewriter) const override {
+    if (hasKernel(registry, op))
+      return rewriter.notifyMatchFailure(op, "a kernel implements it");
+    Location loc = op.getLoc();
+    TensorValue input = op.getInput();
+    MO::TensorType type = input.getType();
+    DType dtype = type.getDtype();
+    DType accumulationType = accumDType(dtype);
+    MOSH::ShapeAttr shape = type.getShape();
+
+    TensorValue widenedInput = castTo(rewriter, loc, input, accumulationType);
+    MO::TensorType rowType =
+        widenedInput.getType().cloneWithNewDim(type.getRank() - 1, 1);
+    MOSH::ShapeAttr rowShape = rowType.getShape();
+    TensorValue count, mean, squaredDeviationSum;
+    if (rowType == widenedInput.getType()) {
+      count = broadcastTo(rewriter, loc,
+                          scalar(rewriter, loc, 1.0f, accumulationType, type),
+                          rowShape);
+      mean = widenedInput;
+      squaredDeviationSum =
+          SubOp::create(rewriter, loc, widenedInput, widenedInput);
+    } else {
+      auto statistics = ReduceMeanVarOp::create(
+          rewriter, loc, TypeRange{rowType, rowType, rowType}, widenedInput);
+      count = statistics.getCount();
+      mean = statistics.getMean();
+      squaredDeviationSum = statistics.getM2();
+    }
+
+    TensorValue epsilon = castTo(
+        rewriter, loc,
+        castTo(rewriter, loc,
+               onDevice(rewriter, loc, op.getEpsilon(), type.getDeviceRef()),
+               dtype),
+        accumulationType);
+    TensorValue variance = AddOp::create(
+        rewriter, loc, DivOp::create(rewriter, loc, squaredDeviationSum, count),
+        broadcastTo(rewriter, loc, epsilon, rowShape));
+    TensorValue inverseDeviation =
+        RsqrtOp::create(rewriter, loc, variance.getType(), variance);
+    TensorValue centered = SubOp::create(
+        rewriter, loc, widenedInput, broadcastTo(rewriter, loc, mean, shape));
+    TensorValue scaled = MulOp::create(
+        rewriter, loc,
+        MulOp::create(rewriter, loc, centered,
+                      broadcastTo(rewriter, loc, inverseDeviation, shape)),
+        broadcastTo(rewriter, loc,
+                    castTo(rewriter, loc, op.getGamma(), accumulationType),
+                    shape));
+    TensorValue shifted = AddOp::create(
+        rewriter, loc, scaled,
+        broadcastTo(rewriter, loc,
+                    castTo(rewriter, loc, op.getBeta(), accumulationType),
+                    shape));
+    rewriter.replaceOp(op, castTo(rewriter, loc, shifted, dtype));
+    return mlir::success();
+  }
+
+  const MOGG::MojoRegistry &registry;
+};
+
 // As the hand-written softmax computes it, in `accum` = get_accum_type[dtype]:
 //
 //   xa  = cast(x, accum)
@@ -385,9 +468,9 @@ struct TmpDecomposeCompositesPass final
     MOGG::MojoRegistry registry(
         getOperation()->getParentOfType<mlir::ModuleOp>());
     RewritePatternSet patterns(&getContext());
-    patterns
-        .add<DecomposeRMSNorm, DecomposeRMSNormFusedQuantize, DecomposeSoftmax>(
-            &getContext(), registry);
+    patterns.add<DecomposeLayerNorm, DecomposeRMSNorm,
+                 DecomposeRMSNormFusedQuantize, DecomposeSoftmax>(&getContext(),
+                                                                  registry);
     walkAndApplyPatterns(getOperation(), std::move(patterns));
   }
 };

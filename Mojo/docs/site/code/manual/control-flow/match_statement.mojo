@@ -51,16 +51,16 @@ def unmatched_hits(status_code: Int) -> Int:
 
 def forecast(temp_celsius: Optional[Int]) -> String:
     match temp_celsius:
-        case .Some(temp) if temp > 20:
+        case .some(temp) if temp > 20:
             return "warm"
-        case .Some(_):
+        case .some(_):
             return "cool"
-        case .None:
+        case .none:
             return "no reading"
 
 
 def report(reading: Optional[Int]) -> String:
-    if case .Some(temp) = reading:
+    if case .some(temp) = reading:
         return String("The temperature is ", temp)
     else:
         return "No reading"
@@ -99,7 +99,7 @@ def main() raises:
     var readings: List[Int] = [18, 22, 25]
     var seen: List[Int] = []
     var else_runs = 0
-    while case .Some(temp) = next_reading(readings):
+    while case .some(temp) = next_reading(readings):
         seen.append(temp)
     else:
         else_runs += 1

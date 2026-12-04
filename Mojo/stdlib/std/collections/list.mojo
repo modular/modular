@@ -864,7 +864,7 @@ struct List[T: AnyType, /](
             fmt.TypeNames[Self.T](),
         ).fields(write_fields)
 
-    comptime _KgenNichedFieldName = "_storage".value
+    comptime _kgen_niched_field_name = "_storage".value
 
     # ===-------------------------------------------------------------------===#
     # Methods
@@ -1374,7 +1374,7 @@ struct List[T: AnyType, /](
         var start_normalized = start
 
         var stop_normalized: Int
-        if case .Some(stop_value) = stop:
+        if case .some(stop_value) = stop:
             stop_normalized = stop_value
         else:
             # Default end
@@ -1425,7 +1425,7 @@ struct List[T: AnyType, /](
         print(my_list.index(2)) # prints `1`
         ```
         """
-        guard case .Some(index) = self.try_index(
+        guard case .some(index) = self.try_index(
             value, start=start, stop=stop
         ) else:
             raise "ValueError: Given element is not in list"

@@ -181,7 +181,7 @@ def matmul_swiglu_dispatch_sm100_bf16[
     bias_origin: ImmOrigin = ImmUntrackedOrigin,
 ](
     c_out: TileTensor[mut=True, ...],
-    a: TileTensor[address_space=.GENERIC, ...],
+    a: TileTensor[address_space=.generic, ...],
     b: TileTensor[...],
     ctx: DeviceContext,
     bias_ptr: OptionalReg[ImmPointer[BFloat16, bias_origin]] = {},

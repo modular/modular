@@ -106,27 +106,6 @@ mo.graph @rebind_output<D21, D22, D23, D24 -> D27>(%arg0: !mo.tensor<[D21, 12, D
   mo.output<cond(identical(:scalar<si64> D22, 1), D24, D22)> %2 : !mo.tensor<[D21, 12, cond(identical(:scalar<si64> D22, 1), D24, D22)], f32>
 }
 
-// COM: mo.rebind can't used with an opaque type.
-// CHECK-LABEL: mo.graph @dont_rebind_opaque
-// CHECK-SAME: <[[D0:[^,>]*]]>
-mo.graph @dont_rebind_opaque<D0>(%arg0: !mo.tensor<[D0], f32>, %arg1: !mo.opaque<"Opaque">) -> (!mo.opaque<"Opaque">) {
-
-  // CHECK-NEXT: kgen.param.declare [[D1:[^ ]*]]: scalar<si64> = <[[D0]]>
-  // CHECK-NEXT: mo.rebind
-  %0 = mo.rebind<() -> D1>(%arg0) : !mo.tensor<[D0], f32> -> !mo.tensor<[D1], f32>
-
-  // CHECK-NEXT: mo.custom
-  %1 = mo.custom [symbol = "custom0", device = #M.device_ref<"cpu", 0>](%0) : (!mo.tensor<[D1], f32>) -> !mo.tensor<[mul_no_wrap(D1, 2)], f32>
-
-  // CHECK-NEXT: kgen.param.declare [[MUL:.*]]: scalar<si64> = <mul_no_wrap
-
-  // CHECK-NEXT: (!mo.tensor<[[[MUL]]], f32>, !mo.opaque<"Opaque">) -> !mo.opaque<"Opaque">
-  %2 = mo.custom [symbol = "custom", device = #M.device_ref<"cpu", 0>](%1, %arg1) : (!mo.tensor<[mul_no_wrap(D1, 2)], f32>, !mo.opaque<"Opaque">) -> !mo.opaque<"Opaque">
-
-  // CHECK-NEXT: mo.output
-  mo.output %2 : !mo.opaque<"Opaque">
-}
-
 // CHECK-LABEL: mo.graph @complex_expression_non_mo
 mo.graph @complex_expression_non_mo<N, M>(%arg0: !mo.tensor<[N], f32>, %arg1: !mo.tensor<[M], f32>) -> (!mo.tensor<[add(N, M)], f32>) {
   // NOTE: this is a mogg.concat not a mo.concat

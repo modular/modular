@@ -779,7 +779,7 @@ def mgp_buffer_alloc(
     byte_size: Int, dev_context: DeviceContext
 ) raises -> OwnedByteBuffer:
     # Default to alignment of 0 which means kPreferredMemoryAlignment if cRawAlign is kUnknownSize (SizeUtils.h).
-    # alias alignment = 0 if bRawAlign == UInt64.MAX else Int(bRawAlign)
+    # alias alignment = 0 if bRawAlign == UInt64.max else Int(bRawAlign)
 
     # This primitive has a byte-size input, so always assume a byte format
     return {dev_context.enqueue_create_buffer[.int8](byte_size)}
@@ -1729,7 +1729,7 @@ def mogg_tensor_init[
         dtype,
         rank,
         static_layout=LayoutType,
-    ](alignment, .GENERIC),
+    ](alignment, .generic),
 ]:
     """
     Helper for constructing a ManagedTensorSlice from a layout.
@@ -2668,7 +2668,8 @@ def _rowwise[
 
     Parameters:
         Body: The body's concrete type.
-        SimdMonoid: The fold monoid that picks the SIMD width, at width 1.
+        SimdMonoid: The fold monoid whose state, at width 1, and
+            `_simd_budget_hint` pick the SIMD width.
         dtype: The element type of the input the folds walk.
         accum: The type the folds' contributions are computed in.
         axis: The reduced axis.
@@ -2679,7 +2680,8 @@ def _rowwise[
             expensive enough to change the GPU block tier's threshold:
             always for a normalize-shaped body, as every hand-written
             normalization sets it; for a reduce-shaped body, when its
-            per-element cost reaches the compiler's threshold.
+            per-element cost reaches the compiler's threshold or a fold
+            keeps several fields (as argmax).
         dtype_size: For a normalize-shaped body whose folds each keep one
             field (as rms_norm and softmax), the byte size of `dtype`,
             which lets a long row split across blocks; else 0 (as
@@ -2693,7 +2695,7 @@ def _rowwise[
             allows any width.
     """
     comptime simd_width = pick_simd_width[
-        SimdMonoid, ctx.target, 64, dtype, accum
+        SimdMonoid, ctx.target, SimdMonoid._simd_budget_hint, dtype, accum
     ]()
     comptime if MaxSimdWidth.is_static_value:
         comptime limit = MaxSimdWidth.static_value
@@ -3444,7 +3446,12 @@ struct _ElementwiseFusionTileAdapter[
         # column. Carried into the kernel as a closure (the adapter is not
         # `DevicePassable`, so its captures cross via the same mechanism
         # `functional.elementwise` uses for its body closure).
-        var tile_coords = IndexList[Self.rank](block_idx.y, block_idx.x)
+        comptime assert (
+            Self.rank == 2
+        ), "a tile is addressed by its block's (row, column)"
+        var tile_coords = rebind[DynamicCoord[DType.int, Self.rank]](
+            Coord(Int(block_idx.y), Int(block_idx.x))
+        )
         # NOTE(GEX-3913): we likely want to replace the adapter defining the
         # load copier here with a `functional.tile_elementwise` primitive, so
         # the load / tiling policy is reusable.
@@ -3461,11 +3468,11 @@ struct _ElementwiseFusionTileAdapter[
         # TODO(GEX-3912): generalizes the trait's tile address space and makes
         # `dst` an inout to remove this.
         var dst_local = stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](row_major[1, 1]())
         var dst = TileTensor(
             dst_local._storage.unsafe_address_space_cast[
-                .GENERIC
+                .generic
             ]().unsafe_origin_cast[MutAnyOrigin](),
             row_major[1, 1](),
         )
@@ -3483,7 +3490,7 @@ struct _ElementwiseFusionTileAdapter[
         var out_tile = self.tensor.to_tile_tensor().tile[
             Self.tile_shape[0], Self.tile_shape[1]
         ](tc)
-        var res_local = res.address_space_cast[.LOCAL]()
+        var res_local = res.address_space_cast[.local]()
         LocalToGenericTileCopier[Self.thread_layout]().copy(out_tile, res_local)
 
 

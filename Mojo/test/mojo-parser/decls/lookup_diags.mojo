@@ -89,7 +89,7 @@ struct StructWithParam[a: Int](Movable where False):
 
 @fieldwise_init
 struct UnqualifiedStructParameterAccess[
-    my_param: Int,  # expected-note {{parameter 'my_param' declared here}}
+    my_param: Int,  # expected-note @times(3) {{parameter 'my_param' declared here}}
     other_param: Int,
     struct_param: StructWithParam[my_param],  # this should be okay
 ](Movable where False):

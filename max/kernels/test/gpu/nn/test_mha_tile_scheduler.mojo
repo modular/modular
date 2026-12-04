@@ -30,7 +30,7 @@ def test_kernel[schedule: MHASchedule]():
     var tile_summary = MHATileSummary(1, ceildiv(100, 32), valid_length, 0)
     var state = scheduler.initial_state(
         MutPointer[
-            UInt32, MutAnyOrigin, address_space=.SHARED
+            UInt32, MutAnyOrigin, address_space=.shared
         ].unsafe_dangling(),
         tile_summary,
     )

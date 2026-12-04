@@ -39,6 +39,14 @@ inline constexpr llvm::StringLiteral kClosureExtensionPrefix = "extension$";
 inline constexpr llvm::StringLiteral kClosureDeviceTypeSuffix =
     "::__device_type";
 
+/// The copy traits a `{var^}` closure conforms to, from the weakest of its
+/// captures.
+enum class ClosureCopyability : uint8_t {
+  NotCopyable,
+  Copyable,
+  ImplicitlyCopyable,
+};
+
 class ClosureEmitter : public FunctionEmitter {
 public:
   ClosureEmitter(SharedState &shared);
@@ -86,7 +94,8 @@ public:
 
   Value emitClosure(ModuleASTDecl &moduleDecl, DefASTDecl &nestedFnDecl,
                     ArrayRef<Capture> captures, Location location,
-                    bool isCopyable, ArrayRef<ParamDeclRefAttr> paramCaptures);
+                    ClosureCopyability copyability,
+                    ArrayRef<ParamDeclRefAttr> paramCaptures);
   static ASTDecl *addCaptureValue(SharedState &shared, DefASTDecl &closure,
                                   StringRef name, SMLoc location);
 

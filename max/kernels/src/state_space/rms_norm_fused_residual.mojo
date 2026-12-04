@@ -505,7 +505,7 @@ struct _FusedResidualBlockKernel[
 
         var shared_mem = external_memory[
             Scalar[Self.dtype],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=align_of[SIMD[Self.dtype, Self.simd_width]](),
             name="intermediate_shared_memory",
         ]()

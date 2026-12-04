@@ -152,7 +152,7 @@ def bench_scatter[
 
     # Build TileTensor arrays for the scatter API.
     comptime InputTileType = TileTensor[
-        dtype, type_of(row_major(num_elems)), ImmutAnyOrigin
+        dtype, type_of(row_major(num_elems)), ImmAnyOrigin
     ]
     var tt_in_bufs = Array[InputTileType, dp_size](
         fill_with=lambda (dp_idx: Int) -> InputTileType: TileTensor(

@@ -800,6 +800,18 @@ def mha_decoding_num_partitions(
             raise Error(
                 "q_seq_len > 1 is only valid on the HIP MLA decode path."
             )
+        # Blackwell consumer parts (GB10) decode on the FA2 kernels, and their
+        # split-K path corrupts a few elements of some output rows:
+        # `test_mha_rel_logits_ragged_paged` reproduces it at 2048 keys with 2
+        # and 4 partitions, while one partition matches `mha_gpu_naive`.
+        # TODO(rachfop): remove this clamp and the companion one in
+        # `mha_decoding_max_num_partitions` once the reduction is correct at
+        # 2048+ keys there.
+        if (
+            ctx.default_device_info.compute >= 12.0
+            and ctx.default_device_info.compute < 13.0
+        ):
+            return 1
         return cuda_mha_decoding_num_partitions(
             batch_size,
             num_keys,
@@ -841,6 +853,13 @@ def mha_decoding_max_num_partitions(
     # max == actual so the (max >= actual) invariant holds and no over-launch
     # path is taken.
     if ctx.api() == "cuda":
+        # Keep the over-launched grid in step with the GB10 clamp in
+        # `mha_decoding_num_partitions`.
+        if (
+            ctx.default_device_info.compute >= 12.0
+            and ctx.default_device_info.compute < 13.0
+        ):
+            return 1
         var sm_count = ctx.device().multiprocessor_count()
         return cuda_mha_decoding_max_num_partitions(
             batch_size, heads_per_group, sm_count

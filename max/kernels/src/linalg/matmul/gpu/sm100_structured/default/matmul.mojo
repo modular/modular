@@ -1112,7 +1112,7 @@ def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
         Int(ctx._handle_ptr().value()),
     )
     var cached = _get_global_or_null(key)
-    if case .Some(ptr) = cached:
+    if case .some(ptr) = cached:
         return ptr.unsafe_bitcast[_SplitKContext]()[]
     var slot = -1
     var device = ctx.device().id
@@ -1379,7 +1379,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_split_k[
     # store addressing in one register.
     var c_row_stride = Int(c_device.dynamic_stride(0))
     comptime if parallel:
-        if c_row_stride > Int(UInt32.MAX):
+        if c_row_stride > Int(UInt32.max):
             raise Error(
                 (
                     "split-K parallel reduction needs a row stride of C below"

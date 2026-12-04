@@ -44,6 +44,12 @@ defm max_notes : CommandOption<["--", "-"], "max-notes-per-diagnostic",
            "diagnostic. If not specified, the default maximum is 10.">>,
   MarshallingInfoInt<FrontendOpts<"maxNotesPerDiagnostic">, "10", "int">;
 
+defm max_expr_nesting_depth : CommandOption<["--", "-"],
+  "max-expr-nesting-depth", DiagnosticOptionGroup, MetaVarName<"INTEGER">,
+  HelpText<"The maximum nesting depth of an expression. A deeper expression "
+           "is an error. Default is 1000.">>,
+  MarshallingInfoInt<FrontendOpts<"maxExprNestingDepth">, "1000">;
+
 defm strip_file_prefix : CommandOptionHidden<["-"], "strip-file-prefix",
   DiagnosticOptionGroup, MetaVarName<"PATH">,
   HelpText<

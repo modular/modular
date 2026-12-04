@@ -27,6 +27,7 @@
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoParser/DeclResolver.h"
 #include "Support/Compiler/OperationUtils.h"
@@ -76,14 +77,14 @@ static TraitDeclOp fieldConditionallyConformsToBuiltin(ASTType fieldType,
 // FunctionEmitter
 //===----------------------------------------------------------------------===//
 
-static FnOp
-createFunction(ASTDecl &parent, StringRef name, ArrayRef<ParamDeclAttr> params,
-               PogListAttr paramListAttrs, ArrayRef<Type> argTypes,
-               ArrayRef<ArgConvention> argConventions, PogListAttr argListAttrs,
-               Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
-               ImplicitLocOpBuilder &builder, FnEffects fnEffects,
-               StringRef suffix, bool synthetic, InlineLevel inlineLevel,
-               bool isUnsafeNestedOriginsReadOnly = false) {
+static FnOp createFunction(
+    ASTDecl &parent, StringRef name, ArrayRef<ParamDeclAttr> params,
+    PogListAttr paramListAttrs, ArrayRef<Type> argTypes,
+    ArrayRef<ArgConvention> argConventions, PogListAttr argListAttrs,
+    Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
+    ImplicitLocOpBuilder &builder, FnEffects fnEffects, StringRef suffix,
+    bool synthetic, InlineLevel inlineLevel,
+    NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted) {
   MLIRContext *ctx = parent.getContext();
   SharedState &shared = parent.getShared();
 
@@ -142,7 +143,9 @@ createFunction(ASTDecl &parent, StringRef name, ArrayRef<ParamDeclAttr> params,
       argListAttrs.getContext(), numImplicitOriginDecls,
       getOriginsAccessibleByParams(paramListAttrs, params, shared,
                                    /*captureOrigins=*/nullptr),
-      /*definesInteriorOrigins=*/false, isUnsafeNestedOriginsReadOnly);
+      typeMentionsInteriorOrigins(adjustedResultType,
+                                  shared.cachedOriginFinder),
+      nestedOriginAccess);
   FunctionType functionType =
       builder.getFunctionType(adjustedArgTypes, {adjustedResultType});
   Location location = shared.translateLocation(loc);
@@ -208,11 +211,11 @@ std::pair<FnOp, DefASTDecl *> FunctionEmitter::synthesizeFunction(
     Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
     ImplicitLocOpBuilder &builder, FnEffects fnEffects, StringRef suffix,
     bool synthetic, InlineLevel inlineLevel,
-    bool isUnsafeNestedOriginsReadOnly) {
-  FnOp funcOp = createFunction(
-      parent, name, params, paramListAttrs, argTypes, argConventions,
-      argListAttrs, resultType, specialFnID, loc, builder, fnEffects, suffix,
-      synthetic, inlineLevel, isUnsafeNestedOriginsReadOnly);
+    NestedOriginAccess nestedOriginAccess) {
+  FnOp funcOp = createFunction(parent, name, params, paramListAttrs, argTypes,
+                               argConventions, argListAttrs, resultType,
+                               specialFnID, loc, builder, fnEffects, suffix,
+                               synthetic, inlineLevel, nestedOriginAccess);
 
   // Return null if the function already exists with the same signature.
   if (!funcOp)
@@ -258,7 +261,8 @@ FnOp StructEmitter::synthesizeDefaultTraitMethodWrapper(
       wrapperSignature.getNumImplicitOriginDecls());
 
   SmallVector<ParamDeclAttr> mangledParams;
-  for (ParamDeclAttr param : params) {
+  for (auto [param, paramTy] :
+       llvm::zip_equal(params, wrapperSignature.getInputParamTypes())) {
     // Mangle the param name if a conflict exists -- this is needed for cases
     // where the struct we're creating the wrapper function in has a param with
     // the same name as one defined by the default trait method, for example:
@@ -267,10 +271,14 @@ FnOp StructEmitter::synthesizeDefaultTraitMethodWrapper(
     //   def foo[x: Int](): ...
     //
     // struct Bar[x: Int](Foo): ...
+    //
+    // We use the type from the wrapped signature (whose `_Self` has been
+    // substituted) but reusing the name from the original trait function.
     StringAttr mangledName =
         structDecl.mangleUserDefinedParamName(param.getName());
-    ParamDeclAttr newParamDecl =
-        ParamDeclAttr::get(mangledName, param.getType());
+    // Remap to name based rep.
+    ParamDeclAttr newParamDecl = ParamDeclAttr::get(
+        mangledName, replaceIndexRefsWithNamedRefs(paramTy, mangledParams));
     mangledParams.push_back(newParamDecl);
   }
 
@@ -1049,19 +1057,15 @@ AliasASTDecl *StructEmitter::synthesizeUnresolvedAlias(StringRef name) {
 }
 
 TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
-  StringRef baseName;
   StringRef traitName;
   switch (kind) {
   case SpecialFunctionKind::kDeinit:
-    baseName = "__del__";
     traitName = "Deinitable";
     break;
   case SpecialFunctionKind::kCopyCtor:
-    baseName = "__copy_ctor_";
     traitName = "Copyable";
     break;
   case SpecialFunctionKind::kMoveCtor:
-    baseName = "__move_ctor_";
     traitName = "Movable";
     break;
   default:
@@ -1104,8 +1108,8 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
 
   TraitASTDecl *traitDecl =
       shared.lookupBuiltinTrait(traitName, structDecl.getLoc());
-  auto witnessName =
-      StringAttr::get(getContext(), Twine(baseName) + "is_trivial");
+  auto witnessName = StringAttr::get(
+      getContext(), SpecialFunctionInfo::getIsTrivialFlagName(kind));
   auto traitSymbol = TraitSymbolAttr::get(traitDecl->getSymbolRef());
 
   ASTType boolType =

@@ -66,15 +66,15 @@ def scan_kernel(
     var block_segment = block_idx.x * COARSE_FACTOR * BLOCK_DIM
 
     # Allocate shared memory
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var buffer_s_storage = Array[Float32, COARSE_FACTOR * BLOCK_DIM](
         uninitialized=True
     )
     var buffer_s = buffer_s_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var warp_sums_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var warp_sums = warp_sums_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var thread_sums_storage = Array[Float32, BLOCK_DIM](uninitialized=True)
     var thread_sums = thread_sums_storage.unsafe_ptr()
 

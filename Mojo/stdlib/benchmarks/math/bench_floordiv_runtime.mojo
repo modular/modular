@@ -173,15 +173,15 @@ def expected_checksum(inputs: List[Int32], d: Int32) -> Int32:
 
 def check(inputs: List[Int32], d: Int32) raises:
     var edges = List[Int32]()
-    edges.append(Int32.MIN)
-    edges.append(Int32.MIN + 1)
+    edges.append(Int32.min)
+    edges.append(Int32.min + 1)
     edges.append(-2)
     edges.append(-1)
     edges.append(0)
     edges.append(1)
     edges.append(2)
-    edges.append(Int32.MAX - 1)
-    edges.append(Int32.MAX)
+    edges.append(Int32.max - 1)
+    edges.append(Int32.max)
     edges.append(d - 1)
     edges.append(d)
     edges.append(d + 1)
@@ -201,7 +201,7 @@ def make_inputs() -> List[Int32]:
     seed(0xDEADBEEF)
     var inputs = List[Int32](capacity=COUNT)
     for _ in range(COUNT):
-        inputs.append(Int32(random_ui64(0, UInt64.MAX)))
+        inputs.append(Int32(random_ui64(0, UInt64.max)))
     return inputs^
 
 

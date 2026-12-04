@@ -68,7 +68,7 @@ def _ulp_error[
     # `ulp` relies on nextafter, which has no half-precision overload.
     var mag = abs(expected)
     var spacing: Float64
-    if mag == Scalar[dtype].MAX_FINITE:
+    if mag == Scalar[dtype].max_finite:
         spacing = mag.cast[.float64]() - _step(mag, -1).cast[.float64]()
     else:
         spacing = _step(mag, 1).cast[.float64]() - mag.cast[.float64]()
@@ -79,9 +79,9 @@ def _check_ulp_error[dtype: DType]() raises where dtype.is_floating_point():
     var ni = -inf[dtype]()
     assert_equal(_ulp_error(Scalar[dtype](0), ni), inf[.float64]())
     assert_equal(_ulp_error(inf[dtype](), ni), inf[.float64]())
-    assert_equal(_ulp_error(Scalar[dtype].MAX_FINITE, ni), inf[.float64]())
+    assert_equal(_ulp_error(Scalar[dtype].max_finite, ni), inf[.float64]())
     assert_equal(
-        _ulp_error(inf[dtype](), Scalar[dtype].MAX_FINITE), inf[.float64]()
+        _ulp_error(inf[dtype](), Scalar[dtype].max_finite), inf[.float64]()
     )
     assert_equal(_ulp_error(ni, ni), Float64(0))
     assert_equal(_ulp_error(nan[dtype](), ni), inf[.float64]())
@@ -90,7 +90,7 @@ def _check_ulp_error[dtype: DType]() raises where dtype.is_floating_point():
     )
     assert_equal(
         _ulp_error(
-            _step(Scalar[dtype].MAX_FINITE, -1), Scalar[dtype].MAX_FINITE
+            _step(Scalar[dtype].max_finite, -1), Scalar[dtype].max_finite
         ),
         Float64(1),
     )
@@ -180,9 +180,9 @@ def _specials[
         inf[dtype](),
         -inf[dtype](),
         nan[dtype](),
-        Scalar[dtype].MAX_FINITE,
-        -Scalar[dtype].MAX_FINITE,
-        Scalar[dtype].MIN_FINITE,
+        Scalar[dtype].max_finite,
+        -Scalar[dtype].max_finite,
+        Scalar[dtype].min_finite,
         tiny,
         -tiny,
         Scalar[dtype](1e-30),

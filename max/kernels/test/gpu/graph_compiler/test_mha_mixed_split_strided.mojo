@@ -81,7 +81,7 @@ comptime QSpec = StaticTensorSpec[
     static_layout=_IndexListToTileLayout[
         IndexList[3](-1, NUM_Q_HEADS, HEAD_DIM), IndexList[3](-1, HEAD_DIM, 1)
     ],
-](align_of[DType.bfloat16](), .GENERIC)
+](align_of[DType.bfloat16](), .generic)
 comptime OutputSpec = StaticTensorSpec[
     DType.bfloat16,
     3,
@@ -89,7 +89,7 @@ comptime OutputSpec = StaticTensorSpec[
         IndexList[3](-1, NUM_Q_HEADS, HEAD_DIM),
         IndexList[3](ROW_ELEMS, HEAD_DIM, 1),
     ],
-](align_of[DType.bfloat16](), .GENERIC)
+](align_of[DType.bfloat16](), .generic)
 
 
 @fieldwise_init

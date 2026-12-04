@@ -541,9 +541,9 @@ def interpolate_point_1d[
     out_coords: Array[Int, rank],
     scale: Float32,
     input: TileTensor[
-        mut=False, dtype, InputLayoutType, address_space=.GENERIC, ...
+        mut=False, dtype, InputLayoutType, address_space=.generic, ...
     ],
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
 ):
     """Computes one-dimensional interpolation for a single output point along a given dimension.
 
@@ -599,8 +599,8 @@ def resize_linear[
     antialias: Bool,
     dtype: DType,
 ](
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
 ):
     """Resizes input to output shape using linear interpolation.
 
@@ -704,8 +704,8 @@ def resize_linear_gpu[
     antialias: Bool,
     dtype: DType,
 ](
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Resizes input to output shape using linear interpolation on the GPU.

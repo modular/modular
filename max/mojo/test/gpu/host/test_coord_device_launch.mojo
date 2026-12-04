@@ -13,7 +13,7 @@
 """Real by-value GPU launch test for `Coord`'s `DevicePassable` conformance.
 
 `test_device_passable.mojo` covers `Coord`'s host-side encoding (bytes into a
-host buffer via `DefaultDeviceTypeEncoder`). This test closes the remaining gap
+host buffer via the default encoder). This test closes the remaining gap
 by launching a kernel that receives a `Coord` and reads it back on the device,
 so the host->device transfer is exercised end to end.
 

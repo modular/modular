@@ -413,6 +413,7 @@ LITLowerer::lowerStructDecl(StructDeclOp structDecl,
   else
     info.minAlignment =
         IntegerAttr::get(IndexType::get(structDecl.getContext()), 1);
+  info.isTransparentWrapper = structDecl.getTransparentWrapper();
   info.loc = structDecl.getLoc();
 
   // Collect the struct fields.
@@ -1230,18 +1231,25 @@ public:
         return;
       reported.insert(cycle.begin(), cycle.end());
       auto diag = mlir::emitError(decls.get(node.name).loc)
-                  << "'" << node.name.getValue()
+                  << "'" << getSourceName(node.name)
                   << "' must not contain itself by value; store the recursive "
                      "field behind a pointer";
       for (StringAttr hop : cycle.drop_front()) {
         diag.attachNote(decls.get(hop).loc)
-            << "'" << hop.getValue() << "' holds its parameter by value";
+            << "'" << getSourceName(hop) << "' holds its parameter by value";
       }
     }
   }
 
 private:
   enum class State { Visiting, Done };
+
+  /// The struct's name as the source spells it; a struct written directly in
+  /// `lit` has only its symbol name.
+  StringRef getSourceName(StringAttr name) {
+    DebugInfo::SourceNameAttr sourceName = decls.get(name).sourceName;
+    return sourceName ? sourceName.getName().getValue() : name.getValue();
+  }
 
   void visit(StructRefNode &node) {
     state[node.name] = State::Visiting;
@@ -1263,7 +1271,9 @@ private:
 };
 
 void StructDependencyWalker::walkStructRef(LIT::StructType ref, bool indirect) {
-  StructRefNode *target = graph.lookup(ref.getName());
+  // CheckLifetimes runs this before the symbols are flattened.
+  StructRefNode *target =
+      graph.lookup(flattenSymbolRefAttr(ref.getSymbol()).getAttr());
   assert(target && "Reference to unknown struct");
 
   // Under an indirection nothing constrains the layout, so which positions the
@@ -1286,9 +1296,7 @@ void StructDependencyWalker::walkStructRef(LIT::StructType ref, bool indirect) {
 
 } // namespace
 
-/// Rejects struct layouts that contain themselves by value, which have no
-/// finite size.
-static LogicalResult analyzeStructRefs(StructDecls &decls) {
+LogicalResult LIT::checkNoByValueStructCycles(StructDecls &decls) {
   StructRefGraph graph(decls);
   return StructDependencyAnalysis(decls, graph).run();
 }
@@ -1524,7 +1532,7 @@ static FailureOr<Type> lowerStructType(StructDecls &decls,
       return failure();
     fieldTypes.push_back(reboundType);
   }
-  if (decl.isSingleElement())
+  if (decl.isTransparentWrapper)
     return replacer.asType.replace(fieldTypes.front());
   // Replace each field type individually, then create the struct.
   SmallVector<Type> replacedTypes;
@@ -1812,7 +1820,7 @@ static void populateTypeDomainRules(StructDecls &decls,
           values.push_back(value);
         }
 
-        if (decl.isSingleElement())
+        if (decl.isTransparentWrapper)
           return values.front();
 
         auto refOr = replacer.asType.replace(ref);
@@ -1831,7 +1839,7 @@ static void populateTypeDomainRules(StructDecls &decls,
         auto valueOr = replacer.asType.replaceParameter(attr.getStructValue());
         if (failed(valueOr))
           return failure();
-        if (decls.get(ref.getName()).isSingleElement())
+        if (decls.get(ref.getName()).isTransparentWrapper)
           return *valueOr;
         return KGEN::StructExtractAttr::get(*valueOr, idx);
       });
@@ -1958,9 +1966,8 @@ struct LITTypeLowerer : public IRRewriter, LowerLITReplacer {
   int getField(StringAttr name, LIT::StructType ref) {
     return structDecls.fieldIndices.lookup({ref.getName(), name});
   }
-  /// Return true if the struct is single element.
-  bool isSingleElement(LIT::StructType ref) {
-    return structDecls.get(ref.getName()).isSingleElement();
+  bool isTransparentWrapper(LIT::StructType ref) {
+    return structDecls.get(ref.getName()).isTransparentWrapper;
   }
   Value getCastedToType(Location loc, Value value, Type type);
 
@@ -2077,7 +2084,7 @@ LITTypeLowerer::LITTypeLowerer(ModuleOp module, StructDecls &structDecls,
 static Value lowerOp(StructInsertOp op, StructInsertOpAdaptor adaptor,
                      LITTypeLowerer &b) {
   LIT::StructType ref = op.getContainer().getType();
-  if (b.isSingleElement(ref))
+  if (b.isTransparentWrapper(ref))
     return adaptor.getValue();
 
   int index = b.getField(op.getFieldAttr(), ref);
@@ -2088,7 +2095,7 @@ static Value lowerOp(StructInsertOp op, StructInsertOpAdaptor adaptor,
 static Value lowerOp(LIT::StructExtractOp op,
                      LIT::StructExtractOpAdaptor adaptor, LITTypeLowerer &b) {
   LIT::StructType ref = op.getContainer().getType();
-  if (b.isSingleElement(ref))
+  if (b.isTransparentWrapper(ref))
     return adaptor.getContainer();
 
   int index = b.getField(op.getFieldAttr(), ref);
@@ -2240,7 +2247,7 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     // Field name access: lower to kgen.struct.gep with computed index
     auto ref =
         cast<LIT::StructType>(op.getContainer().getType().getElementType());
-    if (b.isSingleElement(ref))
+    if (b.isTransparentWrapper(ref))
       return adaptor.getContainer();
 
     int index = b.getField(op.getFieldAttr(), ref);
@@ -2253,7 +2260,7 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     // return it directly instead of creating a GEP.
     auto elementType = op.getContainer().getType().getElementType();
     if (auto ref = dyn_cast<LIT::StructType>(elementType)) {
-      if (b.isSingleElement(ref))
+      if (b.isTransparentWrapper(ref))
         return adaptor.getContainer();
     }
 
@@ -2426,7 +2433,7 @@ LogicalResult LITTypeLowerer::materializeLowering(OpT op) {
 static LogicalResult lowerLITTypes(ModuleOp module, StructDecls &state,
                                    mlir::LockedSymbolTableCollection &symtab) {
   // Reject the layouts that contain themselves by value.
-  if (failed(analyzeStructRefs(state)))
+  if (failed(checkNoByValueStructCycles(state)))
     return failure();
   LITTypeLowerer b(module, state, symtab);
 

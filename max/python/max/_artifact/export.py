@@ -60,6 +60,7 @@ from max.pipelines.lib.graph_specs import (
 from max.pipelines.lib.interfaces import PipelineModel, PipelineModelWithKVCache
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    SpecDecodeArchConfig,
     SpecDecodePipelineModel,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
@@ -67,7 +68,11 @@ from max.pipelines.lib.pipeline_variants.text_generation import (
 )
 from max.pipelines.lib.registry import PIPELINE_REGISTRY
 from max.pipelines.lib.tokenizer import resolve_token_id_bound
-from max.pipelines.lib.weight_transform import WeightEntry, WeightNaming
+from max.pipelines.lib.weight_transform import (
+    CheckpointRole,
+    WeightEntry,
+    WeightNaming,
+)
 from max.pipelines.modeling.types import InputModality, PipelineTokenizer
 from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
@@ -119,6 +124,7 @@ from .value_types import (
     HuggingFaceRef,
     treedef_to_json,
 )
+from .weight_census import CheckpointCensus, WeightCensus
 
 logger = logging.getLogger("max.pipelines")
 
@@ -238,6 +244,7 @@ def model_artifact(
     tokenizer: Tokenizer | None = None,
     sampling_defaults: SamplingDefaults | None = None,
     weight_loader: WeightNaming | None = None,
+    weight_census: WeightCensus | None = None,
 ) -> ModelArtifact:
     """Assembles the artifact of a built pipeline's graphs.
 
@@ -256,6 +263,7 @@ def model_artifact(
         tokenizer: The tokenizer the checkpoint is served with.
         sampling_defaults: The sampling a request that sets none gets.
         weight_loader: The entries that name each graph's weights.
+        weight_census: The census of each checkpoint those entries name.
 
     Returns:
         The artifact to serialize.
@@ -300,6 +308,7 @@ def model_artifact(
         kv_cache=kv_cache,
         batch_processor=batch_processor,
         weight_loader=weight_loader,
+        weight_census=weight_census,
         vision=vision,
         sampling_defaults=sampling_defaults,
         block_diffusion=block_diffusion,
@@ -389,7 +398,9 @@ and ``return_n_logits`` as direct leaves, which the engine reads as
 def serves_prefix_caching(arch: SupportedArchitecture | None) -> bool:
     """Whether an engine may serve ``arch`` with prefix caching.
 
-    False only where the architecture itself requires prefix caching off. A
+    False only where the architecture itself requires prefix caching off,
+    unless it serves prefix caching in artifacts anyway
+    (``prefix_caching_in_artifacts``). A
     speculative pairing of a recurrent target turns it off for MAX Serve,
     whose pipeline checkpoints the recurrent state at page boundaries only;
     a serving engine that keeps its own checkpoints under speculation serves
@@ -405,6 +416,7 @@ def serves_prefix_caching(arch: SupportedArchitecture | None) -> bool:
     """
     return (
         arch is None
+        or arch.prefix_caching_in_artifacts
         or arch.required_arguments.get("enable_prefix_caching") is not False
     )
 
@@ -525,7 +537,9 @@ def per_step_dims(layouts: Sequence[TensorLayout]) -> list[str]:
     )
 
 
-def _verify_facts(pipeline: object) -> SpecGraphFacts | None:
+def _verify_facts(
+    pipeline: object, kv_cache: KVCacheLayout | None = None
+) -> SpecGraphFacts | None:
     """Returns the fused graph's verify facts off the built pipeline model.
 
     A fused spec-decode model built outside ``SpecDecodePipelineModel``
@@ -539,10 +553,22 @@ def _verify_facts(pipeline: object) -> SpecGraphFacts | None:
     if not isinstance(model, SpecDecodePipelineModel):
         facts = getattr(model, "export_verify_facts", None)
         return facts if isinstance(facts, SpecGraphFacts) else None
+    draft_query_len = None
+    if kv_cache is not None and any(
+        type(cache) is MHAKVCache and cache.num_q_heads is not None
+        for cache in kv_cache.caches
+    ):
+        signature = model.arch_config_as(SpecDecodeArchConfig).input_spec
+        if signature is None:
+            raise ArtifactError(
+                "the fused graph has no built input specification"
+            )
+        draft_query_len = signature.draft_query_len
     return SpecGraphFacts(
         verify_takes_prefill_rows=model.verify_takes_prefill_rows,
         verify_commits_long_rows=model.verify_commits_long_rows,
         successor_replay=model.successor_replay,
+        draft_query_len=draft_query_len,
     )
 
 
@@ -641,6 +667,9 @@ def pipeline_speculative_config(
         mixed_steps_verify=mixed_steps_verify,
     )
     block = speculative.is_block_draft()
+    draft_query_len = facts.draft_query_len
+    if draft_query_len is None:
+        draft_query_len = depth if block else 1
     return EngineSpeculativeConfig(
         speculative_method=speculative.speculative_method,
         num_speculative_tokens=depth,
@@ -649,7 +678,7 @@ def pipeline_speculative_config(
             "greedy" if speculative.use_greedy_acceptance else "stochastic"
         ),
         reasoning_parser=pipeline_config.runtime.reasoning_parser,
-        draft_query_len=depth if block else 1,
+        draft_query_len=draft_query_len,
         proposer="block" if block else "sequential",
         verify_widths=tuple(
             sorted(
@@ -935,8 +964,11 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
             yield from _caches(child, f"{path}.{key}" if path else key)
         return
     # A tree passes each child its path as the prefix of its leaf ids.
+    request_private = (
+        isinstance(params, KVCacheParams) and params.request_private
+    )
     leaves = tuple(
-        _pool_leaf(region)
+        _pool_leaf(region, request_private=request_private)
         for region in params.leaves(f"{path}." if path else "").values()
     )
     # Exact types: MSA subclasses MHA, and a subclass this function doesn't
@@ -948,6 +980,8 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
             dtype=params.dtype,
             num_layers=params.num_layers,
             n_kv_heads=params.n_kv_heads,
+            num_q_heads=params.num_q_heads,
+            attention_mask_window=params.attention_mask_window,
             head_dim=params.head_dim,
             v_head_dim=params.v_head_dim,
             window_size=params.window_size,
@@ -1009,14 +1043,17 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
         )
 
 
-def _pool_leaf(region: KVLeafRegion) -> KVPoolLeaf:
+def _pool_leaf(region: KVLeafRegion, *, request_private: bool) -> KVPoolLeaf:
     group = region.group_id
+    window = group.is_sliding_window()
     return KVPoolLeaf(
         leaf_id=region.leaf_id,
         group=group.type,
-        window_size=group.window_size if group.is_sliding_window() else None,
+        window_size=group.window_size if window else None,
         bytes_per_page=region.bytes_per_page,
         stride_alignment=region.stride_alignment,
+        # Only window pages can rebuild by replaying the window.
+        request_private=request_private and window,
     )
 
 
@@ -1176,6 +1213,59 @@ def checkpoint_tokenizer(
         ),
         eos_token_ids=tuple(sorted(tokenizer.eos_token_ids)),
     )
+
+
+def pipeline_weight_census(
+    pipeline_config: PipelineConfig, naming: WeightNaming
+) -> WeightCensus | None:
+    """Returns the census of each checkpoint the artifact's weights come from.
+
+    The target is the pipeline's model. The draft is the speculative-decoding
+    draft model's own checkpoint, when an entry names the draft and its files
+    are not the target's. Only the safetensors headers are read. A checkpoint
+    that is not all safetensors files is left out, since a serving engine
+    loads none other; with none left there is no census, and the engine
+    serves the artifact unchecked.
+
+    Args:
+        pipeline_config: The pipeline's configuration, its weights resolved.
+        naming: The entries that name each graph's weights.
+
+    Returns:
+        The census, or ``None`` when no checkpoint can be recorded.
+
+    Raises:
+        ArtifactError: If a checkpoint's headers cannot be read.
+    """
+    named = {
+        entry.checkpoint
+        for entries in naming.graphs.values()
+        for entry in entries
+    }
+    sources: dict[CheckpointRole, list[Path]] = {}
+    if CheckpointRole.TARGET in named:
+        sources[CheckpointRole.TARGET] = (
+            pipeline_config.model.resolved_weight_paths()
+        )
+    draft = pipeline_config.draft_model
+    if draft is not None and CheckpointRole.DRAFT in named:
+        paths = draft.resolved_weight_paths()
+        if paths and sorted(paths) != sorted(
+            sources.get(CheckpointRole.TARGET, [])
+        ):
+            sources[CheckpointRole.DRAFT] = paths
+    checkpoints: dict[CheckpointRole, CheckpointCensus] = {}
+    for role, paths in sources.items():
+        if not paths or any(p.suffix != ".safetensors" for p in paths):
+            logger.warning(
+                "The %s checkpoint is not all safetensors files, so the"
+                " artifact records no census of it and a serving engine does"
+                " not check the checkpoint it serves against it.",
+                role.value,
+            )
+            continue
+        checkpoints[role] = CheckpointCensus.from_safetensors(paths)
+    return WeightCensus(checkpoints) if checkpoints else None
 
 
 def _check_batch_context_window(
@@ -1356,7 +1446,7 @@ def export_pipeline(
         engine_config=pipeline_engine_config(
             pipeline_config,
             retrieved.memory_plan,
-            verify_facts=_verify_facts(pipeline),
+            verify_facts=_verify_facts(pipeline, kv_cache),
             prefix_caching=serves_prefix_caching(checkpoint_arch),
             prefill_token_budget=prefill_token_budget,
             prefill_capture_tokens=prefill_capture_tokens,
@@ -1380,6 +1470,11 @@ def export_pipeline(
         ),
         sampling_defaults=pipeline_sampling_defaults(pipeline_config),
         weight_loader=WeightNaming(named_graphs) if named_graphs else None,
+        weight_census=pipeline_weight_census(
+            pipeline_config, WeightNaming(named_graphs)
+        )
+        if named_graphs
+        else None,
     )
     written = serialize(artifact, dest)
     assert artifact.model is not None

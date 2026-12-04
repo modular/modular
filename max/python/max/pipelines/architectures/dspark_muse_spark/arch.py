@@ -18,6 +18,7 @@ from max.pipelines.lib import SupportedArchitecture
 
 from ..dspark_draft.arch import dspark_speculators_draft_arch
 from .model_config import MuseSparkDSparkDraftArchConfig
+from .weight_adapters import muse_spark_dspark_weight_rules
 
 # The drafter is only served as a --draft-model beside a Muse Spark target.
 muse_spark_dspark_draft_arch: SupportedArchitecture = replace(
@@ -27,4 +28,5 @@ muse_spark_dspark_draft_arch: SupportedArchitecture = replace(
     config=MuseSparkDSparkDraftArchConfig,
     # The pairing places it on the target's mesh.
     multi_gpu_supported=True,
+    weight_rules=muse_spark_dspark_weight_rules,
 )

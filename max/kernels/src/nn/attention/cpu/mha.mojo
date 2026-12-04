@@ -606,7 +606,7 @@ struct _FlashAttention[
 
         var sink_logit: Scalar[Self._accum_type] = 0
         var do_sink = sink_weight is not None
-        if case .Some(weight) = sink_weight:
+        if case .some(weight) = sink_weight:
             sink_logit = weight
 
         for m in range(count_m):
@@ -878,7 +878,7 @@ struct _FlashAttention[
                 var o_ptr = output_ptr_fn(get_nd_index(m, n))
                 var q_ptr = input_q_ptr_fn(get_nd_index(m, 0))
 
-                _ = max_vals.fill(Scalar[Self._accum_type].MIN)
+                _ = max_vals.fill(Scalar[Self._accum_type].min)
                 _ = sum_vals.fill(0)
 
                 for kv_seq_idx in range(0, kv_seq_len, Self._config.qk_block_n):
@@ -931,7 +931,7 @@ struct _FlashAttention[
                         )
 
                     var sink_weight: Optional[Scalar[Self._accum_type]] = None
-                    if case .Some(sink_weights) = sink_weights:
+                    if case .some(sink_weights) = sink_weights:
                         sink_weight = sink_weights[head].cast[
                             Self._accum_type
                         ]()
@@ -1029,10 +1029,10 @@ def _flash_attention_mask_fn[
     input_k_fn: InputKFnType,
     input_v_fn: InputVFnType,
     mask_fn: MaskFnType,
-    q: TileTensor[dtype, _, q_origin, address_space=.GENERIC, ...],
+    q: TileTensor[dtype, _, q_origin, address_space=.generic, ...],
     k_shape: Coord,
     v_shape: Coord,
-    output: TileTensor[dtype, _, output_origin, address_space=.GENERIC, ...],
+    output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     scale: Float32,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
     ctx: Optional[DeviceContext.CPU] = None,
@@ -1110,11 +1110,11 @@ def _flash_attention[
     input_k_fn: InputKFnType,
     input_v_fn: InputVFnType,
     input_mask_fn: InputMaskFnType,
-    q: TileTensor[dtype, _, q_origin, address_space=.GENERIC, ...],
+    q: TileTensor[dtype, _, q_origin, address_space=.generic, ...],
     k_shape: Coord,
     v_shape: Coord,
     mask_shape: Coord,
-    output: TileTensor[dtype, _, output_origin, address_space=.GENERIC, ...],
+    output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     scale: Float32,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
     ctx: Optional[DeviceContext.CPU] = None,
@@ -1158,11 +1158,11 @@ def flash_attention[
     input_k_fn: InputKFnType,
     input_v_fn: InputVFnType,
     input_mask_fn: InputMaskFnType,
-    q: TileTensor[dtype, _, q_origin, address_space=.GENERIC, ...],
+    q: TileTensor[dtype, _, q_origin, address_space=.generic, ...],
     k_shape: Coord,
     v_shape: Coord,
     mask_shape: Coord,
-    output: TileTensor[dtype, _, output_origin, address_space=.GENERIC, ...],
+    output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     scale: Float32,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
     ctx: Optional[DeviceContext.CPU] = None,
@@ -1222,10 +1222,10 @@ def flash_attention[
 ](
     input_k_fn: InputKFnType,
     input_v_fn: InputVFnType,
-    q: TileTensor[dtype, _, q_origin, address_space=.GENERIC, ...],
+    q: TileTensor[dtype, _, q_origin, address_space=.generic, ...],
     k_shape: Coord,
     v_shape: Coord,
-    output: TileTensor[dtype, _, output_origin, address_space=.GENERIC, ...],
+    output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     mask: mask_t,
     scale: Float32,
     ctx: Optional[DeviceContext.CPU] = None,
@@ -1298,7 +1298,7 @@ def flash_attention_split_kv[
     input_k_cache_fn: InputKCacheFnType,
     input_v_cache_fn: InputVCacheFnType,
     input_mask_fn: InputMaskFnType,
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     k_shape: Coord,
     v_shape: Coord,
     # {k,v}_cache_shape have one more dim than q because reshape in MO IR
@@ -1306,7 +1306,7 @@ def flash_attention_split_kv[
     k_cache_shape: Coord,
     v_cache_shape: Coord,
     mask_shape: Coord,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     scale: Float32,
     ctx: Optional[DeviceContext.CPU] = None,
 ) raises:
@@ -1467,11 +1467,11 @@ def _flash_attention_kv_cache[
     mask_rank: Int,
 ](
     mask_fn: MaskFnType,
-    q: TileTensor[dtype, _, q_origin, address_space=.GENERIC, ...],
+    q: TileTensor[dtype, _, q_origin, address_space=.generic, ...],
     k: cache_t,
     v: cache_t,
     scale: Float32,
-    output: TileTensor[dtype, _, output_origin, address_space=.GENERIC, ...],
+    output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ):
     comptime kv_params = cache_t.kv_params
@@ -1605,12 +1605,12 @@ def flash_attention_kv_cache[
     output_origin: Origin[mut=True],
     //,
 ](
-    q: TileTensor[dtype, _, q_origin, address_space=.GENERIC, ...],
+    q: TileTensor[dtype, _, q_origin, address_space=.generic, ...],
     k: cache_t,
     v: cache_t,
-    mask: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    mask: TileTensor[mut=False, dtype, address_space=.generic, ...],
     scale: Float32,
-    output: TileTensor[dtype, _, output_origin, address_space=.GENERIC, ...],
+    output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ):
     """Computes flash attention on CPU using a KV cache with an additive TileTensor mask.
@@ -1650,12 +1650,12 @@ def flash_attention_kv_cache[
     output_origin: Origin[mut=True],
     //,
 ](
-    q: TileTensor[dtype, _, q_origin, address_space=.GENERIC, ...],
+    q: TileTensor[dtype, _, q_origin, address_space=.generic, ...],
     k: cache_t,
     v: cache_t,
     mask: mask_t,
     scale: Float32,
-    output: TileTensor[dtype, _, output_origin, address_space=.GENERIC, ...],
+    output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ):
     """Computes flash attention on CPU using a KV cache with an MHAMask-based mask.
@@ -1694,18 +1694,18 @@ def flash_attention_kv_cache[
     output_origin: Origin[mut=True],
     //,
 ](
-    q: TileTensor[dtype, _, q_origin, address_space=.GENERIC, ...],
+    q: TileTensor[dtype, _, q_origin, address_space=.generic, ...],
     q_input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     k: cache_t,
     v: cache_t,
     mask: mask_t,
     scale: Float32,
-    output: TileTensor[dtype, _, output_origin, address_space=.GENERIC, ...],
+    output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ):
     """Computes flash attention on CPU for ragged tensors using a KV cache with an `MHAMask`-based mask.

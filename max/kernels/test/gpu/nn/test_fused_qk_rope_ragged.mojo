@@ -398,8 +398,8 @@ def execute_fused_qk_rope_ragged(
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var true_ce_k_cache_collection = Collection(
@@ -888,8 +888,8 @@ def execute_fused_qk_rope_ragged_mla(ctx: DeviceContext) raises:
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var k_cache_collection = Collection(
@@ -907,8 +907,8 @@ def execute_fused_qk_rope_ragged_mla(ctx: DeviceContext) raises:
         kv_params_64,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var k_cache_collection_64 = Collection64(

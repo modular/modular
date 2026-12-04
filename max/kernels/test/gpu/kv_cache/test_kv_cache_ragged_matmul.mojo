@@ -160,7 +160,7 @@ def execute_matmul_kv_cache_ragged[
     comptime num_blocks = 32
 
     comptime CollectionType = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
 
     assert len(prompt_lens) == len(cache_sizes), (
@@ -414,8 +414,8 @@ def execute_matmul_k_cache_ragged[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var batch_size = len(prompt_lens)
@@ -864,8 +864,8 @@ def execute_paged_fused_qkv_matmul[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -1000,7 +1000,7 @@ def execute_cont_batch_fused_qkv_matmul[
 ) raises:
     comptime num_blocks = 32
     comptime CollectionType = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
 
     assert len(prompt_lens) == len(cache_sizes), (

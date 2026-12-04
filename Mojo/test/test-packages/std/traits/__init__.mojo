@@ -15,4 +15,7 @@ from std.builtin.stubs import *
 
 comptime IsTriviallyDeinitable[T: AnyType]: Bool = conforms_to(
     T, TrivialRegisterPassable
-) or (conforms_to(T, Deinitable) and downcast[T, Deinitable].__del__is_trivial)
+) or (
+    conforms_to(T, Deinitable)
+    and downcast[T, Deinitable].__unsafe_is_trivially_deinitable
+)

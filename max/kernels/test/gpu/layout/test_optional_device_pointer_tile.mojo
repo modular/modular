@@ -62,7 +62,7 @@ def optional_reg_kernel[
 ](tile: OptionalReg[_Tile[LayoutType, tile_origin]]):
     if global_idx.x != 0:
         return
-    if case .Some(tile) = tile:
+    if case .some(tile) = tile:
         _fill_ramp(tile)
 
 
@@ -71,7 +71,7 @@ def optional_kernel[
 ](tile: Optional[_Tile[LayoutType, tile_origin]]):
     if global_idx.x != 0:
         return
-    if case .Some(tile) = tile:
+    if case .some(tile) = tile:
         _fill_ramp(tile)
 
 
@@ -125,7 +125,7 @@ def test_optional_reg_capture(ctx: DeviceContext, engaged: Bool) raises:
     # The capture is encoded through `encode_closure_state`, which dispatches
     # to `OptionalReg._to_device_type` like a direct argument.
     def kernel() {var arg}:
-        if case .Some(arg) = arg:
+        if case .some(arg) = arg:
             _fill_ramp(arg)
 
     ctx.enqueue_closure(kernel, grid_dim=1, block_dim=1)
@@ -137,7 +137,7 @@ def optional_pointer_kernel[
 ](ptr: Optional[MutPointer[Float32, ptr_origin]], n: Int32):
     if global_idx.x != 0:
         return
-    if case .Some(p) = ptr:
+    if case .some(p) = ptr:
         for i in range(Int(n)):
             p[unsafe_offset=i] = Float32(i + 1)
 

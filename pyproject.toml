@@ -198,6 +198,12 @@ disable_error_code = ["import-not-found"]
 module = "max.pipelines.speculative.drafter_export"
 disable_error_code = ["import-not-found"]
 
+# `block_pair_fixtures` depends on this fixture's target, so `fused_pair`'s
+# function-level import has no stubs to follow.
+[[tool.mypy.overrides]]
+module = "block_proposal_fixtures"
+disable_error_code = ["import-not-found"]
+
 # Private MiniMax-M3 graph hooks diverge from the shared load_model template
 # signatures; suppress only the files that inherit those hooks.
 [[tool.mypy.overrides]]

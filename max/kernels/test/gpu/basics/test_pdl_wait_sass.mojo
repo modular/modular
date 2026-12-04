@@ -245,7 +245,7 @@ def _kernels(sass: String) -> List[Kernel]:
 
 
 def _reaches_acqbulk(kernel: Kernel, label: String) -> Bool:
-    if case .Some(start) = kernel.labels.get(label):
+    if case .some(start) = kernel.labels.get(label):
         for i in range(start, len(kernel.ops)):
             if kernel.ops[i] == "ACQBULK":
                 return True
@@ -290,7 +290,7 @@ def gate(ptx: String) raises -> String:
     """Returns the one kernel with a wait in `ptx`'s `check` result."""
     var results = List[String]()
     for kernel in _kernels(_sass(ptx)):
-        if case .Some(result) = check(kernel):
+        if case .some(result) = check(kernel):
             print(kernel.name, ":", result or "ok")
             results.append(result)
     assert_equal(len(results), 1, "expected one kernel with a wait")

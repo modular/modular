@@ -53,7 +53,7 @@ def convolution_cached_tiled_2D_const_mem_kernel(
     var row = block_idx.y * TILE_DIM + thread_idx.y
 
     # Allocate shared memory for input tile (core only, no halo)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var N_s_storage = Array[Float32, TILE_DIM * TILE_DIM](uninitialized=True)
     var N_s = N_s_storage.unsafe_ptr()
 

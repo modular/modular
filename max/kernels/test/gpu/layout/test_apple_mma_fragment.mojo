@@ -536,12 +536,12 @@ def mma_shared_kernel[
 
     Correctness-only — the simdgroup can load directly from global with
     better perf. This confirms the MMA path works when fragments come
-    from an `AddressSpace.SHARED` TileTensor.
+    from an `AddressSpace.shared` TileTensor.
     """
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a_shared_storage = Array[Float16, _NUM_ELEMENTS](uninitialized=True)
     var a_shared = a_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var b_shared_storage = Array[Float16, _NUM_ELEMENTS](uninitialized=True)
     var b_shared = b_shared_storage.unsafe_ptr()
 

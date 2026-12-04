@@ -745,7 +745,7 @@ modular_shared_library(
     output_name = "AsyncRTMojoBindings",
     visibility = [
         ":consumers",
-        "//mach/crates/max-sys-internal:__pkg__",
+        "//max/mach/crates/max-sys-internal:__pkg__",
     ],
     with_import = True,
     exports = [":Core/Tensor"] + select({
@@ -1270,6 +1270,7 @@ modular_cc_library(
         ":Driver/CAPIHandles",
         ":Driver/ChunkedStagingRegion",
         ":Driver/DeviceContextAPI",
+        ":Driver/MemoryManager",
         "//Support:Base",
         "//Support:SymbolExport",
         "@llvm-project//llvm:Support",

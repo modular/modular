@@ -10,6 +10,17 @@ This version is still a work in progress.
 
 ## Models
 
+- Qwen3 text generation (`Qwen3ForCausalLM`, `Qwen3MoeForCausalLM`) and
+  Gemma 3 text generation (`Gemma3ForCausalLM`) moved out of the built-in
+  model tree into `max[contrib]`. Install the extra, `pip install
+  "max[contrib]"`, and `max serve --model Qwen/Qwen3-8B` serves Qwen3 without a
+  flag. Gemma 3 text still serves from the built-in
+  `Gemma3ForCausalLM_ModuleV3` unless ModuleV3 is not preferred
+  (`--no-prefer-module-v3`) or cannot serve the checkpoint's encoding. Without
+  the extra, `max serve` reports that the model needs `max[contrib]` instead of
+  loading another task's architecture. See [Contribute a model to MAX
+  Contrib](/develop/contrib-models/).
+
 - LiquidAI LFM2-VL checkpoints now serve through the new
   `Lfm2VlForConditionalGeneration` architecture.
 
@@ -135,7 +146,7 @@ This version is still a work in progress.
   the `MODULAR_PIPELINE_*` environment variable names change with them
   (`MODULAR_PIPELINE_MAX_BATCH_SIZE`, not
   `MODULAR_PIPELINE_RUNTIME_MAX_BATCH_SIZE`). The experimental cascade
-  serve CLI (`//mach:cascade`) now accepts the full `max serve` flag
+  serve CLI (`//max/mach:cascade`) now accepts the full `max serve` flag
   surface, including `--config-file` recipes and the `--model`,
   `--devices`, and `--use-dummy-weights` aliases.
 
@@ -164,6 +175,13 @@ This version is still a work in progress.
   rate. Closed-loop runs keep their previous start behavior, and a rate-paced
   workload with neither an inter-turn delay nor `--warmup-delay-estimated-*`
   still pre-warms nothing.
+
+- Added the experimental [`max quantize`](/cli/quantize/) command, which
+  quantizes the linear layers you select with `--targets` to NVFP4, MXFP8, or
+  MXFP4 and writes a new checkpoint.
+
+- Added [`max quantize-report`](/cli/quantize-report/), which prints the
+  per-layer quantization error from a run that set `--error-report-dir`.
 
 ## Python API
 
@@ -194,6 +212,10 @@ This version is still a work in progress.
   generation architectures that register a `DECODER` module, on one device or
   one device per data-parallel replica. See the
   [pdb guide](/develop/debugging/#step-through-a-model-with-pdb).
+
+- MAX moved the eager `Tensor`, its ops, and its sharding support out of
+  `max.experimental` and into `max.tensor`, `max.functional`, and
+  `max.tensor.sharding`. Update your imports to use these modules.
 
 - The eager `Module` framework moved from `max.experimental.nn` to `max.nn`,
   and the graph-based layers that `max.nn` held moved to `max.nn.legacy`.
@@ -235,6 +257,9 @@ This version is still a work in progress.
   the result keeps, so `max.nn.legacy.Linear` raises when its input and weight
   dtypes differ. `max.nn.Linear` casts its input to the weight's dtype, so a
   float32 input to a bfloat16 `Linear` now gives bfloat16 instead of float32.
+
+- Added `max.functional.einsum()` for expressing tensor contractions with
+  Einstein summation notation in eager code and ModuleV3 models.
 
 - Added `max.driver.Buffer.memset(value)` to fill a contiguous buffer or
   slice in place with a byte value, without allocating a source buffer.

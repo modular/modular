@@ -67,6 +67,7 @@ trait Boolable:
 
 @stable(since="1.0")
 @lldb_formatter_wrapping_type
+@__transparent_wrapper
 struct Bool(
     Boolable,
     Comparable,
@@ -94,11 +95,19 @@ struct Bool(
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime MIN: Bool = False
+    comptime min: Bool = False
     """The minimum value of a Bool."""
 
-    comptime MAX: Bool = True
+    comptime max: Bool = True
     """The maximum value of a Bool."""
+
+    @deprecated(use=min)
+    comptime MIN = Self.min
+    """Alias for `min`."""
+
+    @deprecated(use=max)
+    comptime MAX = Self.max
+    """Alias for `max`."""
 
     # ===-------------------------------------------------------------------===#
     # EnumLike
@@ -115,9 +124,9 @@ struct Bool(
     # Trivial bits for special functions.
     # ===-------------------------------------------------------------------===#
 
-    comptime __del__is_trivial: Bool = True
-    comptime __move_ctor_is_trivial: Bool = True
-    comptime __copy_ctor_is_trivial: Bool = True
+    comptime __unsafe_is_trivially_deinitable: Bool = True
+    comptime __unsafe_is_trivially_movable: Bool = True
+    comptime __unsafe_is_trivially_copyable: Bool = True
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods

@@ -50,6 +50,25 @@
 //     store %y[%i] = mul(%x[%i], %b)       }
 //   }
 //
+// A consumer over the rows plus or minus unit dims joins the same way, at a
+// reshape of the phase's index. It writes a rows-shaped output, which its
+// readers see through a `mo.static.reshape`. A read of a value stored per
+// element at another element of the row, as rotate-half reads its partner,
+// computes that value again there:
+//
+//   %n = map.iter.rowwise<[S, D]> {         %y = map.iter.rowwise<[S, D]> {
+//     %acc = map.iter.reduce ...              %acc = map.iter.reduce ...
+//     map.iter.map index (%j) {               map.iter.map index (%j) {
+//       store %n[%j] = f(%x[%j], %acc)          %c = reshape<[1, S, D]>(%j)
+//     }                                         %v = select(%c) {
+//   }                                    =>       f(%x[%j + D/2], %acc) } {
+//   %y = elementwise<[1, S, D]> (%i) {            f(%x[%j - D/2], %acc) }
+//     %v = select(%i) {                         store %y[%j] = %v
+//       %n[reshape(%i) + D/2] } {             }
+//       %n[reshape(%i) - D/2] }             }
+//     store %y[%i] = %v                     %r = mo.static.reshape(%y)
+//   }
+//
 // A consumer a later reduction reads is left to it as a producer, so it is
 // never written, unless something outside that reduction also reads it, as a
 // graph output does. Then it is written anyway, so it joins the reduction
@@ -106,13 +125,13 @@
 #include "GraphCompiler/MAPDialect/Support/OutputFusion.h"
 #include "GraphCompiler/MAPDialect/Transforms/MAPTransforms.h"
 #include "GraphCompiler/MODialect/MODevices.h"
+#include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MOGGDialect/MOGGAttrs.h"
 #include "GraphCompiler/MOGGDialect/Support/FusionUtils.h"
 #include "Support/AssertStream.h"
 
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
-#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -269,41 +288,19 @@ bool canFuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer) {
   return !needsSink(dst, consumer) || canSinkTo(dst, consumer);
 }
 
-// Rebuilds `op` with the outputs in `kept` plus one per `extraTypes`. Dropped
-// outputs must be unused.
-IterRowwiseOp rebuildResults(IterRowwiseOp op, ArrayRef<unsigned> kept,
-                             TypeRange extraTypes, RewriterBase &rewriter) {
-  Value oldChain = op.getOutputChain();
-  SmallVector<Type> types;
-  for (unsigned idx : kept)
-    types.push_back(op.getResult(idx).getType());
-  llvm::append_range(types, extraTypes);
-  if (oldChain)
-    types.push_back(oldChain.getType());
+// `dst` rebuilt with the outputs in `kept`, then one per `extraTypes`.
+IterRowwiseOp rebuildWithOutputs(IterRowwiseOp dst, ArrayRef<unsigned> kept,
+                                 TypeRange extraTypes, RewriterBase &rewriter) {
+  return cast<IterRowwiseOp>(StructuredIterOpInterface(dst)
+                                 .rebuildWithOutputs(kept, extraTypes, rewriter)
+                                 .getOperation());
+}
 
-  Block &body = op.getBody().front();
-  unsigned numInputs = op.getInputs().size();
-  unsigned numOutputs = op.getOutputBlockArgs().size();
-  BitVector dropArgs(body.getNumArguments());
-  for (unsigned idx = 0; idx < numOutputs; ++idx)
-    if (!llvm::is_contained(kept, idx))
-      dropArgs.set(numInputs + idx);
-  body.eraseArguments(dropArgs);
-  unsigned rowIdx = body.getNumArguments() - 1;
-  for (Type type : extraTypes)
-    body.insertArgument(rowIdx++, type, op.getLoc());
-
-  rewriter.setInsertionPoint(op);
-  auto newOp = IterRowwiseOp::create(
-      rewriter, op.getLoc(), types, op->getOperands(), op.getProperties(),
-      op->getDiscardableAttrDictionary().getValue());
-  newOp.getBody().takeBody(op.getBody());
-  for (auto [newIdx, oldIdx] : llvm::enumerate(kept))
-    rewriter.replaceAllUsesWith(op.getResult(oldIdx), newOp.getResult(newIdx));
-  if (oldChain)
-    rewriter.replaceAllUsesWith(oldChain, newOp.getOutputChain());
-  rewriter.eraseOp(op);
-  return newOp;
+// `dst` without the outputs nothing reads anymore.
+IterRowwiseOp dropUnreadOutputs(IterRowwiseOp dst, RewriterBase &rewriter) {
+  return cast<IterRowwiseOp>(StructuredIterOpInterface(dst)
+                                 .dropUnreadOutputs(rewriter)
+                                 .getOperation());
 }
 
 IterRowwiseOp fuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
@@ -316,13 +313,11 @@ IterRowwiseOp fuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
 
   // Loads of a per-row result read the stored value instead.
   DenseMap<BlockArgument, Value> storedValues;
-  SmallVector<unsigned> readResults;
   for (auto [i, input] : llvm::enumerate(consumer.getInputs())) {
     auto result = dyn_cast<OpResult>(input);
     BlockArgument arg = consumerBody.getArgument(i);
     if (result && result.getOwner() == dst) {
       storedValues[arg] = perRowStore(dst, result.getResultNumber()).getValue();
-      readResults.push_back(result.getResultNumber());
       continue;
     }
     unsigned idx = dst.getInputs().size();
@@ -336,7 +331,7 @@ IterRowwiseOp fuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
   bool storesToBuffer = isa<MO::ChainType>(consumerResult.getType());
   unsigned numOutputs = dst.getOutputBlockArgs().size();
   auto all = llvm::to_vector(llvm::seq<unsigned>(0, numOutputs));
-  IterRowwiseOp newDst = rebuildResults(
+  IterRowwiseOp newDst = rebuildWithOutputs(
       dst, all,
       storesToBuffer ? TypeRange{} : TypeRange{consumerResult.getType()},
       rewriter);
@@ -370,21 +365,7 @@ IterRowwiseOp fuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
     rewriter.replaceAllUsesWith(consumerResult, newDst.getResult(numOutputs));
   rewriter.eraseOp(consumer);
   IterOpInterface(newDst).dedupeInputs(rewriter);
-
-  // Drop outputs only the consumer read.
-  SmallVector<unsigned> kept;
-  for (unsigned idx = 0, e = newDst.getOutputBlockArgs().size(); idx < e;
-       ++idx) {
-    if (!llvm::is_contained(readResults, idx) ||
-        !newDst.getResult(idx).use_empty()) {
-      kept.push_back(idx);
-      continue;
-    }
-    rewriter.eraseOp(perRowStore(newDst, idx));
-  }
-  if (kept.size() == newDst.getOutputBlockArgs().size())
-    return newDst;
-  return rebuildResults(newDst, kept, TypeRange{}, rewriter);
+  return dropUnreadOutputs(newDst, rewriter);
 }
 
 // Whether a load whose index is loop dimensions `dims` reads the element at
@@ -511,13 +492,82 @@ bool laterReductionTakes(IterElementwiseOp consumer) {
   });
 }
 
+// The rows' loop dim each loop dim of `consumer` is, or `kPinnedCoordinate`
+// for a unit dim the rows don't have. Nullopt unless the two loops differ only
+// by unit dims, so each consumer element is one element of the rows, in the
+// same order.
+std::optional<SmallVector<int64_t>>
+mapConsumerLoopDimsToRowLoopDims(IterRowwiseOp dst,
+                                 IterElementwiseOp consumer) {
+  int64_t rank = dst.getShape().getRank();
+  return ReshapeIndexOp::mapLoopDimsThroughUnitDims(
+      consumer.getShape(), dst.getShape(),
+      llvm::to_vector(llvm::seq<int64_t>(0, rank)));
+}
+
+// `dims`, the loop dims of a read's coordinates, with the coordinate of a
+// unit dim of the rows other than the reduced one reported as that dim: it is
+// 0 either way.
+SmallVector<int64_t> unpinRowUnitDims(ArrayRef<int64_t> dims,
+                                      IterRowwiseOp dst) {
+  MOSH::ShapeAttr shape = dst.getShape();
+  SmallVector<int64_t> result(dims);
+  if (dims.size() != shape.getRank())
+    return result;
+  for (auto [k, d] : llvm::enumerate(result))
+    if (d == IndexTransformOpInterface::kPinnedCoordinate &&
+        k != dst.getAxis() && MOSH::ShapeAttr::getStaticDim(shape[k]) == 1)
+      d = k;
+  return result;
+}
+
+// Maps `dims`, the loop dims of a read in the consumer, to loop dims of the
+// rows, through `rowDims` from `mapConsumerLoopDimsToRowLoopDims`.
+SmallVector<int64_t> mapConsumerLoopDimsOfReadToRowLoopDims(
+    ArrayRef<int64_t> dims, ArrayRef<int64_t> rowDims, IterRowwiseOp dst) {
+  return unpinRowUnitDims(
+      llvm::map_to_vector(
+          dims,
+          [&](int64_t d) {
+            return d == IndexTransformOpInterface::kPinnedCoordinate
+                       ? d
+                       : rowDims[d];
+          }),
+      dst);
+}
+
+// Whether the value `dst` stores to output `outputIdx` per element can be
+// computed again at another element of the row: it is computed in the phase's
+// own body from loads of the kernel's inputs, constants and elementwise calls.
+bool canRecomputeStoredValueAtAnotherElement(IterRowwiseOp dst,
+                                             unsigned outputIdx) {
+  StoreOp store = perElementStore(dst, outputIdx);
+  auto phase = cast<RowwisePhaseOpInterface>(store->getParentOp());
+  ValueRange outputs = dst.getOutputBlockArgs();
+  return llvm::all_of(
+      phase.collectOperationsComputing(store.getValue()), [&](Operation *op) {
+        auto load = dyn_cast<LoadOp>(op);
+        return op->getBlock() == store->getBlock() && !op->getNumRegions() &&
+               (isa<CallElementwiseOp, ConstantScalarOp,
+                    IndexTransformOpInterface>(op) ||
+                (load && !llvm::is_contained(outputs, load.getTensor())));
+      });
+}
+
 bool canFuseFullRowConsumer(IterRowwiseOp dst, IterElementwiseOp consumer) {
   if (!isPlainForeach(consumer) || dst.getInputChain() ||
-      consumer->getBlock() != dst->getBlock() || !sameDevice(consumer, dst) ||
-      consumer.getShape() != dst.getShape())
+      consumer->getBlock() != dst->getBlock() || !sameDevice(consumer, dst))
+    return false;
+  std::optional<SmallVector<int64_t>> rowDims =
+      mapConsumerLoopDimsToRowLoopDims(dst, consumer);
+  if (!rowDims)
     return false;
 
   int64_t rank = dst.getShape().getRank(), axis = dst.getAxis();
+  auto rowIt = llvm::find(*rowDims, axis);
+  if (rowIt == rowDims->end())
+    return false;
+  int64_t consumerAxis = rowIt - rowDims->begin();
   Block &body = consumer.getBody().front();
   BlockArgument loopIdx = body.getArguments().back();
   bool readsElement = false;
@@ -530,18 +580,26 @@ bool canFuseFullRowConsumer(IterRowwiseOp dst, IterElementwiseOp consumer) {
     if (!perRow && !perElementStore(dst, idx))
       return false;
     readsElement |= !perRow;
-    // A per-row read may move along the row, as in the input of a concat
-    // select on the axis (rotate-half: concat(-x2, x1)).
-    std::optional<int64_t> rowAxis =
-        perRow ? std::optional<int64_t>(axis) : std::nullopt;
     for (Operation *user : body.getArgument(i).getUsers()) {
       auto load = dyn_cast<LoadOp>(user);
+      if (!load)
+        return false;
+      // A read may move along the row: a per-row value is the same anywhere
+      // in it, and an element computed from the inputs is computed again
+      // there (rotate-half: concat(-x2, x1)).
       std::optional<SmallVector<int64_t>> dims =
-          load ? IndexTransformOpInterface::traceLoopDims(load.getIndex(),
-                                                          loopIdx, rowAxis)
-               : std::nullopt;
-      if (!dims || !(perRow ? readsOwnRow(*dims, rank, axis)
-                            : readsSameElement(*dims, rank)))
+          IndexTransformOpInterface::traceLoopDims(load.getIndex(), loopIdx,
+                                                   consumerAxis);
+      if (!dims)
+        return false;
+      SmallVector<int64_t> rows =
+          mapConsumerLoopDimsOfReadToRowLoopDims(*dims, *rowDims, dst);
+      if (perRow ? !readsOwnRow(rows, rank, axis)
+                 : !readsSameElement(rows, rank))
+        return false;
+      if (!perRow &&
+          !IndexTransformOpInterface::traceLoopDims(load.getIndex(), loopIdx) &&
+          !canRecomputeStoredValueAtAnotherElement(dst, idx))
         return false;
     }
   }
@@ -575,13 +633,18 @@ IterRowwiseOp fuseFullRowConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
     mapping.map(arg, dst.getInputBlockArgs()[idx]);
   }
 
+  // A consumer over the rows plus unit dims writes a rows-shaped output, which
+  // its readers see through a reshape.
   Value consumerResult = consumer.getResult(0);
+  auto consumerTy = cast<MO::TensorType>(consumerResult.getType());
+  MOSH::ShapeAttr rowShape = dst.getShape();
+  bool reshaped = consumer.getShape() != rowShape;
   unsigned numOutputs = dst.getOutputBlockArgs().size();
   auto all = llvm::to_vector(llvm::seq<unsigned>(0, numOutputs));
-  IterRowwiseOp newDst =
-      rebuildResults(dst, all, TypeRange{consumerResult.getType()}, rewriter);
-  mapping.map(consumerBody.getArgument(consumer.getInputs().size()),
-              newDst.getOutputBlockArgs().back());
+  IterRowwiseOp newDst = rebuildWithOutputs(
+      dst, all, TypeRange{consumerTy.cloneWith(rowShape)}, rewriter);
+  BlockArgument newOutput = newDst.getOutputBlockArgs().back();
+  mapping.map(consumerBody.getArgument(consumer.getInputs().size()), newOutput);
 
   IterMapOp phase = joinsLastPhase ? lastMapPhase(newDst) : IterMapOp();
   if (!phase) {
@@ -590,40 +653,67 @@ IterRowwiseOp fuseFullRowConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
     Block *block = rewriter.createBlock(&phase.getBody());
     block->addArgument(newDst.getRowArg().getType(), consumer.getLoc());
   }
-  mapping.map(consumerBody.getArguments().back(), phase.getIndexArg());
-
-  // Loads of a rowwise result read the stored value instead, including those
-  // in a concat select's regions.
+  Value phaseIdx = phase.getIndexArg();
   rewriter.setInsertionPointToEnd(&phase.getBody().front());
+  Value consumerIdx = phaseIdx;
+  if (reshaped) {
+    MLIRContext *ctx = consumer.getContext();
+    consumerIdx = ReshapeIndexOp::create(
+        rewriter, consumer.getLoc(),
+        IndexType::get(ctx, consumer.getShape().getRank()),
+        ReshapeSpecAttr::get(
+            ctx, ViewSignatureAttr::get(ctx, consumer.getShape(), rowShape)),
+        phaseIdx);
+  }
+  mapping.map(consumerBody.getArguments().back(), consumerIdx);
+
   for (Operation &op : consumerBody)
     rewriter.clone(op, mapping);
+  if (reshaped)
+    for (Operation *user : newOutput.getUsers())
+      cast<StoreOp>(user).getIndexMutable().assign(phaseIdx);
+
+  // Loads of a rowwise result, including those in a concat select's regions,
+  // read the stored value instead, or compute it again where they read
+  // another element of the row.
+  SmallVector<LoadOp> loads;
   phase.getBody().walk([&](LoadOp load) {
     auto arg = dyn_cast<BlockArgument>(load.getTensor());
     if (arg && readOutputs.count(arg))
-      rewriter.replaceOp(load, storedValue(newDst, readOutputs.lookup(arg)));
+      loads.push_back(load);
   });
-
-  stampFusion(newDst, consumer, /*isProducer=*/false);
-  rewriter.replaceAllUsesWith(consumerResult, newDst.getResult(numOutputs));
-  rewriter.eraseOp(consumer);
-  IterOpInterface(newDst).dedupeInputs(rewriter);
-
-  // Drop the outputs nothing reads anymore.
-  SmallVector<unsigned> kept;
-  for (unsigned idx = 0, e = newDst.getOutputBlockArgs().size(); idx < e;
-       ++idx) {
-    StoreOp store = perRowStore(newDst, idx);
-    if (!store)
-      store = perElementStore(newDst, idx);
-    if (!store || !newDst.getResult(idx).use_empty()) {
-      kept.push_back(idx);
+  int64_t rank = rowShape.getRank();
+  for (LoadOp load : loads) {
+    unsigned idx = readOutputs.lookup(cast<BlockArgument>(load.getTensor()));
+    Value stored = storedValue(newDst, idx);
+    std::optional<SmallVector<int64_t>> dims =
+        IndexTransformOpInterface::traceLoopDims(load.getIndex(), phaseIdx);
+    if (perRowStore(newDst, idx) ||
+        (dims && readsSameElement(unpinRowUnitDims(*dims, newDst), rank))) {
+      rewriter.replaceOp(load, stored);
       continue;
     }
-    rewriter.eraseOp(store);
+    auto storePhase = cast<RowwisePhaseOpInterface>(
+        perElementStore(newDst, idx)->getParentOp());
+    rewriter.setInsertionPoint(load);
+    rewriter.replaceOp(
+        load, storePhase.cloneComputationAtIndex(
+                  rewriter, stored, storePhase.getIndexArg(), load.getIndex()));
   }
-  if (kept.size() == newDst.getOutputBlockArgs().size())
-    return newDst;
-  return rebuildResults(newDst, kept, TypeRange{}, rewriter);
+
+  stampFusion(newDst, consumer, /*isProducer=*/false);
+  Value fused = newDst.getResult(numOutputs);
+  if (reshaped) {
+    rewriter.setInsertionPointAfter(newDst);
+    fused =
+        MO::Static::ReshapeOp::create(rewriter, consumer.getLoc(),
+                                      TypeRange{consumerTy}, ValueRange{fused})
+            ->getResult(0);
+  }
+  rewriter.replaceAllUsesWith(consumerResult, fused);
+  rewriter.eraseOp(consumer);
+  IterOpInterface(newDst).dedupeInputs(rewriter);
+  return dropUnreadOutputs(newDst, rewriter);
 }
 
 // Whether `consumer` reads its input `arg`, a per-row tensor, only at its own
@@ -754,9 +844,9 @@ IterRowwiseOp fuseRowwiseConsumer(IterRowwiseOp dst, IterRowwiseOp consumer,
   IterRowwiseOp newConsumer =
       keptTypes.empty()
           ? consumer
-          : rebuildResults(consumer,
-                           llvm::to_vector(llvm::seq<unsigned>(0, numOutputs)),
-                           keptTypes, rewriter);
+          : rebuildWithOutputs(
+                consumer, llvm::to_vector(llvm::seq<unsigned>(0, numOutputs)),
+                keptTypes, rewriter);
 
   IRMapping mapping;
   for (auto [input, arg] :

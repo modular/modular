@@ -126,7 +126,7 @@ struct MatmulConfig[
         # Heuristic: Use 1 consumer group for small M, 2 otherwise
 
         var num_consumer_groups: Int
-        if case .Some(consumer_groups) = consumer_groups:
+        if case .some(consumer_groups) = consumer_groups:
             num_consumer_groups = consumer_groups
         else:
             num_consumer_groups = 1 if M <= 64 else 2
@@ -138,7 +138,7 @@ struct MatmulConfig[
         comptime BK = 128 // size_of[Self.a_type]()
 
         var mma_mn = Tuple[Int, Int](256, 256)
-        var min_num_waves = Int.MAX
+        var min_num_waves = Int.max
 
         comptime bm = 64
         mma_mn[0] = bm
@@ -177,7 +177,7 @@ struct MatmulConfig[
         self.num_pipeline_stages = 4  # Default for compilation
         self.k_group_size = 1
 
-        if case .Some(k_groups) = k_groups:
+        if case .some(k_groups) = k_groups:
             self.k_group_size = k_groups
         else:
             var output_block_size = mma_mn[0] * mma_mn[1]
@@ -477,8 +477,8 @@ def swapAB_smallM[
 
     comptime num_SMs = H100.sm_count
 
-    var num_waves = Int.MAX
-    var compute_ratio = Float64.MAX
+    var num_waves = Int.max
+    var compute_ratio = Float64.max
     var ctas_used: Int = 0
 
     var total_m_computed = ualign_up(M, BM)

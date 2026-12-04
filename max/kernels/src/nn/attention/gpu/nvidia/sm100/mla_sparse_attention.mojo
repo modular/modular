@@ -47,13 +47,13 @@ def mla_sparse_attention[
     fp8_scale_bf16: Bool = False,
     scale_block_size_override: Int = -1,
 ](
-    output: TileTensor[address_space=.GENERIC, ...],
-    q: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[address_space=.generic, ...],
+    q: TileTensor[address_space=.generic, ...],
     cache: cache_t,
     indices: MutPointer[Int32, MutAnyOrigin],
     indices_stride: Int,
-    topk_lengths: TileTensor[.uint32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+    topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
     attn_sink_ptr: SinkType,
     scale: Float32,
     q_max_seq_len: Int,
@@ -150,13 +150,13 @@ def mla_sparse_attention_flat[
     fp8_scale_bf16: Bool = False,
     scale_block_size_override: Int = 0,
 ](
-    output: TileTensor[address_space=.GENERIC, ...],
-    q: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[address_space=.generic, ...],
+    q: TileTensor[address_space=.generic, ...],
     cache: cache_t,
     indices: MutPointer[Int32, MutAnyOrigin],
     indices_stride: Int,
-    topk_lengths: TileTensor[.uint32, address_space=.GENERIC, ...],
-    attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     scale: Float32,
     ctx: DeviceContext,
     scales_ptr_override: Optional[MutPointer[Float32, MutAnyOrigin]] = None,
@@ -199,7 +199,7 @@ def mla_sparse_attention_flat[
             scales_ptr_override=scales_ptr_override,
         )
 
-    if case .Some(sink) = attn_sink_ptr:
+    if case .some(sink) = attn_sink_ptr:
         launch(NonNullPointer[DType.float32](sink))
     else:
         launch(NullPointer[DType.float32]())

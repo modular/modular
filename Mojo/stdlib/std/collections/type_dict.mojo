@@ -80,12 +80,12 @@ struct TypeDict[
             key: The key value to check.
 
         Returns:
-            `Int.MAX` if `key` is present in `keys`, otherwise raises a compile-time
+            `Int.max` if `key` is present in `keys`, otherwise raises a compile-time
             error.
         """
         comptime assert Self._index[key], "Key is not present in TypeDict"
 
-        return Int.MAX
+        return Int.max
 
     @always_inline("builtin")
     def __init__(out self):

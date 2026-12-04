@@ -1,4 +1,4 @@
-load("//bazel:api.bzl", "modular_py_test")
+load("//bazel:api.bzl", "modular_py_test", "requirement")
 
 package(default_visibility = [
     "//:__pkg__",
@@ -9,10 +9,26 @@ package(default_visibility = [
 modular_py_test(
     name = "test_registration",
     srcs = ["test_registration.py"],
+    data = [
+        "//max/tests/integration/architectures/muse_spark:testdata",
+        "//max/tests/tests/pipelines:testdata/partial_block_speculative.json",
+    ],
+    env = {
+        "MUSE_SPARK_TESTDATA": (
+            "max/tests/integration/architectures/muse_spark/testdata"
+        ),
+    },
     deps = [
+        "//max/python/max/_artifact:export",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/dspark_muse_spark",
         "//max/python/max/pipelines/architectures/muse_spark",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
+        requirement("transformers"),
     ],
 )

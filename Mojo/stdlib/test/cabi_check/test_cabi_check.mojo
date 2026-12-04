@@ -292,7 +292,7 @@ def test_constant_checks() raises:
 
 # The reporters come from the `abi_probe` suite's C reference.
 def test_assert_cabi_constant() raises:
-    assert_cabi_constant[AbiConstant("INT8_MIN", Int8.MIN)]()
+    assert_cabi_constant[AbiConstant("INT8_MIN", Int8.min)]()
     with assert_raises(contains="mojo_check_cabi_const_INT8_MIN"):
         assert_cabi_constant[AbiConstant("INT8_MIN", Int8(-127))]()
 

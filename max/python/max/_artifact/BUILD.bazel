@@ -53,6 +53,7 @@ modular_py_library(
         "pipeline_modules.py",
         "serialization.py",
         "tokenizer.py",
+        "weight_census.py",
     ],
     deps = [
         ":_artifact",

@@ -29,11 +29,11 @@ from layout import (
 
 @inline(.always)
 def shrink_qkv_permute_3mn_sm100(
-    c_lora: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    c_lora: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
@@ -180,12 +180,12 @@ def shrink_qkv_permute_3mn_sm100(
 
 @inline(.always)
 def expand_qkv_sm100(
-    q_out: TileTensor[mut=True, address_space=.GENERIC, ...],
-    kv_out: TileTensor[mut=True, address_space=.GENERIC, ...],
-    p: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    q_out: TileTensor[mut=True, address_space=.generic, ...],
+    kv_out: TileTensor[mut=True, address_space=.generic, ...],
+    p: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,

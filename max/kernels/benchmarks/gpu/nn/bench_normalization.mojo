@@ -12,138 +12,14 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.random import random_float64
-from std.sys import (
-    align_of,
-    get_defined_bool,
-    get_defined_dtype,
-    get_defined_string,
-)
+from std.sys import align_of, get_defined_dtype
 
 from max.benchmark import bencher_iter_custom
 from std.benchmark import Bench, BenchConfig, Bencher, BenchId
 from max.gpu.host import DeviceContext
 from internal_utils import get_defined_shape, int_list_to_tuple
-from layout import Coord, TileTensor, coord, row_major
+from layout import Coord, TileTensor, row_major
 from nn.normalization import rms_norm_gpu
-from builtin_kernels.rowwise_normalization import layer_norm
-from std.utils.coord import ComptimeInt
-
-
-# The shape `Coord` is passed in (built by the caller) rather than constructed
-# here: a statically-shaped `Coord` (outer dims as `ComptimeInt`, what the graph
-# compiler's `input.shape_coord()` yields) folds the per-row row->n-D divisors to
-# magic-multiply + shift, while an all-runtime `Coord` emits a runtime integer
-# divide. Same kernel either way; passing the `Coord` in lets one bench function
-# measure both arms and isolate the static-divisor folding. `shape` (comptime)
-# still drives host buffer sizing and the `BenchId`.
-def bench_layer_norm_gpu[
-    dtype: DType,
-    shape: Coord,
-    static_shape: Bool = False,
-](
-    ctx: DeviceContext[],
-    mut b: Bench,
-    fn_name: String,
-    shape_coord: Coord,
-) raises:
-    comptime rank = shape.rank
-    comptime cols = Int(shape[rank - 1])
-    comptime rows = Int(shape.product()) // cols
-
-    var data_h = List(length=rows * cols, fill=Scalar[dtype](0))
-    var gamma_h = List(length=cols, fill=Scalar[dtype](0))
-    var beta_h = List(length=cols, fill=Scalar[dtype](0))
-
-    for i in range(rows * cols):
-        var val = Scalar[dtype](random_float64(0, 100).cast[dtype]())
-        data_h[i] = val
-
-    for i in range(cols):
-        gamma_h[i] = (Float64(i + cols) / Float64(cols)).cast[dtype]()
-        beta_h[i] = (Float64(i) / Float64(cols)).cast[dtype]()
-
-    var data_d = ctx.enqueue_create_buffer[dtype](rows * cols)
-    # Distinct output buffer: `input_fn` (reads) and `output_fn` (writes) are
-    # separate value-closure args and must reference distinct buffer origins
-    # (mirrors test_layer_norm.mojo's `run_layer_norm_gpu`).
-    var out_d = ctx.enqueue_create_buffer[dtype](rows * cols)
-    var gamma_d = ctx.enqueue_create_buffer[dtype](cols)
-    var beta_d = ctx.enqueue_create_buffer[dtype](cols)
-
-    var data_buf = TileTensor(data_d, row_major(shape))
-    var out_buf = TileTensor(out_d, row_major(shape))
-    var gamma = TileTensor(gamma_d, row_major(Coord(cols)))
-    var beta = TileTensor(beta_d, row_major(Coord(cols)))
-    var epsilon = Scalar[dtype](0)
-
-    ctx.enqueue_copy(data_d, data_h)
-    ctx.enqueue_copy(gamma_d, gamma_h)
-    ctx.enqueue_copy(beta_d, beta_h)
-
-    # `layer_norm` takes gamma/beta as `TileTensor`s directly (no
-    # `gamma_fn`); `input_fn`/`output_fn` are unified closures matching its
-    # (width, alignment) `Coord` signatures.
-    @inline(.always)
-    def input_fn[
-        width: Int, alignment: Int
-    ](coords: Coord) {var data_buf} -> SIMD[dtype, width]:
-        return data_buf.load[width=width, alignment=alignment](coords)
-
-    @inline(.always)
-    def output_fn[
-        width: SIMDLength, alignment: Int
-    ](coords: Coord, val: SIMD[dtype, width]) {var out_buf} -> None:
-        out_buf.store[alignment=alignment](coords, val)
-
-    @inline(.always)
-    def kernel_launch(
-        ctx: DeviceContext[],
-    ) raises {imm}:
-        comptime if static_shape:
-            layer_norm[dtype, rank](
-                input_fn,
-                output_fn,
-                shape_coord,
-                ComptimeInt[cols](),
-                gamma,
-                beta,
-                epsilon,
-                ctx,
-            )
-        else:
-            layer_norm[dtype, rank](
-                input_fn,
-                output_fn,
-                shape_coord,
-                Int(cols),
-                gamma,
-                beta,
-                epsilon,
-                ctx,
-            )
-
-    @inline(.always)
-    def bench_fn(mut b: Bencher) raises {imm}:
-        bencher_iter_custom(b, kernel_launch, ctx)
-
-    comptime shape_tag = "static" if static_shape else "dynamic"
-    b.bench_function(
-        bench_fn,
-        BenchId(
-            "layer_norm",
-            input_id=String(fn_name, shape_tag, dtype, shape, sep="/"),
-        ),
-    )
-
-    ctx.synchronize()
-
-    _ = data_d
-    _ = out_d
-    _ = gamma_d
-    _ = beta_d
-    _ = data_h^
-    _ = gamma_h^
-    _ = beta_h^
 
 
 def bench_rms_norm_gpu[
@@ -227,45 +103,9 @@ def main() raises:
     comptime shape = int_list_to_tuple[
         get_defined_shape["shape", "256x256"]()
     ]()
-    # Which kernel to benchmark. Default preserves the historical dispatch
-    # (rank-2 -> layer_norm, rank-3 -> rms_norm); pass `kernel=layer_norm` to
-    # benchmark `layer_norm_gpu` at rank-3 (e.g. `[B, S, H]` vision shapes),
-    # which the default dispatch could not reach.
-    comptime kernel = get_defined_string["kernel", "auto"]()
-    # For `layer_norm`, also run a statically-shaped arm so the static-divisor
-    # folding path (the optimization that motivated the `Coord` boundary) is
-    # measured, not just the runtime-divide path.
-    comptime want_static = get_defined_bool["static", True]()
 
     var m = Bench(BenchConfig(num_repetitions=1))
     with DeviceContext() as ctx:
-        comptime if kernel == "rms_norm" or (
-            kernel == "auto" and shape.rank == 3
-        ):
-            bench_rms_norm_gpu[dtype, shape](ctx, m, "rms_norm_gpu")
-        else:
-            # `layer_norm`: always run the dynamic (runtime-divide) arm; add the
-            # static (folded-divisor) arm so the two are directly comparable. The
-            # `Coord`s are built here (at `main` scope, where `shape[i]` folds at
-            # comptime): `shape` holds runtime dims; `coord[...]` keeps them as
-            # `ComptimeInt`.
-            bench_layer_norm_gpu[dtype, shape, static_shape=False](
-                ctx, m, "layer_norm_gpu", shape
-            )
-            comptime if want_static:
-                comptime if shape.rank == 2:
-                    bench_layer_norm_gpu[dtype, shape, static_shape=True](
-                        ctx,
-                        m,
-                        "layer_norm_gpu",
-                        coord[Int(shape[0]), Int(shape[1])],
-                    )
-                elif shape.rank == 3:
-                    bench_layer_norm_gpu[dtype, shape, static_shape=True](
-                        ctx,
-                        m,
-                        "layer_norm_gpu",
-                        coord[Int(shape[0]), Int(shape[1]), Int(shape[2])],
-                    )
+        bench_rms_norm_gpu[dtype, shape](ctx, m, "rms_norm_gpu")
 
     m.dump_report()

@@ -34,6 +34,5 @@ from .max_license.hal import (
     Stream,
     copy,
     fill,
-    get_device_spec,
     set_memory,
 )

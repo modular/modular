@@ -43,6 +43,7 @@ _SEPARATE_TARGET_TESTS = [
     "test_attention_operand_masks.py",
     "test_buffer_create_init.py",
     "test_buffer_create_init_gpu.py",
+    "test_conv_replay_batched.py",
     "test_debug_config.py",
     "test_debug_config_integration.py",
     "test_device_graph_side_stream_reclaim.py",
@@ -82,13 +83,11 @@ _GRAPH_COMMON_DATA = [
     "//max/tests/integration/graph/testdata/bad_kernel_ops",
     "//max/tests/integration/graph/testdata/bad_kernel_ops:__init__.mojo",
     "//max/tests/integration/graph/testdata/compile_config_ops",
-    "//max/tests/integration/graph/testdata/counter_ops",
     "//max/tests/tests/graph/testdata",
 ]
 
 _GRAPH_COMMON_ENV = {
     "MODULAR_BAD_KERNEL_OPS_PATH": "$(rootpath //max/tests/integration/graph/testdata/bad_kernel_ops)",
-    "MODULAR_COUNTER_OPS_PATH": "$(rootpath //max/tests/integration/graph/testdata/counter_ops)",
     "MODULAR_KERNEL_OVERRIDE_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/kernel_override_ops)",
     "MODULAR_KERNEL_VERIFICATION_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/kernel_verification_ops)",
     "MODULAR_COMPILE_CONFIG_OPS_PATH": "$(rootpath //max/tests/integration/graph/testdata/compile_config_ops)",
@@ -199,6 +198,30 @@ modular_py_library(
         "//max/python/max/graph",
         "//max/python/max/nn:core",
         "//max/python/max/nn/_graph_ops",
+        requirement("numpy"),
+    ],
+)
+
+# The batched conv replay against the per-layer loop it replaces, on GPU.
+# Needs the speculative package the per-layer loop lives in, so it cannot
+# ride the bulk graph target's deps.
+modular_py_test(
+    name = "test_conv_replay_batched",
+    size = "large",
+    srcs = ["test_conv_replay_batched.py"],
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/pipelines/speculative",
         requirement("numpy"),
     ],
 )

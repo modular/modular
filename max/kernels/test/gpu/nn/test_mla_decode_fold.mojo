@@ -39,7 +39,7 @@ new user turns over a long cached context: the same fold, padded to a bucket
 ceiling and spanning ceil(H*S/48) M-tiles, so a chunk reads the latent cache
 once per tile instead of running MLA prefill's whole-context decompression.
 Its host-side geometry (M-tile count, split, router ceiling) is pinned there
-too, against the mirror in `mach/crates/engine-kv/src/dispatch.rs`.
+too, against the mirror in `max/mach/crates/engine-kv/src/dispatch.rs`.
 """
 
 from std.math import align_up, ceildiv
@@ -350,8 +350,8 @@ def run_fold_case[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ](
         blocks_tt.as_unsafe_any_origin(),
@@ -600,7 +600,7 @@ def check_short_chunk_host_pins() raises:
     """Pins the short-chunk fold's host-side geometry (H=12, fp8 cache).
 
     The M-tile count and split are the launcher's and the device-graph capture
-    key's; `mach/crates/engine-kv/src/dispatch.rs` mirrors both (see
+    key's; `max/mach/crates/engine-kv/src/dispatch.rs` mirrors both (see
     `hip_mla_short_chunk_fold_buckets_track_the_launch_ladder`), so these
     numbers must also hold there. 12 heads tile at 48 rows (4 tokens), and the
     launch pads the query rows to a bucket ceiling, so a raw width answers its

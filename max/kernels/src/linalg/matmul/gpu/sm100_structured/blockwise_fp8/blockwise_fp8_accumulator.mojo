@@ -166,7 +166,7 @@ struct BlockwiseFP8Accumulator[
         # Register-backed stack tile, never DeviceBuffer-backed, so pin
         # DefaultEngine.
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
     ]
 
     # Fragment load parameters (match TmemFragments defaults)
@@ -222,7 +222,7 @@ struct BlockwiseFP8Accumulator[
         b_scales: TileTensor[
             b_scales_dtype,
             b_scales_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=b_scales_engine,
         ],
         a_scales_tiles: SMemTileArray2DRowMajor[
@@ -488,7 +488,7 @@ struct BlockwiseFP8BScales[
         b_scales: TileTensor[
             b_scales_dtype,
             b_scales_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=b_scales_engine,
         ],
         bn: Int,
@@ -523,7 +523,7 @@ struct BlockwiseFP8BScales[
         b_scales: TileTensor[
             b_scales_dtype,
             b_scales_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=b_scales_engine,
         ],
         k_base: Int,
@@ -544,7 +544,7 @@ struct BlockwiseFP8BScales[
         b_scales: TileTensor[
             b_scales_dtype,
             b_scales_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=b_scales_engine,
         ],
         k_iter: Int,

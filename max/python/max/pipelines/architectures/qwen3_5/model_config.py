@@ -299,8 +299,10 @@ class Qwen3_5Config(
     trajectory of an unspeculated one — the recurrence rounds to the pool
     dtype only at a call boundary, so a lossy pool makes the trajectory depend
     on speculation's chunking — at roughly double the per-request state memory
-    (74.8 to 149.6 MiB for Qwen3.8-27B). Set via the ``state_pool_dtype``
-    KV-cache config knob; read through :attr:`state_dtype`."""
+    (74.8 to 149.6 MiB for Qwen3.8-27B). Under DSpine pairing on the ModuleV3
+    target, fp32 pools are required for token-identical parity with the plain
+    target. Set via the ``state_pool_dtype`` KV-cache config knob; read through
+    :attr:`state_dtype`."""
 
     # Vision encoder (optional - text-only models leave these None)
     vision_config: VisionConfig | None = None

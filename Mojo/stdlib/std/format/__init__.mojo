@@ -303,8 +303,8 @@ def _reflection_write_to[
             FieldType, Writable
         ), _field_conforms_to_error[
             Parent=T,
-            FieldIndex=i,
-            ParentConformsTo="Writable",
+            field_index=i,
+            parent_conforms_to="Writable",
         ]()
 
         comptime if i > 0:

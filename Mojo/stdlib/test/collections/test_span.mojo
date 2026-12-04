@@ -209,7 +209,7 @@ def test_span_conforms_to_equatable() raises:
     assert_false(conforms_to(Span[NotEquatable, ImmStaticOrigin], Equatable))
     assert_false(
         conforms_to(
-            Span[Int, ImmStaticOrigin, address_space=.SHARED], Equatable
+            Span[Int, ImmStaticOrigin, address_space=.shared], Equatable
         )
     )
 
@@ -474,7 +474,7 @@ def test_unsafe_subspan() raises:
 
 def test_binary_search() raises:
     def _test[dtype: DType]() raises:
-        comptime max_val = Int(Scalar[dtype].MAX)
+        comptime max_val = Int(Scalar[dtype].max)
         var data = List[Scalar[dtype]](unsafe_uninit_length=max_val + 1)
         iota(data)
 
@@ -571,16 +571,16 @@ def test_iter() raises:
     assert_equal(next(it), 4)
     assert_equal(next(it), 5)
     assert_equal(len(it), 0)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_iter_empty() raises:
     var data: List[Int] = []
     var span = Span(data)
     var it = iter(span)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_mut_span_alias() raises:
@@ -822,7 +822,7 @@ def test_unsafe_init_move_from_non_trivial() raises:
 def test_span_niche() raises:
     var list: List = [1, 2, 3]
     comptime SpanType = Span[Int, origin_of(list)]
-    assert_equal(SpanType.niche_count(), Int.MAX)
+    assert_equal(SpanType.niche_count(), Int.max)
     assert_equal(size_of[Optional[SpanType]](), size_of[SpanType]())
     check_niches[SpanType]()
 

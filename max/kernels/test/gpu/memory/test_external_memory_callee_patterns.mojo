@@ -40,7 +40,7 @@ def _callee_fill_and_reduce(
     """
     var smem = external_memory[
         Float32,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=4,
         name="callee_ext",
     ]()
@@ -100,7 +100,7 @@ def _deep_baz(data: MutPointer[Float32, _], local_idx: Int, blk_idx: Int):
     """Innermost callee — owns the external_memory reference."""
     var smem = external_memory[
         Float32,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=4,
         name="deep_ext",
     ]()

@@ -189,23 +189,6 @@ def MO_Tensor : MO_Type<"Tensor", "tensor", [MO_HasDeviceTypeInterface, MO_Shape
 }
 
 //===----------------------------------------------------------------------===//
-// MO_List
-//===----------------------------------------------------------------------===//
-
-def MO_List : MO_Type<"List", "list", [MO_HasDeviceTypeInterface,
-  DeclareTypeInterfaceMethods<MO_HasDeviceTypeInterface, ["getDeviceRef", "cloneWithNewDevice"]>]>
-{
-  let summary = "Type of immutable list container.";
-  let description = [{
-    Elements are currently restricted to `!mo.tensor`.
-  }];
-
-  let parameters = (ins "Type":$elementType);
-  let assemblyFormat = "`<` $elementType `>`";
-  let genVerifyDecl = 1;
-}
-
-//===----------------------------------------------------------------------===//
 // MO_Bundle
 //===----------------------------------------------------------------------===//
 
@@ -339,50 +322,6 @@ def MO_Chain : MO_Type<"Chain", "chain"> {
   let summary = "Controls sequencing of side-effecting operations.";
   let description = [{
     Every side-effecting MO op consumes and produces a chain.
-  }];
-}
-
-//===----------------------------------------------------------------------===//
-// MO_Opaque
-//===----------------------------------------------------------------------===//
-
-def MO_Opaque : MO_Type<"Opaque", "opaque",
-  [DeclareTypeInterfaceMethods<MO_KernelOperandTypeInterface,
-                               ["getKernelOperandOpaqueName"]>]> {
-  let summary = "Opaque MO type.";
-  let description = [{
-    A custom user-defined type.
-      Example:
-      ```mlir
-        !mo.opaque<"my_list">
-        !mo.opaque<"my_list", {foo = 42}>
-      ```
-  }];
-
-  let parameters = (ins
-    "StringAttr": $symbol,
-    DefaultValuedParameter<"::mlir::DictionaryAttr",
-                           "::mlir::DictionaryAttr::get($_ctxt)">:$parameters
-  );
-
-  let builders = [
-    TypeBuilder<(ins "StringAttr": $symbol, "DictionaryAttr": $parameters)>,
-    TypeBuilderWithInferredContext<(ins "StringAttr": $symbol)>,
-    TypeBuilderWithInferredContext<(ins "StringAttr": $symbol,
-                                        "DictionaryAttr": $parameters)>,
-  ];
-
-  let assemblyFormat = "`<` $symbol (`,` $parameters^)? `>`";
-  let skipDefaultBuilders = true;
-
-  let extraClassDeclaration = [{
-    /// For converting to MGP::OpaqueType; std::nullopt if empty.
-    std::optional<DictionaryAttr> getOptionalParameters() const {
-      DictionaryAttr params = getParameters();
-      if (params && !params.empty())
-        return params;
-      return std::nullopt;
-    }
   }];
 }
 

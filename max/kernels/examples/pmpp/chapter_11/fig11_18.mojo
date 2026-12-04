@@ -64,7 +64,7 @@ def block_scan(val: Float32) -> Float32:
     var result = warp_scan(val)
 
     # Allocate shared memory for warp sums
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var warp_sums_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var warp_sums_s = warp_sums_s_storage.unsafe_ptr()
 
@@ -110,7 +110,7 @@ def inter_block_scan(
         Sum from all previous blocks.
     """
     # Allocate shared memory for previous block's partial sum
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var prev_block_partial_sum_s_storage = Array[Float32, 1](uninitialized=True)
     var prev_block_partial_sum_s = prev_block_partial_sum_s_storage.unsafe_ptr()
 
@@ -155,7 +155,7 @@ def scan_kernel(
         N: Number of elements.
     """
     # Assign block index dynamically
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var bid_s_storage = Array[UInt32, 1](uninitialized=True)
     var bid_s = bid_s_storage.unsafe_ptr()
 
@@ -167,7 +167,7 @@ def scan_kernel(
     var block_segment = Int(bid) * COARSE_FACTOR * BLOCK_DIM
 
     # Allocate shared memory for buffer
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var buffer_s_storage = Array[Float32, COARSE_FACTOR * BLOCK_DIM](
         uninitialized=True
     )
@@ -194,7 +194,7 @@ def scan_kernel(
     thread_sum = block_scan(thread_sum)
 
     # Collect thread partial sums
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var thread_sums_storage = Array[Float32, BLOCK_DIM](uninitialized=True)
     var thread_sums = thread_sums_storage.unsafe_ptr()
     thread_sums[thread_idx.x] = thread_sum

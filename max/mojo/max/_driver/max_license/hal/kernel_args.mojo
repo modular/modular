@@ -26,7 +26,7 @@ from std.math import align_up
 from std.memory import unsafe_memcpy
 from std.reflection import reflect
 from std.sys import size_of
-from std.sys.info import _TargetType, _current_target
+from std.sys.info import CompilationTarget, _TargetType, _current_target
 
 from max.gpu.host._launch_args import (
     DenseArgs,
@@ -34,8 +34,8 @@ from max.gpu.host._launch_args import (
     check_encodable_argument,
 )
 
+from ._plugin._trait import HalArgPacker, HalKernelArgs
 from .context import Context
-from .device import DeviceSpec
 from .plugin import M_driver_memory_view
 from .status import HALError
 
@@ -51,12 +51,14 @@ trait DeviceMemoryHandle:
     """
 
     def memory_view[
-        spec: DeviceSpec
-    ](self, context: Context[spec]) raises HALError -> M_driver_memory_view:
+        context_target: CompilationTarget
+    ](
+        self, context: Context[context_target]
+    ) raises HALError -> M_driver_memory_view:
         """Returns the memory handle and byte range this handle refers to.
 
         Parameters:
-            spec: The device the launch runs on.
+            context_target: The device the launch runs on.
 
         Args:
             context: The context of the queue the launch runs on.
@@ -71,12 +73,14 @@ trait DeviceMemoryHandle:
 
 
 def view_device_address[
-    spec: DeviceSpec
-](context: Context[spec], view: M_driver_memory_view) raises HALError -> UInt64:
+    target: CompilationTarget
+](
+    context: Context[target], view: M_driver_memory_view
+) raises HALError -> UInt64:
     """Returns the device address a kernel reads `view` at.
 
     Parameters:
-        spec: The device the launch runs on.
+        target: The device the launch runs on.
 
     Args:
         context: The context the viewed memory belongs to.
@@ -89,7 +93,9 @@ def view_device_address[
         If the plugin can't report the allocation's address.
     """
     return (
-        context._raw[].get_memory_property["address", UInt64](view.memory)
+        context._core[]
+        ._raw[]
+        .get_memory_property["address", UInt64](view.memory)
         + view.offset
     )
 
@@ -99,28 +105,30 @@ def _is_kernel_arg[T: AnyType]() -> Bool:
     return conforms_to(T, DeviceMemoryHandle) or conforms_to(T, DevicePassable)
 
 
-def encode_target[spec: DeviceSpec]() -> _TargetType:
-    """Returns the target whose data layout a launch on `spec`'s device
+def encode_target[target: CompilationTarget]() -> _TargetType:
+    """Returns the target whose data layout a launch on `target`'s device
     encodes its arguments with.
 
     Parameters:
-        spec: The device the launch runs on.
+        target: The device the launch runs on.
 
     Returns:
         The device's target, or the host's for a device without one.
     """
-    comptime if spec.info:
-        return DeviceSpec._mlir_target[spec]()
+    comptime if target.is_accelerator():
+        return target._mlir_value
     else:
         return _current_target()
 
 
 @fieldwise_init
-struct _SpecDeviceTypeEncoder[spec: DeviceSpec](DeviceTypeEncoder):
-    """Encodes `DevicePassable` values for `spec`'s device, whichever device
+struct _SpecDeviceTypeEncoder[device_target: CompilationTarget](
+    DeviceTypeEncoder
+):
+    """Encodes `DevicePassable` values for `device_target`'s device, whichever device
     the build defaults to."""
 
-    comptime _raw_mlir_target = encode_target[Self.spec]()
+    comptime _raw_mlir_target = encode_target[Self.device_target]()
 
     def encode_device_ptr[
         DevicePointerType: DevicePointerLike
@@ -143,109 +151,8 @@ struct KernelArgSlotKind(Equatable, TrivialRegisterPassable):
     reads through."""
 
 
-trait HalKernelArgs(Deinitable, Movable):
-    """The packed arguments of one launch, as the plugin's runtime reads them.
-
-    Holds the bytes its slots point at, so it must outlive the enqueue that
-    reads them. The core packs the arguments with the plugin's `ArgPacker`
-    and hands them to the plugin's launcher, or to the queue's raw `execute`.
-    """
-
-    comptime device_spec: DeviceSpec
-    """The device the arguments are encoded for."""
-
-    comptime max_slots: Int
-    """The capacity of the slot arrays `slots` and `slot_kinds` return."""
-
-    def num_slots(self) -> Int:
-        """Returns the number of slots the launch reads."""
-        ...
-
-    def slots[
-        origin: ImmOrigin
-    ](ref[origin] self, out result: DenseArgs[origin, Self.max_slots]):
-        """Returns the address and size of each slot.
-
-        Parameters:
-            origin: The origin of `self`, which the slot addresses point into.
-
-        Returns:
-            The first `num_slots()` addresses and sizes, in the order the
-            kernel reads them.
-        """
-        ...
-
-    def slot_kinds(self) -> Array[KernelArgSlotKind, Self.max_slots]:
-        """Returns how the launch reads each slot.
-
-        Returns:
-            The kind of each of the first `num_slots()` slots; by default
-            every slot is a `VALUE`.
-        """
-        return Array[KernelArgSlotKind, Self.max_slots](
-            fill=KernelArgSlotKind.VALUE
-        )
-
-
-trait HalArgPacker:
-    """Packs a launch's arguments into the slots the plugin's runtime reads.
-
-    The default suits devices whose runtime takes an array of argument
-    addresses; a plugin with its own argument ABI overrides it.
-    """
-
-    comptime Packed[
-        spec: DeviceSpec,
-        Wrapper: DeviceFunctionWrapper,
-        declared_arg_types: TypeList[Trait=AnyType, ...],
-        Ts: TypeList[Trait=AnyType, ...],
-        HostArgs: TypeList[Trait=RegisterPassable, ...],
-    ]: HalKernelArgs
-    """The packed arguments of a launch on `spec`'s device of a kernel
-    compiled behind `Wrapper`, declaring `declared_arg_types`, with arguments
-    of types `Ts` followed by host-layout arguments of types `HostArgs`."""
-
-    @staticmethod
-    def pack[
-        spec: DeviceSpec,
-        Ts: TypeList[Trait=AnyType, ...],
-        HostArgs: TypeList[Trait=RegisterPassable, ...],
-        //,
-        Wrapper: DeviceFunctionWrapper,
-        declared_arg_types: TypeList[Trait=AnyType, ...],
-    ](
-        context: Context[spec],
-        *args: *Ts,
-        host_args: Tuple[*HostArgs] = (),
-    ) raises HALError -> Self.Packed[
-        spec, Wrapper, declared_arg_types, Ts, HostArgs
-    ]:
-        """Packs `args` for a launch on `context`'s device.
-
-        Parameters:
-            spec: The device the launch runs on.
-            Ts: The argument types.
-            HostArgs: The types of the host-layout arguments.
-            Wrapper: The wrapper the kernel was compiled behind.
-            declared_arg_types: The kernel's declared argument types.
-
-        Args:
-            context: The context of the queue the launch runs on.
-            args: The arguments.
-            host_args: Arguments that follow `args`, passed with their host
-                layout, such as a capturing closure.
-
-        Returns:
-            The packed arguments.
-
-        Raises:
-            If a handle's device address can't be resolved.
-        """
-        ...
-
-
 struct DenseKernelArgs[
-    spec: DeviceSpec,
+    target: CompilationTarget,
     declared_arg_types: TypeList[Trait=AnyType, ...],
     Ts: TypeList[Trait=AnyType, ...],
     HostArgs: TypeList[Trait=RegisterPassable, ...],
@@ -259,15 +166,14 @@ struct DenseKernelArgs[
     arguments take no slot.
 
     Parameters:
-        spec: The device the arguments are encoded for.
+        target: The device the arguments are encoded for.
         declared_arg_types: The kernel's declared argument types.
         Ts: The argument types, each a `DeviceMemoryHandle` or
             `DevicePassable`.
         HostArgs: The types of the host-layout arguments that follow them.
     """
 
-    comptime device_spec = Self.spec
-    comptime _Encoder = _SpecDeviceTypeEncoder[Self.spec]
+    comptime _Encoder = _SpecDeviceTypeEncoder[Self.target]
     comptime _encoder_target = Self._Encoder.target()
 
     @staticmethod
@@ -323,7 +229,7 @@ struct DenseKernelArgs[
         *ArgTs: AnyType
     ](
         out self,
-        context: Context[Self.spec],
+        context: Context[Self.target],
         *args: *ArgTs,
         host_args: Tuple[*Self.HostArgs],
     ) raises HALError:
@@ -440,28 +346,28 @@ struct DenseArgPacker(HalArgPacker):
     an array of argument addresses."""
 
     comptime Packed[
-        spec: DeviceSpec,
+        target: CompilationTarget,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
         Ts: TypeList[Trait=AnyType, ...],
         HostArgs: TypeList[Trait=RegisterPassable, ...],
-    ] = DenseKernelArgs[spec, declared_arg_types, Ts, HostArgs]
+    ] = DenseKernelArgs[target, declared_arg_types, Ts, HostArgs]
 
     @staticmethod
     def pack[
-        spec: DeviceSpec,
+        target: CompilationTarget,
         Ts: TypeList[Trait=AnyType, ...],
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
     ](
-        context: Context[spec],
+        context: Context[target],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
     ) raises HALError -> Self.Packed[
-        spec, Wrapper, declared_arg_types, Ts, HostArgs
+        target, Wrapper, declared_arg_types, Ts, HostArgs
     ]:
-        return DenseKernelArgs[spec, declared_arg_types, Ts, HostArgs](
+        return DenseKernelArgs[target, declared_arg_types, Ts, HostArgs](
             context, *args, host_args=host_args
         )

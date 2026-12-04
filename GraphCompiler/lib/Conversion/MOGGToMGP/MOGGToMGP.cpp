@@ -135,9 +135,6 @@ public:
 
   LogicalResult createModelOp();
 
-  /// Lowers a MO::ListType to a MGP::ListType.
-  MGP::ListType lowerListType(MO::ListType listTy);
-
   /// Clones a trivial operations that does not need transformation. E.g.,
   /// `index.constant`
   LogicalResult cloneTrivialOp(Operation *trivialOp);
@@ -432,20 +429,6 @@ LogicalResult MOGraphLowering::createModelOp() {
   return success();
 }
 
-MGP::ListType MOGraphLowering::lowerListType(MO::ListType listTy) {
-  auto outputTensorTy = dyn_cast<MO::TensorType>(listTy.getElementType());
-  // TODO(#29947): Support other element types
-  ASSERT_STREAM(outputTensorTy, << "only support lowering list of tensors");
-
-  MLIRContext *ctx = listTy.getContext();
-  MGP::TensorSpecType outputTensorSpecTy =
-      MGP::createTensorSpecType(outputTensorTy);
-  DeviceRefAttr tensorDeviceRef = MO::getDeviceOrDefault(outputTensorTy);
-  auto mgpOutputTensorTy = loweringState.getTypeBuilder(tensorDeviceRef)
-                               .tensorType(outputTensorSpecTy);
-  return MGP::ListType::get(ctx, mgpOutputTensorTy);
-}
-
 LogicalResult MOGraphLowering::cloneTrivialOp(Operation *trivialOp) {
   Operation *cloned = loweringState.getExecuteOpBuilder().clone(*trivialOp);
   for (auto [from, to] :
@@ -477,18 +460,6 @@ LogicalResult MOGraphLowering::lower(MO::OutputOp output) {
       return output.emitOpError("operand #")
              << idx << " of type " << operand.getType()
              << " was never lowered into the execute block";
-
-    // The model's results expect mgp.opaque. ToMGPFromOpaqueOp is a type
-    // rebind, folded away once the input becomes mgp.opaque (e.g. after
-    // OutlineAsyncRoutines).
-    if (auto moOpaqueType = dyn_cast<MO::OpaqueType>(loweredValue.getType())) {
-      Type mgpOpaqueType =
-          MGP::OpaqueType::get(output->getContext(), moOpaqueType.getSymbol(),
-                               moOpaqueType.getOptionalParameters());
-      loweredValue = MOGG::ToMGPFromOpaqueOp::create(
-          loweringState.getExecuteOpBuilder(), operand.getLoc(),
-          TypeRange{mgpOpaqueType}, loweredValue);
-    }
 
     operands.push_back(loweredValue);
   }

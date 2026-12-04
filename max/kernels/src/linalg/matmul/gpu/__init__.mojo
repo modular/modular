@@ -110,8 +110,8 @@ def matmul_kernel[
     s_type: DType = get_accum_type[c_type](),
 ](
     c_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
-    a_ptr: ImmPointer[Scalar[a_type], ImmutAnyOrigin],
-    b_ptr: ImmPointer[Scalar[b_type], ImmutAnyOrigin],
+    a_ptr: ImmPointer[Scalar[a_type], ImmAnyOrigin],
+    b_ptr: ImmPointer[Scalar[b_type], ImmAnyOrigin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
@@ -159,12 +159,12 @@ def matmul_kernel[
     )
 
     # Allocate A, B tile in shared memory.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a_shared_storage = Array[Scalar[a_type], tile_size * tile_size](
         uninitialized=True
     )
     var a_shared = a_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var b_shared_storage = Array[Scalar[b_type], tile_size * tile_size](
         uninitialized=True
     )
@@ -265,8 +265,8 @@ def matmul_kernel_naive[
     b_engine: TensorEngine = DefaultEngine[element_width=1],
 ](
     c: TileTensor[c_type, c_layout_type, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout_type, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout_type, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout_type, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout_type, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -299,8 +299,8 @@ def matmul_kernel_naive_epilogue_fn[
     b_engine: TensorEngine = DefaultEngine[element_width=1],
 ](
     c: TileTensor[c_type, c_layout_type, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout_type, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout_type, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout_type, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout_type, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -334,8 +334,8 @@ def matmul_kernel_naive_compute_fn[
     b_engine: TensorEngine = DefaultEngine[element_width=1],
 ](
     c: TileTensor[c_type, c_layout_type, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout_type, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout_type, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout_type, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout_type, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -372,8 +372,8 @@ def _matmul_kernel_naive_impl[
     s_type: DType,
 ](
     c: TileTensor[c_type, c_layout_type, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout_type, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout_type, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout_type, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout_type, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -650,7 +650,7 @@ def _amdgpu_matmul_build_block_shape_list[N: Int]() -> List[Tuple[Int, Int]]:
 
     @inline(.always)
     def process_m(m: Int) {mut emit_block_shape, imm}:
-        var best_score = Int.MAX
+        var best_score = Int.max
         var best_idx = 0
         var idx = 0
 
@@ -1855,7 +1855,7 @@ def _matmul_gpu_impl[
                 # SM idle time by scoring how evenly work distributes across all SMs.
                 # Lower score = better load balance (fewer idle SMs in the last wave).
                 var best_idx = 0
-                var best_score = Int.MAX
+                var best_score = Int.max
 
                 comptime for i in range(len(block_shape_list)):
                     comptime block_shape = block_shape_list[i]

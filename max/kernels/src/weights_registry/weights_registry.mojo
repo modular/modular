@@ -30,7 +30,7 @@ struct WeightsRegistry(ImplicitlyCopyable):
         self, name: String
     ) raises -> OpaquePointer[ImmUntrackedOrigin]:
         var lookup = self.dict.get(name)
-        if case .Some(lookup) = lookup:
+        if case .some(lookup) = lookup:
             return lookup
 
         raise Error(String(t"no weight called {name} in weights registry"))

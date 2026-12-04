@@ -60,16 +60,6 @@ CallOpaqueOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   return mlir::success();
 }
 
-LogicalResult CallOpaqueOp::verify() {
-  // `$outputs` is `AnyType`; a by-value `!mo.opaque` belongs in
-  // `$opaqueResult`.
-  for (Value output : getOutputs())
-    if (isa<MO::OpaqueType>(output.getType()))
-      return emitOpError("an opaque is returned through its result, not passed "
-                         "as a destination in 'outputs'");
-  return mlir::success();
-}
-
 //===----------------------------------------------------------------------===//
 // map.call.elementwise
 //===----------------------------------------------------------------------===//
@@ -89,33 +79,12 @@ CallElementwiseOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
 
 LogicalResult IterOpaqueOp::verify() {
   // The block-arg accessors and the epilogue fusers (result `i` <-> output
-  // block arg `i`) rely on [DPS results..., by-value opaque?, chain?]; any
-  // other order would silently misalign them.
-  bool seenByValue = false;
-  for (Value result : getResults()) {
-    Type ty = result.getType();
-    if (isa<MO::OpaqueType>(ty) || isa<MO::ChainType>(ty)) {
-      seenByValue = true;
-      continue;
-    }
-    if (seenByValue)
-      return emitOpError("destination-passing results must precede a by-value "
-                         "opaque result and the output chain");
-  }
-
-  // A by-value result needs a `map.yield` of something other than a DPS
-  // output block arg (yielding only those is legal but redundant).
-  if (getOpaqueResult()) {
-    auto yieldOp = dyn_cast<YieldOp>(getBody().front().back());
-    Block::BlockArgListType outputArgs = getOutputBlockArgs();
-    bool yieldsByValue =
-        yieldOp && llvm::any_of(yieldOp.getOperands(), [&](Value operand) {
-          return !llvm::is_contained(outputArgs, operand);
-        });
-    if (!yieldsByValue)
-      return emitOpError("has a by-value result but its body does not "
-                         "map.yield a value for it");
-  }
+  // block arg `i`) rely on [DPS results..., chain?]; any other order would
+  // silently misalign them.
+  ResultRange results = getResults();
+  for (auto [i, result] : llvm::enumerate(results))
+    if (isa<MO::ChainType>(result.getType()) && i + 1 != results.size())
+      return emitOpError("only the last result may be a chain");
 
   return mlir::success();
 }
@@ -719,16 +688,29 @@ LogicalResult ConcatSelectOp::verify() {
 
   // The select runs at the loaded vector's first index, so the index must run
   // along the out-shape's innermost dim with the vector: a loop index, a
-  // rowwise phase's index or an enclosing select's argument, never one an
-  // index op computed or an epilogue's.
-  auto arg = dyn_cast<BlockArgument>(getIndex());
+  // rowwise phase's index or an enclosing select's argument, not an
+  // epilogue's, or one index ops compute from those that keeps its innermost
+  // dim innermost, as a reshape adding unit dims does.
+  Value root = getIndex();
+  while (auto transform = root.getDefiningOp<IndexTransformOpInterface>())
+    root = transform.getIndex();
+  auto arg = dyn_cast<BlockArgument>(root);
   MOSH::ShapeAttr indexed;
   if (arg && !isa<IterEpilogueOp>(arg.getOwner()->getParentOp()))
     indexed = getIndexedShape(arg);
+  if (indexed && root != getIndex()) {
+    int64_t rootRank = cast<IndexType>(root.getType()).getRank();
+    std::optional<SmallVector<int64_t>> dims =
+        IndexTransformOpInterface::traceLoopDims(getIndex(), root);
+    indexed =
+        dims && !dims->empty() && dims->back() == rootRank - 1
+            ? getIndex().getDefiningOp<IndexTransformOpInterface>().getInShape()
+            : MOSH::ShapeAttr();
+  }
   if (!indexed)
     return emitOpError() << "index must be its foreach's loop index, a "
                             "rowwise phase's index or an enclosing select's "
-                            "argument";
+                            "argument, or keep its innermost dim";
   if (indexed != spec.getResultShape())
     return emitOpError() << "spec's out-shape " << spec.getResultShape()
                          << " does not match the shape " << indexed

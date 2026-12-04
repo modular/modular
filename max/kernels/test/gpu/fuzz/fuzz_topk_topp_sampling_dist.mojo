@@ -263,7 +263,7 @@ def _check_row(
         acc += sorted_e[i]
         prefix.append(acc)
 
-    var min_kept = Float64.MAX_FINITE
+    var min_kept = Float64.max_finite
     var max_zeroed = Float64(-1)
     var kept_mass = Float64(0)
     var n_kept = 0

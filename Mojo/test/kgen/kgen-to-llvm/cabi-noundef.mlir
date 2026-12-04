@@ -2,10 +2,6 @@
 //
 // Tests for the parameter attributes of abi("C") definitions.
 //
-// TRANSFORM UNDER TEST:
-//   Mojo/lib/KGENToLLVM/LowerKGENToLLVMRewriteCABIFns.cpp
-//   Mojo/lib/KGENToLLVM/CABILowering.cpp - SignatureClassification
-//
 // The attributes of each argument move to the LLVM parameter that the
 // argument becomes. An sret pointer and a split into two registers change
 // this position. A struct that is passed by value does not get noundef,

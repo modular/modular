@@ -174,8 +174,8 @@ def _pad_constant_impl[
     max_threads: Int = 256,
     threads_per_row: Int = 16,
 ](
-    input_tensor: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    output_tensor: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    input_tensor: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    output_tensor: TileTensor[mut=True, dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     # Zero-element input (e.g. a ``(B, C, 0, 0)`` tensor padded out to
@@ -286,7 +286,7 @@ def pad_constant[
 ](
     output: MutPointer[Scalar[dtype], _],
     output_shape: Coord,
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     paddings: ImmPointer[Scalar[padding_type], _],
     constant: Scalar[dtype],
     ctx: DeviceContext,

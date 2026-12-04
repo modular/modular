@@ -179,19 +179,19 @@ def test_the_state_follows_the_target_leaf(
         assert str(rows.shape[0]) == str(region.num_layers)
 
 
-def test_the_rollback_replays_the_conv_windows_per_layer(
+def test_the_rollback_replays_the_conv_windows_in_one_batched_launch(
     fused: FusedGraph,
 ) -> None:
-    """Checks Qwen3.5's rollback still runs one conv replay per linear layer.
+    """Checks Qwen3.5's rollback runs one batched conv replay per device.
 
     GLM-5.3-Flash's KDA fold places its conv windows inside the state fold's
-    launch; Qwen3.5's Gated DeltaNet keeps the per-layer path, so its graph
-    holds a verify launch and a replay launch per linear layer and one fold.
+    launch; Qwen3.5's Gated DeltaNet keeps the separate replay, so its graph
+    holds a verify launch per linear layer, one batched replay launch, and
+    one fold.
     """
     linear = GEOMETRY.layer_types.count(LINEAR)
-    assert _symbol_count(fused.graph, "gated_delta_conv1d_verify_fwd") == (
-        2 * linear
-    )
+    assert _symbol_count(fused.graph, "gated_delta_conv1d_verify_fwd") == linear
+    assert _symbol_count(fused.graph, "gated_delta_conv_replay") == 1
     assert _symbol_count(fused.graph, "gated_delta_state_fold") == 1
 
 

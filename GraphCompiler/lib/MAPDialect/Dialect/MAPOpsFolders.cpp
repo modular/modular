@@ -49,3 +49,19 @@ OpFoldResult ConstantScalarOp::fold(FoldAdaptor) { return getValue(); }
 //===----------------------------------------------------------------------===//
 
 OpFoldResult ConstantOp::fold(FoldAdaptor) { return getValueAttr(); }
+
+//===----------------------------------------------------------------------===//
+// map.index.reshape
+//===----------------------------------------------------------------------===//
+
+// reshape<A -> B>(reshape<B -> A>(%i)) is %i.
+OpFoldResult ReshapeIndexOp::fold(FoldAdaptor) {
+  auto inner = getIndex().getDefiningOp<ReshapeIndexOp>();
+  if (!inner)
+    return {};
+  ViewSignatureAttr outer = getSpec().getSignature();
+  ViewSignatureAttr first = inner.getSpec().getSignature();
+  if (outer.getIn() != first.getOut() || outer.getOut() != first.getIn())
+    return {};
+  return inner.getIndex();
+}

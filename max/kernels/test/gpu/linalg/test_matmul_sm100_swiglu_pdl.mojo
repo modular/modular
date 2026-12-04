@@ -109,7 +109,7 @@ def tmem_hog(
     launch_dependent_grids()
     if warp_id() == 0:
         var tmem_addr = external_memory[
-            UInt32, address_space=.SHARED, alignment=16
+            UInt32, address_space=.shared, alignment=16
         ]().unsafe_bitcast[UInt32]()
         tcgen05_alloc[1](tmem_addr, 512)
         tcgen05_release_allocation_lock[1]()

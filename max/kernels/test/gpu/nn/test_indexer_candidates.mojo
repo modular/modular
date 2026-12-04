@@ -27,7 +27,7 @@ from nn.indexer_candidates import (
 def _host(ctx: DeviceContext, size: Int) raises -> HostBuffer[.int32]:
     var buffer = ctx.enqueue_create_host_buffer[.int32](size)
     for i in range(size):
-        buffer[i] = Int32.MIN
+        buffer[i] = Int32.min
     return buffer^
 
 
@@ -117,7 +117,7 @@ def _case[
             elif i % 11 == 1:
                 column = width
             elif i % 11 == 2:
-                column = Int(Int32.MIN)
+                column = Int(Int32.min)
             columns[row * selected_stride + i] = Int32(column)
             var position = Int32(-1)
             if 0 <= column and column < width:
@@ -133,9 +133,9 @@ def _case[
     var d_output = ctx.enqueue_create_buffer[.int32](len(expected))
     var d_ends = ctx.enqueue_create_buffer[.int32](len(expected_ends))
     var d_remap = ctx.enqueue_create_buffer[.int32](len(expected_remap))
-    d_output.enqueue_fill(Int32.MIN)
-    d_ends.enqueue_fill(Int32.MIN)
-    d_remap.enqueue_fill(Int32.MIN)
+    d_output.enqueue_fill(Int32.min)
+    d_ends.enqueue_fill(Int32.min)
+    d_remap.enqueue_fill(Int32.min)
     indexer_expand_candidates[candidates, ratio, block_kv](
         TileTensor(d_input, row_major(rows, input_stride)),
         TileTensor(d_starts, row_major(rows, bound_stride)),

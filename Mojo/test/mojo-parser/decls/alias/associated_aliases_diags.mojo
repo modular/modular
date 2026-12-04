@@ -16,8 +16,8 @@
 # expected-error @below {{only traits may contain a comptime member without an initializer}}
 comptime K: Int
 
-trait MyTrait:  # expected-note {{trait 'MyTrait' declared here}}
-    # expected-note @below {{required member 'N' is not specified}}
+trait MyTrait:  # expected-note @times(3) {{trait 'MyTrait' declared here}}
+    # expected-note @below @times(2) {{required member 'N' is not specified}}
     # expected-note @below {{comptime member 'N' type 'Bool' does not conform to trait's required type 'Int'}}
     comptime N: Int
 
@@ -58,7 +58,7 @@ struct StructWithTypelessUninitializedAlias(Movable where False):
     comptime N
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def funcForMyTrait[T: MyTrait](t: T) -> Int:
     comptime X = T.N
     return X

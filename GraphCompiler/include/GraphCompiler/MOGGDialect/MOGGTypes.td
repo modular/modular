@@ -271,6 +271,14 @@ def MOGG_Buffer : MOGG_Type<"Buffer", "buffer",
   }];
 }
 
+def MOGG_Workspace : MOGG_Type<"Workspace", "workspace"> {
+  let summary = "An opaque handle to a kernel's workspace buffer.";
+  let description = [{
+    Produced by `mogg.workspace.create`. It is the kernel's `Workspace`
+    argument, and binds none of the kernel's operands.
+  }];
+}
+
 // Use wherever a `!mo.buffer` kernel operand may flow.
 def MOGG_TensorLike : AnyTypeOf<[MOGG_Tensor, MOGG_Buffer]>;
 

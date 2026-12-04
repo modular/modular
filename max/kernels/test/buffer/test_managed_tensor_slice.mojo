@@ -257,7 +257,7 @@ def test_shape_coord_mixed() raises:
     ]
     comptime mixed_spec = StaticTensorSpec[
         DType.float32, 2, static_layout=mixed_layout
-    ](align_of[DType.float32](), AddressSpace.GENERIC)
+    ](align_of[DType.float32](), AddressSpace.generic)
     var tensor = ManagedTensorSlice[
         io_spec=IOSpec.Unknown, static_spec=mixed_spec
     ](storage.unsafe_ptr(), (2, 4))
@@ -307,7 +307,7 @@ def test_strides_coord_mixed() raises:
     ]
     comptime mixed_spec = StaticTensorSpec[
         DType.float32, 2, static_layout=mixed_layout
-    ](align_of[DType.float32](), AddressSpace.GENERIC)
+    ](align_of[DType.float32](), AddressSpace.generic)
     var tensor = ManagedTensorSlice[
         io_spec=IOSpec.Unknown, static_spec=mixed_spec
     ](storage.unsafe_ptr(), (2, 4), (4, 1))
@@ -760,7 +760,7 @@ def _check_view[
     comptime layout = _IndexListToTileLayout[
         IndexList[2](-1, -1), IndexList[2](-1, stride)
     ]
-    comptime spec = StaticTensorSpec[dtype, 2, layout](1, AddressSpace.GENERIC)
+    comptime spec = StaticTensorSpec[dtype, 2, layout](1, AddressSpace.generic)
     var view = ManagedTensorSlice[io_spec=IOSpec.Input, static_spec=spec](
         ptr, (rows, cols), (row_stride, stride)
     )

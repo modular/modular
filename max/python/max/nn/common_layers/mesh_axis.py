@@ -11,12 +11,14 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Device mesh axis names to use with specific type of parallelisms.
+"""Defines device mesh axis names for each kind of parallelism.
 
-Used by layers in :mod:`max.nn.common_layers` to place weight
-tensors in the mesh (set by :func:`~max.tensor.default_device`).
+Layers in :mod:`max.nn.common_layers` use these names to place weight
+tensors on a :class:`~max.tensor.sharding.DeviceMesh`, which
+:func:`~max.tensor.default_device` sets as the default for tensor
+creation.
 
-It imports nothing from :mod:`max.nn`, so the kernel wrappers in
+This module imports nothing from :mod:`max.nn`, so the kernel wrappers in
 :mod:`max.nn.kernels` can use it without a cycle through the layers.
 """
 
@@ -27,29 +29,138 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from max.tensor.sharding import DeviceMesh
 
-#: Mesh axis name for tensor parallelism.
 TP = "tp"
+"""Mesh axis name for tensor parallelism.
 
-#: Mesh axis name for data parallelism.
+A layer uses this name for the mesh axis that splits its weights across
+devices. For example, :class:`~max.nn.common_layers.linear.ColumnParallelLinear`
+shards a linear layer's weight along the axis named ``"tp"``:
+
+.. code-block:: python
+
+    from max.driver import CPU
+    from max.tensor import default_device
+    from max.tensor.sharding import DeviceMesh, Replicated, Sharded
+    from max.nn.common_layers.linear import ColumnParallelLinear
+    from max.nn.common_layers.mesh_axis import DP, TP
+
+    cpu = CPU()
+    mesh = DeviceMesh(
+        devices=(cpu, cpu, cpu, cpu),
+        mesh_shape=(2, 2),
+        axis_names=(DP, TP),
+    )
+    with default_device(mesh):
+        layer = ColumnParallelLinear(8, 8)
+
+    assert layer.weight.placements == (Replicated(), Sharded(axis=0))
+"""
+
 DP = "dp"
+"""Mesh axis name for data parallelism.
 
-#: Mesh axis name for expert parallelism.
+A layer uses this name for the mesh axis of independent replicas, each of
+which runs its own batch on a full copy of the weights. For example, a
+weight placed ``(None, TP)`` on a ``(DP, TP)`` mesh is replicated along
+the axis named ``"dp"``:
+
+.. code-block:: python
+
+    from max.driver import CPU
+    from max.dtype import DType
+    from max.tensor import Tensor, default_device
+    from max.tensor.sharding import (
+        DeviceMesh,
+        NamedMapping,
+        Replicated,
+        Sharded,
+    )
+    from max.nn.common_layers.mesh_axis import DP, TP
+
+    cpu = CPU()
+    mesh = DeviceMesh(
+        devices=(cpu, cpu, cpu, cpu),
+        mesh_shape=(2, 2),
+        axis_names=(DP, TP),
+    )
+    with default_device(mesh):
+        weight = Tensor.zeros((8, 8), dtype=DType.float32).to(
+            NamedMapping(mesh, (None, TP))
+        )
+
+    assert weight.placements == (Replicated(), Sharded(axis=1))
+"""
+
 EP = "ep"
+"""Mesh axis name for expert parallelism.
 
-#: Mesh axis name for decode context parallelism: the innermost part of the
-#: ``tp`` axis in a mesh's DCP view
-#: (:func:`max.nn.common_layers.context_parallel.dcp_view`).
+A mixture-of-experts layer uses this name for the mesh axis that splits
+its experts across devices. For example, a weight placed on a
+``(DP, EP)`` mesh is sharded along the axis named ``"ep"``:
+
+.. code-block:: python
+
+    from max.driver import CPU
+    from max.dtype import DType
+    from max.tensor import Tensor, default_device
+    from max.tensor.sharding import (
+        DeviceMesh,
+        NamedMapping,
+        Replicated,
+        Sharded,
+    )
+    from max.nn.common_layers.mesh_axis import DP, EP
+
+    cpu = CPU()
+    mesh = DeviceMesh(
+        devices=(cpu, cpu, cpu, cpu),
+        mesh_shape=(2, 2),
+        axis_names=(DP, EP),
+    )
+    with default_device(mesh):
+        expert_weights = Tensor.zeros((2, 4), dtype=DType.float32).to(
+            NamedMapping(mesh, (EP, None))
+        )
+
+    assert expert_weights.placements == (Replicated(), Sharded(axis=0))
+"""
+
 DCP = "dcp"
+"""Mesh axis name for decode context parallelism.
+
+The ``dcp`` axis appears on a mesh's DCP view, where it holds the ranks
+of one DCP group. A mesh carries this name only after
+:func:`~max.nn.common_layers.context_parallel.dcp_view` splits its ``tp``
+axis. For example, a ``(dp, tp)`` mesh of eight devices becomes a
+``(dp, tp / dcp, dcp)`` view when each DCP group spans two devices:
+
+.. code-block:: python
+
+    from max.driver import CPU
+    from max.nn.common_layers.context_parallel import dcp_view
+    from max.nn.common_layers.mesh_axis import DCP, DP, TP
+    from max.tensor.sharding import DeviceMesh
+
+    cpu = CPU()
+    mesh = DeviceMesh(
+        devices=(cpu, cpu, cpu, cpu, cpu, cpu, cpu, cpu),
+        mesh_shape=(2, 4),
+        axis_names=(DP, TP),
+    )
+    view = dcp_view(mesh, 2)
+
+    assert view.axis_names == (DP, TP, DCP)
+    assert view.mesh_shape == (2, 2, 2)
+"""
 
 
 def dcp_axis(mesh: DeviceMesh) -> int:
     """Returns the index of the mesh axis a DCP group spans.
 
-    Decode context parallelism (DCP, see
-    :mod:`max.nn.common_layers.context_parallel`) spans the ``dcp`` axis of
-    a mesh's DCP view. On a mesh without one it spans the ``tp`` axis, or
-    the only axis of a one-axis mesh, of which a DCP group is a run of
-    consecutive devices.
+    A DCP group spans the ``dcp`` axis of a mesh's DCP view
+    (:func:`~max.nn.common_layers.context_parallel.dcp_view`). On a mesh
+    without one it spans the ``tp`` axis, or the only axis of a one-axis
+    mesh, of which a DCP group is a run of consecutive devices.
 
     Raises:
         NotImplementedError: If a mesh of several axes has no ``tp`` axis.

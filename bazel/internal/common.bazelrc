@@ -95,6 +95,9 @@ common --@rules_cc//cc/toolchains/args/archiver_flags:use_libtool_on_macos=false
 
 common --features=skip_virtual_includes --host_features=skip_virtual_includes
 
+# Enable C++ include scanning for packages that request it via REPO.bazel.
+build --cc_include_scanning
+
 # Enable parse_headers when the feature is added (only applies to first party code)
 common --process_headers_in_dependencies
 
@@ -274,6 +277,28 @@ build --per_file_copt=external/jemalloc.*@-fexceptions,-Wno-incompatible-pointer
 # zero-initialized anyways.
 build --host_per_file_copt=external/grpc.*/src/python/grpcio/grpc/_cython/cygrpc.cpp@-Wno-missing-field-initializers
 build --per_file_copt=external/grpc.*/src/python/grpcio/grpc/_cython/cygrpc.cpp@-Wno-missing-field-initializers
+
+# HAL DeviceContext: route the C++ M::Driver::DeviceContext through the HAL
+# implementation. The flag flips //:hal_device_context_enabled, which both picks
+# the matching implementation via the :Driver/DeviceContextImpl alias and puts
+# MODULAR_HAL_DEVICE_CONTEXT=1 on :Driver/DeviceContextAPI's propagating
+# `defines` (see that target for why it is not a global --copt).
+build:hal-device-context --//:hal_device_context=true
+
+# Carry that flag into the exec configuration, so a tool built to run during
+# the build agrees with the consumer about which device context it is using.
+# `pytest_record`'s producer is one: it compiles a test's graphs to artifacts a
+# HAL consumer then initializes, and the host code in an artifact is bound to
+# the ABI it was compiled against. Starlark flags reset in the exec
+# configuration unless propagated, and this one only ever leaves its default
+# under the config above, so this line is inert for every other build.
+build --experimental_propagate_custom_flag=//:hal_device_context
+
+# Carry the selected backend into the exec configuration. `kgen` links the
+# backend's dialect registration, and rules_mojo takes the compiler with
+# `cfg = "exec"`, where a Starlark flag resets to its default. A default
+# build leaves the value empty, so this line is inert for it.
+build --experimental_propagate_custom_flag=//:accel_backend
 
 # Enable mypy running on python builds
 build --aspects=//bazel/pip:mypy.bzl%mypy_aspect

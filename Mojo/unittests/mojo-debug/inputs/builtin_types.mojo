@@ -110,7 +110,7 @@ def main():
     var c_simd = SIMD[.int, 2](5, 6)
 
     var u8_max = UInt8(255)
-    var u64_max = UInt64.MAX
+    var u64_max = UInt64.max
 
     var a_float_or_bool_or_simd = __mlir_op.`kgen.variant.create`[
         _type=AFloatOrBoolOrSimd,

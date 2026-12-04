@@ -13,19 +13,31 @@
 """Defines the Hasher trait and default hasher implementations.
 
 This module provides the `Hasher` trait for implementing hash algorithms and
-default hasher instances for common use cases. The `default_hasher` uses AHash
-for runtime hashing, while `default_comp_time_hasher` uses FNV-1a for
+default hasher instances for common use cases. The `DefaultHasher` uses AHash
+for runtime hashing, while `DefaultComptimeHasher` uses FNV-1a for
 compile-time hashing.
 """
 
 from ._ahash import AHasher
 from ._fnv1a import Fnv1a
 
-comptime default_hasher = AHasher[SIMD[.uint64, 4](0)]
+comptime DefaultHasher = AHasher[SIMD[.uint64, 4](0)]
 """The default hasher for runtime hashing."""
 
-comptime default_comp_time_hasher = Fnv1a
+comptime DefaultComptimeHasher = Fnv1a
 """The default hasher for compile-time hashing."""
+
+
+@doc_hidden
+@deprecated(use=DefaultHasher)
+comptime default_hasher = DefaultHasher
+"""Alias for `DefaultHasher`."""
+
+
+@doc_hidden
+@deprecated(use=DefaultComptimeHasher)
+comptime default_comp_time_hasher = DefaultComptimeHasher
+"""Alias for `DefaultComptimeHasher`."""
 
 
 trait Hasher:

@@ -77,12 +77,12 @@ def conv_layer_mm_kernel(
 
     # Allocate shared memory for tiles
     # Fds[TILE_WIDTH][TILE_WIDTH] + Bds[TILE_WIDTH][TILE_WIDTH]
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var Fds_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](
         uninitialized=True
     )
     var Fds = Fds_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var Bds_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](
         uninitialized=True
     )

@@ -205,6 +205,7 @@ M_driver_context_create(M_driver_device_t device, M_driver_context_t *context) {
 
 extern "C" M_driver_status_t
 M_driver_context_destroy(M_driver_context_t context) {
+  stopCaptureOwnedBy(context);
   M_driver_context::destroy(context);
   return M_DRIVER_STATUS_SUCCESS;
 }

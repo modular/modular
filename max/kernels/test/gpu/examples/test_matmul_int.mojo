@@ -54,7 +54,7 @@ def matmul[
     # NOTE: A and C are column major, B is row major.
 
     # Allocate B array into shared memory for tiling.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var b_shared_storage = Array[Scalar[DType.int], TILE_SZ_RATIO * TILE_SZ_B](
         uninitialized=True
     )

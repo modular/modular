@@ -255,8 +255,8 @@ def run_fused_qk_rms_norm_rope[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var ref_collection = Collection(
@@ -687,8 +687,8 @@ def run_fused_dual_qk_rms_norm_rope[
         main_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var main_ref_collection = MainCollection(
@@ -714,8 +714,8 @@ def run_fused_dual_qk_rms_norm_rope[
         index_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var index_ref_collection = IndexCollection(

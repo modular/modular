@@ -120,6 +120,11 @@
 // caught here. Emitting the dense element-access conformances is a later slice.
 // IMPORT-DAG: registration = "trait_nonfused_load_store_capability"{{.*}}[{access = 3 : i32, capabilities = 3 : i32, fused = false, role = "mutable_input"}, unit, unit, unit]
 
+// MutableInput + Tensor + Loadable + Storable -> the same contract. `Tensor`
+// and both capabilities refine the private parent `_Typed`, which contributes
+// nothing to the contract.
+// IMPORT-DAG: registration = "trait_tensor_load_store"{{.*}}[{access = 3 : i32, capabilities = 3 : i32, fused = false, role = "mutable_input"}, unit, unit, unit]
+
 // --- Shape-function no-role flavor --- //
 
 // `Some[Tensor]` (`trait_tensor_shape_fn`) -> bound = "tensor".

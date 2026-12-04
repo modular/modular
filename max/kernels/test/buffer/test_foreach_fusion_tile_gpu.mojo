@@ -36,7 +36,7 @@ from std.memory import unsafe_stack_allocation as raw_stack_allocation
 
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal
-from std.utils.index import IndexList
+from std.utils.coord import DynamicCoord
 
 comptime M = 32
 comptime N = 32
@@ -62,7 +62,7 @@ struct AddFusionTile(ElementwiseFusionTile):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
@@ -94,7 +94,7 @@ struct AddFusionTile(ElementwiseFusionTile):
         # already one, so only `rhs` needs a generic view. Add writes into `dst`
         # in place and returns it.
         var rhs_g = TileTensor(
-            rhs._storage.unsafe_address_space_cast[.GENERIC](),
+            rhs._storage.unsafe_address_space_cast[.generic](),
             dst.layout,
         )
         return Add.elementwise[dtype, LayoutType](dst, rhs_g)

@@ -720,21 +720,21 @@ def convert_ref_scales_to_mxfp8_format[
         mut=False,
         ref_scales_type,
         ref_a_scales_tt_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     ref_b_scales: TileTensor[
         mut=False,
         ref_scales_type,
         ref_b_scales_tt_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     a_scales: TileTensor[
-        mut=True, scales_type, a_scales_tt_layout, address_space=.GENERIC, ...
+        mut=True, scales_type, a_scales_tt_layout, address_space=.generic, ...
     ],
     b_scales: TileTensor[
-        mut=True, scales_type, b_scales_tt_layout, address_space=.GENERIC, ...
+        mut=True, scales_type, b_scales_tt_layout, address_space=.generic, ...
     ],
 ):
     """Converts reference float32 block scales into the 5D MXFP8 E8M0 scale-factor layout.

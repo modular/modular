@@ -11,18 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""The Qwen3.5 state rollback, driven at a DFlash2 block rather than K = 3.
-
-The Qwen3.5 rollback is shared by every speculative method, so what needs
-proving is that it is K-agnostic in fact and not only in argument. These
-tests run the real state kernels over a verify window, on a ring as long as
-the block, and check the live pools match a forward over the accepted prefix
-alone, bit for bit.
-
-The verify runs the conv with ``write_state=False`` and the replay writes the
-window, so these tests also cover the conv rollback. The recurrence records
-into the ring and the fold applies the accepted records.
-"""
+"""Rollback matches the accepted-prefix forward in both live pools at every block width."""
 
 from __future__ import annotations
 
@@ -37,14 +26,14 @@ from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 from max.nn._graph_ops.state_space import (
     GatedDeltaReplayInputs,
     gated_delta_conv1d_fwd,
+    gated_delta_conv1d_verify_fwd,
     gated_delta_recurrence_fwd,
     gated_delta_recurrence_verify_ring_fwd,
     verify_width_operand,
 )
-from max.pipelines.architectures.qwen3_5.state_cache import (
-    RING_LEAF_ID,
-    linear_state_regions,
-    ring_len_for_window,
+from max.pipelines.architectures.qwen3_5 import state_cache as graph_cache
+from max.pipelines.architectures.qwen3_5_modulev3 import (
+    state_cache as modulev3_cache,
 )
 from max.pipelines.speculative.gated_delta_rollback import (
     fold_state_pools,
@@ -52,11 +41,12 @@ from max.pipelines.speculative.gated_delta_rollback import (
     window_row_plan,
 )
 
-BLOCK = 8
+DFLASH2_BLOCK = 8
 """DFlash2 verifies an anchor plus seven drafts in one window."""
 
-NUM_DRAFTS = BLOCK - 1
-RING_LEN = ring_len_for_window(BLOCK)
+BLOCKS = (DFLASH2_BLOCK, 16)
+"""The second block spans the longest compiled ring."""
+
 # The recurrence kernel is only compiled for 128 x 128 heads, and conv_dim is
 # the layout the projections produce: 2 x num_key_heads x key_head_dim for
 # Q/K plus num_value_heads x value_head_dim for V.
@@ -70,13 +60,16 @@ CARRY_FORWARD_BELOW = CONV_KERNEL - 1
 """Accepted lengths below this carry window slots from the pre-verify window."""
 
 MAX_SLOTS = 4
+RING_SENTINEL = -12345.0
 
 
-def _ring_row_shape() -> tuple[int, ...]:
+def _ring_row_shape(block: int) -> tuple[int, ...]:
     """Returns the ring row the state cache declares for one block."""
+    # Only the ModuleV3 cache's compiled ring lengths cover the 16-wide block.
+    cache = graph_cache if block == DFLASH2_BLOCK else modulev3_cache
     (ring,) = (
         region
-        for region in linear_state_regions(
+        for region in cache.linear_state_regions(
             num_linear_layers=1,
             key_head_dim=KEY_HEAD_DIM,
             num_key_heads=NUM_K_HEADS,
@@ -85,14 +78,11 @@ def _ring_row_shape() -> tuple[int, ...]:
             conv_kernel_dim=CONV_KERNEL,
             dtype=DType.float32,
             num_devices=1,
-            ring_len=RING_LEN,
+            ring_len=cache.ring_len_for_window(block),
         )
-        if region.leaf_id == RING_LEAF_ID
+        if region.leaf_id == cache.RING_LEAF_ID
     )
     return ring.row_shape
-
-
-RING_ROW_SHAPE = _ring_row_shape()
 
 
 def _rand(rng: np.random.Generator, *shape: int) -> np.ndarray:
@@ -106,19 +96,24 @@ def _device() -> Accelerator:
 
 @functools.cache
 def _model(
-    *, replay_full_window: bool, verify_writes_conv_window: bool
+    *,
+    block: int,
+    replay_full_window: bool,
+    verify_writes_conv_window: bool,
+    skip_long_rows: bool,
+    symbolic_ring: bool,
 ) -> Model:
     """Compiles the verify, rollback and reference graph once per variant.
 
-    Every shape that varies between cases is symbolic, so one compile serves
-    every batch and accepted length, and the cases only differ in their
-    inputs.
-
     Args:
+        block: Capacity of the verify window.
         replay_full_window: Roll back onto every verified row instead of the
             accepted prefix.
-        verify_writes_conv_window: Let the verify write the conv window.
+        verify_writes_conv_window: Plant a full-length conv window write.
+        skip_long_rows: Leave long rows to the chunked forward.
+        symbolic_ring: Declare the ring length as a symbolic dimension.
     """
+    num_drafts = block - 1
     gpu = DeviceRef.GPU()
     conv_pool_type = BufferType(
         DType.float32, [MAX_SLOTS, CONV_DIM, CONV_KERNEL - 1], device=gpu
@@ -128,6 +123,7 @@ def _model(
         [MAX_SLOTS, NUM_V_HEADS, KEY_HEAD_DIM, VALUE_HEAD_DIM],
         device=gpu,
     )
+    heads, ring_len, stride = _ring_row_shape(block)
     types: list[TensorType | BufferType] = [
         TensorType(DType.float32, ["total_seq_len", CONV_DIM], device=gpu),
         TensorType(DType.float32, [CONV_DIM, CONV_KERNEL], device=gpu),
@@ -143,7 +139,16 @@ def _model(
         TensorType(DType.uint32, ["ref_offsets_len"], device=gpu),
         conv_pool_type,  # live conv
         rec_pool_type,  # live recurrent
-        BufferType(DType.float32, [MAX_SLOTS, *RING_ROW_SHAPE], device=gpu),
+        BufferType(
+            DType.float32,
+            [
+                MAX_SLOTS,
+                heads,
+                "ring_len" if symbolic_ring else ring_len,
+                stride,
+            ],
+            device=gpu,
+        ),
         conv_pool_type,  # reference conv
         rec_pool_type,  # reference recurrent
     ]
@@ -168,19 +173,30 @@ def _model(
         # One linear layer here, so each row table is one layer deep, and
         # request ``r`` holds row ``r`` of every pool.
         live_rows = ops.unsqueeze(slots_v, 0)
-        verify_width = verify_width_operand(NUM_DRAFTS)
-        k_v = ops.constant(NUM_DRAFTS, DType.int64, device=gpu)
+        verify_width = verify_width_operand(num_drafts)
+        k_v = ops.constant(num_drafts, DType.int64, device=gpu)
 
         # The recurrence reads the live pool and records into the ring.
-        verify_conv = gated_delta_conv1d_fwd(
+        verify_conv, qkv_window = gated_delta_conv1d_verify_fwd(
             qkv_input_ragged=qkv_v,
             conv_weight=conv_w,
             conv_state=live_conv,
             slot_idx=slots_v,
             input_row_offsets=offsets_v,
-            write_state=verify_writes_conv_window,
+            verify_width=verify_width,
+            rollback=False,
         )
-        gated_delta_recurrence_verify_ring_fwd(
+        if verify_writes_conv_window:
+            # The planted fault: the window written at the full verified
+            # length. The verify op never writes it, so a plain forward does.
+            gated_delta_conv1d_fwd(
+                qkv_input_ragged=qkv_v,
+                conv_weight=conv_w,
+                conv_state=live_conv,
+                slot_idx=slots_v,
+                input_row_offsets=offsets_v,
+            )
+        readout = gated_delta_recurrence_verify_ring_fwd(
             qkv_conv_output=ops.silu(verify_conv),
             decay_per_token=decay_v,
             beta_per_token=beta_v,
@@ -190,13 +206,14 @@ def _model(
             ring_slot_idx=slots_v,
             input_row_offsets=offsets_v,
             verify_width=verify_width,
+            skip_long_rows=skip_long_rows,
         )
 
         rows, replay_offsets = window_row_plan(
             offsets_v,
             accepted_v,
             k_v,
-            total_rows,
+            qkv_window.shape[0],
             gpu,
         )
         # Telling the fold every draft was accepted folds a whole window,
@@ -211,7 +228,7 @@ def _model(
                 dtype=DType.int64,
             )
             replay_offsets = offsets_v.cast(DType.int64)
-            fold_num_accepted = accepted_v * 0 + NUM_DRAFTS
+            fold_num_accepted = accepted_v * 0 + num_drafts
         replay_conv_pools(
             [
                 [
@@ -221,7 +238,7 @@ def _model(
                         decay_v,
                         beta_v,
                         ops.silu(verify_conv),
-                        qkv_window=qkv_v,
+                        qkv_window=qkv_window,
                     )
                 ]
             ],
@@ -253,7 +270,7 @@ def _model(
             slot_idx=slots_v,
             input_row_offsets=ref_offsets_v,
         )
-        gated_delta_recurrence_fwd(
+        ref_readout = gated_delta_recurrence_fwd(
             qkv_conv_output=ops.silu(ref_conv_out),
             decay_per_token=ops.gather(decay_v, ref_rows_v, axis=0),
             beta_per_token=ops.gather(beta_v, ref_rows_v, axis=0),
@@ -261,7 +278,7 @@ def _model(
             slot_idx=slots_v,
             input_row_offsets=ref_offsets_v,
         )
-        graph.output()
+        graph.output(readout, ref_readout)
 
     return InferenceSession(devices=[_device()]).load(graph)
 
@@ -269,45 +286,62 @@ def _model(
 def _run(
     accepted: list[int],
     *,
+    block: int = DFLASH2_BLOCK,
+    row_lengths: list[int] | None = None,
+    symbolic_ring: bool = False,
+    skip_long_rows: bool = False,
     replay_full_window: bool = False,
     verify_writes_conv_window: bool = False,
 ) -> dict[str, np.ndarray]:
     """Verifies a window, rolls back, and independently runs the prefix.
 
-    Returns the live and reference pools. ``live`` is what the rollback
-    produced; ``reference`` is what the forward kernels produce over a
-    host-sliced accepted prefix, built without ``window_row_plan``, so the
-    two agreeing is not a tautology.
-
     Args:
         accepted: Drafts each request accepted.
+        block: Capacity of the verify window.
+        row_lengths: Packed row lengths, with full windows before the last row.
         replay_full_window: Roll back onto every verified row instead of the
             accepted prefix.
-        verify_writes_conv_window: Let the verify write the conv window.
+        verify_writes_conv_window: Plant a full-length conv window write.
+        skip_long_rows: Leave long rows to the chunked forward.
+        symbolic_ring: Declare the ring length as a symbolic dimension.
+
+    Returns:
+        Initial recurrent state, final pools and recurrence readouts.
     """
     batch = len(accepted)
     rng = np.random.default_rng(7)
-    total = batch * BLOCK
+    lengths = [block] * batch if row_lengths is None else row_lengths
+    if any(length != block for length in lengths[:-1]):
+        raise ValueError("Every row before the last must be a full window")
+    total = sum(lengths)
     qkv = _rand(rng, total, CONV_DIM)
     conv_weight = _rand(rng, CONV_DIM, CONV_KERNEL)
     decay = -np.abs(_rand(rng, total, NUM_V_HEADS))
     beta = np.abs(_rand(rng, total, NUM_V_HEADS))
-    merged_offsets = np.arange(batch + 1, dtype=np.uint32) * BLOCK
+    merged_offsets = np.cumsum([0, *lengths], dtype=np.uint32)
     slots = np.arange(batch, dtype=np.uint32)
     init_conv = _rand(rng, MAX_SLOTS, CONV_DIM, CONV_KERNEL - 1)
     init_rec = _rand(rng, MAX_SLOTS, NUM_V_HEADS, KEY_HEAD_DIM, VALUE_HEAD_DIM)
 
-    # The reference prefix, sliced on the host: rows [0, 1 + accepted) of each
-    # request's window, which is what the step actually commits.
-    keep = [1 + a for a in accepted]
+    # Host slicing keeps the reference independent of the graph replay plan.
+    keep = [
+        length - (block - 1) + a
+        for length, a in zip(lengths, accepted, strict=True)
+    ]
     ref_rows = np.concatenate(
-        [np.arange(b * BLOCK, b * BLOCK + keep[b]) for b in range(batch)]
+        [
+            np.arange(start, start + n)
+            for start, n in zip(merged_offsets[:-1], keep, strict=True)
+        ]
     ).astype(np.int64)
     ref_offsets = np.concatenate([[0], np.cumsum(keep)]).astype(np.uint32)
 
     model = _model(
+        block=block,
         replay_full_window=replay_full_window,
         verify_writes_conv_window=verify_writes_conv_window,
+        skip_long_rows=skip_long_rows,
+        symbolic_ring=symbolic_ring,
     )
     device = _device()
 
@@ -317,11 +351,15 @@ def _run(
     buffers = {
         "live_conv": pool(init_conv),
         "live_rec": pool(init_rec),
-        "ring": pool(np.zeros((MAX_SLOTS, *RING_ROW_SHAPE), np.float32)),
+        "ring": pool(
+            np.full(
+                (MAX_SLOTS, *_ring_row_shape(block)), RING_SENTINEL, np.float32
+            )
+        ),
         "ref_conv": pool(init_conv),
         "ref_rec": pool(init_rec),
     }
-    model.execute(
+    readout, ref_readout = model.execute(
         pool(qkv),
         pool(conv_weight),
         pool(decay),
@@ -333,10 +371,13 @@ def _run(
         pool(ref_offsets),
         *buffers.values(),
     )
-    return {
+    buffers.update(readout=readout, ref_readout=ref_readout)
+    result = {
         name: np.array(buf.to(CPU()).to_numpy())
         for name, buf in buffers.items()
     }
+    result["init_rec"] = init_rec
+    return result
 
 
 def _assert_rolled_back(pools: dict[str, np.ndarray]) -> None:
@@ -346,29 +387,34 @@ def _assert_rolled_back(pools: dict[str, np.ndarray]) -> None:
 
 
 @pytest.mark.parametrize(
-    "accepted",
+    ("block", "accepted"),
     [
-        pytest.param(0, id="nothing-accepted-carries-window-slots"),
-        pytest.param(1, id="one-accepted-carries-window-slots"),
-        pytest.param(2, id="two-accepted-is-the-carry-boundary"),
-        pytest.param(3, id="three-accepted-rebuilds-the-window"),
-        pytest.param(NUM_DRAFTS, id="every-draft-accepted"),
+        pytest.param(block, accepted, id=f"block{block}-{name}")
+        for block in BLOCKS
+        for accepted, name in (
+            (0, "nothing-accepted-carries-window-slots"),
+            (1, "one-accepted-carries-window-slots"),
+            (2, "two-accepted-is-the-carry-boundary"),
+            (3, "three-accepted-rebuilds-the-window"),
+            (block - 1, "every-draft-accepted"),
+        )
     ],
 )
 def test_the_block_rollback_lands_on_the_accepted_prefix(
-    accepted: int,
+    block: int, accepted: int
 ) -> None:
     """Checks the rollback matches the reference at each accepted length.
 
     Accepted lengths 0 and 1 carry window slots forward from the pool, and 2
     is the boundary.
     """
-    _assert_rolled_back(_run([accepted]))
+    _assert_rolled_back(_run([accepted], block=block))
 
 
-def test_each_request_rolls_back_to_its_own_length() -> None:
+@pytest.mark.parametrize("block", BLOCKS)
+def test_each_request_rolls_back_to_its_own_length(block: int) -> None:
     """Checks four requests on both sides of the carry-forward boundary."""
-    _assert_rolled_back(_run([NUM_DRAFTS, 3, 1, 0]))
+    _assert_rolled_back(_run([block - 1, 3, 1, 0], block=block))
 
 
 @pytest.mark.parametrize(
@@ -377,13 +423,14 @@ def test_each_request_rolls_back_to_its_own_length() -> None:
         pytest.param(0, id="nothing-accepted-carries-window-slots"),
         pytest.param(1, id="one-accepted-carries-window-slots"),
         pytest.param(3, id="three-accepted-rebuilds-the-window"),
-        pytest.param(NUM_DRAFTS, id="every-draft-accepted"),
+        pytest.param(DFLASH2_BLOCK - 1, id="every-draft-accepted"),
     ],
 )
-def test_a_verify_that_writes_the_conv_window_is_detectable(
+def test_a_conv_window_written_by_a_plain_forward_is_detectable(
     accepted: int,
 ) -> None:
-    """Checks a verify that writes the conv window breaks the conv rollback.
+    """Checks a plain forward that writes the conv window breaks the conv
+    rollback.
 
     The conv window differs only below ``CARRY_FORWARD_BELOW``, since longer
     lengths rebuild it from input rows. The recurrent pool matches, since
@@ -406,3 +453,40 @@ def test_rolling_back_onto_the_whole_window_is_detectable() -> None:
     pools = _run([3], replay_full_window=True)
     assert not np.array_equal(pools["live_conv"], pools["ref_conv"])
     assert not np.array_equal(pools["live_rec"], pools["ref_rec"])
+
+
+@pytest.mark.parametrize("skip_long_rows", [False, True], ids=["plain", "skip"])
+def test_mixed_verify_handles_long_rows(skip_long_rows: bool) -> None:
+    block = 16
+    lengths = [block, block + 1]
+    pools = _run(
+        [block - 1, 0],
+        block=block,
+        row_lengths=lengths,
+        skip_long_rows=skip_long_rows,
+    )
+    np.testing.assert_array_equal(pools["ring"][1:], RING_SENTINEL)
+    np.testing.assert_array_equal(pools["live_rec"][0], pools["ref_rec"][0])
+    np.testing.assert_array_equal(
+        pools["readout"][:block], pools["ref_readout"][:block]
+    )
+    if skip_long_rows:
+        np.testing.assert_array_equal(
+            pools["live_rec"][1], pools["init_rec"][1]
+        )
+        np.testing.assert_array_equal(pools["readout"][block:], 0)
+    else:
+        np.testing.assert_array_equal(pools["live_rec"][1], pools["ref_rec"][1])
+        full = _run([block - 1, block - 1], block=block, row_lengths=lengths)
+        np.testing.assert_array_equal(
+            pools["readout"][block:], full["ref_readout"][block:]
+        )
+
+
+def test_symbolic_ring_rolls_back_to_the_accepted_prefix() -> None:
+    _assert_rolled_back(_run([15], block=16, symbolic_ring=True))
+
+
+def test_replay_rejects_a_long_row_before_a_full_window() -> None:
+    with pytest.raises(ValueError, match="Every row before the last"):
+        _run([0, 15], block=16, row_lengths=[17, 16])

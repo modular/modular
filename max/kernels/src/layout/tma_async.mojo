@@ -189,7 +189,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
     @inline(.nodebug)
     def init[
         o: MutOrigin
-    ](ref[o, AddressSpace.SHARED] self, num_threads: Int32 = 1):
+    ](ref[o, AddressSpace.shared] self, num_threads: Int32 = 1):
         """Initialize the barrier state with the expected number of threads.
 
         Sets up the barrier to expect arrivals from the specified number of threads
@@ -208,7 +208,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
     @inline(.nodebug)
     def expect_bytes[
         o: MutOrigin
-    ](ref[o, AddressSpace.SHARED] self, bytes: Int32):
+    ](ref[o, AddressSpace.shared] self, bytes: Int32):
         """Configure the barrier to expect a specific number of bytes to be transferred.
 
         Used with TMA operations to indicate the expected size of data transfer.
@@ -226,7 +226,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
     @inline(.always)
     def expect_bytes_relaxed[
         o: MutOrigin
-    ](ref[o, AddressSpace.SHARED] self, bytes: Int32) -> UInt64:
+    ](ref[o, AddressSpace.shared] self, bytes: Int32) -> UInt64:
         """Configure the barrier to expect a specific number of bytes to be transferred.
 
         Used with TMA operations to indicate the expected size of data transfer.
@@ -248,7 +248,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
     def arrive_and_expect_bytes[
         o: MutOrigin
     ](
-        ref[o, AddressSpace.SHARED] self,
+        ref[o, AddressSpace.shared] self,
         bytes: Int32,
         cta_id: UInt32,
         pred: UInt32,
@@ -284,7 +284,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
     @inline(.nodebug)
     def wait[
         ticks: Optional[UInt32] = None
-    ](ref[AddressSpace.SHARED] self, phase: UInt32 = 0):
+    ](ref[AddressSpace.shared] self, phase: UInt32 = 0):
         """Wait until the barrier is satisfied.
 
         Blocks the calling thread until the barrier is satisfied, either by
@@ -322,7 +322,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
 
         comptime constraints = "r,r" + (",r" if ticks else "")
 
-        comptime if case .Some(timeout_ticks) = ticks:
+        comptime if case .some(timeout_ticks) = ticks:
             inlined_assembly[asm, NoneType, constraints=constraints](
                 Int32(Int(self.unsafe_ptr())), phase, timeout_ticks
             )
@@ -334,7 +334,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
     @inline(.nodebug)
     def wait_acquire[
         scope: Scope
-    ](ref[AddressSpace.SHARED] self, phase: UInt32 = 0):
+    ](ref[AddressSpace.shared] self, phase: UInt32 = 0):
         """Acquire and wait until the barrier is satisfied.
 
         Blocks the calling thread until the barrier is satisfied, either by
@@ -378,7 +378,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
     @inline(.nodebug)
     def wait_relaxed[
         scope: Scope
-    ](ref[AddressSpace.SHARED] self, phase: UInt32 = 0):
+    ](ref[AddressSpace.shared] self, phase: UInt32 = 0):
         """Wait until the barrier is satisfied with relaxed ordering.
 
         Blocks the calling thread until the barrier is satisfied, either by
@@ -420,7 +420,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
         )
 
     @inline(.nodebug)
-    def try_wait(ref[AddressSpace.SHARED] self, phase: UInt32 = 0) -> Bool:
+    def try_wait(ref[AddressSpace.shared] self, phase: UInt32 = 0) -> Bool:
         """Non-blocking check if barrier phase is complete.
 
         Performs a single non-blocking check to see if the barrier has completed
@@ -457,9 +457,9 @@ struct SharedMemBarrier(TrivialRegisterPassable):
     def unsafe_ptr[
         origin: Origin
     ](
-        ref[origin, AddressSpace.SHARED] self,
+        ref[origin, AddressSpace.shared] self,
     ) -> Pointer[
-        Int64, origin=origin, address_space=.SHARED
+        Int64, origin=origin, address_space=.shared
     ]:
         """Get an unsafe pointer to the barrier's memory location.
 
@@ -478,7 +478,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
 
     @inline(.always)
     def arrive_cluster(
-        ref[AddressSpace.SHARED] self, cta_id: UInt32, count: UInt32 = 1
+        ref[AddressSpace.shared] self, cta_id: UInt32, count: UInt32 = 1
     ):
         """Signal arrival at the barrier from a specific CTA (Cooperative Thread Array) in a cluster.
 
@@ -500,7 +500,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
         )
 
     @inline(.nodebug)
-    def arrive[o: MutOrigin](ref[o, AddressSpace.SHARED] self) -> Int:
+    def arrive[o: MutOrigin](ref[o, AddressSpace.shared] self) -> Int:
         """Signal arrival at the barrier and return the arrival count.
 
         This method increments the arrival count at the barrier and returns
@@ -517,7 +517,7 @@ struct SharedMemBarrier(TrivialRegisterPassable):
 
     @inline(.always)
     def complete_transaction(
-        ref[AddressSpace.SHARED] self,
+        ref[AddressSpace.shared] self,
         dst_cta_id: UInt32,
         bytes: Int32,
         pred: UInt32,
@@ -805,8 +805,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int],
     ):
         """TileTensor overload for 2D async copy from global to shared memory.
@@ -856,8 +856,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int],
         elect: Int32,
     ):
@@ -913,8 +913,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int, Int],
     ):
         """TileTensor overload for 3D async copy from global to shared memory.
@@ -984,8 +984,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int, Int],
         elect: Int32,
     ):
@@ -1055,8 +1055,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int, Int, Int],
     ):
         """
@@ -1133,8 +1133,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int, Int, Int],
         elect: Int32,
     ):
@@ -1212,8 +1212,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int, Int, Int, Int],
     ):
         """
@@ -1298,8 +1298,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int, Int, Int, Int],
         elect: Int32,
     ):
@@ -1387,8 +1387,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: StaticTuple[UInt32, coord_rank],
     ):
         """TileTensor overload of the generic rank-dispatched async_copy.
@@ -1455,8 +1455,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: StaticTuple[UInt32, coord_rank],
         elect: Int32,
     ):
@@ -1527,8 +1527,8 @@ struct TMATensorTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         col_idx: Int32,
         row0: Int32,
         row1: Int32,
@@ -1612,11 +1612,11 @@ struct TMATensorTile[
         tile_width: Int,
         cta_group: Int = 1,
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
-        d_indices_addr_space: AddressSpace = .GENERIC,
+        d_indices_addr_space: AddressSpace = .generic,
     ](
         self,
-        smem_base: MutPointer[Scalar[Self.dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        smem_base: MutPointer[Scalar[Self.dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         d_indices: ImmPointer[Int32, _, address_space=d_indices_addr_space],
         start_idx: Int = 0,
     ):
@@ -1682,7 +1682,7 @@ struct TMATensorTile[
         coord_rank: Int, //, cta_group: Int = 1
     ](
         self,
-        dst: TileTensor[Self.dtype, address_space=.SHARED, ...],
+        dst: TileTensor[Self.dtype, address_space=.shared, ...],
         coords: StaticTuple[UInt32, coord_rank],
     ):
         """Schedules an asynchronous store from shared memory to global memory.
@@ -1737,8 +1737,8 @@ struct TMATensorTile[
         cta_group: Int = 1,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int],
         multicast_mask: UInt16,
     ):
@@ -1869,8 +1869,8 @@ struct TMATensorTile[
         cta_group: Int = 1,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int, Int],
         multicast_mask: UInt16,
     ):
@@ -1939,8 +1939,8 @@ struct TMATensorTile[
         cta_group: Int = 1,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int, Int, Int],
         multicast_mask: UInt16,
     ):
@@ -2018,8 +2018,8 @@ struct TMATensorTile[
         tma_load_size: Int,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         cta_rank: Int,
         coords: Tuple[Int, Int],
         multicast_mask: UInt16,
@@ -2061,7 +2061,7 @@ struct TMATensorTile[
     @inline(.always)
     def _async_store_2d(
         self,
-        src: ImmPointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        src: ImmPointer[Scalar[Self.dtype], _, address_space=.shared],
         coords: Tuple[Int, Int],
     ):
         # TMA addresses descriptor boxes from the shared pointer, independently
@@ -2096,7 +2096,7 @@ struct TMATensorTile[
     @inline(.always)
     def async_store(
         self,
-        src: TileTensor[Self.dtype, address_space=.SHARED, ...],
+        src: TileTensor[Self.dtype, address_space=.shared, ...],
         coords: Tuple[Int, Int],
     ):
         """
@@ -2113,7 +2113,7 @@ struct TMATensorTile[
     @inline(.always)
     def _async_store_3d(
         self,
-        src: ImmPointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        src: ImmPointer[Scalar[Self.dtype], _, address_space=.shared],
         coords: Tuple[Int, Int, Int],
     ):
         # TMA addresses descriptor boxes from the shared pointer, independently
@@ -2161,7 +2161,7 @@ struct TMATensorTile[
     @inline(.always)
     def async_store_3d(
         self,
-        src: TileTensor[Self.dtype, address_space=.SHARED, ...],
+        src: TileTensor[Self.dtype, address_space=.shared, ...],
         coords: Tuple[Int, Int, Int],
     ):
         """
@@ -2178,7 +2178,7 @@ struct TMATensorTile[
     @inline(.always)
     def _async_store_4d(
         self,
-        src: ImmPointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        src: ImmPointer[Scalar[Self.dtype], _, address_space=.shared],
         coords: Tuple[Int, Int, Int, Int],
     ):
         # TMA addresses descriptor boxes from the shared pointer, independently
@@ -2234,7 +2234,7 @@ struct TMATensorTile[
     @inline(.always)
     def async_store_4d(
         self,
-        src: TileTensor[Self.dtype, address_space=.SHARED, ...],
+        src: TileTensor[Self.dtype, address_space=.shared, ...],
         coords: Tuple[Int, Int, Int, Int],
     ):
         """
@@ -2251,7 +2251,7 @@ struct TMATensorTile[
     @inline(.always)
     def _async_store_5d(
         self,
-        src: ImmPointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        src: ImmPointer[Scalar[Self.dtype], _, address_space=.shared],
         coords: Tuple[Int, Int, Int, Int, Int],
     ):
         # TMA addresses descriptor boxes from the shared pointer, independently
@@ -2314,7 +2314,7 @@ struct TMATensorTile[
     @inline(.always)
     def async_store_5d(
         self,
-        src: TileTensor[Self.dtype, address_space=.SHARED, ...],
+        src: TileTensor[Self.dtype, address_space=.shared, ...],
         coords: Tuple[Int, Int, Int, Int, Int],
     ):
         """Schedules an asynchronous store from shared memory at 5D coordinates.
@@ -2352,7 +2352,7 @@ struct TMATensorTile[
     def smem_tensormap_init(
         self,
         smem_tma_descriptor_ptr: MutPointer[
-            TMADescriptor, _, address_space=.SHARED
+            TMADescriptor, _, address_space=.shared
         ],
     ):
         """
@@ -2376,7 +2376,7 @@ struct TMATensorTile[
         var src_desc = (
             Pointer(to=self.descriptor)
             .unsafe_bitcast[UInt8]()
-            .unsafe_address_space_cast[.GLOBAL]()
+            .unsafe_address_space_cast[.global]()
         )
         var dst_desc = smem_tma_descriptor_ptr.unsafe_bitcast[UInt8]()
 
@@ -2419,8 +2419,8 @@ struct TMATensorTile[
         """
 
         comptime assert src_ptr.address_space in (
-            AddressSpace.GENERIC,
-            AddressSpace.GLOBAL,
+            AddressSpace.generic,
+            AddressSpace.global,
         ), "src address space must be GENERIC or GLOBAL."
 
         var desc_ptr = Pointer(to=self.descriptor).unsafe_bitcast[NoneType]()
@@ -2487,7 +2487,7 @@ struct TMATensorTile[
     ](
         self,
         smem_tma_descriptor_ptr: MutPointer[
-            TMADescriptor, _, address_space=.SHARED
+            TMADescriptor, _, address_space=.shared
         ],
         src_ptr: ImmPointer[Scalar[_dtype], _],
     ):
@@ -2516,8 +2516,8 @@ struct TMATensorTile[
         """
 
         comptime assert src_ptr.address_space in (
-            AddressSpace.GENERIC,
-            AddressSpace.GLOBAL,
+            AddressSpace.generic,
+            AddressSpace.global,
         ), "src address space must be GENERIC or GLOBAL."
 
         # NOTE: Only one thread should call this
@@ -2538,7 +2538,7 @@ struct TMATensorTile[
     def tensormap_cp_fence_release(
         self,
         smem_tma_descriptor_ptr: ImmPointer[
-            TMADescriptor, _, address_space=.SHARED
+            TMADescriptor, _, address_space=.shared
         ],
     ):
         """
@@ -2590,7 +2590,7 @@ struct TMATensorTile[
     ](
         self,
         smem_tma_descriptor_ptr: MutPointer[
-            TMADescriptor, address_space=.SHARED, ...
+            TMADescriptor, address_space=.shared, ...
         ],
         gmem_dims: Coord[*dim_types],
         gmem_strides: Coord[*dim_types],
@@ -2673,7 +2673,7 @@ struct TMATensorTile[
     ](
         self,
         smem_tma_descriptor_ptr: MutPointer[
-            TMADescriptor, address_space=.SHARED, ...
+            TMADescriptor, address_space=.shared, ...
         ],
         dim_value: UInt32,
         dim_stride: Optional[UInt64] = None,
@@ -2793,7 +2793,7 @@ def create_tma_tile[
         DeviceBuffer(
             ctx,
             tensor.ptr.unsafe_mut_cast[True]().unsafe_address_space_cast[
-                .GENERIC
+                .generic
             ](),
             1,
             owning=False,
@@ -3083,7 +3083,7 @@ def create_tensor_tile[
             ](
                 DeviceBuffer(
                     ctx,
-                    tensor.ptr.unsafe_address_space_cast[.GENERIC](),
+                    tensor.ptr.unsafe_address_space_cast[.generic](),
                     1,
                     owning=False,
                 ),
@@ -3104,7 +3104,7 @@ def create_tensor_tile[
             ](
                 DeviceBuffer(
                     ctx,
-                    tensor.ptr.unsafe_address_space_cast[.GENERIC](),
+                    tensor.ptr.unsafe_address_space_cast[.generic](),
                     1,
                     owning=False,
                 ),
@@ -3125,7 +3125,7 @@ def create_tensor_tile[
             return create_tma_descriptor[dtype, swizzle_mode=swizzle_mode](
                 DeviceBuffer(
                     ctx,
-                    tensor.ptr.unsafe_address_space_cast[.GENERIC](),
+                    tensor.ptr.unsafe_address_space_cast[.generic](),
                     1,
                     owning=False,
                 ),
@@ -3148,7 +3148,7 @@ def create_tensor_tile[
             return create_tma_descriptor[dtype, swizzle_mode=swizzle_mode](
                 DeviceBuffer(
                     ctx,
-                    tensor.ptr.unsafe_address_space_cast[.GENERIC](),
+                    tensor.ptr.unsafe_address_space_cast[.generic](),
                     1,
                     owning=False,
                 ),
@@ -4010,7 +4010,7 @@ struct RaggedTMA3DTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_FIRST,
     ](
         self,
-        src: ImmPointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        src: ImmPointer[Scalar[Self.dtype], _, address_space=.shared],
         *,
         ragged_idx: UInt32,
         dynamic_dim: UInt32,
@@ -4085,7 +4085,7 @@ struct RaggedTMA3DTile[
         eviction_policy: CacheEviction = CacheEviction.EVICT_FIRST,
     ](
         self,
-        src: ImmPointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        src: ImmPointer[Scalar[Self.dtype], _, address_space=.shared],
         *,
         ragged_idx: UInt32,
         dynamic_dim: UInt32,
@@ -4292,8 +4292,8 @@ struct TMATensorTileIm2col[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int],
     ):
         """Schedules an asynchronous im2col TMA load.
@@ -4397,8 +4397,8 @@ struct TMATensorTileIm2col[
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     ](
         self,
-        dst: TileTensor[mut=True, Self.dtype, address_space=.SHARED, ...],
-        ref[AddressSpace.SHARED] mem_barrier: SharedMemBarrier,
+        dst: TileTensor[mut=True, Self.dtype, address_space=.shared, ...],
+        ref[AddressSpace.shared] mem_barrier: SharedMemBarrier,
         coords: Tuple[Int, Int],
         multicast_mask: UInt16,
     ):
@@ -4660,7 +4660,7 @@ def create_tensor_tile_im2col[
 ](
     ctx: DeviceContext,
     tensor: TileTensor[
-        mut=True, dtype, address_space=.GENERIC, ...
+        mut=True, dtype, address_space=.generic, ...
     ],  # 4D NHWC tensor
     lower_corner_h: Int,
     lower_corner_w: Int,

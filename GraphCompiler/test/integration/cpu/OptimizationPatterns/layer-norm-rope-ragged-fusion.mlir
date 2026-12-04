@@ -31,7 +31,7 @@ mo.graph @layer_norm_rope_ragged_basic<total_seq_len, batch_plus_one, batch>(
   %step_2d        = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
 
   %input_f32 = mo.cast(%input) : (!mo.tensor<[total_seq_len, 4], bf16, gpu:0>) -> !mo.tensor<[total_seq_len, 4], f32, gpu:0>
-  %normed_f32 = mo.reduce.layer_norm(%input_f32, %gamma, %beta, %epsilon) :
+  %normed_f32 = mo.composite.reduce.layer_norm(%input_f32, %gamma, %beta, %epsilon) :
     (!mo.tensor<[total_seq_len, 4], f32, gpu:0>, !mo.tensor<[4], f32, gpu:0>,
      !mo.tensor<[4], f32, gpu:0>, !mo.tensor<[], f32>) -> !mo.tensor<[total_seq_len, 4], f32, gpu:0>
   %normed = mo.cast(%normed_f32) : (!mo.tensor<[total_seq_len, 4], f32, gpu:0>) -> !mo.tensor<[total_seq_len, 4], bf16, gpu:0>
@@ -80,7 +80,7 @@ mo.graph @layer_norm_rope_ragged_no_cast_sandwich<total_seq_len, batch_plus_one,
   %nope_stop_2d   = mo.constant <#M.dense_array<9223372036854775807, 9223372036854775807> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
   %step_2d        = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
 
-  %normed = mo.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+  %normed = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
     (!mo.tensor<[total_seq_len, 4], f32, gpu:0>, !mo.tensor<[4], f32, gpu:0>,
      !mo.tensor<[4], f32, gpu:0>, !mo.tensor<[], f32>) -> !mo.tensor<[total_seq_len, 4], f32, gpu:0>
 
@@ -113,7 +113,7 @@ mo.graph @layer_norm_rope_ragged_no_cast_sandwich<total_seq_len, batch_plus_one,
 
 // Wrong concat order: concat(nope, roped) instead of concat(roped, nope).
 // CHECK-LABEL: mo.graph @layer_norm_rope_ragged_wrong_concat_order
-// CHECK:       mo.reduce.layer_norm
+// CHECK:       mo.composite.reduce.layer_norm
 // CHECK-NOT:   mo.composite.layer_norm_rope_ragged
 mo.graph @layer_norm_rope_ragged_wrong_concat_order<total_seq_len, batch_plus_one, batch>(
   %input:             !mo.tensor<[total_seq_len, 4], f32, gpu:0>,
@@ -132,7 +132,7 @@ mo.graph @layer_norm_rope_ragged_wrong_concat_order<total_seq_len, batch_plus_on
   %nope_stop_2d   = mo.constant <#M.dense_array<9223372036854775807, 9223372036854775807> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
   %step_2d        = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
 
-  %normed = mo.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+  %normed = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
     (!mo.tensor<[total_seq_len, 4], f32, gpu:0>, !mo.tensor<[4], f32, gpu:0>,
      !mo.tensor<[4], f32, gpu:0>, !mo.tensor<[], f32>) -> !mo.tensor<[total_seq_len, 4], f32, gpu:0>
 
@@ -163,7 +163,7 @@ mo.graph @layer_norm_rope_ragged_wrong_concat_order<total_seq_len, batch_plus_on
 // Roped slice does not start at 0 (starts at 1 instead): pattern should not
 // fire even though the widths still happen to sum correctly.
 // CHECK-LABEL: mo.graph @layer_norm_rope_ragged_roped_not_prefix
-// CHECK:       mo.reduce.layer_norm
+// CHECK:       mo.composite.reduce.layer_norm
 // CHECK-NOT:   mo.composite.layer_norm_rope_ragged
 mo.graph @layer_norm_rope_ragged_roped_not_prefix<total_seq_len, batch_plus_one, batch>(
   %input:             !mo.tensor<[total_seq_len, 4], f32, gpu:0>,
@@ -183,7 +183,7 @@ mo.graph @layer_norm_rope_ragged_roped_not_prefix<total_seq_len, batch_plus_one,
   %nope_stop_2d   = mo.constant <#M.dense_array<9223372036854775807, 9223372036854775807> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
   %step_2d        = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
 
-  %normed = mo.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+  %normed = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
     (!mo.tensor<[total_seq_len, 4], f32, gpu:0>, !mo.tensor<[4], f32, gpu:0>,
      !mo.tensor<[4], f32, gpu:0>, !mo.tensor<[], f32>) -> !mo.tensor<[total_seq_len, 4], f32, gpu:0>
 
@@ -213,7 +213,7 @@ mo.graph @layer_norm_rope_ragged_roped_not_prefix<total_seq_len, batch_plus_one,
 // Passthrough slice leaves a gap (starts at column 3 instead of 2, where the
 // roped slice's width ends): pattern should not fire.
 // CHECK-LABEL: mo.graph @layer_norm_rope_ragged_gap_between_slices
-// CHECK:       mo.reduce.layer_norm
+// CHECK:       mo.composite.reduce.layer_norm
 // CHECK-NOT:   mo.composite.layer_norm_rope_ragged
 mo.graph @layer_norm_rope_ragged_gap_between_slices<total_seq_len, batch_plus_one, batch>(
   %input:             !mo.tensor<[total_seq_len, 6], f32, gpu:0>,
@@ -233,7 +233,7 @@ mo.graph @layer_norm_rope_ragged_gap_between_slices<total_seq_len, batch_plus_on
   %nope_stop_2d   = mo.constant <#M.dense_array<9223372036854775807, 9223372036854775807> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
   %step_2d        = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
 
-  %normed = mo.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+  %normed = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
     (!mo.tensor<[total_seq_len, 6], f32, gpu:0>, !mo.tensor<[6], f32, gpu:0>,
      !mo.tensor<[6], f32, gpu:0>, !mo.tensor<[], f32>) -> !mo.tensor<[total_seq_len, 6], f32, gpu:0>
 
@@ -262,7 +262,7 @@ mo.graph @layer_norm_rope_ragged_gap_between_slices<total_seq_len, batch_plus_on
 
 // Neither branch feeds a rope.ragged op: pattern should not fire.
 // CHECK-LABEL: mo.graph @layer_norm_rope_ragged_no_rope_consumer
-// CHECK:       mo.reduce.layer_norm
+// CHECK:       mo.composite.reduce.layer_norm
 // CHECK-NOT:   mo.composite.layer_norm_rope_ragged
 mo.graph @layer_norm_rope_ragged_no_rope_consumer(
   %input: !mo.tensor<[4, 4], f32, gpu:0>,
@@ -275,7 +275,7 @@ mo.graph @layer_norm_rope_ragged_no_rope_consumer(
   %stop_2d  = mo.constant <#M.dense_array<9223372036854775807, 9223372036854775807> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
   %step_2d  = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
 
-  %normed = mo.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+  %normed = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
     (!mo.tensor<[4, 4], f32, gpu:0>, !mo.tensor<[4], f32, gpu:0>,
      !mo.tensor<[4], f32, gpu:0>, !mo.tensor<[], f32>) -> !mo.tensor<[4, 4], f32, gpu:0>
 
@@ -296,7 +296,7 @@ mo.graph @layer_norm_rope_ragged_no_rope_consumer(
 // rope.ragged is non-interleaved: the backing kernel only implements
 // interleaved RoPE, so the pattern must leave this unfused.
 // CHECK-LABEL: mo.graph @layer_norm_rope_ragged_non_interleaved
-// CHECK:       mo.reduce.layer_norm
+// CHECK:       mo.composite.reduce.layer_norm
 // CHECK-NOT:   mo.composite.layer_norm_rope_ragged
 mo.graph @layer_norm_rope_ragged_non_interleaved<total_seq_len, batch_plus_one, batch>(
   %input:             !mo.tensor<[total_seq_len, 4], f32, gpu:0>,
@@ -315,7 +315,7 @@ mo.graph @layer_norm_rope_ragged_non_interleaved<total_seq_len, batch_plus_one, 
   %nope_stop_2d   = mo.constant <#M.dense_array<9223372036854775807, 9223372036854775807> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
   %step_2d        = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
 
-  %normed = mo.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+  %normed = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
     (!mo.tensor<[total_seq_len, 4], f32, gpu:0>, !mo.tensor<[4], f32, gpu:0>,
      !mo.tensor<[4], f32, gpu:0>, !mo.tensor<[], f32>) -> !mo.tensor<[total_seq_len, 4], f32, gpu:0>
 
@@ -364,7 +364,7 @@ mo.graph @layer_norm_rope_ragged_rope_first<total_seq_len, batch_plus_one, batch
   %nope_stop_2d   = mo.constant <#M.dense_array<9223372036854775807, 9223372036854775807> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
   %step_2d        = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
 
-  %normed = mo.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+  %normed = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
     (!mo.tensor<[total_seq_len, 6], f32, gpu:0>, !mo.tensor<[6], f32, gpu:0>,
      !mo.tensor<[6], f32, gpu:0>, !mo.tensor<[], f32>) -> !mo.tensor<[total_seq_len, 6], f32, gpu:0>
 

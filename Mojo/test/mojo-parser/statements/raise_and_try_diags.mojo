@@ -18,6 +18,9 @@
 ##===----------------------------------------------------------------------===##
 
 
+# The conversion thunk for `RaisingConversionWitness` below is synthesized at
+# the start of the module.
+# expected-note @below {{or mark surrounding function as 'raises'}}
 def raisingFunction() raises:
     pass
 
@@ -27,6 +30,40 @@ def callRaisingFunction():
     # expected-error @below {{cannot call function that may raise in a context that cannot raise}}
     # expected-note @below {{try surrounding the call in a 'try' block}}
     raisingFunction()
+
+
+trait MakeFromInt(Copyable):
+    @staticmethod
+    def make(x: Int) -> Self:
+        ...
+
+
+trait RaisingMakeFromInt(Copyable):
+    @staticmethod
+    def make(x: Int) raises -> Self:
+        ...
+
+
+@fieldwise_init
+struct ConversionSource(Copyable):
+    var a: Int
+
+
+# MOCO-5586:
+# expected-error @below {{cannot call function that may raise in a context that cannot raise}}
+# expected-note @below {{try surrounding the call in a 'try' block}}
+struct RaisingConversionWitness(Copyable, MakeFromInt):
+    var a: Int
+
+    @implicit
+    def __init__(out self, p: ConversionSource) raises:
+        self.a = p.a
+
+    # TODO: We should probably disallow this for the witness, it returns a
+    # implicitly convertible result type rather than a directly match.
+    @staticmethod
+    def make(x: Int) -> ConversionSource:
+        return ConversionSource(x)
 
 
 def cannotReRaise() raises:

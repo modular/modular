@@ -457,12 +457,6 @@ def KGEN_FuncType : KGENType<"Func", "func", [
     /// Get the origin set of the capture lifetimes.
     TypedAttr getCaptureOrigins();
 
-    /// Get whether nested lifetimes are excluded from exclusivity checking.
-    bool getIsNestedOriginsReadOnly();
-
-    /// Get whether the checked nested-origin read-only promise is present.
-    bool getIsEnforcedNestedOriginsReadOnly();
-
     /// Get whether the function establishes new interior origins.
     bool getDefinesInteriorOrigins();
 

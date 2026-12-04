@@ -990,173 +990,6 @@ struct SplitZeroAxisPattern
   }
 };
 
-struct LayerNormPattern
-    : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::AddOp> {
-  LayerNormPattern(MLIRContext *ctx) : DeviceAwareRewritePattern(ctx, 6) {}
-
-  LogicalResult
-  deviceAwareMatchAndRewrite(MO::AddOp op,
-                             MO::DeviceAwareRewriter &rewriter) const override {
-    auto po = [&rewriter]() { return rewriter.pushOp(); };
-
-    // x = input
-    // layernorm = gamma * (x - mean(x)) / sqrt(var(x) + eps) + beta
-    Value gamma, beta, eps;
-    auto gam = m_Op<MO::Static::BroadcastToOp>(po(), m_Any(&gamma));
-    auto bet = m_Op<MO::Static::BroadcastToOp>(po(), m_Any(&beta));
-    auto ep = m_Op<MO::Static::BroadcastToOp>(po(), m_Any(&eps));
-
-    // A mean is a sum divided by the reduced extent. The sums and divisors
-    // are captured and checked after the match.
-    mlir::Operation *meanOp = nullptr;
-    mlir::Operation *varOp = nullptr;
-    Value meanDivisor, varDivisor, meanScale, varScale;
-    // TODO: Current capture system can't distinguish multiple uses of the same
-    // value in the pattern, need to fix, this might be slightly risky
-    Value input;
-    auto x = m_Ranked(3, m_Any(&input));
-    // Symbolic optimization may turn the divide into a multiply by 1 / N.
-    auto meanSum = m_Op<MO::ReduceAddOp>(&meanOp, x);
-    auto mean = m_Op<MO::Static::BroadcastToOp>(
-        po(), m_Optional(m_Op<MO::DivOp>(po(), meanSum, m_Any(&meanDivisor)),
-                         m_BinaryCommutativeOp<MO::MulOp>(po(), meanSum,
-                                                          m_Any(&meanScale))));
-    auto diff = m_Op<MO::SubOp>(po(), x, mean);
-    auto square = m_Optional(
-        m_Op<MO::MulOp>(po(), diff, diff),
-        m_Op<MO::PowOp>(
-            po(), diff,
-            m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                2)));
-    auto varSum = m_Op<MO::ReduceAddOp>(&varOp, square);
-    auto var = m_Optional(
-        m_Op<MO::DivOp>(po(), varSum, m_Any(&varDivisor)),
-        m_BinaryCommutativeOp<MO::MulOp>(po(), varSum, m_Any(&varScale)));
-    // pytorch specific pattern
-    auto pRatioDiv = m_Op<MO::DivOp>(
-        po(), diff,
-        m_Op<MO::Static::BroadcastToOp>(
-            po(), m_Op<MO::SqrtOp>(
-                      po(), m_BinaryCommutativeOp<MO::AddOp>(po(), var, ep))));
-    auto pRatioMul = m_BinaryCommutativeOp<MO::MulOp>(
-        po(), diff,
-        m_Op<MO::Static::BroadcastToOp>(
-            po(), m_Op<MO::RsqrtOp>(
-                      po(), m_BinaryCommutativeOp<MO::AddOp>(po(), var, ep))));
-    auto pRatio = m_Optional(pRatioDiv, pRatioMul);
-    auto pLayernorm = m_BinaryCommutativeOp<MO::AddOp>(
-        po(), m_BinaryCommutativeOp<MO::MulOp>(po(), gam, pRatio), bet);
-
-    // TF specific Pattern
-    auto tRDenom = m_BinaryCommutativeOp<MO::MulOp>(
-        po(), gam,
-        m_Op<MO::Static::BroadcastToOp>(
-            po(), m_Op<MO::RsqrtOp>(
-                      po(), m_BinaryCommutativeOp<MO::AddOp>(po(), var, ep))));
-    auto tTerm1 = m_BinaryCommutativeOp<MO::MulOp>(po(), x, tRDenom);
-    auto tTerm2 = m_BinaryCommutativeOp<MO::MulOp>(po(), mean, tRDenom);
-    auto tTerm3 = m_Op<MO::SubOp>(po(), bet, tTerm2);
-    auto tLayernorm = m_BinaryCommutativeOp<MO::AddOp>(po(), tTerm1, tTerm3);
-
-    if (!tLayernorm.match(op.getResult()) && !pLayernorm.match(op.getResult()))
-      return rewriter.notifyMatchFailure(op, "failed to match pattern");
-
-    if (!input || !beta || !gamma || !eps)
-      return rewriter.notifyMatchFailure(op, "null input value");
-
-    // Both means must reduce the last axis (the layer-norm axis), dividing by
-    // its static extent.
-    auto isLastAxisMean = [&](mlir::Operation *sumOp, Value divisor,
-                              Value scale) {
-      auto sum = cast<MO::ReduceAddOp>(sumOp);
-      TensorType inputTy = sum.getInput().getType();
-      int64_t rank = inputTy.getRank();
-      if (sum.getReductionAxis() != rank - 1)
-        return false;
-      int64_t extent = inputTy.getIntDim(rank - 1);
-      if (mlir::ShapedType::isDynamic(extent))
-        return false;
-      auto isExtent =
-          m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-              extent);
-      auto isOne =
-          m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(1);
-      if (divisor)
-        return isExtent.match(divisor);
-      if (!scale)
-        return false;
-      // The reciprocal, before or after constant folding. A folded one is
-      // rounded to the scale's dtype.
-      llvm::APFloat inverse(1.0 / static_cast<double>(extent));
-      if (const llvm::fltSemantics *semantics =
-              cast<TensorType>(scale.getType())
-                  .getDtype()
-                  .getFloatSemantics()) {
-        bool losesInfo;
-        inverse.convert(*semantics, llvm::APFloat::rmNearestTiesToEven,
-                        &losesInfo);
-        inverse.convert(llvm::APFloat::IEEEdouble(),
-                        llvm::APFloat::rmNearestTiesToEven, &losesInfo);
-      }
-      auto isInverse =
-          m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-              inverse.convertToDouble());
-      Operation *scaleOp = scale.getDefiningOp();
-      return isInverse.match(scale) ||
-             (scaleOp && m_Op<MO::Static::BroadcastToOp>(
-                             po(), m_Op<MO::DivOp>(po(), isOne, isExtent))
-                             .match(scaleOp));
-    };
-    if (!meanOp || !varOp || !isLastAxisMean(meanOp, meanDivisor, meanScale) ||
-        !isLastAxisMean(varOp, varDivisor, varScale))
-      return rewriter.notifyMatchFailure(op,
-                                         "reductions aren't last-axis means");
-
-    if (!rewriter.addOps()) {
-      return rewriter.notifyMatchFailure(
-          op, "matched ops have inconsistent devices");
-    }
-
-    // TODO(#27337): remove when gpu kernel exists
-    if (!rewriter.deviceAnnots.isConsistentWith(getHostDevice(op))) {
-      return rewriter.notifyMatchFailure(op,
-                                         "Layer norm only implemented on cpu");
-    }
-
-    // Handle Scalar beta and gamma
-    auto betaType = llvm::cast<MO::TensorType>(beta.getType());
-    if (betaType && betaType.getRank() == 0) {
-      beta = rewriter.create<MO::Static::BroadcastToOp>(
-          op.getLoc(),
-          MO::TensorType::get(SmallVector<TypedAttr>{op.getType().getDim(2)},
-                              betaType.getElementType()),
-          beta);
-    }
-
-    auto gammaType = llvm::cast<MO::TensorType>(gamma.getType());
-    if (gammaType && gammaType.getRank() == 0) {
-      gamma = rewriter.create<MO::Static::BroadcastToOp>(
-          op.getLoc(),
-          MO::TensorType::get(SmallVector<TypedAttr>{op.getType().getDim(2)},
-                              gammaType.getElementType()),
-          beta);
-    }
-
-    MO::LayerNormOp::Properties properties;
-    MO::LayerNormOp::populateDefaultProperties(
-        mlir::OperationName(MO::LayerNormOp::getOperationName(),
-                            op.getContext()),
-        properties);
-
-    rewriter.replaceOpWithNewOp<MO::LayerNormOp>(
-        op,
-        /*outputTypes=*/op->getResultTypes(),
-        /*inputOperands=*/
-        SmallVector<Value>{input, gamma, beta, eps}, properties);
-    return mlir::success();
-  }
-};
-
 // Fuses the pre-norm boundary `rms_norm(add(a, b))` into one
 // `mo.composite.rms_norm_residual_add`, emitting both the normalized output and
 // the `a + b` intermediate so the carried residual needs no separate add. The
@@ -1209,8 +1042,7 @@ struct RMSNormResidualAddPattern
     //   output       = rms_norm(intermediate, gamma, eps, weight_offset)
     auto fusedOp = rewriter.create<MO::Composite::RMSNormResidualAddOp>(
         op.getLoc(), op.getResult().getType(), addOp.getResult().getType(), lhs,
-        rhs, gamma, eps, weightOffset, multiplyBeforeCast.getValue(),
-        op.getOutputParamDecls());
+        rhs, gamma, eps, weightOffset, multiplyBeforeCast.getValue());
 
     // The add's other consumers (the carried residual) take the intermediate.
     rewriter.replaceOp(op, fusedOp.getOutput());
@@ -1539,7 +1371,8 @@ public:
               /*gamma1=*/gamma1Operands,
               /*gamma2=*/gamma2Operands,
               /*scale=*/scaleOperands,
-              /*epsilon=*/builder.getF32FloatAttr(epsilon),
+              /*epsilon1=*/builder.getF32FloatAttr(epsilon1),
+              /*epsilon2=*/builder.getF32FloatAttr(epsilon2),
               /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
               /*multiply_before_cast=*/
               outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
@@ -1559,7 +1392,8 @@ public:
         /*residual=*/residualOperands,
         /*gamma1=*/gamma1Operands,
         /*gamma2=*/gamma2Operands,
-        /*epsilon=*/builder.getF32FloatAttr(epsilon),
+        /*epsilon1=*/builder.getF32FloatAttr(epsilon1),
+        /*epsilon2=*/builder.getF32FloatAttr(epsilon2),
         /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
         /*multiply_before_cast=*/
         outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
@@ -1622,7 +1456,9 @@ private:
       if (candidate.getMultiplyBeforeCast() !=
           innerNorm.getMultiplyBeforeCast())
         continue;
-      if (!dominatesAllReduce(candidate.getWeight()))
+      // A weight's transfer can sit after the collective
+      // without reading its result, so it moves above the collective.
+      if (!makeAvailableBeforeAllReduce(candidate.getWeight()))
         continue;
       if (!outerNorm || candidate->isBeforeInBlock(outerNorm))
         outerNorm = candidate;
@@ -1630,8 +1466,8 @@ private:
     if (!outerNorm)
       return false;
 
-    // The op has one epsilon and one weight_offset for both norms on every
-    // device, so all of them have to be equal constants.
+    // The op has an epsilon per norm and one weight_offset for both, shared
+    // by every device, so all of them have to be constants that agree.
     std::optional<float> e1 =
         toFloat(getConstantScalarFloat(innerNorm.getEpsilon()));
     std::optional<float> e2 =
@@ -1640,11 +1476,13 @@ private:
         toFloat(getConstantScalarFloat(innerNorm.getWeightOffset()));
     std::optional<float> w2 =
         toFloat(getConstantScalarFloat(outerNorm.getWeightOffset()));
-    if (!e1 || !e2 || !w1 || !w2 || *e1 != *e2 || *w1 != *w2)
+    if (!e1 || !e2 || !w1 || !w2 || *w1 != *w2)
       return false;
-    if (scalarsSeen && (*e1 != epsilon || *w1 != weightOffset))
+    if (scalarsSeen &&
+        (*e1 != epsilon1 || *e2 != epsilon2 || *w1 != weightOffset))
       return false;
-    epsilon = *e1;
+    epsilon1 = *e1;
+    epsilon2 = *e2;
     weightOffset = *w1;
     scalarsSeen = true;
 
@@ -1668,14 +1506,6 @@ private:
     return true;
   }
 
-  bool dominatesAllReduce(Value v) const {
-    Operation *def = v.getDefiningOp();
-    if (!def)
-      return true;
-    return def->getBlock() == allReduceOp->getBlock() &&
-           def->isBeforeInBlock(allReduceOp);
-  }
-
   // Makes `v` available before the collective, moving its producer and the
   // effect-free ops that producer reads above the collective when needed.
   // Fails when `v` reads the collective's result, or when a producer has
@@ -1689,7 +1519,9 @@ private:
       return false;
     if (def->isBeforeInBlock(allReduceOp))
       return true;
-    if (def == allReduceOp || !mlir::isMemoryEffectFree(def))
+    // A region can capture values the operand walk below doesn't see.
+    if (def == allReduceOp || def->getNumRegions() != 0 ||
+        !mlir::isMemoryEffectFree(def))
       return false;
     for (Value operand : def->getOperands())
       if (!makeAvailableBeforeAllReduce(operand))
@@ -1707,7 +1539,8 @@ private:
   llvm::DenseMap<DeviceRefAttr, MO::AddOp> addOps;
   llvm::DenseMap<DeviceRefAttr, Value> residualValues;
   llvm::DenseMap<DeviceRefAttr, Value> scaleValues;
-  float epsilon = 0.0f;
+  float epsilon1 = 0.0f;
+  float epsilon2 = 0.0f;
   float weightOffset = 0.0f;
   bool scalarsSeen = false;
   // Set by the first device's match. A later device that disagrees fails the
@@ -2372,12 +2205,13 @@ static std::optional<int64_t> getConstantIndexElement(Value v, int64_t index) {
 }
 
 struct ReduceLayerNormRopeRaggedPattern
-    : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::LayerNormOp> {
+    : public MO::DeviceAwareRewritePattern<OpRewritePattern,
+                                           MO::Composite::ReduceLayerNormOp> {
   ReduceLayerNormRopeRaggedPattern(MLIRContext *ctx)
       : DeviceAwareRewritePattern(ctx, 2) {}
 
   LogicalResult
-  deviceAwareMatchAndRewrite(MO::LayerNormOp layerNormOp,
+  deviceAwareMatchAndRewrite(MO::Composite::ReduceLayerNormOp layerNormOp,
                              MO::DeviceAwareRewriter &rewriter) const override {
     Value normed = layerNormOp.getResult();
     auto normedTy = cast<MO::TensorType>(normed.getType());
@@ -2554,7 +2388,7 @@ struct ReduceLayerNormRopeRaggedPattern
         layerNormOp.getLoc(), outputTy, layerNormOp.getInput(),
         layerNormOp.getGamma(), layerNormOp.getBeta(), layerNormOp.getEpsilon(),
         ropeOp.getInputRowOffsets(), ropeOp.getStartPos(), ropeOp.getFreqsCis(),
-        ropeOp.getInterleaved(), layerNormOp.getOutputParamDecls());
+        ropeOp.getInterleaved());
 
     rewriter.replaceAllUsesWith(concatOp.getResult(), fusedOp.getResult());
 
@@ -3713,8 +3547,7 @@ void populateFusionPatterns(mlir::RewritePatternSet &patterns,
 
   patterns.add<GatherSumPattern, DecomposeSmallReduceAddPattern,
                MatmulTranspBPattern, ConcatZeroAxisPattern,
-               ConvTransposeConstFilterPattern, SplitZeroAxisPattern,
-               LayerNormPattern>(ctx);
+               ConvTransposeConstFilterPattern, SplitZeroAxisPattern>(ctx);
   patterns.add<RMSNormResidualAddPattern>(ctx, registry);
   patterns.add<ReduceLayerNormRopeRaggedPattern, RopeRaggedSplitConcatPattern,
                MatmulFusedPartialRMSNormPattern, BatchMatmulAdjBPattern>(ctx);

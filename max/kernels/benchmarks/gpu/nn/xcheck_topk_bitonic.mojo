@@ -78,7 +78,7 @@ def _launch[
 ) raises:
     persistent_topk_block_split[deterministic=deterministic](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](scores_t.ptr),
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](scores_t.ptr),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.ptr),
         N,
         K,
@@ -132,7 +132,7 @@ def _run[
                 b[r] = Int32(num_keys[r])
         row_bounds = Optional(
             RowBoundsPtr(
-                rebind[ImmPointer[Scalar[DType.int32], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[DType.int32], ImmAnyOrigin]](
                     TileTensor(bounds_buf, row_major(rows)).ptr
                 )
             )

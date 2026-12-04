@@ -401,7 +401,7 @@ def _launch_fused[
 ](
     ctx: DeviceContext,
     row_scales_t: TileTensor[
-        mut=True, DType.bfloat16, address_space=.GENERIC, ...
+        mut=True, DType.bfloat16, address_space=.generic, ...
     ],
     mut dev_out: DeviceBuffer[DType.uint8],
     mut dev_scales: DeviceBuffer[NVFP4_SF_DTYPE],

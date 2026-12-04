@@ -83,27 +83,6 @@ def calculate_interval_stats(
 
 
 @pytest.mark.asyncio
-async def test_request_intervals_basic_functionality() -> None:
-    """Test basic request interval generation functionality."""
-    request_rate = 5.0
-    burstiness = 1.0
-    num_samples = 50
-
-    intervals = await generate_test_intervals(
-        request_rate, burstiness, num_samples
-    )
-
-    assert len(intervals) == num_samples - 1
-    assert all(interval > 0 for interval in intervals)
-
-    mean_interval = np.mean(intervals)
-    actual_rate = 1.0 / mean_interval
-    assert actual_rate == pytest.approx(
-        request_rate, rel=0.3
-    )  # 30% tolerance for small samples
-
-
-@pytest.mark.asyncio
 async def test_request_intervals_seed_reproducibility() -> None:
     """Test that same seed produces identical results."""
     request_rate = 10.0
@@ -213,11 +192,18 @@ async def test_request_intervals_burstiness_variations() -> None:
         intervals = await generate_test_intervals(
             request_rate, burstiness, num_samples
         )
+        assert len(intervals) == num_samples - 1
+        assert all(interval > 0 for interval in intervals)
         stats = calculate_interval_stats(intervals, request_rate)
         results[burstiness] = stats
         assert stats["actual_request_rate"] == pytest.approx(
             request_rate, rel=0.4
         ), f"Burstiness {burstiness} failed rate check"
+
+    # The Poisson case holds to the tighter small-sample tolerance.
+    assert results[1.0]["actual_request_rate"] == pytest.approx(
+        request_rate, rel=0.3
+    )
 
     std_05 = results[0.5]["std_dev"]
     std_10 = results[1.0]["std_dev"]

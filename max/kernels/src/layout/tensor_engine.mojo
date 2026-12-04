@@ -16,9 +16,10 @@
 from std.builtin.device_passable import DevicePassable
 from std.builtin.int import index
 from max.gpu.host import DevicePointer
+from max.gpu.host._launch_args import SlotLayout
 from std.math import exp
 from std.os import abort
-from std.sys import align_of, simd_width_of, size_of
+from std.sys import CompilationTarget, align_of, simd_width_of, size_of
 from std.sys.info import is_gpu
 from layout import Coord, CoordLike, Idx, TensorLayout
 
@@ -1878,6 +1879,88 @@ trait TensorOps(TensorEngine):
         ...
 
 
+trait StaticTileOffset(TensorEngine):
+    """Extends `TensorEngine` for an engine that keeps a tile's offset in its
+    type.
+
+    `TileTensor.tile` normally advances the parent's storage handle by the
+    tile's element offset with `offset`. An engine that can't advance its
+    handle at runtime conforms to this trait instead. It names the tile's
+    engine, with the offset in its parameters, in `TileOffsetResultType`, and
+    `tile_offset` returns the handle that engine's storage uses.
+    """
+
+    comptime TileOffsetResultType[
+        LayoutType: TensorLayout,
+        tile_shape_types: TypeList[Trait=CoordLike, ...],
+        coord_types: TypeList[Trait=CoordLike, ...],
+        linear_idx_type: DType,
+        address_space: AddressSpace,
+    ]: TensorEngine
+    """The engine of a tile that `TileTensor.tile` takes from this engine's
+    storage, with the tile's offset in its parameters.
+
+    Parameters:
+        LayoutType: The layout type of the parent tensor.
+        tile_shape_types: The coordinate element types of the tile shape.
+        coord_types: The coordinate element types of the tile position.
+        linear_idx_type: The integer type of the parent's linear index.
+        address_space: The address space of the storage.
+    """
+
+    @staticmethod
+    @inline(.always)
+    def tile_offset[
+        LayoutType: TensorLayout,
+        tile_shape_types: TypeList[Trait=CoordLike, ...],
+        coord_types: TypeList[Trait=CoordLike, ...],
+        storage_mut: Bool,
+        dtype: DType,
+        storage_origin: Origin[mut=storage_mut],
+        address_space: AddressSpace,
+        linear_idx_type: DType,
+        //,
+    ](
+        storage: Self.StorageType[dtype, storage_origin, address_space],
+        layout: LayoutType,
+        tile_shape: Coord[*tile_shape_types],
+        tile_coords: Coord[*coord_types],
+        offset: Scalar[linear_idx_type],
+    ) -> Self.StorageType[dtype, storage_origin, address_space]:
+        """Returns the storage handle of the tile at `tile_coords`.
+
+        `TileTensor.tile` gives the handle the storage type of
+        `TileOffsetResultType`, so the two must have the same representation.
+        `offset` is the index in `storage` of the tile's first element, which
+        `TileTensor.tile` computes from `layout`.
+
+        Parameters:
+            LayoutType: The layout type of the parent tensor.
+            tile_shape_types: The coordinate element types of the tile shape.
+            coord_types: The coordinate element types of the tile position.
+            storage_mut: The mutability of the storage, inferred from
+                `storage_origin`.
+            dtype: The element data type of the storage.
+            storage_origin: The origin tracking the lifetime of the storage.
+            address_space: The address space the storage resides in.
+            linear_idx_type: The integer type of `offset`.
+
+        Args:
+            storage: The storage of the parent tensor.
+            layout: The layout of the parent tensor.
+            tile_shape: The shape of the tile.
+            tile_coords: The position of the tile, in tiles.
+            offset: The index in `storage` of the tile's first element.
+
+        Returns:
+            A handle to the tile's storage.
+
+        Constraints:
+            The tile position must be known at compile time.
+        """
+        ...
+
+
 trait TileIO(TensorEngine):
     """Extends `TensorEngine` with whole-tile loads and stores.
 
@@ -2040,6 +2123,52 @@ trait StorageIO(TensorEngine):
             storage: The storage handle, modified in place.
             offset: The linear element index, as the layout computes it.
             value: The elements to store.
+        """
+        ...
+
+
+trait DeviceArgEngine(TensorEngine):
+    """Extends `TensorEngine` so a host value of another type can fill a
+    kernel argument that is a `TileTensor` with this engine.
+
+    `TileTensor` is a `DeviceArgAcceptor` and forwards to its engine when the
+    engine conforms to this trait. For any other engine it accepts nothing,
+    so only the usual encoding rules apply.
+    """
+
+    @doc_hidden
+    @staticmethod
+    def _accepts_device_arg[
+        ActualT: DevicePassable, dtype: DType, LayoutType: TensorLayout
+    ]() -> Bool:
+        """Returns whether a host `ActualT` may fill a kernel argument that is
+        a `TileTensor` with this engine.
+
+        Parameters:
+            ActualT: The type passed for the argument.
+            dtype: The element data type of the declared `TileTensor`.
+            LayoutType: The layout type of the declared `TileTensor`.
+
+        Returns:
+            True if an `ActualT` may fill the argument.
+        """
+        ...
+
+    @doc_hidden
+    @staticmethod
+    def _device_arg_slot[
+        ActualT: DevicePassable, target: CompilationTarget
+    ]() -> SlotLayout:
+        """Returns the argument slot an accepted `ActualT` fills.
+
+        Only called when `_accepts_device_arg` returns True.
+
+        Parameters:
+            ActualT: The type passed for the argument.
+            target: The compilation target of the kernel.
+
+        Returns:
+            The slot's size and alignment.
         """
         ...
 
@@ -3535,7 +3664,7 @@ def _device_leaf_ptr[
     dtype: DType,
     origin: Origin,
 ](storage: DevicePointer[dtype, origin]) -> Pointer[
-    Scalar[dtype], origin, address_space=.GLOBAL
+    Scalar[dtype], origin, address_space=.global
 ]:
     """Returns the encoded device-leaf pointer held in `storage`'s first bytes.
 
@@ -3572,7 +3701,7 @@ def _device_leaf_ptr[
         # The leaf must be `GLOBAL` (device), not `GENERIC` — see the docstring:
         # a `GENERIC` leaf silently misses device memory on Metal.
         return Pointer(to=storage).unsafe_bitcast[
-            Pointer[Scalar[dtype], origin, address_space=.GLOBAL]
+            Pointer[Scalar[dtype], origin, address_space=.global]
         ]()[]
     else:
         abort("DevicePointerEngine operations are not supported on host")
@@ -4246,7 +4375,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         //,
         dtype: DType,
     ](
-        storage: Self.StorageType[dtype, self_origin, AddressSpace.GENERIC],
+        storage: Self.StorageType[dtype, self_origin, AddressSpace.generic],
         layout: Some[TensorLayout],
         func: Some[
             def(

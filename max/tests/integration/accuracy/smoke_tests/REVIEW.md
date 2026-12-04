@@ -22,4 +22,4 @@ refuse or skip a key before trying to serve it.
 Flag any change that makes the Mach smoke test read a MAX recipe or
 translate recipe settings into Mach flags. A Mach variant is an entry in
 `smoke_tests/internal/mach_variants.py`, with flags copied from
-`mach/docs/models`.
+`max/mach/docs/models`.

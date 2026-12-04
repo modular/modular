@@ -42,10 +42,10 @@ def matrix_mul_tiled_kernel(
     comptime TILE_WIDTH = 16
 
     # Allocate shared memory tiles
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var sA_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](uninitialized=True)
     var sA = sA_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var sB_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](uninitialized=True)
     var sB = sB_storage.unsafe_ptr()
 

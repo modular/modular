@@ -24,7 +24,7 @@ trait EnumLike:
 
     `__enum` declarations synthesize this conformance. Hand-written types
     (notably `Optional`) may also conform so pattern matching can treat their
-    alternatives as cases, such as `case .Some(x):` / `case .None:`.
+    alternatives as cases, such as `case .some(x):` / `case .none:`.
 
     By default, the declared alternatives cover every value. An open enum sets
     `_enum_is_exhaustive` to `False` when other values may exist. Each case's
@@ -65,16 +65,19 @@ trait EnumLike:
         """
         ...
 
-    # FIXME: Prefer an interior origin so payload refs preserve subject
-    # mutability cleanly. Return type uses TypeList directly (not
-    # `_enum_elt_type_for_case`) to avoid a recursive alias cycle.
+    # Return type uses TypeList directly (not `_enum_elt_type_for_case`) to
+    # avoid a recursive alias cycle.
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
+    ](ref self) -> ref[origin_of(self)._subtree] TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]:
         """Return a reference to the payload of case `id`.
 
         Only valid when `_get_enum_discriminant()` equals `id`.
+
+        Implementations choose an origin within the subject's subtree. An
+        interior origin invalidates payload references when the subject is
+        mutated, including when another case replaces the active payload.
         """
         ...

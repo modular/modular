@@ -147,6 +147,12 @@ static constexpr StringRef subtreeInteriorOriginAttrName =
 /// it.  This is used by CheckLifetimes to model subtree origins.
 InteriorOriginAttr getInteriorForSubtreeOrigin(OriginSubtreeAttr subtree);
 
+/// Call \p fn for each interior origin that \p origin mentions. A subtree
+/// origin (~a) may have erased an interior origin, so this reports its
+/// synthetic interior origin.
+void forEachInteriorOrigin(TypedAttr origin,
+                           llvm::function_ref<void(InteriorOriginAttr)> fn);
+
 /// Return the default access through an argument's implicit reference origin.
 /// Returns the mutability of the default root access, or nullopt when the
 /// convention cannot be refined.

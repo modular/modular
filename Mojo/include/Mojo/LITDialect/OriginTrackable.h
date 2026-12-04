@@ -51,6 +51,14 @@ bool isUnspecializedOriginWithin(TypedAttr origin, TypedAttr root);
 /// AnyOrigin.
 bool isSpecializedOriginWithin(TypedAttr origin, TypedAttr root);
 
+/// Return the implicit argument-origin declaration at the root of `origin`.
+ImplicitOriginRefAttr getImplicitAccessRoot(TypedAttr origin);
+
+/// Return true if a value of type `type` can refer into the interior of
+/// another value: storage, such as a `List`'s elements or an `Optional`'s
+/// payload, that any mutation of its owner may replace or free.
+bool typeMentionsInteriorOrigins(Type type, CachedOriginFinder &originFinder);
+
 /// One effective origin access made through a call argument.
 struct EffectiveCallAccess {
   /// The origin as represented in the callee signature.
@@ -270,6 +278,10 @@ enum class OverallOpValueEffect {
 };
 
 /// Operand, result, and origin effects produced by `OperationEffects::analyze`.
+///
+/// These are normalized semantic effects. Calls with refined access sets emit
+/// the same memory and origin effects as other operations, so consumers do not
+/// need a call-specific or custom-access case.
 struct OperationEffects {
   SmallVector<std::pair<Value, OperandEffect>> operands;
   SmallVector<ResultEffect> results;

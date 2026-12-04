@@ -250,14 +250,14 @@ def _get_arg(handle: String) -> Optional[String]:
 
 def arg_parse(handle: String, default: Int) raises -> Int:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return Int(val)
     return default
 
 
 def arg_parse(handle: String, default: Bool) raises -> Bool:
     var val = _get_arg(handle)
-    if case .Some(value) = val:
+    if case .some(value) = val:
         match value:
             case "True":
                 return True
@@ -270,14 +270,14 @@ def arg_parse(handle: String, default: Bool) raises -> Bool:
 
 def arg_parse(handle: String, default: String) raises -> String:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return val
     return default
 
 
 def arg_parse(handle: String, default: Float64) raises -> Float64:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return atof(val)
     return default
 
@@ -424,7 +424,7 @@ def init_vector_gpu[
                 values = SIMD[dtype, 4](rng.step_uniform())
 
             elif dtype.is_unsigned():
-                values = (rng.step() & Scalar[dtype].MAX.cast[.uint32]()).cast[
+                values = (rng.step() & Scalar[dtype].max.cast[.uint32]()).cast[
                     dtype
                 ]()
             else:

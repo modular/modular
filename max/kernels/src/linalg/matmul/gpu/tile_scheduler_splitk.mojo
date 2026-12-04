@@ -632,7 +632,7 @@ struct SplitKTileScheduler[
             mut=True, accum_type, workspace_layout, _, Engine=workspace_engine
         ],
         c_reg_tile: TileTensor[
-            mut=True, accum_type, c_reg_layout, address_space=.LOCAL, ...
+            mut=True, accum_type, c_reg_layout, address_space=.local, ...
         ],
         work_tile_info: WorkInfo,
         num_barriers: UInt32,
@@ -783,7 +783,7 @@ struct SplitKTileScheduler[
             Engine=workspace_engine,
         ],
         c_reg_tile: TileTensor[
-            mut=True, accum_type, c_reg_layout, address_space=.LOCAL, ...
+            mut=True, accum_type, c_reg_layout, address_space=.local, ...
         ],
         reduction_tile_idx: UInt32,
         warp_group_local_idx: UInt32,
@@ -833,7 +833,7 @@ struct SplitKTileScheduler[
             Engine=workspace_engine,
         ],
         c_reg_tile: TileTensor[
-            mut=True, accum_type, c_reg_layout, address_space=.LOCAL, ...
+            mut=True, accum_type, c_reg_layout, address_space=.local, ...
         ],
         reduction_tile_idx: UInt32,
         warp_group_local_idx: UInt32,

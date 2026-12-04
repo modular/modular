@@ -184,7 +184,7 @@ static int64_t getUnionPayloadSize(const LLVMDataLayout &dl,
 
 /// The type heading the lowered struct, chosen to carry the union's alignment.
 /// It is sized independently of the payload: whatever it does not cover is
-/// made up by the trailing storage array.
+/// made up by the trailing integer fields.
 static Type getUnionReprType(const LLVMDataLayout &dl, TargetInfoAttr target,
                              POP::UnionType unionType,
                              ArrayRef<UnionMember> members) {
@@ -218,12 +218,63 @@ static Type getUnionReprType(const LLVMDataLayout &dl, TargetInfoAttr target,
   return reprType;
 }
 
+/// Append integer fields that cover `length` bytes from `offset`. Each integer
+/// is the widest one that fits in the remaining bytes, fills its own storage,
+/// and has an ABI alignment that divides its offset and is at most `maxBits` in
+/// width and `maxAlign` in alignment.
+/// A run of two or more identical integer types is returned as an array. For
+/// example:
+/// * filling 6 bytes at offset 4 with maxAlign=4: i32, i16
+/// * filling 16 bytes at offset 8 with maxAlign=8: [2 x i64]
+static void appendUnionTailFields(const LLVMDataLayout &dl, MLIRContext *ctx,
+                                  int64_t offset, int64_t length,
+                                  int64_t maxAlign, unsigned maxBits,
+                                  SmallVectorImpl<Type> &fields) {
+  assert(llvm::isPowerOf2_32(maxBits) && maxBits >= 8 &&
+         "tail integer width must be a power of two of at least 8 bits");
+  assert(llvm::isPowerOf2_64(maxAlign) &&
+         "tail alignment must be a power of two");
+  Type runType;
+  int64_t runLength = 0;
+  auto flushRunOfTails = [&] {
+    if (runLength == 1)
+      fields.push_back(runType);
+    else if (runLength > 1)
+      fields.push_back(LLVM::LLVMArrayType::get(runType, runLength));
+    runLength = 0;
+  };
+  while (length > 0) {
+    Type chosen = IntegerType::get(ctx, 8);
+    for (unsigned bits = maxBits; bits > 8; bits /= 2) {
+      Type candidate = IntegerType::get(ctx, bits);
+      int64_t size = dl.getTypeAllocSize(candidate);
+      int64_t align = dl.getTypeABIAlign(candidate);
+      if (size <= length && dl.getTypeStoreSize(candidate) == size &&
+          align <= maxAlign && offset % align == 0) {
+        chosen = candidate;
+        break;
+      }
+    }
+    if (chosen != runType) {
+      flushRunOfTails();
+      runType = chosen;
+    }
+    ++runLength;
+    int64_t size = dl.getTypeAllocSize(chosen);
+    offset += size;
+    length -= size;
+  }
+  flushRunOfTails();
+}
+
 /// Return the typed LLVM struct for a union value of `extent` bytes. Its first
-/// field has the type that `pop.union` lowering gives the same members
-/// (getUnionReprType()). Bytes fill the rest of `extent`. For example, members
-/// SIMD[DType.int64, 4] (32 bytes) and five Int64 (40 bytes) give
-/// `{ i64, [32 x i8] }`. Return a null type if `extent` is 0, or if LLVM would
-/// pad the struct past `extent`.
+/// field is the representative from getUnionReprType(). Integer fields from
+/// appendUnionTailFields() fill the rest of `extent`. They are no wider than a
+/// pointer, so a 32-bit target will not get any i64 tail fields. For example,
+/// members SIMD[DType.int64, 4] (32 bytes) and five Int64 (40 bytes) give
+/// `{ i64, [4 x i64] }`, and members None and (UInt32, UInt32) give
+/// `{ i32, i32 }`. Return a null type if `extent` is 0, or if LLVM would pad
+/// the struct past `extent`.
 static LLVM::LLVMStructType getTypedUnionStorage(const LLVMDataLayout &dl,
                                                  TargetInfoAttr target,
                                                  POP::UnionType unionType,
@@ -235,9 +286,11 @@ static LLVM::LLVMStructType getTypedUnionStorage(const LLVMDataLayout &dl,
     int64_t reprSize = dl.getTypeAllocSize(reprType);
     if (reprSize <= extent) {
       SmallVector<Type> fields{reprType};
-      if (reprSize < extent)
-        fields.push_back(LLVM::LLVMArrayType::get(
-            IntegerType::get(unionType.getContext(), 8), extent - reprSize));
+      unsigned maxBits =
+          std::min<unsigned>(64, target.getDataLayout().getPointerBitWidth());
+      appendUnionTailFields(dl, unionType.getContext(), reprSize,
+                            extent - reprSize, dl.getTypeABIAlign(reprType),
+                            maxBits, fields);
       auto candidate =
           LLVM::LLVMStructType::getLiteral(unionType.getContext(), fields);
       // LLVM must not add tail padding. The next KGEN field, such as an enum
@@ -537,8 +590,8 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
     return Builder(&getContext()).getI8Type();
   });
 
-  // Convert union types to an array with enough space to contain the largest
-  // union element type.
+  // Convert a union to the struct from getTypedUnionStorage(), sized to its
+  // largest member.
   addConversion([this](POP::UnionType unionType) -> std::optional<Type> {
     // Unresolved (parameterized) unions must be specialized before lowering.
     // They are resolved during monomorphization in the KGEN elaboration pass.
@@ -557,39 +610,11 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
     if (payloadSize == 0)
       return LLVM::LLVMStructType::getLiteral(&getContext(), {});
 
-    // Lower union to {repr, tail}. The representative gives the structure its
-    // alignment, and the trailing array covers the payload it does not span.
-    Type reprType = getUnionReprType(*this, getTarget(), unionType, members);
-
-    SmallVector<Type, 2> structElemTp;
-    structElemTp.push_back(reprType);
-
-    if (int64_t tailLen = payloadSize - getTypeAllocSize(reprType);
-        tailLen != 0) {
-      // Choose integer storage that preserves the tail's size, offset, and
-      // alignment, falling back to bytes when necessary. Cap the element width
-      // at the pointer width to avoid introducing i64 tails on 32-bit targets.
-      // LLVM's SROA may scalarize byte arrays into individual byte accesses,
-      // making large union copies expensive to optimize and select.
-      unsigned tailBitWidth = std::min<unsigned>(
-          64, getTarget().getDataLayout().getPointerBitWidth());
-      Type tailType = IntegerType::get(&getContext(), tailBitWidth);
-      int64_t elementSize = getTypeAllocSize(tailType);
-      if (tailLen % elementSize != 0 ||
-          getTypeABIAlign(tailType) > getTypeABIAlign(reprType) ||
-          getTypeStoreSize(tailType) != elementSize) {
-        tailType = IntegerType::get(&getContext(), 8);
-        elementSize = 1;
-      }
-      structElemTp.push_back(
-          LLVM::LLVMArrayType::get(tailType, tailLen / elementSize));
-    }
-
-    auto ret = LLVM::LLVMStructType::getLiteral(&getContext(), structElemTp);
-    assert(payloadSize == getTypeAllocSize(ret) &&
-           "expect lowered UnionType to have the same size as the biggest "
-           "union variant.");
-    return ret;
+    auto storage = getTypedUnionStorage(*this, getTarget(), unionType, members,
+                                        payloadSize);
+    assert(storage && "expect lowered UnionType to have the same size as the "
+                      "biggest union variant.");
+    return storage;
   });
 
   // Coroutine handles are always lowered to opaque pointers.
@@ -815,12 +840,14 @@ Value VariantHelper::materializeLLVMUnion(
         "The first type in lowered union type must be non-aggregated.");
   }
 
-  LLVM::LLVMArrayType tailingMem = nullptr;
-  if (unionStructTp.getBody().size() == 2) {
-    tailingMem = cast<LLVM::LLVMArrayType>(unionStructTp.getBody().back());
-    for (unsigned i = 0, e = tailingMem.getNumElements(); i < e; ++i)
-      storageValues.push_back(
-          LLVM::ConstantOp::create(b, tailingMem.getElementType(), 0));
+  // Each tail field is an integer or an array of integers.
+  ArrayRef<Type> tailFields = unionStructTp.getBody().drop_front();
+  for (Type field : tailFields) {
+    auto array = dyn_cast<LLVM::LLVMArrayType>(field);
+    Type element = array ? array.getElementType() : field;
+    int64_t count = array ? array.getNumElements() : 1;
+    for (int64_t i = 0; i < count; ++i)
+      storageValues.push_back(LLVM::ConstantOp::create(b, element, 0));
   }
 
   MutableArrayRef<Value>::iterator valueIt = storageValues.begin();
@@ -857,11 +884,21 @@ Value VariantHelper::materializeLLVMUnion(
   content = LLVM::InsertValueOp::create(b, content, maxAlignV,
                                         static_cast<int64_t>(0));
 
-  if (tailingMem) {
-    Value arrayV = LLVM::UndefOp::create(b, tailingMem);
-    for (auto [idx, value] : llvm::enumerate(toPack))
-      arrayV = LLVM::InsertValueOp::create(b, arrayV, value, idx);
-    content = LLVM::InsertValueOp::create(b, content, arrayV, 1);
+  for (auto [index, field] : llvm::enumerate(tailFields)) {
+    Value fieldValue;
+    if (auto array = dyn_cast<LLVM::LLVMArrayType>(field)) {
+      fieldValue = LLVM::UndefOp::create(b, array);
+      for (int64_t i = 0, e = array.getNumElements(); i < e; ++i) {
+        fieldValue =
+            LLVM::InsertValueOp::create(b, fieldValue, toPack.front(), i);
+        toPack = toPack.drop_front();
+      }
+    } else {
+      fieldValue = toPack.front();
+      toPack = toPack.drop_front();
+    }
+    content = LLVM::InsertValueOp::create(b, content, fieldValue,
+                                          static_cast<int64_t>(index + 1));
   }
 
   return content;

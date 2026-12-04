@@ -25,7 +25,7 @@ protocol across REAL peer-mapped memory on two GPUs, both directions:
     frozen sentinel discipline (flag value == n_experts_per_device);
   - the consumer on the DESTINATION GPU spins with system-scope ACQUIRE on the
     rank flag only, then validates every count word and payload marker with no
-    further acquire, and restores the `MAX_FINITE` sentinel -- the
+    further acquire, and restores the `max_finite` sentinel -- the
     destination-restore rule of the frozen protocol;
   - repeated back-to-back generations reuse the counter without host resets
     between generations (the elected producer restores it).
@@ -43,7 +43,7 @@ from std.testing import assert_equal, assert_true
 comptime N_EXPERTS = 16  # producers per direction = destination local experts
 comptime PAYLOAD_PER_EXPERT = 32
 comptime RANK_FLAG_OFFSET = N_EXPERTS  # dedicated tail word past the grid
-comptime SENTINEL = UInt64.MAX_FINITE
+comptime SENTINEL = UInt64.max_finite
 comptime FLAG_VALUE = UInt64(N_EXPERTS)  # frozen: n_experts_per_device
 comptime N_GENERATIONS = 8
 

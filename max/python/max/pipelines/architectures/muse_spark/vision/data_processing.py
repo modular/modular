@@ -33,6 +33,19 @@ from max.pipelines.architectures.muse_glimmer.vision.data_processing import (
 )
 
 
+def inverse_frequencies(head_dim: int, theta: float) -> npt.NDArray[np.float32]:
+    """Returns the axial RoPE inverse frequencies, rounded to float32.
+
+    The reference computes them in float32: in float64 the table drifts
+    from it by about 2e-6.
+    """
+    half = head_dim // 2
+    exponents = np.arange(0, half, 2, dtype=np.float32) / np.float32(half)
+    return np.float32(1) / (theta ** exponents.astype(np.float64)).astype(
+        np.float32
+    )
+
+
 def rope_tables(
     positions: npt.NDArray[np.int64], head_dim: int, theta: float
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
@@ -43,11 +56,8 @@ def rope_tables(
     float32 where the reference computes them in float32: in float64 the
     table drifts from it by about 2e-6.
     """
+    inv_freq = inverse_frequencies(head_dim, theta)
     half = head_dim // 2
-    exponents = np.arange(0, half, 2, dtype=np.float32) / np.float32(half)
-    inv_freq = np.float32(1) / (theta ** exponents.astype(np.float64)).astype(
-        np.float32
-    )
     angles = (positions.astype(np.float32)[:, :, None] * inv_freq).reshape(
         len(positions), half
     )

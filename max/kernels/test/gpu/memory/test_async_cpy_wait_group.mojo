@@ -29,12 +29,12 @@ def copy_via_shared[
     src_origin: ImmOrigin, dst_origin: MutOrigin
 ](src: ImmPointer[Float32, src_origin], dst: MutPointer[Float32, dst_origin],):
     var thread_id = thread_idx.x
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var mem_buff_storage = Array[Float32, 16](uninitialized=True)
     var mem_buff = mem_buff_storage.unsafe_ptr()
     var src_global: ImmPointer[
-        Float32, src_origin, address_space=.GLOBAL
-    ] = src.unsafe_address_space_cast[.GLOBAL]()
+        Float32, src_origin, address_space=.global
+    ] = src.unsafe_address_space_cast[.global]()
 
     async_copy[4](
         src_global.unsafe_offset(thread_id),
@@ -94,7 +94,7 @@ def copy_with_src_size[
 ):
     # `Int` is not device-passable; widen the fixed-width arg.
     var src_size = Int(src_size_dev)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_storage = Array[Float32, 8](uninitialized=True)
     var smem = smem_storage.unsafe_ptr()
 
@@ -103,14 +103,14 @@ def copy_with_src_size[
 
     # src[0: 4] are valid addresses, this copies `src_size` elements.
     async_copy[16, fill=Float32(0)](
-        src.unsafe_address_space_cast[.GLOBAL](), smem, Int32(src_size)
+        src.unsafe_address_space_cast[.global](), smem, Int32(src_size)
     )
     # src[4: 8] are OOB, this should ignore src and set dst to zero.
     # See https://github.com/NVIDIA/cutlass/blob/5b283c872cae5f858ab682847181ca9d54d97377/include/cute/arch/copy_sm80.hpp#L101-L127.
     # Use `mojo build <this test>; compute-sanitizer <this test>` to verify there
     # is no OOB access.
     async_copy[16, fill=Float32(0)](
-        src.unsafe_address_space_cast[.GLOBAL]().unsafe_offset(4),
+        src.unsafe_address_space_cast[.global]().unsafe_offset(4),
         smem.unsafe_offset(4),
         0,
     )
@@ -126,7 +126,7 @@ def copy_with_non_zero_fill[
     src: ImmPointer[BFloat16, src_origin],
     dst: MutPointer[BFloat16, dst_origin],
 ):
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_storage = Array[BFloat16, smem_size](uninitialized=True)
     var smem = smem_storage.unsafe_ptr()
 
@@ -136,11 +136,11 @@ def copy_with_non_zero_fill[
     var offset = smem_size // 2
 
     async_copy[16, fill=BFloat16(32)](
-        src.unsafe_address_space_cast[.GLOBAL](), smem, predicate=True
+        src.unsafe_address_space_cast[.global](), smem, predicate=True
     )
 
     async_copy[16, fill=BFloat16(32)](
-        src.unsafe_offset(offset).unsafe_address_space_cast[.GLOBAL](),
+        src.unsafe_offset(offset).unsafe_address_space_cast[.global](),
         smem.unsafe_offset(offset),
         predicate=False,
     )

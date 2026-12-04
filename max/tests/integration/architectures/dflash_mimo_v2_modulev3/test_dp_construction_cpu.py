@@ -45,7 +45,7 @@ from max.nn import _graph_ops as kernels
 from max.nn.ep.init import payload_types
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
-from max.pipelines.architectures.dflash_mimo_v2_modulev3 import DFlashMiMoV2
+from max.pipelines.architectures.mimo_v2_modulev3.dflash import DFlashMiMoV2
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
     ep_dispatch_row_budget,

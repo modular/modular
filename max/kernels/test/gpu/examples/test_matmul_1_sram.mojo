@@ -56,12 +56,12 @@ def matmul_sram[
     var c = TileTensor(c_ptr, row_major(M, N))
 
     # Allocate A, B tile in shared memory.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var a_shared_storage = Array[Float32, tile_size * tile_size](
         uninitialized=True
     )
     var a_shared = a_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var b_shared_storage = Array[Float32, tile_size * tile_size](
         uninitialized=True
     )

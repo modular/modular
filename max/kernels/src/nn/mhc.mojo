@@ -93,9 +93,9 @@ def hyper_connection_gates_kernel[
     pre: TileTensor[mut=True, .float32, PreLayoutType, MutAnyOrigin],
     post: TileTensor[mut=True, .float32, PostLayoutType, MutAnyOrigin],
     comb: TileTensor[mut=True, .float32, CombLayoutType, MutAnyOrigin],
-    hc_proj: TileTensor[.float32, ProjLayoutType, ImmutAnyOrigin],
-    pre_post_comb_b: TileTensor[.float32, BiasLayoutType, ImmutAnyOrigin],
-    pre_post_comb_scale: TileTensor[.float32, ScaleLayoutType, ImmutAnyOrigin],
+    hc_proj: TileTensor[.float32, ProjLayoutType, ImmAnyOrigin],
+    pre_post_comb_b: TileTensor[.float32, BiasLayoutType, ImmAnyOrigin],
+    pre_post_comb_scale: TileTensor[.float32, ScaleLayoutType, ImmAnyOrigin],
     hc_eps: Float32,
     num_rows: Int32,
 ):
@@ -589,8 +589,8 @@ def _mhc_pre_stage_mix[
 ](
     acc: Array[SIMD[.float32, 4], 2 * terms],
     sq: Array[SIMD[.float32, 4], 2],
-    mix_s: TileTensor[mut=True, .float32, address_space=.SHARED, ...],
-    sq_s: TileTensor[mut=True, .float32, address_space=.SHARED, ...],
+    mix_s: TileTensor[mut=True, .float32, address_space=.shared, ...],
+    sq_s: TileTensor[mut=True, .float32, address_space=.shared, ...],
     wave: Int,
     lane: Int,
 ):
@@ -799,7 +799,7 @@ def _mhc_pre_collapse[
         # fp32, round, then multiply by gamma in `dtype`.
         var row_ss = warp.sum(row_sq.reduce_add())
         comptime if waves_per_row > 1:
-            var ss_s = stack_allocation[.float32, address_space=.SHARED](
+            var ss_s = stack_allocation[.float32, address_space=.shared](
                 row_major[waves_per_row]()
             )
             if lane == 0:
@@ -847,11 +847,11 @@ def mhc_pre_kernel[
     comb: TileTensor[mut=True, .float32, CombLayoutType, MutAnyOrigin],
     collapsed: TileTensor[mut=True, dtype, CollapsedLayoutType, MutAnyOrigin],
     pre: TileTensor[mut=True, .float32, PreLayoutType, MutAnyOrigin],
-    streams: TileTensor[dtype, StreamsLayoutType, ImmutAnyOrigin],
-    hc_fn: TileTensor[fn_dtype, FnLayoutType, ImmutAnyOrigin],
-    base: TileTensor[.float32, BaseLayoutType, ImmutAnyOrigin],
-    scale: TileTensor[.float32, ScaleLayoutType, ImmutAnyOrigin],
-    gamma: TileTensor[dtype, GammaLayoutType, ImmutAnyOrigin],
+    streams: TileTensor[dtype, StreamsLayoutType, ImmAnyOrigin],
+    hc_fn: TileTensor[fn_dtype, FnLayoutType, ImmAnyOrigin],
+    base: TileTensor[.float32, BaseLayoutType, ImmAnyOrigin],
+    scale: TileTensor[.float32, ScaleLayoutType, ImmAnyOrigin],
+    gamma: TileTensor[dtype, GammaLayoutType, ImmAnyOrigin],
     rms_eps: Float32,
     hc_eps: Float32,
     norm_eps: Float32,
@@ -949,13 +949,13 @@ def mhc_pre_kernel[
         streams, hc_fn, x_row, wave, 0, fn_rows, g, num_steps, acc, sq
     )
 
-    var mix_s = stack_allocation[.float32, address_space=.SHARED](
+    var mix_s = stack_allocation[.float32, address_space=.shared](
         row_major[H, BM, mix_width]()
     )
-    var sq_s = stack_allocation[.float32, address_space=.SHARED](
+    var sq_s = stack_allocation[.float32, address_space=.shared](
         row_major[H, groups, BM]()
     )
-    var pre_s = stack_allocation[.float32, address_space=.SHARED](
+    var pre_s = stack_allocation[.float32, address_space=.shared](
         row_major[BM, H]()
     )
     _mhc_pre_stage_mix[terms, mix_width](acc, sq, mix_s, sq_s, wave, lane)
@@ -1047,8 +1047,8 @@ def mhc_pre_partials_kernel[
     k_splits: Int,
 ](
     partial: TileTensor[mut=True, .float32, PartialLayoutType, MutAnyOrigin],
-    streams: TileTensor[dtype, StreamsLayoutType, ImmutAnyOrigin],
-    hc_fn: TileTensor[fn_dtype, FnLayoutType, ImmutAnyOrigin],
+    streams: TileTensor[dtype, StreamsLayoutType, ImmAnyOrigin],
+    hc_fn: TileTensor[fn_dtype, FnLayoutType, ImmAnyOrigin],
     num_rows: Int32,
 ):
     """Projects 16 tokens over one K slice into fp32 partial sums.
@@ -1136,10 +1136,10 @@ def mhc_pre_partials_kernel[
             sq,
         )
 
-    var mix_s = stack_allocation[.float32, address_space=.SHARED](
+    var mix_s = stack_allocation[.float32, address_space=.shared](
         row_major[H, BM, mix_width]()
     )
-    var sq_s = stack_allocation[.float32, address_space=.SHARED](
+    var sq_s = stack_allocation[.float32, address_space=.shared](
         row_major[H, groups, BM]()
     )
     _mhc_pre_stage_mix[terms, mix_width](acc, sq, mix_s, sq_s, wave, lane)
@@ -1190,11 +1190,11 @@ def mhc_pre_finish_kernel[
     comb: TileTensor[mut=True, .float32, CombLayoutType, MutAnyOrigin],
     collapsed: TileTensor[mut=True, dtype, CollapsedLayoutType, MutAnyOrigin],
     pre: TileTensor[mut=True, .float32, PreLayoutType, MutAnyOrigin],
-    streams: TileTensor[dtype, StreamsLayoutType, ImmutAnyOrigin],
-    partial: TileTensor[.float32, PartialLayoutType, ImmutAnyOrigin],
-    base: TileTensor[.float32, BaseLayoutType, ImmutAnyOrigin],
-    scale: TileTensor[.float32, ScaleLayoutType, ImmutAnyOrigin],
-    gamma: TileTensor[dtype, GammaLayoutType, ImmutAnyOrigin],
+    streams: TileTensor[dtype, StreamsLayoutType, ImmAnyOrigin],
+    partial: TileTensor[.float32, PartialLayoutType, ImmAnyOrigin],
+    base: TileTensor[.float32, BaseLayoutType, ImmAnyOrigin],
+    scale: TileTensor[.float32, ScaleLayoutType, ImmAnyOrigin],
+    gamma: TileTensor[dtype, GammaLayoutType, ImmAnyOrigin],
     rms_eps: Float32,
     hc_eps: Float32,
     norm_eps: Float32,
@@ -1293,13 +1293,13 @@ def mhc_pre_finish_kernel[
         comptime for i in range(wave_chunks):
             g_v[i] = _pin(g_v[i])
 
-    var part_s = stack_allocation[.float32, address_space=.SHARED](
+    var part_s = stack_allocation[.float32, address_space=.shared](
         row_major[max_vecs * threads * 4]()
     )
-    var mix_row = stack_allocation[.float32, address_space=.SHARED](
+    var mix_row = stack_allocation[.float32, address_space=.shared](
         row_major[row_vals]()
     )
-    var pre_row = stack_allocation[.float32, address_space=.SHARED](
+    var pre_row = stack_allocation[.float32, address_space=.shared](
         row_major[H]()
     )
     comptime for i in range(max_vecs):
@@ -1745,8 +1745,8 @@ def mhc_post_tile[
     non_temporal: Bool = False,
 ](
     output: TileTensor[mut=True, dtype, OutLayoutType, MutAnyOrigin],
-    streams: TileTensor[dtype, StreamsLayoutType, ImmutAnyOrigin],
-    y: TileTensor[dtype, YLayoutType, ImmutAnyOrigin],
+    streams: TileTensor[dtype, StreamsLayoutType, ImmAnyOrigin],
+    y: TileTensor[dtype, YLayoutType, ImmAnyOrigin],
     post: SIMD[.float32, hc_mult],
     comb: SIMD[.float32, hc_mult * hc_mult],
     row: Int,
@@ -1817,10 +1817,10 @@ def mhc_post_kernel[
     non_temporal: Bool,
 ](
     output: TileTensor[mut=True, dtype, OutLayoutType, MutAnyOrigin],
-    streams: TileTensor[dtype, StreamsLayoutType, ImmutAnyOrigin],
-    y: TileTensor[dtype, YLayoutType, ImmutAnyOrigin],
-    post: TileTensor[.float32, PostLayoutType, ImmutAnyOrigin],
-    comb: TileTensor[.float32, CombLayoutType, ImmutAnyOrigin],
+    streams: TileTensor[dtype, StreamsLayoutType, ImmAnyOrigin],
+    y: TileTensor[dtype, YLayoutType, ImmAnyOrigin],
+    post: TileTensor[.float32, PostLayoutType, ImmAnyOrigin],
+    comb: TileTensor[.float32, CombLayoutType, ImmAnyOrigin],
 ):
     """Writes one token's slice of the mHC streams back.
 

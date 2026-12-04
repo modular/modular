@@ -76,8 +76,8 @@ comptime tile_b_layout = row_major[TILE_K, TILE_N]()
 
 
 def tiled_matmul_kernel(
-    matrix_a: TileTensor[float_dtype, type_of(matrix_a_layout), ImmutAnyOrigin],
-    matrix_b: TileTensor[float_dtype, type_of(matrix_b_layout), ImmutAnyOrigin],
+    matrix_a: TileTensor[float_dtype, type_of(matrix_a_layout), ImmAnyOrigin],
+    matrix_b: TileTensor[float_dtype, type_of(matrix_b_layout), ImmAnyOrigin],
     matrix_c: TileTensor[float_dtype, type_of(matrix_c_layout), MutAnyOrigin],
 ):
     # Thread and block indices
@@ -95,11 +95,11 @@ def tiled_matmul_kernel(
     var tile_col_start = block_x * TILE_N
 
     # Allocate shared memory tiles for fast on-chip access
-    var tile_a_shared = stack_allocation[float_dtype, address_space=.SHARED](
+    var tile_a_shared = stack_allocation[float_dtype, address_space=.shared](
         tile_a_layout
     )
 
-    var tile_b_shared = stack_allocation[float_dtype, address_space=.SHARED](
+    var tile_b_shared = stack_allocation[float_dtype, address_space=.shared](
         tile_b_layout
     )
 

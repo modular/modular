@@ -27,7 +27,9 @@ from max.graph import (
 from max.graph.ops import avg_pool2d
 from max.nn.legacy.layer import Module, Shardable
 from max.nn.legacy.linear import Linear
-from max.pipelines.architectures.gemma3.layers.rms_norm import Gemma3RMSNorm
+from max.pipelines.architectures.gemma_common.layers.rms_norm import (
+    Gemma3RMSNorm,
+)
 
 from ..model_config import Gemma3ForConditionalGenerationConfig
 

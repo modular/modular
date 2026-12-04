@@ -1134,7 +1134,7 @@ def test_mixedkw_only[a: Int](arg: HasMultipleOnlyParam[1, a]):
 def int_fn(arg: Int) -> Int: return arg+1
 struct HasDependent[x: Int, y: Int = int_fn(x)](Movable where False): pass
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(2) {{function declared here}}
 def test_dependent[a: Int](arg: HasDependent[a], arg2: HasDependent[a, 4]):
   # expected-error @+1 {{invalid call to 'test_dependent': value passed to 'arg' cannot be converted from 'HasDependent[a]' to 'HasDependent[Int(42)]'}}
   test_dependent[42](arg, arg2)
@@ -1287,6 +1287,15 @@ def test_comptime_materialize():
   # expected-error @below {{cannot materialize compile-time value of type 'Pointer[UInt8, ComptimeOrigin]' to a runtime value}}
   # expected-note @below {{the type contains an origin referring to a compile-time value}}
   var use_bad = bad
+
+comptime comptime_list: List[Int] = [10, 20, 30]
+
+# MOCO-5061 - An interior origin of comptime memory is comptime memory.
+def test_comptime_materialize_interior():
+  comptime span = comptime_list[0:2]
+  # expected-error @below {{cannot materialize compile-time value of type 'Span[Int, origin_of(ComptimeOrigin["element"])]' to a runtime value}}
+  # expected-note @below {{the type contains an origin referring to a compile-time value}}
+  var use_span = span
 
 struct BoolParam[value: Bool](Movable where False):
   pass

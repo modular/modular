@@ -86,11 +86,11 @@ def multicast_tma_wgmma_kernel[
     comptime assert c.rank == c.flat_rank == 2
     comptime assert type_of(c).LayoutType.shape_known
     var a_smem_tile = stack_allocation[
-        dtype=a_type, address_space=.SHARED, alignment=128
+        dtype=a_type, address_space=.shared, alignment=128
     ](a_smem_layout)
 
     var b_smem_tile = stack_allocation[
-        dtype=b_type, address_space=.SHARED, alignment=128
+        dtype=b_type, address_space=.shared, alignment=128
     ](b_smem_layout)
 
     comptime accum_type = get_accum_type[a_type]()
@@ -120,7 +120,7 @@ def multicast_tma_wgmma_kernel[
 
     comptime c_frag_size = wgmma_shape[0] * wgmma_shape[1] // 128
     var c_reg_tile = stack_allocation[
-        dtype=accum_type, address_space=.LOCAL, alignment=16
+        dtype=accum_type, address_space=.local, alignment=16
     ](row_major[num_m_mmas * num_n_mmas, c_frag_size]())
 
     _ = c_reg_tile.fill(0.0)
@@ -138,7 +138,7 @@ def multicast_tma_wgmma_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     if thread_idx.x == 0:

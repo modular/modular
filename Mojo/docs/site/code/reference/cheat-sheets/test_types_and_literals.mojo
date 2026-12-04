@@ -53,10 +53,10 @@ def test_float_to_int_truncates() raises:
 
 
 def test_bounds() raises:
-    assert_equal(UInt8.MAX, UInt8(255))
-    assert_equal(Int8.MIN, Int8(-128))
-    assert_equal(Float32.MAX, inf[DType.float32]())  # MAX is inf for floats
-    assert_true(Float32.MAX_FINITE < Float32.MAX)
+    assert_equal(UInt8.max, UInt8(255))
+    assert_equal(Int8.min, Int8(-128))
+    assert_equal(Float32.max, inf[DType.float32]())  # max is inf for floats
+    assert_true(Float32.max_finite < Float32.max)
     var n = nan[DType.float64]()
     assert_false(n == n)  # nan never equals itself
 
@@ -208,9 +208,9 @@ def test_optionals() raises:
     var bar: Optional[Int] = 42
     assert_equal(foo.or_else(0), 0)  # default fallback
     assert_equal(bar.or_else(0), 42)
-    if case .Some(_) = foo:  # check then access
+    if case .some(_) = foo:  # check then access
         raise Error("foo should be empty")
-    if case .Some(value) = bar:
+    if case .some(value) = bar:
         assert_equal(value, 42)
     else:
         raise Error("bar should hold a value")

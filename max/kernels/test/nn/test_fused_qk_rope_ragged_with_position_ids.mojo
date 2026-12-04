@@ -201,10 +201,10 @@ def test_fused_qk_rope[
         position_ids_input_buffer, position_ids_layout
     )
     var position_ids = TileTensor[
-        .uint32, type_of(position_ids_static).LayoutType, ImmutAnyOrigin
+        .uint32, type_of(position_ids_static).LayoutType, ImmAnyOrigin
     ](
         position_ids_static._storage.as_imm().unsafe_origin_cast[
-            ImmutAnyOrigin
+            ImmAnyOrigin
         ](),
         position_ids_static.layout,
     ).make_dynamic[

@@ -56,23 +56,24 @@ def legacy_nested_origins_read_only(x: Int):
     pass
 
 
-@__nested_origins_read_only
-def checked_nested_origins_read_only(x: Int):
+@__unsafe_nested_origins_read_none
+def nested_origins_read_none(x: Int):
     pass
 
 
-# expected-note @below {{function declared here}}
-def requires_checked_nested_origins_read_only(
-    f: def(Int) thin __accesses("__nested_origins_read_only"),
+# expected-note @below @times(2) {{function declared here}}
+def requires_nested_origins_read_none(
+    f: def(Int) thin __accesses("__unsafe_nested_origins_read_none"),
 ):
     pass
 
 
-def test_checked_nested_origins_read_only_conversion():
-    # expected-error @below {{function may mutate nested origins}}
-    requires_checked_nested_origins_read_only(may_mutate_nested_origins)
-    requires_checked_nested_origins_read_only(legacy_nested_origins_read_only)
-    requires_checked_nested_origins_read_only(checked_nested_origins_read_only)
+def test_nested_origins_read_none_conversion():
+    # expected-error @below {{function may access nested origins}}
+    requires_nested_origins_read_none(may_mutate_nested_origins)
+    # expected-error @below {{function may access nested origins}}
+    requires_nested_origins_read_none(legacy_nested_origins_read_only)
+    requires_nested_origins_read_none(nested_origins_read_none)
 
 
 struct AccessSubtypePoint:
@@ -171,11 +172,6 @@ comptime redundant_expected_access: def(
 # nested origins to refine.
 struct NoNestedOrigins:
     # expected-warning @below {{nested-origins read-only decorator has no effect because this method has no nested origins; remove the decorator}}
-    @__nested_origins_read_only
-    def example1(self):
-        pass
-
-    # expected-warning @below {{nested-origins read-only decorator has no effect because this method has no nested origins; remove the decorator}}
     @__unsafe_nested_origins_read_only
     def example2(self):
         pass
@@ -185,20 +181,25 @@ struct NoNestedOrigins:
     def example3[o: Origin](ref self, ref [o] arg: Int):
         pass
 
+    # expected-warning @below {{nested-origins no-access decorator has no effect because this method has no nested origins; remove the decorator}}
+    @__unsafe_nested_origins_read_none
+    def example_none(self):
+        pass
+
     # No warning, there is a nested origin in the pointer.
     @__unsafe_nested_origins_read_only
     def example4[o: Origin](ref self, arg: Pointer[Int, o]):
         pass
 
     # No warning, `T` may have trait methods that mutate nested origins.
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def example5[T: AnyType](self, arg: T):
         pass
 
 
 struct GenericNoNestedOrigins[T: AnyType]:
     # No warning, `T` may have trait methods that mutate nested origins.
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def example(self, arg: Self.T):
         pass
 
@@ -214,25 +215,6 @@ trait NestedOriginsReadOnlyRequirement:
 # expected-error @below {{'MissingNestedOriginsReadOnly[origin]' does not implement all requirements for 'NestedOriginsReadOnlyRequirement'}}
 struct MissingNestedOriginsReadOnly[origin: Origin](
     NestedOriginsReadOnlyRequirement
-):
-    var ptr: Pointer[Int, Self.origin]
-
-    # expected-note @below {{candidate declared here with type}}
-    def read(self) -> Int:
-        return 0
-
-
-# expected-note @below {{trait 'CheckedNestedOriginsReadOnlyRequirement' declared here}}
-trait CheckedNestedOriginsReadOnlyRequirement:
-    @__nested_origins_read_only
-    # expected-note @below {{no 'read' candidates have type 'def(self: MissingCheckedNestedOriginsReadOnly[origin]) thin -> Int __accesses("__nested_origins_read_only")'}}
-    def read(self) -> Int:
-        ...
-
-
-# expected-error @below {{'MissingCheckedNestedOriginsReadOnly[origin]' does not implement all requirements for 'CheckedNestedOriginsReadOnlyRequirement'}}
-struct MissingCheckedNestedOriginsReadOnly[origin: Origin](
-    CheckedNestedOriginsReadOnlyRequirement
 ):
     var ptr: Pointer[Int, Self.origin]
 
@@ -300,7 +282,7 @@ def overlapping_field_accesses(mut point: RefinedAccessErrorPoint) __accesses(im
     pass
 
 
-# expected-error @below {{access origin must be a name or field path}}
+# expected-error @below {{access origin must be a name, field, or element path}}
 def computed_access(mut x: Int) __accesses(imm String(x)):
     pass
 
@@ -413,7 +395,7 @@ struct issue3_DeviceFunction[*ArgTypes: TrivialRegisterPassable]:
     pass
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def issue3_compile[
     ArgTypes: TypeList[Trait=TrivialRegisterPassable, ...],
     //,

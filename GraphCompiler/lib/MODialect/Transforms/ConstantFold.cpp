@@ -220,11 +220,8 @@ static bool isMaybeConstantFoldable(Operation *op) {
       isa_and_nonnull<MO::MODialect, MOGG::MOGGDialect>(op->getDialect());
 
   bool isSupportedMOOrMOGG =
-      isMOOrMOGG &&
-      // TODO (#29484): Graphs with mo.list outputs can't be lowered to
-      // MGP.
-      llvm::all_of(op->getResultTypes(), [](Type ty) {
-        return isa<MO::TensorType, MOSH::ShapeType, MO::ListType>(ty);
+      isMOOrMOGG && llvm::all_of(op->getResultTypes(), [](Type ty) {
+        return isa<MO::TensorType, MOSH::ShapeType>(ty);
       });
 
   bool isNonMOOrMOGGParamOp =
@@ -578,10 +575,11 @@ static SubgraphsInfo cloneSubgraphs(OpBuilder builder, GraphOp orig,
     }
   }
 
-  SmallVector<Operation *, 8> opsSorted;
+  // Subgraphs can share a constant.
+  llvm::SetVector<Operation *> uniqueOps;
   for (const Subgraph &subgraph : subgraphs)
-    for (auto op : subgraph.ops)
-      opsSorted.push_back(op);
+    uniqueOps.insert(subgraph.ops.begin(), subgraph.ops.end());
+  SmallVector<Operation *, 8> opsSorted(uniqueOps.begin(), uniqueOps.end());
   // Param sorting alone doesn't keep definitions before uses.
   MLIRContext *ctx = module.getContext();
   Location loc = module.getLoc();
@@ -753,11 +751,11 @@ private:
 
 ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
   // Seed the sub-module with the parent's kernel decls so the sub-pipeline
-  // skips re-importing the `kernels` / `primitives` packages. A standalone
-  // `mo-opt` run has no decls, so the sub-pipeline imports them itself.
-  bool parentHasDecls =
-      (*getOperation()).hasAttr(MOGG::kOpaqueTypeMappingAttrName);
-  if (parentHasDecls)
+  // skips re-importing the kernel packages. A parent that no import seeded
+  // has none to give, so the sub-pipeline imports them itself.
+  bool seedFromParent =
+      getOperation()->hasAttr(MOGG::kKernelDeclsSeededAttrName);
+  if (seedFromParent)
     MOGG::copyKernelDecls(getOperation(), module);
 
   mlir::PassManager pm = mlir::PassManager::on<ModuleOp>(
@@ -767,8 +765,8 @@ ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
     moOpts.cacheDir = cacheDir.value();
   if (kernelLibraryPaths)
     moOpts.kernelLibraryPaths = kernelLibraryPaths.value();
-  // `copyKernelDecls` already provided the decls and opaque-type mapping.
-  moOpts.kernelDeclsPrePopulated = parentHasDecls;
+  // `copyKernelDecls` already provided the decls.
+  moOpts.kernelDeclsPrePopulated = seedFromParent;
   // Avoid infinite recursion.
   moOpts.constantFold = false;
   // Reduce Memory overhead by not fusing compiled-regions primitives.

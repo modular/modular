@@ -51,7 +51,7 @@ comptime ROW_ALL_NAN = 3
 
 
 def poison_lds_kernel[nbytes: Int]():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var p_storage = Array[Int64, nbytes // 8](uninitialized=True)
     var p = p_storage.unsafe_ptr()
     for i in range(thread_idx.x, nbytes // 8, BLOCK):

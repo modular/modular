@@ -144,7 +144,7 @@ def global_perf_counter_ns() -> UInt64:
         The current time in ns.
     """
 
-    comptime if case .Some(_read) = CurrentPlugin.global_perf_counter_ns_fn:
+    comptime if case .some(_read) = CurrentPlugin.global_perf_counter_ns_fn:
         return _read()
     elif is_gpu():
         CompilationTarget.unsupported_target_error[
@@ -238,7 +238,7 @@ def sleep(sec: Float64):
     if sec <= 0.0:
         return
 
-    comptime if case .Some(_sleep) = CurrentPlugin.sleep_fn:
+    comptime if case .some(_sleep) = CurrentPlugin.sleep_fn:
         _sleep(sec)
         return
     elif is_gpu():

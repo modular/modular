@@ -17,10 +17,8 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.collections.optional import Optional
-from std.memory import unsafe_stack_allocation
 from std.reflection import SourceLocation
-from std.sys import size_of
-from ..info import _device_type_encoder_target
+from std.sys import size_of, CompilationTarget
 
 from .device_context import (
     _checked_call,
@@ -58,7 +56,9 @@ struct MetalEnqueueFunctionArgs[
     var num_buffers: Int32
 
 
-struct MetalDeviceTypeEncoder(DeviceTypeEncoder):
+struct MetalDeviceTypeEncoder[encoder_target: CompilationTarget](
+    DeviceTypeEncoder
+):
     """Provides a Metal specific implementation of the `DeviceTypeEncoder`
     trait."""
 
@@ -68,7 +68,7 @@ struct MetalDeviceTypeEncoder(DeviceTypeEncoder):
         """Initializes the encoder with an empty buffer list."""
         self._buffers = []
 
-    comptime _raw_mlir_target = _device_type_encoder_target()
+    comptime _raw_mlir_target = Self.encoder_target._mlir_value
 
     def encode_device_ptr[
         DevicePointerType: DevicePointerLike
@@ -163,9 +163,10 @@ def call_with_pack_metal[
         Int32(0),
     )
 
-    var metal_args_addrs = unsafe_stack_allocation[
-        1, ImmOpaquePointer[origin_of(metal_args)]
-    ]()
+    var metal_args_addrs_storage = Array[
+        ImmOpaquePointer[origin_of(metal_args)], 1
+    ](uninitialized=True)
+    var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
     metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](
@@ -260,7 +261,7 @@ def call_with_pack_checked_metal[
     # The device type encoder is passed into
     # `DevicePassable._to_device_type()` to enable target specific encoding
     # of device types.
-    var device_type_encoder = MetalDeviceTypeEncoder()
+    var device_type_encoder = MetalDeviceTypeEncoder[device_context.target]()
 
     comptime for i in range(num_passed_args):
         # If the arg offset is negative then the corresponding declared
@@ -286,7 +287,7 @@ def call_with_pack_checked_metal[
 
         var arg_size = size_of[
             actual_arg_type.device_type,
-            target=device_type_encoder.target(),
+            target=device_context.target,
         ]()
         dense_args.addrs.unsafe_get(
             translated_arg_idx
@@ -328,9 +329,10 @@ def call_with_pack_checked_metal[
         Int32(len(device_type_encoder._buffers)),
     )
 
-    var metal_args_addrs = unsafe_stack_allocation[
-        1, ImmOpaquePointer[origin_of(metal_args)]
-    ]()
+    var metal_args_addrs_storage = Array[
+        ImmOpaquePointer[origin_of(metal_args)], 1
+    ](uninitialized=True)
+    var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
     metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](

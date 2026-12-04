@@ -23,6 +23,7 @@ modular_py_test(
             "test_dim_substitute.py",
             "test_eager_cold_start_policy.py",
             "test_executor.py",
+            "test_experimental_shim.py",
             "test_flashinfer_cubin.py",
             "test_interpreter.py",
             "test_interpreter_ops.py",
@@ -335,6 +336,29 @@ modular_py_test(
     ],
 )
 
+modular_py_test(
+    name = "test_experimental_shim",
+    size = "small",
+    srcs = ["test_experimental_shim.py"],
+    # The test imports every replacement path dynamically, so no source names
+    # these modules. max.experimental.torch imports torch itself.
+    ignore_extra_deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/nn",
+        "//max/python/max/tensor/testing",
+        requirement("torch"),
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/experimental",
+        "//max/python/max/experimental/cascade",
+        "//max/python/max/experimental/torch",
+        "//max/python/max/nn",
+        "//max/python/max/tensor/testing",
+        requirement("torch"),
+    ],
+)
+
 # Keep this suite fast and broadly runnable. New CPU-safe tests with no special
 # local prerequisites should prefer to join this target.
 test_suite(
@@ -349,6 +373,7 @@ test_suite(
         ":test_mojo_runtime_foreign_thread",
         "//max/tests/tests/benchmark:tests",
         "//max/tests/tests/driver:tests",
+        "//max/tests/tests/engine:test_session_initialization",
         "//max/tests/tests/graph:multi_version_tests",
         "//max/tests/tests/graph:tests",
         "//max/tests/tests/mojo-importer",

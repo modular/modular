@@ -23,13 +23,30 @@ Graph groups
    ConvStates
    DecoderOutputs
    EPLBProfile
-   EPPayload
-   GraphGroup
    HiddenStates
+   ItemPositions
    Logits
    LogitsName
    MRoPEPositions
    RaggedBatch
    SparseIndices
+   StaticBuffers
    TPSignals
+   VisionEmbeddings
+   VisionHostMax
    VisionMerge
+   VisionRowIndex
+   VisionRows
+   VisionSegments
+   VisionSelfIndex
+
+Functions
+---------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   group_fields
+   vision_outputs

@@ -500,6 +500,10 @@ def LIT_StructDeclOp : LITOp<"struct.decl", [
     OptionalAttr<SourceNameAttr>:$sourceName,
     // Explicit minimum alignment specified via @align(N) decorator.
     OptionalAttr<AttrOfType<Index>>:$minAlignment,
+    // Set if the struct is a "transparent wrapper"; that it presents
+    // itself as its single field for ABI purposes. The struct has one field,
+    // and will be replaced by that field during lowering.
+    UnitAttr:$transparentWrapper,
     EnumProp<LIT_TypeConvention>:$convention,
     // Present when the struct has a conditional RegisterPassable conformance.
     // Stores the ConstraintAttr whose proposition governs whether the struct
@@ -2036,7 +2040,7 @@ def LIT_RefStructGEROp : LITOp<"ref.struct.ger", [Pure,
   let hasVerifier = 1;
   let hasCanonicalizer = 1;
 
-  let extraClassDeclaration = [{
+let extraClassDeclaration = [{
     /// Return true if this operation uses field name access.
     bool usesFieldAccess() { return getField().has_value(); }
 

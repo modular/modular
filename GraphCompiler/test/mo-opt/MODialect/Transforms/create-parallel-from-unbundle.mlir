@@ -224,7 +224,7 @@ mo.graph @reject_shared_binary_consumer(
 // ============================================================================
 // Rejection: a consumer with a shared outer host scalar (would require
 // capturing an outer SSA value into the body).  Per-launch
-// `mo.reduce.layer_norm` ops share `%eps`, so the `all_equal` check in
+// `mo.composite.reduce.layer_norm` ops share `%eps`, so the `all_equal` check in
 // planInputs fires.
 // ============================================================================
 
@@ -270,13 +270,13 @@ mo.graph @reject_shared_outer_scalar(
   // CHECK: mo.parallel
   // CHECK:   mo.bundled.allreduce.sum
   // CHECK-NOT: mo.parallel
-  // CHECK: mo.reduce.layer_norm
-  // CHECK: mo.reduce.layer_norm
-  %n0 = mo.reduce.layer_norm(%u#0, %gamma0, %beta0, %eps)
+  // CHECK: mo.composite.reduce.layer_norm
+  // CHECK: mo.composite.reduce.layer_norm
+  %n0 = mo.composite.reduce.layer_norm(%u#0, %gamma0, %beta0, %eps)
       : (!mo.tensor<[3], f32, gpu:0>, !mo.tensor<[3], f32, gpu:0>,
          !mo.tensor<[3], f32, gpu:0>, !mo.tensor<[], f32>)
      -> !mo.tensor<[3], f32, gpu:0>
-  %n1 = mo.reduce.layer_norm(%u#1, %gamma1, %beta1, %eps)
+  %n1 = mo.composite.reduce.layer_norm(%u#1, %gamma1, %beta1, %eps)
       : (!mo.tensor<[3], f32, gpu:1>, !mo.tensor<[3], f32, gpu:1>,
          !mo.tensor<[3], f32, gpu:1>, !mo.tensor<[], f32>)
      -> !mo.tensor<[3], f32, gpu:1>

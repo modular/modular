@@ -243,14 +243,14 @@ struct SweepGroup(Copyable, Movable):
 def device_budget(ctx: DeviceContext, fraction: Float64 = 0.9) -> Int:
     """Returns `fraction` of the device's free memory, in bytes.
 
-    Returns `Int.MAX` where the device cannot report free memory, which
+    Returns `Int.max` where the device cannot report free memory, which
     leaves the sweep in one group.
     """
     try:
         var free = ctx.get_memory_info()[0]
         return Int(Float64(Int(free)) * fraction)
     except:
-        return Int.MAX
+        return Int.max
 
 
 def plan_groups[
@@ -260,7 +260,7 @@ def plan_groups[
     configs: List[Config],
     require: RequireFn,
     bytes: BytesFn,
-    budget: Int = Int.MAX,
+    budget: Int = Int.max,
 ) raises -> List[SweepGroup]:
     """Partitions `configs` into groups whose fixtures fit in `budget` bytes.
 

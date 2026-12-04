@@ -18,6 +18,9 @@ monorepo. If you're working in the open source repository, you'll need to adjust
 some of the commands, so you should read this first to understand the Bazel
 flags, Bazel aliases, and example commands.
 
+- [Compiler style guide](../contributing/compiler/code-style.md): Rules that
+compiler PRs must follow, covering code, comments, PR stacks, and tests.
+
 - [Compiler testing](./testing.md): Test tools, `FileCheck` conventions, and
 guidelines for writing compiler tests. Every bug fix needs a test.
 

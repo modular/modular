@@ -41,6 +41,8 @@
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S20 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S21 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S22 < %t.mlir
+# RUN: FileCheck %s --enable-var-scope --check-prefixes=S23 < %t.mlir
+# RUN: FileCheck %s --enable-var-scope --check-prefixes=S24 < %t.mlir
 # COM: Verify generated storage-struct structure. The closure's signature lives
 # COM: in the bindings of the one parametric closure trait, not in a
 # COM: per-signature trait, and no bridging wrapper is emitted.
@@ -626,3 +628,30 @@ def s22_ref_result():
         # S22: %[[REF:.+]] = lit.call tail @{{.*}}::@"get()`"
         # S22-NEXT: lit.return %[[REF]] : !lit.ref<!lit.struct<#List
         return x
+
+
+# COM: A capture that is `Copyable` but not `ImplicitlyCopyable` makes the
+# COM: storage `Copyable` only, so it still satisfies a `Copyable` bound.
+# S23: lit.struct.decl @"closure$s23_copyable_only{{.*}}::count::__storage"(trait<@"##__mojo_closure__##"<{{.*}}>, @{{[^,]*}}::@AnyType, @{{[^,]*}}::@Copyable, @{{[^,]*}}::@Deinitable, @{{[^,]*}}::@Movable>)
+@fieldwise_init
+struct S23CopyOnly(Copyable):
+    var x: Int
+
+
+def s23_copyable_only(var c: S23CopyOnly):
+    def count() {var^} -> Int:
+        return c.x
+
+    s19_takeIt(count)
+
+
+# COM: The storage's `Copyable` conformance has a `copy()` witness that forwards
+# COM: to the trait's default body, as a struct's does.
+# S24: lit.struct.decl @"closure$s24_copy_witness{{.*}}::addX::__storage"
+# S24: kgen.conformance @{{.*}}::@Copyable {
+# S24: kgen.witness "copy($0)" : {{.*}} = @{{.*}}::@"copy$closure({{.*}}::addX::__storage)Copyable"
+def s24_copy_witness(x: Int):
+    def addX(y: Int) {var x} -> Int:
+        return x + y
+
+    s19_takeIt(addX)

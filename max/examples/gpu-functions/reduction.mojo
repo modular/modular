@@ -30,7 +30,6 @@ from max.gpu.sync import barrier
 from max.gpu.primitives import warp
 from max.gpu.globals import WARP_SIZE
 from max.gpu.host import DeviceContext, DeviceBuffer
-from std.memory import unsafe_stack_allocation
 from std.testing import assert_equal
 from max.benchmark import bencher_iter_custom
 
@@ -45,14 +44,12 @@ comptime dtype = DType.int32
 
 def sum_kernel[
     size: Int, batch_size: Int
-](output: Pointer[Int32, MutAnyOrigin], a: Pointer[Int32, ImmutAnyOrigin],):
+](output: Pointer[Int32, MutAnyOrigin], a: Pointer[Int32, ImmAnyOrigin],):
     """Efficient reduction of the vector a."""
     comptime KERNEL_TPB: Int = 512
-    var sums = unsafe_stack_allocation[
-        KERNEL_TPB,
-        Scalar[dtype],
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var sums_storage = Array[Scalar[dtype], KERNEL_TPB](uninitialized=True)
+    var sums = sums_storage.unsafe_ptr()
 
     var global_tid = block_idx.x * block_dim.x + thread_idx.x
     var tid = thread_idx.x
@@ -92,7 +89,7 @@ struct SumKernelBenchmarkParams:
     var out_ptr: Pointer[Int32, MutAnyOrigin]
 
     @__allow_legacy_any_origin_fields
-    var a_ptr: Pointer[Int32, ImmutAnyOrigin]
+    var a_ptr: Pointer[Int32, ImmAnyOrigin]
 
     def __init__(
         out self,

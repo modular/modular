@@ -273,7 +273,7 @@ struct Conv3dDepthUmma[
         Self._checks()
         comptime assert output_type == Self.act_type
         var smem = external_memory[
-            UInt8, address_space=.SHARED, alignment=1024
+            UInt8, address_space=.shared, alignment=1024
         ]()
         var sa = smem.unsafe_offset(Self.A_OFF).unsafe_bitcast[
             Scalar[Self.act_type]
@@ -340,8 +340,8 @@ struct Conv3dDepthUmma[
     @always_inline
     def _filter_load(
         filt_desc: TMADescriptor,
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         cty: Int,
     ):
         """Loads each channel block's `taps` filter boxes, once per pass."""
@@ -370,8 +370,8 @@ struct Conv3dDepthUmma[
     @always_inline
     def _act_load(
         act_desc: TMADescriptor,
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         cta: Int,
         ncta: Int,
     ):
@@ -408,10 +408,10 @@ struct Conv3dDepthUmma[
     @staticmethod
     @always_inline
     def _mma(
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
     ):
         """Allocates TMEM, issues every UMMA of every pass, and frees TMEM.
 
@@ -511,9 +511,9 @@ struct Conv3dDepthUmma[
             output_origin,
             Engine=OutputEngine,
         ],
-        sc: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sc: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
         tid: Int,
         cta: Int,
         ncta: Int,
@@ -687,9 +687,9 @@ def launch_conv3d_depth_umma_packed[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, act_type, address_space=.generic, ...],
     packed: DeviceBuffer[packed_type],
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
@@ -968,7 +968,7 @@ struct Conv3dWindowUmma[
         Self._checks()
         comptime assert output_type == Self.act_type
         var smem = external_memory[
-            UInt8, address_space=.SHARED, alignment=1024
+            UInt8, address_space=.shared, alignment=1024
         ]()
         var sa = smem.unsafe_offset(Self.A_OFF).unsafe_bitcast[
             Scalar[Self.act_type]
@@ -1035,8 +1035,8 @@ struct Conv3dWindowUmma[
     @always_inline
     def _filter_load(
         filt_desc: TMADescriptor,
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         cty: Int,
     ):
         """Loads the 27 filter boxes once; they stay resident."""
@@ -1058,8 +1058,8 @@ struct Conv3dWindowUmma[
     @always_inline
     def _act_load(
         act_desc: TMADescriptor,
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         cta: Int,
         ncta: Int,
     ):
@@ -1095,10 +1095,10 @@ struct Conv3dWindowUmma[
     @staticmethod
     @always_inline
     def _mma(
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
     ):
         """Allocates TMEM, issues nine UMMAs per window (one per in-plane tap,
         each reading the window `qh * WP + qw` rows on), and frees TMEM. The
@@ -1169,9 +1169,9 @@ struct Conv3dWindowUmma[
             output_origin,
             Engine=OutputEngine,
         ],
-        sc: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sc: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
         tid: Int,
         cta: Int,
         ncta: Int,
@@ -1350,9 +1350,9 @@ def launch_conv3d_window_umma_packed[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, act_type, address_space=.generic, ...],
     packed: DeviceBuffer[packed_type],
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
@@ -1470,9 +1470,9 @@ def launch_conv3d_depth_umma[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, act_type, address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
@@ -1547,9 +1547,9 @@ def launch_conv3d_window_umma[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    input: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, act_type, address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,

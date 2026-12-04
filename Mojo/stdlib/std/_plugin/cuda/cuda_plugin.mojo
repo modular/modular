@@ -47,7 +47,9 @@ from .cuda_math import _nvptx_unary_math_fn
 from .cuda_time import _global_perf_counter_ns, _sleep
 
 
-def _print_emit[O: Origin](cstr: CStringSpan[O], file: RawFileDescriptor):
+def _print_emit[
+    origin: Origin
+](cstr: CStringSpan[origin], file: RawFileDescriptor):
     """Writes `print()` output from an NVIDIA kernel through device `printf`.
 
     Device `printf` has a single output stream, so `file` is ignored.
@@ -57,8 +59,8 @@ def _print_emit[O: Origin](cstr: CStringSpan[O], file: RawFileDescriptor):
 
 @inline(.always)
 def _debug_assert_emit[
-    O: Origin
-](message: Pointer[Byte, O], length: Int, loc: SourceLocation):
+    origin: Origin
+](message: Pointer[Byte, origin], length: Int, loc: SourceLocation):
     """Writes a failed `debug_assert` message, with the failing block and
     thread, through device `printf`.
     """
@@ -115,11 +117,11 @@ def _prefetch[
     # spaces, such as shared memory, have no form, and dropping a hint keeps
     # the program correct.
     comptime match address_space:
-        case .GLOBAL:
+        case .global:
             _prefetch_l2["prefetch.global.L2 [$0];", "l,~{memory}"](addr)
-        case .LOCAL:
+        case .local:
             _prefetch_l2["prefetch.local.L2 [$0];", "r,~{memory}"](addr)
-        case .GENERIC:
+        case .generic:
             _prefetch_l2["prefetch.L2 [$0];", "l,~{memory}"](addr)
         case _:
             pass
@@ -168,8 +170,8 @@ struct CUDAPluginHooks[target: CompilationTarget](PluginHooks):
     @staticmethod
     @inline(.always)
     def debug_assert_emit_fn[
-        O: Origin
-    ](message: Pointer[Byte, O], length: Int, loc: SourceLocation):
+        origin: Origin
+    ](message: Pointer[Byte, origin], length: Int, loc: SourceLocation):
         _debug_assert_emit(message, length, loc)
 
     comptime _handles_debug_assert: Bool = True

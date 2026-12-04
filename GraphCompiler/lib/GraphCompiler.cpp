@@ -224,16 +224,13 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
   auto kernelLibraryPaths =
       llvm::to_vector_of<std::string>(opts.kernelLibraryPaths);
 
-  // Skipped when the caller already seeded decls and
-  // `mogg.opaque_type_mapping` via `MOGG::copyKernelDecls`. RewriteOpaqueTypes
-  // still runs so freshly-cloned `!mo.opaque<"simple">` uses get rewritten.
+  // Skipped when the caller already seeded decls via `MOGG::copyKernelDecls`.
   if (!opts.kernelDeclsPrePopulated) {
     pm.addPass(MOGG::createImportPackages(
         {.mojoPkgPaths = kernelLibraryPaths, .litMlirPaths = {}}));
     pm.addPass(MOGG::createVerifyKernels());
   }
 
-  pm.addPass(MOGG::createRewriteOpaqueTypes());
   pm.addPass(KGEN::createVerifyParameters());
 
   if (opts.debugPrintAllTensors)
@@ -340,7 +337,8 @@ void M::MO::buildMapPipeline(mlir::OpPassManager &pm,
   pm.addNestedPass<GraphOp>(MAP::createReductionLoopInvariantCodeMotion());
   // Map phases may hoist the same row value, and map-rcse needs one copy.
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
-  pm.addNestedPass<GraphOp>(MAP::createReductionCSE());
+  pm.addNestedPass<GraphOp>(
+      MAP::createReductionCommonSubexpressionElimination());
 
   // After fusion settles, give every fused-output epilogue a real store pointer
   // (plus a pre-cast accumulation buffer for mixed-precision accumulation).
@@ -397,6 +395,7 @@ void M::MO::buildMgpPipeline(mlir::OpPassManager &pm,
   pm.addPass(MGP::createSimplifyChainsPass());
   pm.addPass(MGP::createConcatInPlacePass());
   pm.addPass(MGP::createExecInvariantCodeMotionPass());
+  pm.addPass(MGP::createSinkCachedReadsIntoControlFlowPass());
 
   // After ExecInvariantCodeMotion: buffer reuse can block hoisting.
   pm.addPass(MGP::createSimpleBufferReusePass());

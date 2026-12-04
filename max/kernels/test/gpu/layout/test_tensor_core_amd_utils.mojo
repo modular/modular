@@ -106,7 +106,7 @@ def test_store_d[
 ](d: TileTensor[dst_dtype, layout, d_origin]):
     comptime assert type_of(d).LayoutType.all_dims_known
     var mma = TensorCore[dst_dtype, dtype, inst_shape, False]()
-    var src = stack_allocation[dst_dtype, address_space=.LOCAL](
+    var src = stack_allocation[dst_dtype, address_space=.local](
         mma.c_fragment_layout
     ).fill(Scalar[dst_dtype](lane_id()))
     mma.store_d(d, src)

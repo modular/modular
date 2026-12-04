@@ -87,9 +87,16 @@ ErrorOr<MojoValue> EmitMojoState::inferDefaultKernelParamValue(
     else if (auto intAttr = dyn_cast<IntegerAttr>(customParam))
       // getInt() asserts signless or index; this may be signed (e.g. si32).
       return intAttr.getValue().getSExtValue();
-    else if (auto elems = dyn_cast<ElementsAttr>(customParam);
-             elems && elems.getShapedType().getRank() == 0 &&
-             isa<FloatType>(elems.getElementType())) {
+    else if (auto floatAttr = dyn_cast<FloatAttr>(customParam)) {
+      // The `APFloat` constructor of `MojoValue` asserts on inf and nan,
+      // which have no Mojo float-literal spelling.
+      if (!floatAttr.getValue().isFinite())
+        return Error(
+            llvm::formatv("Float param `{}` has no Mojo literal", paramName));
+      return MojoValue(floatAttr.getValue());
+    } else if (auto elems = dyn_cast<ElementsAttr>(customParam);
+               elems && elems.getShapedType().getRank() == 0 &&
+               isa<FloatType>(elems.getElementType())) {
       // A float scalar param is a rank-0 elements attribute (see
       // MO_F32ScalarAttr). `#M.dense_array` only iterates as `Attribute`.
       auto values = elems.tryGetValues<Attribute>();
