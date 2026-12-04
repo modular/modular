@@ -28,6 +28,61 @@ comptime DefaultComptimeHasher = Fnv1a
 """The default hasher for compile-time hashing."""
 
 
+struct DefaultHashBuilder[H: Hasher & Defaultable & Deinitable](
+    Defaultable, HasherBuilder, ImplicitlyCopyable
+):
+    """HasherBuilder that simply default constructs a hasher.
+
+    Parameters:
+        H: The hasher to construct.
+    """
+
+    comptime Hasher = Self.H
+    """Type of the produced Hasher."""
+
+    def build_hasher(self) -> Self.Hasher:
+        """Produce the hasher by default initialization.
+
+        Returns:
+            A new defaulted hasher.
+        """
+        return Self.H()
+
+
+trait HasherBuilder:
+    """Type that can be converted into a hasher.
+
+    Typically used to store initialization state for a hasher.
+    """
+
+    comptime Hasher: Hasher & Deinitable
+    """Type of the produced hasher."""
+
+    def build_hasher(self) -> Self.Hasher:
+        """Construct the hasher.
+
+        Returns:
+            The hasher.
+        """
+        ...
+
+    def hash[T: Hashable](self, hashable: T) -> UInt64:
+        """Hash a value using a newly constructed hasher.
+
+        Parameters:
+            T: Type of hashable.
+
+        Args:
+            hashable: The type to hash.
+
+        Returns:
+            The hash.
+        """
+        var hasher = self.build_hasher()
+        hashable.__hash__(hasher)
+        return hasher.finish()
+
+
 @doc_hidden
 @deprecated(use=DefaultHasher)
 comptime default_hasher = DefaultHasher

@@ -375,6 +375,13 @@ This version is still a work in progress.
   - `std.python.bindings`: `MOJO_PYTHON_TYPE_OBJECTS` is now
     `MojoPythonTypeObjects`.
 
+- `Dict` and `Set` now take a `HasherBuilder` parameter instead of a `Hasher`.
+  `HasherBuilder` is a new trait used to build `Hashers` from some
+  initialization state. The default for `Dict` and `Set` is
+  `DefaultHashBuilder[default_hasher]`, which is zero sized and zero initializes
+  the hasher. This change will allow randomly seeding the hasher state in the
+  future to avoid DoS attacks.
+
 - The `Optional` and `OptionalReg` cases are now `some` and `none`, following
   the snake_case naming of other stdlib members. This is a breaking change:
   patterns that spell `.Some` or `.None` no longer compile. Update each

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.hash import DefaultComptimeHasher
+from std.hash import DefaultComptimeHasher, DefaultHashBuilder
 from std.math import align_up, ceildiv
 from std.math.uutils import udivmod
 from std.memory import bitcast
@@ -1009,9 +1009,11 @@ def get_shapes_dict(
 
 
 def make_shapes_dict() -> (
-    Dict[Int, Tuple[Int, Int, Int], DefaultComptimeHasher]
+    Dict[Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]]
 ):
-    var dic: Dict[Int, Tuple[Int, Int, Int], DefaultComptimeHasher] = {
+    var dic: Dict[
+        Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]
+    ] = {
         0: (4096, 4096, 4096),
     }
     return dic^

@@ -598,7 +598,7 @@ def bench_dict_init_with_long_keys[file_name: String](mut b: Bencher) raises:
 
     @inline(.always)
     def call_fn() {imm}:
-        var d = Dict[String, Int, DefaultHasher]()
+        var d = Dict[String, Int]()
         for i, key in enumerate(keys):
             d[key] = i
         keep(d._table._ctrl)

@@ -25,9 +25,9 @@ implement `Hashable` can be used as dictionary keys or in sets.
 
 from .hash import Hashable, hash, hash_bytes
 from .hasher import (
+    Hasher,
+    HasherBuilder,
+    DefaultHashBuilder,
     DefaultComptimeHasher,
     DefaultHasher,
-    Hasher,
-    default_comp_time_hasher,
-    default_hasher,
 )
