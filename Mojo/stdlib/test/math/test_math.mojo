@@ -1022,6 +1022,9 @@ def test_lcm() raises:
     assert_equal(lcm(0, 4), 0)
     assert_equal(lcm(5, 33), 165)
     assert_equal(lcm(-34, -56, -32), 3808)
+    assert_equal(lcm(-5), 5)
+    var negative_single = [-5]
+    assert_equal(lcm(Span(negative_single)), 5)
     var il: Array[Int, 5] = [4, 16, 2, 8, 6]
     assert_equal(lcm(Span[Int](il)), 48)
     assert_equal(lcm(345, 623, 364, 84, 93), 346475220)
