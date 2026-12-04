@@ -95,8 +95,9 @@ enum class CaptureConvention : uint8_t;
 class Capture {
 public:
   Capture(CValue value, CaptureConvention kind, StringRef spelling,
-          llvm::SMLoc loc)
-      : value(value), kind(kind), spelling(spelling), loc(loc) {}
+          llvm::SMLoc loc, ASTType declaredType = {})
+      : value(value), kind(kind), spelling(spelling), loc(loc),
+        declaredType(declaredType) {}
   CValue getValue() const { return value; }
   /// The capture list entry, or the first use for an implicit capture.
   llvm::SMLoc getLoc() const { return loc; }
@@ -106,12 +107,15 @@ public:
   CaptureConvention getCaptureConvention() const { return kind; }
   void setCaptureConvention(CaptureConvention convention) { kind = convention; }
 
+  ASTType getDeclaredType() const { return declaredType; }
+
 private:
   CValue value;
   CaptureConvention kind;
   /// Store the name of the capture so we can emit meaningful error messages.
   StringRef spelling;
   llvm::SMLoc loc;
+  ASTType declaredType;
 };
 
 /// This enum indicates how much parsing and type checking has been done on
