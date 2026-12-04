@@ -136,6 +136,26 @@ TEST_F(DriverPluginDeviceTest, HostUnifiedPropertyIsTrue) {
   }
 }
 
+// The shared cases accept a plugin without these optional properties; this
+// backend reports both.
+TEST_F(DriverPluginDeviceTest, ReportsArch) {
+  for (M_driver_device_t device : devices) {
+    char arch[M_DRIVER_DEVICE_PROPERTY_MAX_LEN] = {};
+    ASSERT_SUCCESS(
+        device_property(device, M_DRIVER_DEVICE_PROPERTY_ARCH, &arch));
+    EXPECT_NE(std::strlen(arch), 0u);
+  }
+}
+
+TEST_F(DriverPluginQueueTest, ReportsNativeHandle) {
+  for (M_driver_queue_t queue : queues) {
+    uint64_t handle = 0;
+    ASSERT_SUCCESS(
+        queue_property(queue, M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE, &handle));
+    EXPECT_NE(handle, 0u);
+  }
+}
+
 TEST_F(DriverPluginContextTest, FunctionLoad) {
   for (M_driver_context_t context : contexts) {
     M_driver_runtime_bundle_t library;
@@ -517,6 +537,11 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_TRUE(memory_async_group.present());
   EXPECT_FALSE(occupancy_group.present());
   EXPECT_FALSE(tensor_map_group.present());
+  EXPECT_TRUE(current_context_group.present());
+  EXPECT_FALSE(host_func_group.present());
+  EXPECT_TRUE(completion_flag_group.present());
+  EXPECT_TRUE(completion_flag_reset_group.present());
+  EXPECT_FALSE(completion_flag_address_group.present());
 }
 
 // Requesting more dynamic threadgroup (shared) memory than the device supports
@@ -1484,4 +1509,88 @@ TEST_F(DriverPluginQueueTest, TraceCaptureEndsWithOwnerContext) {
   std::filesystem::remove_all(path);
   ASSERT_SUCCESS(capture.start(contexts[0], path.c_str()));
   EXPECT_SUCCESS(capture.stop(contexts[0]));
+}
+
+TEST_F(DriverPluginDeviceTest, ReportsFlagConditions) {
+  auto conditions = reinterpret_cast<M_driver_flag_conditions_func_ptr_t>(
+      dlsym(soHandle, "M_driver_flag_conditions"));
+  ASSERT_NE(conditions, nullptr);
+  for (M_driver_device_t device : devices) {
+    uint32_t mask = 0;
+    ASSERT_SUCCESS(conditions(device, &mask));
+    EXPECT_EQ(mask, uint32_t{M_DRIVER_FLAG_CONDITION_GEQ});
+  }
+}
+
+// Flag behavior the HAL leaves undefined on other plugins.
+struct DriverMetalPluginFlagTest : DriverPluginQueueTest {
+  void SetUp() override {
+    DriverPluginQueueTest::SetUp();
+    if (this->HasFatalFailure())
+      return;
+    create = reinterpret_cast<M_driver_flag_create_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_create"));
+    destroyFlag = reinterpret_cast<M_driver_flag_destroy_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_destroy"));
+    signal = reinterpret_cast<M_driver_flag_signal_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_signal"));
+    load = reinterpret_cast<M_driver_flag_load_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_load"));
+    wait = reinterpret_cast<M_driver_queue_wait_flag_func_ptr_t>(
+        dlsym(soHandle, "M_driver_queue_wait_flag"));
+    ASSERT_TRUE(create && destroyFlag && signal && load && wait);
+  }
+
+  M_driver_flag_create_func_ptr_t create = nullptr;
+  M_driver_flag_destroy_func_ptr_t destroyFlag = nullptr;
+  M_driver_flag_signal_func_ptr_t signal = nullptr;
+  M_driver_flag_load_func_ptr_t load = nullptr;
+  M_driver_queue_wait_flag_func_ptr_t wait = nullptr;
+};
+
+// An `MTLSharedEvent` cannot decrease, so a lower signal is rejected.
+TEST_F(DriverMetalPluginFlagTest, FlagSignalLowerRejected) {
+  M_driver_flag_t flag = nullptr;
+  ASSERT_SUCCESS(create(contexts[0], &flag));
+  ASSERT_SUCCESS(signal(flag, 5));
+  EXPECT_EQ(signal(flag, 4), M_DRIVER_STATUS_INVALID_ARG);
+  uint64_t value = 0;
+  ASSERT_SUCCESS(load(flag, &value));
+  EXPECT_EQ(value, 5u);
+  EXPECT_SUCCESS(signal(flag, 5));
+  EXPECT_SUCCESS(destroyFlag(contexts[0], flag));
+}
+
+// The queue holds its own reference to the event, so a flag can go before the
+// wait on it drains.
+TEST_F(DriverMetalPluginFlagTest, FlagDestroyWithQueuedWait) {
+  for (int i = 0; i < 100; ++i) {
+    M_driver_flag_t flag = nullptr;
+    ASSERT_SUCCESS(create(contexts[0], &flag));
+    ASSERT_SUCCESS(wait(queues[0], flag, 1, M_DRIVER_FLAG_CONDITION_GEQ));
+    ASSERT_SUCCESS(signal(flag, 1));
+    ASSERT_SUCCESS(destroyFlag(contexts[0], flag));
+    ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  }
+}
+
+// Which allocations the host can reach, which the shared case leaves to the
+// plugin.
+TEST_F(DriverPluginContextTest, HostReachableAllocations) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t pinned = nullptr, device = nullptr;
+    ASSERT_SUCCESS(memory_alloc_pinned(context, 64, &pinned));
+    auto freePinned =
+        llvm::scope_exit([&] { memory_free_pinned(context, pinned); });
+    ASSERT_SUCCESS(memory_alloc_sync(context, 64, &device));
+    auto freeDevice =
+        llvm::scope_exit([&] { memory_free_sync(context, device); });
+    bool reachable = false;
+    ASSERT_SUCCESS(memory_property(
+        pinned, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_TRUE(reachable);
+    ASSERT_SUCCESS(memory_property(
+        device, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_EQ(reachable, true);
+  }
 }

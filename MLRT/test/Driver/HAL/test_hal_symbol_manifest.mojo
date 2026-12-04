@@ -55,7 +55,11 @@ from max._driver.max_license.hal.plugins import (
     HALSymbol,
     HALSymbolGroup,
 )
-from max._driver.max_license.hal.plugins.base import RawPluginBase
+from max._driver.max_license.hal.plugins.base import (
+    RawPluginBase,
+    RawPluginCurrentContext,
+    RawPluginHostFunc,
+)
 
 
 def _requirement(required: Bool) -> StaticString:
@@ -81,6 +85,8 @@ def _bound_entries() -> Set[String]:
     """Returns the entries of `_manifest_entries` for the Mojo bindings."""
     var entries = Set[String]()
     _add_bindings[RawPluginBase](entries)
+    _add_bindings[RawPluginCurrentContext](entries)
+    _add_bindings[RawPluginHostFunc](entries)
     _add_bindings[RawPluginMemoryAsync](entries)
     _add_bindings[RawPluginOccupancy](entries)
     _add_bindings[RawPluginTensorMap](entries)

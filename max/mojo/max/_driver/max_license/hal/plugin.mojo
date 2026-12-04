@@ -38,6 +38,7 @@ from .status import (
     STATUS_SUCCESS,
     STATUS_UNKNOWN_ERROR,
     STATUS_UNKNOWN_PROPERTY_NAME,
+    STATUS_UNKNOWN_SYMBOL,
     HALError,
 )
 
@@ -174,8 +175,19 @@ struct RawDriver(Movable):
                 message=String(t"failed to destroy context: {err.message}"),
             )
 
+    def _current_context(self) raises HALError -> RawPluginCurrentContext:
+        if case .some(group) = self._raw.current_context:
+            return group
+        raise HALError(
+            STATUS_UNKNOWN_SYMBOL,
+            message=String(
+                t"plugin {self._raw.name} does not export the current_context"
+                t" group"
+            ),
+        )
+
     def set_context_current(self, context: ContextHandle) raises HALError:
-        var status = self._raw.base.context_set_current.get()(context)
+        var status = self._current_context().context_set_current.get()(context)
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
             raise HALError(
@@ -187,8 +199,10 @@ struct RawDriver(Movable):
         self, context: ContextHandle
     ) raises HALError -> Int:
         var driver_context = MaybeUninit[Int]()
-        var status = self._raw.base.context_get_current_driver_context.get()(
-            context, OutParam[Int](to=driver_context)
+        var status = (
+            self._current_context().context_get_current_driver_context.get()(
+                context, OutParam[Int](to=driver_context)
+            )
         )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
@@ -203,8 +217,10 @@ struct RawDriver(Movable):
     def set_current_driver_context(
         self, context: ContextHandle, driver_context: Int
     ) raises HALError:
-        var status = self._raw.base.context_set_current_driver_context.get()(
-            context, driver_context
+        var status = (
+            self._current_context().context_set_current_driver_context.get()(
+                context, driver_context
+            )
         )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
@@ -689,6 +705,16 @@ struct RawDriver(Movable):
                 message=String(t"failed to fill memory: {err.message}"),
             )
 
+    def _host_func(self) raises HALError -> RawPluginHostFunc:
+        if case .some(group) = self._raw.host_func:
+            return group
+        raise HALError(
+            STATUS_UNKNOWN_SYMBOL,
+            message=String(
+                t"plugin {self._raw.name} does not export the host_func group"
+            ),
+        )
+
     def queue_launch_host_func[
         origin: MutOrigin
     ](
@@ -699,7 +725,7 @@ struct RawDriver(Movable):
     ) raises HALError:
         """Enqueues a host function callback on the queue (e.g.
         cuLaunchHostFunc)."""
-        var status = self._raw.base.queue_launch_host_func.get()(
+        var status = self._host_func().queue_launch_host_func.get()(
             queue, func, user_data
         )
         if status != STATUS_SUCCESS:

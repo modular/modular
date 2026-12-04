@@ -22,12 +22,14 @@ from std.os import getenv, setenv, unsetenv
 from max._driver import Driver
 from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlag,
-    load_optional,
 )
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
 )
-from max._driver.max_license.hal.plugins import HOST_DRIVER_VERSION
+from max._driver.max_license.hal.plugins import (
+    HOST_DRIVER_VERSION,
+    load_optional,
+)
 from max._driver.max_license.hal.status import (
     STATUS_INCOMPATIBLE,
     STATUS_INCOMPATIBLE_VERSION,

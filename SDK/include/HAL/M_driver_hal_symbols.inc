@@ -63,9 +63,6 @@ M_DRIVER_HAL_SYMBOL(core, device_attribute)
 M_DRIVER_HAL_SYMBOL(core, device_property)
 M_DRIVER_HAL_SYMBOL(core, context_create)
 M_DRIVER_HAL_SYMBOL(core, context_destroy)
-M_DRIVER_HAL_SYMBOL(core, context_set_current)
-M_DRIVER_HAL_SYMBOL(core, context_get_current_driver_context)
-M_DRIVER_HAL_SYMBOL(core, context_set_current_driver_context)
 M_DRIVER_HAL_SYMBOL(core, context_memory_info)
 M_DRIVER_HAL_SYMBOL(core, memory_alloc_pinned)
 M_DRIVER_HAL_SYMBOL(core, memory_alloc_sync)
@@ -83,7 +80,6 @@ M_DRIVER_HAL_SYMBOL(core, queue_copy_inter_device)
 M_DRIVER_HAL_SYMBOL(core, copy_to_device_sync)
 M_DRIVER_HAL_SYMBOL(core, copy_from_device_sync)
 M_DRIVER_HAL_SYMBOL(core, copy_intra_device_sync)
-M_DRIVER_HAL_SYMBOL(core, queue_launch_host_func)
 M_DRIVER_HAL_SYMBOL(core, copy_inter_device_sync)
 M_DRIVER_HAL_SYMBOL(core, set_memory_sync)
 M_DRIVER_HAL_SYMBOL(core, fill_sync)
@@ -105,6 +101,17 @@ M_DRIVER_HAL_SYMBOL(core, function_load)
 M_DRIVER_HAL_SYMBOL(core, function_unload)
 M_DRIVER_HAL_SYMBOL(core, function_property)
 M_DRIVER_HAL_SYMBOL(core, function_set_attribute)
+
+// M_driver_context.h: the calling thread's current context, for vendor
+// libraries that read it.
+M_DRIVER_HAL_GROUP(current_context, 0)
+M_DRIVER_HAL_SYMBOL(current_context, context_set_current)
+M_DRIVER_HAL_SYMBOL(current_context, context_get_current_driver_context)
+M_DRIVER_HAL_SYMBOL(current_context, context_set_current_driver_context)
+
+// M_driver_queue.h: a host function that runs in queue order.
+M_DRIVER_HAL_GROUP(host_func, 0)
+M_DRIVER_HAL_SYMBOL(host_func, queue_launch_host_func)
 
 // M_driver_memory.h: allocation and free ordered on a queue.
 M_DRIVER_HAL_GROUP(memory_async, 0)

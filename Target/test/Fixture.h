@@ -178,11 +178,6 @@ struct DriverPluginTest : ::testing::Test {
     }
     ASSERT_EQ(version.major, M_DRIVER_INTERFACE_VERSION_MAJOR);
     ASSERT_EQ(version.minor, M_DRIVER_INTERFACE_VERSION_MINOR);
-
-    const char *apiStr = nullptr;
-    M_driver_status_t status = property(driver, M_DRIVER_PROPERTY_API, &apiStr);
-    if (status == M_DRIVER_STATUS_SUCCESS && apiStr)
-      api = apiStr;
   }
 
   void TearDown() override {
@@ -228,8 +223,6 @@ struct DriverPluginTest : ::testing::Test {
   HALSymbolGroup group##_group{#group, (required) != 0};
 #include "HAL/M_driver_hal_symbols.inc"
   M_driver_driver_t driver = nullptr;
-
-  llvm::StringRef api;
 
   // Set by the context-level fixtures, whose tests may borrow the shared
   // session.

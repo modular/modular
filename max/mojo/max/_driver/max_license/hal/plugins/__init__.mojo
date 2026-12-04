@@ -10,8 +10,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+from std.builtin.rebind import downcast
 from std.collections import OptionalReg
 from std.collections.string.string_span import get_static_string
+from std.reflection import reflect
 
 from std.ffi import (
     __fn_type_is_cabi,
@@ -39,6 +41,7 @@ from std.memory import (
 from ..status import (
     STATUS_SUCCESS,
     STATUS_BAD_DRIVER,
+    STATUS_INCOMPATIBLE,
     STATUS_INCOMPATIBLE_VERSION,
     STATUS_UNKNOWN_ERROR,
     STATUS_UNKNOWN_PROPERTY_NAME,
@@ -46,7 +49,7 @@ from ..status import (
     HALError,
 )
 
-from .base import RawPluginBase
+from .base import RawPluginBase, RawPluginCurrentContext, RawPluginHostFunc
 
 # ===-----------------------------------------------------------------------===#
 # Shared plugin structs across FFI
@@ -419,6 +422,8 @@ struct RawPlugin(Movable):
     var so_path: String
 
     var base: RawPluginBase
+    var current_context: OptionalReg[RawPluginCurrentContext]
+    var host_func: OptionalReg[RawPluginHostFunc]
 
     def __init__(
         out self, var lib: OwnedDLHandle, *, name: String, so_path: String
@@ -432,6 +437,10 @@ struct RawPlugin(Movable):
             self.base
         ).manifest_required, "the plugin's base group must be required"
         self.base = type_of(self.base)(handle, so_path)
+        self.current_context = load_optional[RawPluginCurrentContext](
+            handle, so_path
+        )
+        self.host_func = load_optional[RawPluginHostFunc](handle, so_path)
 
     def _create_init_driver(mut self) raises HALError -> DriverHandle:
         """Creates the plugin's driver, following the `M_driver_create`
@@ -532,3 +541,76 @@ struct RawPlugin(Movable):
 
 trait RawPluginComponent(Deinitable, HALPluginConstructable, Movable):
     pass
+
+
+def load_optional[
+    T: RawPluginComponent
+](lib: _DLHandle, so_path: StringSpan) raises HALError -> OptionalReg[T]:
+    """Resolves a capability group, or None when `lib` exports none of it.
+
+    Parameters:
+        T: The group.
+
+    Args:
+        lib: The plugin library.
+        so_path: The plugin's path, for error messages.
+
+    Returns:
+        The group, or None.
+
+    Raises:
+        If `lib` exports only part of the group, or loading fails for a
+        reason other than a missing symbol.
+    """
+    comptime if conforms_to(T, HALSymbolGroup):
+        comptime assert not downcast[T, HALSymbolGroup].manifest_required, (
+            "a required symbol group loads with the plugin, not through"
+            " load_optional"
+        )
+    try:
+        return T(lib, so_path)
+    except e:
+        if e.status != STATUS_UNKNOWN_SYMBOL:
+            raise e^
+    comptime if conforms_to(T, HALSymbolGroup):
+        _require_group_absent[downcast[T, HALSymbolGroup]](lib, so_path)
+    return None
+
+
+def _require_group_absent[
+    G: HALSymbolGroup
+](lib: _DLHandle, so_path: StringSpan) raises HALError:
+    """Raises if `lib` exports some symbols of `G`, after the caller found
+    that it does not export all of them.
+
+    A plugin exports all of an optional group or none of it, so part of one is
+    a plugin bug. Treating it as absent would hide the bug as a missing
+    capability.
+    """
+    var exported = String()
+    var missing = String()
+    comptime r = reflect[G]
+    comptime for i in range(r.field_count()):
+        comptime T = r.field_at[i].T
+        comptime assert conforms_to(
+            T, HALSymbol
+        ), "every field of a symbol group binds one symbol"
+        comptime name = downcast[T, HALSymbol].symbol
+        var found = lib.get_symbol[NoneType](
+            cstr_name=get_static_string[name]().as_c_string_span()
+        )
+        if found:
+            exported += ", " if exported else ""
+            exported += name
+        else:
+            missing += ", " if missing else ""
+            missing += name
+    if exported:
+        raise HALError(
+            STATUS_INCOMPATIBLE,
+            message=String(
+                t"plugin .so {so_path} exports {exported} of the"
+                t" '{G.manifest_group}' group but not {missing}; a plugin"
+                t" exports all of an optional group or none of it"
+            ),
+        )

@@ -71,22 +71,6 @@ struct RawPluginBase(HALSymbolGroup):
         "M_driver_context_destroy",
         def(context: ContextHandle) thin abi("C") -> PluginResultCode,
     ]
-    var context_set_current: HALFunction[
-        "M_driver_context_set_current",
-        def(context: ContextHandle) thin abi("C") -> PluginResultCode,
-    ]
-    var context_get_current_driver_context: HALFunction[
-        "M_driver_context_get_current_driver_context",
-        def(
-            context: ContextHandle, driver_context: OutParam[Int, _]
-        ) thin abi("C") -> PluginResultCode,
-    ]
-    var context_set_current_driver_context: HALFunction[
-        "M_driver_context_set_current_driver_context",
-        def(
-            context: ContextHandle, driver_context: Int
-        ) thin abi("C") -> PluginResultCode,
-    ]
     var context_memory_info: HALFunction[
         "M_driver_context_memory_info",
         def(
@@ -425,16 +409,6 @@ struct RawPluginBase(HALSymbolGroup):
             value: OpaquePointer[value_origin],
         ) thin abi("C") -> PluginResultCode,
     ]
-    var queue_launch_host_func: HALFunction[
-        "M_driver_queue_launch_host_func",
-        def[
-            origin: MutOrigin
-        ](
-            queue: QueueHandle,
-            func: def(OpaquePointer[origin]) thin -> None,
-            user_data: OpaquePointer[origin],
-        ) thin abi("C") -> PluginResultCode,
-    ]
     var bundle_load: HALFunction[
         "M_driver_bundle_load",
         def[
@@ -457,5 +431,47 @@ struct RawPluginBase(HALSymbolGroup):
         def(
             context: ContextHandle,
             bundle: RuntimeBundleHandle,
+        ) thin abi("C") -> PluginResultCode,
+    ]
+
+
+struct RawPluginCurrentContext(HALSymbolGroup, TrivialRegisterPassable):
+    """The optional `current_context` group of `M_driver_context.h`."""
+
+    comptime manifest_group = "current_context"
+    comptime manifest_required = False
+
+    var context_set_current: HALFunction[
+        "M_driver_context_set_current",
+        def(context: ContextHandle) thin abi("C") -> PluginResultCode,
+    ]
+    var context_get_current_driver_context: HALFunction[
+        "M_driver_context_get_current_driver_context",
+        def(
+            context: ContextHandle, driver_context: OutParam[Int, _]
+        ) thin abi("C") -> PluginResultCode,
+    ]
+    var context_set_current_driver_context: HALFunction[
+        "M_driver_context_set_current_driver_context",
+        def(
+            context: ContextHandle, driver_context: Int
+        ) thin abi("C") -> PluginResultCode,
+    ]
+
+
+struct RawPluginHostFunc(HALSymbolGroup, TrivialRegisterPassable):
+    """The optional `host_func` group of `M_driver_queue.h`."""
+
+    comptime manifest_group = "host_func"
+    comptime manifest_required = False
+
+    var queue_launch_host_func: HALFunction[
+        "M_driver_queue_launch_host_func",
+        def[
+            origin: MutOrigin
+        ](
+            queue: QueueHandle,
+            func: def(OpaquePointer[origin]) thin -> None,
+            user_data: OpaquePointer[origin],
         ) thin abi("C") -> PluginResultCode,
     ]

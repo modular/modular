@@ -870,10 +870,3 @@ M_driver_status_t M_driver_queue_is_stream(M_driver_queue_t queue,
   *is_stream = false;
   return M_DRIVER_STATUS_SUCCESS;
 }
-
-M_driver_status_t
-M_driver_queue_launch_host_func([[maybe_unused]] M_driver_queue_t queue,
-                                [[maybe_unused]] void (*fn)(void *),
-                                [[maybe_unused]] void *user_data) {
-  return M_DRIVER_STATUS_UNIMPLEMENTED;
-}

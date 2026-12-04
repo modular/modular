@@ -13,6 +13,7 @@
 from std.collections import OptionalReg
 from std.ffi import _DLHandle
 
+from ..plugins import load_optional
 from ..status import HALError
 from .completion_flag import (
     FlagCondition,
@@ -20,7 +21,6 @@ from .completion_flag import (
     RawPluginCompletionFlag,
     RawPluginCompletionFlagAddress,
     RawPluginCompletionFlagReset,
-    load_optional,
 )
 from .occupancy import RawPluginOccupancy
 from .peer_access import RawPluginPeerAccess

@@ -13,13 +13,13 @@
 from std.collections import OptionalReg
 from std.ffi import _DLHandle
 
+from ..plugins import load_optional
 from ..status import HALError
 from .completion_flag import (
     FlagCondition,
     FlagConditionSet,
     RawPluginCompletionFlag,
     RawPluginCompletionFlagReset,
-    load_optional,
 )
 from .trace_capture import RawPluginTraceCapture
 from .traits import (
