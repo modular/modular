@@ -237,6 +237,25 @@ struct SIMDLength(
         )
 
     @always_inline("builtin")
+    def __floordiv__(self, rhs: Self) -> Self:
+        """Returns `self` divided by `rhs`, rounded down.
+
+        Rounds toward negative infinity, so `SIMDLength(-7) // 2` is `-4`.
+        The result is undefined if `rhs` is zero.
+
+        Args:
+            rhs: The value to divide on.
+
+        Returns:
+            `self // rhs` value.
+        """
+        return Self(
+            mlir_value=__mlir_op.`index.floordivs`(
+                self._mlir_value, rhs._mlir_value
+            )
+        )
+
+    @always_inline("builtin")
     def __mul__(self, rhs: Self) -> Self:
         """Return `self * rhs`.
 

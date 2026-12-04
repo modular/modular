@@ -923,6 +923,12 @@ Most code that no longer compiles matches one of these patterns:
   vector width, such as the halves `split()` returns for small vectors, now
   use the intrinsic.
 
+- The halves that `SIMD.split()` returns now have a concrete width, so they
+  compare with a plain `SIMD` type such as `SIMD[DType.int32, 2]`. To support
+  this, `SIMDLength` now has a `//` operator that returns a `SIMDLength`.
+  Contributed by [@Mani-offl](https://github.com/Mani-offl) in
+  [#7805](https://github.com/modular/modular/pull/7805).
+
 - `**` with an integer exponent no longer truncates the exponent to 32 bits,
   so `Float64(2.0) ** Int64(4294967296)` is now `inf` instead of `1.0`, and
   `Float64(2.0) ** Int32.MIN` is now `0.0` instead of `1.0`.

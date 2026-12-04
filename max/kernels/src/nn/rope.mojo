@@ -96,7 +96,7 @@ def apply_rope[
     comptime width_2 = width // 2
     # `aligned_loads` promises that each load starts at a whole vector.
     comptime load_alignment = align_of[
-        SIMD[dtype, Int(width) if interleaved else width_2]
+        SIMD[dtype, width if interleaved else width_2]
     ]() if aligned_loads else 1
 
     var val: SIMD[dtype, width]
