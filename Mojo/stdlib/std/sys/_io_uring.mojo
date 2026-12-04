@@ -455,6 +455,45 @@ slot. Other rings ignore it."""
 comptime IORING_ENTER_EXT_ARG: UInt32 = 1 << 3
 """`arg` is a `struct io_uring_getevents_arg`, not a signal mask."""
 
+
+# TODO: Newer kernel headers rename `pad` to `min_wait_usec`, an input on newer
+# kernels. Once `abi_linux` checks against them, replace `_pad` with a public
+# `min_wait_usec`.
+struct io_uring_getevents_arg(TrivialRegisterPassable, Writable):
+    """C `struct io_uring_getevents_arg`: the `IORING_ENTER_EXT_ARG` argument.
+    """
+
+    var sigmask: UInt64
+    var sigmask_sz: UInt32
+
+    @__annotation(CField(rename="pad"))
+    var _pad: UInt32
+
+    var ts: UInt64
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer, so all-zero bytes are a valid
+        # value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+    def __init__(
+        out self, *, ts: UInt64, sigmask: UInt64 = 0, sigmask_sz: UInt32 = 0
+    ):
+        self = Self()
+        self.sigmask = sigmask
+        self.sigmask_sz = sigmask_sz
+        self.ts = ts
+
+
+@fieldwise_init
+struct __kernel_timespec(TrivialRegisterPassable, Writable):
+    """C `struct __kernel_timespec`: a time in seconds and nanoseconds, 64-bit
+    on every target."""
+
+    var tv_sec: Int64
+    var tv_nsec: Int64
+
+
 # ===----------------------------------------------------------------------=== #
 # Registering resources
 # ===----------------------------------------------------------------------=== #

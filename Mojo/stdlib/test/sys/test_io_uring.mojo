@@ -11,10 +11,13 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.ffi import ErrNo, _null, c_int, get_errno
+from std.ffi import ErrNo, _null, c_int, c_size_t, get_errno
 from std.io import IOError, RawFileDescriptor
 from std.io._syscall import check
+from std.sys import size_of
 from std.sys._io_uring import (
+    IORING_ENTER_EXT_ARG,
+    IORING_ENTER_GETEVENTS,
     IORING_FEAT_SINGLE_MMAP,
     IORING_OP_NOP,
     IORING_REGISTER_ENABLE_RINGS,
@@ -24,7 +27,9 @@ from std.sys._io_uring import (
     IORING_RESTRICTION_REGISTER_OP,
     IORING_SETUP_R_DISABLED,
     IO_URING_OP_SUPPORTED,
+    __kernel_timespec,
     io_uring_enter,
+    io_uring_getevents_arg,
     io_uring_params,
     io_uring_probe,
     io_uring_probe_op,
@@ -123,6 +128,26 @@ def test_enter_rejects_non_ring_fd() raises:
     assert_fails_with(
         io_uring_enter(stdout, 0, 0, 0, _null[NoneType], 0), ErrNo.EOPNOTSUPP
     )
+
+
+def test_enter_times_out() raises:
+    var fd = new_ring()
+    var ts = __kernel_timespec(tv_sec=0, tv_nsec=1_000_000)
+    var arg = io_uring_getevents_arg(ts=UInt64(Int(Pointer(to=ts))))
+    # Nothing was submitted, so the wait for a completion can only time out.
+    var result = io_uring_enter(
+        fd,
+        0,
+        1,
+        IORING_ENTER_GETEVENTS | IORING_ENTER_EXT_ARG,
+        Pointer(to=arg).unsafe_bitcast[NoneType]().as_imm(),
+        c_size_t(size_of[io_uring_getevents_arg]()),
+    )
+    # `arg.ts` holds the address as an integer, which origins don't track, so
+    # keep `ts` alive until the call returns.
+    _ = ts
+    assert_fails_with(result, ErrNo.ETIME)
+    RawFileDescriptor(fd).close()
 
 
 def test_register_probe() raises:

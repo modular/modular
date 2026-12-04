@@ -155,9 +155,11 @@ from std.sys._io_uring import (
     __NR_io_uring_enter,
     __NR_io_uring_register,
     __NR_io_uring_setup,
+    __kernel_timespec,
     io_cqring_offsets,
     io_sqring_offsets,
     io_uring_cqe,
+    io_uring_getevents_arg,
     io_uring_params,
     io_uring_probe,
     io_uring_probe_op,
@@ -185,6 +187,7 @@ from std.sys._libc import (
 
 comptime CABI_INCLUDES: List[StaticString] = [
     "<linux/io_uring.h>",
+    "<linux/time_types.h>",
     "<sys/epoll.h>",
     "<sys/eventfd.h>",
     "<sys/mman.h>",
@@ -207,6 +210,8 @@ comptime CABI_STRUCTS = TypeList.of[
     io_uring_probe_op,
     io_uring_probe,
     io_uring_restriction,
+    io_uring_getevents_arg,
+    __kernel_timespec,
     epoll_event,
     itimerspec,
 ]()
