@@ -22,6 +22,7 @@ import multiprocessing as mp
 import os
 import re
 from pathlib import Path
+from typing import TypedDict
 from unittest.mock import Mock, mock_open, patch
 
 import msgspec
@@ -89,6 +90,7 @@ from max.benchmark.benchmark_shared.datasets.nemotron_opencode import (
 )
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
+    RequestSamples,
 )
 from PIL import Image
 from tests.benchmark.benchmark_fakes import FakeTokenizer, fake_loader
@@ -439,22 +441,60 @@ def test_random_from_flags() -> None:
     assert dataset.dataset_path is None
 
 
-def test_random_sample_requests() -> None:
-    """Test sampling random requests."""
-    tok = FakeTokenizer(model_max_length=50)
+class _RandomSampleOptions(TypedDict, total=False):
+    """Random-dataset options a test sets explicitly."""
+
+    min_input_len: int
+    image_size: str
+    image_count: int
+
+
+def _sample_random_requests(
+    *,
+    model_max_length: int = 4096,
+    num_requests: int,
+    input_len: str,
+    output_len: str,
+    sys_prompt_ratio: float,
+    max_num_unique_sys_prompt: int = 1,
+    min_input_len: int | None = None,
+    image_size: str | None = None,
+    image_count: int | None = None,
+) -> RequestSamples:
+    """Samples from the random dataset with a fake tokenizer and its pool."""
+    # Options left as None are not passed, so the library defaults stay tested.
+    optional_options: _RandomSampleOptions = {}
+    if min_input_len is not None:
+        optional_options["min_input_len"] = min_input_len
+    if image_size is not None:
+        optional_options["image_size"] = image_size
+    if image_count is not None:
+        optional_options["image_count"] = image_count
+    tok = FakeTokenizer(model_max_length=model_max_length)
     dataset = BenchmarkDataset.from_flags(dataset_name="random")
     assert isinstance(dataset, RandomBenchmarkDataset)
-
     with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=2,
+        return dataset.sample_requests(
+            num_requests=num_requests,
             tokenizer=tok,
             pool=pool,
-            input_len="N(50, 5)",
-            output_len="N(20, 2)",
-            sys_prompt_ratio=0.1,
-            max_num_unique_sys_prompt=1,
+            input_len=input_len,
+            output_len=output_len,
+            sys_prompt_ratio=sys_prompt_ratio,
+            max_num_unique_sys_prompt=max_num_unique_sys_prompt,
+            **optional_options,
         )
+
+
+def test_random_sample_requests() -> None:
+    """Test sampling random requests."""
+    samples = _sample_random_requests(
+        model_max_length=50,
+        num_requests=2,
+        input_len="N(50, 5)",
+        output_len="N(20, 2)",
+        sys_prompt_ratio=0.1,
+    )
 
     assert len(samples.requests) == 2
     for request in samples.requests:
@@ -468,23 +508,17 @@ def test_random_sample_requests_caps_prompts_with_one_warning(
     """Over-length requests are shortened to fit, reported in one warning."""
     # 0.95 * 100 = 95 usable tokens, so an 80-token prompt with 40 output
     # tokens is shortened to 55, system prompt included.
-    tok = FakeTokenizer(model_max_length=100)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
     num_requests = 3
 
     module = "max.benchmark.benchmark_shared.datasets.random"
     with caplog.at_level(logging.INFO, logger=module):
-        with TokenizerPool(tok, loader=fake_loader) as pool:
-            samples = dataset.sample_requests(
-                num_requests=num_requests,
-                tokenizer=tok,
-                pool=pool,
-                input_len="80",
-                output_len="40",
-                sys_prompt_ratio=sys_prompt_ratio,
-                max_num_unique_sys_prompt=1,
-            )
+        samples = _sample_random_requests(
+            model_max_length=100,
+            num_requests=num_requests,
+            input_len="80",
+            output_len="40",
+            sys_prompt_ratio=sys_prompt_ratio,
+        )
 
     prompt_lens = [request.prompt_len for request in samples.requests]
     output_lens = [request.output_len for request in samples.requests]
@@ -503,29 +537,22 @@ def test_random_sample_requests_caps_prompts_with_one_warning(
 
 def test_random_sample_requests_rejects_output_that_fills_context() -> None:
     """An output length that leaves no room for a prompt fails fast."""
-    tok = FakeTokenizer(model_max_length=100)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        with pytest.raises(
-            ValueError,
-            match=(
-                r"Output length 92 \(longest sampled from output_len='92'\)"
-                r" leaves no room for a prompt of at least 4"
-                r" tokens: 92 \+ 4 exceeds 95 tokens \(0\.95 x model max"
-                r" length 100\)\."
-            ),
-        ):
-            dataset.sample_requests(
-                num_requests=2,
-                tokenizer=tok,
-                pool=pool,
-                input_len="80",
-                output_len="92",
-                sys_prompt_ratio=0.0,
-                max_num_unique_sys_prompt=1,
-            )
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Output length 92 \(longest sampled from output_len='92'\)"
+            r" leaves no room for a prompt of at least 4"
+            r" tokens: 92 \+ 4 exceeds 95 tokens \(0\.95 x model max"
+            r" length 100\)\."
+        ),
+    ):
+        _sample_random_requests(
+            model_max_length=100,
+            num_requests=2,
+            input_len="80",
+            output_len="92",
+            sys_prompt_ratio=0.0,
+        )
 
 
 @pytest.mark.parametrize("sys_prompt_ratio", [-0.1, 1.5])
@@ -533,48 +560,34 @@ def test_random_sample_requests_rejects_sys_prompt_ratio_out_of_range(
     sys_prompt_ratio: float,
 ) -> None:
     """A system-prompt ratio outside [0, 1] fails fast."""
-    tok = FakeTokenizer(model_max_length=100)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        with pytest.raises(
-            ValueError,
-            match=(
-                rf"sys_prompt_ratio must be in \[0, 1\],"
-                rf" got {sys_prompt_ratio}"
-            ),
-        ):
-            dataset.sample_requests(
-                num_requests=2,
-                tokenizer=tok,
-                pool=pool,
-                input_len="20",
-                output_len="10",
-                sys_prompt_ratio=sys_prompt_ratio,
-                max_num_unique_sys_prompt=1,
-            )
+    with pytest.raises(
+        ValueError,
+        match=(
+            rf"sys_prompt_ratio must be in \[0, 1\],"
+            rf" got {sys_prompt_ratio}"
+        ),
+    ):
+        _sample_random_requests(
+            model_max_length=100,
+            num_requests=2,
+            input_len="20",
+            output_len="10",
+            sys_prompt_ratio=sys_prompt_ratio,
+        )
 
 
 def test_random_sample_requests_accepts_output_that_leaves_min_input() -> None:
     """An output length that leaves exactly min_input_len tokens is allowed."""
     # min_input_len is above FakeTokenizer's 4-token encode floor, so an
     # empty prompt cannot pass as a full-length one.
-    tok = FakeTokenizer(model_max_length=100)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=2,
-            tokenizer=tok,
-            pool=pool,
-            input_len="80",
-            output_len="89",
-            min_input_len=6,
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-        )
+    samples = _sample_random_requests(
+        model_max_length=100,
+        num_requests=2,
+        input_len="80",
+        output_len="89",
+        min_input_len=6,
+        sys_prompt_ratio=0.0,
+    )
 
     assert [request.prompt_len for request in samples.requests] == [6, 6]
 
@@ -582,22 +595,15 @@ def test_random_sample_requests_accepts_output_that_leaves_min_input() -> None:
 def test_random_sample_requests_with_images() -> None:
     """--random-image-count/--random-image-size still work after the
     _generate_random_image extraction into image_augmentation.py."""
-    tok = FakeTokenizer(model_max_length=200)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=3,
-            tokenizer=tok,
-            pool=pool,
-            input_len="50",
-            output_len="10",
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            image_size="64,64",
-            image_count=2,
-        )
+    samples = _sample_random_requests(
+        model_max_length=200,
+        num_requests=3,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.0,
+        image_size="64,64",
+        image_count=2,
+    )
 
     assert len(samples.requests) == 3
     for request in samples.requests:
@@ -613,22 +619,15 @@ def test_random_sample_requests_counts_image_tokens_when_capping() -> None:
     """Image tokens count toward the context budget when prompts are capped."""
     # 0.95 * 1000 = 950 usable tokens. Two 512x512 images cost 2 * 256 = 512,
     # so a 400-token prompt with 100 output tokens is cut to 338 text tokens.
-    tok = FakeTokenizer(model_max_length=1000)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=2,
-            tokenizer=tok,
-            pool=pool,
-            input_len="400",
-            output_len="100",
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            image_size="512,512",
-            image_count=2,
-        )
+    samples = _sample_random_requests(
+        model_max_length=1000,
+        num_requests=2,
+        input_len="400",
+        output_len="100",
+        sys_prompt_ratio=0.0,
+        image_size="512,512",
+        image_count=2,
+    )
 
     lengths = [
         (request.prompt_len, request.output_len) for request in samples.requests
@@ -640,115 +639,78 @@ def test_random_sample_requests_prices_images_by_area() -> None:
     """Each image's token cost scales with its pixel area."""
     # A 256x128 image is 1/8 of the 512x512 reference area: 256 / 8 = 32
     # tokens, so two of them add 64 tokens to each request's prompt length.
-    tok = FakeTokenizer(model_max_length=1000)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=2,
-            tokenizer=tok,
-            pool=pool,
-            input_len="50",
-            output_len="10",
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            image_size="256,128",
-            image_count=2,
-        )
+    samples = _sample_random_requests(
+        model_max_length=1000,
+        num_requests=2,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.0,
+        image_size="256,128",
+        image_count=2,
+    )
 
     assert [request.prompt_len for request in samples.requests] == [50 + 64] * 2
 
 
 def test_random_sample_requests_rejects_images_that_fill_context() -> None:
     """Images that leave no room for a prompt fail fast."""
-    tok = FakeTokenizer(model_max_length=1000)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        with pytest.raises(
-            ValueError,
-            match=(
-                r"Output length 10 \(longest sampled from output_len='10'\)"
-                r" plus 1024 image tokens \(4 x 256\) leaves no room for a"
-                r" prompt of at least 4 tokens: 10 \+ 1024 \+ 4 exceeds 950"
-                r" tokens \(0\.95 x model max length 1000\)\. Lower the"
-                r" output length or the image count, or use a model"
-            ),
-        ):
-            dataset.sample_requests(
-                num_requests=2,
-                tokenizer=tok,
-                pool=pool,
-                input_len="50",
-                output_len="10",
-                sys_prompt_ratio=0.0,
-                max_num_unique_sys_prompt=1,
-                image_size="512,512",
-                image_count=4,
-            )
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Output length 10 \(longest sampled from output_len='10'\)"
+            r" plus 1024 image tokens \(4 x 256\) leaves no room for a"
+            r" prompt of at least 4 tokens: 10 \+ 1024 \+ 4 exceeds 950"
+            r" tokens \(0\.95 x model max length 1000\)\. Lower the"
+            r" output length or the image count, or use a model"
+        ),
+    ):
+        _sample_random_requests(
+            model_max_length=1000,
+            num_requests=2,
+            input_len="50",
+            output_len="10",
+            sys_prompt_ratio=0.0,
+            image_size="512,512",
+            image_count=4,
+        )
 
 
 def test_random_sample_requests_rejects_negative_image_count() -> None:
     """A negative image count fails fast instead of shrinking the budget."""
-    tok = FakeTokenizer(model_max_length=1000)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        with pytest.raises(
-            ValueError, match=r"image_count must be non-negative, got -1"
-        ):
-            dataset.sample_requests(
-                num_requests=2,
-                tokenizer=tok,
-                pool=pool,
-                input_len="50",
-                output_len="10",
-                sys_prompt_ratio=0.0,
-                max_num_unique_sys_prompt=1,
-                image_size="64,64",
-                image_count=-1,
-            )
+    with pytest.raises(
+        ValueError, match=r"image_count must be non-negative, got -1"
+    ):
+        _sample_random_requests(
+            model_max_length=1000,
+            num_requests=2,
+            input_len="50",
+            output_len="10",
+            sys_prompt_ratio=0.0,
+            image_size="64,64",
+            image_count=-1,
+        )
 
 
 def test_shared_contexts_empty_when_no_sys_prompt() -> None:
     """shared_contexts is empty when sys_prompt_ratio is 0."""
-    tok = FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=5,
-            tokenizer=tok,
-            pool=pool,
-            input_len="50",
-            output_len="10",
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-        )
+    samples = _sample_random_requests(
+        num_requests=5,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.0,
+    )
 
     assert samples.shared_contexts == []
 
 
 def test_shared_contexts_one_entry_per_unique_idx() -> None:
     """shared_contexts has exactly one SharedContext per unique sys_prompt_idx."""
-    tok = FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=10,
-            tokenizer=tok,
-            pool=pool,
-            input_len="50",
-            output_len="10",
-            sys_prompt_ratio=0.3,
-            max_num_unique_sys_prompt=1,
-        )
+    samples = _sample_random_requests(
+        num_requests=10,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.3,
+    )
 
     assert len(samples.shared_contexts) == 1
     assert isinstance(samples.shared_contexts[0], SharedContext)
@@ -756,21 +718,14 @@ def test_shared_contexts_one_entry_per_unique_idx() -> None:
 
 def test_shared_contexts_at_most_max_unique() -> None:
     """shared_contexts has at most max_num_unique_sys_prompt entries."""
-    tok = FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
     max_unique = 3
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=30,
-            tokenizer=tok,
-            pool=pool,
-            input_len="50",
-            output_len="10",
-            sys_prompt_ratio=0.3,
-            max_num_unique_sys_prompt=max_unique,
-        )
+    samples = _sample_random_requests(
+        num_requests=30,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.3,
+        max_num_unique_sys_prompt=max_unique,
+    )
 
     assert len(samples.shared_contexts) <= max_unique
     for entry in samples.shared_contexts:
