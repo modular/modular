@@ -1471,7 +1471,7 @@ ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
       fnSignature.nestedOriginAccess,
       internElements<ParsedOriginAccess>(fnSignature.refinedAccesses),
       originExpr, internElements<ParsedConstraint>(paramList.bodyConstraints),
-      endLoc);
+      endLoc, fnSignature.rParenLoc);
   return success();
 }
 

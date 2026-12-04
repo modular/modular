@@ -327,6 +327,10 @@ public:
   /// Explicit origin accesses that replace an argument's default access set.
   SmallVector<ParsedOriginAccess> refinedAccesses;
 
+  /// Location of the closing `)` of the argument list, if parenthesized. Used
+  /// to anchor fix-its that insert effects such as `thin` after the arguments.
+  SMLoc rParenLoc;
+
   /// Parse an argument list, including the parentheses around them. This also
   /// parses 'raises' and other effects.
   ParseResult parseArgumentListAndEffects(ParserBase &p, ArgListKind kind);
