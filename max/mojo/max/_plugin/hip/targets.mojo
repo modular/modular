@@ -27,7 +27,7 @@ from std._plugin.hip import HIPPlugin
 
 from . import HipMaxPlugin
 
-comptime HIP_PLUGINS = TypeList.of[HIPPlugin, HipMaxPlugin]().values
+comptime HIP_PLUGINS = TypeList.Of[HIPPlugin, HipMaxPlugin]().values
 """The `opaque_plugin` payload of every AMD target."""
 
 
@@ -37,7 +37,7 @@ struct HipTargets(TargetAcceleratorCollection):
     comptime vendor_name: String = "AMD"
 
     # fmt: off
-    comptime RAW_TARGETS = TypeList.of[
+    comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
         MI250X     ._with_cli_values[["gfx90a", "mi250x"]],
         MI300X     ._with_cli_values[["gfx942", "mi300x"]],

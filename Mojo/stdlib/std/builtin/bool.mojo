@@ -113,10 +113,10 @@ struct Bool(
     # EnumLike
     # ===-------------------------------------------------------------------===#
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "False".value, "True".value
     ].values
-    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
+    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.Of[
         Trait=AnyType, Tuple[], Tuple[]
     ].values
 

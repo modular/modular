@@ -66,7 +66,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
     # Factory methods
     # ===-------------------------------------------------------------------===#
 
-    comptime _from[s: StaticString] = StringLiteral[_get_kgen_string[s]()]
+    comptime _From[s: StaticString] = StringLiteral[_get_kgen_string[s]()]
     """Creates a string literal from a static string at compile time."""
 
     # ===-------------------------------------------------------------------===#

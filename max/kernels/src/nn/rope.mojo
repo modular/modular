@@ -132,7 +132,7 @@ def rope_ragged[
         idx: Coord, val: SIMD[dtype, width]
     ) -> None,
     rope_first: Bool = False,
-    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.of[
+    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.Of[
         Trait=CoordLike
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,

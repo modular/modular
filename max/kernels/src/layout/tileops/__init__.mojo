@@ -435,7 +435,7 @@ def _base_clear(plan: _Plan, t: TileTensor) -> Bool:
 def _at[
     L: TensorLayout
 ](t: TileTensor, offset: UInt64, layout: L) -> t.OffsetViewType[
-    TypeList.of[Scalar[t.linear_idx_type]](), L
+    TypeList.Of[Scalar[t.linear_idx_type]](), L
 ]:
     """Returns the view of `t` from `offset` elements, with layout `L`."""
     return {t._offset_storage(Scalar[t.linear_idx_type](offset)), layout}

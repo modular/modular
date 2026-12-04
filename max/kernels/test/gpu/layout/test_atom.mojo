@@ -58,7 +58,7 @@ struct Cvt[src_dt: DType, dst_dt: DType, width: Int](CastAtom):
     """`width` adjacent elements in one conversion: `cvt.rn.bf16x2.f32` or
     `v_cvt_pk_bf16_f32` at width 2, a scalar conversion at width 1."""
 
-    comptime shape_values = ParameterList.of[Self.width]().values
+    comptime shape_values = ParameterList.Of[Self.width]().values
     comptime AsyncEngine = Synchronous
     comptime src_dtype = Self.src_dt
     comptime dst_dtype = Self.dst_dt
@@ -103,7 +103,7 @@ struct Fma[dt: DType, width: Int](MmaAtom):
     """A 1 x `width` x 1 multiply-accumulate: one A element times `width`
     adjacent B elements, added into `width` adjacent accumulators."""
 
-    comptime shape_values = ParameterList.of[1, Self.width, 1]().values
+    comptime shape_values = ParameterList.Of[1, Self.width, 1]().values
     comptime AsyncEngine = Synchronous
     comptime a_dtype = Self.dt
     comptime b_dtype = Self.dt

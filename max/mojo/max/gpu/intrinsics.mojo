@@ -413,7 +413,7 @@ struct Scope(EnumLike, Equatable, ImplicitlyCopyable, Writable):
     comptime SYSTEM = Self(6)
     """System-wide scope. Memory operations ordered across the entire system."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NONE".value,
         "THREAD".value,
         "WARP".value,
@@ -423,7 +423,7 @@ struct Scope(EnumLike, Equatable, ImplicitlyCopyable, Writable):
         "SYSTEM".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

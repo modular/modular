@@ -185,11 +185,11 @@ struct TMemAccessShape(EnumLike, Equatable, TrivialRegisterPassable):
     comptime BLOCK_16X256B = Self(1)
     """Selects the 16x256b block access shape."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "ROW_32X32B".value,
         "BLOCK_16X256B".value,
     ].values
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

@@ -1299,7 +1299,7 @@ def smem_subtile[
     dtype,
     type_of(row_major[tile_rows, tile_cols]()),
     MutAnyOrigin,
-    Engine=Engine.OffsetResultType[TypeList.of[Int]()],
+    Engine=Engine.OffsetResultType[TypeList.Of[Int]()],
     address_space=.shared,
 ]:
     """Creates a flat TileTensor sub-view of a blocked SMEM layout.
@@ -1381,7 +1381,7 @@ def smem_mma_subtile[
     dtype,
     type_of(row_major[mma_rows, mma_cols]()),
     MutAnyOrigin,
-    Engine=Engine.OffsetResultType[TypeList.of[Int]()],
+    Engine=Engine.OffsetResultType[TypeList.Of[Int]()],
     address_space=.shared,
 ]:
     """Creates a flat TileTensor for an MMA-sized sub-tile in blocked SMEM.

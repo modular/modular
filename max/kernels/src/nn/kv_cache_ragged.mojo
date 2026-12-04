@@ -3549,7 +3549,7 @@ def generic_fused_qk_rope_bshd_paged_ragged[
     *,
     interleaved: Bool,
     has_position_ids: Bool,
-    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.of[
+    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.Of[
         Trait=CoordLike
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,

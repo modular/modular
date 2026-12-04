@@ -490,12 +490,12 @@ struct MHASchedule(EnumLike, TrivialRegisterPassable):
     comptime DEFAULT = Self(0)
     comptime PROMPT_ROTATE = Self(1)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "DEFAULT".value,
         "PROMPT_ROTATE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

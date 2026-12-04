@@ -92,16 +92,16 @@ def verify_foobar42_device_type_structure[DeviceClosureType: AnyType]() -> None:
     comptime assert r.field_count() == 2
     comptime assert r.field_index["capture2"]() == 0
     comptime assert r.field_index["anotherClosure"]() == 1
-    comptime assert r.field["capture2"].T == Int
+    comptime assert r.Field["capture2"].T == Int
 
-    comptime NestedDeviceType = r.field["anotherClosure"].T
+    comptime NestedDeviceType = r.Field["anotherClosure"].T
     comptime nested = reflect[NestedDeviceType]
     comptime assert nested.is_struct()
     comptime assert nested.field_count() == 2
     comptime assert nested.field_index["capture1"]() == 0
     comptime assert nested.field_index["capture3"]() == 1
-    comptime assert nested.field["capture1"].T == SIMD[.uint8, 4]
-    comptime assert nested.field["capture3"].T == SIMD[.uint8, 4]
+    comptime assert nested.Field["capture1"].T == SIMD[.uint8, 4]
+    comptime assert nested.Field["capture3"].T == SIMD[.uint8, 4]
 
 
 def verify_device_passable_interface[
@@ -136,7 +136,7 @@ def verify_device_passable_interface[
     comptime device_type = reflect[DeviceClosureType]
     ref capture2 = device_type.field_ref[0](encoded[])
     ref nested_value = device_type.field_ref[1](encoded[])
-    comptime NestedDeviceType = device_type.field_at[1].T
+    comptime NestedDeviceType = device_type.FieldAt[1].T
     comptime nested_device_type = reflect[NestedDeviceType]
 
     assert_equal(rebind[Int](capture2), expected_capture2)

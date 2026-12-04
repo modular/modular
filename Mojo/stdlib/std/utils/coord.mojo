@@ -248,7 +248,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         rank: Int, dtype: DType
     ](
         out self: Coord[
-            *TypeList.splat[Trait=CoordLike, rank, Scalar[dtype]]()
+            *TypeList.Splat[Trait=CoordLike, rank, Scalar[dtype]]()
         ],
         index_list: IndexList[rank, element_type=dtype],
     ):
@@ -272,7 +272,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         rank: Int, dtype: DType
     ](
         out self: Coord[
-            *TypeList.splat[Trait=CoordLike, rank, Scalar[dtype]]()
+            *TypeList.Splat[Trait=CoordLike, rank, Scalar[dtype]]()
         ],
         array: Array[Scalar[dtype], rank],
     ):
@@ -493,7 +493,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
     def concat[
         *OtherTypes: CoordLike
     ](var self, var other: Coord[*OtherTypes]) -> Coord[
-        *TypeList._concat[Self.Ts.values, OtherTypes.values]()
+        *TypeList._Concat[Self.Ts.values, OtherTypes.values]()
     ]:
         """Concatenate this `Coord` with another.
 
@@ -509,7 +509,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         return {
             rebind[
                 _RegTuple[
-                    *TypeList._concat[
+                    *TypeList._Concat[
                         Self.Ts.values,
                         OtherTypes.values,
                     ](),
@@ -1199,7 +1199,7 @@ def dyn_coord[
 ](
     var values: Tuple[*Ts],
     out result: Coord[
-        *TypeList.splat[
+        *TypeList.Splat[
             Trait=CoordLike, type_of(values).__len__(), Scalar[dtype]
         ]()
     ],
@@ -1237,7 +1237,7 @@ Returns:
 
 
 comptime DynamicCoord[dtype: DType, size: Int] = Coord[
-    *TypeList.splat[Trait=CoordLike, size, Scalar[dtype]]()
+    *TypeList.Splat[Trait=CoordLike, size, Scalar[dtype]]()
 ]
 """
 Create a Coord full of `size` dynamic elements with `dtype`.
@@ -1251,7 +1251,7 @@ Returns:
 """
 
 comptime StaticCoord[value: Int, size: Int] = Coord[
-    *TypeList.splat[Trait=CoordLike, size, ComptimeInt[value]]()
+    *TypeList.Splat[Trait=CoordLike, size, ComptimeInt[value]]()
 ]
 """
 Create a Coord full of `size` static elements.
@@ -1267,10 +1267,10 @@ Returns:
 
 comptime _FlattenOnceMapper[
     T: CoordLike,
-]: TypeList.of[Trait=CoordLike]()._mlir_type = T._ParamListType
+]: TypeList.Of[Trait=CoordLike]()._mlir_type = T._ParamListType
 
-comptime _FlattenOnce[*Ts: CoordLike] = TypeList._concat[
-    *Ts.map_to_values[_FlattenOnceMapper]()
+comptime _FlattenOnce[*Ts: CoordLike] = TypeList._Concat[
+    *Ts.MapToValues[_FlattenOnceMapper]()
 ]()
 """Peels one level of Coord nesting from a variadic type list.
 
@@ -1399,7 +1399,7 @@ comptime _IntToComptimeIntMapper[
 ]: CoordLike = ComptimeInt[idx]
 
 
-comptime _IntToComptimeInt[*values: Int] = values.map_to_type[
+comptime _IntToComptimeInt[*values: Int] = values.MapToType[
     _IntToComptimeIntMapper
 ]()
 
@@ -1418,7 +1418,7 @@ comptime _CoordReplaceAtTabulator[
 
 comptime _CoordReplaceAt[
     Ts: TypeList[Trait=CoordLike, ...], at: Int, T: CoordLike
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Ts.length,
     _CoordReplaceAtTabulator[Ts, at, T, idx=_],
 ]()
@@ -1440,7 +1440,7 @@ All elements (ComptimeInt, Scalar of any dtype) are converted to Scalar[dtype].
 
 comptime _CoordToDynamic[
     dtype: DType, Ts: TypeList[Trait=CoordLike, ...]
-] = Ts.map[_CoordToDynamicMapper[dtype, _]]()
+] = Ts.Map[_CoordToDynamicMapper[dtype, _]]()
 """Converts a variadic of CoordLike types to all Scalar[dtype].
 All elements are converted to Scalar[dtype], regardless of their original type.
 
@@ -1449,8 +1449,8 @@ Example:
     ```mojo
     from std.utils.coord import _CoordToDynamic, ComptimeInt, CoordLike
     # All elements become Int64
-    comptime types = _CoordToDynamic[.int64, TypeList.of[Trait=CoordLike, ComptimeInt[3], Int32, ComptimeInt[5]]()]
-    # types is equivalent to TypeList.of[Trait=CoordLike, Int64, Int64, Int64]()
+    comptime types = _CoordToDynamic[.int64, TypeList.Of[Trait=CoordLike, ComptimeInt[3], Int32, ComptimeInt[5]]()]
+    # types is equivalent to TypeList.Of[Trait=CoordLike, Int64, Int64, Int64]()
     ```
 """
 
@@ -1474,7 +1474,7 @@ Scalar types become Scalar[dtype]. Nested Coord types become
 Coord[Scalar[dtype], ...] preserving one level of nesting.
 """
 
-comptime _NestedDynamicCoord[dtype: DType, *Ts: CoordLike] = Ts.map[
+comptime _NestedDynamicCoord[dtype: DType, *Ts: CoordLike] = Ts.Map[
     _NestedDynamicCoordMapper[dtype, _]
 ]()
 """Converts a variadic of CoordLike types to dynamic types preserving nesting.
@@ -1514,7 +1514,7 @@ comptime _DeepDynamicCoordMapper2[
     dtype
 ]
 
-comptime _DeepDynamicCoord2[dtype: DType, *Ts: CoordLike] = Ts.map[
+comptime _DeepDynamicCoord2[dtype: DType, *Ts: CoordLike] = Ts.Map[
     _DeepDynamicCoordMapper2[dtype, _]
 ]()
 """Converts CoordLike types to dynamic types preserving up to 2 levels of nesting."""
@@ -1529,7 +1529,7 @@ comptime _DeepDynamicCoordMapper3[
     dtype
 ]
 
-comptime _DeepDynamicCoord3[dtype: DType, *Ts: CoordLike] = Ts.map[
+comptime _DeepDynamicCoord3[dtype: DType, *Ts: CoordLike] = Ts.Map[
     _DeepDynamicCoordMapper3[dtype, _]
 ]()
 """Converts CoordLike types to dynamic types preserving up to 3 levels of nesting."""
@@ -1545,7 +1545,7 @@ comptime _DeepDynamicCoordMapper4[
 ]
 
 
-comptime _DeepDynamicCoord4[dtype: DType, *Ts: CoordLike] = Ts.map[
+comptime _DeepDynamicCoord4[dtype: DType, *Ts: CoordLike] = Ts.Map[
     _DeepDynamicCoordMapper4[dtype, _]
 ]()
 """Converts CoordLike types to dynamic types preserving up to 4 levels of nesting."""
@@ -1599,7 +1599,7 @@ comptime _Idx2CrdResultTypes[
     IdxType: CoordLike,
     StrideTypes: TypeList[Trait=CoordLike, ...],
     ShapeTypes: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     ShapeTypes.length,
     _Idx2CrdResultTabulator[out_dtype, IdxType, StrideTypes, ShapeTypes, ...],
@@ -1615,8 +1615,8 @@ For each dimension:
 Example:
     ```mojo
     from std.utils.coord import _Idx2CrdResultTypes, ComptimeInt, CoordLike
-    comptime stride_t = TypeList.of[Trait=CoordLike, ComptimeInt[4], ComptimeInt[4], ComptimeInt[1]]()
-    comptime shape_t = TypeList.of[Trait=CoordLike, ComptimeInt[3], ComptimeInt[1], ComptimeInt[4]]()
+    comptime stride_t = TypeList.Of[Trait=CoordLike, ComptimeInt[4], ComptimeInt[4], ComptimeInt[1]]()
+    comptime shape_t = TypeList.Of[Trait=CoordLike, ComptimeInt[3], ComptimeInt[1], ComptimeInt[4]]()
     comptime types = _Idx2CrdResultTypes[.int64, Int64, stride_t, shape_t]
     ```
 """
@@ -1762,7 +1762,7 @@ struct _RegTuple[*Ts: CoordLike](
         self,
         other: _RegTuple[*OtherTypes],
         out result: _RegTuple[
-            *TypeList._concat[Self.Ts.values, OtherTypes.values]()
+            *TypeList._Concat[Self.Ts.values, OtherTypes.values]()
         ],
     ):
         """Return a new tuple that concatenates this tuple with another.
@@ -1847,7 +1847,7 @@ comptime _MultiplyTabulator[
 comptime _Multiply[
     Lhs: TypeList[Trait=CoordLike, ...],
     Rhs: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     Lhs.length,
     _MultiplyTabulator[Lhs, Rhs, ...],
@@ -1867,7 +1867,7 @@ comptime _MultiplyByScalarMapper[
 comptime _MultiplyByScalar[
     Types: TypeList[Trait=CoordLike, ...],
     scalar: Int,
-] = Types.map[
+] = Types.Map[
     _MultiplyByScalarMapper[scalar=scalar, ...],
 ]()
 """Multiply each element in Types by a scalar value.
@@ -1898,7 +1898,7 @@ comptime _DivideTabulator[
 comptime _Divide[
     Lhs: TypeList[Trait=CoordLike, ...],
     Rhs: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     Lhs.length,
     _DivideTabulator[Lhs, Rhs, ...],
@@ -1922,7 +1922,7 @@ comptime _CeilDivTabulator[
 comptime _CeilDiv[
     Lhs: TypeList[Trait=CoordLike, ...],
     Rhs: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     Lhs.length,
     _CeilDivTabulator[Lhs, Rhs, ...],
@@ -1934,7 +1934,7 @@ comptime _CoordCastMapper[
 """Maps dynamic scalar elements to `Scalar[dtype]`, preserving static ones."""
 
 
-comptime _CoordCast[dtype: DType, Ts: TypeList[Trait=CoordLike, ...]] = Ts.map[
+comptime _CoordCast[dtype: DType, Ts: TypeList[Trait=CoordLike, ...]] = Ts.Map[
     _CoordCastMapper[dtype, _]
 ]()
 """Computes the result element types for `Coord.cast[dtype]()`."""

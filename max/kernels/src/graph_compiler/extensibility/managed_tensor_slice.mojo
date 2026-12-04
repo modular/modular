@@ -151,7 +151,7 @@ def _dot_prod[rank: Int](x: IndexList[rank], y: IndexList[rank]) -> Int:
 # Layout helper aliases
 # ===----------------------------------------------------------------------=== #
 
-comptime _AllScalar[rank: Int] = TypeList.splat[
+comptime _AllScalar[rank: Int] = TypeList.Splat[
     Trait=CoordLike, count=rank, T=Int
 ]()
 """A variadic of `rank` Scalar types."""
@@ -180,7 +180,7 @@ comptime _IndexListToCoordLikeTabulator[
 Negative values (-1 = dynamic) become Scalar, others become ComptimeInt."""
 
 
-comptime _IndexListToCoordLike[list: IndexList] = TypeList.tabulate[
+comptime _IndexListToCoordLike[list: IndexList] = TypeList.Tabulate[
     list.size, _IndexListToCoordLikeTabulator[list, _]
 ]()
 """Converts a compile-time IndexList to a variadic of CoordLike types.

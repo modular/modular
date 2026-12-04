@@ -742,7 +742,7 @@ struct DefaultTargets(TargetAcceleratorCollection):
     comptime vendor_name: String = "<none>"
 
     # TODO(MSTDL-3241): Refactor to avoid needing this dummy value.
-    comptime RAW_TARGETS = TypeList.of[
+    comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
         TargetAccelerator[
             no_gpu, CompilationTarget._unknown()

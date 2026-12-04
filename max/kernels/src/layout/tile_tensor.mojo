@@ -605,13 +605,13 @@ comptime _SlicedLayout[
     layout: TensorLayout,
 ] = Layout[
     shape_types=_IntToComptimeInt[
-        *ParameterList.tabulate[
+        *ParameterList.Tabulate[
             _count_slice_dims[slices](),
             _indexed_extent_at[slices, layout, _],
         ]()
     ],
     stride_types=_IntToComptimeInt[
-        *ParameterList.tabulate[
+        *ParameterList.Tabulate[
             _count_slice_dims[slices](),
             _sliced_stride_at[slices, layout, _],
         ]()
@@ -812,7 +812,7 @@ struct TileTensor[
         tile_shape_types: TypeList[Trait=CoordLike, ...],
         *,
         linear_idx_type: DType = .int,
-        coord_types: TypeList[Trait=CoordLike, ...] = TypeList.splat[
+        coord_types: TypeList[Trait=CoordLike, ...] = TypeList.Splat[
             Trait=CoordLike, Self.rank, Scalar[linear_idx_type]
         ](),
     ] = TileTensor[
@@ -854,7 +854,7 @@ struct TileTensor[
     ] if conforms_to(
         Self.Engine, StaticTileOffset
     ) else Self.Engine.OffsetResultType[
-        TypeList.of[Scalar[linear_idx_type]]()
+        TypeList.Of[Scalar[linear_idx_type]]()
     ]
     """The engine of a tile of this tensor.
 
@@ -941,12 +941,12 @@ struct TileTensor[
     @staticmethod
     def _is_convertible_to_device_type[T: AnyType]() -> Bool:
         comptime if Self.mut:
-            return TypeList.of[
+            return TypeList.Of[
                 Self,
                 Self.OriginCastType[ImmOrigin(Self.origin)],
             ]().contains[T]()
         else:
-            return TypeList.of[Self]().contains[T]()
+            return TypeList.Of[Self]().contains[T]()
 
     @doc_hidden
     @staticmethod
@@ -1325,7 +1325,7 @@ struct TileTensor[
     def _offset_storage(
         self, offset: Some[CoordLike]
     ) -> Self.Engine.OffsetResultType[
-        TypeList.of[type_of(offset)]()
+        TypeList.Of[type_of(offset)]()
     ].StorageType[Self.dtype, Self.origin, Self.address_space]:
         """Advances `self`'s storage handle by `offset` elements via the
         engine.
@@ -1549,7 +1549,7 @@ struct TileTensor[
         self,
         a0: _IndexOrSlice[...],
     ) -> Self._SubscriptViewType[
-        TypeList.of[Trait=_IndexOrSliceLike, type_of(a0)]()
+        TypeList.Of[Trait=_IndexOrSliceLike, type_of(a0)]()
     ]:
         """Fix or narrow each dimension, returning a view.
 
@@ -1622,7 +1622,7 @@ struct TileTensor[
         a0: _IndexOrSlice[...],
         a1: _IndexOrSlice[...],
     ) -> Self._SubscriptViewType[
-        TypeList.of[Trait=_IndexOrSliceLike, type_of(a0), type_of(a1)]()
+        TypeList.Of[Trait=_IndexOrSliceLike, type_of(a0), type_of(a1)]()
     ]:
         """Fixes or narrows each of 2 dimensions, returning a view.
 
@@ -1644,7 +1644,7 @@ struct TileTensor[
         a1: _IndexOrSlice[...],
         a2: _IndexOrSlice[...],
     ) -> Self._SubscriptViewType[
-        TypeList.of[
+        TypeList.Of[
             Trait=_IndexOrSliceLike, type_of(a0), type_of(a1), type_of(a2)
         ]()
     ]:
@@ -1670,7 +1670,7 @@ struct TileTensor[
         a2: _IndexOrSlice[...],
         a3: _IndexOrSlice[...],
     ) -> Self._SubscriptViewType[
-        TypeList.of[
+        TypeList.Of[
             Trait=_IndexOrSliceLike,
             type_of(a0),
             type_of(a1),
@@ -1702,7 +1702,7 @@ struct TileTensor[
         a3: _IndexOrSlice[...],
         a4: _IndexOrSlice[...],
     ) -> Self._SubscriptViewType[
-        TypeList.of[
+        TypeList.Of[
             Trait=_IndexOrSliceLike,
             type_of(a0),
             type_of(a1),
@@ -1737,7 +1737,7 @@ struct TileTensor[
         a4: _IndexOrSlice[...],
         a5: _IndexOrSlice[...],
     ) -> Self._SubscriptViewType[
-        TypeList.of[
+        TypeList.Of[
             Trait=_IndexOrSliceLike,
             type_of(a0),
             type_of(a1),
@@ -2681,7 +2681,7 @@ struct TileTensor[
     def tile[
         *tile_sizes: Int, stride_layout: TensorLayout
     ](self, coordinates: Coord) -> Self.OffsetViewType[
-        TypeList.of[Scalar[Self.linear_idx_type]](),
+        TypeList.Of[Scalar[Self.linear_idx_type]](),
         Layout[
             shape_types=_IntToComptimeInt[*tile_sizes],
             stride_types=stride_layout._shape_types,
@@ -2771,7 +2771,7 @@ struct TileTensor[
         *tile_sizes: Int
     ](self, coordinates: Coord) -> Tuple[
         Self.OffsetViewType[
-            TypeList.of[Int](),
+            TypeList.Of[Int](),
             Layout[
                 shape_types=_IntToComptimeInt[*tile_sizes],
                 stride_types=Self.LayoutType._stride_types,
@@ -2803,7 +2803,7 @@ struct TileTensor[
         *tile_sizes: Int, stride_layout: TensorLayout
     ](self, coordinates: Coord) -> Tuple[
         Self.OffsetViewType[
-            TypeList.of[Int](),
+            TypeList.Of[Int](),
             Layout[
                 shape_types=_IntToComptimeInt[*tile_sizes],
                 stride_types=stride_layout._shape_types,
@@ -2970,7 +2970,7 @@ struct TileTensor[
         thread_layout: Layout,
         swizzle: Optional[Swizzle] = None,
     ](self, thread_id: Int) -> Self.OffsetViewType[
-        TypeList.of[Scalar[Self.linear_idx_type]](),
+        TypeList.Of[Scalar[Self.linear_idx_type]](),
         Layout[
             shape_types=_Divide[
                 Self.LayoutType._shape_types,
@@ -3022,7 +3022,7 @@ struct TileTensor[
                     Self.LayoutType._stride_types, thread_layout.shape_types
                 ],
             ],
-            Engine=Self.Engine.OffsetResultType[TypeList.of[Int]()],
+            Engine=Self.Engine.OffsetResultType[TypeList.Of[Int]()],
             address_space=Self.address_space,
         ],
         DynamicCoord[.int, thread_layout.shape_types.length],
@@ -3211,7 +3211,7 @@ struct TileTensor[
             Self.LayoutType._stride_types,
         ],
         ImmOrigin(Self.origin),
-        Engine=Self.Engine.OffsetResultType[TypeList.of[Int]()],
+        Engine=Self.Engine.OffsetResultType[TypeList.Of[Int]()],
         address_space=Self.address_space,
         linear_idx_type=Self.linear_idx_type,
     ]
@@ -3316,7 +3316,7 @@ struct TileTensor[
             Self.LayoutType._stride_types,
         ],
         ImmOrigin(Self.origin),
-        Engine=Self.Engine.OffsetResultType[TypeList.of[Int]()],
+        Engine=Self.Engine.OffsetResultType[TypeList.Of[Int]()],
         address_space=Self.address_space,
         linear_idx_type=Self.linear_idx_type,
     ]
@@ -3432,7 +3432,7 @@ struct TileTensor[
     def slice[
         *slices: _IndexOrSlice[]
     ](self) -> Self.OffsetViewType[
-        TypeList.of[_SlicedOffset[slices, Self.LayoutType]](),
+        TypeList.Of[_SlicedOffset[slices, Self.LayoutType]](),
         _SlicedLayout[slices, Self.LayoutType],
     ] where (slices.length == Self.flat_rank and Self.all_dims_known):
         """Extract a view of the tensor, fixing or subslicing each dimension.
@@ -4671,7 +4671,7 @@ def _distribute[
     data_layout_tensor: TileTensor,
     thread_id: Int,
 ) -> data_layout_tensor.OffsetViewType[
-    TypeList.of[Scalar[data_layout_tensor.linear_idx_type]](),
+    TypeList.Of[Scalar[data_layout_tensor.linear_idx_type]](),
     Layout[
         shape_types=_Divide[
             data_layout_tensor.LayoutType._shape_types,
@@ -4773,7 +4773,7 @@ def _distribute_with_offset[
     thread_id: Int,
 ) -> Tuple[
     data_layout_tensor.OffsetViewType[
-        TypeList.of[Int](),
+        TypeList.Of[Int](),
         Layout[
             shape_types=_Divide[
                 data_layout_tensor.LayoutType._shape_types,
@@ -4856,7 +4856,7 @@ def _distribute_with_offset[
         stride_types=NewStrideTypes,
     ]
     return (
-        data_layout_tensor.OffsetViewType[TypeList.of[Int](), ResultLayout](
+        data_layout_tensor.OffsetViewType[TypeList.Of[Int](), ResultLayout](
             data_layout_tensor._offset_storage(swizzled_offset),
             layout,
         ),
@@ -5055,7 +5055,7 @@ def _tile_with_offset[
     tile_coords: Coord[*coord_types],
 ) -> Tuple[
     data_layout_tensor.OffsetViewType[
-        TypeList.of[Int](),
+        TypeList.Of[Int](),
         Layout[
             shape_types=tile_shape_types,
             stride_types=data_layout_tensor.LayoutType._stride_types,
@@ -5097,7 +5097,7 @@ def _tile_with_offset[
 
     return (
         data_layout_tensor.OffsetViewType[
-            TypeList.of[Int](),
+            TypeList.Of[Int](),
             Layout[
                 shape_types=tile_shape_types,
                 stride_types=data_layout_tensor.LayoutType._stride_types,
@@ -5124,7 +5124,7 @@ def _tile[
     tile_shape: Coord[*tile_shape_types],
     tile_coords: Coord[*coord_types],
 ) -> data_layout_tensor.OffsetViewType[
-    TypeList.of[Scalar[data_layout_tensor.linear_idx_type]](),
+    TypeList.Of[Scalar[data_layout_tensor.linear_idx_type]](),
     Layout[
         shape_types=tile_shape_types,
         stride_types=stride_layout._shape_types,
@@ -5156,7 +5156,7 @@ def _tile[
     )
 
     return data_layout_tensor.OffsetViewType[
-        TypeList.of[Scalar[data_layout_tensor.linear_idx_type]](),
+        TypeList.Of[Scalar[data_layout_tensor.linear_idx_type]](),
         Layout[
             shape_types=tile_shape_types,
             stride_types=stride_layout._shape_types,
@@ -5181,7 +5181,7 @@ def _tile_with_offset[
     tile_coords: Coord[*coord_types],
 ) -> Tuple[
     data_layout_tensor.OffsetViewType[
-        TypeList.of[Int](),
+        TypeList.Of[Int](),
         Layout[
             shape_types=tile_shape_types,
             stride_types=stride_layout._shape_types,
@@ -5216,7 +5216,7 @@ def _tile_with_offset[
 
     return (
         data_layout_tensor.OffsetViewType[
-            TypeList.of[Int](),
+            TypeList.Of[Int](),
             Layout[
                 shape_types=tile_shape_types,
                 stride_types=stride_layout._shape_types,
@@ -5379,7 +5379,7 @@ comptime _StaticSplitShape[
     count: Int,
     axis: Int,
     element_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     element_types.length,
     _StaticSplitShapeTabulator[count, axis, element_types, _],
 ]
@@ -5397,7 +5397,7 @@ comptime _DynamicSplitShape[
     dtype: DType,
     axis: Int,
     element_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     element_types.length,
     _DynamicSplitShapeTabulator[dtype, axis, element_types, _],
 ]
@@ -5432,7 +5432,7 @@ comptime _ArgHeadTabulator[
 
 comptime _KeptArgs[
     args: TypeList[Trait=_IndexOrSliceLike, ...], up_to: Int = args.length
-] = TypeList.tabulate[up_to, _ArgHeadTabulator[args, _]]().filter_idx[
+] = TypeList.Tabulate[up_to, _ArgHeadTabulator[args, _]]().FilterIdx[
     _KeepsAxis
 ]()
 """The arguments among the first `up_to` that keep their axis, in order."""
@@ -5486,9 +5486,9 @@ comptime _SubscriptShape[
     args: TypeList[Trait=_IndexOrSliceLike, ...],
     layout: TensorLayout,
     dtype: DType,
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     args.length, _ExtentTabulator[args, layout, dtype, _]
-]().filter_idx[
+]().FilterIdx[
     _KeepWhereArgKeepsAxis[args, _, _]
 ]
 """The extents of the axes a subscript keeps."""
@@ -5497,7 +5497,7 @@ comptime _SubscriptShape[
 comptime _SubscriptStride[
     args: TypeList[Trait=_IndexOrSliceLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
-] = stride_types.filter_idx[_KeepWhereArgKeepsAxis[args, _, _]]
+] = stride_types.FilterIdx[_KeepWhereArgKeepsAxis[args, _, _]]
 """Strides are inherited whole -- neither fixing an axis nor narrowing one
 changes the step between the elements that survive."""
 
@@ -5545,7 +5545,7 @@ comptime _SubscriptOffset[
     args: TypeList[Trait=_IndexOrSliceLike, ...],
     layout: TensorLayout,
     dtype: DType,
-] = TypeList.of[
+] = TypeList.Of[
     Trait=CoordLike,
     ComptimeInt[_subscript_static_offset[args, layout]()],
     Scalar[dtype],
@@ -5566,7 +5566,7 @@ comptime _ReturnBool[value: Bool]: Bool = value
 comptime _IsRowMajor[
     shape_types: TypeList[Trait=CoordLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
-]: Bool = ParameterList.tabulate[
+]: Bool = ParameterList.Tabulate[
     stride_types.length,
     _IsRowMajorTabulator[_RowMajor[*shape_types], stride_types, _],
 ]().all[

@@ -609,7 +609,7 @@ struct TileScheduler[
         accum_type,
         Self.WorkspaceTileLayout,
         MutAnyOrigin,
-        Engine=workspace_engine.OffsetResultType[TypeList.of[Int]()],
+        Engine=workspace_engine.OffsetResultType[TypeList.Of[Int]()],
     ]:
         var offset = reduction_tile_idx * UInt32(Self.BM) * UInt32(Self.MMA_N)
         return {
@@ -667,7 +667,7 @@ struct TileScheduler[
             tile_layout.static_stride[0],
         ],
         MutAnyOrigin,
-        Engine=tile_engine.OffsetResultType[TypeList.of[Int]()],
+        Engine=tile_engine.OffsetResultType[TypeList.Of[Int]()],
     ]:
         def _get_current_width(widths: Array[Int, 4], curr_stage: Int) -> Int:
             var width = 0

@@ -248,7 +248,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             otherwise.
         """
         return StringLiteral[Self.__arch()]()._is_identical(
-            StringLiteral._from[name]()
+            StringLiteral._From[name]()
         )
 
     @inline(.nodebug)
@@ -295,7 +295,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             False otherwise.
         """
         return StringLiteral[Self.__triple_arch()]()._is_identical(
-            StringLiteral._from[name]()
+            StringLiteral._From[name]()
         )
 
     @staticmethod
@@ -333,7 +333,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     # Plugin attribute access
     # ===----------------------------------------------------------------------=== #
 
-    comptime _first_conforming_plugin[
+    comptime _FirstConformingPlugin[
         Trait: type_of(AnyType), *, Default: Trait
     ] = TargetPluginSelector[
         Self(),
@@ -347,7 +347,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         Default: The default implementation of `Trait` to use if no conforming plugin is set.
     """
 
-    comptime _std_plugin: StdPlugin = Self._first_conforming_plugin[
+    comptime _std_plugin: StdPlugin = Self._FirstConformingPlugin[
         StdPlugin, Default=_default_std_plugin[Self()]
     ]
     """The stdlib plugin selected for this target, before specialization.
@@ -787,7 +787,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         """
         comptime is_nvidia = Self.is_triple["nvptx64-nvidia-cuda"]()
 
-        comptime if not StringLiteral._from[subarch]()._is_identical(_any):
+        comptime if not StringLiteral._From[subarch]()._is_identical(_any):
             return is_nvidia and Self._is_arch[subarch]()
         else:
             return is_nvidia
@@ -813,7 +813,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         # legacy `amdgcn` -- to `amdgpu`.
         comptime is_amd = Self._is_triple_arch["amdgpu"]()
 
-        comptime if not StringLiteral._from[subarch]()._is_identical(_any):
+        comptime if not StringLiteral._From[subarch]()._is_identical(_any):
             return is_amd and Self._is_arch[subarch]()
         else:
             return is_amd
@@ -833,7 +833,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         """
         comptime is_apple = Self.is_triple["air64-apple-macosx"]()
 
-        comptime if not StringLiteral._from[subarch]()._is_identical(_any):
+        comptime if not StringLiteral._From[subarch]()._is_identical(_any):
             return is_apple and Self._is_arch[subarch]()
         else:
             return is_apple
@@ -1397,12 +1397,12 @@ struct Endian(EnumLike, Equatable, TrivialRegisterPassable, Writable):
 
     # Case names are listed in `_value` order, so `_value` is the
     # discriminant.
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "big".value, "little".value
     ].values
     comptime _enum_case_types: _MLIR.KGENParamListType[
         AnyType
-    ] = TypeList.splat[2, Tuple[]].values
+    ] = TypeList.Splat[2, Tuple[]].values
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:

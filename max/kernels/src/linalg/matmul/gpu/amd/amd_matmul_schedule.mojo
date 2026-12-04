@@ -93,7 +93,7 @@ struct DefaultMatmulOps(EnumLike, ScheduleOps):
     # not exhaustive. An unknown tag maps past the case indices.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "LOAD_DRAM".value,
         "STORE_SMEM".value,
         "LOAD_FRAG".value,
@@ -103,7 +103,7 @@ struct DefaultMatmulOps(EnumLike, ScheduleOps):
         "SCHED_GROUP_BARRIER".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

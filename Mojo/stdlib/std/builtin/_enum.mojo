@@ -272,7 +272,7 @@ trait __Enum(EnumLike):
             0 <= id < Self._EnumCases.length
         ), "case index must be below the case count"
         comptime assert (
-            Self._enum_elt_type_for_case[id] == Tuple[]
+            Self._EnumEltTypeForCase[id] == Tuple[]
         ), "an enum case must not have a payload"
         __mlir_op.`lit.ownership.mark_initialized`(
             __get_mvalue_as_litref(result)
@@ -288,10 +288,10 @@ trait __Enum(EnumLike):
     @inline(.always)
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] Self._enum_elt_type_for_case[id]:
+    ](ref self) -> ref[self] Self._EnumEltTypeForCase[id]:
         # TODO(MOCO-5080): remove the empty payload reference when `EnumLike`
         # no longer requires payload access.
-        comptime Payload = Self._enum_elt_type_for_case[id]
+        comptime Payload = Self._EnumEltTypeForCase[id]
         comptime assert Payload == Tuple[]
         return Pointer(to=self).unsafe_bitcast[Payload]()[]
 

@@ -2799,7 +2799,7 @@ comptime _MoggSliceStrideTypes[
     rank: Int,
     input_stride_types: TypeList[Trait=CoordLike, ...],
     step_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     rank, _MoggSliceStrideTypesTabulator[input_stride_types, step_types, _]
 ]()
 
@@ -3258,7 +3258,7 @@ comptime _MoggTransposeStrideTypes[
     rank: Int,
     permutations: Coord,
     input_stride_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     rank,
     _MoggTransposeStrideTypesTabulator[permutations, input_stride_types, _],
 ]()

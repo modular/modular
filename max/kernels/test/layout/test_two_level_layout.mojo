@@ -173,7 +173,7 @@ def test_two_level_nested_tile_inside_footprint_rows() raises:
 def test_two_level_manual_construction() raises:
     # Outer shape (2, 2), stride (8, 4); inner images 5 and 1.
     comptime outer = MixedLayout(Coord(Idx[2], Idx[2]), Coord(Idx[8], Idx[4]))
-    comptime inner = TypeList.of[
+    comptime inner = TypeList.Of[
         Trait=CoordLike, Coord[ComptimeInt[5]], Coord[ComptimeInt[1]]
     ]()
     comptime layout_type = TwoLevelLayout[type_of(outer), inner]

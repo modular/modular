@@ -544,7 +544,7 @@ struct _AcceptsInt32(DeviceArgAcceptor, TrivialRegisterPassable):
 
     @staticmethod
     def _accepts_device_arg[ActualT: DevicePassable]() -> Bool:
-        return TypeList.of[Int32]().contains[ActualT]()
+        return TypeList.Of[Int32]().contains[ActualT]()
 
     @staticmethod
     def _device_arg_slot[

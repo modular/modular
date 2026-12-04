@@ -422,7 +422,7 @@ struct BlockwiseFP8_1D2DMatmulKernel[
     # handle can change the engine, so name the result type through
     # `OffsetViewType` rather than assuming it is still `BScalesTile`.
     comptime BScalesExpertTile = Self.BScalesTile.OffsetViewType[
-        TypeList.of[Scalar[Self.BScalesTile.linear_idx_type]]()
+        TypeList.Of[Scalar[Self.BScalesTile.linear_idx_type]]()
     ]
 
     comptime CDeviceTile = TileTensor[

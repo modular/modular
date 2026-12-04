@@ -586,7 +586,7 @@ trait DataAtom(Atom, TrivialRegisterPassable):
     # wildcard list never unifies with a concrete one. Atoms set the list's
     # values, and `shape` is built from them.
     comptime shape_values: _MLIR.KGENParamListType[Int]
-    """The values of `shape`, set as `ParameterList.of[...]().values`."""
+    """The values of `shape`, set as `ParameterList.Of[...]().values`."""
 
     comptime shape: ParameterList[Self.shape_values] = ParameterList[
         Self.shape_values

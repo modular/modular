@@ -208,7 +208,7 @@ def get_gpu_target[
 # can't fold while types are parsed; inlining it would embed the whole
 # accelerator table in every type and symbol name that mentions the target.
 def _gpu_mlir_target[target_arch: StaticString]() -> _TargetType:
-    return TargetAccelerator.from_arch[target_arch, TARGETS].mlir_target
+    return TargetAccelerator.FromArch[target_arch, TARGETS].mlir_target
 
 
 def get_gpu_info[target_arch: StaticString = _accelerator_arch()]() -> GPUInfo:
@@ -223,7 +223,7 @@ def get_gpu_info[target_arch: StaticString = _accelerator_arch()]() -> GPUInfo:
     Returns:
         `GPUInfo` instance for the specified target architecture.
     """
-    comptime result = TargetAccelerator.from_arch[target_arch, TARGETS]
+    comptime result = TargetAccelerator.FromArch[target_arch, TARGETS]
 
     return materialize[result.gpu_info]()
 

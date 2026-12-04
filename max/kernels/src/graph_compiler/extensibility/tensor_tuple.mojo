@@ -95,7 +95,7 @@ struct TensorTuple[*Ts: AnyType](
     ]
     var _mlir_value: Self._mlir_type
 
-    comptime device_type: AnyType = TensorTuple[*Self.Ts.map[_DeviceTypeOf]()]
+    comptime device_type: AnyType = TensorTuple[*Self.Ts.Map[_DeviceTypeOf]()]
 
     @inline(.always)
     def __init__(out self, *elements: *Self.Ts):
@@ -155,7 +155,7 @@ struct TensorTuple[*Ts: AnyType](
         *ElementTs: AnyType
     ](
         fused: TensorTuple[*ElementTs],
-        out result: TensorTuple[*ElementTs.map[_FusedViewOf]()],
+        out result: TensorTuple[*ElementTs.Map[_FusedViewOf]()],
     ):
         """Projects every element of a fused tuple to its access-enabled view.
 
@@ -240,7 +240,7 @@ struct TensorTuple[*Ts: AnyType](
         comptime for i in range(Self.Ts.length):
             comptime assert conforms_to(Self.Ts[i], DevicePassable)
             comptime offset = TensorTuple[
-                *Self.Ts.map[_DeviceTypeOf]()
+                *Self.Ts.Map[_DeviceTypeOf]()
             ]._element_offset[i, target=encoder.target()]()
             self[i]._to_device_type(
                 encoder,

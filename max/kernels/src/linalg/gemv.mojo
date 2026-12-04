@@ -101,7 +101,7 @@ struct GEMVAlgorithm(
     on runtime shape information and target architecture.
     """
 
-    comptime _enum_case_types = TypeList.of[
+    comptime _enum_case_types = TypeList.Of[
         Tuple[],
         Tuple[],
         Tuple[],
@@ -110,7 +110,7 @@ struct GEMVAlgorithm(
         Tuple[],
         Tuple[],
     ].values
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "GemvKernel".value,
         "GemvKernelVector".value,
         "GemvSplitK".value,

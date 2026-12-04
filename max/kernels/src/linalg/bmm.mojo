@@ -134,7 +134,7 @@ def _nd_output_coord[
 
 comptime _slice_types[
     stride_types: TypeList[Trait=CoordLike, ...], n_dims: Int
-] = stride_types.slice[stride_types.length - n_dims]
+] = stride_types.Slice[stride_types.length - n_dims]
 
 
 comptime _shape_types_to_3d_get_first_dim[
@@ -147,8 +147,8 @@ comptime _shape_types_to_3d_get_first_dim[
 
 comptime _shape_types_to_3d[
     shape_types: TypeList[Trait=CoordLike, ...]
-] = TypeList._concat[
-    TypeList.of[
+] = TypeList._Concat[
+    TypeList.Of[
         _shape_types_to_3d_get_first_dim[
             DType.int64,
             *_slice_types[shape_types.reverse(), shape_types.length - 2](),

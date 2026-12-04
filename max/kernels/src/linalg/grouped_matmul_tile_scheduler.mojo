@@ -34,12 +34,12 @@ struct RasterOrder(EnumLike, TrivialRegisterPassable):
     comptime AlongN = Self(0)
     comptime AlongM = Self(1)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "AlongN".value,
         "AlongM".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

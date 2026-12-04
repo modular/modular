@@ -75,7 +75,7 @@ struct _QueueCopy[dt: DType, width: Int](SealsOnLastIssue):
     comptime Sealing[ordered: Bool] = _QueueCopySealed[
         Self.dt, Self.width, ordered
     ]
-    comptime shape_values = ParameterList.of[Self.width]().values
+    comptime shape_values = ParameterList.Of[Self.width]().values
     comptime dtype = Self.dt
     comptime SrcEngine = DefaultEngine[element_width=1]
     comptime DstEngine = DefaultEngine[element_width=1]

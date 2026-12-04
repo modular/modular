@@ -175,7 +175,7 @@ struct TMemLoad[dt: DType, cols: Int](LoadAtom):
         cols: The columns one issue moves, a power of two up to 64.
     """
 
-    comptime shape_values = ParameterList.of[
+    comptime shape_values = ParameterList.Of[
         1 << _WARP_LANE_BITS, Self.cols
     ]().values
     """One issue covers 32 lanes by `cols` columns."""
@@ -250,7 +250,7 @@ struct TMemStore[dt: DType, cols: Int](StoreAtom):
         cols: The columns one issue moves, a power of two up to 64.
     """
 
-    comptime shape_values = ParameterList.of[
+    comptime shape_values = ParameterList.Of[
         1 << _WARP_LANE_BITS, Self.cols
     ]().values
     """One issue covers 32 lanes by `cols` columns."""

@@ -394,6 +394,16 @@ This version is still a work in progress.
   - `std.pathlib`: `dir_separator`.
   - `std.ffi`: `default_rtld`.
 
+- The following `comptime` type generators now use `PascalCase` names, as the
+  stdlib style guide requires for a generator that produces a type. The
+  snake_case names remain as deprecated aliases:
+
+  - `TypeList`: `Of`, `Tabulate`, `Splat`, `Map`, `FilterIdx`, `MapToValues`,
+    and `Slice`.
+  - `ParameterList`: `EmptyOf`, `Of`, `Tabulate`, `Splat`, and `MapToType`.
+  - `Reflected`: `Field` and `FieldAt`, as in `reflect[T].Field["x"]`.
+  - `TypeDict`: `Get`.
+
 - The `Optional` and `OptionalReg` cases are now `some` and `none`, following
   the snake_case naming of other stdlib members. This is a breaking change:
   patterns that spell `.Some` or `.None` no longer compile. Update each

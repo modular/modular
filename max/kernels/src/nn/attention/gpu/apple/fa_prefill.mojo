@@ -498,7 +498,7 @@ def fa_prefill_apple_core[
     # Offsetting through the engine keeps `q`'s engine on the view; the `ptr=`
     # constructor would pin this tile to `DefaultEngine`.
     var q_tile = q.OffsetViewType[
-        TypeList.of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
+        TypeList.Of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
     ](
         q._offset_storage(
             Scalar[q.linear_idx_type](q_offset + q_load_row0 * q_row_stride)
@@ -843,7 +843,7 @@ def fa_prefill_apple_core[
         Coord(Idx[SQ], Idx[Depth]), Coord(q_row_stride, Idx[1])
     )
     var out_tile = output.OffsetViewType[
-        TypeList.of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
+        TypeList.Of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
     ](
         output._offset_storage(
             Scalar[output.linear_idx_type](out_offset + q_row0 * q_row_stride)

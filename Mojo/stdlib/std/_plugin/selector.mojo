@@ -48,33 +48,31 @@ struct PluginSelector[
     The selected plugin is not yet specialized to a target; callers apply it
     with `HookFor`, for example
     `SELECTOR.current.HookFor[CompilationTarget.current()]` or
-    `SELECTOR.for_target[target].HookFor[CompilationTarget[_mlir_value=target]()]`.
+    `SELECTOR.ForTarget[target].HookFor[CompilationTarget[_mlir_value=target]()]`.
     """
 
     comptime index_for_target[
         target: _TargetType
     ]: __mlir_type.index = Self._find[target, __mlir_attr.`0 : index`]()
 
-    comptime current: Self.Trait = Self.PluginTypes._get_type_at_index[
+    comptime current: Self.Trait = Self.PluginTypes._GetTypeAtIndex[
         Self.index_for_target[_current_target()]
     ]
 
-    comptime for_target[target: _TargetType]: Self.Trait = (
-        Self.PluginTypes._get_type_at_index[Self.index_for_target[target]]
+    comptime ForTarget[target: _TargetType]: Self.Trait = (
+        Self.PluginTypes._GetTypeAtIndex[Self.index_for_target[target]]
     )
 
-    comptime for_target_or_default[
+    comptime ForTargetOrDefault[
         target: _TargetType, Default: Self.Trait
     ]: Self.Trait = (
         Default if not _index_lt[
             Self._index_or_length[target], Self._length
-        ]() else Self.PluginTypes._get_type_at_index[
-            Self._index_or_length[target]
-        ]
+        ]() else Self.PluginTypes._GetTypeAtIndex[Self._index_or_length[target]]
     )
     """Yields the plugin matching `target`, or `Default` when none does.
 
-    Unlike `for_target`, a target whose stdlib plugin no entry names doesn't
+    Unlike `ForTarget`, a target whose stdlib plugin no entry names doesn't
     fail to compile, so a registry can serve targets it doesn't list.
     """
 
@@ -91,7 +89,7 @@ struct PluginSelector[
             `#kgen.param.identical<`,
             CompilationTarget[_mlir_value=target]._std_plugin.name,
             `,`,
-            Self.PluginTypes._get_type_at_index[idx].name,
+            Self.PluginTypes._GetTypeAtIndex[idx].name,
             `> : !kgen.scalar<bool>`,
         ]
 
@@ -143,9 +141,7 @@ struct TargetPluginSelector[
     comptime selected: Self.Trait = (
         Self.Default if not _index_lt[
             Self._index, Self.Plugins._raw_length
-        ]() else downcast[
-            Self.Plugins._get_type_at_index[Self._index], Self.Trait
-        ]
+        ]() else downcast[Self.Plugins._GetTypeAtIndex[Self._index], Self.Trait]
     )
     """Yields the matching plugin implementation of `Trait` for `target` if one
     is defined, otherwise yields `Default`."""
@@ -158,7 +154,7 @@ struct TargetPluginSelector[
             `, :`,
             +Self._plugin_list_mlir_type,
             ` `,
-            TypeList.of[Trait=AnyType, Self.Default]().values,
+            TypeList.Of[Trait=AnyType, Self.Default]().values,
             `> : `,
             +Self._plugin_list_mlir_type,
         ],
@@ -172,7 +168,7 @@ struct TargetPluginSelector[
     def _find[idx: __mlir_type.index]() -> __mlir_type.index:
         comptime if not _index_lt[idx, Self.Plugins._raw_length]():
             return idx
-        elif conforms_to(Self.Plugins._get_type_at_index[idx], Self.Trait):
+        elif conforms_to(Self.Plugins._GetTypeAtIndex[idx], Self.Trait):
             return idx
         else:
             return Self._find[

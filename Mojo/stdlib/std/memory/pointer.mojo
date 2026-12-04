@@ -1138,7 +1138,7 @@ struct Pointer[
     @staticmethod
     def _is_convertible_to_device_type[U: AnyType]() -> Bool:
         comptime if Self.mut:
-            return TypeList.of[
+            return TypeList.Of[
                 Self,
                 Self._OriginCastType[MutAnyOrigin],
                 Self._OriginCastType[MutUntrackedOrigin],
@@ -1146,7 +1146,7 @@ struct Pointer[
                 Self._OriginCastType[ImmUntrackedOrigin],
             ]().contains[U]()
         else:
-            return TypeList.of[
+            return TypeList.Of[
                 Self,
                 Self._OriginCastType[ImmAnyOrigin],
                 Self._OriginCastType[ImmUntrackedOrigin],

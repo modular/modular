@@ -313,11 +313,11 @@ def _get_kgen_struct_fields[n: Int, dtype: DType]() -> StaticString:
 
 
 # `!kgen.struct` of N copies of `Scalar[dtype]`, built natively via
-# `TypeList.splat`; extracts work through `kgen.pack.extract` without a
+# `TypeList.Splat`; extracts work through `kgen.pack.extract` without a
 # deferred type.
 comptime _kgen_pack_splat_type[dtype: DType, n: Int] = __mlir_type[
     `!kgen.struct<`,
-    ~TypeList.splat[
+    ~TypeList.Splat[
         Trait=TrivialRegisterPassable, count=n, T=Scalar[dtype]
     ]().values,
     `>`,

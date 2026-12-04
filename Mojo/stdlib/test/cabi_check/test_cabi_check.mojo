@@ -302,8 +302,8 @@ def test_emit_cabi_checks_for() raises:
     assert_equal(
         emit_cabi_checks_for(
             includes=["<errno.h>"],
-            structs=TypeList.of[Trait=AnyType, Probe](),
-            typedefs=TypeList.of[Trait=AbiTypedefLike, Typedef](),
+            structs=TypeList.Of[Trait=AnyType, Probe](),
+            typedefs=TypeList.Of[Trait=AbiTypedefLike, Typedef](),
             constants=[AbiConstant("EPERM", Int32(1))],
         ),
         preamble(["<errno.h>"])

@@ -277,7 +277,7 @@ trait HALPluginConstructable(Deinitable, TrivialRegisterPassable):
         # properly initialize the backing storage.
         comptime r = reflect[Self]
         comptime for i in range(r.field_count()):
-            comptime field = r.field_at[i]
+            comptime field = r.FieldAt[i]
             # A field that doesn't load itself would keep the undef bits.
             comptime assert conforms_to(field.T, HALPluginConstructable), (
                 "every field of a reflection-constructed HAL plugin struct"
@@ -591,7 +591,7 @@ def _require_group_absent[
     var missing = String()
     comptime r = reflect[G]
     comptime for i in range(r.field_count()):
-        comptime T = r.field_at[i].T
+        comptime T = r.FieldAt[i].T
         comptime assert conforms_to(
             T, HALSymbol
         ), "every field of a symbol group binds one symbol"

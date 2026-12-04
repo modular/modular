@@ -1248,14 +1248,14 @@ struct InnerKernelID(EnumLike, TrivialRegisterPassable):
     # cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "DEFAULT".value,
         "VNNI".value,
         "NEON".value,
         "I8MM".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

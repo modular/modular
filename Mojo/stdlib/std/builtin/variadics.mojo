@@ -57,7 +57,7 @@ struct TypeList[
     from std.testing import assert_equal
 
     # Create a type list
-    comptime tl = TypeList.of[Trait=AnyType, Int, String, Float64]()
+    comptime tl = TypeList.Of[Trait=AnyType, Int, String, Float64]()
 
     def main() raises:
         # Query length
@@ -105,7 +105,7 @@ struct TypeList[
         idx: The index of the type to access.
     """
 
-    comptime _get_type_at_index[idx: __mlir_type.index] = __mlir_attr[
+    comptime _GetTypeAtIndex[idx: __mlir_type.index] = __mlir_attr[
         `#kgen.param_list.get<:`,
         Self._mlir_type,
         ` `,
@@ -161,7 +161,7 @@ struct TypeList[
         """Constructs a TypeList."""
         pass
 
-    comptime of[Trait: type_of(AnyType), //, *Ts: Trait] = TypeList[
+    comptime Of[Trait: type_of(AnyType), //, *Ts: Trait] = TypeList[
         Trait=Trait, Ts.values
     ]
     """Form a compile-time list of types with some elements, uninstantiated.
@@ -172,10 +172,15 @@ struct TypeList[
 
     Examples:
         ```mojo
-        comptime Ts = TypeList.of[Trait=AnyType, Int, String, Float64, Bool]
-        comptime Ms = TypeList.of[Trait=Movable, Int, String, Float64, Bool]
+        comptime Ts = TypeList.Of[Trait=AnyType, Int, String, Float64, Bool]
+        comptime Ms = TypeList.Of[Trait=Movable, Int, String, Float64, Bool]
         ```
     """
+
+    @doc_hidden
+    @deprecated(use=Of)
+    comptime of[Trait: type_of(AnyType), //, *Ts: Trait] = Self.Of[*Ts]
+    """Alias for `Of`."""
 
     comptime _IndexToIntTypeTabulateWrap[
         Trait: type_of(AnyType),
@@ -184,7 +189,7 @@ struct TypeList[
         idx: __mlir_type.index,
     ] = ToWrap[Int(mlir_value=idx)]
 
-    comptime tabulate[
+    comptime Tabulate[
         Trait: type_of(AnyType),
         //,
         count: Int,
@@ -208,13 +213,23 @@ struct TypeList[
         Mapper: The generator to apply, mapping from Int to ToT.
     """
 
+    @doc_hidden
+    @deprecated(use=Tabulate)
+    comptime tabulate[
+        Trait: type_of(AnyType),
+        //,
+        count: Int,
+        Mapper: __generator_type[Idx: Int] Trait,
+    ] = Self.Tabulate[count, Mapper]
+    """Alias for `Tabulate`."""
+
     comptime _SplatTypeTabulator[
         Trait: type_of(AnyType), T: Trait, index: Int
     ]: Trait = T
 
-    comptime splat[
+    comptime Splat[
         Trait: type_of(AnyType), //, count: Int, T: Trait
-    ] = TypeList.tabulate[count, Self._SplatTypeTabulator[Trait, T, _]]
+    ] = TypeList.Tabulate[count, Self._SplatTypeTabulator[Trait, T, _]]
     """Splats a type a given number of times.
 
     Parameters:
@@ -223,8 +238,15 @@ struct TypeList[
         T: The type to splat.
     """
 
-    # Note: this is _concat instead of concat because it takes MLIR typelists
-    comptime _concat[
+    @doc_hidden
+    @deprecated(use=Splat)
+    comptime splat[
+        Trait: type_of(AnyType), //, count: Int, T: Trait
+    ] = Self.Splat[count, T]
+    """Alias for `Splat`."""
+
+    # Note: this is _Concat instead of Concat because it takes MLIR typelists
+    comptime _Concat[
         Trait: type_of(AnyType), //, *Ts: _MLIR.KGENParamListType[Trait]
     ] = TypeList[
         __mlir_attr[
@@ -433,11 +455,11 @@ struct TypeList[
         idx: Int,
     ]: ToTrait = Mapper[Self.__getitem_param__[idx]]
 
-    comptime map[
+    comptime Map[
         ToTrait: type_of(AnyType),
         //,
         Mapper: __generator_type[From: Self.Trait] ToTrait,
-    ] = TypeList.tabulate[
+    ] = TypeList.Tabulate[
         Trait=ToTrait,
         Self.length,
         Self._MapTabulator[ToTrait, Mapper, idx=_],
@@ -453,21 +475,30 @@ struct TypeList[
             The generator type is `[T: Trait] -> To`.
     """
 
+    @doc_hidden
+    @deprecated(use=Map)
+    comptime map[
+        ToTrait: type_of(AnyType),
+        //,
+        Mapper: __generator_type[From: Self.Trait] ToTrait,
+    ] = Self.Map[Mapper]
+    """Alias for `Map`."""
+
     comptime _FilterIdxTabulator[
         predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
         idx: Int,
-    ]: _MLIR.KGENParamListType[Self.Trait] = TypeList.of[
+    ]: _MLIR.KGENParamListType[Self.Trait] = TypeList.Of[
         Trait=Self.Trait, Self.__getitem_param__[idx]
     ]().values if predicate[
         Self.__getitem_param__[idx], idx
-    ] else TypeList.of[
+    ] else TypeList.Of[
         Trait=Self.Trait
     ]().values
 
-    comptime filter_idx[
+    comptime FilterIdx[
         predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
-    ] = TypeList._concat[
-        *ParameterList.tabulate[
+    ] = TypeList._Concat[
+        *ParameterList.Tabulate[
             Self.length,
             Self._FilterIdxTabulator[predicate, _],
         ]()
@@ -486,6 +517,13 @@ struct TypeList[
         A `TypeList` of the same trait containing the kept elements in order.
     """
 
+    @doc_hidden
+    @deprecated(use=FilterIdx)
+    comptime filter_idx[
+        predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
+    ] = Self.FilterIdx[predicate]
+    """Alias for `FilterIdx`."""
+
     comptime _map_to_values_int_tabulator[
         ValueType: AnyType,
         //,
@@ -493,11 +531,11 @@ struct TypeList[
         idx: Int,
     ]: ValueType = mapper[Self.__getitem_param__[idx]]
 
-    comptime map_to_values[
+    comptime MapToValues[
         ValueType: AnyType,
         //,
         mapper: __generator_type[Elt: Self.Trait] ValueType,
-    ] = ParameterList.tabulate[
+    ] = ParameterList.Tabulate[
         T=ValueType,
         Self.length,
         Self._map_to_values_int_tabulator[
@@ -506,7 +544,7 @@ struct TypeList[
     ]
     """Convert each type in this list to a value, forming a ParameterList.
 
-    This is the value analogue of `ParameterList.map_to_type`: each element
+    This is the value analogue of `ParameterList.MapToType`: each element
     type is passed to `mapper`, and the resulting values share the homogeneous
     element type `ValueType`.
 
@@ -516,6 +554,15 @@ struct TypeList[
             The generator type is `[T: Self.Trait] -> ValueType`.
     """
 
+    @doc_hidden
+    @deprecated(use=MapToValues)
+    comptime map_to_values[
+        ValueType: AnyType,
+        //,
+        mapper: __generator_type[Elt: Self.Trait] ValueType,
+    ] = Self.MapToValues[mapper]
+    """Alias for `MapToValues`."""
+
     # ===-------------------------------------------------------------------===#
     # Other
     # ===-------------------------------------------------------------------===#
@@ -523,7 +570,7 @@ struct TypeList[
     comptime _ReverseTabulator[idx: Int]: Self.Trait = Self.__getitem_param__[
         Self.length - 1 - idx
     ]
-    comptime reverse = TypeList.tabulate[Self.length, Self._ReverseTabulator[_]]
+    comptime reverse = TypeList.Tabulate[Self.length, Self._ReverseTabulator[_]]
     """Returns this type list in reverse order."""
 
     comptime _SliceTabulator[
@@ -531,10 +578,10 @@ struct TypeList[
         idx: Int,
     ]: Self.Trait = Self.__getitem_param__[start + idx]
 
-    comptime slice[
+    comptime Slice[
         start: Int = 0,
         end: Int = Self.length,
-    ] = TypeList.tabulate[
+    ] = TypeList.Tabulate[
         max(end - start, 0),
         Self._SliceTabulator[start, _],
     ]
@@ -550,6 +597,14 @@ struct TypeList[
     Constraints:
         0 <= start <= end <= length.
     """
+
+    @doc_hidden
+    @deprecated(use=Slice)
+    comptime slice[
+        start: Int = 0,
+        end: Int = Self.length,
+    ] = Self.Slice[start, end]
+    """Alias for `Slice`."""
 
     @inline(.always)
     def __len__(self) -> Int:
@@ -748,7 +803,7 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         """Constructs a ParameterList."""
         pass
 
-    comptime empty_of[T: AnyType] = Self.of[T=T]
+    comptime EmptyOf[T: AnyType] = Self.Of[T=T]
     """Form an empty compile-time list of values some element type.
 
     Parameters:
@@ -756,11 +811,16 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
 
     Examples:
         ```mojo
-        comptime Ints = ParameterList.empty_of[Int]()
+        comptime Ints = ParameterList.EmptyOf[Int]()
         ```
     """
 
-    comptime of[T: AnyType, //, *values: T] = ParameterList[T=T, values.values]
+    @doc_hidden
+    @deprecated(use=EmptyOf)
+    comptime empty_of[T: AnyType] = Self.EmptyOf[T]
+    """Alias for `EmptyOf`."""
+
+    comptime Of[T: AnyType, //, *values: T] = ParameterList[T=T, values.values]
     """Form a compile-time list of values with some elements, uninstantiated.
 
     Parameters:
@@ -769,10 +829,15 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
 
     Examples:
         ```mojo
-        comptime Ints = ParameterList.of[4, 5, 6]
-        comptime Strings = ParameterList.of["foo", "bar", "baz"]
+        comptime Ints = ParameterList.Of[4, 5, 6]
+        comptime Strings = ParameterList.Of["foo", "bar", "baz"]
         ```
     """
+
+    @doc_hidden
+    @deprecated(use=Of)
+    comptime of[T: AnyType, //, *values: T] = Self.Of[*values]
+    """Alias for `Of`."""
 
     comptime _index_to_int_tabulate_wrap[
         ToT: AnyType,
@@ -781,7 +846,7 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         idx: __mlir_type.index,
     ]: ToT = to_wrap[Int(mlir_value=idx)]
 
-    comptime tabulate[
+    comptime Tabulate[
         T: AnyType,
         //,
         count: Int,
@@ -806,8 +871,18 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         mapper: Compile-time generator mapping `Int` index to a value of `T`.
     """
 
+    @doc_hidden
+    @deprecated(use=Tabulate)
+    comptime tabulate[
+        T: AnyType,
+        //,
+        count: Int,
+        mapper: __generator_type[Idx: Int] T,
+    ] = Self.Tabulate[count, mapper]
+    """Alias for `Tabulate`."""
+
     comptime _splat_tabulator[value: Some[AnyType], idx: Int] = value
-    comptime splat[T: AnyType, //, count: Int, value: T] = Self.tabulate[
+    comptime Splat[T: AnyType, //, count: Int, value: T] = Self.Tabulate[
         count, Self._splat_tabulator[value, _]
     ]
     """Builds a homogeneous parameter list by repeating `value` `count` times.
@@ -817,6 +892,13 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         count: The number of copies of `value` in the result.
         value: The value to repeat at every index.
     """
+
+    @doc_hidden
+    @deprecated(use=Splat)
+    comptime splat[T: AnyType, //, count: Int, value: T] = Self.Splat[
+        count, value
+    ]
+    """Alias for `Splat`."""
 
     comptime _concat[
         T: AnyType, //, *values: _MLIR.KGENParamListType[T]
@@ -964,11 +1046,11 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         idx: Int,
     ]: Trait = Mapper[Self.__getitem_param__[idx]]
 
-    comptime map_to_type[
+    comptime MapToType[
         Trait: type_of(AnyType),
         //,
         Mapper: __generator_type[Elt: Self.T] Trait,
-    ] = TypeList.tabulate[
+    ] = TypeList.Tabulate[
         Trait=Trait,
         Self.length,
         Self._MapToTypeTabulator[Trait=Trait, Mapper=Mapper, idx=_],
@@ -980,6 +1062,15 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         Trait: The trait of the resulting TypeList.
         Mapper: A generator that maps an element of this list to a type.
     """
+
+    @doc_hidden
+    @deprecated(use=MapToType)
+    comptime map_to_type[
+        Trait: type_of(AnyType),
+        //,
+        Mapper: __generator_type[Elt: Self.T] Trait,
+    ] = Self.MapToType[Mapper]
+    """Alias for `MapToType`."""
 
     # ===-------------------------------------------------------------------===#
     # Other
@@ -1768,7 +1859,7 @@ def _create_dynamic_pack[
 
     # The tuple cannot be default constructed because `Pointer` is not default
     # constructible. The tuple however is initialized in the loop below.
-    var pointers: Tuple[*Args.map[ToPointer]()]
+    var pointers: Tuple[*Args.Map[ToPointer]()]
     __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(pointers))
 
     # Get a pointer to each pack element value. It's up to the caller

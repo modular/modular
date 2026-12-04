@@ -330,7 +330,7 @@ trait _FieldNicheable(UnsafeNicheable):
 
     comptime _kgen_niched_field_name: __mlir_type.`!kgen.string`
     comptime _NichedField: UnsafeNicheable = downcast[
-        reflect[Self].field[StringLiteral[Self._kgen_niched_field_name]()].T,
+        reflect[Self].Field[StringLiteral[Self._kgen_niched_field_name]()].T,
         UnsafeNicheable,
     ]
 
@@ -388,7 +388,7 @@ struct _NonNegativeScalarNiche[
     ](memory: Pointer[MaybeUninit[Self.T], origin]) -> Pointer[
         Scalar[Self.dtype], origin
     ]:
-        comptime assert reflect[Self.T].field[Self.name].T == Scalar[Self.dtype]
+        comptime assert reflect[Self.T].Field[Self.name].T == Scalar[Self.dtype]
         comptime offset = reflect[Self.T].field_offset[name=Self.name]()
         return (
             memory.unsafe_bitcast[Byte]()

@@ -33,7 +33,7 @@ struct TuningGroup(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     comptime LLAMA_3_3_70B = Self(3)
     comptime GEMMA_3_27B = Self(4)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "CORE".value,
         "MISCELLANEOUS".value,
         "INTERNVL".value,
@@ -41,7 +41,7 @@ struct TuningGroup(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         "GEMMA_3_27B".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

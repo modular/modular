@@ -443,7 +443,7 @@ Known extents become `ComptimeInt`, `UNKNOWN_VALUE` entries become runtime
 
 comptime _ShapeTypes[
     rank: Int, static_shape: IndexList[rank]
-] = TypeList.tabulate[rank, _ShapeMode[rank, static_shape, _]]()
+] = TypeList.Tabulate[rank, _ShapeMode[rank, static_shape, _]]()
 """Shape-element types for a `build_ndbuffer` result layout."""
 
 

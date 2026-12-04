@@ -65,14 +65,14 @@ struct AMDIGLPStrategy(EnumLike, Equatable, Intable, TrivialRegisterPassable):
     comptime MFMA_EXP_SIMPLE_INTERLEAVE = Self(3)
     """`MFMAExpSimpleInterleaveOpt`: interleaves 1 TRANS per 1 MFMA."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "MFMA_SMALL_GEMM".value,
         "MFMA_SMALL_GEMM_SINGLE_WAVE".value,
         "MFMA_EXP_INTERLEAVE".value,
         "MFMA_EXP_SIMPLE_INTERLEAVE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

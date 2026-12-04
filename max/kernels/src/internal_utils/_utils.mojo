@@ -52,7 +52,7 @@ struct InitializationType(
     # cases do not cover, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "zero".value,
         "one".value,
         "uniform_distribution".value,
@@ -60,7 +60,7 @@ struct InitializationType(
         "fill".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

@@ -108,13 +108,13 @@ struct TestResult(EnumLike, Equatable, ImplicitlyCopyable, Writable):
     comptime SKIP = Self.skip
     """Deprecated: The former name of `skip`."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "pass".value,
         "fail".value,
         "skip".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

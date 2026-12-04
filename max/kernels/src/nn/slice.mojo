@@ -55,7 +55,7 @@ def slice_dim_as_view[
     ],
     tensor.origin,
     Engine=tensor.Engine.OffsetResultType[
-        TypeList.of[Scalar[tensor.linear_idx_type]]()
+        TypeList.Of[Scalar[tensor.linear_idx_type]]()
     ],
     address_space=tensor.address_space,
 ]:
@@ -131,7 +131,7 @@ def slice_as_view[
     ],
     tensor.origin,
     Engine=tensor.Engine.OffsetResultType[
-        TypeList.of[Scalar[tensor.linear_idx_type]]()
+        TypeList.Of[Scalar[tensor.linear_idx_type]]()
     ],
     address_space=tensor.address_space,
 ]:

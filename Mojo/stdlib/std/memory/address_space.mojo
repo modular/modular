@@ -95,7 +95,7 @@ struct AddressSpace(
     comptime BUFFER_RESOURCE = Self.buffer_resource
     """Deprecated: The former name of `buffer_resource`."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "generic".value,
         "global".value,
         "shared".value,
@@ -104,7 +104,7 @@ struct AddressSpace(
         "shared_cluster".value,
         "buffer_resource".value,
     ].values
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
     comptime _enum_is_exhaustive = False

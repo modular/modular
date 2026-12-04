@@ -109,7 +109,7 @@ struct WarpRole(EnumLike, Equatable, TrivialRegisterPassable):
     # cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "Softmax0".value,
         "Softmax1".value,
         "Correction".value,
@@ -118,7 +118,7 @@ struct WarpRole(EnumLike, Equatable, TrivialRegisterPassable):
         "Empty".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

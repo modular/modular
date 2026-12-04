@@ -693,10 +693,10 @@ struct Optional[T: AnyType](
     # EnumLike
     # ===-------------------------------------------------------------------===#
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "none".value, "some".value
     ].values
-    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
+    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.Of[
         Trait=AnyType, Tuple[], Tuple[Self.T]
     ].values
 
@@ -1465,10 +1465,10 @@ struct OptionalReg[T: TrivialRegisterPassable](
     # EnumLike
     # ===-------------------------------------------------------------------===#
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "none".value, "some".value
     ].values
-    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
+    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.Of[
         Trait=AnyType, Tuple[], Tuple[Self.T]
     ].values
 

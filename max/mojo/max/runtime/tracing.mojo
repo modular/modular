@@ -98,7 +98,7 @@ struct TraceCategory(EnumLike, Equatable, Intable, TrivialRegisterPassable):
     """The integer value representing the trace category. Used for bitwise operations
     when determining if profiling is enabled for a specific category."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "OTHER".value,
         "ASYNCRT".value,
         "MEM".value,
@@ -106,7 +106,7 @@ struct TraceCategory(EnumLike, Equatable, Intable, TrivialRegisterPassable):
         "MAX".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -180,13 +180,13 @@ struct TraceLevel(Comparable, EnumLike, TrivialRegisterPassable):
     - 2 (THREAD): Thread-level tracing
     """
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "ALWAYS".value,
         "OP".value,
         "THREAD".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

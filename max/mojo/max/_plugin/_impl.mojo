@@ -62,14 +62,14 @@ comptime _BUILTIN_MAX_PLUGINS = PluginSelector[
 ]
 
 comptime _payload_plugin[target: CompilationTarget]: MaxPlugin = (
-    target._first_conforming_plugin[MaxPlugin, Default=_NoMaxPlugin]
+    target._FirstConformingPlugin[MaxPlugin, Default=_NoMaxPlugin]
 )
 """The MAX plugin named in `target`'s payload, or `_NoMaxPlugin`."""
 
 comptime _fallback_plugin[target: CompilationTarget]: MaxPlugin = (
-    _BUILTIN_MAX_PLUGINS.for_target_or_default[
+    _BUILTIN_MAX_PLUGINS.ForTargetOrDefault[
         target._mlir_value,
-        MAX_PLUGINS.for_target_or_default[target._mlir_value, DefaultMaxPlugin],
+        MAX_PLUGINS.ForTargetOrDefault[target._mlir_value, DefaultMaxPlugin],
     ]
 )
 """The MAX plugin for a target whose payload names none."""

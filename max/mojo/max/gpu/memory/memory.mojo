@@ -133,7 +133,7 @@ struct CacheEviction(EnumLike, Equatable, TrivialRegisterPassable):
     - Streaming operations with no data reuse
     """
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "EVICT_NORMAL".value,
         "EVICT_FIRST".value,
         "EVICT_LAST".value,
@@ -141,7 +141,7 @@ struct CacheEviction(EnumLike, Equatable, TrivialRegisterPassable):
         "NO_ALLOCATE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -216,13 +216,13 @@ struct Fill(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     comptime NAN = Self(2)
     """Fill memory with NaN values. Useful for debugging floating point computations."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NONE".value,
         "ZERO".value,
         "NAN".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -308,14 +308,14 @@ struct Consistency(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     Ensures all previous memory operations are ordered before this operation.
     Paired with acquire operations for synchronization."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "WEAK".value,
         "RELAXED".value,
         "ACQUIRE".value,
         "RELEASE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -423,7 +423,7 @@ struct ReduceOp(EnumLike, Equatable, TrivialRegisterPassable, Writable):
 
     Performs bitwise XOR across all inputs."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "ADD".value,
         "MIN".value,
         "MAX".value,
@@ -432,7 +432,7 @@ struct ReduceOp(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         "XOR".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

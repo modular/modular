@@ -77,7 +77,7 @@ def _view_row_major[
     tensor: TileTensor,
     offset: Int,
 ) -> tensor.OffsetViewType[
-    TypeList.of[Scalar[tensor.linear_idx_type]](),
+    TypeList.Of[Scalar[tensor.linear_idx_type]](),
     _StaticLayout[
         shape_types=_IntToComptimeInt[*new_shape],
         stride_types=_RowMajor[*_IntToComptimeInt[*new_shape]],
@@ -151,12 +151,12 @@ struct ReductionMode(EnumLike, TrivialRegisterPassable):
     # CTAs perform reduction atomically but we will have nondeterministic numeric behavior
     comptime Nondeterministic = Self(1)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "Deterministic".value,
         "Nondeterministic".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

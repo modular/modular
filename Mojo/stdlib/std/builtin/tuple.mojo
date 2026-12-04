@@ -717,7 +717,7 @@ struct Tuple[*Ts: AnyType](
     ](
         deinit self,
         deinit other: Tuple[*OtherTs],
-        out result: Tuple[*TypeList._concat[Self.Ts.values, OtherTs.values]()],
+        out result: Tuple[*TypeList._Concat[Self.Ts.values, OtherTs.values]()],
     ) where (
         Self.Ts.all_conforms_to[Movable]()
         and OtherTs.all_conforms_to[Movable]()

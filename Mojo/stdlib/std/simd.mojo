@@ -423,7 +423,7 @@ struct FastMathFlag(
     comptime FAST = Self.fast
     """Deprecated: The former name of `fast`."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "none".value,
         "nnan".value,
         "ninf".value,
@@ -435,7 +435,7 @@ struct FastMathFlag(
         "fast".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

@@ -159,7 +159,7 @@ struct CpAsync[dt: DType, bytes: Int](TransferAtom):
         bytes: The bytes one issue copies: 4, 8 or 16.
     """
 
-    comptime shape_values = ParameterList.of[
+    comptime shape_values = ParameterList.Of[
         Self.bytes // size_of[Self.dt]()
     ]().values
     """One issue moves `bytes` bytes of elements."""

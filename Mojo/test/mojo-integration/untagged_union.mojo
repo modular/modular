@@ -19,7 +19,7 @@ from std.sys import align_of, size_of
 
 
 struct Storage(Copyable):
-    comptime Cases = TypeList.of[Trait=AnyType, Int, Float64]
+    comptime Cases = TypeList.Of[Trait=AnyType, Int, Float64]
     var raw: __mlir_type[
         `!kgen.untagged_union<[rebind(:`,
         type_of(Self.Cases.values),

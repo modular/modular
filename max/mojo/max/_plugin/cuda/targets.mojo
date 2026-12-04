@@ -27,7 +27,7 @@ from std._plugin.cuda import CUDAPlugin
 
 from . import CudaMaxPlugin
 
-comptime CUDA_PLUGINS = TypeList.of[CUDAPlugin, CudaMaxPlugin]().values
+comptime CUDA_PLUGINS = TypeList.Of[CUDAPlugin, CudaMaxPlugin]().values
 """The `opaque_plugin` payload of every NVIDIA target."""
 
 
@@ -37,7 +37,7 @@ struct CudaTargets(TargetAcceleratorCollection):
     comptime vendor_name: String = "NVIDIA"
 
     # fmt: off
-    comptime RAW_TARGETS = TypeList.of[
+    comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
         # FIXME: GTX1060 and GTX1080Ti share `sm_61` but have different
         # `sm_count`; target resolution should differentiate them at compile time.

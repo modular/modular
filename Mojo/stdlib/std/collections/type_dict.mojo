@@ -48,9 +48,9 @@ struct TypeDict[
     ]
 
     def main() raises:
-        comptime assert td.get[1] == Int
-        comptime assert td.get[2] == String
-        comptime assert td.get[3] == Float64
+        comptime assert td.Get[1] == Int
+        comptime assert td.Get[2] == String
+        comptime assert td.Get[3] == Float64
         assert_equal(td.length, 3)
     ```
     """
@@ -60,7 +60,7 @@ struct TypeDict[
 
     comptime _index[key: Self.T] = Self.keys.try_index(key)
 
-    comptime get[key: Self.T] = Self.Values[
+    comptime Get[key: Self.T] = Self.Values[
         Self._index[key].or_else(Self._assert_key_is_present[key]())
     ]
     """Gets the type mapped to `key`.
@@ -71,6 +71,11 @@ struct TypeDict[
     Constraints:
         `key` must be present in `keys`.
     """
+
+    @doc_hidden
+    @deprecated(use=Get)
+    comptime get[key: Self.T] = Self.Get[key]
+    """Alias for `Get`."""
 
     @staticmethod
     def _assert_key_is_present[key: Self.T]() -> Int:

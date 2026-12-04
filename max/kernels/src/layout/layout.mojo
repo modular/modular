@@ -407,12 +407,12 @@ struct Layout[
     ]: TensorLayout = Layout[
         shape_types=TileShape, stride_types=Self.stride_types
     ] if Self.rank == Self.flat_rank else Layout[
-        shape_types=TypeList.tabulate[
+        shape_types=TypeList.Tabulate[
             Trait=CoordLike,
             Self.rank,
             _NestedTileShapeTabulator[Self, TileShape, _],
         ](),
-        stride_types=TypeList.tabulate[
+        stride_types=TypeList.Tabulate[
             Trait=CoordLike,
             Self.rank,
             _NestedTileStrideTabulator[Self, TileShape, _],
@@ -794,7 +794,7 @@ comptime _AddReducer[a: Int, b: Int]: Int = a + b
 comptime _StaticCosize[
     Shapes: TypeList[Trait=CoordLike, ...],
     Strides: TypeList[Trait=CoordLike, ...],
-] = ParameterList.tabulate[
+] = ParameterList.Tabulate[
     Shapes.length, _StaticCosizeTabulator[Shapes, Strides, _]
 ]().reduce[
     1, _AddReducer
@@ -865,7 +865,7 @@ comptime _NestedStrideD1[
     base: Int,
     sub_idx: Int,
 ]: CoordLike = Coord[
-    *TypeList.tabulate[
+    *TypeList.Tabulate[
         Trait=CoordLike,
         SubShape[sub_idx].ParamListType.length,
         _NestedStrideLeaf[
@@ -888,7 +888,7 @@ comptime _NestedStrideD2[
     base: Int,
     sub_idx: Int,
 ]: CoordLike = Coord[
-    *TypeList.tabulate[
+    *TypeList.Tabulate[
         Trait=CoordLike,
         SubShape[sub_idx].ParamListType.length,
         _NestedStrideD1[
@@ -911,7 +911,7 @@ comptime _NestedStrideTabulator[
     base: Int,
     sub_idx: Int,
 ]: CoordLike = Coord[
-    *TypeList.tabulate[
+    *TypeList.Tabulate[
         Trait=CoordLike,
         SubShape[sub_idx].ParamListType.length,
         _NestedStrideD2[
@@ -933,13 +933,13 @@ rooted at flat offset `base`. Handles up to depth-3 nesting under
 
 comptime _RowMajorMapperIdx[
     ShapeList: TypeList[Trait=CoordLike, ...],
-    Prev: TypeList.of[Trait=CoordLike]._mlir_type,
+    Prev: TypeList.Of[Trait=CoordLike]._mlir_type,
     element: CoordLike,
     list_idx: Int,
-] = TypeList._concat[
-    TypeList.of[Trait=CoordLike, ComptimeInt[1]]().values if list_idx
+] = TypeList._Concat[
+    TypeList.Of[Trait=CoordLike, ComptimeInt[1]]().values if list_idx
     == 0 else (
-        TypeList.of[
+        TypeList.Of[
             Trait=CoordLike,
             Scalar[
                 ShapeList[list_idx - 1]
@@ -951,7 +951,7 @@ comptime _RowMajorMapperIdx[
         .values if not ShapeList[list_idx - 1]
         .is_static_value
         or not TypeList[Prev]()[0]
-        .is_static_value else TypeList.of[
+        .is_static_value else TypeList.Of[
             Trait=CoordLike,
             ComptimeInt[
                 ShapeList[list_idx - 1].static_value
@@ -974,7 +974,7 @@ comptime _RowMajor[*element_types: CoordLike] = TypeList[
     _UnwrapSingleTuple[*element_types]
     .reverse()
     .reduce_idx[
-        TypeList.of[Trait=CoordLike]().values,
+        TypeList.Of[Trait=CoordLike]().values,
         _RowMajorMapperIdx[_UnwrapSingleTuple[*element_types].reverse(), ...],
     ]
 ]()
@@ -982,7 +982,7 @@ comptime _RowMajor[*element_types: CoordLike] = TypeList[
 shapes use `_RowMajorNested`."""
 
 
-comptime _RowMajorNested[*element_types: CoordLike] = TypeList.tabulate[
+comptime _RowMajorNested[*element_types: CoordLike] = TypeList.Tabulate[
     Trait=CoordLike,
     element_types.length,
     _NestedStrideTabulator[
@@ -1184,7 +1184,7 @@ Parameters:
 
 comptime _ColMajor[*element_types: CoordLike] = TypeList[
     _UnwrapSingleTuple[*element_types].reduce_idx[
-        TypeList.of[Trait=CoordLike]().values,
+        TypeList.Of[Trait=CoordLike]().values,
         _ColMajorMapperIdx[_UnwrapSingleTuple[*element_types], ...],
     ]
 ]()
@@ -1192,7 +1192,7 @@ comptime _ColMajor[*element_types: CoordLike] = TypeList[
 nested shapes use `_ColMajorNested`."""
 
 
-comptime _ColMajorNested[*element_types: CoordLike] = TypeList.tabulate[
+comptime _ColMajorNested[*element_types: CoordLike] = TypeList.Tabulate[
     Trait=CoordLike,
     element_types.length,
     _NestedStrideTabulator[
@@ -1208,14 +1208,14 @@ col-major over the flattened shape, then re-nested."""
 
 comptime _ColMajorMapperIdx[
     ShapeList: TypeList[Trait=CoordLike, ...],
-    Prev: TypeList.of[Trait=CoordLike]._mlir_type,
+    Prev: TypeList.Of[Trait=CoordLike]._mlir_type,
     element: CoordLike,
     list_idx: Int,
-] = TypeList._concat[
+] = TypeList._Concat[
     Prev,
-    TypeList.of[Trait=CoordLike, ComptimeInt[1]]().values if list_idx
+    TypeList.Of[Trait=CoordLike, ComptimeInt[1]]().values if list_idx
     == 0 else (
-        TypeList.of[
+        TypeList.Of[
             Trait=CoordLike,
             Scalar[
                 ShapeList[list_idx - 1]
@@ -1227,7 +1227,7 @@ comptime _ColMajorMapperIdx[
         .values if not ShapeList[list_idx - 1]
         .is_static_value
         or not TypeList[Prev]()[list_idx - 1]
-        .is_static_value else TypeList.of[
+        .is_static_value else TypeList.Of[
             Trait=CoordLike,
             ComptimeInt[
                 ShapeList[list_idx - 1].static_value
@@ -1584,7 +1584,7 @@ comptime _ComposeModeTabulator[
     what: Int,
     m: Int,
 ]: CoordLike = Coord[
-    *TypeList.tabulate[
+    *TypeList.Tabulate[
         Trait=CoordLike,
         _compose_mode[
             _Flattened[*A._shape_types],
@@ -1607,10 +1607,10 @@ comptime _ComposeModeTabulator[
 
 
 comptime ComposedLayout[A: TensorLayout, B: TensorLayout] = Layout[
-    TypeList.tabulate[
+    TypeList.Tabulate[
         Trait=CoordLike, B.rank, _ComposeModeTabulator[A, B, 1, ...]
     ](),
-    TypeList.tabulate[
+    TypeList.Tabulate[
         Trait=CoordLike, B.rank, _ComposeModeTabulator[A, B, 2, ...]
     ](),
 ]
@@ -1712,7 +1712,7 @@ comptime _NestedTileModeShape[ShapeMode: CoordLike, size: Int]: CoordLike = (
         _ModeLeaves[ShapeMode], size
     ]
     == 1 else Coord[
-        *TypeList.tabulate[
+        *TypeList.Tabulate[
             Trait=CoordLike,
             _TileKeptLeaves[_ModeLeaves[ShapeMode], size],
             _TileShapeLeaf[_ModeLeaves[ShapeMode], size, _],
@@ -1725,7 +1725,7 @@ comptime _NestedTileModeStride[
 ]: CoordLike = (
     _ModeLeaves[StrideMode][0] if _TileKeptLeaves[_ModeLeaves[ShapeMode], size]
     == 1 else Coord[
-        *_ModeLeaves[StrideMode].slice[
+        *_ModeLeaves[StrideMode].Slice[
             0, _TileKeptLeaves[_ModeLeaves[ShapeMode], size]
         ]()
     ]
@@ -1774,7 +1774,7 @@ comptime _BlockedProductShapeTabulator[
 comptime _BlockedProductShapeTypes[
     BlockLayoutType: TensorLayout,
     TilerLayoutType: TensorLayout,
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     BlockLayoutType._stride_types.length,
     _BlockedProductShapeTabulator[
@@ -1797,7 +1797,7 @@ comptime _BlockedProductStrideTabulator[
 comptime _BlockedProductStrideTypes[
     BlockLayoutType: TensorLayout,
     TilerLayoutType: TensorLayout,
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     BlockLayoutType._stride_types.length,
     _BlockedProductStrideTabulator[
@@ -1830,7 +1830,7 @@ comptime _CoalescedBlockedShapeTabulator[
 comptime _CoalescedBlockedProductShapeTypes[
     BlockLayoutType: TensorLayout,
     TilerLayoutType: TensorLayout,
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     BlockLayoutType._shape_types.length,
     _CoalescedBlockedShapeTabulator[
@@ -1861,7 +1861,7 @@ comptime _CoalescedBlockedStrideTabulator[
 comptime _CoalescedBlockedProductStrideTypes[
     BlockLayoutType: TensorLayout,
     TilerLayoutType: TensorLayout,
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     BlockLayoutType._stride_types.length,
     _CoalescedBlockedStrideTabulator[
@@ -2120,7 +2120,7 @@ is ``Scalar``.
 comptime _UpcastStrideTypes[
     factor: Int,
     stride_types: TypeList[Trait=CoordLike, ...],
-] = stride_types.map[_UpcastStrideReducer[factor, _]]()
+] = stride_types.Map[_UpcastStrideReducer[factor, _]]()
 """The stride types after upcast by ``factor``."""
 
 
@@ -2153,7 +2153,7 @@ comptime _UpcastShapeTypes[
     factor: Int,
     shape_types: TypeList[Trait=CoordLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     shape_types.length,
     _UpcastShapeTabulator[factor, shape_types, stride_types, ...],
@@ -2297,23 +2297,23 @@ def upcast[
 
 
 comptime _DropLast2[
-    types: TypeList.of[Trait=CoordLike]._mlir_type,
+    types: TypeList.Of[Trait=CoordLike]._mlir_type,
 ] = TypeList[
     types
-]().slice[0, TypeList[types].length - 2]()
+]().Slice[0, TypeList[types].length - 2]()
 """Remove the last two elements from a variadic."""
 
 
 comptime _CoalesceReducerIdx[
     flat_stride_types: TypeList[Trait=CoordLike, ...],
-    Prev: TypeList.of[Trait=CoordLike]._mlir_type,
+    Prev: TypeList.Of[Trait=CoordLike]._mlir_type,
     element: CoordLike,
     list_idx: Int,
 ] = Prev if element.static_value == 1 else (
     # prev_shape == 1: replace last pair with current (shape, stride)
-    TypeList._concat[
+    TypeList._Concat[
         _DropLast2[Prev].values,
-        TypeList.of[
+        TypeList.Of[
             Trait=CoordLike,
             ComptimeInt[element.static_value],
             ComptimeInt[flat_stride_types[list_idx].static_value],
@@ -2323,9 +2323,9 @@ comptime _CoalesceReducerIdx[
     .static_value
     == 1 else (
         # Contiguous: merge into previous (prev_shape * cur_shape, prev_stride)
-        TypeList._concat[
+        TypeList._Concat[
             _DropLast2[Prev].values,
-            TypeList.of[
+            TypeList.Of[
                 Trait=CoordLike,
                 ComptimeInt[
                     TypeList[Prev]()[TypeList[Prev].length - 2].static_value
@@ -2339,9 +2339,9 @@ comptime _CoalesceReducerIdx[
         * TypeList[Prev]()[TypeList[Prev].length - 1].static_value
         == flat_stride_types[list_idx].static_value else
         # Non-contiguous: append new (shape, stride) pair
-        TypeList._concat[
+        TypeList._Concat[
             Prev,
-            TypeList.of[
+            TypeList.Of[
                 Trait=CoordLike,
                 ComptimeInt[element.static_value],
                 ComptimeInt[flat_stride_types[list_idx].static_value],
@@ -2368,7 +2368,7 @@ comptime _CoalescedInterleaved[
     stride_types: TypeList[Trait=CoordLike, ...],
 ] = TypeList[
     _Flattened[*shape_types].reduce_idx[
-        TypeList.of[Trait=CoordLike, ComptimeInt[1], ComptimeInt[0]]().values,
+        TypeList.Of[Trait=CoordLike, ComptimeInt[1], ComptimeInt[0]]().values,
         _CoalesceReducerIdx[
             _Flattened[*stride_types],
             ...,
@@ -2380,7 +2380,7 @@ comptime _CoalescedInterleaved[
 
 comptime _HalfSizeDriver[
     N: Int,
-] = TypeList.splat[Trait=CoordLike, count=N // 2, T=ComptimeInt[0]]()
+] = TypeList.Splat[Trait=CoordLike, count=N // 2, T=ComptimeInt[0]]()
 """A dummy variadic of size N//2 used to drive even/odd extraction."""
 
 
@@ -2401,7 +2401,7 @@ comptime _ExtractOddTabulator[
 comptime _CoalescedShapeTypes[
     shape_types: TypeList[Trait=CoordLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     _HalfSizeDriver[
         _CoalescedInterleaved[shape_types, stride_types].length
@@ -2414,7 +2414,7 @@ comptime _CoalescedShapeTypes[
 comptime _CoalescedStrideTypes[
     shape_types: TypeList[Trait=CoordLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     _HalfSizeDriver[
         _CoalescedInterleaved[shape_types, stride_types].length
@@ -2544,7 +2544,7 @@ comptime _AllEltsSatisfy[
     a: TypeList[Trait=CoordLike, ...],
     b: TypeList[Trait=CoordLike, ...],
     pred: __generator_type[LHS: CoordLike, RHS: CoordLike] Bool,
-]: Bool = a.length == b.length and ParameterList.tabulate[
+]: Bool = a.length == b.length and ParameterList.Tabulate[
     a.length, _tabulatePredicate[a, b, pred, _]
 ]().all[
     _BoolIsTrue,

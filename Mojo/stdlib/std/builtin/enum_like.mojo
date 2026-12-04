@@ -42,7 +42,7 @@ trait EnumLike:
     comptime _enum_is_exhaustive: Bool = True
     """Whether the declared cases cover every value of the conforming type."""
 
-    comptime _enum_elt_type_for_case[id: Int]: AnyType = TypeList[
+    comptime _EnumEltTypeForCase[id: Int]: AnyType = TypeList[
         Trait=AnyType, Self._enum_case_types
     ]()[id]
     """Payload type for case `id`."""
@@ -65,7 +65,7 @@ trait EnumLike:
         """
         ...
 
-    # Return type uses TypeList directly (not `_enum_elt_type_for_case`) to
+    # Return type uses TypeList directly (not `_EnumEltTypeForCase`) to
     # avoid a recursive alias cycle.
     def _unsafe_get_enum_payload[
         id: Int

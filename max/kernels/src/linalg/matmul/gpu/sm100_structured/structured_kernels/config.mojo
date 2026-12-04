@@ -75,14 +75,14 @@ struct GEMMKind(
     # for them, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "GEMM".value,
         "BMM".value,
         "GMM".value,
         "BLOCK_SCALED_1D2D_FP8".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

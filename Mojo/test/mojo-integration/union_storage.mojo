@@ -26,10 +26,10 @@ from std.builtin.variadics import ParameterList, TypeList
 
 
 struct Token(ImplicitlyCopyable, Writable, __Union):
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "eof".value, "ident".value, "span".value
     ].values
-    comptime _enum_case_types = TypeList.of[
+    comptime _enum_case_types = TypeList.Of[
         Trait=AnyType, Tuple[], Tuple[String], Tuple[Int, Int]
     ].values
     var __union_storage: __UnionStorage[Self._enum_case_types]

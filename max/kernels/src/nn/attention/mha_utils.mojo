@@ -108,14 +108,14 @@ struct FlashAttentionAlgorithm(
     # cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NAIVE".value,
         "FLASH_ATTENTION_1".value,
         "FLASH_ATTENTION_2".value,
         "FLASH_ATTENTION_3".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

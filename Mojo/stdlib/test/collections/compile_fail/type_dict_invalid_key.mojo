@@ -28,6 +28,6 @@ def main():
     ]
 
     # CHECK: Key is not present in TypeDict
-    comptime t = td.get[4]
+    comptime t = td.Get[4]
 
     print(reflect[t].name())

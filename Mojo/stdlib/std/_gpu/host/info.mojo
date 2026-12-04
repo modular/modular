@@ -57,7 +57,7 @@ struct _LookupTargetAccelerator[
     ] Bool,
     Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
 ]:
-    comptime by_target_arch[target_arch: StaticString] = (
+    comptime ByTargetArch[target_arch: StaticString] = (
         _LookupTargetAccelerator[
             _matches_target_arch[
                 target_arch,
@@ -69,18 +69,18 @@ struct _LookupTargetAccelerator[
         ]
     )
 
-    comptime by_gpu_name[gpu_name: StaticString] = (
+    comptime ByGPUName[gpu_name: StaticString] = (
         _LookupTargetAccelerator[
             _matches_gpu_name[gpu_name, _, _, _], Self.Collections
         ]
     )
 
     comptime _matching_target_values[C: TargetAcceleratorCollection] = (
-        C.TARGETS.filter_idx[Self.filter_pred[C, _, _]]().values
+        C.TARGETS.FilterIdx[Self.filter_pred[C, _, _]]().values
     )
 
-    comptime results = TypeList._concat[
-        *Self.Collections.map_to_values[Self._matching_target_values]()
+    comptime results = TypeList._Concat[
+        *Self.Collections.MapToValues[Self._matching_target_values]()
     ]()
 
     comptime single_result = (
@@ -149,33 +149,33 @@ struct TargetAccelerator[
     def __init__(out self):
         pass
 
-    comptime default_accelerator[
+    comptime DefaultAccelerator[
         Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
-    ] = Self.from_arch[_accelerator_arch(), Collections]
+    ] = Self.FromArch[_accelerator_arch(), Collections]
     """Lookup information for the default accelerator in the given target
     collections."""
 
     # Note:
     #   These parametric aliases can't instead be a static methods like:
-    #       `TargetAccelerator.from_arch[..]()`
+    #       `TargetAccelerator.FromArch[..]()`
     #   because the compiler requires the `Self` type be concrete, otherwise the
     #   call fails due to an 'unbound struct type parameters' error.
 
-    comptime from_arch[
+    comptime FromArch[
         name: StaticString,
         Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
     ] = (
         _LookupTargetAccelerator[Collections=Collections]
-        .by_target_arch[name]
+        .ByTargetArch[name]
         .single_result
     )
 
-    comptime from_gpu_name[
+    comptime FromGPUName[
         name: StaticString,
         Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
     ] = (
         _LookupTargetAccelerator[Collections=Collections]
-        .by_gpu_name[name]
+        .ByGPUName[name]
         .single_result
     )
 

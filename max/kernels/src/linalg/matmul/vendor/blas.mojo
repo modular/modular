@@ -141,7 +141,7 @@ struct Backend(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     comptime ROCBLAS = Self(3)
     comptime HIPBLASLT = Self(4)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "AUTOMATIC".value,
         "CUBLAS".value,
         "CUBLASLT".value,
@@ -149,7 +149,7 @@ struct Backend(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         "HIPBLASLT".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

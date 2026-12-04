@@ -72,7 +72,7 @@ def _add_bindings[G: HALSymbolGroup](mut entries: Set[String]):
     )
     comptime r = reflect[G]
     comptime for i in range(r.field_count()):
-        comptime T = r.field_at[i].T
+        comptime T = r.FieldAt[i].T
         comptime assert conforms_to(
             T, HALSymbol
         ), "every field of a symbol group binds one symbol"

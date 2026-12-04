@@ -655,9 +655,9 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
     comptime IteratorOwnedType: Iterator = Self
-    comptime _mapper[T: Iterator] = T.Element
+    comptime _Mapper[T: Iterator] = T.Element
     comptime Element = Tuple[
-        *TypeList[Trait=Iterator, Self.Ts.values]().map[Self._mapper]()
+        *TypeList[Trait=Iterator, Self.Ts.values]().Map[Self._Mapper]()
     ]
 
     @inline(.always)
@@ -1259,9 +1259,9 @@ comptime _MapIterableIterator[origin: Origin, T: Iterable] = T.IteratorType[
 ]
 comptime _iterable_to_iterator[origin: Origin, *Ts: Iterable] = TypeList[
     Trait=Iterable, Ts.values
-]().map[_MapIterableIterator[origin, ...]]()
+]().Map[_MapIterableIterator[origin, ...]]()
 
 comptime _MapIterableOwnedIterator[T: IterableOwned] = T.IteratorOwnedType
 comptime _iterable_owned_to_iterator[*Ts: IterableOwned] = TypeList[
     Trait=IterableOwned, Ts.values
-]().map[_MapIterableOwnedIterator]()
+]().Map[_MapIterableOwnedIterator]()

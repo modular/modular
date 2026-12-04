@@ -29,7 +29,7 @@ from std._plugin.metal import MetalPlugin
 
 from . import MetalMaxPlugin
 
-comptime METAL_PLUGINS = TypeList.of[MetalPlugin, MetalMaxPlugin]().values
+comptime METAL_PLUGINS = TypeList.Of[MetalPlugin, MetalMaxPlugin]().values
 """The `opaque_plugin` payload of every Apple target."""
 
 
@@ -39,7 +39,7 @@ struct MetalTargets(TargetAcceleratorCollection):
     comptime vendor_name: String = "Apple"
 
     # fmt: off
-    comptime RAW_TARGETS = TypeList.of[
+    comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
         MetalM1      ._with_cli_values[["apple-m1"       ]],
         MetalM1Metal4._with_cli_values[["apple-m1-metal4"]],

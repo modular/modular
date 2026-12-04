@@ -54,7 +54,7 @@ def _deferred_index[
 def main():
     # COM: Create a parametric expression that cannot fold because of dependency on
     #      unconcretized function in a parameter bind operation.
-    comptime b = TypeList.of[Trait=HasMember, EntryA, EntryB].__getitem_param__[
+    comptime b = TypeList.Of[Trait=HasMember, EntryA, EntryB].__getitem_param__[
         SIMDLength(mlir_value=_deferred_index())
     ].m[0].__bool__()
     # CHECK: False

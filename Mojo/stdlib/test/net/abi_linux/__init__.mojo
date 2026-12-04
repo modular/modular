@@ -44,7 +44,7 @@ comptime CABI_INCLUDES: List[StaticString] = [
 ]
 """The headers that declare the C side."""
 
-comptime CABI_STRUCTS = TypeList.of[
+comptime CABI_STRUCTS = TypeList.Of[
     Trait=AnyType,
     sockaddr,
     sockaddr_in,
@@ -55,7 +55,7 @@ comptime CABI_STRUCTS = TypeList.of[
 ]()
 """The struct mirrors to check."""
 
-comptime CABI_TYPEDEFS = TypeList.of[
+comptime CABI_TYPEDEFS = TypeList.Of[
     Trait=AbiTypedefLike,
     AbiTypedef["sa_family_t", sa_family_t],
     AbiTypedef["socklen_t", socklen_t],
