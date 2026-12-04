@@ -27,9 +27,11 @@ from std.ffi import (
     external_call,
     CStringSpan,
 )
+from std.memory import MaybeUninit
 from std.sys import CompilationTarget
 from std.sys.info import platform_map
 from std.testing._ffi import CField
+from std.utils import StaticTuple
 
 # ===-----------------------------------------------------------------------===#
 # stdlib.h — core C standard library operations
@@ -324,6 +326,30 @@ def fcntl[*Ts: Intable](fd: c_int, cmd: c_int, *args: *Ts) -> c_int:
     return external_call["fcntl", c_int, num_fixed_args=2](fd, cmd, *args)
 
 
+comptime AT_FDCWD: c_int = platform_map[
+    T=c_int, "AT_FDCWD", linux=c_int(-100), macos=c_int(-2)
+]()
+"""The directory descriptor that makes an `*at` call resolve a relative path
+from the current directory."""
+comptime AT_SYMLINK_NOFOLLOW: c_int = platform_map[
+    T=c_int, "AT_SYMLINK_NOFOLLOW", linux=c_int(0x100), macos=c_int(0x20)
+]()
+"""Act on a symbolic link itself, not on its target."""
+comptime AT_REMOVEDIR: c_int = platform_map[
+    T=c_int, "AT_REMOVEDIR", linux=c_int(0x200), macos=c_int(0x80)
+]()
+"""Make `unlinkat` remove a directory."""
+comptime AT_SYMLINK_FOLLOW: c_int = platform_map[
+    T=c_int, "AT_SYMLINK_FOLLOW", linux=c_int(0x400), macos=c_int(0x40)
+]()
+"""Make `linkat` follow a symbolic link."""
+comptime AT_EMPTY_PATH: c_int = platform_map[
+    T=c_int, "AT_EMPTY_PATH", linux=c_int(0x1000)
+]()
+"""Act on the directory descriptor itself when the path is empty. Linux only.
+"""
+
+
 # ===-----------------------------------------------------------------------===#
 # dlfcn.h — dynamic library operations
 # ===-----------------------------------------------------------------------===#
@@ -449,6 +475,129 @@ struct itimerspec(TrivialRegisterPassable, Writable):
 
 comptime off_t = c_long
 """C `off_t`: a file size or offset, in bytes."""
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/stat.h — file status
+# ===-----------------------------------------------------------------------===#
+
+
+struct statx_timestamp(TrivialRegisterPassable, Writable):
+    """C `struct statx_timestamp`: a file time. Linux only."""
+
+    var tv_sec: Int64
+    var tv_nsec: UInt32
+
+    @__annotation(CField(rename="__reserved"))
+    var _reserved: Int32
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer, so all-zero bytes are a valid
+        # value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+
+# TODO: Newer kernel headers name parts of `__spare2` and `__spare3`, starting
+# with `stx_dio_mem_align` and `stx_dio_offset_align` in place of `__spare2`.
+# Once the ABI suite checks against them, add those fields.
+struct statx(TrivialRegisterPassable, Writable):
+    """C `struct statx`: the file status that `statx` returns. Linux only."""
+
+    var stx_mask: UInt32
+    var stx_blksize: UInt32
+    var stx_attributes: UInt64
+    var stx_nlink: UInt32
+    var stx_uid: UInt32
+    var stx_gid: UInt32
+    var stx_mode: UInt16
+
+    @__annotation(CField(rename="__spare0", c_type=.array("__u16", 1)))
+    var _spare0: StaticTuple[UInt16, 1]
+
+    var stx_ino: UInt64
+    var stx_size: UInt64
+    var stx_blocks: UInt64
+    var stx_attributes_mask: UInt64
+    var stx_atime: statx_timestamp
+    var stx_btime: statx_timestamp
+    var stx_ctime: statx_timestamp
+    var stx_mtime: statx_timestamp
+    var stx_rdev_major: UInt32
+    var stx_rdev_minor: UInt32
+    var stx_dev_major: UInt32
+    var stx_dev_minor: UInt32
+    var stx_mnt_id: UInt64
+
+    @__annotation(CField(rename="__spare2"))
+    var _spare2: UInt64
+
+    @__annotation(CField(rename="__spare3", c_type=.array("__u64", 12)))
+    var _spare3: StaticTuple[UInt64, 12]
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer or a struct of integers, so
+        # all-zero bytes are a valid value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+
+comptime STATX_TYPE: UInt32 = platform_map[
+    T=UInt32, "STATX_TYPE", linux=UInt32(0x1)
+]()
+"""Request the file type in `stx_mode`. Linux only."""
+comptime STATX_MODE: UInt32 = platform_map[
+    T=UInt32, "STATX_MODE", linux=UInt32(0x2)
+]()
+"""Request the permission bits in `stx_mode`. Linux only."""
+comptime STATX_NLINK: UInt32 = platform_map[
+    T=UInt32, "STATX_NLINK", linux=UInt32(0x4)
+]()
+"""Request `stx_nlink`. Linux only."""
+comptime STATX_UID: UInt32 = platform_map[
+    T=UInt32, "STATX_UID", linux=UInt32(0x8)
+]()
+"""Request `stx_uid`. Linux only."""
+comptime STATX_GID: UInt32 = platform_map[
+    T=UInt32, "STATX_GID", linux=UInt32(0x10)
+]()
+"""Request `stx_gid`. Linux only."""
+comptime STATX_ATIME: UInt32 = platform_map[
+    T=UInt32, "STATX_ATIME", linux=UInt32(0x20)
+]()
+"""Request `stx_atime`. Linux only."""
+comptime STATX_MTIME: UInt32 = platform_map[
+    T=UInt32, "STATX_MTIME", linux=UInt32(0x40)
+]()
+"""Request `stx_mtime`. Linux only."""
+comptime STATX_CTIME: UInt32 = platform_map[
+    T=UInt32, "STATX_CTIME", linux=UInt32(0x80)
+]()
+"""Request `stx_ctime`. Linux only."""
+comptime STATX_INO: UInt32 = platform_map[
+    T=UInt32, "STATX_INO", linux=UInt32(0x100)
+]()
+"""Request `stx_ino`. Linux only."""
+comptime STATX_SIZE: UInt32 = platform_map[
+    T=UInt32, "STATX_SIZE", linux=UInt32(0x200)
+]()
+"""Request `stx_size`. Linux only."""
+comptime STATX_BLOCKS: UInt32 = platform_map[
+    T=UInt32, "STATX_BLOCKS", linux=UInt32(0x400)
+]()
+"""Request `stx_blocks`. Linux only."""
+comptime STATX_BASIC_STATS: UInt32 = platform_map[
+    T=UInt32, "STATX_BASIC_STATS", linux=UInt32(0x7FF)
+]()
+"""Request everything `stat` returns: `STATX_TYPE` through `STATX_BLOCKS`.
+Linux only."""
+comptime STATX_BTIME: UInt32 = platform_map[
+    T=UInt32, "STATX_BTIME", linux=UInt32(0x800)
+]()
+"""Request `stx_btime`, the creation time. Linux only."""
+comptime STATX_MNT_ID: UInt32 = platform_map[
+    T=UInt32, "STATX_MNT_ID", linux=UInt32(0x1000)
+]()
+"""Request `stx_mnt_id`, which the kernel returns even when not requested.
+Linux only."""
 
 
 # ===-----------------------------------------------------------------------===#

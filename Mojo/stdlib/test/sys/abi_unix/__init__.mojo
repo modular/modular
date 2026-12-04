@@ -15,6 +15,10 @@
 from test_utils.cabi_check import AbiConstant, AbiTypedef, AbiTypedefLike
 
 from std.sys._libc import (
+    AT_FDCWD,
+    AT_REMOVEDIR,
+    AT_SYMLINK_FOLLOW,
+    AT_SYMLINK_NOFOLLOW,
     MAP_ANONYMOUS,
     MAP_FIXED,
     MAP_PRIVATE,
@@ -35,6 +39,7 @@ from std.sys._libc import (
 )
 
 comptime CABI_INCLUDES: List[StaticString] = [
+    "<fcntl.h>",
     "<stdint.h>",
     "<sys/mman.h>",
     "<sys/types.h>",
@@ -56,6 +61,10 @@ comptime CABI_TYPEDEFS = TypeList.of[
 """The type aliases to check."""
 
 comptime CABI_CONSTANTS = [
+    AbiConstant("AT_FDCWD", AT_FDCWD),
+    AbiConstant("AT_SYMLINK_NOFOLLOW", AT_SYMLINK_NOFOLLOW),
+    AbiConstant("AT_REMOVEDIR", AT_REMOVEDIR),
+    AbiConstant("AT_SYMLINK_FOLLOW", AT_SYMLINK_FOLLOW),
     AbiConstant("PROT_NONE", PROT_NONE),
     AbiConstant("PROT_READ", PROT_READ),
     AbiConstant("PROT_WRITE", PROT_WRITE),
