@@ -32,8 +32,7 @@
           "collapsed": true,
           "items": [
             "docs/manual/structs/index",
-            "docs/manual/structs/operator-support",
-            "docs/manual/structs/reference"
+            "docs/manual/structs/operator-support"
           ]
         },
         "docs/manual/packages"

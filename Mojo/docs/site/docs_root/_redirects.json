@@ -20,6 +20,11 @@
     "status": 301
   },
   {
+    "source": "/docs/manual/structs/reference/",
+    "dest": "/docs/manual/pointers/reference/",
+    "status": 301
+  },
+  {
     "source": "/docs/manual/c-ffi/",
     "dest": "/docs/manual/interop/interoperability/",
     "status": 301

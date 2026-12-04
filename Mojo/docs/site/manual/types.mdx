@@ -571,10 +571,10 @@ def main():
 Output:
 
 ```text
-family     bytes=25  codepoints=7  graphemes=1
-flag       bytes=8   codepoints=2  graphemes=1
-wave       bytes=8   codepoints=2  graphemes=1
-namaste    bytes=18  codepoints=6  graphemes=3
+family     bytes= 25 codepoints= 7 graphemes= 1
+flag       bytes= 8 codepoints= 2 graphemes= 1
+wave       bytes= 8 codepoints= 2 graphemes= 1
+namaste    bytes= 18 codepoints= 6 graphemes= 3
 ```
 
 If you'd rather not embed non-ASCII bytes in your source, for example, in
@@ -995,8 +995,7 @@ We both like:
 
 An [`Optional`](/docs/std/collections/optional/Optional/) represents a
 value that may or may not be present. Like the other collection types, it is
-parameterized, and can hold any type that conforms to the
-[`Copyable`](/docs/std/traits/copyable/Copyable/) trait.
+parameterized, and can hold a value of any type.
 
 ```mojo
 # Two ways to initialize an Optional with a value
@@ -1007,32 +1006,25 @@ var opt3 = Optional[Int]()
 var opt4: Optional[Int] = None
 ```
 
-An `Optional` evaluates as `True` when it holds a value, `False` otherwise. If
-the `Optional` holds a value, you can retrieve a reference to the value using
-the `value()` method. But calling `value()` on an `Optional` with no value
-results in undefined behavior, so you should always guard a call to `value()`
-inside a conditional that checks whether a value exists.
-
-```mojo
-var opt: Optional[String] = "Testing"
-if opt:
-    var value_ref = opt.value()
-    print(value_ref)
-```
-
-```output
-Testing
-```
-
-Alternately, you can use the `or_else()` method, which returns the stored
-value if there is one, or a user-specified default value otherwise:
+An `Optional` evaluates as `True` when it holds a value, `False` otherwise. To
+retrieve the value of an `Optional` safely, use the `or_else()` method or
+pattern matching. The `or_else()` method returns the stored value if there is
+one, or a user-specified default value otherwise:
 
 ```mojo
 var custom_greeting: Optional[String] = None
 print(custom_greeting.or_else("Hello"))  # Hello
 
-custom_greeting = "Hi"
-print(custom_greeting.or_else("Hello"))  # Hi
+custom_greeting = "Ciao"
+print(custom_greeting.or_else("Hello"))  # Ciao
+```
+
+Use [pattern matching](/docs/manual/control-flow/#matching-optional-values) to
+check for a value and unwrap it in one step:
+
+```mojo
+if case .some(greeting) = custom_greeting:
+    print(greeting)
 ```
 
 <!-- markdownlint-enable MD033 -->

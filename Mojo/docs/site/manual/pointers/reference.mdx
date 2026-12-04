@@ -177,8 +177,8 @@ def print_list(node: Optional[Self.NodePointer]):
             if case .some(value) = current_value:
                 print(value, end=" ")
 
-            if node_ptr[].next:
-                Self.print_list(node_ptr[].next)
+            if case .some(next_ptr) = node_ptr[].next:
+                Self.print_list(next_ptr)
             else:
                 print()
 ```
@@ -229,23 +229,19 @@ Here's a small example that shows how to deinitialize `self`:
 
 ```mojo
 struct LinkedList[T: ImplicitlyCopyable & Writable & Deinitable]:
-    comptime _Node = Node[T]
+    comptime _Node = Node[Self.T]
 
     var _head: Optional[Self._Node.NodePointer]
 
     def __deinit__(deinit self):
         """Clean up the list by freeing all nodes.
 
-        Notes:
-            Time complexity: O(n) in len(self).
-
         See Also:
             "Choose the form of the Destructor!"
             -- Gozer, "Ghostbusters" (1984).
         """
         var curr = self._head
-        while curr:
-            var curr_ptr = curr.value()
+        while case .some(curr_ptr) = curr:
             var next = curr_ptr[].next
             Self._Node.free_node(curr_ptr)
             curr = next
@@ -315,8 +311,8 @@ struct Node[T: ImplicitlyCopyable & Writable & Deinitable](Movable):
                 if case .some(value) = current_value:
                     print(value, end=" ")
 
-                if node_ptr[].next:
-                    Self.print_list(node_ptr[].next)
+                if case .some(next_ptr) = node_ptr[].next:
+                    Self.print_list(next_ptr)
                 else:
                     print()
 

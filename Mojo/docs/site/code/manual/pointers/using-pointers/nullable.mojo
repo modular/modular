@@ -28,7 +28,6 @@ def main():
 
     # Optional is initially None; if block is skipped.
     if case .some(p) = ptr:
-        # ptr is not None — safe to unwrap
         print(p[])
 
     # Assign a real value to test the non-None path. The `Optional` holds an
@@ -39,7 +38,6 @@ def main():
     x_ptr.unsafe_write(42)
     ptr = x_ptr
     if case .some(p) = ptr:
-        # ptr is not None — safe to unwrap
         print(p[])
     x_ptr.unsafe_deinit_pointee()
     dealloc(ThinAllocation(unsafe_owned_ptr=x_ptr).unsafe_with_layout(layout))

@@ -68,8 +68,8 @@ struct Node[T: ImplicitlyCopyable & Writable & Deinitable](Movable):
                 if case .some(value) = current_value:
                     print(value, end=" ")
 
-                if node_ptr[].next:
-                    Self.print_list(node_ptr[].next)
+                if case .some(next_ptr) = node_ptr[].next:
+                    Self.print_list(next_ptr)
                 else:
                     print()
 
@@ -80,6 +80,45 @@ struct Node[T: ImplicitlyCopyable & Writable & Deinitable](Movable):
             var next_node = current_ptr[].next
             Self.free_node(current_ptr)
             current = next_node
+
+
+struct LinkedList[T: ImplicitlyCopyable & Writable & Deinitable]:
+    comptime _Node = Node[Self.T]
+
+    var _head: Optional[Self._Node.NodePointer]
+
+    # Constructs an empty list
+    def __init__(out self):
+        self._head = None
+
+    # Appends a node to the list, creating the head node if necessary.
+    def append(mut self, value: Self.T):
+        var curr = self._head
+        while case .some(curr_ptr) = curr:
+            if curr_ptr[].next:
+                curr = curr_ptr[].next
+            else:
+                # end of the chain
+                curr_ptr[].append(value)
+                break
+        else:
+            self._head = Node.make_node(value)
+
+    def print_list(self):
+        Node.print_list(self._head)
+
+    def __deinit__(deinit self):
+        """Clean up the list by freeing all nodes.
+
+        See Also:
+            "Choose the form of the Destructor!"
+            -- Gozer, "Ghostbusters" (1984).
+        """
+        var curr = self._head
+        while case .some(curr_ptr) = curr:
+            var next = curr_ptr[].next
+            Self._Node.free_node(curr_ptr)
+            curr = next
 
 
 def main():
@@ -98,3 +137,9 @@ def main():
     # at exit
     list_head[].free_chain()
     ListNode.free_node(list_head)
+
+    var linked_list = LinkedList[Int]()
+    linked_list.print_list()
+    for val in [2, 3, 5, 7]:
+        linked_list.append(val)
+    linked_list.print_list()

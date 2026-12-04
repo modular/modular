@@ -501,7 +501,6 @@ To check whether an optional pointer is null and unwrap it, use
 
 ```mojo
 if case .some(p) = ptr:
-    # ptr is not None — safe to unwrap
     print(p[])
 ```
 
@@ -513,7 +512,7 @@ var ptr = Pointer[Int, MutUntrackedOrigin].unsafe_dangling()
 ```
 
 For a practical example of optional pointers in a data structure, see
-[Self-referential structs](/docs/manual/structs/reference/).
+[Self-referential structs](/docs/manual/pointers/reference/).
 
 ## More memory allocation patterns
 
