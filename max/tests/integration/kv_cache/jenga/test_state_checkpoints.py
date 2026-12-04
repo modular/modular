@@ -666,7 +666,7 @@ def test_admission_prices_the_successor_a_boundary_draws() -> None:
     # The pool holds two requests at one state block each. A checkpoint takes
     # a second block, so a batch admitted without it finds the pool empty at
     # the boundary, in the step, where nothing can requeue it.
-    bm = make_manager(num_huge_blocks=7)
+    bm = make_manager(num_huge_blocks=9)
     admitted: list[TextContext] = []
     for idx in range(2):
         ctx = make_ctx(BLOCK_SIZE, offset=idx * BLOCK_SIZE)

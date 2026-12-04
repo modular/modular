@@ -592,7 +592,7 @@ def _max_seq_len_fitting_in_geometry(
     Args:
         leaves: The leaves the pool serves.
         block_size: Tokens per page.
-        allocatable_huge_blocks: Huge blocks excluding the null block.
+        allocatable_huge_blocks: Huge blocks allocation may hand out.
         cache_ratios: Little pages of each leaf per huge block.
         enable_prefix_caching: Whether states hold a checkpoint block.
     """
@@ -2669,7 +2669,7 @@ class JengaBlockManager:
         return _max_seq_len_fitting_in_geometry(
             self._leaves,
             self._block_size,
-            self.huge_block_count().total,
+            pool.num_allocatable_huge_blocks,
             pool.cache_ratios,
             enable_prefix_caching=self._enable_prefix_caching,
         )
@@ -2712,13 +2712,13 @@ class JengaBlockManager:
     def huge_block_count(self, replica_idx: int = 0) -> BlockCount:
         """Returns the huge-block occupancy for the given replica.
 
-        ``total`` excludes the null block (huge block 0), which every cache
-        shares and which is never allocable.
+        ``total`` excludes the huge blocks the leaves' null blocks pin, so an
+        idle pool reads ``used == 0``.
         """
         pool = self.pools[replica_idx]
         return BlockCount(
             free=pool.num_free_huge_blocks,
-            total=pool.num_allocatable_huge_blocks,
+            total=pool.num_allocatable_huge_blocks - len(pool.cache_ratios),
         )
 
     def little_block_count(self, replica_idx: int = 0) -> dict[str, BlockCount]:

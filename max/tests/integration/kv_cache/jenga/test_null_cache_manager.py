@@ -22,20 +22,24 @@ from max.nn.kv_cache import (
     KVCacheInputs,
     KVCacheInputsPerDevice,
     MHAKVCacheParams,
+    MultiKVCacheParams,
 )
 from max.pipelines.context import TextContext, TokenBuffer
 from max.pipelines.kv_cache import JengaKVCacheManager, NullKVCache
 from max.pipelines.request.base import RequestID
 
 
-def _params(page_size: int = 128) -> MHAKVCacheParams:
+def _params(
+    page_size: int = 128, n_kv_heads: int = 2, window_size: int | None = None
+) -> MHAKVCacheParams:
     return MHAKVCacheParams(
         dtype=DType.float32,
         num_layers=1,
-        n_kv_heads=2,
+        n_kv_heads=n_kv_heads,
         head_dim=1,
         page_size=page_size,
         devices=[DeviceRef.CPU()],
+        window_size=window_size,
     )
 
 
@@ -96,3 +100,31 @@ def test_inputs_match_the_real_cache_for_the_same_batch() -> None:
     np.testing.assert_array_equal(
         got.cache_lengths.to_numpy(), want.cache_lengths.to_numpy()
     )
+
+
+def test_each_leaf_reads_the_null_page_the_real_cache_pins() -> None:
+    params = MultiKVCacheParams.from_params(
+        {
+            "sliding": _params(n_kv_heads=1, window_size=256),
+            "full": _params(n_kv_heads=3),
+        }
+    )
+    real = JengaKVCacheManager.create(
+        params=params,
+        available_bytes=16 * params.bytes_per_block,
+        max_batch_size=8,
+        max_seq_len=512,
+    )
+    null = NullKVCache(params=params, max_batch_size=8, max_seq_len=512)
+    ctx = _ctx(300)
+    real.alloc_dummy(ctx)
+    null.alloc_dummy(ctx)
+    want = real.get_req_blocks_per_leaf(ctx)
+    got = null.get_req_blocks_per_leaf(ctx)
+    assert {k: set(v) for k, v in got.items()} == {
+        k: set(v) for k, v in want.items()
+    }
+    assert len({row[0] for row in got.values()}) == 2
+    # One pinned huge page per leaf.
+    geometry = JengaKVCacheManager._plan_geometry(params, 1 << 40)
+    assert null.slab_bytes == 2 * geometry.huge_page_bytes

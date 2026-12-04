@@ -1087,12 +1087,14 @@ class KVLeafRegion:
         self,
         plans: Sequence[Sequence[int]],
         into: Mapping[str, np.ndarray],
+        null_bid: int,
     ) -> None:
         """Writes one forward's blocks into the arrays declared for them.
 
         Args:
             plans: The blocks each row touches, in batch-row order.
             into: The array to fill, per staged key.
+            null_bid: The leaf's null block, which pads slots no row reaches.
         """
         raise NotImplementedError("Subclasses must implement this method.")
 
@@ -1156,11 +1158,11 @@ class PagedKVLeafRegion(KVLeafRegion):
         self,
         plans: Sequence[Sequence[int]],
         into: Mapping[str, np.ndarray],
+        null_bid: int,
     ) -> None:
-        """Writes each row's block ids, zeroing the slots it does not reach."""
+        """Writes each row's block ids, padding the rest with the null block."""
         table = into[self.leaf_id]
-        # 0 is the pool's null block, so an unreached slot reads nothing.
-        table.fill(0)
+        table.fill(null_bid)
         for batch_idx, blocks in enumerate(plans):
             table[batch_idx, : len(blocks)] = blocks
 
@@ -1257,6 +1259,7 @@ class RecurrentKVLeafRegion(KVLeafRegion):
         self,
         plans: Sequence[Sequence[int]],
         into: Mapping[str, np.ndarray],
+        null_bid: int,
     ) -> None:
         """Folds each request's block into the rows its layers index."""
         live = into[self.region.leaf_id]
