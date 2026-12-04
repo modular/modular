@@ -1275,7 +1275,10 @@ def pipeline_weight_census(
 
     The target is the pipeline's model. The draft is the speculative-decoding
     draft model's own checkpoint, when an entry names the draft and its files
-    are not the target's. Only the safetensors headers are read. A checkpoint
+    are not the target's. Only the safetensors headers are read, and only of
+    the files directly in the checkpoint's directory: a serving engine loads
+    no file from its subdirectories, such as a drafter's or an audio
+    tokenizer's, which MAX's weight discovery also finds. A checkpoint
     that is not all safetensors files is left out, since a serving engine
     loads none other; with none left there is no census, and the engine
     serves the artifact unchecked.
@@ -1317,7 +1320,10 @@ def pipeline_weight_census(
                 role.value,
             )
             continue
-        checkpoints[role] = CheckpointCensus.from_safetensors(paths)
+        top = min((p.parent for p in paths), key=lambda d: len(d.parts))
+        checkpoints[role] = CheckpointCensus.from_safetensors(
+            p for p in paths if p.parent == top
+        )
     return WeightCensus(checkpoints) if checkpoints else None
 
 

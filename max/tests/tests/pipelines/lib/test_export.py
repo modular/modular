@@ -2135,6 +2135,36 @@ def test_weight_census_records_the_targets_headers(tmp_path: Path) -> None:
     }
 
 
+def test_weight_census_leaves_out_the_files_in_subdirectories(
+    tmp_path: Path,
+) -> None:
+    """Files below the checkpoint's directory are not the target's.
+
+    A repo can ship a drafter and an audio tokenizer in subdirectories, which
+    the weight discovery returns with the target's files. A serving engine
+    reads only the directory's own files, so the census holds only those.
+    """
+    (tmp_path / "dflash").mkdir()
+    (tmp_path / "audio_tokenizer").mkdir()
+    files = [
+        _safetensors(tmp_path / "model.safetensors", {"w": ("BF16", [4])}),
+        _safetensors(
+            tmp_path / "dflash" / "model.safetensors", {"fc": ("BF16", [2])}
+        ),
+        _safetensors(
+            tmp_path / "audio_tokenizer" / "model.safetensors",
+            {"decoder.conv.weight": ("F32", [2])},
+        ),
+    ]
+    census = pipeline_weight_census(
+        _census_config(files), _naming(CheckpointRole.TARGET)
+    )
+    assert census is not None
+    assert census.checkpoints[CheckpointRole.TARGET].tensors == {
+        "w": TensorRecord("BF16", (4,))
+    }
+
+
 def test_weight_census_records_a_named_draft_of_its_own(tmp_path: Path) -> None:
     """A draft is recorded when an entry names it and its files are its own."""
     target = [_safetensors(tmp_path / "t.safetensors", {"w": ("BF16", [4])})]
