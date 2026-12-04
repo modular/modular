@@ -1164,11 +1164,15 @@ public:
     return loadFunction(moduleName, functionName, code, debugLevel,
                         optimizationLevel);
   }
-  virtual ErrorOrSuccess enqueueFunctionExecDirect(
-      const DeviceFunction &func, uint32_t gridX, uint32_t gridY,
-      uint32_t gridZ, uint32_t blockX, uint32_t blockY, uint32_t blockZ,
-      uint32_t sharedMemBytes, void *attrs, uint32_t numAttrs, void **args,
-      uint32_t argCount = 0, const size_t *argSizes = nullptr) = 0;
+  virtual ErrorOrSuccess enqueueFunctionExecDirect(const DeviceFunction &,
+                                                   uint32_t, uint32_t, uint32_t,
+                                                   uint32_t, uint32_t, uint32_t,
+                                                   uint32_t, void *, uint32_t,
+                                                   void **, uint32_t = 0,
+                                                   const size_t * = nullptr) {
+    return Error("enqueueFunctionExecDirect is not supported by this device "
+                 "context");
+  }
 
   virtual ErrorOrSuccess enqueueHostFunction(void (*resumeFunc)(int8_t *),
                                              void (*destroyFunc)(int8_t *),
