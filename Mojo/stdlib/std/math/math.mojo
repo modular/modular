@@ -2739,7 +2739,7 @@ def lcm(s: Span[Int, _], /) -> Int:
     if len(s) == 0:
         return 1
 
-    var result = s[0]
+    var result = abs(s[0])
     for item in s[1:]:
         result = lcm(result, item)
     return result
@@ -2758,7 +2758,7 @@ def lcm(*values: Int) -> Int:
     if len(values) == 0:
         return 1
 
-    var result = values[0]
+    var result = abs(values[0])
     for i in range(1, len(values)):
         result = lcm(result, values[i])
     return result
