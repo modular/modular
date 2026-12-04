@@ -29,7 +29,10 @@ from typing_extensions import override
 from ._hf_download import hf_hub_download_with_retry
 from ._tokenizer_pool import TokenizerPool, _encode_ids
 from .distribution import BaseDistribution, DistributionParameter
-from .image_augmentation import generate_random_image
+from .image_augmentation import (
+    estimate_image_token_len,
+    generate_random_image,
+)
 from .local import LocalBenchmarkDataset
 from .types import (
     ChatSamples,
@@ -503,6 +506,10 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             raise ValueError(
                 "output_len is required for RandomBenchmarkDataset"
             )
+        if image_count < 0:
+            raise ValueError(
+                f"image_count must be non-negative, got {image_count}"
+            )
         if (image_size and not image_count) or (not image_size and image_count):
             raise ValueError(
                 "both image_size and image_count are required when generating"
@@ -530,17 +537,6 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
         context_budget = _describe_context_budget(
             max_context_length, model_max_length
         )
-        longest_output_len = max(output_lens, default=0)
-        if longest_output_len + min_input_len > max_context_length:
-            raise ValueError(
-                f"Output length {longest_output_len} (longest sampled from"
-                f" output_len={output_len!r}) leaves no room for a"
-                f" prompt of at least {min_input_len} tokens:"
-                f" {longest_output_len} + {min_input_len} exceeds"
-                f" {context_budget}. Lower the output length or use a model"
-                " with a longer context."
-            )
-
         image_width, image_height = None, None
         if image_size:
             if len(image_size.split(",")) == 2:
@@ -550,6 +546,37 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                     "Expected image size to be 2 ints separated by a comma,"
                     f" instead got: {image_size}"
                 )
+
+        # Every request carries the same images, so their token cost is fixed.
+        per_image_token_len = (
+            estimate_image_token_len(image_width, image_height)
+            if image_width is not None and image_height is not None
+            else 0
+        )
+        image_token_len = image_count * per_image_token_len
+        longest_output_len = max(output_lens, default=0)
+        if (
+            longest_output_len + image_token_len + min_input_len
+            > max_context_length
+        ):
+            images_clause = ""
+            images_term = ""
+            remedy = "Lower the output length"
+            if image_token_len:
+                images_clause = (
+                    f" plus {image_token_len} image tokens"
+                    f" ({image_count} x {per_image_token_len})"
+                )
+                images_term = f" + {image_token_len}"
+                remedy += " or the image count,"
+            raise ValueError(
+                f"Output length {longest_output_len} (longest sampled from"
+                f" output_len={output_len!r}){images_clause} leaves no room"
+                f" for a prompt of at least {min_input_len} tokens:"
+                f" {longest_output_len}{images_term} + {min_input_len}"
+                f" exceeds {context_budget}. {remedy} or use a model with a"
+                " longer context."
+            )
 
         vocab_size = tokenizer.vocab_size
 
@@ -590,17 +617,20 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
         # the shared spawn Pool below; their results are written back into
         # these `_PendingRequest` rows.
         pending: list[_PendingRequest] = []
-        # `image_token_len` is invariant across requests today; hoist it.
-        image_token_len = image_count * 256
         num_capped_requests = 0
         for i in range(num_requests):
             input_len_cur = input_lens[i]
             output_len_cur = (
                 int(output_lens[i]) if output_lens[i] is not None else 0
             )
-            if input_len_cur + output_len_cur > max_context_length:
+            if (
+                input_len_cur + image_token_len + output_len_cur
+                > max_context_length
+            ):
                 num_capped_requests += 1
-                input_len_cur = max_context_length - output_len_cur
+                input_len_cur = (
+                    max_context_length - image_token_len - output_len_cur
+                )
 
             # Calculate per-request system prompt length based on this request's
             # input length multiplied by sys_prompt_ratio.
@@ -662,8 +692,6 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                 assert image_height is not None
                 assert image_width is not None
                 raw_image = generate_random_image(image_height, image_width)
-                # TODO: figure out how to account for image tokens and chat prompts in this length.
-                # For now, just hardcoding to the internvl 512x512 image token count.
                 images.append(encode_image(raw_image))
 
             pending.append(
@@ -675,9 +703,14 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             )
 
         if num_capped_requests:
+            fitted_parts = (
+                "prompt, images and output fit"
+                if image_token_len
+                else "input + output fits"
+            )
             logger.warning(
                 f"Shortened the prompts of {num_capped_requests} of"
-                f" {num_requests} requests so that input + output fits in"
+                f" {num_requests} requests so that {fitted_parts} in"
                 f" {context_budget}."
             )
 

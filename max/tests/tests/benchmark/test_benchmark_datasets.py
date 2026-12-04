@@ -609,6 +609,110 @@ def test_random_sample_requests_with_images() -> None:
             )
 
 
+def test_random_sample_requests_counts_image_tokens_when_capping() -> None:
+    """Image tokens count toward the context budget when prompts are capped."""
+    # 0.95 * 1000 = 950 usable tokens. Two 512x512 images cost 2 * 256 = 512,
+    # so a 400-token prompt with 100 output tokens is cut to 338 text tokens.
+    tok = FakeTokenizer(model_max_length=1000)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        samples = dataset.sample_requests(
+            num_requests=2,
+            tokenizer=tok,
+            pool=pool,
+            input_len="400",
+            output_len="100",
+            sys_prompt_ratio=0.0,
+            max_num_unique_sys_prompt=1,
+            image_size="512,512",
+            image_count=2,
+        )
+
+    lengths = [
+        (request.prompt_len, request.output_len) for request in samples.requests
+    ]
+    assert lengths == [(338 + 512, 100)] * 2
+
+
+def test_random_sample_requests_prices_images_by_area() -> None:
+    """Each image's token cost scales with its pixel area."""
+    # A 256x128 image is 1/8 of the 512x512 reference area: 256 / 8 = 32
+    # tokens, so two of them add 64 tokens to each request's prompt length.
+    tok = FakeTokenizer(model_max_length=1000)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        samples = dataset.sample_requests(
+            num_requests=2,
+            tokenizer=tok,
+            pool=pool,
+            input_len="50",
+            output_len="10",
+            sys_prompt_ratio=0.0,
+            max_num_unique_sys_prompt=1,
+            image_size="256,128",
+            image_count=2,
+        )
+
+    assert [request.prompt_len for request in samples.requests] == [50 + 64] * 2
+
+
+def test_random_sample_requests_rejects_images_that_fill_context() -> None:
+    """Images that leave no room for a prompt fail fast."""
+    tok = FakeTokenizer(model_max_length=1000)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        with pytest.raises(
+            ValueError,
+            match=(
+                r"Output length 10 \(longest sampled from output_len='10'\)"
+                r" plus 1024 image tokens \(4 x 256\) leaves no room for a"
+                r" prompt of at least 4 tokens: 10 \+ 1024 \+ 4 exceeds 950"
+                r" tokens \(0\.95 x model max length 1000\)\. Lower the"
+                r" output length or the image count, or use a model"
+            ),
+        ):
+            dataset.sample_requests(
+                num_requests=2,
+                tokenizer=tok,
+                pool=pool,
+                input_len="50",
+                output_len="10",
+                sys_prompt_ratio=0.0,
+                max_num_unique_sys_prompt=1,
+                image_size="512,512",
+                image_count=4,
+            )
+
+
+def test_random_sample_requests_rejects_negative_image_count() -> None:
+    """A negative image count fails fast instead of shrinking the budget."""
+    tok = FakeTokenizer(model_max_length=1000)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        with pytest.raises(
+            ValueError, match=r"image_count must be non-negative, got -1"
+        ):
+            dataset.sample_requests(
+                num_requests=2,
+                tokenizer=tok,
+                pool=pool,
+                input_len="50",
+                output_len="10",
+                sys_prompt_ratio=0.0,
+                max_num_unique_sys_prompt=1,
+                image_size="64,64",
+                image_count=-1,
+            )
+
+
 def test_shared_contexts_empty_when_no_sys_prompt() -> None:
     """shared_contexts is empty when sys_prompt_ratio is 0."""
     tok = FakeTokenizer()
