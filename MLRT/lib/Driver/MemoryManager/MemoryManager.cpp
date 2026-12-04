@@ -1053,6 +1053,8 @@ static const char *vmmOomCategoryTag(VmmOomCategory c) {
     return "out of memory";
   case VmmOomCategory::Avoidable:
     return "avoidable";
+  case VmmOomCategory::PageFragmentation:
+    return "page fragmentation";
   case VmmOomCategory::Retained:
     return "retained by graph capture";
   case VmmOomCategory::Unaccounted:
@@ -1913,18 +1915,23 @@ VmmOomCategory classifyVmmOom(const VmmOomSnapshot &s,
     return VmmOomCategory::Unaccounted;
   }
 
-  // Physical is short. The only distinction worth drawing is whether the
-  // levers together reach far enough: if they do this is not an exhaustion,
-  // and the message reports what each may recover rather than picking one.
-  // Compared against the request, not `need`: both levers are page-granularity
-  // effects, so a world where they help is one where the request rounds up
-  // less too. The figures are upper bounds (VA contiguity and placement still
-  // apply), so callers phrase them as suggestions.
-  if (s.available() + s.recoverableBySync() + s.trapped() >= s.needed)
+  // Physical is short. The distinction worth drawing is which levers reach
+  // far enough, because the advice differs: a wait only helps when the
+  // sync-recoverable bytes close the gap, while trapped bytes sit in
+  // partially-used pages that no wait unpins -- only a smaller page size
+  // hands them back. Compared against the request, not `need`: both levers
+  // are page-granularity effects, so a world where they help is one where
+  // the request rounds up less too. The figures are upper bounds (VA
+  // contiguity and placement still apply), so callers phrase them as
+  // suggestions.
+  if (s.available() + s.recoverableBySync() >= s.needed)
     return VmmOomCategory::Avoidable;
-  // Tested after the working levers, so a miss that a wait would have fixed
-  // keeps the advice that fixes it. Reaching here means waiting and repaging
-  // both fall short and the retained pool is what covers the rest.
+  if (s.available() + s.recoverableBySync() + s.trapped() >= s.needed)
+    return VmmOomCategory::PageFragmentation;
+  // Tested after the working levers, so a miss that a wait or a smaller page
+  // would have fixed keeps the advice that fixes it. Reaching here means
+  // waiting and repaging both fall short and the retained pool is what
+  // covers the rest.
   if (s.available() + s.recoverableBySync() + s.trapped() + s.retained() >=
       s.needed)
     return VmmOomCategory::Retained;
@@ -2011,6 +2018,20 @@ std::string describeVmmOom(const VmmOomSnapshot &s, VmmOomCategory category) {
     // A wait closes this particular gap, so the retained pool is not the
     // headline. It is still why the gap was there, so it is still worth a
     // clause.
+    if (s.retainedBytes > 0) {
+      os << ". Separately, ";
+      describeRetained(os, s);
+    }
+    break;
+  case VmmOomCategory::PageFragmentation:
+    os << ". Not an exhaustion, but no runtime wait recovers it: the shortfall "
+          "sits in up to "
+       << humanMemorySize(s.trapped()) << " trapped in partially-used "
+       << humanMemorySize(s.pageSize) << " pages, which no wait unpins";
+    if (s.recoverableBySync() > 0)
+      os << " (a synchronize frees only "
+         << humanMemorySize(s.recoverableBySync()) << ", short of the request)";
+    os << "; lowering memory_manager_vmm_page_mb may recover it";
     if (s.retainedBytes > 0) {
       os << ". Separately, ";
       describeRetained(os, s);
@@ -3159,11 +3180,9 @@ MemoryManagerFreeList::allocate(size_t size, AllocatorContext::AllocMode mode) {
           const VmmOomSnapshot s =
               memoryManager_.computeVmmOomSnapshot(wrappedSize);
           // Ask what waiting can recover, rather than which diagnostic category
-          // this falls in. `Avoidable` is both too loose and too tight for the
-          // decision: it is satisfied by trapped bytes alone, which no wait
-          // unpins (only a smaller page size does), and it excludes a VA-shaped
-          // miss, where migrating a pending desc to the root list can still
-          // yield a large enough region.
+          // this falls in. A category is advice for the reader of the message;
+          // the retry decision needs the drainable figures, which
+          // `pendingRetryWorthwhile` reads straight off the snapshot.
           //
           // The snapshot already separates what a drain will really move from
           // the pending totals, which count child-owned descs no queued event

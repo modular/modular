@@ -317,7 +317,7 @@ TEST_F(MemoryManagerOomTest, FragmentedPartialGranulesBlockWholeGranule) {
   ErrorOr<DeviceBufferRef> whole = ctx->enqueueCreateBuffer(granule);
   EXPECT_TRUE(whole.isError())
       << "expected OOM: free memory is stranded in partially-used granules";
-  EXPECT_THAT(whole.getError(), ::testing::HasSubstr("(avoidable)"));
+  EXPECT_THAT(whole.getError(), ::testing::HasSubstr("(page fragmentation)"));
   EXPECT_THAT(whole.getError(),
               ::testing::HasSubstr("memory_manager_vmm_page_mb"));
   // The figure matters as much as the lever: half the budget (kBudget / 2) is

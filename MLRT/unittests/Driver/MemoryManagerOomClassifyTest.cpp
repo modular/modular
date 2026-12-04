@@ -112,10 +112,10 @@ TEST(MemoryManagerOomClassify, TrappedOnly) {
   s.inUseGranules = 98;      // pinned granules
   s.usedBytes = 100 * kMiB;  // trapped = 98*2 - 100 = 96 MiB
   // available + sync (4) < need; available + trapped (100) >= need.
-  EXPECT_EQ(classifyVmmOom(s, VmmBackingFailure::None),
-            VmmOomCategory::Avoidable);
+  VmmOomCategory c = classifyVmmOom(s, VmmBackingFailure::None);
+  EXPECT_EQ(c, VmmOomCategory::PageFragmentation);
   // Nothing is pending, so the message names only the page-size lever.
-  std::string msg = describeVmmOom(s, VmmOomCategory::Avoidable);
+  std::string msg = describeVmmOom(s, c);
   EXPECT_NE(msg.find("memory_manager_vmm_page_mb"), std::string::npos);
   EXPECT_EQ(msg.find("synchroniz"), std::string::npos);
 }
@@ -132,7 +132,7 @@ TEST(MemoryManagerOomClassify, PendingTrappedWithInUseIsNotPending) {
   s.inUseGranules = 98;
   s.usedBytes = 100 * kMiB; // trapped = 96 MiB
   VmmOomCategory c = classifyVmmOom(s, VmmBackingFailure::None);
-  EXPECT_EQ(c, VmmOomCategory::Avoidable);
+  EXPECT_EQ(c, VmmOomCategory::PageFragmentation);
   // 100 MiB is pending, but none of it is sync-recoverable, so offering a
   // synchronize here would send the reader after memory a sync cannot free.
   ASSERT_EQ(s.recoverableBySync(), 0u);
@@ -141,9 +141,10 @@ TEST(MemoryManagerOomClassify, PendingTrappedWithInUseIsNotPending) {
   EXPECT_NE(msg.find("memory_manager_vmm_page_mb"), std::string::npos);
 }
 
-// When neither lever alone closes the gap but both together do, this is still
-// recoverable rather than an exhaustion.
-TEST(MemoryManagerOomClassify, BothLeversNeededIsStillRecoverable) {
+// When neither lever alone closes the gap but both together do, the verdict is
+// page fragmentation: no wait reaches far enough, so the page-size lever is
+// the advice, with the sync figure named as insufficient on its own.
+TEST(MemoryManagerOomClassify, BothLeversNeededIsPageFragmentation) {
   VmmOomSnapshot s = base(100 * kMiB);
   s.reclaimableGranules = 10; // available = 20 MiB
   s.pendingGranules = 10;     // recoverable_by_sync = 20 MiB
@@ -152,12 +153,89 @@ TEST(MemoryManagerOomClassify, BothLeversNeededIsStillRecoverable) {
   // available + sync = 40 < 100 (sync alone insufficient);
   // available + trapped = 80 < 100 (page alone insufficient);
   // available + sync + trapped = 100 >= 100 (both together suffice).
-  EXPECT_EQ(classifyVmmOom(s, VmmBackingFailure::None),
-            VmmOomCategory::Avoidable);
-  // Both levers carry memory, so both are named with their figures.
-  std::string msg = describeVmmOom(s, VmmOomCategory::Avoidable);
-  EXPECT_NE(msg.find("synchroniz"), std::string::npos);
+  VmmOomCategory c = classifyVmmOom(s, VmmBackingFailure::None);
+  EXPECT_EQ(c, VmmOomCategory::PageFragmentation);
+  std::string msg = describeVmmOom(s, c);
   EXPECT_NE(msg.find("memory_manager_vmm_page_mb"), std::string::npos);
+  // The sync bytes are real, so the message says a wait falls short rather
+  // than staying silent about them.
+  EXPECT_NE(msg.find("a synchronize frees only"), std::string::npos);
+}
+
+// The incident shape: 897.75 MB requested against 42 MB allocatable, 504 MB
+// recoverable by sync and 797.76 MB trapped in partly used 42 MB pages.
+// 42 + 504 < 898, so no runtime wait serves this; the verdict pins that the
+// page-size lever is the advice, not a synchronize.
+TEST(MemoryManagerOomClassify, IncidentShapeIsPageFragmentation) {
+  constexpr size_t kIncidentPage = 42 * kMiB;
+  VmmOomSnapshot s;
+  s.pageSize = kIncidentPage;
+  s.needed = 898 * kMiB;
+  s.arenaReserved = true;
+  s.inUseGranules = 100;
+  s.usedBytes = 100 * kIncidentPage - 798 * kMiB; // trapped = 798 MiB
+  s.reclaimableGranules = 1;                      // available = 42 MiB
+  s.pendingGranules = 12;                         // sync-recoverable = 504 MiB
+  s.pendingTotalBytes = 504 * kMiB;
+  s.budget = (s.inUseGranules + s.pendingGranules + s.reclaimableGranules) *
+             kIncidentPage;
+  ASSERT_EQ(s.available(), 42 * kMiB);
+  ASSERT_EQ(s.recoverableBySync(), 504 * kMiB);
+  ASSERT_EQ(s.trapped(), 798 * kMiB);
+  ASSERT_LT(s.available() + s.recoverableBySync(), s.needed);
+
+  VmmOomCategory c = classifyVmmOom(s, VmmBackingFailure::None);
+  EXPECT_EQ(c, VmmOomCategory::PageFragmentation);
+  std::string msg = describeVmmOom(s, c);
+  EXPECT_NE(msg.find("no runtime wait recovers"), std::string::npos);
+  EXPECT_NE(msg.find("memory_manager_vmm_page_mb"), std::string::npos);
+  EXPECT_NE(msg.find("a synchronize frees only"), std::string::npos);
+}
+
+// The boundary from the other side: when the sync-recoverable bytes alone
+// cover the request, the verdict stays `avoidable` and the wait stays the
+// headline advice.
+TEST(MemoryManagerOomClassify, SyncAloneSufficientStaysAvoidable) {
+  VmmOomSnapshot s = base(20 * kMiB);
+  s.reclaimableGranules = 2; // available = 4 MiB
+  s.pendingGranules = 10;    // sync-recoverable = 20 MiB, alone enough
+  s.pendingTotalBytes = 20 * kMiB;
+  s.inUseGranules = 88;
+  s.usedBytes = 88 * kPage; // nothing trapped
+  ASSERT_GE(s.available() + s.recoverableBySync(), s.needed);
+  VmmOomCategory c = classifyVmmOom(s, VmmBackingFailure::None);
+  EXPECT_EQ(c, VmmOomCategory::Avoidable);
+  std::string msg = describeVmmOom(s, c);
+  EXPECT_NE(msg.find("that synchronizing would free"), std::string::npos);
+}
+
+// The exact boundary: available + sync-recoverable == needed is still
+// `avoidable`, one byte short flips to `page fragmentation` when the trapped
+// bytes cover the rest.
+TEST(MemoryManagerOomClassify, BoundaryBetweenAvoidableAndPageFragmentation) {
+  VmmOomSnapshot exact = base(20 * kMiB);
+  exact.reclaimableGranules = 2; // available = 4 MiB
+  exact.pendingGranules = 8;     // sync-recoverable = 16 MiB
+  exact.pendingTotalBytes = 16 * kMiB;
+  exact.inUseGranules = 90;
+  exact.usedBytes = 90 * kPage; // nothing trapped
+  ASSERT_EQ(exact.available() + exact.recoverableBySync(), exact.needed);
+  EXPECT_EQ(classifyVmmOom(exact, VmmBackingFailure::None),
+            VmmOomCategory::Avoidable);
+
+  VmmOomSnapshot oneShort = base(20 * kMiB + 1);
+  oneShort.reclaimableGranules = 2; // available = 4 MiB
+  oneShort.pendingGranules = 8;     // sync-recoverable = 16 MiB
+  oneShort.pendingTotalBytes = 16 * kMiB;
+  oneShort.inUseGranules = 90;
+  oneShort.usedBytes = 90 * kPage - 40 * kMiB; // trapped = 40 MiB
+  ASSERT_EQ(oneShort.available() + oneShort.recoverableBySync(),
+            oneShort.needed - 1);
+  ASSERT_GE(oneShort.available() + oneShort.recoverableBySync() +
+                oneShort.trapped(),
+            oneShort.needed);
+  EXPECT_EQ(classifyVmmOom(oneShort, VmmBackingFailure::None),
+            VmmOomCategory::PageFragmentation);
 }
 
 // The case that motivated merging the two: a small synchronize would satisfy
@@ -358,17 +436,19 @@ TEST_F(MemoryManagerDriv690, TrappedShedsTheCapturePoolShare) {
 }
 
 // The first of the two fatal forward-pass misses: 265.50 MB. The corrected
-// trapped figure still covers it next to the 256MB allocatable, so
-// `avoidable` stands. It stands on 35MB rather than on 1.22GB, and the
-// message has to name where the 52.84 GB it competed with sits.
-TEST_F(MemoryManagerDriv690, SmallForwardPassMissStaysAvoidable) {
+// trapped figure still covers it next to the 256MB allocatable, but no wait
+// reaches that far, so the verdict is page fragmentation. It stands on 35MB
+// rather than on 1.22GB, and the message has to name where the 52.84 GB it
+// competed with sits.
+TEST_F(MemoryManagerDriv690, SmallForwardPassMissIsPageFragmentation) {
   VmmOomSnapshot s = incident(266 * kMiB, /*reclaimableGranules=*/8);
   ASSERT_EQ(s.available(), 256 * kMiB);
   ASSERT_EQ(s.recoverableBySync(), 0u);
   ASSERT_GE(s.available() + s.trapped(), s.needed);
+  ASSERT_LT(s.available() + s.recoverableBySync(), s.needed);
 
   VmmOomCategory c = classifyVmmOom(s, VmmBackingFailure::None);
-  EXPECT_EQ(c, VmmOomCategory::Avoidable);
+  EXPECT_EQ(c, VmmOomCategory::PageFragmentation);
   std::string msg = describeVmmOom(s, c);
   // The page-size lever is the one that serves this request.
   EXPECT_NE(msg.find("memory_manager_vmm_page_mb"), std::string::npos);
@@ -520,7 +600,7 @@ TEST(MemoryManagerOomClassify, SubPageRequestIsNotGenuineWhenLeversCoverIt) {
   // short of the 102 MiB the request claims as things stand.
   ASSERT_EQ(s.neededPhysicalBytes(), 102 * kMiB);
   EXPECT_EQ(classifyVmmOom(s, VmmBackingFailure::None),
-            VmmOomCategory::Avoidable);
+            VmmOomCategory::PageFragmentation);
 }
 
 // The accounting can show a shortfall and still reach Unaccounted, because the
@@ -630,8 +710,9 @@ TEST(MemoryManagerPendingRetry, GranulesCloseThePhysicalGap) {
   EXPECT_FALSE(withDrainable(s, /*bytes=*/20 * kMiB, /*granules=*/0));
 }
 
-// Trapped bytes satisfy `Avoidable`, but no wait unpins a partially-used page,
-// so a shortfall covered only by them must not buy a stall.
+// Trapped bytes read `PageFragmentation`, but no wait unpins a
+// partially-used page, so a shortfall covered only by them must not buy a
+// stall.
 TEST(MemoryManagerPendingRetry, TrappedOnlyDoesNotRetry) {
   VmmOomSnapshot s = base(20 * kMiB);
   s.reclaimableGranules = 2; // available = 4 MiB
@@ -639,7 +720,7 @@ TEST(MemoryManagerPendingRetry, TrappedOnlyDoesNotRetry) {
   s.usedBytes = 100 * kMiB; // trapped = 96 MiB
   s.largestRootFreeVA = 100 * kMiB;
   ASSERT_EQ(classifyVmmOom(s, VmmBackingFailure::None),
-            VmmOomCategory::Avoidable);
+            VmmOomCategory::PageFragmentation);
   EXPECT_FALSE(withDrainable(s, /*bytes=*/0, /*granules=*/0));
 }
 

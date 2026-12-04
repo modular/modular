@@ -198,11 +198,14 @@ enum class VmmBackingFailure {
 // The distinguishable causes of a VMM allocation failure.
 enum class VmmOomCategory {
   Genuine, // no lever reaches far enough: a true exhaustion
-  // Not an exhaustion: the shortfall is covered by memory the manager holds
-  // but cannot hand out as it stands, waiting on stream frees or stranded in
-  // partially-used pages. One category, not one per lever: the message reports
-  // both figures and leaves the choice to the caller.
+  // Not an exhaustion: the memory already free plus what a synchronize
+  // frees covers the request, so waiting is the fix. The message still
+  // reports the trapped figure beside it.
   Avoidable,
+  // Not an exhaustion either, but no runtime wait closes the gap: only the
+  // bytes trapped in partially-used pages reach far enough, and no wait
+  // unpins those. A smaller memory_manager_vmm_page_mb may recover them.
+  PageFragmentation,
   // Also not an exhaustion, but no wait and no page size reaches it: the
   // shortfall is covered by memory on a free list that never returns what it
   // holds. Separate from `Avoidable` because the advice inverts -- nothing the
