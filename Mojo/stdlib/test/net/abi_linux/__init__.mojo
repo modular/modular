@@ -26,6 +26,7 @@ from std.net._sys.linux import (
     SO_DOMAIN,
     SO_PROTOCOL,
     SO_ZEROCOPY,
+    msghdr,
     sa_family_t,
     sockaddr,
     sockaddr_in,
@@ -38,6 +39,7 @@ from std.net._sys.linux import (
 comptime CABI_INCLUDES: List[StaticString] = [
     "<netinet/in.h>",
     "<sys/socket.h>",
+    "<sys/uio.h>",
     "<sys/un.h>",
 ]
 """The headers that declare the C side."""
@@ -49,6 +51,7 @@ comptime CABI_STRUCTS = TypeList.of[
     sockaddr_in6,
     sockaddr_un,
     sockaddr_storage,
+    msghdr,
 ]()
 """The struct mirrors to check."""
 

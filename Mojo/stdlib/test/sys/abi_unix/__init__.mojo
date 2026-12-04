@@ -27,6 +27,7 @@ from std.sys._libc import (
     PROT_READ,
     PROT_WRITE,
     intptr_t,
+    iovec,
     off_t,
     time_t,
     timespec,
@@ -37,11 +38,12 @@ comptime CABI_INCLUDES: List[StaticString] = [
     "<stdint.h>",
     "<sys/mman.h>",
     "<sys/types.h>",
+    "<sys/uio.h>",
     "<time.h>",
 ]
 """The headers that declare the C side."""
 
-comptime CABI_STRUCTS = TypeList.of[Trait=AnyType, timespec]()
+comptime CABI_STRUCTS = TypeList.of[Trait=AnyType, timespec, iovec]()
 """The struct mirrors to check."""
 
 comptime CABI_TYPEDEFS = TypeList.of[

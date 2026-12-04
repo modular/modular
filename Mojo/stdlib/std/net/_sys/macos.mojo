@@ -10,14 +10,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""macOS (Darwin) socket address layouts and constants.
+"""macOS (Darwin) socket layouts and constants.
 
 The layouts and values are transcribed from `<sys/socket.h>`,
 `<netinet/in.h>`, and `<sys/un.h>` on macOS.
 """
 
-from std.ffi import c_char, c_int
+from std.ffi import c_char, c_int, c_uint
 from std.sys import size_of
+from std.sys._libc import uintptr_t
+from std.testing._ffi import CField
 
 from .inet import (
     SockaddrIn,
@@ -30,6 +32,9 @@ from .inet import (
 
 comptime sa_family_t = UInt8
 """C `sa_family_t`: the address family (`AF_*`) of a socket address."""
+
+comptime socklen_t = c_uint
+"""C `socklen_t`: the size of a socket address or option value, in bytes."""
 
 comptime AF_INET: c_int = 2
 """IPv4 internet protocols."""
@@ -196,3 +201,22 @@ struct sockaddr_storage(SockaddrStorage, Writable):
 
     def family(self) -> c_int:
         return self.ss_family.cast[c_int.dtype]()
+
+
+@fieldwise_init
+struct msghdr(TrivialRegisterPassable, Writable):
+    """C `struct msghdr`: the message of a `sendmsg` or `recvmsg` call. Its
+    pointer fields are addresses as integers."""
+
+    @__annotation(CField(c_type="void *"))
+    var msg_name: uintptr_t
+    var msg_namelen: socklen_t
+
+    @__annotation(CField(c_type="struct iovec *"))
+    var msg_iov: uintptr_t
+    var msg_iovlen: c_int
+
+    @__annotation(CField(c_type="void *"))
+    var msg_control: uintptr_t
+    var msg_controllen: socklen_t
+    var msg_flags: c_int

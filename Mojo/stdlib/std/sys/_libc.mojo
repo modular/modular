@@ -29,6 +29,7 @@ from std.ffi import (
 )
 from std.sys import CompilationTarget
 from std.sys.info import platform_map
+from std.testing._ffi import CField
 
 # ===-----------------------------------------------------------------------===#
 # stdlib.h — core C standard library operations
@@ -448,6 +449,23 @@ struct itimerspec(TrivialRegisterPassable, Writable):
 
 comptime off_t = c_long
 """C `off_t`: a file size or offset, in bytes."""
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/uio.h — vectored I/O
+# ===-----------------------------------------------------------------------===#
+
+
+@fieldwise_init
+struct iovec(TrivialRegisterPassable, Writable):
+    """C `struct iovec`: one buffer of a vectored read or write. `iov_base` is
+    the buffer's address as an integer."""
+
+    @__annotation(CField(c_type="void *"))
+    var iov_base: uintptr_t
+
+    @__annotation(CField(c_type="size_t"))
+    var iov_len: c_size_t
 
 
 # ===-----------------------------------------------------------------------===#
