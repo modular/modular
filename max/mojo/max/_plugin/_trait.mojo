@@ -192,11 +192,8 @@ trait MaxPluginHooks:
         comptime assert conforms_to(
             ExecutionConfigType, GridBlockExecutionConfig
         ), "the active HAL plugin's launcher only takes grid/block configs"
-        ref config = rebind[
-            downcast[ExecutionConfigType, GridBlockExecutionConfig]
-        ](execution_config)
-        _check_dims_in_range(config.get_grid_dim(), "grid_dim")
-        _check_dims_in_range(config.get_block_dim(), "block_dim")
+        _check_dims_in_range(execution_config.get_grid_dim(), "grid_dim")
+        _check_dims_in_range(execution_config.get_block_dim(), "block_dim")
         var slots = args.slots()
         var attribute_ptr = OptionalReg[OpaquePointer[MutUntrackedOrigin]](None)
         if len(attributes) != 0:
@@ -208,7 +205,7 @@ trait MaxPluginHooks:
             )
         queue.execute(
             func,
-            config,
+            execution_config,
             args=slots.addrs.unsafe_ptr(),
             arg_sizes=slots.sizes.unsafe_ptr(),
             num_args=UInt32(args.num_slots()),
