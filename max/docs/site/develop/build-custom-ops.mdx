@@ -698,14 +698,15 @@ input's values. Its shape function counts them:
 
 ```mojo title="kernels/keep_positive.mojo"
 @extensibility.register_shape_function("keep_positive")
-def keep_positive_shape(x: Some[TileTensorable]) raises -> IndexList[1]:
+def keep_positive_shape(
+    x: Some[TileTensorable],
+) raises -> DynamicCoord[.int, 1]:
     var x_tile = x.to_tile_tensor()
-    var length = coord_to_index_list(x.shape())[0]
     var count = 0
-    for i in range(length):
+    for i in range(Int(x.shape()[0])):
         if x_tile[i] > 0:
             count += 1
-    return IndexList[1](count)
+    return DynamicCoord[.int, 1](count)
 ```
 
 The declaration in

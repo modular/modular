@@ -73,15 +73,12 @@ from std.sys import align_of
 comptime logger = Logger()
 """Logger for the reductions module."""
 
-from std.utils import IndexList
 from std.utils.coord import (
     ComptimeInt,
     Coord,
     DynamicCoord,
-    coord_to_index_list,
 )
 from layout import UNKNOWN_VALUE
-from std.utils.index import Index
 
 # ===-----------------------------------------------------------------------===#
 
@@ -195,7 +192,7 @@ struct RowMeanOfSquaresQK:
 @extensibility.register_shape_function("reduction.row_mean_of_squares_qk")
 def reduce_row_mean_of_squares_qk_shape(
     q: Some[Tensor], k: Some[Tensor]
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `reduction.row_mean_of_squares_qk` graph op.
 
     Args:
@@ -211,8 +208,8 @@ def reduce_row_mean_of_squares_qk_shape(
     comptime assert (
         type_of(q).rank == 2 and type_of(k).rank == 2
     ), "q and k must be rank 2"
-    var q_shape = coord_to_index_list(q.shape())
-    return Index(q_shape[0], 2)
+    var q_shape = q.shape()
+    return DynamicCoord[.int, 2](Int(q_shape[0]), 2)
 
 
 @extensibility.register("norm.apply_qk_rms_norm")

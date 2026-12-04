@@ -26,7 +26,6 @@ from extensibility import (
     TileTensorable,
 )
 from layout import Coord
-from std.utils.index import IndexList
 
 
 @extensibility.register("my_add")
@@ -57,7 +56,7 @@ struct MyAdd:
 def my_add_shape(
     x: Some[Tensor],
     y: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     raise "NotImplemented"
 
 
@@ -180,7 +179,7 @@ struct OpWidthDeviceContext:
 @extensibility.register_shape_function("op_with_device_context")
 def op_with_device_context_shape(
     x: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     raise "NotImplemented"
 
 
@@ -208,7 +207,7 @@ struct OpWithMultipleOutputs:
 @extensibility.register_shape_function("op_with_multiple_outputs")
 def op_with_multiple_outputs_shape(
     x: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     raise "NotImplemented"
 
 
@@ -320,7 +319,7 @@ struct BinaryKernelWithRaises:
 def binary_kernel_with_raises_shape(
     x: Some[Tensor],
     y: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     raise "NotImplemented"
 
 

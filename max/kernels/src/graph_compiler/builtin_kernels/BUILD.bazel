@@ -17,11 +17,13 @@ _DEPS = {
         ":rowwise_normalization",
     ],
     "bundled": [":_checks"],
+    "concat_shapes": [":_coords"],
     "conv": [":conv_filter_layout"],
     "distributed": [":_checks"],
     "ep": [":_checks"],
     "gather_scatter": [
         ":_checks",
+        ":_coords",
         ":concat_shapes",
     ],
     "indexer_k_norm_quant_store": [":rowwise_normalization"],

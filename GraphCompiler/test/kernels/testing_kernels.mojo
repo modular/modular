@@ -1689,10 +1689,10 @@ struct ImposterMatmul:
 def imposter_matmul_shape(
     a: Some[Tensor],
     b: Some[Tensor],
-) -> IndexList[2]:
-    var shape = coord_to_index_list(a.shape())
-    shape[1] = coord_to_index_list(b.shape())[1]
-    return rebind[IndexList[2]](shape)
+) -> DynamicCoord[.int, 2]:
+    var shape = rebind[DynamicCoord[.int, 2]](a.shape().make_dynamic[.int]())
+    shape[1] = Int(b.shape()[1])
+    return shape
 
 
 @extensibility.register("print_tensor_spec")
@@ -2053,10 +2053,10 @@ struct MatmulClassFuseOut:
 def matmul_fuse_out_shape(
     a: Some[Tensor],
     b: Some[Tensor],
-) -> IndexList[2]:
-    var shape = coord_to_index_list(a.shape())
-    shape[1] = coord_to_index_list(b.shape())[1]
-    return rebind[IndexList[2]](shape)
+) -> DynamicCoord[.int, 2]:
+    var shape = rebind[DynamicCoord[.int, 2]](a.shape().make_dynamic[.int]())
+    shape[1] = Int(b.shape()[1])
+    return shape
 
 
 # Simple, expects variadics to have the same size, and simply copies the first
@@ -2239,12 +2239,12 @@ struct CustomOpThatRaises:
 @extensibility.register_shape_function("custom_op_that_raises")
 def custom_op_that_raises_shape(
     x: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     print("Hello")
-    var out_shape = coord_to_index_list(x.shape())
-    if out_shape[0] == 20:
+    var out_shape = x.shape()
+    if Int(out_shape[0]) == 20:
         raise ("data.get_shape()[0] == 20")
-    return rebind[IndexList[type_of(x).rank]](out_shape)
+    return out_shape
 
 
 @extensibility.register("test.failing_constraint")
@@ -2511,9 +2511,9 @@ struct TraitReshapeShapeOp:
 @extensibility.register_shape_function("trait_reshape_shape_op")
 def trait_reshape_shape_op_shape[
     D: Tensor, S: TileTensorable
-](data: D, sizes: S) -> IndexList[2]:
+](data: D, sizes: S) -> DynamicCoord[.int, 2]:
     var new_shape = sizes.to_tile_tensor()
-    var shape = IndexList[2]()
+    var shape = DynamicCoord[.int, 2]()
     shape[0] = Int(new_shape[0])
     shape[1] = Int(new_shape[1])
     return shape
@@ -2714,10 +2714,9 @@ def custom_op_with_mixed_bound_shape_func_shape(
     metadata_only: Some[Tensor],
     value_read: Some[TileTensorable],
     num_rows: Int32,
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     _ = value_read.to_tile_tensor()
-    var cols = coord_to_index_list(metadata_only.shape())
-    return IndexList[2](Int(num_rows), cols[1])
+    return DynamicCoord[.int, 2](Int(num_rows), Int(metadata_only.shape()[1]))
 
 
 @extensibility.register("my_square_compute_out_fusion")

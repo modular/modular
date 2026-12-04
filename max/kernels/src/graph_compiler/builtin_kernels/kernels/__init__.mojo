@@ -218,7 +218,6 @@ from std.logger import Logger
 comptime logger = Logger()
 
 from std.utils import IndexList
-from std.utils.index import Index
 from std.utils.static_tuple import StaticTuple
 from nn.learnable_2d_interp_pos_emb import learnable_2d_interp_pos_emb
 from nn.spatial_merge import spatial_merge
@@ -287,7 +286,7 @@ def range_shape[
     start: Scalar[dtype],
     stop: Scalar[dtype],
     step: Scalar[dtype],
-) raises -> IndexList[1]:
+) raises -> DynamicCoord[.int, 1]:
     """Computes the output shape for the `mo.range` graph op.
 
     Parameters:
@@ -301,7 +300,7 @@ def range_shape[
     Returns:
         The output shape `[num_elements]` for the range tensor.
     """
-    return IndexList[1](arange_shape(start, stop, step))
+    return DynamicCoord[.int, 1](arange_shape(start, stop, step))
 
 
 # ===-----------------------------------------------------------------------===#
@@ -735,7 +734,7 @@ def roi_align_shape(
     output_width: Int64,
     spatial_scale: Scalar,
     sampling_ratio: Scalar,
-) -> IndexList[4]:
+) -> DynamicCoord[.int, 4]:
     """Computes the output shape for the `mo.roi_align` graph op.
 
     Args:
@@ -755,17 +754,17 @@ def roi_align_shape(
     """
     comptime assert type_of(input).rank == 4, "input must be rank 4"
     comptime assert type_of(rois).rank == 2, "rois must be rank 2"
-    var input_shape = coord_to_index_list(input.shape())
-    var rois_shape = coord_to_index_list(rois.shape())
+    var input_shape = input.shape()
+    var rois_shape = rois.shape()
 
-    var shape = IndexList[4]()
+    var shape = DynamicCoord[.int, 4]()
     # input shape is [N, H, W, C]
     # rois shape is [M, 5]
     # output shape is [M, output_height, output_width, C]
-    shape[0] = rois_shape[0]
+    shape[0] = Int(rois_shape[0])
     shape[1] = Int(output_height)
     shape[2] = Int(output_width)
-    shape[3] = input_shape[3]
+    shape[3] = Int(input_shape[3])
 
     return shape
 
@@ -894,7 +893,7 @@ def random_normal_shape[
     mean: Scalar,
     variance: Scalar,
     seed_value: Some[Tensor],
-) -> IndexList[output_rank]:
+) -> DynamicCoord[.int, output_rank]:
     """Computes the output shape for the `mo.random.normal` graph op.
 
     Parameters:
@@ -920,9 +919,9 @@ def random_normal_shape[
         type_of(seed_value).dtype == .uint64
     ), "seed_value dtype must be uint64"
     var shape_tt = shape.to_tile_tensor()
-    var unrolled_shape = IndexList[output_rank]()
-    for i in range(output_rank):
-        unrolled_shape[i] = Int(shape_tt[i])
+    var unrolled_shape = DynamicCoord[.int, output_rank]()
+    comptime for i in range(output_rank):
+        unrolled_shape.replace_dynamic[i](Scalar[DType.int](Int(shape_tt[i])))
 
     return unrolled_shape
 
@@ -983,7 +982,7 @@ def random_uniform_shape[
     mean: Scalar,
     variance: Scalar,
     seed_value: Some[Tensor],
-) -> IndexList[output_rank]:
+) -> DynamicCoord[.int, output_rank]:
     """Computes the output shape for the `mo.random.uniform` graph op.
 
     Parameters:
@@ -1011,9 +1010,9 @@ def random_uniform_shape[
     var shape_tt = shape.to_tile_tensor()
     assert Int(shape_tt.dim(0)) == output_rank
 
-    var unrolled_shape = IndexList[output_rank]()
-    for i in range(output_rank):
-        unrolled_shape[i] = Int(shape_tt[i])
+    var unrolled_shape = DynamicCoord[.int, output_rank]()
+    comptime for i in range(output_rank):
+        unrolled_shape.replace_dynamic[i](Scalar[DType.int](Int(shape_tt[i])))
 
     return unrolled_shape
 
@@ -4524,7 +4523,7 @@ def tpool_patch_merger_shape(
     _max_h: Int32,
     _max_w: Int32,
     total_output_patches: Int32,
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `tpool_patch_merger` graph op.
 
     Args:
@@ -4546,8 +4545,8 @@ def tpool_patch_merger_shape(
     comptime assert (
         type_of(_grid_thws).dtype == .int64
     ), "_grid_thws dtype must be int64"
-    var input_shape = coord_to_index_list(input.shape())
-    return IndexList[2](Int(total_output_patches), Int(input_shape[1]))
+    var input_shape = input.shape()
+    return DynamicCoord[.int, 2](Int(total_output_patches), Int(input_shape[1]))
 
 
 # ===-----------------------------------------------------------------------===#
@@ -5335,7 +5334,7 @@ def gated_delta_recurrence_fwd_shape(
     recurrent_state: Some[Tensor],
     slot_idx: Some[Tensor],
     input_row_offsets: Some[Tensor],
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `gated_delta_recurrence_fwd` graph op.
 
     Args:
@@ -5379,14 +5378,14 @@ def gated_delta_recurrence_fwd_shape(
         type_of(input_row_offsets).dtype == .uint32
     ), "input_row_offsets dtype must be uint32"
     # recurrence_output: [total_seq_len, value_dim]
-    var qkv_conv_output_shape = coord_to_index_list(qkv_conv_output.shape())
-    var decay_per_token_shape = coord_to_index_list(decay_per_token.shape())
-    var recurrent_state_shape = coord_to_index_list(recurrent_state.shape())
-    var total_seq_len = qkv_conv_output_shape[0]
-    var num_value_heads = decay_per_token_shape[1]
-    var value_head_dim = recurrent_state_shape[3]
+    var qkv_conv_output_shape = qkv_conv_output.shape()
+    var decay_per_token_shape = decay_per_token.shape()
+    var recurrent_state_shape = recurrent_state.shape()
+    var total_seq_len = Int(qkv_conv_output_shape[0])
+    var num_value_heads = Int(decay_per_token_shape[1])
+    var value_head_dim = Int(recurrent_state_shape[3])
     var value_dim = num_value_heads * value_head_dim
-    return IndexList[2](total_seq_len, value_dim)
+    return DynamicCoord[.int, 2](total_seq_len, value_dim)
 
 
 def _gated_delta_ring_lengths(static_len: Int) -> List[Int]:
@@ -5639,7 +5638,7 @@ def gated_delta_recurrence_verify_ring_fwd_shape(
     ring_slot_idx: Some[Tensor],
     input_row_offsets: Some[Tensor],
     verify_width: Some[Tensor],
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for `gated_delta_recurrence_verify_ring_fwd`.
 
     The output is `[total_seq_len, value_dim]`. The ring is written in place.

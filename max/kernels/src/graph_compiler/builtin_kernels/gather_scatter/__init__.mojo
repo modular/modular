@@ -37,7 +37,6 @@ from max.gpu.host import (
 from max.gpu.host.info import is_cpu
 from layout import (
     Coord,
-    coord_to_index_list,
     CoordLike,
     row_major,
     TileTensor,
@@ -98,10 +97,11 @@ from std.logger import Logger
 
 comptime logger = Logger()
 
-from std.utils import IndexList, StaticTuple
+from std.utils import StaticTuple
 
 # ===-----------------------------------------------------------------------===#
 from builtin_kernels._checks import _check_tensor_tuple
+from builtin_kernels._coords import _dim_at, _set_dim_at
 from builtin_kernels.concat_shapes import concat_shape_impl
 
 
@@ -553,23 +553,20 @@ struct SqueezeShape:
 @extensibility.register_shape_function("mo.squeeze_shape")
 def squeeze_shape_fn(
     input_shape: Some[Tensor], remove_indices: Some[Tensor]
-) raises -> IndexList[1]:
+) raises -> DynamicCoord[.int, 1]:
     """Computes the output shape for the `mo.squeeze_shape` graph op."""
     comptime assert type_of(input_shape).rank == 1, "input_shape must be rank 1"
     comptime assert (
         type_of(remove_indices).rank == 1
     ), "remove_indices must be rank 1"
-    var out_dim = (
-        coord_to_index_list(input_shape.shape())[0]
-        - coord_to_index_list(remove_indices.shape())[0]
-    )
+    var out_dim = Int(input_shape.shape()[0]) - Int(remove_indices.shape()[0])
 
     if out_dim < 0:
         raise Error(
             "[squeeze_shape] cannot remove more dimensions than there exists"
         )
 
-    return IndexList[1](out_dim)
+    return DynamicCoord[.int, 1](out_dim)
 
 
 @extensibility.register("mo.unsqueeze_shape")
@@ -641,17 +638,14 @@ struct UnsqueezeShape:
 @extensibility.register_shape_function("mo.unsqueeze_shape")
 def unsqueeze_shape_fn(
     input_shape: Some[Tensor], remove_indices: Some[Tensor]
-) -> IndexList[1]:
+) -> DynamicCoord[.int, 1]:
     """Computes the output shape for the `mo.unsqueeze_shape` graph op."""
     comptime assert type_of(input_shape).rank == 1, "input_shape must be rank 1"
     comptime assert (
         type_of(remove_indices).rank == 1
     ), "remove_indices must be rank 1"
-    var out_dim = (
-        coord_to_index_list(input_shape.shape())[0]
-        + coord_to_index_list(remove_indices.shape())[0]
-    )
-    return IndexList[1](out_dim)
+    var out_dim = Int(input_shape.shape()[0]) + Int(remove_indices.shape()[0])
+    return DynamicCoord[.int, 1](out_dim)
 
 
 @extensibility.register("mo.scatter_nd")
@@ -1362,12 +1356,12 @@ struct BroadcastTo:
     @staticmethod
     def shape_impl[
         output_rank: Int
-    ](input: Some[Tensor], shape: Some[TileTensorable]) raises -> IndexList[
-        output_rank
+    ](input: Some[Tensor], shape: Some[TileTensorable]) raises -> DynamicCoord[
+        .int, output_rank
     ]:
         comptime input_rank = type_of(input).rank
         comptime assert type_of(shape).rank == 1, "shape must be rank 1"
-        var input_shape = coord_to_index_list(input.shape())
+        var input_shape = input.shape()
         var shape_tt = shape.to_tile_tensor()
         if output_rank != Int(shape_tt.dim(0)):
             raise Error(
@@ -1377,18 +1371,20 @@ struct BroadcastTo:
             raise Error("[broadcast_to] requires (input_rank <= output_rank)")
 
         # move the output shape from buffer into a static int tuple
-        var output_shape = IndexList[output_rank]()
+        var output_shape = DynamicCoord[.int, output_rank]()
 
-        for axis in range(output_rank):
-            output_shape[axis] = Int(shape_tt[axis])
+        comptime for axis in range(output_rank):
+            output_shape.replace_dynamic[axis](
+                Scalar[DType.int](Int(shape_tt[axis]))
+            )
 
         # Validate the compatibility between input and output shapes
         # NOTE we don't need to check the padded dims
-        for i in range(input_rank):
-            var input_axis = input_rank - i - 1
-            var output_axis = output_rank - i - 1
-            var input_dim = input_shape[input_axis]
-            var output_dim = output_shape[output_axis]
+        comptime for i in range(input_rank):
+            comptime input_axis = input_rank - i - 1
+            comptime output_axis = output_rank - i - 1
+            var input_dim = Int(input_shape[input_axis])
+            var output_dim = Int(output_shape[output_axis])
             if input_dim != 1 and input_dim != output_dim:
                 raise Error(
                     "[broadcast_to] input dimension at index ",
@@ -1407,8 +1403,8 @@ struct BroadcastTo:
 @extensibility.register_shape_function("mo.broadcast_to")
 def broadcast_to_shape_fn[
     output_rank: Int
-](input: Some[Tensor], shape: Some[TileTensorable]) raises -> IndexList[
-    output_rank
+](input: Some[Tensor], shape: Some[TileTensorable]) raises -> DynamicCoord[
+    .int, output_rank
 ]:
     """Computes the output shape for the `mo.broadcast_to` graph op."""
     return BroadcastTo.shape_impl[output_rank=output_rank](input, shape)
@@ -1492,13 +1488,13 @@ struct BroadcastShape:
 @extensibility.register_shape_function("mo.broadcast_shape")
 def broadcast_shape_fn(
     lhs_buf: Some[Tensor], rhs_buf: Some[Tensor]
-) raises -> IndexList[1]:
+) raises -> DynamicCoord[.int, 1]:
     """Computes the output shape for the `mo.broadcast_shape` graph op."""
     comptime assert type_of(lhs_buf).rank == 1, "lhs_buf must be rank 1"
     comptime assert type_of(rhs_buf).rank == 1, "rhs_buf must be rank 1"
-    var lhs_dim = coord_to_index_list(lhs_buf.shape())[0]
-    var rhs_dim = coord_to_index_list(rhs_buf.shape())[0]
-    return IndexList[1](max(lhs_dim, rhs_dim))
+    var lhs_dim = Int(lhs_buf.shape()[0])
+    var rhs_dim = Int(rhs_buf.shape()[0])
+    return DynamicCoord[.int, 1](max(lhs_dim, rhs_dim))
 
 
 @extensibility.register("mo.reshape")
@@ -1537,7 +1533,7 @@ def reshape_shape_fn[
 def transpose_shape_fn(
     input: Some[Tensor],
     permutations: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.transpose` graph op."""
     comptime rank = type_of(input).rank
     comptime assert (
@@ -1554,11 +1550,13 @@ def transpose_shape_fn(
                 "[transpose] each permutation must be within range [0, rank)"
             )
 
-    var input_shape = coord_to_index_list(input.shape())
-    var out = IndexList[rank]()
+    var input_shape = input.shape()
+    var out = DynamicCoord[.int, rank]()
 
     comptime for i in range(rank):
-        out[i] = input_shape[Int(perms[i])]
+        out.replace_dynamic[i](
+            Scalar[DType.int](_dim_at(input_shape, Int(perms[i])))
+        )
 
     return out
 
@@ -1907,7 +1905,7 @@ def concat_shape_fn[
     Ins: TypeList[Trait=Tensor, ...],
     //,
     axis: Int,
-](inputs: TensorTuple[*Ins]) raises -> IndexList[Ins[0].rank]:
+](inputs: TensorTuple[*Ins]) raises -> DynamicCoord[.int, Ins[0].rank]:
     """Computes the output shape for the `mo.concat` graph op."""
     comptime for i in range(len(Ins)):
         comptime assert (
@@ -2000,7 +1998,7 @@ def split_ith_output_shape_fn(
     split_sizes_buf: Some[TileTensorable],
     split_axis: Scalar,
     output_idx: Scalar,
-) raises -> IndexList[type_of(input_buf).rank]:
+) raises -> DynamicCoord[.int, type_of(input_buf).rank]:
     """Computes the output shape for the `split_ith_output_shape` graph op."""
     comptime rank = type_of(input_buf).rank
     comptime assert (
@@ -2023,16 +2021,16 @@ def split_ith_output_shape_fn(
 
     for i in range(num_splits):
         split_sizes_sum += Int(split_sizes[i])
-    var output_shape = rebind[IndexList[rank]](
-        coord_to_index_list(input_buf.shape())
+    var output_shape = rebind[DynamicCoord[.int, rank]](
+        input_buf.shape().make_dynamic[.int]()
     )
-    if split_sizes_sum != output_shape[normalized_split_axis]:
+    if split_sizes_sum != _dim_at(output_shape, normalized_split_axis):
         raise Error(
             "[split] sum of split sizes must match input dimension at split"
             " axis"
         )
 
-    output_shape[normalized_split_axis] = output_split_size
+    _set_dim_at(output_shape, normalized_split_axis, output_split_size)
     return output_shape
 
 

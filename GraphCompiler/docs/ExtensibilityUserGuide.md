@@ -42,8 +42,8 @@ def bottom_k_shape(
     k: Scalar,
     axis: Scalar,
     sorted: Scalar[.bool],
-) raises -> IndexList[type_of(input).rank]:
-    return rebind[IndexList[type_of(input).rank]](
+) raises -> DynamicCoord[.int, type_of(input).rank]:
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
         top_k_shape_impl(input.to_tile_tensor(), Int(k), Int(axis))
     )
 ```
@@ -71,7 +71,7 @@ Right now we have two supported functions (plus one special thing for PT):
 ```mojo
 def execute()
 @extensibility.register_shape_function("mo.bottom_k")
-def bottom_k_shape() raises -> IndexList[rank]
+def bottom_k_shape() raises -> DynamicCoord[.int, rank]
 ```
 
 Execute implements the kernel body, while the shape function is used by the
