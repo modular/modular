@@ -13,7 +13,6 @@
 """Shared utilities for KV cache tests."""
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.random import shuffle
 from std.utils.numerics import isinf, isnan
 
@@ -154,28 +153,25 @@ struct _KVCacheTestTensor[dtype: DType, rank: Int](Copyable):
     comptime tile_tensor_type = Self.tensor_type
 
     var shape: IndexList[Self.rank]
-    var host_ptr: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var host: List[Scalar[Self.dtype]]
     var device_buf: Optional[DeviceBuffer[Self.dtype]]
 
     def __init__(out self, shape: IndexList[Self.rank]):
         self.shape = shape
-        self.host_ptr = unsafe_alloc[Scalar[Self.dtype]](
-            shape.flattened_length()
+        self.host = List(
+            length=shape.flattened_length(), fill=Scalar[Self.dtype](0)
         )
         self.device_buf = None
-
-    def __deinit__(deinit self):
-        self.host_ptr.unsafe_free()
 
     def copy_to_device(mut self, ctx: DeviceContext) raises:
         var buf = ctx.enqueue_create_buffer[Self.dtype](
             self.shape.flattened_length()
         )
-        ctx.enqueue_copy(buf, self.host_ptr)
+        ctx.enqueue_copy(buf, self.host)
         self.device_buf = buf^
 
     def host_tensor(self) -> Self.tensor_type:
-        return self._tensor(self.host_ptr)
+        return self._tensor(self.host.unsafe_ptr())
 
     def device_tensor(self) -> Self.tensor_type:
         return self._tensor(self.device_buf.value().unsafe_ptr())
@@ -218,8 +214,8 @@ struct CacheLengthsTable(Copyable):
         cache_lens: List[Int],
         ctx: DeviceContext.Optional = DeviceContext.NoneValue,
     ) raises:
-        var cache_lengths_ptr = self.cache_lengths.host_ptr
-        var input_row_offsets_ptr = self.input_row_offsets.host_ptr
+        var cache_lengths_ptr = self.cache_lengths.host.unsafe_ptr()
+        var input_row_offsets_ptr = self.input_row_offsets.host.unsafe_ptr()
 
         var max_full_context_length = 0
         var max_seq_length_batch = 0
@@ -286,7 +282,8 @@ struct PagedLookupTable[page_size: Int](Copyable):
         var batch_size = len(prompt_lens)
 
         var host_tensor = TileTensor(
-            self.paged_lut.host_ptr, row_major(Coord(self.paged_lut.shape))
+            self.paged_lut.host.unsafe_ptr(),
+            row_major(Coord(self.paged_lut.shape)),
         )
         # Sample one distinct paged block per page across the whole batch up
         # front, then hand them out in iteration order. Total pages needed is

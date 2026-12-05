@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import isclose
-from std.memory.alloc import unsafe_alloc
 from std.random import rand
 from std.sys import simd_width_of, size_of
 
@@ -22,8 +21,6 @@ from layout.layout import row_major
 from linalg.gemv import gemv, naive_gemv
 from linalg.matmul import matmul
 from std.testing import assert_false
-
-comptime alignment = 64
 
 
 def bench_run(
@@ -43,20 +40,24 @@ def test_gemv() raises:
     comptime m = 4096
     comptime k = 11008
 
-    var lhs_storage = unsafe_alloc[Scalar[type],](m * k, alignment=alignment)
-    var lhs = TileTensor(lhs_storage, row_major[m, k]())
+    # SAFETY: The elements are scalars, which need no destructor, and each list
+    # is non-empty, so it hands over real storage.
+    var lhs_list = List(length=m * k, fill=Scalar[type](0))
+    var lhs_storage = lhs_list.unsafe_take_allocation().into_managed()
+    var rhs_list = List(length=k, fill=Scalar[type](0))
+    var rhs_storage = rhs_list.unsafe_take_allocation().into_managed()
+    var out_list = List(length=m, fill=Scalar[type](0))
+    var out_storage = out_list.unsafe_take_allocation().into_managed()
+    var ref_out_list = List(length=m, fill=Scalar[type](0))
+    var ref_out_storage = ref_out_list.unsafe_take_allocation().into_managed()
 
-    var rhs_storage = unsafe_alloc[Scalar[type],](k, alignment=alignment)
-    var rhs = TileTensor(rhs_storage, row_major[k]())
+    var lhs = TileTensor(lhs_storage.unsafe_ptr(), row_major[m, k]())
+    var rhs = TileTensor(rhs_storage.unsafe_ptr(), row_major[k]())
+    var out = TileTensor(out_storage.unsafe_ptr(), row_major[m]())
+    var ref_out = TileTensor(ref_out_storage.unsafe_ptr(), row_major[m]())
 
-    var out_storage = unsafe_alloc[Scalar[type],](m, alignment=alignment)
-    var out = TileTensor(out_storage, row_major[m]())
-
-    var ref_out_storage = unsafe_alloc[Scalar[type]](m, alignment=alignment)
-    var ref_out = TileTensor(ref_out_storage, row_major[m]())
-
-    rand[type](lhs_storage, m * k)
-    rand[type](rhs_storage, k)
+    rand[type](lhs_storage.unsafe_ptr(), m * k)
+    rand[type](rhs_storage.unsafe_ptr(), k)
 
     # Compute reference output
     naive_gemv(ref_out, lhs, rhs)
@@ -119,8 +120,8 @@ def test_gemv() raises:
     var par_perf = bench_run(bench_fn_parallel)
     std.benchmark.keep(out[10])
 
-    var rhs_mat = TileTensor(rhs_storage, row_major[k, 1]())
-    var out_mat = TileTensor(out_storage, row_major[m, 1]())
+    var rhs_mat = TileTensor(rhs_storage.unsafe_ptr(), row_major[k, 1]())
+    var out_mat = TileTensor(out_storage.unsafe_ptr(), row_major[m, 1]())
 
     # Compute speedup and bandwidth stats
     var par_bandwidth = (
@@ -145,11 +146,6 @@ def test_gemv() raises:
     std.benchmark.keep(out[10])
     matmul_perf.print()
     print("Matmul GEMV GFLOP/s", 1e-9 * ((2 * m * k) / matmul_perf.mean()))
-
-    lhs_storage.unsafe_free()
-    rhs_storage.unsafe_free()
-    out_storage.unsafe_free()
-    ref_out_storage.unsafe_free()
 
 
 def main() raises:

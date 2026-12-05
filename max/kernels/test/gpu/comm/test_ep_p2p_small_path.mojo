@@ -32,7 +32,6 @@ would. For each step it checks that:
 then times dispatch + combine of both paths.
 """
 
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, random_si64, seed
 from std.sys import get_defined_bool, get_defined_int, size_of
 from std.time import perf_counter_ns
@@ -164,10 +163,8 @@ struct Rank:
         ctx.enqueue_memset(self.layer, Int32(0))
 
 
-def ptr_table(
-    ranks: List[Rank], which: Int
-) -> MutPointer[UInt64, MutAnyOrigin]:
-    var table = unsafe_alloc[UInt64](len(ranks))
+def ptr_table(ranks: List[Rank], which: Int) -> List[UInt64]:
+    var table = List(length=len(ranks), fill=UInt64(0))
     for r in range(len(ranks)):
         var p: Int
         if which == 0:
@@ -182,8 +179,8 @@ def ptr_table(
             p = Int(ranks[r].c_recv.unsafe_ptr()) + C_HDR
         else:
             p = Int(ranks[r].c_count.unsafe_ptr())
-        table[unsafe_offset=r] = UInt64(p)
-    return table.unsafe_origin_cast[MutAnyOrigin]()
+        table[r] = UInt64(p)
+    return table^
 
 
 def run_dispatch[
@@ -191,7 +188,7 @@ def run_dispatch[
 ](
     ctx: DeviceContext,
     rank: Rank,
-    tables: List[MutPointer[UInt64, MutAnyOrigin]],
+    tables: List[List[UInt64]],
     input_buf: DeviceBuffer[DType.bfloat16],
     topk_buf: DeviceBuffer[DType.int32],
     n: Int,
@@ -229,9 +226,9 @@ def run_dispatch[
         ),
         TileTensor(input_buf, row_major((n, Idx[HIDDEN]))).as_imm(),
         TileTensor(topk_buf, row_major(n, Idx[TOP_K])).as_imm(),
-        TileTensor(tables[0], ptrs_layout),
-        TileTensor(tables[1], ptrs_layout),
-        TileTensor(tables[2], ptrs_layout),
+        TileTensor(Span(tables[0]), ptrs_layout),
+        TileTensor(Span(tables[1]), ptrs_layout),
+        TileTensor(Span(tables[2]), ptrs_layout),
         ctx,
         ExpertLoadTally(
             MutPointer[UInt64, MutUntrackedOrigin](
@@ -249,7 +246,7 @@ def run_combine[
 ](
     ctx: DeviceContext,
     rank: Rank,
-    tables: List[MutPointer[UInt64, MutAnyOrigin]],
+    tables: List[List[UInt64]],
     weights_buf: DeviceBuffer[DType.float32],
     n: Int,
 ) raises:
@@ -298,9 +295,9 @@ def run_combine[
             rank.expert_out, row_major((Idx[MAX_RECV], Idx[HIDDEN]))
         ).as_imm(),
         TileTensor(rank.src_info, row_major((Idx[SRC_ROWS], Idx[2]))).as_imm(),
-        TileTensor(tables[3], ptrs_layout),
-        TileTensor(tables[4], ptrs_layout),
-        TileTensor(tables[5], ptrs_layout),
+        TileTensor(Span(tables[3]), ptrs_layout),
+        TileTensor(Span(tables[4]), ptrs_layout),
+        TileTensor(Span(tables[5]), ptrs_layout),
         ctx,
         store_fn,
         router_weights_fn,
@@ -351,8 +348,8 @@ def step[
     ctxs: List[DeviceContext[]],
     slow: List[Rank],
     fast: List[Rank],
-    st: List[MutPointer[UInt64, MutAnyOrigin]],
-    ft: List[MutPointer[UInt64, MutAnyOrigin]],
+    st: List[List[UInt64]],
+    ft: List[List[UInt64]],
     counts: List[Int],
     step_seed: Int,
 ) raises -> Int:
@@ -600,7 +597,7 @@ def time_path[
 ](
     ctxs: List[DeviceContext[]],
     ranks: List[Rank],
-    tables: List[MutPointer[UInt64, MutAnyOrigin]],
+    tables: List[List[UInt64]],
     n: Int,
     iters: Int,
 ) raises:
@@ -680,8 +677,8 @@ def run[world: Int]() raises:
         slow.append(Rank(ctxs[i], msg_bytes, world))
         fast.append(Rank(ctxs[i], msg_bytes, world))
         ctxs[i].synchronize()
-    var st = List[MutPointer[UInt64, MutAnyOrigin]]()
-    var ft = List[MutPointer[UInt64, MutAnyOrigin]]()
+    var st = List[List[UInt64]]()
+    var ft = List[List[UInt64]]()
     for w in range(6):
         st.append(ptr_table(slow, w))
         ft.append(ptr_table(fast, w))

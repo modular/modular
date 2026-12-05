@@ -49,7 +49,6 @@ from std.testing import assert_almost_equal, assert_equal
 
 from linalg.matmul.gpu.amd import Shuffler
 from std.math import align_up
-from std.memory.alloc import unsafe_alloc
 from linalg.fp4_utils import (
     E2M1_TO_FLOAT32,
     MXFP4_SF_VECTOR_SIZE,
@@ -114,7 +113,7 @@ trait DispatchTestT(Deinitable):
 
     @inline(.always)
     def save_outputs_to_host(
-        self, list_of_ctx: List[DeviceContext[]]
+        mut self, list_of_ctx: List[DeviceContext[]]
     ) raises -> None:
         ...
 
@@ -170,30 +169,25 @@ struct BF16DispatchTest[
     ]
 
     var device_output_bufs_list: List[DeviceBuffer[.bfloat16]]
-    var host_output_bufs_list: List[MutPointer[BFloat16, MutUntrackedOrigin]]
+    var host_output_bufs_list: List[List[BFloat16]]
 
     def __init__(out self, list_of_ctx: List[DeviceContext[]]) raises:
         self.device_output_bufs_list = List[DeviceBuffer[.bfloat16]](
             capacity=Self.n_ranks
         )
-        self.host_output_bufs_list = List[
-            MutPointer[BFloat16, MutUntrackedOrigin]
-        ](capacity=Self.n_ranks)
+        comptime output_len = (
+            Self.n_slots * Self.max_recv_num_tokens * Self.hidden_size
+        )
+        self.host_output_bufs_list = List(
+            length=Self.n_ranks,
+            fill_with=lambda (_i: Int) -> List[BFloat16]: List(
+                length=output_len, fill=BFloat16(0)
+            ),
+        )
         for i in range(Self.n_ranks):
             self.device_output_bufs_list.append(
-                list_of_ctx[i].enqueue_create_buffer[.bfloat16](
-                    Self.n_slots * Self.max_recv_num_tokens * Self.hidden_size
-                )
+                list_of_ctx[i].enqueue_create_buffer[.bfloat16](output_len)
             )
-            self.host_output_bufs_list.append(
-                unsafe_alloc[BFloat16](
-                    Self.n_slots * Self.max_recv_num_tokens * Self.hidden_size
-                )
-            )
-
-    def __deinit__(deinit self):
-        for i in range(Self.n_ranks):
-            self.host_output_bufs_list[i].unsafe_free()
 
     @inline(.always)
     def get_token_handler(
@@ -215,7 +209,7 @@ struct BF16DispatchTest[
 
     @inline(.always)
     def save_outputs_to_host(
-        self, list_of_ctx: List[DeviceContext[]]
+        mut self, list_of_ctx: List[DeviceContext[]]
     ) raises -> None:
         for i in range(Self.n_ranks):
             list_of_ctx[i].enqueue_copy(
@@ -295,12 +289,8 @@ struct BlockwiseFP8DispatchTest[
 
     var device_output_bufs_list: List[DeviceBuffer[Self.fp8_dtype]]
     var device_output_scales_bufs_list: List[DeviceBuffer[Self.scales_dtype]]
-    var host_output_bufs_list: List[
-        MutPointer[Scalar[Self.fp8_dtype], MutUntrackedOrigin]
-    ]
-    var host_output_scales_bufs_list: List[
-        MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin]
-    ]
+    var host_output_bufs_list: List[List[Scalar[Self.fp8_dtype]]]
+    var host_output_scales_bufs_list: List[List[Scalar[Self.scales_dtype]]]
 
     def __init__(out self, list_of_ctx: List[DeviceContext[]]) raises:
         self.device_output_bufs_list = List[DeviceBuffer[Self.fp8_dtype]](
@@ -309,44 +299,31 @@ struct BlockwiseFP8DispatchTest[
         self.device_output_scales_bufs_list = List[
             DeviceBuffer[Self.scales_dtype]
         ](capacity=Self.n_ranks)
-        self.host_output_bufs_list = List[
-            MutPointer[Scalar[Self.fp8_dtype], MutUntrackedOrigin]
-        ](capacity=Self.n_ranks)
-        self.host_output_scales_bufs_list = List[
-            MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin]
-        ](capacity=Self.n_ranks)
+        comptime output_len = (
+            Self.n_slots * Self.max_recv_num_tokens * Self.hidden_size
+        )
+        self.host_output_bufs_list = List(
+            length=Self.n_ranks,
+            fill_with=lambda (_i: Int) -> List[Scalar[Self.fp8_dtype]]: List(
+                length=output_len, fill=Scalar[Self.fp8_dtype](0)
+            ),
+        )
+        comptime scales_len = output_len // Self.group_size
+        self.host_output_scales_bufs_list = List(
+            length=Self.n_ranks,
+            fill_with=lambda (_i: Int) -> List[Scalar[Self.scales_dtype]]: List(
+                length=scales_len, fill=Scalar[Self.scales_dtype](0)
+            ),
+        )
         for i in range(Self.n_ranks):
             self.device_output_bufs_list.append(
-                list_of_ctx[i].enqueue_create_buffer[Self.fp8_dtype](
-                    Self.n_slots * Self.max_recv_num_tokens * Self.hidden_size
-                )
+                list_of_ctx[i].enqueue_create_buffer[Self.fp8_dtype](output_len)
             )
             self.device_output_scales_bufs_list.append(
                 list_of_ctx[i].enqueue_create_buffer[Self.scales_dtype](
-                    Self.n_slots
-                    * Self.max_recv_num_tokens
-                    * Self.hidden_size
-                    // Self.group_size
+                    scales_len
                 )
             )
-            self.host_output_bufs_list.append(
-                unsafe_alloc[Scalar[Self.fp8_dtype]](
-                    Self.n_slots * Self.max_recv_num_tokens * Self.hidden_size
-                )
-            )
-            self.host_output_scales_bufs_list.append(
-                unsafe_alloc[Scalar[Self.scales_dtype]](
-                    Self.n_slots
-                    * Self.max_recv_num_tokens
-                    * Self.hidden_size
-                    // Self.group_size
-                )
-            )
-
-    def __deinit__(deinit self):
-        for i in range(Self.n_ranks):
-            self.host_output_bufs_list[i].unsafe_free()
-            self.host_output_scales_bufs_list[i].unsafe_free()
 
     @inline(.always)
     def get_token_handler(
@@ -379,7 +356,7 @@ struct BlockwiseFP8DispatchTest[
 
     @inline(.always)
     def save_outputs_to_host(
-        self, list_of_ctx: List[DeviceContext[]]
+        mut self, list_of_ctx: List[DeviceContext[]]
     ) raises -> None:
         for i in range(Self.n_ranks):
             list_of_ctx[i].enqueue_copy(
@@ -496,18 +473,10 @@ struct NVFP4DispatchTest[
     var device_output_scales_offset_bufs_list: List[DeviceBuffer[.uint32]]
     # Empty unless `dyn_global_scales`.
     var device_output_rowwise_scales_bufs_list: List[DeviceBuffer[.bfloat16]]
-    var host_output_bufs_list: List[
-        MutPointer[Scalar[Self.fp4_dtype], MutUntrackedOrigin]
-    ]
-    var host_output_scales_bufs_list: List[
-        MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin]
-    ]
-    var host_output_scales_offset_bufs_list: List[
-        MutPointer[UInt32, MutUntrackedOrigin]
-    ]
-    var host_output_rowwise_scales_bufs_list: List[
-        MutPointer[BFloat16, MutUntrackedOrigin]
-    ]
+    var host_output_bufs_list: List[List[Scalar[Self.fp4_dtype]]]
+    var host_output_scales_bufs_list: List[List[Scalar[Self.scales_dtype]]]
+    var host_output_scales_offset_bufs_list: List[List[UInt32]]
+    var host_output_rowwise_scales_bufs_list: List[List[BFloat16]]
 
     def __init__(out self, list_of_ctx: List[DeviceContext[]]) raises:
         self.device_output_bufs_list = List[DeviceBuffer[Self.fp4_dtype]](
@@ -519,81 +488,62 @@ struct NVFP4DispatchTest[
         self.device_output_scales_offset_bufs_list = List[
             DeviceBuffer[.uint32]
         ](capacity=Self.n_ranks)
-        self.host_output_bufs_list = List[
-            MutPointer[Scalar[Self.fp4_dtype], MutUntrackedOrigin]
-        ](capacity=Self.n_ranks)
-        self.host_output_scales_bufs_list = List[
-            MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin]
-        ](capacity=Self.n_ranks)
-        self.host_output_scales_offset_bufs_list = List[
-            MutPointer[UInt32, MutUntrackedOrigin]
-        ](capacity=Self.n_ranks)
+        comptime output_len = (
+            Self.n_slots * Self.max_recv_num_tokens * Self.uint8_last_dim
+        )
+        self.host_output_bufs_list = List(
+            length=Self.n_ranks,
+            fill_with=lambda (_i: Int) -> List[Scalar[Self.fp4_dtype]]: List(
+                length=output_len, fill=Scalar[Self.fp4_dtype](0)
+            ),
+        )
+        comptime scales_len = (
+            Self.n_slots
+            * Self.scales_padded_size
+            * Self.hidden_size
+            // NVFP4_SF_VECTOR_SIZE
+        )
+        self.host_output_scales_bufs_list = List(
+            length=Self.n_ranks,
+            fill_with=lambda (_i: Int) -> List[Scalar[Self.scales_dtype]]: List(
+                length=scales_len, fill=Scalar[Self.scales_dtype](0)
+            ),
+        )
+        comptime scales_offset_len = Self.n_slots * Self.n_local_experts
+        self.host_output_scales_offset_bufs_list = List(
+            length=Self.n_ranks,
+            fill_with=lambda (_i: Int) -> List[UInt32]: List(
+                length=scales_offset_len, fill=UInt32(0)
+            ),
+        )
         self.device_output_rowwise_scales_bufs_list = List[
             DeviceBuffer[.bfloat16]
         ]()
-        self.host_output_rowwise_scales_bufs_list = List[
-            MutPointer[BFloat16, MutUntrackedOrigin]
-        ]()
+        comptime rowwise_scales_len = Self.n_slots * Self.max_recv_num_tokens
+        self.host_output_rowwise_scales_bufs_list = List(
+            length=Self.n_ranks if Self.dyn_global_scales else 0,
+            fill_with=lambda (_i: Int) -> List[BFloat16]: List(
+                length=rowwise_scales_len, fill=BFloat16(0)
+            ),
+        )
         for i in range(Self.n_ranks):
             comptime if Self.dyn_global_scales:
                 self.device_output_rowwise_scales_bufs_list.append(
                     list_of_ctx[i].enqueue_create_buffer[.bfloat16](
-                        Self.n_slots * Self.max_recv_num_tokens
-                    )
-                )
-                self.host_output_rowwise_scales_bufs_list.append(
-                    unsafe_alloc[BFloat16](
-                        Self.n_slots * Self.max_recv_num_tokens
+                        rowwise_scales_len
                     )
                 )
             self.device_output_bufs_list.append(
-                list_of_ctx[i].enqueue_create_buffer[Self.fp4_dtype](
-                    Self.n_slots
-                    * Self.max_recv_num_tokens
-                    * Self.uint8_last_dim
-                )
+                list_of_ctx[i].enqueue_create_buffer[Self.fp4_dtype](output_len)
             )
             self.device_output_scales_bufs_list.append(
                 list_of_ctx[i].enqueue_create_buffer[Self.scales_dtype](
-                    Self.n_slots
-                    * Self.scales_padded_size
-                    * Self.hidden_size
-                    // NVFP4_SF_VECTOR_SIZE
+                    scales_len
                 )
             )
             self.device_output_scales_offset_bufs_list.append(
-                list_of_ctx[i].enqueue_create_buffer[.uint32](
-                    Self.n_slots * (Self.n_experts // Self.n_ranks)
-                )
+                list_of_ctx[i].enqueue_create_buffer[.uint32](scales_offset_len)
             )
-            self.host_output_bufs_list.append(
-                unsafe_alloc[Scalar[Self.fp4_dtype]](
-                    Self.n_slots
-                    * Self.max_recv_num_tokens
-                    * Self.uint8_last_dim
-                )
-            )
-            self.host_output_scales_bufs_list.append(
-                unsafe_alloc[Scalar[Self.scales_dtype]](
-                    Self.n_slots
-                    * Self.scales_padded_size
-                    * Self.hidden_size
-                    // NVFP4_SF_VECTOR_SIZE
-                )
-            )
-            self.host_output_scales_offset_bufs_list.append(
-                unsafe_alloc[UInt32](
-                    Self.n_slots * (Self.n_experts // Self.n_ranks)
-                )
-            )
-
-    def __deinit__(deinit self):
-        for i in range(Self.n_ranks):
-            self.host_output_bufs_list[i].unsafe_free()
-            self.host_output_scales_bufs_list[i].unsafe_free()
-            self.host_output_scales_offset_bufs_list[i].unsafe_free()
-        for ptr in self.host_output_rowwise_scales_bufs_list:
-            ptr.unsafe_free()
 
     @inline(.always)
     def rowwise_scale(
@@ -659,7 +609,7 @@ struct NVFP4DispatchTest[
 
     @inline(.always)
     def save_outputs_to_host(
-        self, list_of_ctx: List[DeviceContext[]]
+        mut self, list_of_ctx: List[DeviceContext[]]
     ) raises -> None:
         for i in range(Self.n_ranks):
             list_of_ctx[i].enqueue_copy(
@@ -698,7 +648,9 @@ struct NVFP4DispatchTest[
         )
 
         var host_scales_tensor = TileTensor(
-            ptr=self.host_output_scales_bufs_list[dev_idx].unsafe_offset(
+            ptr=self.host_output_scales_bufs_list[dev_idx]
+            .unsafe_ptr()
+            .unsafe_offset(
                 slot_idx
                 * Self.scales_padded_size
                 * Self.hidden_size
@@ -796,11 +748,13 @@ struct NVFP4DispatchTest[
                 # The per-element tolerance scales with the row max, which a
                 # zero row does not have, so check its payload exactly. The
                 # zeroed inputs keep their signs, so both nibbles may be -0.
-                var row_bytes = self.host_output_bufs_list[
-                    dev_idx
-                ].unsafe_offset(
-                    (slot_idx * Self.max_recv_num_tokens + token_idx)
-                    * Self.uint8_last_dim
+                var row_bytes = (
+                    self.host_output_bufs_list[dev_idx]
+                    .unsafe_ptr()
+                    .unsafe_offset(
+                        (slot_idx * Self.max_recv_num_tokens + token_idx)
+                        * Self.uint8_last_dim
+                    )
                 )
                 for i in range(Self.uint8_last_dim):
                     assert_equal(row_bytes[i] & 0x77, 0, msg)
@@ -866,12 +820,8 @@ struct MXDispatchTest[
 
     var device_output_bufs_list: List[DeviceBuffer[Self.quant_dtype]]
     var device_output_scales_bufs_list: List[DeviceBuffer[Self.scales_dtype]]
-    var host_output_bufs_list: List[
-        MutPointer[Scalar[Self.quant_dtype], MutUntrackedOrigin]
-    ]
-    var host_output_scales_bufs_list: List[
-        MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin]
-    ]
+    var host_output_bufs_list: List[List[Scalar[Self.quant_dtype]]]
+    var host_output_scales_bufs_list: List[List[Scalar[Self.scales_dtype]]]
 
     def __init__(out self, list_of_ctx: List[DeviceContext[]]) raises:
         self.device_output_bufs_list = List[DeviceBuffer[Self.quant_dtype]](
@@ -880,42 +830,33 @@ struct MXDispatchTest[
         self.device_output_scales_bufs_list = List[
             DeviceBuffer[Self.scales_dtype]
         ](capacity=Self.n_ranks)
-        self.host_output_bufs_list = List[
-            MutPointer[Scalar[Self.quant_dtype], MutUntrackedOrigin]
-        ](capacity=Self.n_ranks)
-        self.host_output_scales_bufs_list = List[
-            MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin]
-        ](capacity=Self.n_ranks)
+        comptime output_len = (
+            Self.n_slots * Self.max_recv_num_tokens * Self.quant_last_dim
+        )
+        self.host_output_bufs_list = List(
+            length=Self.n_ranks,
+            fill_with=lambda (_i: Int) -> List[Scalar[Self.quant_dtype]]: List(
+                length=output_len, fill=Scalar[Self.quant_dtype](0)
+            ),
+        )
+        comptime scales_len = Self.n_slots * Self.scales_per_slot
+        self.host_output_scales_bufs_list = List(
+            length=Self.n_ranks,
+            fill_with=lambda (_i: Int) -> List[Scalar[Self.scales_dtype]]: List(
+                length=scales_len, fill=Scalar[Self.scales_dtype](0)
+            ),
+        )
         for i in range(Self.n_ranks):
             self.device_output_bufs_list.append(
                 list_of_ctx[i].enqueue_create_buffer[Self.quant_dtype](
-                    Self.n_slots
-                    * Self.max_recv_num_tokens
-                    * Self.quant_last_dim
+                    output_len
                 )
             )
             self.device_output_scales_bufs_list.append(
                 list_of_ctx[i].enqueue_create_buffer[Self.scales_dtype](
-                    Self.n_slots * Self.scales_per_slot
+                    scales_len
                 )
             )
-            self.host_output_bufs_list.append(
-                unsafe_alloc[Scalar[Self.quant_dtype]](
-                    Self.n_slots
-                    * Self.max_recv_num_tokens
-                    * Self.quant_last_dim
-                )
-            )
-            self.host_output_scales_bufs_list.append(
-                unsafe_alloc[Scalar[Self.scales_dtype]](
-                    Self.n_slots * Self.scales_per_slot
-                )
-            )
-
-    def __deinit__(deinit self):
-        for i in range(Self.n_ranks):
-            self.host_output_bufs_list[i].unsafe_free()
-            self.host_output_scales_bufs_list[i].unsafe_free()
 
     @inline(.always)
     def get_token_handler(
@@ -946,7 +887,7 @@ struct MXDispatchTest[
 
     @inline(.always)
     def save_outputs_to_host(
-        self, list_of_ctx: List[DeviceContext[]]
+        mut self, list_of_ctx: List[DeviceContext[]]
     ) raises -> None:
         for i in range(Self.n_ranks):
             list_of_ctx[i].enqueue_copy(
@@ -1082,18 +1023,15 @@ def test_dispatch_common[
     var recv_count_bufs_list = List[DeviceBuffer[.uint64]](capacity=n_ranks)
     var atomic_counters_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
 
+    comptime topk_ids_len = n_slots * n_tokens_per_rank * top_k
     var host_topk_ids_list = List(
         length=n_ranks,
-        fill_with=lambda (_i: Int) -> List[Int32]: List(
-            length=n_slots * n_tokens_per_rank * top_k, fill=Int32(0)
-        ),
+        fill_with=lambda (_i: Int) -> List[Int32]: List(length=topk_ids_len, fill=Int32(0)),
     )
+    comptime input_tokens_len = n_slots * n_tokens_per_rank * hidden_size
     var host_input_tokens_list = List(
         length=n_ranks,
-        fill_with=lambda (_i: Int) -> List[Scalar[input_type]]: List(
-            length=n_slots * n_tokens_per_rank * hidden_size,
-            fill=Scalar[input_type](0),
-        ),
+        fill_with=lambda (_i: Int) -> List[Scalar[input_type]]: List(length=input_tokens_len, fill=Scalar[input_type](0)),
     )
 
     var device_topk_bufs_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
@@ -1114,8 +1052,8 @@ def test_dispatch_common[
         ctx.enqueue_memset(atomic_counters_list[i], Int32(0))
         ctx.enqueue_memset(recv_count_bufs_list[i], UInt64.max_finite)
 
-        device_topk_bufs_list.append(ctx.enqueue_create_buffer[.int32](n_slots * n_tokens_per_rank * top_k))
-        device_input_bufs_list.append(ctx.enqueue_create_buffer[input_type](n_slots * n_tokens_per_rank * hidden_size))
+        device_topk_bufs_list.append(ctx.enqueue_create_buffer[.int32](topk_ids_len))
+        device_input_bufs_list.append(ctx.enqueue_create_buffer[input_type](input_tokens_len))
         device_row_offsets_bufs_list.append(ctx.enqueue_create_buffer[.uint32](n_slots * (n_local_experts + 1)))
         device_expert_ids_bufs_list.append(ctx.enqueue_create_buffer[.int32](n_slots * n_local_experts))
         device_src_token_info_bufs_list.append(ctx.enqueue_create_buffer[.int32](n_slots * max_recv_num_tokens * 2))
@@ -1496,6 +1434,7 @@ def test_dispatch_common[
 
     # Verify the results for each device and each slot
     print("Verifying results...")
+    dispatch_test.save_outputs_to_host(list_of_ctx)
 
     @inline(.always)
     def verify_results(dev_idx: Int) raises {imm}:
@@ -1660,7 +1599,6 @@ def test_dispatch_common[
         # slot_dispatch_wait_counter holds an untracked pointer into it.
         _ = host_atomic_counter^
 
-    dispatch_test.save_outputs_to_host(list_of_ctx)
     sync_parallelize(verify_results, n_ranks)
     print("All results verified successfully!")
 

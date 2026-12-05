@@ -275,7 +275,7 @@ def execute_rel_logits_flash_attention_test[
                     var key_max = Float32(-1.0e30)
                     for j in range(first_key, q_pos + 1):
                         var block = Int(
-                            paged_lut.paged_lut.host_ptr[
+                            paged_lut.paged_lut.host[
                                 b * lut_cols + j // page_size
                             ]
                         )
@@ -309,7 +309,7 @@ def execute_rel_logits_flash_attention_test[
                         var acc = Float32(0)
                         for j in range(first_key, q_pos + 1):
                             var block = Int(
-                                paged_lut.paged_lut.host_ptr[
+                                paged_lut.paged_lut.host[
                                     b * lut_cols + j // page_size
                                 ]
                             )
