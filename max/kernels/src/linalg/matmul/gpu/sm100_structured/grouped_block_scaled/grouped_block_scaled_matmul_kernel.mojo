@@ -112,7 +112,7 @@ from .grouped_tile_scheduler import (
 
 
 comptime _GroupPtrLayout[max_groups: Int] = RowMajorLayout[
-    *Coord[ComptimeInt[max_groups], ComptimeInt[1]].element_types
+    *Coord[ComptimeInt[max_groups], ComptimeInt[1]].Ts
 ]
 comptime _GroupPtrTile[
     max_groups: Int,
@@ -121,7 +121,7 @@ comptime _GroupPtrTile[
     .uint64, _GroupPtrLayout[max_groups], MutAnyOrigin, Engine=Engine
 ]
 comptime _ProblemSizesLayout[max_groups: Int] = RowMajorLayout[
-    *Coord[ComptimeInt[max_groups], ComptimeInt[4]].element_types
+    *Coord[ComptimeInt[max_groups], ComptimeInt[4]].Ts
 ]
 comptime _ProblemSizesTile[
     max_groups: Int,
@@ -149,28 +149,28 @@ struct GroupedTensormapSmem(TrivialRegisterPassable):
     """
 
     @__allow_legacy_any_origin_fields
-    var desc_a: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED]
+    var desc_a: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared]
 
     @__allow_legacy_any_origin_fields
-    var desc_b: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED]
+    var desc_b: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared]
 
     @__allow_legacy_any_origin_fields
-    var desc_sfa: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED]
+    var desc_sfa: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared]
 
     @__allow_legacy_any_origin_fields
-    var desc_sfb: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED]
+    var desc_sfb: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared]
 
     @__allow_legacy_any_origin_fields
-    var desc_c: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED]
+    var desc_c: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared]
 
     @staticmethod
     @inline(.always)
     def from_smem(
-        ptr_a: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED],
-        ptr_b: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED],
-        ptr_sfa: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED],
-        ptr_sfb: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED],
-        ptr_c: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.SHARED],
+        ptr_a: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared],
+        ptr_b: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared],
+        ptr_sfa: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared],
+        ptr_sfb: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared],
+        ptr_c: MutPointer[TMADescriptor, MutAnyOrigin, address_space=.shared],
     ) -> Self:
         """Create tensormap pointers from explicit SMEM pointers.
 
@@ -1276,7 +1276,7 @@ struct GroupedBlockScaledMatmulKernel[
         # ===== Shared Memory Setup =====
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 
@@ -1932,7 +1932,7 @@ struct GroupedBlockScaledMatmulKernel[
         # ===== Shared Memory Setup =====
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 

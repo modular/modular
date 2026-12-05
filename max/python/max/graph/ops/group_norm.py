@@ -12,13 +12,14 @@
 # ===----------------------------------------------------------------------=== #
 """Op implementation for group_norm."""
 
-from max._core.dialects import kgen, mo
+from max._core.dialects import mo
 from max.dtype import DType
 
 from ..graph import Graph
 from ..type import DeviceRef, TensorType
 from ..value import TensorValue, TensorValueLike
 from .constant import constant
+from .validation import assert_same_device
 
 
 def group_norm(
@@ -96,6 +97,7 @@ def group_norm(
             "Expected input tensor with >=2 dimensions, got shape"
             f" {input.shape}"
         )
+    assert_same_device(input=input, gamma=gamma, beta=beta)
 
     return Graph.current._add_op_generated(
         mo.ReduceGroupNormOp,
@@ -107,5 +109,4 @@ def group_norm(
         beta=beta,
         epsilon=constant(epsilon, DType.float32, DeviceRef.CPU()),
         num_groups=constant(num_groups, DType.int32, DeviceRef.CPU()),
-        output_param_decls=kgen.ParamDeclArrayAttr([]),
     )[0].tensor

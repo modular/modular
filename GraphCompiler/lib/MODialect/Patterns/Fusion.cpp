@@ -16,6 +16,7 @@
 #include "GraphCompiler/MODialect/MOAttrs.h"
 #include "GraphCompiler/MODialect/MODevices.h"
 #include "GraphCompiler/MODialect/MOOps.h"
+#include "GraphCompiler/MOGGDialect/Analysis/MojoRegistry.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/Support/FusionUtils.h"
 #include "GraphCompiler/MOGGDialect/Support/SplitSlicePatterns.h"
@@ -29,8 +30,10 @@
 #include "Support/DeviceSpecs.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <limits>
@@ -987,183 +990,20 @@ struct SplitZeroAxisPattern
   }
 };
 
-struct LayerNormPattern
-    : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::AddOp> {
-  LayerNormPattern(MLIRContext *ctx) : DeviceAwareRewritePattern(ctx, 6) {}
-
-  LogicalResult
-  deviceAwareMatchAndRewrite(MO::AddOp op,
-                             MO::DeviceAwareRewriter &rewriter) const override {
-    auto po = [&rewriter]() { return rewriter.pushOp(); };
-
-    // x = input
-    // layernorm = gamma * (x - mean(x)) / sqrt(var(x) + eps) + beta
-    Value gamma, beta, eps;
-    auto gam = m_Op<MO::Static::BroadcastToOp>(po(), m_Any(&gamma));
-    auto bet = m_Op<MO::Static::BroadcastToOp>(po(), m_Any(&beta));
-    auto ep = m_Op<MO::Static::BroadcastToOp>(po(), m_Any(&eps));
-
-    // A mean is a sum divided by the reduced extent. The sums and divisors
-    // are captured and checked after the match.
-    mlir::Operation *meanOp = nullptr;
-    mlir::Operation *varOp = nullptr;
-    Value meanDivisor, varDivisor, meanScale, varScale;
-    // TODO: Current capture system can't distinguish multiple uses of the same
-    // value in the pattern, need to fix, this might be slightly risky
-    Value input;
-    auto x = m_Ranked(3, m_Any(&input));
-    // Symbolic optimization may turn the divide into a multiply by 1 / N.
-    auto meanSum = m_Op<MO::ReduceAddOp>(&meanOp, x);
-    auto mean = m_Op<MO::Static::BroadcastToOp>(
-        po(), m_Optional(m_Op<MO::DivOp>(po(), meanSum, m_Any(&meanDivisor)),
-                         m_BinaryCommutativeOp<MO::MulOp>(po(), meanSum,
-                                                          m_Any(&meanScale))));
-    auto diff = m_Op<MO::SubOp>(po(), x, mean);
-    auto square = m_Optional(
-        m_Op<MO::MulOp>(po(), diff, diff),
-        m_Op<MO::PowOp>(
-            po(), diff,
-            m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                2)));
-    auto varSum = m_Op<MO::ReduceAddOp>(&varOp, square);
-    auto var = m_Optional(
-        m_Op<MO::DivOp>(po(), varSum, m_Any(&varDivisor)),
-        m_BinaryCommutativeOp<MO::MulOp>(po(), varSum, m_Any(&varScale)));
-    // pytorch specific pattern
-    auto pRatioDiv = m_Op<MO::DivOp>(
-        po(), diff,
-        m_Op<MO::Static::BroadcastToOp>(
-            po(), m_Op<MO::SqrtOp>(
-                      po(), m_BinaryCommutativeOp<MO::AddOp>(po(), var, ep))));
-    auto pRatioMul = m_BinaryCommutativeOp<MO::MulOp>(
-        po(), diff,
-        m_Op<MO::Static::BroadcastToOp>(
-            po(), m_Op<MO::RsqrtOp>(
-                      po(), m_BinaryCommutativeOp<MO::AddOp>(po(), var, ep))));
-    auto pRatio = m_Optional(pRatioDiv, pRatioMul);
-    auto pLayernorm = m_BinaryCommutativeOp<MO::AddOp>(
-        po(), m_BinaryCommutativeOp<MO::MulOp>(po(), gam, pRatio), bet);
-
-    // TF specific Pattern
-    auto tRDenom = m_BinaryCommutativeOp<MO::MulOp>(
-        po(), gam,
-        m_Op<MO::Static::BroadcastToOp>(
-            po(), m_Op<MO::RsqrtOp>(
-                      po(), m_BinaryCommutativeOp<MO::AddOp>(po(), var, ep))));
-    auto tTerm1 = m_BinaryCommutativeOp<MO::MulOp>(po(), x, tRDenom);
-    auto tTerm2 = m_BinaryCommutativeOp<MO::MulOp>(po(), mean, tRDenom);
-    auto tTerm3 = m_Op<MO::SubOp>(po(), bet, tTerm2);
-    auto tLayernorm = m_BinaryCommutativeOp<MO::AddOp>(po(), tTerm1, tTerm3);
-
-    if (!tLayernorm.match(op.getResult()) && !pLayernorm.match(op.getResult()))
-      return rewriter.notifyMatchFailure(op, "failed to match pattern");
-
-    if (!input || !beta || !gamma || !eps)
-      return rewriter.notifyMatchFailure(op, "null input value");
-
-    // Both means must reduce the last axis (the layer-norm axis), dividing by
-    // its static extent.
-    auto isLastAxisMean = [&](mlir::Operation *sumOp, Value divisor,
-                              Value scale) {
-      auto sum = cast<MO::ReduceAddOp>(sumOp);
-      TensorType inputTy = sum.getInput().getType();
-      int64_t rank = inputTy.getRank();
-      if (sum.getReductionAxis() != rank - 1)
-        return false;
-      int64_t extent = inputTy.getIntDim(rank - 1);
-      if (mlir::ShapedType::isDynamic(extent))
-        return false;
-      auto isExtent =
-          m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-              extent);
-      auto isOne =
-          m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(1);
-      if (divisor)
-        return isExtent.match(divisor);
-      if (!scale)
-        return false;
-      // The reciprocal, before or after constant folding. A folded one is
-      // rounded to the scale's dtype.
-      llvm::APFloat inverse(1.0 / static_cast<double>(extent));
-      if (const llvm::fltSemantics *semantics =
-              cast<TensorType>(scale.getType())
-                  .getDtype()
-                  .getFloatSemantics()) {
-        bool losesInfo;
-        inverse.convert(*semantics, llvm::APFloat::rmNearestTiesToEven,
-                        &losesInfo);
-        inverse.convert(llvm::APFloat::IEEEdouble(),
-                        llvm::APFloat::rmNearestTiesToEven, &losesInfo);
-      }
-      auto isInverse =
-          m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-              inverse.convertToDouble());
-      Operation *scaleOp = scale.getDefiningOp();
-      return isInverse.match(scale) ||
-             (scaleOp && m_Op<MO::Static::BroadcastToOp>(
-                             po(), m_Op<MO::DivOp>(po(), isOne, isExtent))
-                             .match(scaleOp));
-    };
-    if (!meanOp || !varOp || !isLastAxisMean(meanOp, meanDivisor, meanScale) ||
-        !isLastAxisMean(varOp, varDivisor, varScale))
-      return rewriter.notifyMatchFailure(op,
-                                         "reductions aren't last-axis means");
-
-    if (!rewriter.addOps()) {
-      return rewriter.notifyMatchFailure(
-          op, "matched ops have inconsistent devices");
-    }
-
-    // TODO(#27337): remove when gpu kernel exists
-    if (!rewriter.deviceAnnots.isConsistentWith(getHostDevice(op))) {
-      return rewriter.notifyMatchFailure(op,
-                                         "Layer norm only implemented on cpu");
-    }
-
-    // Handle Scalar beta and gamma
-    auto betaType = llvm::cast<MO::TensorType>(beta.getType());
-    if (betaType && betaType.getRank() == 0) {
-      beta = rewriter.create<MO::Static::BroadcastToOp>(
-          op.getLoc(),
-          MO::TensorType::get(SmallVector<TypedAttr>{op.getType().getDim(2)},
-                              betaType.getElementType()),
-          beta);
-    }
-
-    auto gammaType = llvm::cast<MO::TensorType>(gamma.getType());
-    if (gammaType && gammaType.getRank() == 0) {
-      gamma = rewriter.create<MO::Static::BroadcastToOp>(
-          op.getLoc(),
-          MO::TensorType::get(SmallVector<TypedAttr>{op.getType().getDim(2)},
-                              gammaType.getElementType()),
-          beta);
-    }
-
-    MO::LayerNormOp::Properties properties;
-    MO::LayerNormOp::populateDefaultProperties(
-        mlir::OperationName(MO::LayerNormOp::getOperationName(),
-                            op.getContext()),
-        properties);
-
-    rewriter.replaceOpWithNewOp<MO::LayerNormOp>(
-        op,
-        /*outputTypes=*/op->getResultTypes(),
-        /*inputOperands=*/
-        SmallVector<Value>{input, gamma, beta, eps}, properties);
-    return mlir::success();
-  }
-};
-
 // Fuses the pre-norm boundary `rms_norm(add(a, b))` into one
 // `mo.composite.rms_norm_residual_add`, emitting both the normalized output and
 // the `a + b` intermediate so the carried residual needs no separate add. The
 // double-norm topology `rms_norm(rms_norm(x) + r)` is left to MAP fusion,
-// which makes it one rowwise kernel.
+// which makes it one rowwise kernel. Fuses only where a kernel for the
+// composite resolves on the norm's device: a composite with no kernel can't
+// lower.
 struct RMSNormResidualAddPattern
     : public MO::DeviceAwareRewritePattern<OpRewritePattern,
                                            MO::Composite::ReduceRMSNormOp> {
-  RMSNormResidualAddPattern(MLIRContext *ctx)
-      : DeviceAwareRewritePattern(ctx, 2) {}
+  const MOGG::MojoRegistry &registry;
+  RMSNormResidualAddPattern(MLIRContext *ctx,
+                            const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 2), registry(registry) {}
 
   LogicalResult
   deviceAwareMatchAndRewrite(MO::Composite::ReduceRMSNormOp op,
@@ -1183,6 +1023,11 @@ struct RMSNormResidualAddPattern
       return rewriter.notifyMatchFailure(op,
                                          "double-norm topology fused by MAP");
 
+    if (!registry.resolvesKernel(
+            MO::Composite::RMSNormResidualAddOp::getOperationName(),
+            MOGG::MojoRegistry::getDeviceRefForOp(op)))
+      return rewriter.notifyMatchFailure(op, "no fused kernel for this device");
+
     if (!rewriter.addOps({addOp}))
       return rewriter.notifyMatchFailure(
           op, "matched ops have inconsistent devices");
@@ -1197,8 +1042,7 @@ struct RMSNormResidualAddPattern
     //   output       = rms_norm(intermediate, gamma, eps, weight_offset)
     auto fusedOp = rewriter.create<MO::Composite::RMSNormResidualAddOp>(
         op.getLoc(), op.getResult().getType(), addOp.getResult().getType(), lhs,
-        rhs, gamma, eps, weightOffset, multiplyBeforeCast.getValue(),
-        op.getOutputParamDecls());
+        rhs, gamma, eps, weightOffset, multiplyBeforeCast.getValue());
 
     // The add's other consumers (the carried residual) take the intermediate.
     rewriter.replaceOp(op, fusedOp.getOutput());
@@ -1363,6 +1207,346 @@ static TensorType makeUnwrittenScaleType(TensorType normTy) {
   dims.back() = MOSH::ShapeAttr::getDim(normTy.getContext(), 1);
   return normTy.cloneWith(dims).cloneWith(DType::f32);
 }
+
+// Strips a broadcast/rebind chain off `v` and returns the value it broadcasts,
+// if that value holds exactly one element. Returns null otherwise.
+static Value getBroadcastScalarSource(Value v) {
+  while (Operation *def = v.getDefiningOp()) {
+    Value next =
+        llvm::TypeSwitch<Operation *, Value>(def)
+            .Case<MO::BroadcastToOp, MO::Static::BroadcastToOp, MO::RebindOp>(
+                [](auto op) { return op.getInput(); })
+            .Default(Value());
+    if (!next)
+      break;
+    v = next;
+  }
+  auto ty = dyn_cast<MO::TensorType>(v.getType());
+  if (!ty || !ty.hasRank())
+    return nullptr;
+  int64_t elems = 1;
+  for (int64_t d : ty.getIntDims()) {
+    if (d == ShapedType::kDynamic)
+      return nullptr;
+    elems *= d;
+  }
+  return elems == 1 ? v : nullptr;
+}
+
+// The one user of `v`, or null unless `v` has exactly one user and it is an
+// `OpT`. The fused op no longer materializes the value, so a second user would
+// lose its input.
+template <typename OpT>
+static OpT getSoleUser(Value v) {
+  OpT found;
+  for (Operation *user : v.getUsers()) {
+    auto typed = dyn_cast<OpT>(user);
+    if (!typed || found)
+      return nullptr;
+    found = typed;
+  }
+  return found;
+}
+
+/// Reads the single scalar of a rank-0 float elements attribute, such as a
+/// norm's epsilon or weight_offset, or nullopt if it holds no float.
+static std::optional<APFloat> getConstantScalarFloat(ElementsAttr elements) {
+  if (!elements || elements.getNumElements() != 1)
+    return std::nullopt;
+  auto values = elements.tryGetValues<Attribute>();
+  if (!values)
+    return std::nullopt;
+  auto floatAttr = dyn_cast<FloatAttr>(*values->begin());
+  if (!floatAttr)
+    return std::nullopt;
+  return floatAttr.getValue();
+}
+
+static std::optional<float> toFloat(std::optional<APFloat> value) {
+  if (!value)
+    return std::nullopt;
+  return value->convertToFloat();
+}
+
+// Pulls an allreduce into the sandwich-norm boundary after it, scaled or not:
+//
+//   summed       = allreduce_sum(inputs)
+//   intermediate = rms_norm(summed, gamma1) + residual
+//   output       = rms_norm(intermediate, gamma2)                 -- unscaled
+//   output       = rms_norm(intermediate * scale, gamma2)         -- scaled
+//
+// where `scale` is a one-element value broadcast to the activation's shape.
+// One op carries every device's operands, so every device's chain has to
+// match, in the same form, before any of it is rewritten.
+struct FuseAllReduceRMSNormFusedResidualAddMatcher {
+public:
+  FuseAllReduceRMSNormFusedResidualAddMatcher(
+      MO::AllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry)
+      : allReduceOp(allReduceOp), registry(registry),
+        builder(allReduceOp->getContext()) {}
+
+  void apply() {
+    unsigned devicesCount = allReduceOp.getOutputs().size();
+    if (devicesCount == 0)
+      return;
+    // The composite has no group concept, so a grouped allreduce must not
+    // fuse.
+    int64_t groupSize = allReduceOp.getGroupSizeAttr().getInt();
+    if (groupSize != 0 && groupSize != static_cast<int64_t>(devicesCount))
+      return;
+    for (Value out : allReduceOp.getOutputs())
+      if (!cast<TensorValue>(out).getType().getDeviceRef())
+        return;
+    // Matching can move operands above the collective, so it runs only where
+    // a kernel for one of the two composites resolves.
+    bool unscaledResolves = resolvesOnEveryDevice(
+        MO::Composite::AllReduceRMSNormFusedResidualAddOp::getOperationName());
+    bool scaledResolves = resolvesOnEveryDevice(
+        MO::Composite::AllReduceRMSNormFusedScaledResidualAddOp::
+            getOperationName());
+    if (!unscaledResolves && !scaledResolves)
+      return;
+    for (Value out : allReduceOp.getOutputs())
+      if (!matchBoundary(cast<TensorValue>(out)))
+        return;
+    if (outerNormOps.size() != devicesCount)
+      return;
+    if (!(scaled ? scaledResolves : unscaledResolves))
+      return;
+
+    builder.setInsertionPointAfter(allReduceOp);
+
+    llvm::SmallVector<Type> outputTypes, outResidualTypes;
+    llvm::SmallVector<Value> residualOperands, gamma1Operands, gamma2Operands,
+        scaleOperands;
+    for (Value out : allReduceOp.getOutputs()) {
+      DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
+      MO::Composite::ReduceRMSNormOp innerNorm = innerNormOps.at(device);
+      MO::Composite::ReduceRMSNormOp outerNorm = outerNormOps.at(device);
+      outputTypes.push_back(outerNorm.getResult().getType());
+      outResidualTypes.push_back(getPreOuter(device).getType());
+      residualOperands.push_back(residualValues.at(device));
+      gamma1Operands.push_back(innerNorm.getWeight());
+      gamma2Operands.push_back(outerNorm.getWeight());
+      if (scaled)
+        scaleOperands.push_back(scaleValues.at(device));
+    }
+
+    // Both composites have the results `output`, `outResidual` and
+    // `outChain`, so the rewiring is shared.
+    auto rewireAndErase = [&](Value outChain, ValueRange outResidual,
+                              ValueRange output) {
+      allReduceOp.getOutChain().replaceAllUsesWith(outChain);
+      for (auto [i, out] : llvm::enumerate(allReduceOp.getOutputs())) {
+        DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
+        getPreOuter(device).replaceAllUsesExcept(outResidual[i],
+                                                 outerNormOps.at(device));
+        outerNormOps.at(device).getResult().replaceAllUsesWith(output[i]);
+      }
+
+      // The collective writes its signal buffers, so DCE would keep it and
+      // run the allreduce twice. Erase innermost first, so each op is dead
+      // when it goes.
+      for (Value out : allReduceOp.getOutputs()) {
+        DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
+        outerNormOps.at(device).erase();
+        if (scaled)
+          mulOps.at(device).erase();
+        addOps.at(device).erase();
+        innerNormOps.at(device).erase();
+      }
+      allReduceOp.erase();
+    };
+
+    if (scaled) {
+      auto fusedOp =
+          MO::Composite::AllReduceRMSNormFusedScaledResidualAddOp::create(
+              builder, allReduceOp.getLoc(),
+              /*output=*/outputTypes,
+              /*outResidual=*/outResidualTypes,
+              /*outChain=*/allReduceOp.getOutChain().getType(),
+              /*inputs=*/allReduceOp.getInputs(),
+              /*signalBuffers=*/allReduceOp.getSignalBuffers(),
+              /*residual=*/residualOperands,
+              /*gamma1=*/gamma1Operands,
+              /*gamma2=*/gamma2Operands,
+              /*scale=*/scaleOperands,
+              /*epsilon1=*/builder.getF32FloatAttr(epsilon1),
+              /*epsilon2=*/builder.getF32FloatAttr(epsilon2),
+              /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
+              /*multiply_before_cast=*/
+              outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
+              /*inChain=*/allReduceOp.getInChain());
+      rewireAndErase(fusedOp.getOutChain(), fusedOp.getOutResidual(),
+                     fusedOp.getOutput());
+      return;
+    }
+
+    auto fusedOp = MO::Composite::AllReduceRMSNormFusedResidualAddOp::create(
+        builder, allReduceOp.getLoc(),
+        /*output=*/outputTypes,
+        /*outResidual=*/outResidualTypes,
+        /*outChain=*/allReduceOp.getOutChain().getType(),
+        /*inputs=*/allReduceOp.getInputs(),
+        /*signalBuffers=*/allReduceOp.getSignalBuffers(),
+        /*residual=*/residualOperands,
+        /*gamma1=*/gamma1Operands,
+        /*gamma2=*/gamma2Operands,
+        /*epsilon1=*/builder.getF32FloatAttr(epsilon1),
+        /*epsilon2=*/builder.getF32FloatAttr(epsilon2),
+        /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
+        /*multiply_before_cast=*/
+        outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
+        /*inChain=*/allReduceOp.getInChain());
+    rewireAndErase(fusedOp.getOutChain(), fusedOp.getOutResidual(),
+                   fusedOp.getOutput());
+  }
+
+private:
+  bool resolvesOnEveryDevice(StringRef compositeName) {
+    return llvm::all_of(allReduceOp.getOutputs(), [&](Value out) {
+      return registry.resolvesKernel(
+          compositeName, cast<TensorValue>(out).getType().getDeviceRef());
+    });
+  }
+
+  // The value the outer norm reads: the multiply on the scaled boundary, the
+  // add otherwise.
+  Value getPreOuter(DeviceRefAttr device) {
+    return scaled ? Value(mulOps.at(device).getResult())
+                  : Value(addOps.at(device).getResult());
+  }
+
+  bool matchBoundary(TensorValue out) {
+    DeviceRefAttr device = out.getType().getDeviceRef();
+    auto innerNorm = getSoleUser<MO::Composite::ReduceRMSNormOp>(out);
+    if (!innerNorm)
+      return false;
+    auto addOp = getSoleUser<MO::AddOp>(innerNorm.getResult());
+    if (!addOp || addOp.getOperands().size() != 2)
+      return false;
+    Value residual = addOp.getOperand(0) == innerNorm.getResult()
+                         ? addOp.getOperand(1)
+                         : addOp.getOperand(0);
+    // In `add(n, n)` the residual is an op this rewrite erases.
+    if (residual == innerNorm.getResult())
+      return false;
+
+    // A sole `mul` of the add by a broadcast scalar makes this the scaled
+    // boundary. Every device has to agree.
+    MO::MulOp mulOp = getSoleUser<MO::MulOp>(addOp.getResult());
+    Value scale;
+    if (mulOp && mulOp.getOperands().size() == 2)
+      scale = mulOp.getOperand(0) == addOp.getResult()
+                  ? getBroadcastScalarSource(mulOp.getOperand(1))
+                  : getBroadcastScalarSource(mulOp.getOperand(0));
+    bool thisScaled = mulOp && static_cast<bool>(scale);
+    if (!innerNormOps.empty() && thisScaled != scaled)
+      return false;
+    Value normInput = thisScaled ? Value(mulOp.getResult()) : addOp.getResult();
+
+    // The intermediate can have other users, normalizations among them. The
+    // op absorbs the earliest norm it can carry, and every other user reads
+    // the intermediate from `outResidual`.
+    MO::Composite::ReduceRMSNormOp outerNorm;
+    for (Operation *user : normInput.getUsers()) {
+      auto candidate = dyn_cast<MO::Composite::ReduceRMSNormOp>(user);
+      if (!candidate || candidate.getInput() != normInput)
+        continue;
+      if (candidate.getMultiplyBeforeCast() !=
+          innerNorm.getMultiplyBeforeCast())
+        continue;
+      // A weight's transfer can sit after the collective
+      // without reading its result, so it moves above the collective.
+      if (!makeAvailableBeforeAllReduce(candidate.getWeight()))
+        continue;
+      if (!outerNorm || candidate->isBeforeInBlock(outerNorm))
+        outerNorm = candidate;
+    }
+    if (!outerNorm)
+      return false;
+
+    // The op has an epsilon per norm and one weight_offset for both, shared
+    // by every device, so all of them have to be constants that agree.
+    std::optional<float> e1 =
+        toFloat(getConstantScalarFloat(innerNorm.getEpsilon()));
+    std::optional<float> e2 =
+        toFloat(getConstantScalarFloat(outerNorm.getEpsilon()));
+    std::optional<float> w1 =
+        toFloat(getConstantScalarFloat(innerNorm.getWeightOffset()));
+    std::optional<float> w2 =
+        toFloat(getConstantScalarFloat(outerNorm.getWeightOffset()));
+    if (!e1 || !e2 || !w1 || !w2 || *w1 != *w2)
+      return false;
+    if (scalarsSeen &&
+        (*e1 != epsilon1 || *e2 != epsilon2 || *w1 != weightOffset))
+      return false;
+    epsilon1 = *e1;
+    epsilon2 = *e2;
+    weightOffset = *w1;
+    scalarsSeen = true;
+
+    // The fused op goes where the collective is, so the operands it takes
+    // from further down the chain have to be available there.
+    if (!makeAvailableBeforeAllReduce(residual) ||
+        !makeAvailableBeforeAllReduce(innerNorm.getWeight()))
+      return false;
+    if (thisScaled && !makeAvailableBeforeAllReduce(scale))
+      return false;
+
+    innerNormOps[device] = innerNorm;
+    outerNormOps[device] = outerNorm;
+    addOps[device] = addOp;
+    residualValues[device] = residual;
+    if (thisScaled) {
+      mulOps[device] = mulOp;
+      scaleValues[device] = scale;
+    }
+    scaled = thisScaled;
+    return true;
+  }
+
+  // Makes `v` available before the collective, moving its producer and the
+  // effect-free ops that producer reads above the collective when needed.
+  // Fails when `v` reads the collective's result, or when a producer has
+  // effects or sits in another block. Moving such a producer earlier doesn't
+  // change what it computes, so a later failed match can leave it moved.
+  bool makeAvailableBeforeAllReduce(Value v) {
+    Operation *def = v.getDefiningOp();
+    if (!def)
+      return true;
+    if (def->getBlock() != allReduceOp->getBlock())
+      return false;
+    if (def->isBeforeInBlock(allReduceOp))
+      return true;
+    // A region can capture values the operand walk below doesn't see.
+    if (def == allReduceOp || def->getNumRegions() != 0 ||
+        !mlir::isMemoryEffectFree(def))
+      return false;
+    for (Value operand : def->getOperands())
+      if (!makeAvailableBeforeAllReduce(operand))
+        return false;
+    def->moveBefore(allReduceOp);
+    return true;
+  }
+
+  MO::AllReduceSumOp allReduceOp;
+  const MOGG::MojoRegistry &registry;
+  OpBuilder builder;
+  llvm::DenseMap<DeviceRefAttr, MO::Composite::ReduceRMSNormOp> innerNormOps;
+  llvm::DenseMap<DeviceRefAttr, MO::Composite::ReduceRMSNormOp> outerNormOps;
+  llvm::DenseMap<DeviceRefAttr, MO::MulOp> mulOps;
+  llvm::DenseMap<DeviceRefAttr, MO::AddOp> addOps;
+  llvm::DenseMap<DeviceRefAttr, Value> residualValues;
+  llvm::DenseMap<DeviceRefAttr, Value> scaleValues;
+  float epsilon1 = 0.0f;
+  float epsilon2 = 0.0f;
+  float weightOffset = 0.0f;
+  bool scalarsSeen = false;
+  // Set by the first device's match. A later device that disagrees fails the
+  // match.
+  bool scaled = false;
+};
 
 struct FuseAllReduceAddRMSNormQuantFP8PatternMatcher {
 public:
@@ -1951,360 +2135,6 @@ private:
   }
 };
 
-/// Follow `v` through broadcast_to and rebind ops (each must have exactly one
-/// use) until a MulOp is reached. Intermediate ops are appended to `chain`.
-/// Returns nullptr if the chain is broken or ambiguous.
-static MO::MulOp followToMul(Value v, SmallVectorImpl<Operation *> &chain) {
-  while (true) {
-    if (!v.hasOneUse())
-      return nullptr;
-    Operation *user = *v.getUsers().begin();
-    if (auto mulOp = dyn_cast<MO::MulOp>(user))
-      return mulOp;
-    if (isa<MO::RebindOp, MO::BroadcastToOp>(user)) {
-      chain.push_back(user);
-      v = user->getResult(0);
-      continue;
-    }
-    return nullptr;
-  }
-}
-
-/// Follow `v` through rebind ops (each must have exactly one use) until an
-/// AddOp is reached. Intermediate rebind ops are appended to `chain`.
-/// Returns nullptr if the chain is broken.
-static MO::AddOp followToAdd(Value v, SmallVectorImpl<Operation *> &chain) {
-  while (true) {
-    if (!v.hasOneUse())
-      return nullptr;
-    Operation *user = *v.getUsers().begin();
-    if (auto addOp = dyn_cast<MO::AddOp>(user))
-      return addOp;
-    if (auto rebindOp = dyn_cast<MO::RebindOp>(user)) {
-      chain.push_back(rebindOp);
-      v = rebindOp.getResult();
-      continue;
-    }
-    return nullptr;
-  }
-}
-
-/// Fuses RMS normalization with a subsequent Rotary Position Embedding (RoPE):
-///
-///   normed = rms_norm(input, weight, eps, offset)
-///   x1, x2 = split/slice(normed, axis=-1)   // two equal halves
-///   rotated = concat(-x2, x1, axis=-1)
-///   result  = normed * cos + rotated * sin   (with optional up/downcasts)
-///
-/// into a single mo.composite.rms_norm_rope op.
-///
-/// The split must be a SplitOp (created by SliceToSplitPattern).
-/// Between casts and muls, and between muls and the add, there may be chains
-/// of broadcast_to/rebind ops (introduced by RMO legalization) that are
-/// traversed transparently.
-struct ReduceRMSNormRoPEPattern
-    : public MO::DeviceAwareRewritePattern<OpRewritePattern,
-                                           MO::Composite::ReduceRMSNormOp> {
-  ReduceRMSNormRoPEPattern(MLIRContext *ctx)
-      : DeviceAwareRewritePattern(ctx, 2) {}
-
-  LogicalResult
-  deviceAwareMatchAndRewrite(MO::Composite::ReduceRMSNormOp rmsNormOp,
-                             MO::DeviceAwareRewriter &rewriter) const override {
-    Value normed = rmsNormOp.getResult();
-    auto normedTy = cast<MO::TensorType>(normed.getType());
-
-    // Only fuse on GPU — no GPU kernel exists for other devices.
-    DeviceRefAttr device = normedTy.getDeviceRef();
-    if (!device || device.getLabel() != M::kGPULabel) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "rms_norm.RoPE fusion only supported on GPU");
-    }
-
-    int64_t rank = static_cast<int64_t>(normedTy.getRank());
-    int64_t rmsAxis = rank - 1; // RoPE splits along the last axis
-
-    int64_t normedLastDim = normedTy.getIntDim(rmsAxis);
-    if (normedLastDim == ShapedType::kDynamic || normedLastDim % 2 != 0) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "rms_norm last dimension must be a known even number");
-    }
-
-    // ---- 0. Step over a narrowing downcast between rms_norm and RoPE -------
-    // Model code commonly computes RMSNorm in f32 and casts back before RoPE:
-    //
-    //   normed_hi = reduce.rms_norm(cast(x_lo, f32), w, ...)   // f32
-    //   normed_lo = cast(normed_hi, lo)                         // bf16/fp16
-    //   x1, x2 = split(normed_lo, -1); ...
-    //
-    // so the RoPE ops are matched against the cast result. The composite is
-    // f32-in / lo-out with weight/epsilon in f32; the input upcast is left for
-    // prologue (FusedInput) fusion to absorb.
-    Value ropeRoot = normed;
-    MO::CastOp rmsDowncast = nullptr;
-    bool forceMultiplyBeforeCast = false;
-    if (normed.hasOneUse()) {
-      if (auto castOp = dyn_cast<MO::CastOp>(*normed.getUsers().begin())) {
-        auto castTy = cast<MO::TensorType>(castOp.getResult().getType());
-        auto from = normedTy.getDtype();
-        auto to = castTy.getDtype();
-        if (from.isFloat() && to.isFloat() &&
-            to.getSizeInBytes() < from.getSizeInBytes()) {
-          ropeRoot = castOp.getResult();
-          rmsDowncast = castOp;
-          forceMultiplyBeforeCast = true;
-        }
-      }
-    }
-
-    // ---- 1. Find x1/x2 as a SplitOp on the last axis ----------------------
-    MO::SplitOp normSplit = nullptr;
-    Value x1, x2;
-
-    for (Operation *user : ropeRoot.getUsers()) {
-      auto splitOp = dyn_cast<MO::SplitOp>(user);
-      if (!splitOp || splitOp.getNumResults() != 2)
-        continue;
-      if (normalizeAxis(splitOp.getAxisAttr().getInt(), rank) != rmsAxis)
-        continue;
-      normSplit = splitOp;
-      break;
-    }
-
-    if (!normSplit) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "no 2-way split on last axis found after rms_norm");
-    }
-
-    // split result(0) has smaller start → x1 (first half)
-    x1 = normSplit.getResult(0);
-    x2 = normSplit.getResult(1);
-
-    // ---- 2. x2 must feed a NegativeOp ------------------------------------
-    if (!x2.hasOneUse())
-      return rewriter.notifyMatchFailure(rmsNormOp, "x2 has multiple uses");
-    // The single use need not be a negate (e.g. Gemma4 vision RoPE feeds the
-    // split halves elsewhere).
-    auto negOp = dyn_cast<MO::NegativeOp>(*x2.getUsers().begin());
-    if (!negOp)
-      return rewriter.notifyMatchFailure(rmsNormOp,
-                                         "x2's single use is not a negate");
-
-    // ---- 3. neg(x2) and x1 feed a ConcatOp on the last axis -------------
-    if (!negOp.getResult().hasOneUse()) {
-      return rewriter.notifyMatchFailure(rmsNormOp,
-                                         "neg(x2) has multiple uses");
-    }
-    auto concatOp =
-        dyn_cast<MO::ConcatOp>(*negOp.getResult().getUsers().begin());
-    if (!concatOp) {
-      return rewriter.notifyMatchFailure(rmsNormOp,
-                                         "neg(x2) not consumed by concat");
-    }
-
-    int64_t concatAxis = concatOp.getAxisAttr().getInt();
-    if (normalizeAxis(concatAxis, rank) != rmsAxis) {
-      return rewriter.notifyMatchFailure(rmsNormOp,
-                                         "concat axis differs from rms axis");
-    }
-
-    // Verify operand order: concat(-x2, x1) — NOT concat(x1, -x2)
-    if (concatOp.getInputs().size() != 2) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "concat does not have exactly 2 inputs");
-    }
-    if (concatOp.getInputs()[0] != negOp.getResult() ||
-        concatOp.getInputs()[1] != x1) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "concat inputs are not in expected order (-x2, x1)");
-    }
-
-    // ---- 4. Optional upcast of the rotated tensor ------------------------
-    Value rotated = concatOp.getResult();
-    MO::CastOp rotatedCastOp = nullptr;
-    Value rotatedMaybeUpcast = rotated;
-    if (rotated.hasOneUse()) {
-      if (auto castOp = dyn_cast<MO::CastOp>(*rotated.getUsers().begin())) {
-        rotatedCastOp = castOp;
-        rotatedMaybeUpcast = castOp.getResult();
-      }
-    }
-
-    // ---- 5. rotated (or its cast) feeds mul(rotated, sin_vals) ----------
-    // Allow broadcast_to/rebind chains between the cast and the mul.
-    SmallVector<Operation *> rotatedToMulChain;
-    auto mulRotatedOp = followToMul(rotatedMaybeUpcast, rotatedToMulChain);
-    if (!mulRotatedOp)
-      return rewriter.notifyMatchFailure(rmsNormOp, "rotated not fed into mul");
-    Value rotatedMulInput = rotatedToMulChain.empty()
-                                ? rotatedMaybeUpcast
-                                : rotatedToMulChain.back()->getResult(0);
-    Value sinVals = (mulRotatedOp.getOperand(0) == rotatedMulInput)
-                        ? mulRotatedOp.getOperand(1)
-                        : mulRotatedOp.getOperand(0);
-
-    // ---- 6. normed (or its cast) feeds mul(normed, cos_vals) -------------
-    // Allow broadcast_to/rebind chains between the cast and the mul.
-    MO::MulOp mulNormedOp = nullptr;
-    MO::CastOp normedCastOp = nullptr;
-    Value cosVals;
-    SmallVector<Operation *> normedToMulChain;
-    for (Operation *user : ropeRoot.getUsers()) {
-      if (user == normSplit)
-        continue;
-      if (auto mulOp = dyn_cast<MO::MulOp>(user)) {
-        cosVals = (mulOp.getOperand(0) == ropeRoot) ? mulOp.getOperand(1)
-                                                    : mulOp.getOperand(0);
-        mulNormedOp = mulOp;
-        break;
-      }
-      if (auto castOp = dyn_cast<MO::CastOp>(user)) {
-        SmallVector<Operation *> chain;
-        auto mulOp = followToMul(castOp.getResult(), chain);
-        if (!mulOp)
-          continue;
-        Value chainEnd = chain.empty() ? Value(castOp.getResult())
-                                       : chain.back()->getResult(0);
-        cosVals = (mulOp.getOperand(0) == chainEnd) ? mulOp.getOperand(1)
-                                                    : mulOp.getOperand(0);
-        normedCastOp = castOp;
-        normedToMulChain = std::move(chain);
-        mulNormedOp = mulOp;
-        break;
-      }
-    }
-    if (!mulNormedOp) {
-      return rewriter.notifyMatchFailure(rmsNormOp,
-                                         "no mul(normed, cos_vals) found");
-    }
-
-    // ---- 7. add(normed*cos, rotated*sin) — commutative ------------------
-    // There may be rebind ops between each mul and the add.
-    SmallVector<Operation *> normedCosChain, rotatedSinChain;
-    auto addOp = followToAdd(mulNormedOp.getResult(), normedCosChain);
-    if (!addOp) {
-      return rewriter.notifyMatchFailure(rmsNormOp,
-                                         "normedCos not fed into add");
-    }
-    auto addOp2 = followToAdd(mulRotatedOp.getResult(), rotatedSinChain);
-    if (addOp2 != addOp) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "normedCos and rotatedSin do not feed the same add");
-    }
-
-    Value normedCosInput = normedCosChain.empty()
-                               ? Value(mulNormedOp.getResult())
-                               : normedCosChain.back()->getResult(0);
-    Value rotatedSinInput = rotatedSinChain.empty()
-                                ? Value(mulRotatedOp.getResult())
-                                : rotatedSinChain.back()->getResult(0);
-    bool addValid = (addOp.getOperand(0) == normedCosInput &&
-                     addOp.getOperand(1) == rotatedSinInput) ||
-                    (addOp.getOperand(0) == rotatedSinInput &&
-                     addOp.getOperand(1) == normedCosInput);
-    if (!addValid) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "add does not consume both normed*cos and rotated*sin");
-    }
-
-    // ---- 8. Optional downcast back to input dtype -------------------------
-    Value addResult = addOp.getResult();
-    Value finalResult = addResult;
-    MO::CastOp downcastOp = nullptr;
-    if (addResult.hasOneUse()) {
-      if (auto castOp = dyn_cast<MO::CastOp>(*addResult.getUsers().begin())) {
-        auto castResultTy = cast<MO::TensorType>(castOp.getResult().getType());
-        if (castResultTy.getElementType() == normedTy.getElementType()) {
-          downcastOp = castOp;
-          finalResult = castOp.getResult();
-        }
-      }
-    }
-
-    // ---- 9. Device consistency check ------------------------------------
-    // RebindOps are MO_ControlOps (MOExecutesOnHost) so they always have CPU
-    // device. Only push GPU computation ops into the device consistency check.
-    *rewriter.pushOp() = normSplit;
-    *rewriter.pushOp() = negOp;
-    *rewriter.pushOp() = concatOp;
-    if (rotatedCastOp)
-      *rewriter.pushOp() = rotatedCastOp;
-    for (Operation *op : rotatedToMulChain) {
-      if (!isa<MO::RebindOp>(op))
-        *rewriter.pushOp() = op;
-    }
-    *rewriter.pushOp() = mulRotatedOp;
-    // rotatedSinChain: only rebind ops, skip all.
-    if (normedCastOp)
-      *rewriter.pushOp() = normedCastOp;
-    for (Operation *op : normedToMulChain) {
-      if (!isa<MO::RebindOp>(op))
-        *rewriter.pushOp() = op;
-    }
-    *rewriter.pushOp() = mulNormedOp;
-    // normedCosChain: only rebind ops, skip all.
-    *rewriter.pushOp() = addOp;
-    if (downcastOp)
-      *rewriter.pushOp() = downcastOp;
-    if (rmsDowncast)
-      *rewriter.pushOp() = rmsDowncast;
-    if (!rewriter.addOps()) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "matched ops have inconsistent devices");
-    }
-
-    // ---- 10. Create fused op and replace uses ----------------------------
-    auto outputTy = downcastOp ? downcastOp.getResult().getType()
-                               : cast<MO::TensorType>(addResult.getType());
-
-    // After fusing through an f32->lo downcast, the rms_norm's internal cast
-    // to f32 is a no-op, so the idiom is exactly `multiply_before_cast = true`.
-    bool multiplyBeforeCast =
-        forceMultiplyBeforeCast
-            ? true
-            : rmsNormOp.getMultiplyBeforeCastAttr().getValue();
-
-    auto fusedOp = rewriter.create<MO::Composite::ReduceRMSNormRoPEOp>(
-        rmsNormOp.getLoc(), outputTy, rmsNormOp.getInput(),
-        rmsNormOp.getWeight(), cosVals, sinVals, rmsNormOp.getEpsilon(),
-        rmsNormOp.getWeightOffset(), multiplyBeforeCast,
-        rmsNormOp.getOutputParamDecls());
-
-    rewriter.replaceAllUsesWith(finalResult, fusedOp.getResult());
-
-    // Erase ops from outermost (consumers) to innermost (producers).
-    if (downcastOp)
-      rewriter.eraseOp(downcastOp);
-    rewriter.eraseOp(addOp);
-    // Erase chains between muls and add (reverse = consumer first).
-    for (auto *op : llvm::reverse(normedCosChain))
-      rewriter.eraseOp(op);
-    for (auto *op : llvm::reverse(rotatedSinChain))
-      rewriter.eraseOp(op);
-    rewriter.eraseOp(mulNormedOp);
-    // Erase chains between normedCast and normedMul (reverse).
-    for (auto *op : llvm::reverse(normedToMulChain))
-      rewriter.eraseOp(op);
-    if (normedCastOp)
-      rewriter.eraseOp(normedCastOp);
-    rewriter.eraseOp(mulRotatedOp);
-    // Erase chains between rotatedCast/concat and rotatedMul (reverse).
-    for (auto *op : llvm::reverse(rotatedToMulChain))
-      rewriter.eraseOp(op);
-    if (rotatedCastOp)
-      rewriter.eraseOp(rotatedCastOp);
-    rewriter.eraseOp(concatOp);
-    rewriter.eraseOp(negOp);
-    rewriter.eraseOp(normSplit);
-    // The input upcast is intentionally left for prologue fusion.
-    if (rmsDowncast)
-      rewriter.eraseOp(rmsDowncast);
-    rewriter.eraseOp(rmsNormOp);
-
-    return mlir::success();
-  }
-};
-
 //===----------------------------------------------------------------------===//
 // LayerNorm + Ragged RoPE Fusion Pattern (mo.composite.layer_norm_rope_ragged)
 //===----------------------------------------------------------------------===//
@@ -2375,12 +2205,13 @@ static std::optional<int64_t> getConstantIndexElement(Value v, int64_t index) {
 }
 
 struct ReduceLayerNormRopeRaggedPattern
-    : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::LayerNormOp> {
+    : public MO::DeviceAwareRewritePattern<OpRewritePattern,
+                                           MO::Composite::ReduceLayerNormOp> {
   ReduceLayerNormRopeRaggedPattern(MLIRContext *ctx)
       : DeviceAwareRewritePattern(ctx, 2) {}
 
   LogicalResult
-  deviceAwareMatchAndRewrite(MO::LayerNormOp layerNormOp,
+  deviceAwareMatchAndRewrite(MO::Composite::ReduceLayerNormOp layerNormOp,
                              MO::DeviceAwareRewriter &rewriter) const override {
     Value normed = layerNormOp.getResult();
     auto normedTy = cast<MO::TensorType>(normed.getType());
@@ -2557,7 +2388,7 @@ struct ReduceLayerNormRopeRaggedPattern
         layerNormOp.getLoc(), outputTy, layerNormOp.getInput(),
         layerNormOp.getGamma(), layerNormOp.getBeta(), layerNormOp.getEpsilon(),
         ropeOp.getInputRowOffsets(), ropeOp.getStartPos(), ropeOp.getFreqsCis(),
-        ropeOp.getInterleaved(), layerNormOp.getOutputParamDecls());
+        ropeOp.getInterleaved());
 
     rewriter.replaceAllUsesWith(concatOp.getResult(), fusedOp.getResult());
 
@@ -3691,6 +3522,11 @@ void applyFuseAllReduceAddRMSNormQuantFP8(MO::AllReduceSumOp allReduceOp,
   fuser.apply();
 }
 
+void applyFuseAllReduceRMSNormFusedResidualAdd(
+    MO::AllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry) {
+  FuseAllReduceRMSNormFusedResidualAddMatcher(allReduceOp, registry).apply();
+}
+
 void applyFuseParallelBundledAllReduceAddRMSNormQuantFP8(
     MO::BundledAllReduceSumOp bundledAllReduceOp) {
   FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
@@ -3701,7 +3537,8 @@ void applyFuseParallelBundledAllReduceAddRMSNormQuantFP8(
 void populateFusionPatterns(mlir::RewritePatternSet &patterns,
                             PackParamCache &cache,
                             M::DeviceRefAttr targetDeviceRef,
-                            const DeviceInfoMapping &deviceInfoMapping) {
+                            const DeviceInfoMapping &deviceInfoMapping,
+                            const MOGG::MojoRegistry &registry) {
   mlir::MLIRContext *ctx = patterns.getContext();
 
   patterns.add<MatmulConstBPattern>(ctx, cache, targetDeviceRef);
@@ -3710,11 +3547,10 @@ void populateFusionPatterns(mlir::RewritePatternSet &patterns,
 
   patterns.add<GatherSumPattern, DecomposeSmallReduceAddPattern,
                MatmulTranspBPattern, ConcatZeroAxisPattern,
-               ConvTransposeConstFilterPattern, SplitZeroAxisPattern,
-               LayerNormPattern, RMSNormResidualAddPattern,
-               ReduceRMSNormRoPEPattern, ReduceLayerNormRopeRaggedPattern,
-               RopeRaggedSplitConcatPattern, MatmulFusedPartialRMSNormPattern,
-               BatchMatmulAdjBPattern>(ctx);
+               ConvTransposeConstFilterPattern, SplitZeroAxisPattern>(ctx);
+  patterns.add<RMSNormResidualAddPattern>(ctx, registry);
+  patterns.add<ReduceLayerNormRopeRaggedPattern, RopeRaggedSplitConcatPattern,
+               MatmulFusedPartialRMSNormPattern, BatchMatmulAdjBPattern>(ctx);
 
   patterns.add<ForceMatmulTransposeBForGPU,
                RMSNormFusedQuantizeDynamicScaledFP8Pattern,

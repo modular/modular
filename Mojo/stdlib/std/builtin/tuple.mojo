@@ -54,9 +54,9 @@ trait __TupleLike:
 
     def __getitem_param__[
         idx: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self.__element_types]()[
-        idx
-    ]:
+    ](ref self) -> ref[origin_of(self)._get_element[idx]] TypeList[
+        Trait=AnyType, Self.__element_types
+    ]()[idx]:
         """Returns a reference to an element.
 
         Parameters:
@@ -98,9 +98,11 @@ struct Tuple[*Ts: AnyType](
         Ts: The elements type.
     """
 
-    comptime __del__is_trivial = Self.Ts.all[IsTriviallyDeinitable]()
-    comptime __copy_ctor_is_trivial = Self.Ts.all[IsTriviallyCopyable]()
-    comptime __move_ctor_is_trivial = Self.Ts.all[IsTriviallyMovable]()
+    comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
+        IsTriviallyDeinitable
+    ]()
+    comptime __unsafe_is_trivially_copyable = Self.Ts.all[IsTriviallyCopyable]()
+    comptime __unsafe_is_trivially_movable = Self.Ts.all[IsTriviallyMovable]()
 
     @doc_hidden
     comptime __element_types = Self.Ts.values
@@ -110,7 +112,7 @@ struct Tuple[*Ts: AnyType](
         `!kgen.struct<:`,
         type_of(Self.Ts.values),
         Self.Ts.values,
-        ` isParamPack>`,
+        `>`,
     ]
 
     var _mlir_value: Self._mlir_type
@@ -239,7 +241,7 @@ struct Tuple[*Ts: AnyType](
         Args:
             copy: The value to copy from.
         """
-        comptime if Self.__copy_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_copyable:
             self._mlir_value = copy._mlir_value
         else:
             self = Self(
@@ -255,7 +257,7 @@ struct Tuple[*Ts: AnyType](
         Args:
             move: The value to move from.
         """
-        comptime if Self.__move_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_movable:
             self._mlir_value = move._mlir_value
         else:
             # Mark '_mlir_value' as being initialized so we can work on it.
@@ -378,7 +380,7 @@ struct Tuple[*Ts: AnyType](
             memory: Storage holding a tuple or one of its niches.
 
         Returns:
-            The niche the element holds, or `NicheIndex.NotANiche` when the
+            The niche the element holds, or `NicheIndex.not_a_niche` when the
             storage holds a tuple.
 
         Constraints:
@@ -409,7 +411,9 @@ struct Tuple[*Ts: AnyType](
         return Self.__len__()
 
     @inline(.nodebug)
-    def __getitem_param__[idx: Int](ref self) -> ref[self] Self.Ts[idx]:
+    def __getitem_param__[
+        idx: Int
+    ](ref self) -> ref[origin_of(self)._get_element[idx]] Self.Ts[idx]:
         """Get a reference to an element in the tuple.
 
         Parameters:
@@ -431,7 +435,9 @@ struct Tuple[*Ts: AnyType](
             index=idx.__mlir_index__(),
             _type=Pointer[Self.Ts[idx]]._mlir_type,
         ](storage_kgen_ptr)
-        return Pointer[_, origin_of(self)](_mlir_value=elt_kgen_ptr)[]
+        return Pointer[_, origin_of(self)._get_element[idx]](
+            _mlir_value=elt_kgen_ptr
+        )[]
 
     @inline(.nodebug)
     def __contains__[
@@ -477,7 +483,11 @@ struct Tuple[*Ts: AnyType](
         return -1
 
     @inline(.nodebug)
-    def first_of[T: AnyType](ref self) -> ref[self] T:
+    def first_of[
+        T: AnyType
+    ](ref self) -> ref[
+        origin_of(self)._get_element[Self._first_index_of[T]()]
+    ] T:
         """Get a reference to the first element whose type is `T`.
 
         The lookup is resolved at compile time, and it is a compile-time error

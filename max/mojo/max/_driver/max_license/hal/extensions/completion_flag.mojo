@@ -10,8 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.collections import OptionalReg
-from std.ffi import _DLHandle
 from std.memory import MaybeUninit
 
 from ..plugin import RawDriver
@@ -20,12 +18,15 @@ from ..plugins import (
     DeviceHandle,
     FlagHandle,
     HALFunction,
+    HALSymbolGroup,
     OutParam,
     PluginResultCode,
     QueueHandle,
-    RawPluginComponent,
 )
-from ..status import STATUS_SUCCESS, STATUS_UNKNOWN_SYMBOL, HALError
+from ..status import (
+    STATUS_SUCCESS,
+    HALError,
+)
 
 
 __enum FlagCondition(Equatable, ImplicitlyCopyable):
@@ -93,7 +94,7 @@ trait CompletionFlagV1(TrivialRegisterPassable):
     """A 64-bit flag the host signals and a queue waits on.
 
     A flag starts at 0 and never decreases without a reset. A wait with a
-    condition the plugin doesn't report fails with `STATUS_UNIMPLEMENTED`.
+    condition the plugin doesn't report fails with `STATUS_UNSUPPORTED`.
     """
 
     # Status messages are driver-scoped, hence the `RawDriver` argument.
@@ -167,34 +168,11 @@ def _raise_on_error(
         )
 
 
-def load_optional[
-    T: RawPluginComponent
-](lib: _DLHandle, so_path: StringSpan) raises HALError -> OptionalReg[T]:
-    """Resolves a capability group, or None when `lib` lacks any of its symbols.
-
-    Parameters:
-        T: The group.
-
-    Args:
-        lib: The plugin library.
-        so_path: The plugin's path, for error messages.
-
-    Returns:
-        The group, or None.
-
-    Raises:
-        If loading fails for a reason other than a missing symbol.
-    """
-    try:
-        return T(lib, so_path)
-    except e:
-        if e.status == STATUS_UNKNOWN_SYMBOL:
-            return None
-        raise e^
-
-
-struct RawPluginCompletionFlag(CompletionFlagV1, RawPluginComponent):
+struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
     """Core entry points of `M_driver_flag.h`, shared by CUDA, HIP and Metal."""
+
+    comptime manifest_group = "completion_flag"
+    comptime manifest_required = False
 
     var flag_create: HALFunction[
         "M_driver_flag_create",
@@ -346,8 +324,11 @@ trait CompletionFlagAddressV1(TrivialRegisterPassable):
         ...
 
 
-struct RawPluginCompletionFlagReset(CompletionFlagResetV1, RawPluginComponent):
+struct RawPluginCompletionFlagReset(CompletionFlagResetV1, HALSymbolGroup):
     """`M_driver_flag_reset` (CUDA, HIP, Metal)."""
+
+    comptime manifest_group = "completion_flag_reset"
+    comptime manifest_required = False
 
     var flag_reset: HALFunction[
         "M_driver_flag_reset",
@@ -361,10 +342,11 @@ struct RawPluginCompletionFlagReset(CompletionFlagResetV1, RawPluginComponent):
         )
 
 
-struct RawPluginCompletionFlagAddress(
-    CompletionFlagAddressV1, RawPluginComponent
-):
+struct RawPluginCompletionFlagAddress(CompletionFlagAddressV1, HALSymbolGroup):
     """`M_driver_flag_device_address` (CUDA, HIP)."""
+
+    comptime manifest_group = "completion_flag_address"
+    comptime manifest_required = False
 
     var flag_device_address: HALFunction[
         "M_driver_flag_device_address",

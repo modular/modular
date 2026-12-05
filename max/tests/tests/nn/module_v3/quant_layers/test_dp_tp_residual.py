@@ -40,6 +40,7 @@ from max.pipelines.architectures.deepseekV3_modulev3.layers.transformer_block im
 from max.pipelines.architectures.deepseekV3_modulev3.model_config import (
     DeepseekV3Config,
 )
+from max.pipelines.lib.data_parallel import check_data_parallel_experts
 from max.tensor import Tensor
 from max.tensor.sharding import (
     DeviceMapping,
@@ -154,8 +155,9 @@ def _check_layout(
 def test_replica_layout_accepts_p2p_ep_replicas_and_dcp_per_replica() -> None:
     _check_layout(REPLICAS)
     _check_layout(REPLICAS, dcp=TP)
-    # One replica per device keeps either EP backend.
-    _check_layout(REPLICAS * TP, use_allreduce=True)
+    _check_layout(REPLICAS * TP)
+    # The allreduce flag does nothing without an expert-parallel exchange.
+    _check_layout(REPLICAS * TP, ep=False, use_allreduce=True)
     _check_layout(1, dcp=REPLICAS * TP, use_allreduce=True)
     # DCP groups smaller than TP tile it: TP8 x DCP4 and DP2 x TP4 x DCP2.
     _check_layout(1, dcp=4)
@@ -163,13 +165,32 @@ def test_replica_layout_accepts_p2p_ep_replicas_and_dcp_per_replica() -> None:
     _check_layout(REPLICAS, dcp=2)
 
 
+@pytest.mark.parametrize("dp", [1, 8])
+@pytest.mark.parametrize("use_allreduce", [None, False, True])
+def test_data_parallel_experts_refuse_only_allreduce_replicas(
+    dp: int, use_allreduce: bool | None
+) -> None:
+    ep: Any = (
+        None
+        if use_allreduce is None
+        else SimpleNamespace(use_allreduce=use_allreduce)
+    )
+    if dp > 1 and use_allreduce:
+        with pytest.raises(NotImplementedError, match="not supported yet"):
+            check_data_parallel_experts(dp, ep)
+    else:
+        check_data_parallel_experts(dp, ep)
+
+
 def test_replica_layout_refusals() -> None:
     with pytest.raises(NotImplementedError, match="needs expert parallelism"):
         _check_layout(REPLICAS, ep=False)
     # Allreduce EP's per-device partials need a sum over all eight devices;
     # each replica's post-MoE collective reduces only its own four.
-    with pytest.raises(NotImplementedError, match="ep_use_allreduce"):
+    with pytest.raises(NotImplementedError, match=r"\(dp, tp\) mesh"):
         _check_layout(REPLICAS, use_allreduce=True)
+    with pytest.raises(NotImplementedError, match="not supported yet"):
+        _check_layout(REPLICAS * TP, use_allreduce=True)
     with pytest.raises(
         NotImplementedError, match=r"attention tensor-parallel degree \(4"
     ):

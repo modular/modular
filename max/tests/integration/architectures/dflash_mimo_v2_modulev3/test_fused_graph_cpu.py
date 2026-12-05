@@ -57,14 +57,14 @@ from max.nn import _graph_ops as kernels
 from max.nn.kv_cache import KVCacheParams, KVConnectorType, MultiKVCacheParams
 from max.nn.legacy.comm import Signals
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.arch import (
-    dflash_mimo_v2_modulev3_draft_arch,
-)
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.model import (
-    DFlashMiMoV2ModuleV3DraftArchConfig,
-)
 from max.pipelines.architectures.mimo_v2_modulev3.arch import (
     mimo_v2_modulev3_arch,
+)
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.arch import (
+    mimo_v2_dflash_draft_arch,
+)
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.model import (
+    DFlashMiMoV2ModuleV3DraftArchConfig,
 )
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
@@ -261,6 +261,8 @@ def test_a_drafter_block_past_the_split_decode_route_is_refused(
             runtime=SimpleNamespace(
                 ep_size=1,
                 ep_use_allreduce=True,
+                ep_backend="nvshmem",
+                ep_node_id=-1,
                 enable_chunked_prefill=True,
                 max_batch_input_tokens=256,
             ),
@@ -281,7 +283,7 @@ def test_a_drafter_block_past_the_split_decode_route_is_refused(
         _Pairing(
             "MiMoV2ForCausalLM",
             mimo_v2_modulev3_arch,
-            dflash_mimo_v2_modulev3_draft_arch,
+            mimo_v2_dflash_draft_arch,
         ),
         target_kv,
     )

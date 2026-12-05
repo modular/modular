@@ -469,7 +469,10 @@ modular_py_test(
     size = "small",
     srcs = glob(["llm_fuzz/test_*.py"]),
     imports = ["llm_fuzz"],
-    deps = [":llm_fuzz"],
+    deps = [
+        ":llm_fuzz",
+        requirement("jsonschema"),
+    ],
 )
 
 modular_py_binary(

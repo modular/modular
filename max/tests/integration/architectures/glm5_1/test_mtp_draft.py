@@ -34,6 +34,9 @@ from max.pipelines.architectures.glm5_1_modulev3.weight_adapters import (
     glm5_1_mtp_weight_rules,
 )
 from max.pipelines.lib import WeightTransform
+from max.pipelines.lib.config.config import (
+    _apply_speculative_target_architecture,
+)
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModuleV3PipelineModel,
     spec_decode_architecture,
@@ -50,21 +53,43 @@ _LAYERS = 2
 """Target layers; the NextN layer sits at index ``_LAYERS``."""
 
 
-def test_the_modulev3_target_pairs_with_its_checkpoint_nextn_layer() -> None:
+def test_the_target_pairs_with_its_checkpoint_nextn_layer() -> None:
     assert has_adapter(glm5_1_modulev3_arch.name)
-    arch = spec_decode_architecture(_TARGET, "mtp", None, prefer_module_v3=True)
+    arch = spec_decode_architecture(_TARGET, "mtp", None)
     assert arch is not None
-    assert arch.name == f"{glm5_1_modulev3_arch.name}+mtp"
+    assert arch.name == f"{_TARGET}+mtp"
     assert arch.pipeline_model is _SpecDecodeModuleV3PipelineModel
     assert arch.multi_gpu_supported
     assert arch.requires_max_batch_context_length
     assert arch.reasoning_parser == "glm45"
 
 
-def test_the_graph_api_target_keeps_its_unified_architecture() -> None:
-    """The default lookup serves the graph-API target, whose MTP still runs
-    as its own unified architecture."""
-    assert spec_decode_architecture(_TARGET, "mtp", None) is None
+@pytest.mark.parametrize(
+    ("nextn_layers", "expected"),
+    [
+        # GLM-5.2 and GLM-5.3 ship a NextN layer in the target checkpoint.
+        (1, f"{_TARGET}+mtp"),
+        # GLM-5.1 ships none, so it serves as the plain target.
+        (0, None),
+    ],
+)
+def test_mtp_pairs_only_a_checkpoint_with_a_nextn_layer(
+    nextn_layers: int, expected: str | None
+) -> None:
+    models: Any = {
+        "main": SimpleNamespace(
+            huggingface_config=SimpleNamespace(
+                architectures=[_TARGET],
+                num_nextn_predict_layers=nextn_layers,
+            )
+        )
+    }
+    arch = _apply_speculative_target_architecture(
+        SpeculativeConfig(speculative_method="mtp", num_speculative_tokens=5),
+        models,
+    )
+    assert (None if arch is None else arch.name) == expected
+    assert models["main"].huggingface_config.architectures == [_TARGET]
 
 
 def test_the_nextn_layer_drafts_only_under_mtp() -> None:
@@ -73,10 +98,7 @@ def test_the_nextn_layer_drafts_only_under_mtp() -> None:
     assert registration.method == "mtp"
     # It reads the target's embedding and head through its proposer.
     assert registration.shared_modules == ()
-    assert (
-        spec_decode_architecture(_TARGET, "eagle", None, prefer_module_v3=True)
-        is None
-    )
+    assert spec_decode_architecture(_TARGET, "eagle", None) is None
 
 
 def test_the_target_adapter_refuses_other_methods() -> None:
@@ -175,6 +197,11 @@ def _configure(
     monkeypatch.setattr(mtp, "Glm5_1Config", _Config)
     monkeypatch.setattr(mtp, "parse_state_dict_from_weights", lambda *args: {})
     started: list[object] = []
+
+    def start(ep: object) -> object:
+        started.append(ep)
+        return ep
+
     context: Any = SimpleNamespace(
         pipeline_config=SimpleNamespace(
             model=SimpleNamespace(data_parallel_degree=1),
@@ -199,7 +226,7 @@ def _configure(
         ),
         max_seq_len=16,
         max_batch_total_tokens=32,
-        start_ep=started.append,
+        start_ep=start,
     )
     return (
         mtp.configure_mtp_draft(context, draft_weights),

@@ -157,7 +157,7 @@ def addrSpaces[lt1: MutOrigin, lt2: ImmOrigin, as1: AddressSpace]():
 # https://github.com/modular/modular/issues/4765
 def redundant_var_ref():
     var n = 1
-    # expected-warning @+1 {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
+    # expected-warning @+1 @times(2) {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
     var ref a = n
     # https://github.com/modular/modular/issues/6700
     # expected-warning @+1 {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}

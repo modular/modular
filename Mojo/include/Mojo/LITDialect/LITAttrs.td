@@ -71,41 +71,63 @@ def LIT_SymbolAttr : LITAttr<"Symbol", "symbol"> {
 }
 
 //===----------------------------------------------------------------------===//
-// FnMetaOriginDataAttr
+// OriginAccessSetAttr
 //===----------------------------------------------------------------------===//
 
-def LIT_FnMetaOriginDataAttr : LITAttr<"FnMetaOriginData",
-    "fn_meta_origin_data",
+def LIT_OriginAccessSetAttr : LITAttr<"OriginAccessSet", "origin_access_set"> {
+  let summary = "replacement accesses for one origin root";
+  let description = [{
+    This attribute replaces the default accesses through `root` with
+    `accesses`. Origin mutability distinguishes read-write from read-only
+    access. An empty list permits no access through the root.
+  }];
+
+  let parameters = (ins
+    "TypedAttr":$root,
+    OptionalArrayRefParameter<"TypedAttr">:$accesses
+  );
+  let assemblyFormat = "`<` $root `:` custom<OriginSet>($accesses) `>`";
+  let genVerifyDecl = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// FnOriginMetadataAttr
+//===----------------------------------------------------------------------===//
+
+def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
+    "fn_origin_metadata",
     [DeclareAttrInterfaceMethods<FnMetadataAttrInterface>]> {
   let summary = "Function origin/lifetime metadata.";
   let description = [{
-    The `#lit.fn_meta_origin_data` attribute carries LIT-specific origin and
+    The `#lit.fn_origin_metadata` attribute carries LIT-specific origin and
     lifetime information for a function: the number of implicit origin
-    declarations, the captured origin set, and whether nested-origin
-    exclusivity checking is disabled. The parameter (POG) list lives on
-    [[kgen.func]]'s `argListAttrs` field, not here.
+    declarations, the captured origin set, replacement origin access sets, and
+    the function's nested-origin access promises. The parameter (POG) list
+    lives on [[kgen.func]]'s `argListAttrs` field, not here.
 
     Example:
 
     ```mlir
     // Metadata for a function with two implicit origin declarations and
     // no captured origins.
-    #lit.fn_meta_origin_data<2>
+    #lit.fn_origin_metadata<2>
     ```
   }];
 
   let parameters = (ins
     "size_t":$numImplicitOriginDecls,
     "TypedAttr":$captureOrigins,
-    // TODO: Generalize this to a set of origin parameters that are guaranteed
-    // to not be dereferenced.
-    OptionalParameter<"bool">:$isNestedOriginsReadOnly,
-    OptionalParameter<"bool">:$definesInteriorOrigins
+    OptionalParameter<"bool">:$definesInteriorOrigins,
+    OptionalParameter<"NestedOriginAccess">:$nestedOriginAccess,
+    OptionalArrayRefParameter<"OriginAccessSetAttr">:$accessSets
   );
   let assemblyFormat = [{
     `<` $numImplicitOriginDecls
     `` custom<CaptureOrigins>($captureOrigins)
-    (`,` $isNestedOriginsReadOnly^ (`,` $definesInteriorOrigins^)?)? `>`
+    (`,` $definesInteriorOrigins^
+      (`,` $nestedOriginAccess^)? )?
+    (`:` `accesses` `=` `[` $accessSets^ `]`)?
+    `>`
   }];
 
   let skipDefaultBuilders = 1;
@@ -113,14 +135,15 @@ def LIT_FnMetaOriginDataAttr : LITAttr<"FnMetaOriginData",
     AttrBuilder<(ins)>,
     AttrBuilder<(ins "size_t":$numImplicitOriginDecls,
                      "TypedAttr":$captureOrigins,
-                     "bool":$isNestedOriginsReadOnly,
-                     "bool":$definesInteriorOrigins)>,
+                     "bool":$definesInteriorOrigins,
+                     "NestedOriginAccess":$nestedOriginAccess,
+                     CArg<"ArrayRef<OriginAccessSetAttr>", "{}">:$accessSets)>,
   ];
 
   let extraClassDeclaration = [{
     /// Reconstruct the metadata with the union of the current capture origins
     /// with the new capture origins.
-    FnMetaOriginDataAttr addCaptureOrigins(TypedAttr origins);
+    FnOriginMetadataAttr addCaptureOrigins(TypedAttr origins);
   }];
 }
 
@@ -624,6 +647,44 @@ def OriginFieldAttr : LITTypedAttr<"OriginField", "origin.field", [
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// OriginElementAttr
+//===----------------------------------------------------------------------===//
+
+def OriginElementAttr : LITTypedAttr<"OriginElement", "origin.element", [
+          DeclareAttrInterfaceMethods<ParameterAttrInterface, ["isLessThan"]>
+  ]> {
+  let summary = "Get an element-sensitive projection of another origin";
+  let description = [{
+    This attribute refines a larger origin to that of an indexed element. The
+    element is known to alias the larger origin. Elements with provably
+    different indices are disjoint.
+  }];
+
+  let parameters = (ins "TypedAttr":$base, "TypedAttr":$index,
+                        AttributeSelfTypeParameter<"", "OriginType">:$type);
+
+  let assemblyFormat = "`<` $base `,` $index `>`";
+
+  let skipDefaultBuilders = 1;
+  let genVerifyDecl = 1;
+  let builders = [
+    // These builders fold the request automatically.
+    AttrBuilderWithInferredContext<(ins
+      "TypedAttr":$base, "TypedAttr":$index), "", "TypedAttr">,
+    AttrBuilder<(ins "TypedAttr":$base, "TypedAttr":$index,
+                "OriginType":$type), [{
+      return get(base, index);
+    }], "TypedAttr">,
+  ];
+
+  let extraClassDeclaration = [{
+    /// A specific builder used to build the attribute from a bytecode context,
+    /// providing a slightly different context from the normal builder.
+    static OriginElementAttr getFromBytecode(TypedAttr base,
+        TypedAttr index, OriginType type);
+  }];
+}
 
 //===----------------------------------------------------------------------===//
 // InteriorOriginAttr

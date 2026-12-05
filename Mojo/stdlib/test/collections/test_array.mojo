@@ -103,7 +103,7 @@ def test_array_int() raises:
         comptime for current_size in range(len(sizes)):
             comptime for current_type in range(dts.length):
                 test_init_fill[sizes[current_size]](
-                    Scalar[dts[current_type]].MAX
+                    Scalar[dts[current_type]].max
                 )
 
     # Both the full-unroll threshold and the batch below it are derived from
@@ -118,7 +118,7 @@ def test_array_int() raises:
         sizes=[1, 31, 32, 33, 63, 64, 65, 129, 256, 1000],
     ]()
 
-    test_init_fill[2048](Int64.MAX)
+    test_init_fill[2048](Int64.max)
 
 
 def test_array_getitem_slice() raises:

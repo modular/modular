@@ -36,7 +36,7 @@ from std.os import abort
 from std.sys._libc import FcntlCommands, close as libc_close, fcntl
 from std.utils._nicheable import UnsafeSingleNicheable, _FieldNicheable
 
-from ._syscall import check
+from ._syscall import cap_io_length, check
 from .error import IOError
 
 
@@ -104,19 +104,19 @@ struct RawFileDescriptor(
     # UnsafeSingleNicheable
     # ===------------------------------------------------------------------===#
 
-    comptime _InvalidFd: c_int = -1
+    comptime _invalid_fd: c_int = -1
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def write_niche(memory: MutPointer[MaybeUninit[Self], _]):
-        memory.unsafe_bitcast[c_int]().write(Self._InvalidFd)
+        memory.unsafe_bitcast[c_int]().write(Self._invalid_fd)
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def isa_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> Bool:
-        return memory.unsafe_bitcast[c_int]()[] == Self._InvalidFd
+        return memory.unsafe_bitcast[c_int]()[] == Self._invalid_fd
 
     @inline(.always)
     def write_bytes(mut self, bytes: Span[Byte, _]):
@@ -170,7 +170,7 @@ struct RawFileDescriptor(
         ), "`read_bytes()` is not yet implemented for unknown platform."
         return check(
             external_call["read", c_ssize_t](
-                self._value, buffer.unsafe_ptr(), len(buffer)
+                self._value, buffer.unsafe_ptr(), cap_io_length(len(buffer))
             ),
             "read",
         )
@@ -306,7 +306,7 @@ struct FileDescriptor(
         """
         return self._value
 
-    comptime _KgenNichedFieldName = "_value".value
+    comptime _kgen_niched_field_name = "_value".value
 
 
 struct BorrowedFileDescriptor[origin: ImmOrigin](
@@ -413,4 +413,4 @@ struct BorrowedFileDescriptor[origin: ImmOrigin](
         """
         self._value.write_string(string)
 
-    comptime _KgenNichedFieldName = "_value".value
+    comptime _kgen_niched_field_name = "_value".value

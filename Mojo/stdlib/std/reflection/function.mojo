@@ -33,7 +33,7 @@ from std.sys.info import CompilationTarget
 
 # FIXME(MOCO-3929): Merge with `reflect` once function types are better
 # supported in the parameter system.
-comptime reflect_fn[func_type: AnyType, //, func: func_type] = ReflectedFn[func]
+comptime reflect_fn[FuncType: AnyType, //, func: FuncType] = ReflectedFn[func]
 """A compile-time alias for the reflection handle type of function `func`.
 
 Resolves to `ReflectedFn[func]`, a type whose static methods expose function
@@ -41,7 +41,7 @@ introspection. Use it as `reflect_fn[my_func].display_name()` rather than
 constructing an instance.
 
 Parameters:
-    func_type: The function's type (inferred).
+    FuncType: The function's type (inferred).
     func: The function value to introspect.
 
 Example:
@@ -57,7 +57,7 @@ Example:
 """
 
 
-struct ReflectedFn[func_type: AnyType, //, func: func_type]:
+struct ReflectedFn[FuncType: AnyType, //, func: FuncType]:
     """A compile-time reflection handle type for a function value.
 
     All methods are `@staticmethod` — the handle has no runtime state, only
@@ -65,7 +65,7 @@ struct ReflectedFn[func_type: AnyType, //, func: func_type]:
     (preferred) or `ReflectedFn[func].display_name()`.
 
     Parameters:
-        func_type: The function's type. Inferred from `func`.
+        FuncType: The function's type. Inferred from `func`.
         func: The function value being introspected.
 
     Example:

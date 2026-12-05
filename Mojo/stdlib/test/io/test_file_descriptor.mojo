@@ -31,6 +31,7 @@ from std.testing import (
     assert_raises,
     assert_true,
 )
+from test_utils.mmap import ZeroedMmap
 
 
 def test_value_is_c_int() raises:
@@ -80,6 +81,24 @@ def _is_open(fd: c_int) -> Bool:
     return fcntl(fd, FcntlCommands.F_GETFD) != -1
 
 
+def test_read_bytes_over_int_max() raises:
+    var read_fd, write_fd = _make_pipe()
+    var writer = RawFileDescriptor(write_fd)
+    writer.write_string("ab")
+    writer.close()
+    var reader = RawFileDescriptor(read_fd)
+    # More bytes than macOS will read in a single call.
+    var mapping = ZeroedMmap[mut=True](Int(c_int.max) + 1)
+    var buffer = mapping.as_bytes()
+    var n: Int
+    try:
+        n = reader.read_bytes(buffer)
+    finally:
+        reader.close()
+    assert_equal(n, 2)
+    assert_equal(String(from_utf8_lossy=buffer[:n]), "ab")
+
+
 def test_close_closes_fd() raises:
     var read_fd, write_fd = _make_pipe()
     var owned = FileDescriptor(unsafe_raw_fd=RawFileDescriptor(write_fd))
@@ -88,7 +107,7 @@ def test_close_closes_fd() raises:
     assert_true(was_open)
     assert_false(_is_open(write_fd))
     # A second close fails with EBADF, so `close()` closed it exactly once.
-    with assert_raises():
+    with assert_raises[IOError]():
         RawFileDescriptor(write_fd).close()
     RawFileDescriptor(read_fd).close()
 
@@ -212,7 +231,7 @@ def test_from_borrowed_raises_on_invalid_fd() raises:
     except e:
         dup_error = String(e)
     # Nothing owns descriptor 9999, so closing it fails too.
-    with assert_raises():
+    with assert_raises[IOError]():
         owner^.close()
     assert_equal(
         dup_error, String(IOError(errno=ErrNo.EBADF, operation="fcntl"))

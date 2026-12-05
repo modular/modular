@@ -20,7 +20,7 @@ from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph, Shape, TensorType
 from max.nn.legacy import Signals
-from max.pipelines.architectures.gemma3.layers.scaled_word_embedding import (
+from max.pipelines.architectures.gemma_common.layers.scaled_word_embedding import (
     ScaledWordEmbedding,
 )
 from torch.utils.dlpack import from_dlpack

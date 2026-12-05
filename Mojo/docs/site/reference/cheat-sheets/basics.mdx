@@ -171,11 +171,21 @@ match x:
     case _:
         print("not power of two") # Universal catch-all match
 
-# ternary
+# Ternary
 var kind = "even" if x % 2 == 0 else "odd"
+
+# Early exit
+guard case .some(value) = maybe_value else:
+    return # or continue or break, etc.
+guard count > 0 else:
+    return # or continue or break, etc.
 ```
 
-Cases are checked top to bottom, and only the first match runs.
+With `match`, cases are checked top to bottom. Only the first match runs.
+
+`guard` statements use pattern matching and/or boolean conditions. Use nested
+statements when multiple conditions are needed. The `else` clause must leave
+the enclosing scope.
 
 </Panel>
 
@@ -276,6 +286,10 @@ Direct reads, like `xs["d"]`, raise an error when the key is missing.
 
 <Panel title="Structs" summary="Defining and using structs in Mojo.">
 
+A user-defined data type. Use a struct when a value has its own state,
+behavior, and semantics, like a `Point` or a `Counter`. Structs are the
+only type that holds fields:
+
 ```mojo
 @fieldwise_init # synthesizes __init__
 struct Point:
@@ -294,10 +308,85 @@ def main():
     print(p.x, p.y) # 3 4
 ```
 
-Every instance *method* takes `self` as its first argument. The `out`
-convention returns the initialized `self` without needing a return arrow.
+`@fieldwise_init` synthesizes an `__init__()` from your fields, or you can
+write your own. All fields must be initialized before use.
 
-Structs support `comptime` members and static methods (`@staticmethod`).
+All user-defined types support methods, static methods, initializers,
+operators, and comptime members. Unlike structs, if your type expresses one
+of several options, an enum or union may be a better fit.
+
+</Panel>
+
+<Panel title="Enums" summary="Defining and matching payload-free enums in Mojo.">
+
+A user-defined choice type. Use an enum when a value is exactly one of a
+fixed set of named cases, such as target hardware, error levels, colors,
+math operations, ordinal directions, or rounding modes. Enums carry no
+data, so they're trivially copyable:
+
+```mojo
+__enum Level: # one of these names, no data
+    case debug
+    case info
+    case error
+
+def main():
+    var level = Level.info
+    var loud: Level = .error # `.case` when the type is known
+    print(level == loud) # False, `==` is automatic
+    match level:
+        case .debug | .info: # `|` joins cases
+            print("verbose")
+        case .error:
+            print("alert")
+```
+
+Enums get `==`, hashing, and implicit copies automatically. Declare
+`Writable` to print one. A `match` that misses a case warns.
+
+All user-defined types support methods, static methods, initializers,
+operators, and comptime members. If a case needs data instead of a
+name or marker, use a union.
+
+`__enum` is experimental, marked by the double underscore.
+
+</Panel>
+
+<Panel title="Unions" summary="Defining and matching unions whose cases carry data in Mojo.">
+
+A user-defined variant type. Use a union when a value is one of several
+cases, and each case carries its own data layout. For example, use unions
+for JSON values, network messages, IPv4/IPv6 addresses, syntax tokens, and
+result types:
+
+```mojo
+__union Frame(Writable): # one of these, each with its data
+    case data(List[Byte])
+    case ack(Int)
+    case close() # no payload, empty parentheses
+
+def main():
+    var frame: Frame = .ack(42) # build a case
+    match frame:
+        case .data(bytes): # bind the payload
+            print(len(bytes))
+        case .ack(seq):
+            print("ack", seq) # ack 42
+        case .close():
+            print("closed")
+    print(frame) # Frame.ack(42)
+```
+
+Read a payload only through a pattern: `match`, `if case`, or
+`guard case`. Bind with `ref` to change the payload in place.
+
+A union with no trait list only moves. Declare `Copyable`, `Equatable`,
+`Hashable`, or `Writable` to get default versions.
+
+All user-defined types support methods, static methods, initializers,
+operators, and comptime members. If no case needs data, use an enum.
+
+`__union` is experimental, marked by the double underscore.
 
 </Panel>
 

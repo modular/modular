@@ -350,7 +350,7 @@ def test_print_layout() raises:
 
 
 comptime _Leaf[s: Int, d: Int] = Layout[
-    Coord[ComptimeInt[s]].element_types, Coord[ComptimeInt[d]].element_types
+    Coord[ComptimeInt[s]].Ts, Coord[ComptimeInt[d]].Ts
 ]
 
 
@@ -378,8 +378,8 @@ def test_composition_splits_across_modes() raises:
 
 def test_composition_broadcast() raises:
     comptime B = Layout[
-        Coord[ComptimeInt[4], ComptimeInt[4]].element_types,
-        Coord[ComptimeInt[0], ComptimeInt[4]].element_types,
+        Coord[ComptimeInt[4], ComptimeInt[4]].Ts,
+        Coord[ComptimeInt[0], ComptimeInt[4]].Ts,
     ]
     assert_equal(
         _leaves[ComposedLayout[type_of(row_major[4, 4]()), B]](), [4, 0, 4, 1]
@@ -393,11 +393,11 @@ def test_composition_thread_value() raises:
         Coord[
             Coord[ComptimeInt[4], ComptimeInt[8]],
             Coord[ComptimeInt[2], ComptimeInt[2], ComptimeInt[2]],
-        ].element_types,
+        ].Ts,
         Coord[
             Coord[ComptimeInt[32], ComptimeInt[1]],
             Coord[ComptimeInt[16], ComptimeInt[8], ComptimeInt[128]],
-        ].element_types,
+        ].Ts,
     ]
     comptime RowMajorTV = type_of(composition(row_major[16, 16](), TV()))
     assert_equal(_leaves[RowMajorTV](), [4, 2, 8, 16, 2, 1, 2, 128, 2, 8])

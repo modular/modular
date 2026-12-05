@@ -55,7 +55,7 @@ def test_decorated_var_trailing_comment():
         "\n"
         "\n"
         "def f():\n"
-        "    @__address_space(.SHARED)\n"
+        "    @__address_space(.shared)\n"
         "    var y = 0  # comment\n"
     )
     assert_mojo_format(source, source)
@@ -65,14 +65,14 @@ def test_decorated_local_var_spacing():
     source = (
         "def f():\n"
         "    var a = 1\n"
-        "    @__address_space(.SHARED)\n"
+        "    @__address_space(.shared)\n"
         "    var x = 0\n"
         "    if a:\n"
-        "        @__address_space(.SHARED)\n"
+        "        @__address_space(.shared)\n"
         "        var y = 0\n"
         "    var b = 2\n"
         "\n"
-        "    @__address_space(.SHARED)\n"
+        "    @__address_space(.shared)\n"
         "    var z = 0\n"
     )
     assert_mojo_format(source, source)
@@ -100,14 +100,14 @@ def test_decorated_var_in_nested_struct_keeps_spacing():
 def test_stacked_decorators_on_local_var():
     source = (
         "def f():\n"
-        "    @__address_space(.SHARED)\n"
+        "    @__address_space(.shared)\n"
         "\n"
         "    @foo\n"
         "    var x = 0\n"
     )
     expected = (
         "def f():\n"
-        "    @__address_space(.SHARED)\n"
+        "    @__address_space(.shared)\n"
         "    @foo\n"
         "    var x = 0\n"
     )
@@ -123,7 +123,7 @@ def test_blank_line_between_decorator_and_var():
         "\n"
         "\n"
         "def f():\n"
-        "    @__address_space(.SHARED)\n"
+        "    @__address_space(.shared)\n"
         "\n"
         "    var y = 0\n"
     )
@@ -134,7 +134,7 @@ def test_blank_line_between_decorator_and_var():
         "\n"
         "\n"
         "def f():\n"
-        "    @__address_space(.SHARED)\n"
+        "    @__address_space(.shared)\n"
         "    var y = 0\n"
     )
     assert_mojo_format(source, expected)

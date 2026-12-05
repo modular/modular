@@ -65,10 +65,6 @@ struct PtrPair[
     ):
         encoder.encode_fields[Self.device_type](self, target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "PtrPair"
-
 
 def test_closure_registers_captured_buffers() raises:
     var ctx = DeviceContext()
@@ -83,7 +79,7 @@ def test_closure_registers_captured_buffers() raises:
         return pa.offset() + pb.offset()
 
     var storage = alloc[type_of(k)]({length = 1}).unsafe_leak()
-    var encoder = MetalDeviceTypeEncoder()
+    var encoder = MetalDeviceTypeEncoder[ctx.target]()
     k._to_device_type(
         encoder, storage.unsafe_bitcast[NoneType]().as_unsafe_any_origin()
     )
@@ -119,7 +115,7 @@ def test_closure_registers_buffers_via_nested_struct() raises:
         return pair.first.offset() + pair.second.offset()
 
     var storage = alloc[type_of(k)]({length = 1}).unsafe_leak()
-    var encoder = MetalDeviceTypeEncoder()
+    var encoder = MetalDeviceTypeEncoder[ctx.target]()
     k._to_device_type(
         encoder, storage.unsafe_bitcast[NoneType]().as_unsafe_any_origin()
     )

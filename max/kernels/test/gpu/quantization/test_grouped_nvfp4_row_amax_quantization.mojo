@@ -401,7 +401,7 @@ def _launch_fused[
 ](
     ctx: DeviceContext,
     row_scales_t: TileTensor[
-        mut=True, DType.bfloat16, address_space=.GENERIC, ...
+        mut=True, DType.bfloat16, address_space=.generic, ...
     ],
     mut dev_out: DeviceBuffer[DType.uint8],
     mut dev_scales: DeviceBuffer[NVFP4_SF_DTYPE],
@@ -460,11 +460,7 @@ def _launch_fused[
     )
     var src_t = TileTensor(dev_src, row_major(Coord(src_rows, Idx[N])))
     if gather:
-        var idx_t = (
-            TileTensor(dev_indices, row_major(Coord(total)))
-            .as_unsafe_any_origin()
-            .as_imm()
-        )
+        var idx_t = TileTensor(dev_indices, row_major(Coord(total))).as_imm()
         if top_k == 6:
             grouped_quantize_nvfp4_row_amax[
                 input_fn=input_fn,

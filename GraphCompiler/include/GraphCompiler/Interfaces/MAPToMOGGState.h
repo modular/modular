@@ -16,6 +16,7 @@
 
 #include "GraphCompiler/MODialect/MODevices.h"
 #include "GraphCompiler/MOGGDialect/Analysis/MojoRegistry.h"
+#include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Support/LogicalResult.h"
@@ -89,6 +90,10 @@ struct MAPToMOGGState {
 /// Lowers a `mo.invoke_shape_func` into a `mogg.routine`, and erases it.
 mlir::LogicalResult lowerInvokeShapeFuncToMOGG(MO::InvokeShapeFuncOp op,
                                                MAPToMOGGState &state);
+
+/// Lowers a `mogg.invoke_workspace_size` into a `mogg.routine`, and erases it.
+mlir::LogicalResult lowerInvokeWorkspaceSize(MOGG::InvokeWorkspaceSizeOp op,
+                                             MAPToMOGGState &state);
 
 } // namespace M::MAP
 

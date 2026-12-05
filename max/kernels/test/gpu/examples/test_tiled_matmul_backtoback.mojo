@@ -161,11 +161,12 @@ def b2b_gemm[
     d_origin: MutOrigin,
     a_origin: ImmOrigin,
     b_origin: ImmOrigin,
+    c_origin: ImmOrigin,
 ](
     D: TileTensor[d_type, d_layout, d_origin, Engine=d_engine],
     A: TileTensor[in_type, a_layout, a_origin, Engine=a_engine],
     B: TileTensor[in_type, b_layout, b_origin, Engine=b_engine],
-    C: TileTensor[in_type, c_layout, ImmutAnyOrigin, Engine=c_engine],
+    C: TileTensor[in_type, c_layout, c_origin, Engine=c_engine],
 ):
     comptime assert (
         A.dtype in (DType.float32, DType.bfloat16)
@@ -238,13 +239,13 @@ def b2b_gemm[
     # memory and reuse it on each iteration.
     var a_smem = external_memory[
         Scalar[in_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[SIMD[in_type, simd_size]](),
     ]()
     comptime a_smem_size = BM * K  # single block
     comptime a_smem_layout = row_major[BM, BK]()
     var a_smem_iter = TileTensorIter[
-        in_type, type_of(a_smem_layout), _, address_space=.SHARED
+        in_type, type_of(a_smem_layout), _, address_space=.shared
     ](a_smem, a_smem_layout, bound=a_smem_size)
 
     # Each pipeline stage has its own buffer.
@@ -260,7 +261,7 @@ def b2b_gemm[
         in_type,
         type_of(b_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](b_smem, b_smem_layout, bound=b_smem_size)
     # C may not have the same layout
@@ -315,11 +316,11 @@ def b2b_gemm[
     comptime b_frag_size = frag_size[1]
     comptime d_frag_size = frag_size[2]
     comptime accum_layout = row_major[num_m_mmas * num_n_mmas, d_frag_size]()
-    var d_reg_tile = stack_allocation[accum_type, address_space=.LOCAL](
+    var d_reg_tile = stack_allocation[accum_type, address_space=.local](
         accum_layout
     ).fill(0)
 
-    var ab_reg_tile = stack_allocation[accum_type, address_space=.LOCAL](
+    var ab_reg_tile = stack_allocation[accum_type, address_space=.local](
         accum_layout
     )
     for l in range(num_l_iter):
@@ -417,7 +418,7 @@ def b2b_gemm[
             MMA_K // MMA_N * num_m_mmas, d_frag_size
         ]()
         var ab_iter = TileTensorIter[
-            accum_type, type_of(ab_layout), _, address_space=.LOCAL
+            accum_type, type_of(ab_layout), _, address_space=.local
         ](ab_reg_tile, ab_layout, bound=accum_layout.static_product)
         var c_smem_iter = b_smem_iter.reshape(c_smem_layout)
         # Compensate for prefetch
@@ -532,6 +533,7 @@ def multistage_b2b_gemm[
             d_origin=D.origin,
             a_origin=ImmOrigin(A.origin),
             b_origin=ImmOrigin(B.origin),
+            c_origin=ImmOrigin(C.origin),
         ]
         var smem_use = config.shared_mem_usage(Int(A.dim[1]()))
         print("smem_use =", smem_use)
@@ -539,7 +541,7 @@ def multistage_b2b_gemm[
             D,
             A.as_imm(),
             B.as_imm(),
-            C.as_imm().as_unsafe_any_origin(),
+            C.as_imm(),
             grid_dim=config.grid_dim(Int(D.dim[0]())),
             block_dim=config.block_dim(),
             shared_mem_bytes=smem_use,

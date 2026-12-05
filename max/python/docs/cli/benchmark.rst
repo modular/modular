@@ -10,12 +10,12 @@
     Before running this command, make sure the model server is running, via [`max
     serve`](/cli/serve).
 
-    For example, here's how to benchmark the `google/gemma-3-27b-it` model
+    For example, here's how to benchmark the `Qwen/Qwen3.8-27B` model
     already running on localhost:
 
     ```sh
     max benchmark \
-      --model google/gemma-3-27b-it \
+      --model Qwen/Qwen3.8-27B \
       --backend modular \
       --endpoint /v1/chat/completions \
       --num-prompts 50 \
@@ -34,11 +34,10 @@
     file and one result JSON file per `--max-concurrency` value.
 
     To also save the results to a JSON file at a path you choose, set
-    `--result-filename` (the value can include a directory, which is created
-    if needed):
+    `--result-filename`:
 
     ```sh
-    max benchmark ... --result-filename results/gemma-run.json
+    max benchmark ... --result-filename qwen-run.json
     ```
 
     Instead of passing all these benchmark options, you can pass a configuration
@@ -614,8 +613,9 @@
 
     - `--result-filename`: Path to a JSON file for benchmark results, in
       addition to the result files in `--log-dir`. When unset, no file is
-      written at a custom path. The path may include directories that the
-      command creates if they don't exist.
+      written at a custom path. The file's directory must already exist. If
+      the file exists, the command renames it with an `.orig` suffix before
+      writing the new result.
 
     - `--always-save-result`: Write result files even when the run fails
       validation (for example, when some requests fail). The command still
@@ -769,7 +769,7 @@
 
     ```sh
     max benchmark \
-      --model google/gemma-3-27b-it \
+      --model Qwen/Qwen3.8-27B \
       --backend modular \
       --endpoint /v1/chat/completions \
       --host localhost \
@@ -782,9 +782,9 @@
 
     Create this configuration file:
 
-    ```yaml title="gemma-benchmark.yaml"
+    ```yaml title="qwen-benchmark.yaml"
     benchmark_config:
-      model: google/gemma-3-27b-it
+      model: Qwen/Qwen3.8-27B
       backend: modular
       endpoint: /v1/chat/completions
       host: localhost
@@ -798,7 +798,7 @@
     Then run the benchmark by passing that file:
 
     ```sh
-    max benchmark --config-file gemma-benchmark.yaml
+    max benchmark --config-file qwen-benchmark.yaml
     ```
 
     For more config file examples, see our [benchmark configs on

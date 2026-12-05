@@ -143,8 +143,8 @@ def execute_dual_cache_fused_mxfp6[
         main_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime IndexCollection = PagedKVCacheCollection[
@@ -152,8 +152,8 @@ def execute_dual_cache_fused_mxfp6[
         index_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 

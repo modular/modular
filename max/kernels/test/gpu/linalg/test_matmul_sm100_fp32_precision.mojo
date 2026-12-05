@@ -104,7 +104,7 @@ def _fill_random(
     t: TileTensor[
         mut=True,
         f32,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
@@ -118,20 +118,20 @@ def _fp64_reference[
 ](
     a_host: TileTensor[
         f32,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
     b_host: TileTensor[
         f32,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
     ref_host: TileTensor[
         mut=True,
         f64,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
@@ -180,7 +180,7 @@ def _run_matmul[
 ](
     a_host: TileTensor[
         f32,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
@@ -188,7 +188,7 @@ def _run_matmul[
     c_host: TileTensor[
         mut=True,
         f32,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
@@ -222,7 +222,7 @@ def _narrow_n_phase[
 ](
     a_host: TileTensor[
         f32,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],

@@ -140,7 +140,6 @@ class _ConvReplay:
     """One layer's conv replay inputs on one device, as the rollback reads."""
 
     qkv_window: TensorValue | None
-    conv_weight: TensorValue
 
 
 def _conv_replay(capture: GatedDeltaReplay) -> _ConvReplay:
@@ -150,7 +149,6 @@ def _conv_replay(capture: GatedDeltaReplay) -> _ConvReplay:
             if capture.qkv_window is None
             else TensorValue(capture.qkv_window)
         ),
-        conv_weight=TensorValue(capture.conv_weight),
     )
 
 
@@ -515,6 +513,7 @@ class Qwen3_5MTPProposer(TensorAdapter):
             merged_offsets_per_dev=list(batch.merged_offsets_per_dev),
             num_accepted=batch.num_accepted,
             num_draft_tokens=batch.num_draft_tokens,
+            batch_size=batch.batch_size,
             data_parallel_degree=batch.data_parallel_degree,
             data_parallel_splits=batch.dist.data_parallel_splits,
             signal_buffers=list(batch.signal_buffers),

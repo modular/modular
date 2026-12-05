@@ -25,8 +25,8 @@ def test_filter() raises:
     assert_equal(next(f), 1)
     assert_equal(next(f), 3)
     assert_equal(next(f), 5)
-    with assert_raises():
-        _ = f.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = f.__next__()
 
 
 def main() raises:

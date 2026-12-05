@@ -264,8 +264,8 @@ def _mla_prefill_v2_launch[
     # must pass EVERY kernel arg explicitly (defaults are not applied at the
     # launch boundary). The static-grid (non-persistent) path this test
     # drives uses the dangling-pointer / zero defaults.
-    var _work_indptr = ImmPointer[Int32, ImmutAnyOrigin].unsafe_dangling()
-    var _work_info = ImmPointer[Int32, ImmutAnyOrigin].unsafe_dangling()
+    var _work_indptr = ImmPointer[Int32, ImmAnyOrigin].unsafe_dangling()
+    var _work_info = ImmPointer[Int32, ImmAnyOrigin].unsafe_dangling()
     ctx.enqueue_function(
         compiled,
         q,

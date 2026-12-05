@@ -140,9 +140,9 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
 
     # Union uses bitwise copy/move and has no destructor, so all operations
     # are trivial regardless of element types.
-    comptime __del__is_trivial = True
-    comptime __copy_ctor_is_trivial = True
-    comptime __move_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_deinitable = True
+    comptime __unsafe_is_trivially_copyable = True
+    comptime __unsafe_is_trivially_movable = True
 
     # Use pop.union directly for C-compatible memory layout
     comptime _union_type = __mlir_type[

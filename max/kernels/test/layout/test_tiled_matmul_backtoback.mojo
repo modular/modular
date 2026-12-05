@@ -61,7 +61,7 @@ def matmul_naive[
         elt,
         layoutC_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     A: TileTensor[
@@ -69,7 +69,7 @@ def matmul_naive[
         elt,
         layoutA_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     B: TileTensor[
@@ -77,7 +77,7 @@ def matmul_naive[
         elt,
         layoutB_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ):
@@ -235,7 +235,7 @@ def matmul[
         elt,
         layoutC_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     A: TileTensor[
@@ -243,7 +243,7 @@ def matmul[
         elt,
         layoutA_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     B: TileTensor[
@@ -251,7 +251,7 @@ def matmul[
         elt,
         layoutB_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ):
@@ -543,7 +543,7 @@ def vectorize_tile_tensor[
         elt_a,
         layout_a_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     b: TileTensor[
@@ -551,7 +551,7 @@ def vectorize_tile_tensor[
         elt_b,
         layout_b_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     f: Some[
@@ -588,7 +588,7 @@ def copy_to[
         elt_dst,
         layout_dst_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     src: TileTensor[
@@ -596,7 +596,7 @@ def copy_to[
         elt_src,
         layout_src_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ):
@@ -636,7 +636,7 @@ def check_approx_equal[
         elt_dst,
         layout_dst_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     src: TileTensor[
@@ -644,7 +644,7 @@ def check_approx_equal[
         elt_src,
         layout_src_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ) raises:
@@ -692,7 +692,7 @@ def matmulb2b[
         elt,
         layoutD_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     A: TileTensor[
@@ -700,7 +700,7 @@ def matmulb2b[
         elt,
         layoutA_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     B: TileTensor[
@@ -708,7 +708,7 @@ def matmulb2b[
         elt,
         layoutB_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     C: TileTensor[
@@ -716,7 +716,7 @@ def matmulb2b[
         elt,
         layoutC_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ):

@@ -105,7 +105,7 @@ def MOGG_TensorArgContractAttr : MOGGAttr<"TensorArgContract", "tensor_arg"> {
       - `role`         : `input` / `output` / `mutable_input`. An argument is
                          mutable iff its role is not `input`.
       - `fused`        : whether the operand is functor-backed.
-      - `access`       : set of `load` / `store` / `transform` (`none` if
+      - `access`       : set of `load` / `store` / `legacy_compute` (`none` if
                          empty). A non-fused dense argument may carry several
                          (e.g. `load|store`); a fused argument exactly one.
       - `capabilities` : the subset of `access` that required the callable
@@ -173,12 +173,6 @@ def MOGG_KernelFunctionAttr : MOGGAttr<"KernelFunction", "kernel_function"> {
                           for shape-function arguments; `UnitAttr` for
                           non-trait arguments. Empty when no argument is
                           trait-bound.
-
-    `arg_params` drives opaque-parameter inference in MO-to-MOGG: for an
-    `MO::OpaqueType` operand `{S0 = 4, S1 = 8}` and an argument typed
-    `SIMDPair[S0 = P0, S1 = P1]`, the slot dict
-    `{S0 -> ParamDeclRef<P0>, S1 -> ParamDeclRef<P1>}` threads
-    `P0 = 4, P1 = 8` into the call.
   }];
 
   let parameters = (ins

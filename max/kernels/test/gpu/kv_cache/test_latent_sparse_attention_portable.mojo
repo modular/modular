@@ -49,8 +49,8 @@ comptime Collection = PagedKVCacheCollection[
     kv_params,
     _,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 

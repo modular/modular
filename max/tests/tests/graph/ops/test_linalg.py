@@ -290,7 +290,7 @@ def test_layer_norm() -> None:
         ),
     )
 
-    assert "mo.reduce.layer_norm" in str(graph._mlir_op)
+    assert "mo.composite.reduce.layer_norm" in str(graph._mlir_op)
 
 
 def test_matmul_operator_rejects_mixed_dtypes() -> None:

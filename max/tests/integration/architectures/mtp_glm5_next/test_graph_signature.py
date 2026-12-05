@@ -29,9 +29,11 @@ from unittest.mock import Mock
 
 import pytest
 from max import functional as F
+from max import tree
 from max.driver import Accelerator, Buffer, accelerator_api
 from max.dtype import DType
 from max.graph import DeviceRef
+from max.nn._graph_ops import _is_sm10x_gpu
 from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.outputs import ReturnHiddenStates
 from max.nn.quant_config import QuantConfig
@@ -171,6 +173,7 @@ def _config(kv_params: MultiKVCacheParams, mesh: DeviceMesh) -> Glm5NextConfig:
             mlp_layers=all_layers,
             attn_layers=attn_layers,
             compute_dtype=DType.bfloat16,
+            moe_layers=frozenset(range(1, num_layers + 1)),
         ),
         mesh=mesh,
     )
@@ -257,6 +260,14 @@ def _ring() -> str:
     return "kda_verify_ring"
 
 
+def _fold() -> str:
+    """The rollback's fold op: on NVIDIA it reads each layer's conv input
+    copy in place, so the graph stacks none."""
+    if accelerator_api() == "cuda":
+        return "kda_state_fold_layers"
+    return "kda_state_fold"
+
+
 def _prefill_conv() -> str:
     """The draft-free prefill's conv op: on NVIDIA it also writes the bf16 q,
     k and v ``kda_chunk`` takes."""
@@ -265,11 +276,29 @@ def _prefill_conv() -> str:
     return "gated_delta_conv1d_verify_fwd"
 
 
+def test_the_fused_graph_takes_its_inputs_named(fused: str) -> None:
+    """Checks the graph takes one tree that names its inputs by group, as an
+    exported graph-API pairing's does, and that the tree changes no op."""
+    module = _module()
+    call = module.driver_call()
+    named = call.input_tree
+    assert named is not None
+    assert tuple(tree.leaves(named)) == tuple(call.input_types)
+    assert str(module.trace(named, name=_graph_name_for_test())) == fused
+
+
+def test_each_kda_layer_projects_its_gates_in_one_op(fused: str) -> None:
+    """Checks NVIDIA runs each KDA layer's two gate up-projections as one
+    ``kda_gate_up``."""
+    gate_ups = NUM_KDA if accelerator_api() == "cuda" else 0
+    assert _symbol_count(fused, "kda_gate_up") == gate_ups
+
+
 def test_the_verify_records_every_kda_layer_into_the_ring(fused: str) -> None:
     assert _symbol_count(fused, _ring()) == NUM_KDA
     assert _symbol_count(fused, "kda_decode") == 0
     # One launch per device folds every layer.
-    assert _symbol_count(fused, "kda_state_fold") == 1
+    assert _symbol_count(fused, _fold()) == 1
 
 
 @pytest.mark.parametrize("servable", [True, False])
@@ -300,7 +329,7 @@ def test_the_rollback_folds_the_conv_windows_in_the_folds_launch(
     fused: str,
 ) -> None:
     """Checks the rollback holds one fold op and no per-layer conv replay."""
-    assert _symbol_count(fused, "kda_state_fold") == 1
+    assert _symbol_count(fused, _fold()) == 1
     # The forward's conv ops are all the graph holds; a per-layer replay in
     # the roll-forward would add a conv-verify op for every layer. On NVIDIA
     # the forward holds none.
@@ -310,9 +339,12 @@ def test_the_rollback_folds_the_conv_windows_in_the_folds_launch(
 
 def test_every_indexer_seeds_its_tail_twice(fused: str) -> None:
     """Checks each indexer over the window, the draft's included, gets a
-    deferred seed and a replay."""
+    deferred seed and a replay. On SM100 both norm the raw keys themselves."""
     indexers = NUM_SPARSE + 1
-    assert _symbol_count(fused, "attention.mla.kpool.seed_tail") == 2 * indexers
+    plain = _symbol_count(fused, "attention.mla.kpool.seed_tail")
+    normed = _symbol_count(fused, "attention.mla.kpool.seed_tail.knorm")
+    assert plain + normed == 2 * indexers
+    assert normed == (2 * indexers if _is_sm10x_gpu() else 0)
 
 
 def test_the_fused_graph_compiles() -> None:

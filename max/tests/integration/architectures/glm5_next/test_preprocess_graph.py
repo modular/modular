@@ -10,28 +10,32 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Checks the GLM-5.3-Flash image preprocessing graph against MAX serve's.
+"""Checks the GLM-5.3-Flash image and video preprocessing graphs against MAX
+serve's.
 
-A serving engine that runs the exported graph must feed the tower what MAX
-serve does: the processor's patches and the batch processor's rotary
+A serving engine that runs the exported graphs must feed the tower what MAX
+serve does: the processors' patches and the batch processor's rotary
 positions and segment bounds. Every output matches bit for bit, over images
 the token budget leaves alone, scales up to the floor, and shrinks to the
-cap, in every mode Pillow opens.
+cap, in every mode Pillow opens. For video, each temporal patch is one tower
+input, as the tokenizer splits a clip.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 from max import tree
-from max._artifact.vision import Glm5NextSmartResize, VisionMetadata
 from max.driver import CPU, Buffer
 from max.engine import InferenceSession
 from max.nn.legacy.image_preprocess import image_preprocess_input_types
+from max.pipelines.architectures.glm5_next.arch import glm5_next_arch
 from max.pipelines.architectures.glm5_next.vision.geometry import (
     vision_cu_seqlens,
     vision_position_ids,
@@ -41,7 +45,12 @@ from max.pipelines.architectures.glm5_next.vision.image_processor import (
 )
 from max.pipelines.architectures.glm5_next.vision.preprocess import (
     Glm5NextImagePreprocess,
-    glm5_next_vision_metadata,
+)
+from max.pipelines.architectures.glm5_next.vision.preprocess_graph import (
+    Glm5NextVideoPreprocess,
+)
+from max.pipelines.architectures.glm5_next.vision.video_processor import (
+    Glm5NextVideoProcessor,
 )
 from max.pipelines.lib.graph_specs import (
     GraphRole,
@@ -61,6 +70,10 @@ from test_common.vision_preprocess_parity import (
 )
 
 _PROCESSOR = Glm5NextImageProcessor()
+# Every shipped recipe serves 8192 batch input tokens, which cap a temporal
+# patch.
+_MAX_ENTRY_TOKENS = 8192
+_VIDEO = Glm5NextVideoProcessor(max_entry_tokens=_MAX_ENTRY_TOKENS)
 
 
 @pytest.fixture(scope="module")
@@ -128,36 +141,125 @@ def test_image_graph_matches_max_serve(
     check(preprocess, case, tree.leaves(outputs), _served(image))
 
 
-def test_metadata_records_the_processor_budget() -> None:
-    config = SimpleNamespace(
-        vision_config=SimpleNamespace(patch_size=14),
-        image_token_id=154854,
-        image_start_token_id=154830,
-        image_end_token_id=154831,
+def _packed(
+    pixel_values: npt.NDArray[np.float32], grid: tuple[int, int, int]
+) -> list[Buffer]:
+    """What the batch processor feeds the tower for one entry's rows."""
+    grids = np.array([grid])
+    row_offsets = vision_cu_seqlens(grids)
+    longest = np.diff(row_offsets.astype(np.int64)).max()
+    served = [
+        pixel_values,
+        vision_position_ids(grids, _PROCESSOR.merge_size),
+        row_offsets,
+        np.array([longest], np.uint32),
+    ]
+    return [Buffer.from_numpy(np.ascontiguousarray(a)) for a in served]
+
+
+@pytest.fixture(scope="module")
+def preprocess_video(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> CompiledCallable[..., Any]:
+    """The video graph as `max export` builds it, through the registered
+    pipeline model's hook, for a checkpoint with the published processor
+    config."""
+    checkpoint = tmp_path_factory.mktemp("checkpoint")
+    (checkpoint / "processor_config.json").write_text(
+        json.dumps({"video_processor": {"max_image_tokens": 240000, "fps": 2}})
     )
-    metadata = glm5_next_vision_metadata(config, _PROCESSOR)
-    assert isinstance(metadata, VisionMetadata)
-    image = metadata.config["image"]
-    assert isinstance(image, dict)
-    assert image["patch_size"] == 14 and image["merge_size"] == 2
-    assert image["strategy"] == {
-        "rule": Glm5NextSmartResize.rule,
-        "temporal_patch_size": 2,
-        "min_tokens": 16,
-        "max_tokens": 8000,
-        "max_entry_tokens": 0,
-    }
-    assert image["span"] == {
-        "static": {
-            "image_token_id": 154854,
-            "begin_marker": None,
-            "end_marker": None,
-        }
-    }
-    assert image["template_markers"] == {"begin": 154830, "end": 154831}
-    assert metadata.config["video"] is None
+    pipeline_config: Any = SimpleNamespace(
+        model=SimpleNamespace(
+            model_path=str(checkpoint), huggingface_model_revision=None
+        ),
+    )
+    pipeline_model: Any = glm5_next_arch.pipeline_model
+    spec = pipeline_model.vision_preprocess_video_spec_for(
+        pipeline_config, SimpleNamespace(vision_config=object())
+    )
+    assert spec is not None
+    assert spec.name == "glm5_next_vision_preprocess_video"
+    assert isinstance(spec.module, Glm5NextVideoPreprocess)
+    role = GraphRole.VISION_PREPROCESS_VIDEO
+    session = InferenceSession(devices=[CPU()])
+    return compile_and_init_graphs(session, {role: spec})[role]
 
 
-def test_a_text_only_checkpoint_has_no_metadata() -> None:
-    config = SimpleNamespace(vision_config=None)
-    assert glm5_next_vision_metadata(config, _PROCESSOR) is None
+# Frame count, height and width of each synthetic clip.
+_CLIPS: dict[str, tuple[int, int, int]] = {
+    # The content is each frame itself, padded right and below.
+    "pad_only_4f_640x480": (4, 480, 640),
+    # The canvas is the frame: no resize, no pad.
+    "aligned_2f_560x420": (2, 420, 560),
+    # A temporal patch over the entry cap shrinks to fit it.
+    "entry_cap_2f_2600x2600": (2, 2600, 2600),
+    # An odd count fills the last temporal patch with the last frame.
+    "odd_5f_501x333": (5, 333, 501),
+    # Under the token floor, the content grows to its canvas.
+    "upscale_2f_47x61": (2, 61, 47),
+    # The same frames, six of them, reach the floor, so the content does
+    # not grow: the clip's frame count decides, which the image graph's
+    # still could not know.
+    "frame_count_floor_6f_80x60": (6, 60, 80),
+}
+
+
+def _sizes(count: int, height: int, width: int) -> npt.NDArray[np.int64]:
+    """The content size and canvas a serving engine passes for the clip."""
+    canvas = _VIDEO.canvas_size(height, width, count)
+    content = _VIDEO.content_size(height, width, *canvas, count)
+    return np.array([content, canvas], np.int64)
+
+
+def _check_clip(
+    preprocess_video: CompiledCallable[..., Any],
+    case: str,
+    frames: list[Image.Image],
+) -> None:
+    """Checks the graph's run over each temporal patch of the clip against
+    the rows MAX serve's video processor gives that patch."""
+    rgb = [np.asarray(frame.convert("RGB")) for frame in frames]
+    patches, (grid_t, grid_h, grid_w) = _VIDEO.preprocess(rgb)
+    height, width = rgb[0].shape[:2]
+    sizes = Buffer.from_numpy(_sizes(len(rgb), height, width))
+    # The engine decodes frames as RGBA with alpha 255, and fills an odd
+    # clip's last temporal patch with its last frame.
+    rgba = [np.dstack([f, np.full(f.shape[:2], 255, np.uint8)]) for f in rgb]
+    rgba += rgba[-1:] * (len(rgba) % _VIDEO.temporal_patch_size)
+    step = _VIDEO.temporal_patch_size
+    rows = grid_h * grid_w
+    assert len(rgba) == grid_t * step
+    for t in range(grid_t):
+        pixels = Buffer.from_numpy(np.stack(rgba[t * step : (t + 1) * step]))
+        outputs = preprocess_video.execute_raw(pixels, sizes)
+        served = _packed(
+            patches[t * rows : (t + 1) * rows], (1, grid_h, grid_w)
+        )
+        check(preprocess_video, f"{case}[{t}]", outputs, served)
+
+
+@pytest.mark.parametrize("case", sorted(_CLIPS))
+def test_each_temporal_patch_matches_the_served_clip(
+    preprocess_video: CompiledCallable[..., Any], case: str
+) -> None:
+    count, height, width = _CLIPS[case]
+    frames = [scene(height, width, seed=seed) for seed in range(count)]
+    _check_clip(preprocess_video, case, frames)
+
+
+def test_a_chart_clip_matches_the_served_clip(
+    preprocess_video: CompiledCallable[..., Any],
+) -> None:
+    """A clip of charts, downscaled to the entry cap, matches too."""
+    frames = [chart(1800, 2400, seed=seed) for seed in range(4)]
+    _check_clip(preprocess_video, "chart_4f_2400x1800", frames)
+
+
+def test_the_frame_count_moves_the_content_size() -> None:
+    """The case above that pins why the engine passes the content size:
+    the frames' still would grow, the clip's frames do not."""
+    count, height, width = _CLIPS["frame_count_floor_6f_80x60"]
+    canvas = _VIDEO.canvas_size(height, width, count)
+    assert _VIDEO.content_size(height, width, *canvas) != (
+        _VIDEO.content_size(height, width, *canvas, count)
+    )

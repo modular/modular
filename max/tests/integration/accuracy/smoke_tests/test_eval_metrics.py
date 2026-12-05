@@ -70,11 +70,15 @@ def test_generated_tokens(metric: str) -> None:
         assert get_num_tokens_generated("http://engine/metrics") == 15
 
 
-def test_acceptance_reads_the_engines_histogram_totals() -> None:
-    response = Mock(
-        text="max_spec_decode_avg_acceptance_length_sum 12\n"
-        "max_spec_decode_avg_acceptance_length_count 3\n"
-    )
+@pytest.mark.parametrize(
+    "metric",
+    [
+        "max_spec_decode_avg_acceptance_length",
+        "max_spec_decode_avg_acceptance_length_tokens",
+    ],
+)
+def test_acceptance_reads_the_engines_histogram_totals(metric: str) -> None:
+    response = Mock(text=f"{metric}_sum 12\n{metric}_count 3\n")
     with patch("smoke_tests.eval_runner.requests.get", return_value=response):
         assert get_spec_decode_acceptance_totals("http://engine/metrics") == (
             12,

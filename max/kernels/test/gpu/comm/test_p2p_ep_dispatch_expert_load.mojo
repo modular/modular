@@ -229,7 +229,7 @@ def test_expert_load[
         tally_bufs.append(ctx.enqueue_create_buffer[.uint64](n_layers * n_local_experts))
         layer_idx_bufs.append(ctx.enqueue_create_buffer[.int32](1))
 
-        ctx.enqueue_memset(recv_count_bufs[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(recv_count_bufs[i], UInt64.max_finite)
         ctx.enqueue_memset(atomic_counter_bufs[i], Int32(0))
         ctx.enqueue_memset(input_bufs[i], Scalar[input_type](0))
         ctx.enqueue_memset(tally_bufs[i], tally_start)
@@ -257,6 +257,7 @@ def test_expert_load[
         expected[j] = tally_start
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def run_step(
         dev_idx: Int,
     ) raises {
@@ -425,7 +426,7 @@ def test_expert_load[
         for dev_idx in range(n_ranks):
             var ctx = list_of_ctx[dev_idx]
             ctx.enqueue_memset(atomic_counter_bufs[dev_idx], Int32(0))
-            ctx.enqueue_memset(recv_count_bufs[dev_idx], UInt64.MAX_FINITE)
+            ctx.enqueue_memset(recv_count_bufs[dev_idx], UInt64.max_finite)
 
     for dev_idx in range(n_ranks):
         list_of_ctx[dev_idx].synchronize()

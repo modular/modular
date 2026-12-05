@@ -41,8 +41,9 @@ def _apply_flux2_qk_rope(
     """Apply FLUX.2 rotary embeddings to ``query`` and ``key``.
 
     Reuses the legacy ``rope_ragged_with_position_ids`` Mojo kernel.  The
-    experimental tensors are unwrapped to :class:`TensorValue` for the
-    kernel call and rewrapped on the way out.
+    :class:`~max.tensor.Tensor` inputs are unwrapped to
+    :class:`~max.graph.TensorValue` for the kernel call and rewrapped on the
+    way out.
 
     Args:
         query: Query tensor of shape ``[B, S, H, D]``.

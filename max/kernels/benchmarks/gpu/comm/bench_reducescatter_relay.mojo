@@ -209,7 +209,7 @@ def main() raises:
         list_of_ctx[gpu_idx].synchronize()
 
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var in_ptrs = List[PtrType](capacity=WORLD)
     var out_ptrs = List[PtrType](capacity=WORLD)
     var res_ptrs = List[SrcPtrType](capacity=WORLD)
@@ -223,17 +223,19 @@ def main() raises:
         )
 
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(max_input)), ImmutAnyOrigin
+        dtype, type_of(row_major(max_input)), ImmAnyOrigin
     ]
     comptime OutTileType = TileTensor[
         dtype, type_of(row_major(max_part)), MutAnyOrigin
     ]
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def in_tile(rank: Int, numel: Int) {imm} -> InTileType:
         return TileTensor(in_ptrs[rank], row_major(numel)).as_imm()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def out_tile(rank: Int, numel: Int) {imm} -> OutTileType:
         return TileTensor(out_ptrs[rank], row_major(numel))
 
@@ -248,6 +250,7 @@ def main() raises:
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_baseline(
         rank: Int,
         ctx: DeviceContext[],
@@ -299,6 +302,7 @@ def main() raises:
             )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_relay(
         rank: Int,
         ctx: DeviceContext[],

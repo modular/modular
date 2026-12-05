@@ -163,7 +163,9 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             note: Optional additional note to print.
         """
 
-        comptime note_text = String(" Note: ", note.or_else(""))
+        comptime note_text = note.map(
+            lambda (n: String) -> String: String(t" Note: {n}")
+        ).or_else("")
         comptime msg = "Current compilation target does not support"
         comptime op_text = String(
             " operation: ", operation.value(), "."
@@ -332,21 +334,21 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     # ===----------------------------------------------------------------------=== #
 
     comptime _first_conforming_plugin[
-        Trait: type_of(AnyType), *, default: Trait
+        Trait: type_of(AnyType), *, Default: Trait
     ] = TargetPluginSelector[
         Self(),
-        default,
+        Default,
     ].selected
     """The first conforming plugin implementing `Trait` set on this target, or
-    `default` if no such plugin is set.
+    `Default` if no such plugin is set.
 
     Parameters:
         Trait: The plugin trait to look for.
-        default: The default implementation of `Trait` to use if no conforming plugin is set.
+        Default: The default implementation of `Trait` to use if no conforming plugin is set.
     """
 
     comptime _std_plugin: StdPlugin = Self._first_conforming_plugin[
-        StdPlugin, default=_default_std_plugin[Self()]
+        StdPlugin, Default=_default_std_plugin[Self()]
     ]
     """The stdlib plugin selected for this target, before specialization.
 
@@ -744,9 +746,9 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             True if the target is an accelerator and False otherwise.
         """
         comptime match Self.stdlib_plugin.device_kind:
-            case .cpu:
+            case .cpu():
                 return False
-            case .gpu:
+            case .gpu():
                 return True
             case .other(_, accelerates):
                 return accelerates
@@ -763,9 +765,9 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             True if the target is a GPU and False otherwise.
         """
         comptime match Self.stdlib_plugin.device_kind:
-            case .cpu:
+            case .cpu():
                 return False
-            case .gpu:
+            case .gpu():
                 return True
             case .other(_, _):
                 return False
@@ -869,14 +871,6 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         return self._is_nvidia_gpu_any[_SM_100X_ARCHS]()
 
     @inline(.nodebug)
-    def _is_sm_101x(self) -> Bool:
-        return self._is_nvidia_gpu_any[_SM_101X_ARCHS]()
-
-    @inline(.nodebug)
-    def _is_sm_103x(self) -> Bool:
-        return self._is_nvidia_gpu_any[_SM_103X_ARCHS]()
-
-    @inline(.nodebug)
     def _is_sm_110x(self) -> Bool:
         return self._is_nvidia_gpu_any[_SM_110X_ARCHS]()
 
@@ -902,12 +896,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @inline(.nodebug)
     def _is_sm_100x_or_newer(self) -> Bool:
-        return (
-            self._has_blackwell_tcgen05()
-            or self._is_sm_100x()
-            or self._is_sm_103x()
-            or self._is_sm_110x_or_newer()
-        )
+        return self._has_blackwell_tcgen05() or self._is_sm_110x_or_newer()
 
     @inline(.nodebug)
     def _is_sm_110x_or_newer(self) -> Bool:
@@ -973,7 +962,7 @@ def platform_map[
     comptime target_value = macos if CompilationTarget.is_macos() else (
         linux if CompilationTarget.is_linux() else None
     )
-    comptime if case .Some(value) = target_value:
+    comptime if case .some(value) = target_value:
         return materialize[value]()
     else:
         CompilationTarget.unsupported_target_error[operation=operation]()
@@ -1022,24 +1011,6 @@ def _accelerator_arch() -> StaticString:
     )
 
 
-@inline(.nodebug)
-@deprecated("use CompilationTarget.is_triple instead")
-def is_triple[
-    name: StringLiteral, target: CompilationTarget = CompilationTarget.current()
-]() -> Bool:
-    """Returns True if the target triple of the compiler matches the input and
-    False otherwise.
-
-    Parameters:
-      name: The name of the triple value.
-      target: The triple value to be checked against.
-
-    Returns:
-        True if the triple matches and False otherwise.
-    """
-    return target.is_triple[name]()
-
-
 comptime _SM_80X_ARCHS: List[StaticString] = ["sm_80", "sm_86", "sm_89"]
 comptime _SM_90X_ARCHS: List[StaticString] = ["sm_90", "sm_90a"]
 comptime _SM_100X_ARCHS: List[StaticString] = ["sm_100", "sm_100a"]
@@ -1061,11 +1032,6 @@ def _is_sm_100x() -> Bool:
 
 
 @inline(.nodebug)
-def _is_sm_110x() -> Bool:
-    return CompilationTarget.current()._is_sm_110x()
-
-
-@inline(.nodebug)
 def _is_sm_9x_or_newer() -> Bool:
     return CompilationTarget.current()._is_sm_9x_or_newer()
 
@@ -1073,11 +1039,6 @@ def _is_sm_9x_or_newer() -> Bool:
 @inline(.nodebug)
 def _is_sm_100x_or_newer() -> Bool:
     return CompilationTarget.current()._is_sm_100x_or_newer()
-
-
-@inline(.nodebug)
-def _is_sm_120x_or_newer() -> Bool:
-    return CompilationTarget.current()._is_sm_120x_or_newer()
 
 
 @inline(.nodebug)
@@ -1379,38 +1340,6 @@ def _is_amd_cdna() -> Bool:
     )
 
 
-@deprecated("Use `Endian.native() == .little` instead.")
-@inline(.nodebug)
-def is_little_endian[
-    target: CompilationTarget = CompilationTarget.current()
-]() -> Bool:
-    """Returns True if the target's endianness is little and False otherwise.
-
-    Parameters:
-        target: The target architecture.
-
-    Returns:
-        True if the target is little endian and False otherwise.
-    """
-    return Endian.native[target]() == .little
-
-
-@deprecated("Use `Endian.native() == .big` instead.")
-@inline(.nodebug)
-def is_big_endian[
-    target: CompilationTarget = CompilationTarget.current()
-]() -> Bool:
-    """Returns True if the target's endianness is big and False otherwise.
-
-    Parameters:
-        target: The target architecture.
-
-    Returns:
-        True if the target is big endian and False otherwise.
-    """
-    return Endian.native[target]() == .big
-
-
 struct Endian(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     """A byte order: the order in which a multi-byte value's bytes are stored.
 
@@ -1574,16 +1503,16 @@ def stdlib_plugin[target: _TargetType = _current_target()]() -> StaticString:
 
 @inline(.nodebug)
 def size_of[
-    type: AnyType, target: CompilationTarget = CompilationTarget.current()
+    T: AnyType, target: CompilationTarget = CompilationTarget.current()
 ]() -> Int:
     """Returns the size of (in bytes) of the type.
 
     The size includes any padding required by the type's alignment, so it is
-    always a multiple of `align_of[type]()` and always matches the stride
+    always a multiple of `align_of[T]()` and always matches the stride
     between adjacent elements of an array of the type.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
@@ -1607,7 +1536,7 @@ def size_of[
     """
     comptime mlir_type = __mlir_attr[
         `#kgen.param.expr<rebind, #kgen.type<!kgen.param<`,
-        type,
+        T,
         `>> : `,
         AnyType,
         `> : !kgen.type`,
@@ -1649,12 +1578,12 @@ def size_of[
 
 @always_inline("builtin")
 def align_of[
-    type: AnyType, target: CompilationTarget = CompilationTarget.current()
+    T: AnyType, target: CompilationTarget = CompilationTarget.current()
 ]() -> Int:
     """Returns the align of (in bytes) of the type.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
@@ -1662,7 +1591,7 @@ def align_of[
     """
     comptime mlir_type = __mlir_attr[
         `#kgen.param.expr<rebind, #kgen.type<!kgen.param<`,
-        type,
+        T,
         `>> : `,
         AnyType,
         `> : !kgen.type`,
@@ -1704,20 +1633,20 @@ def align_of[
 
 @inline(.nodebug)
 def bit_width_of[
-    type: RegisterPassable,
+    T: RegisterPassable,
     target: CompilationTarget = CompilationTarget.current(),
 ]() -> Int:
     """Returns the size of (in bits) of the type.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
         The size of the type in bits.
     """
     comptime CHAR_BIT = 8
-    return CHAR_BIT * size_of[type, target=target]()
+    return CHAR_BIT * size_of[T, target=target]()
 
 
 @inline(.nodebug)
@@ -1738,19 +1667,19 @@ def bit_width_of[
 
 @inline(.nodebug)
 def simd_width_of[
-    type: RegisterPassable,
+    T: RegisterPassable,
     target: CompilationTarget = CompilationTarget.current(),
 ]() -> Int:
     """Returns the vector size of the type on the host system.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
         The vector size of the type on the host system.
     """
-    return simd_bit_width[target]() // bit_width_of[type, target]()
+    return simd_bit_width[target]() // bit_width_of[T, target]()
 
 
 @inline(.nodebug)
@@ -1839,7 +1768,7 @@ def _macos_version() raises -> Tuple[Int, Int, Int]:
     var minor = 0
     var patch = 0
 
-    if case .Some(dot) = osver.find("."):
+    if case .some(dot) = osver.find("."):
         major = Int(osver[byte=:dot])
         # TODO(MOCO-4373): split into two statements so the interior-origin
         # slice of `osver` is copied into a new String before `osver` is
@@ -1848,12 +1777,12 @@ def _macos_version() raises -> Tuple[Int, Int, Int]:
         var rest_major = String(osver[byte = dot + 1 :])
         osver = rest_major^
 
-    if case .Some(dot) = osver.find("."):
+    if case .some(dot) = osver.find("."):
         minor = Int(osver[byte=:dot])
         var rest_minor = String(osver[byte = dot + 1 :])
         osver = rest_minor^
 
-    if case .Some(dot) = osver.find("."):
+    if case .some(dot) = osver.find("."):
         patch = Int(osver[byte=:dot])
 
     return (major, minor, patch)

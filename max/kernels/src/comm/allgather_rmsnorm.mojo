@@ -105,7 +105,7 @@ def _allgather_rmsnorm_kernel[
     gather_cols: Bool = False,
     round_offset_gamma: Bool = False,
 ](
-    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin], ngpus],
+    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus],
     in_lengths: StaticTuple[Int32, ngpus],
     gamma: TileTensor[in_dtype, GammaLayoutType, origin],
     normed_out: TileTensor[mut=True, in_dtype, NormedLayoutType, normed_origin],
@@ -263,7 +263,7 @@ def _allgather_rmsnorm_launch[
 ](
     rows: Int,
     cols: Int,
-    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin], ngpus],
+    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus],
     in_lengths: StaticTuple[Int, ngpus],
     normed_out: TileTensor[mut=True, in_dtype, ...],
     sum_out: TileTensor[mut=True, in_dtype, ...],
@@ -431,6 +431,7 @@ def allgather_rmsnorm[
     )
 
 
+@__allow_legacy_any_origin_fields
 def _allgather_rmsnorm_impl[
     in_dtype: DType,
     ngpus: Int,
@@ -563,7 +564,7 @@ def _allgather_rmsnorm_impl[
     var shard_cols = Int(input_buffers[group_start].dim[last_dim_idx]())
     var cols = shard_cols * group_size if gather_cols else shard_cols
 
-    comptime PtrType = ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]
+    comptime PtrType = ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
     var src_ptrs = Array[_, group_size](
         fill_with=lambda (i: Int) -> PtrType: input_buffers[group_start + i]
         ._storage.as_imm()
@@ -1044,11 +1045,11 @@ def _allgather_gated_residual_rmsnorm_kernel[
     threads_per_block: Int,
     scale_branch: Bool,
 ](
-    src_ptrs: Array[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
-    residual: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
-    post_weight: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
-    gate: ImmPointer[Scalar[gate_dtype], ImmutAnyOrigin],
-    norm_weight: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptrs: Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus],
+    residual: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    post_weight: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    gate: ImmPointer[Scalar[gate_dtype], ImmAnyOrigin],
+    norm_weight: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     stream_out: MutPointer[Scalar[dtype], MutAnyOrigin],
     normed_out: MutPointer[Scalar[dtype], MutAnyOrigin],
     rows_dev: Int32,
@@ -1268,7 +1269,7 @@ def allgather_gated_residual_rmsnorm[
     if rows == 0:
         return
 
-    comptime PtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime PtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var src_ptrs = Array[_, ngpus](
         fill_with=lambda (i: Int) -> PtrType: input_buffers[i]
         ._storage.as_imm()

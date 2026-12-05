@@ -54,10 +54,10 @@ def _bmm0_bs[
     p_type: DType,
 ](
     p_ptr: MutPointer[Scalar[p_type], MutAnyOrigin],
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k_cache: cache_t,
-    q_input_row_offsets: TileTensor[.uint32, QLayoutType, ImmutAnyOrigin],
-    kv_input_row_offsets: TileTensor[.uint32, KVLayoutType, ImmutAnyOrigin],
+    q_input_row_offsets: TileTensor[.uint32, QLayoutType, ImmAnyOrigin],
+    kv_input_row_offsets: TileTensor[.uint32, KVLayoutType, ImmAnyOrigin],
     scale: Float32,
     batch_size: Int32,
     q_max_seq_len: Int32,
@@ -127,6 +127,7 @@ def _bmm0_bs[
                 batch, x, kv_head, 0
             )
 
+            @__allow_legacy_any_origin_fields
             def accum_fn[
                 width: Int
             ](offset: Int) {q, y, _num_heads, _depth, k_ptr, mut}:
@@ -171,10 +172,10 @@ def _bmm1_bs[
     output_type: DType,
 ](
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
-    p_ptr: ImmPointer[Scalar[p_type], ImmutAnyOrigin],
+    p_ptr: ImmPointer[Scalar[p_type], ImmAnyOrigin],
     v_cache: cache_t,
-    q_input_row_offsets: TileTensor[.uint32, QLayoutType, ImmutAnyOrigin],
-    kv_input_row_offsets: TileTensor[.uint32, KVLayoutType, ImmutAnyOrigin],
+    q_input_row_offsets: TileTensor[.uint32, QLayoutType, ImmAnyOrigin],
+    kv_input_row_offsets: TileTensor[.uint32, KVLayoutType, ImmAnyOrigin],
     q_max_seq_len: Int32,
     kv_max_seq_len: Int32,
     max_cache_size: Int32,
@@ -253,8 +254,8 @@ def mha_cross_gpu_naive[
     //,
     rank: Int,
 ](
-    output: TileTensor[address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     q_input_row_offsets: TileTensor[mut=False, .uint32, ...],
     q_max_seq_len: Int,
     k: cache_t,
@@ -386,16 +387,20 @@ def mha_cross_gpu_naive[
         attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
+    # FIXME: Softmax reads and writes this buffer in place, but origin tracking
+    # cannot express that each row is read before it is written.
+    var p_buffer_untracked = p_buffer.unsafe_origin_cast[MutUntrackedOrigin]()
+
     def input_fn_device[
         _simd_width: Int
-    ](coords: Coord) {var p_buffer} -> SIMD[p_type, _simd_width]:
-        comptime assert p_buffer.flat_rank >= coords.flat_rank
-        return p_buffer.load[width=_simd_width](coords)
+    ](coords: Coord) {var p_buffer_untracked} -> SIMD[p_type, _simd_width]:
+        comptime assert p_buffer_untracked.flat_rank >= coords.flat_rank
+        return p_buffer_untracked.load[width=_simd_width](coords)
 
     _softmax_gpu[p_type, 1](
         input_fn_device,
         Coord(batch_size * num_heads, q_max_seq_len, num_keys),
-        p_buffer,
+        p_buffer_untracked,
         2,
         ctx,
     )

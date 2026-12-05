@@ -32,9 +32,11 @@ class LocalBenchmarkDataset(BenchmarkDataset):
 
     def fetch(self) -> None:
         """Checks that the configured local dataset path exists."""
-        # For local mode, dataset_path should already be set and validated
         if self.dataset_path is None:
-            raise ValueError("For LOCAL mode, dataset_path must be provided")
+            raise ValueError(
+                f"Dataset {self.dataset_name!r} reads a local file;"
+                " pass --dataset-path"
+            )
         if not os.path.exists(self.dataset_path):
             raise ValueError(
                 f"Local dataset path {self.dataset_path} does not exist"

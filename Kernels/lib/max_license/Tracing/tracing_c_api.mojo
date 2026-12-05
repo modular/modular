@@ -60,7 +60,7 @@ def create_trace(
 
 @export
 def destroy_trace(trace: TracePointer) abi("C"):
-    if case .Some(trace) = trace:
+    if case .some(trace) = trace:
         _ = OwnedPointer[OpTrace](
             unsafe_from_opaque_pointer=trace.unsafe_origin_cast[
                 UntrackedOrigin[mut=True]

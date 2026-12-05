@@ -28,7 +28,7 @@ def copy_kernel[
     output_origin: MutOrigin,
 ](output: MutPointer[Scalar[dst_dtype], output_origin],):
     comptime P = M // 8
-    var local = stack_allocation[src_dtype, address_space=.LOCAL](
+    var local = stack_allocation[src_dtype, address_space=.local](
         row_major[P, 4]()
     )
     comptime for row in range(P):
@@ -39,7 +39,7 @@ def copy_kernel[
                 )
                 / 8
             )
-    var shared = stack_allocation[dst_dtype, address_space=.SHARED](
+    var shared = stack_allocation[dst_dtype, address_space=.shared](
         row_major[M, 16]()
     )
     var fragment = local.vectorize[1, 2]().transpose()

@@ -654,8 +654,8 @@ def test_replace_static_element_stays_comptime() raises:
     var idx = c.replace[2](Int64(64))
 
     # The untouched leading dims are still compile-time values.
-    comptime assert type_of(idx).element_types[0] == ComptimeInt[8]
-    comptime assert type_of(idx).element_types[1] == ComptimeInt[16]
+    comptime assert type_of(idx).Ts[0] == ComptimeInt[8]
+    comptime assert type_of(idx).Ts[1] == ComptimeInt[16]
     assert_equal(Int(idx[2]), 64)
 
 
@@ -783,7 +783,7 @@ def test_replace_dynamic_preserves_the_coord_type() raises:
     # Unlike `replace`, which yields a `Coord` of a different type, this
     # mutates in place and leaves the type -- and so the static dim -- alone.
     comptime assert type_of(c) == Before
-    comptime assert type_of(c).element_types[0] == ComptimeInt[3]
+    comptime assert type_of(c).Ts[0] == ComptimeInt[3]
     comptime assert size_of[type_of(c)]() == size_of[Int64]()
     assert_equal(Int(c[0]), 3)
     assert_equal(Int(c[1]), 7)
@@ -796,8 +796,8 @@ def test_replace_dynamic_takes_the_element_dtype() raises:
     c.replace_dynamic[0](Int32(5))
     c.replace_dynamic[1](Int64(6))
 
-    comptime assert type_of(c).element_types[0] == Int32
-    comptime assert type_of(c).element_types[1] == Int64
+    comptime assert type_of(c).Ts[0] == Int32
+    comptime assert type_of(c).Ts[1] == Int64
     assert_equal(Int(c[0]), 5)
     assert_equal(Int(c[1]), 6)
 
@@ -848,11 +848,11 @@ def test_replace_dynamic_across_integral_dtypes() raises:
     c.replace_dynamic[3](UInt64(8))
     c.replace_dynamic[4](Int64(9))
 
-    comptime assert type_of(c).element_types[0] == Int16
-    comptime assert type_of(c).element_types[1] == UInt32
-    comptime assert type_of(c).element_types[2] == UInt
-    comptime assert type_of(c).element_types[3] == UInt64
-    comptime assert type_of(c).element_types[4] == Int64
+    comptime assert type_of(c).Ts[0] == Int16
+    comptime assert type_of(c).Ts[1] == UInt32
+    comptime assert type_of(c).Ts[2] == UInt
+    comptime assert type_of(c).Ts[3] == UInt64
+    comptime assert type_of(c).Ts[4] == Int64
     assert_equal(Int(c[0]), 5)
     assert_equal(Int(c[1]), 6)
     assert_equal(Int(c[2]), 7)

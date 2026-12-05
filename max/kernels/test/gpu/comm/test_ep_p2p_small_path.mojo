@@ -148,7 +148,7 @@ struct Rank:
         )
         ctx.enqueue_memset(self.d_recv, UInt8(0))
         self.d_count = ctx.enqueue_create_buffer[DType.uint64](n_experts)
-        ctx.enqueue_memset(self.d_count, UInt64.MAX_FINITE)
+        ctx.enqueue_memset(self.d_count, UInt64.max_finite)
         self.c_send = ctx.enqueue_create_buffer[DType.uint8](
             MAX_RECV * HIDDEN * 2
         )
@@ -157,7 +157,7 @@ struct Rank:
         )
         ctx.enqueue_memset(self.c_recv, UInt8(0))
         self.c_count = ctx.enqueue_create_buffer[DType.uint64](n_experts)
-        ctx.enqueue_memset(self.c_count, UInt64.MAX_FINITE)
+        ctx.enqueue_memset(self.c_count, UInt64.max_finite)
         self.load = ctx.enqueue_create_buffer[DType.uint64](N_LOCAL)
         ctx.enqueue_memset(self.load, UInt64(0))
         self.layer = ctx.enqueue_create_buffer[DType.int32](1)
@@ -631,6 +631,7 @@ def time_path[
 
     var times = List[Int](length=world, fill=0)
 
+    @__allow_legacy_any_origin_fields
     def per_rank(r: Int) raises {mut times, imm}:
         var ctx = ctxs[r]
         for _ in range(20):

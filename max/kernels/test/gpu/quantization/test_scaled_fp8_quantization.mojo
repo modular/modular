@@ -171,7 +171,7 @@ def test_dynamic_scaled_fp8_quant[
 
     scale_factor = (
         min(max_scale, 1200.0)
-        / Scalar[out_dtype].MAX_FINITE.cast[scales_dtype]()
+        / Scalar[out_dtype].max_finite.cast[scales_dtype]()
     )
     var scale_factor_recip = 1.0 / scale_factor.cast[accum_dtype]()
 
@@ -275,13 +275,13 @@ def test_dynamic_fp8_quant[
             comptime if scales_dtype == .float8_e8m0fnu:
                 scale_factor = max(
                     group_max.cast[accum_dtype]()
-                    / Scalar[out_dtype].MAX_FINITE.cast[accum_dtype](),
+                    / Scalar[out_dtype].max_finite.cast[accum_dtype](),
                     Scalar[accum_dtype](1e-10),
                 ).cast[scales_dtype]()
             else:
                 scale_factor = (
                     min(group_max.cast[scales_dtype](), 1200.0)
-                    / Scalar[out_dtype].MAX_FINITE.cast[scales_dtype]()
+                    / Scalar[out_dtype].max_finite.cast[scales_dtype]()
                 )
             var scale_factor_recip = 1.0 / scale_factor.cast[accum_dtype]()
 
@@ -425,7 +425,7 @@ def test_dynamic_fp8_quant_amax_floor[
 
             var floored_max = max(group_max, amax_floor.cast[accum_dtype]())
             var scale_factor = max(
-                floored_max / Scalar[out_dtype].MAX_FINITE.cast[accum_dtype](),
+                floored_max / Scalar[out_dtype].max_finite.cast[accum_dtype](),
                 Scalar[accum_dtype](1e-10),
             ).cast[scales_dtype]()
             var scale_factor_recip = 1.0 / scale_factor.cast[accum_dtype]()
@@ -639,7 +639,7 @@ def test_batched_dynamic_fp8_quant[
 
                 var scale_factor = (
                     min(group_max, 1200.0)
-                    / Scalar[out_dtype].MAX_FINITE.cast[in_dtype]()
+                    / Scalar[out_dtype].max_finite.cast[in_dtype]()
                 )
                 var scale_factor_recip = 1.0 / scale_factor.cast[accum_dtype]()
 
@@ -1057,6 +1057,26 @@ def main() raises:
             DType.bfloat16,
             48,
         ](ctx, Int(300), Idx[192], live_rows=111)
+        # Past that cap on a 148-SM part, so its blocks grid-stride too.
+        test_dynamic_fp8_quant_row_bounded[
+            DType.float8_e4m3fn,
+            DType.bfloat16,
+            DType.bfloat16,
+            48,
+        ](ctx, Int(2400), Idx[192], live_rows=2371)
+
+        # An MoE down-projection input at decode: 16 groups of 128 columns,
+        # float32 scales, in a receive buffer taller than the grid-row cap.
+        # The live counts are none, one row, a prime count, a full decode
+        # step's 1536 routed rows on one rank, and a prime count past the
+        # cap, so some blocks run a second row tile.
+        for live_rows in [0, 1, 383, 1536, 1787]:
+            test_dynamic_fp8_quant_row_bounded[
+                DType.float8_e4m3fn,
+                DType.bfloat16,
+                DType.float32,
+                128,
+            ](ctx, Int(1790), Idx[2048], live_rows=live_rows)
         test_dynamic_fp8_quant[
             DType.float8_e4m3fn,
             DType.bfloat16,

@@ -67,6 +67,10 @@ void offsetRuntimeSlot(Operation *op, uint64_t slotOffset) {
 struct MGPCallGraphNode
     : public KGEN::SCCNode<MGPCallGraphNode, ModelOp, CallOp> {
   using SCCNode::SCCNode;
+  MGPCallGraphNode(MGPCallGraphNode &&other)
+      : SCCNode(std::move(other)), visited(other.visited),
+        contextCreateOp(other.contextCreateOp),
+        numTimesInlined(other.numTimesInlined.load()) {}
 
   LogicalResult inlineSubgraph(SCCNode::EdgeT call,
                                uint64_t &modelSlotUsage) const;
@@ -74,10 +78,9 @@ struct MGPCallGraphNode
   bool visited = false;
 
   ContextCreateOp contextCreateOp;
-  uint64_t slotsUsed = 0;
 
   /// Nonzero if the node was inlined and may be deleted afterwards.
-  uint64_t numTimesInlined = 0;
+  std::atomic<uint64_t> numTimesInlined = 0;
 };
 
 LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
@@ -96,8 +99,6 @@ LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
   ContextCreateOp parentContextCreateOp = parentModelOp.getInitContext();
 
   ContextCreateOp subgraphContextCreateOp = subgraph.getInitContext();
-
-  uint64_t subgraphSlotsUsed = edge.node->slotsUsed;
 
   uint64_t slotOffset = modelSlotUsage;
 
@@ -140,14 +141,14 @@ LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
       continue;
 
     // The parent's init terminator waits on the subgraph's init chain.
-    if (isa<MEF::OutputOp>(subOp)) {
+    if (isa<MLRT::MEF::OutputOp>(subOp)) {
       Value subgraphOutputChain = initMap.lookup(subOp->getOperand(0));
       assert(subgraphOutputChain &&
              "Subgraph init block is missing an output chain");
 
       OpOperand &parentOutputChain =
           parentInit->getTerminator()->getOpOperand(0);
-      auto newInit = GRT::ChainCreateOp::create(
+      auto newInit = MLRT::GRT::ChainCreateOp::create(
           initBuilder, parentInit->getTerminator()->getLoc(),
           ValueRange{parentOutputChain.get(), subgraphOutputChain});
 
@@ -190,7 +191,8 @@ LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
     offsetRuntimeSlot(clonedOp, slotOffset);
   }
 
-  auto subgraphTerminator = cast<MEF::OutputOp>(subgraphExec->getTerminator());
+  auto subgraphTerminator =
+      cast<MLRT::MEF::OutputOp>(subgraphExec->getTerminator());
 
   auto newResults =
       llvm::map_range(subgraphTerminator.getOperands(),
@@ -198,7 +200,7 @@ LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
 
   callOp.replaceAllUsesWith(newResults);
 
-  modelSlotUsage += subgraphSlotsUsed;
+  modelSlotUsage += subgraphContextCreateOp.getNumSlots();
   callOp.erase();
   return success();
 }
@@ -239,8 +241,6 @@ bool MGPCallGraph::doAnalysis(MGPCallGraphNode *node) {
     if (!node->contextCreateOp) {
       node->func.emitError("unable to find context");
       ++numErrors;
-    } else {
-      node->slotsUsed = node->contextCreateOp.getNumSlots();
     }
   }
 
@@ -252,7 +252,8 @@ void MGPCallGraph::doRewrite(const MGPCallGraphNode *node) {
   if (numErrors > 0)
     return;
 
-  uint64_t modelSlotsUsage = node->slotsUsed;
+  ContextCreateOp op = node->contextCreateOp;
+  uint64_t modelSlotsUsage = op.getNumSlots();
   for (EdgeT edge : node->callsites) {
     if (failed(node->inlineSubgraph(edge, modelSlotsUsage))) {
       edge.call->emitError("unable to inline model call operation");
@@ -263,7 +264,6 @@ void MGPCallGraph::doRewrite(const MGPCallGraphNode *node) {
     edge.node->numTimesInlined++;
   }
 
-  ContextCreateOp op = node->contextCreateOp;
   op.setNumSlots(modelSlotsUsage);
 }
 

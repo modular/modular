@@ -341,12 +341,8 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
     # _KV_ROW_STRIDE_MLA + CACHE_DEPTH` bytes, comfortably under the
     # 32-bit `num_records` cap.
     comptime _KFullPerTileLayoutT = Layout[
-        Coord[
-            ComptimeInt[Self.KV_BLOCK], ComptimeInt[Self.CACHE_DEPTH]
-        ].element_types,
-        Coord[
-            ComptimeInt[Self._KV_ROW_STRIDE_MLA], ComptimeInt[1]
-        ].element_types,
+        Coord[ComptimeInt[Self.KV_BLOCK], ComptimeInt[Self.CACHE_DEPTH]].Ts,
+        Coord[ComptimeInt[Self._KV_ROW_STRIDE_MLA], ComptimeInt[1]].Ts,
     ]
 
     # V tile: (KV_BLOCK, DEPTH) with latent-cache row stride. V lives
@@ -354,12 +350,8 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
     # is reinterpreted as V at the consumer (PV matmul). The MHAOperand
     # passed for V should anchor at `head_dim_idx=0`.
     comptime _VPerTileLayoutT = Layout[
-        Coord[
-            ComptimeInt[Self.KV_BLOCK], ComptimeInt[Self.DEPTH]
-        ].element_types,
-        Coord[
-            ComptimeInt[Self._KV_ROW_STRIDE_MLA], ComptimeInt[1]
-        ].element_types,
+        Coord[ComptimeInt[Self.KV_BLOCK], ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self._KV_ROW_STRIDE_MLA], ComptimeInt[1]].Ts,
     ]
 
     # ---- K SMEM slot byte geometry ---------------------------------
@@ -430,7 +422,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
         kv_head_idx: UInt32,
         t: Int,
     ) -> TileTensor[
-        Self.config.dtype, Self._KFullPerTileLayoutT, ImmutAnyOrigin
+        Self.config.dtype, Self._KFullPerTileLayoutT, ImmAnyOrigin
     ]:
         """Builds a single per-tile gmem TileTensor spanning the full
         CACHE_DEPTH columns at `head_dim_idx=0`.
@@ -454,7 +446,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
         ), "MlaPrefillV2Core: k op dtype must equal `config.dtype`"
         return rebind[
             TileTensor[
-                Self.config.dtype, Self._KFullPerTileLayoutT, ImmutAnyOrigin
+                Self.config.dtype, Self._KFullPerTileLayoutT, ImmAnyOrigin
             ]
         ](
             k_op.block_paged_tile[Self.KV_BLOCK](
@@ -480,7 +472,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
         kv_head_idx: UInt32,
         t: Int,
     ) -> TileTensor[
-        Self.config.dtype, Self._VPerTileLayoutT, ImmutAnyOrigin
+        Self.config.dtype, Self._VPerTileLayoutT, ImmAnyOrigin
     ]:
         """Builds the per-tile V gmem TileTensor. V at MLA is the nope
         segment of the latent cache row (columns `[0, D_NOPE)`): same
@@ -492,7 +484,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             v_t.dtype == Self.config.dtype
         ), "MlaPrefillV2Core: V dtype must equal `config.dtype`"
         return rebind[
-            TileTensor[Self.config.dtype, Self._VPerTileLayoutT, ImmutAnyOrigin]
+            TileTensor[Self.config.dtype, Self._VPerTileLayoutT, ImmAnyOrigin]
         ](
             v_op.block_paged_tile[Self.KV_BLOCK](
                 batch_idx,
@@ -514,17 +506,15 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
 
     # ---- Per-tile layout types for Q (d_qk wide) --------------------
     comptime _QPerHeadLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.D_QK]].element_types,
-        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].element_types,
+        Coord[Int32, ComptimeInt[Self.D_QK]].Ts,
+        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].Ts,
     ]
 
     # Per-(batch, head) 2D layout for the output. O is at d_pv (same as
     # the MHA path) because V is not RoPE'd.
     comptime _OPerHeadLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.DEPTH]].element_types,
-        Coord[
-            ComptimeInt[Self.NUM_HEADS * Self.DEPTH], ComptimeInt[1]
-        ].element_types,
+        Coord[Int32, ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self.NUM_HEADS * Self.DEPTH], ComptimeInt[1]].Ts,
     ]
 
     # Layout type aliases on the `_MmaOp` (`MhaMmaOp`) member — used as
@@ -933,7 +923,7 @@ struct _MlaKDmaPair[
 
     @__allow_legacy_any_origin_fields
     var k_full_gmem_tile: TileTensor[
-        Self.config.dtype, Self._P._KFullPerTileLayoutT, ImmutAnyOrigin
+        Self.config.dtype, Self._P._KFullPerTileLayoutT, ImmAnyOrigin
     ]
     """Full `(KV_BLOCK, CACHE_DEPTH)` gmem tile anchored at
     head_dim_idx=0. Holds the per-tile ptr + layout consumed by

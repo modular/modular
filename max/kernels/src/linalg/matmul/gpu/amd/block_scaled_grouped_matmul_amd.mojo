@@ -242,35 +242,35 @@ struct PreShuffledBGroupedGEMM[
         c_tensor: TileTensor[
             mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=CEngine
         ],
-        a_tensor: TileTensor[.uint8, LayoutA, ImmutAnyOrigin, Engine=AEngine],
+        a_tensor: TileTensor[.uint8, LayoutA, ImmAnyOrigin, Engine=AEngine],
         b_pre_tensor: TileTensor[
-            .uint8, LayoutBPre, ImmutAnyOrigin, Engine=BPreEngine
+            .uint8, LayoutBPre, ImmAnyOrigin, Engine=BPreEngine
         ],
         sfa_tensor: TileTensor[
-            .float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=SFAEngine
+            .float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=SFAEngine
         ],
         sfb_tensor: TileTensor[
-            .float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=SFBEngine
+            .float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=SFBEngine
         ],
         a_offsets: TileTensor[
             mut=False,
             .uint32,
             AOffsetsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=AOffsetsEngine,
         ],
         expert_ids: TileTensor[
             mut=False,
             .int32,
             ExpertIdsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=ExpertIdsEngine,
         ],
         num_active_experts: Int32,
         max_padded_M: Int32,
         # Destination for the fused epilogue's E8M0 scales, and the
         # per-expert slot stride (0 = plain row-major).
-        c_scales_ptr: Pointer[UInt8, MutAnyOrigin],
+        c_scales_ptr: Pointer[UInt8, MutUntrackedOrigin],
         c_scales_max_padded_m: UInt32,
     ):
         var _num_active_experts = Int(num_active_experts)
@@ -505,35 +505,35 @@ struct PreShuffledBGroupedGEMM[
         c_tensor: TileTensor[
             mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=CEngine
         ],
-        a_tensor: TileTensor[.uint8, LayoutA, ImmutAnyOrigin, Engine=AEngine],
+        a_tensor: TileTensor[.uint8, LayoutA, ImmAnyOrigin, Engine=AEngine],
         b_pre_tensor: TileTensor[
-            .uint8, LayoutBPre, ImmutAnyOrigin, Engine=BPreEngine
+            .uint8, LayoutBPre, ImmAnyOrigin, Engine=BPreEngine
         ],
         sfa_tensor: TileTensor[
-            .float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=SFAEngine
+            .float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=SFAEngine
         ],
         sfb_tensor: TileTensor[
-            .float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=SFBEngine
+            .float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=SFBEngine
         ],
         a_offsets: TileTensor[
             mut=False,
             .uint32,
             AOffsetsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=AOffsetsEngine,
         ],
         expert_ids: TileTensor[
             mut=False,
             .int32,
             ExpertIdsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=ExpertIdsEngine,
         ],
         num_active_experts: Int32,
         max_padded_M: Int32,
         # Destination for the fused epilogue's E8M0 scales, and the
         # per-expert slot stride (0 = plain row-major).
-        c_scales_ptr: Pointer[UInt8, MutAnyOrigin],
+        c_scales_ptr: Pointer[UInt8, MutUntrackedOrigin],
         c_scales_max_padded_m: UInt32,
     ):
         var _max_padded_M = Int(max_padded_M)
@@ -657,20 +657,21 @@ struct PreShuffledBGroupedGEMM[
         static_grid_z: Bool = False,
         fuse_swiglu_mxfp8: Bool = False,
         activation: swiglu_activation_type = swiglu[0.0],
+        c_scales_origin: MutOrigin = MutUntrackedOrigin,
     ](
         c: TileTensor[mut=True, ...],
         a: TileTensor[.uint8, ...],
         b_pre: TileTensor[.uint8, ...],
         a_scales: TileTensor[.float8_e8m0fnu, ...],
         b_scales: TileTensor[.float8_e8m0fnu, ...],
-        a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-        expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+        a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+        expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
         max_num_tokens_per_expert: Int,
         num_active_experts: Int,
         ctx: DeviceContext,
         grid_m_cap: Int = -1,
-        c_scales_ptr: Pointer[UInt8, MutAnyOrigin] = Pointer[
-            UInt8, MutAnyOrigin
+        c_scales_ptr: Pointer[UInt8, c_scales_origin] = Pointer[
+            UInt8, c_scales_origin
         ](unsafe_from_address=16),
         c_scales_max_padded_m: UInt32 = 0,
     ) raises:
@@ -753,7 +754,7 @@ struct PreShuffledBGroupedGEMM[
                 expert_ids,
                 Int32(num_active_experts),
                 Int32(max_padded_M),
-                c_scales_ptr,
+                c_scales_ptr.unsafe_origin_cast[MutUntrackedOrigin](),
                 c_scales_max_padded_m,
                 execution_config=GridBlockLaunchConfig(
                     grid_dim=(Self.total_wg, 1, 1),
@@ -814,7 +815,7 @@ struct PreShuffledBGroupedGEMM[
                 expert_ids,
                 Int32(num_active_experts),
                 Int32(max_padded_M),
-                c_scales_ptr,
+                c_scales_ptr.unsafe_origin_cast[MutUntrackedOrigin](),
                 c_scales_max_padded_m,
                 execution_config=GridBlockLaunchConfig(
                     grid_dim=(
@@ -871,26 +872,26 @@ def block_scaled_grouped_matmul_amd_kernel[
     c_tensor: TileTensor[
         mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=CEngine
     ],
-    a_tensor: TileTensor[.uint8, LayoutA, ImmutAnyOrigin, Engine=AEngine],
-    b_tensor: TileTensor[.uint8, LayoutB, ImmutAnyOrigin, Engine=BEngine],
+    a_tensor: TileTensor[.uint8, LayoutA, ImmAnyOrigin, Engine=AEngine],
+    b_tensor: TileTensor[.uint8, LayoutB, ImmAnyOrigin, Engine=BEngine],
     sfa_tensor: TileTensor[
-        .float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=SFAEngine
+        .float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=SFAEngine
     ],
     sfb_tensor: TileTensor[
-        .float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=SFBEngine
+        .float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=SFBEngine
     ],
     a_offsets: TileTensor[
         mut=False,
         .uint32,
         AOffsetsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=AOffsetsEngine,
     ],
     expert_ids: TileTensor[
         mut=False,
         .int32,
         ExpertIdsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=ExpertIdsEngine,
     ],
     num_active_experts: Int32,
@@ -1032,8 +1033,8 @@ def block_scaled_grouped_matmul_amd[
     b: TileTensor[.uint8, ...],
     a_scales: TileTensor[.float8_e8m0fnu, ...],
     b_scales: TileTensor[.float8_e8m0fnu, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
@@ -1142,8 +1143,8 @@ def _launch_block_scaled_grouped[
     b: TileTensor[.uint8, ...],
     a_scales: TileTensor[.float8_e8m0fnu, ...],
     b_scales: TileTensor[.float8_e8m0fnu, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
@@ -1204,11 +1205,11 @@ def _launch_block_scaled_grouped[
     )
 
     var b_2d = TileTensor(
-        b.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+        b.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
         row_major[num_experts * N, K_BYTES](),
     )
     var sfb_2d = TileTensor(
-        b_scales.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+        b_scales.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
         row_major[num_experts_sf * N_sf, K_SCALES](),
     )
 
@@ -1266,23 +1267,24 @@ def block_scaled_grouped_matmul_amd_preb[
     fp6_format: Int = 0,
     fuse_swiglu_mxfp8: Bool = False,
     activation: swiglu_activation_type = swiglu[0.0],
+    c_scales_origin: MutOrigin = MutUntrackedOrigin,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor[.uint8, ...],
     b_pre: TileTensor[.uint8, ...],
     a_scales: TileTensor[.float8_e8m0fnu, ...],
     b_scales: TileTensor[.float8_e8m0fnu, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
     estimated_total_m: Int = 0,
     decode_grid_m_cap: Int = -1,
     decode_grid_m_rows: Int = 0,
-    c_scales_ptr: Pointer[UInt8, MutAnyOrigin] = Pointer[UInt8, MutAnyOrigin](
-        unsafe_from_address=16
-    ),
+    c_scales_ptr: Pointer[UInt8, c_scales_origin] = Pointer[
+        UInt8, c_scales_origin
+    ](unsafe_from_address=16),
     c_scales_max_padded_m: Int = 0,
 ) raises:
     """Launches grouped MXFP4 matmul on AMD CDNA4 with pre-shuffled weights.
@@ -1308,6 +1310,7 @@ def block_scaled_grouped_matmul_amd_preb[
             block scales. Requires the gate_up weight sigma-permuted on N.
         activation: The gated activation the fused epilogue applies, selected
             at compile time (defaults to `swiglu`).
+        c_scales_origin: Origin of `c_scales_ptr` (inferred).
 
     Args:
         c: Output tensor [total_tokens, N].
@@ -1395,6 +1398,7 @@ def block_scaled_grouped_matmul_amd_preb[
 
     # One launch per band; only the comptime config differs, so capture the
     # runtime args once and let each band be a single line.
+    @__allow_legacy_any_origin_fields
     def run_kernel[
         BM: Int,
         BN: Int,

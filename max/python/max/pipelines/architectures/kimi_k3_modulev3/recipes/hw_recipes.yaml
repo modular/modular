@@ -14,3 +14,8 @@
 8xMI355:
   model: moonshotai/Kimi-K3
   recipe: tp8_mxfp4_fp8kv_8x_mi355.yaml
+# K3.1 serves the same hardware as K3, so its key is suffixed: a bare key is
+# what autodetection picks, and naming the model reaches this one.
+8xMI355_k31:
+  model: moonshotai/Kimi-K3.1-Pro
+  recipe: tp8_mxfp4_fp8kv_8x_mi355_k31.yaml

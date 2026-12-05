@@ -445,8 +445,8 @@ def load_AB_SFA[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var stage = load_mma_pipeline.producer_stage()
     var tma_mbar = load_mma_pipeline.producer_mbar(stage)
@@ -558,8 +558,8 @@ def _prefetch_weight_tiles_l2_sbn[
     comptime BN = block_tile_shape[1]
     comptime BK = block_tile_shape[2]
     comptime MMA_N = mma_shape[1]
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
     var batch_coord = work_tile_coord[2]
 
     comptime for j in range(k_group_size):
@@ -662,8 +662,8 @@ def _prefetch_weight_tiles_sbn[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -793,8 +793,8 @@ def _complete_activation_tiles_sbn[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -906,7 +906,7 @@ def consumer_main_loop[
     sfb_smem_tiles: SMemTileArrayWithLayout[sfb_dtype, ...],
     load_mma_pipeline: ProducerConsumerPipeline[pipeline_stages],
     sfb_pipeline: ProducerConsumerPipeline[num_group_pipeline_stages],
-    sfb_ready_mbars: Pointer[SharedMemBarrier, _, address_space=.SHARED],
+    sfb_ready_mbars: Pointer[SharedMemBarrier, _, address_space=.shared],
     mut sfb_ready_state: PipelineState[num_group_pipeline_stages],
     mma_op: MmaOpSM100_BlockScaled_SS[
         c_type,
@@ -1061,7 +1061,7 @@ def _sfb_cpasync_produce_tile[
     work_info: WorkInfo,
     num_iters: UInt32,
     mut sfb_pipeline: ProducerConsumerPipeline[num_sfb_pipeline_stages],
-    sfb_smem_base_ptr: MutPointer[Scalar[sfb_dtype], _, address_space=.SHARED],
+    sfb_smem_base_ptr: MutPointer[Scalar[sfb_dtype], _, address_space=.shared],
     sfb_global_ptr: ImmPointer[Scalar[sfb_dtype], _],
     sfb_batch_stride: Int,
     sfb_n_stride: Int,
@@ -1172,7 +1172,7 @@ def _sfb_cpasync_produce_tile[
                             async_copy[size=SF_ATOM_K * size_of[sfb_dtype](),](
                                 (
                                     sfb_global_ptr.unsafe_offset(global_offset)
-                                ).unsafe_address_space_cast[.GLOBAL](),
+                                ).unsafe_address_space_cast[.global](),
                                 sfb_smem_tile_ptr.unsafe_offset(smem_offset),
                             )
                         else:
@@ -1203,7 +1203,7 @@ def _sfb_cpasync_produce_tile_warpwide[
     work_info: WorkInfo,
     num_iters: UInt32,
     mut sfb_pipeline: ProducerConsumerPipeline[num_sfb_pipeline_stages],
-    sfb_smem_base_ptr: MutPointer[Scalar[sfb_dtype], _, address_space=.SHARED],
+    sfb_smem_base_ptr: MutPointer[Scalar[sfb_dtype], _, address_space=.shared],
     sfb_global_ptr: ImmPointer[Scalar[sfb_dtype], _],
     sfb_batch_stride: Int,
     sfb_n_stride: Int,
@@ -1317,7 +1317,7 @@ def _sfb_cpasync_produce_tile_warpwide[
                     async_copy[size=SF_ATOM_K * size_of[sfb_dtype](),](
                         sfb_global_ptr.unsafe_offset(
                             global_offset
-                        ).unsafe_address_space_cast[.GLOBAL](),
+                        ).unsafe_address_space_cast[.global](),
                         sfb_smem_tile_ptr.unsafe_offset(smem_offset),
                     )
                 else:
@@ -1397,9 +1397,9 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     sfa_tma_op: TMATensorTile[sfa_tma_dtype, sfa_tile_shape, sfa_desc_shape],
     cluster_dim: StaticTuple[Int32, 3],
     mnk: StaticTuple[UInt32, 3],
-    workspace: Span[UInt64, MutAnyOrigin],
+    workspace: Span[UInt64, MutUntrackedOrigin],
     alpha: Float32,
-    sfb_global_ptr: ImmPointer[Scalar[sfb_dtype], ImmutAnyOrigin],
+    sfb_global_ptr: ImmPointer[Scalar[sfb_dtype], ImmAnyOrigin],
     sfb_batch_stride: Int32,
     sfb_n_stride: Int32,
     sfb_k_tiles: Int32,
@@ -1478,8 +1478,8 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     # keep the physical SMEM buffer BM x MMA_N
 
@@ -1509,7 +1509,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     ref smem_storage = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]().unsafe_bitcast[SmemType]()[]
 
@@ -1654,26 +1654,26 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     )
 
     var ptr_tmem_addr: MutPointer[
-        UInt32, origin_of(tmem_addr_storage), address_space=.SHARED
+        UInt32, origin_of(tmem_addr_storage), address_space=.shared
     ] = tmem_addr_storage.unsafe_ptr()
 
     var clc_response = clc_response_storage.unsafe_ptr()
     var clc_full_mbar: MutPointer[
         SharedMemBarrier,
         origin_of(clc_mbars_full_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = clc_mbars_full_storage.unsafe_ptr()
     var clc_empty_mbar: MutPointer[
         SharedMemBarrier,
         origin_of(clc_mbars_empty_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = clc_mbars_empty_storage.unsafe_ptr()
 
     var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.unsafe_ptr()
     var sfb_ready_mbars: MutPointer[
         SharedMemBarrier,
         origin_of(sfb_ready_mbars_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = sfb_ready_mbars_storage.unsafe_ptr()
 
     var warp_id = get_warp_id()
@@ -2276,6 +2276,14 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
             tcgen05_dealloc[Int32(config.cta_group)](tmem_addr, max_tmem_cols)
 
     if WarpRole.is_epilogue():
+        # A closure can read what the predecessor grid writes, such as a
+        # residual. These warps skip the load warp's wait, and the barriers
+        # after that wait do not keep their read-only loads below it (see
+        # `wait_on_dependent_grids`).
+        comptime if pdl_level > PDLLevel.OFF and (
+            has_epilogue_fn or has_compute_fn
+        ):
+            wait_on_dependent_grids()
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
         var tmem_addr = ptr_tmem_addr[0]
         var tile_writer = TileWriterType(Pointer(to=c_tma_op))
@@ -2453,7 +2461,7 @@ def _create_tma_and_launch[
     comptime sbn_fin_m = (
         sbn_c_m
         if not config.AB_swapped
-        else c_tma_tile_shape.element_types[1].static_value
+        else c_tma_tile_shape.Ts[1].static_value
     )
     comptime sbn_fin_n = (
         sbn_c_n
@@ -2581,7 +2589,7 @@ def _create_tma_and_launch[
     var mnk = StaticTuple[UInt32, 3](UInt32(M), UInt32(N), UInt32(K))
 
     # Profiling workspace
-    var workspace: Span[UInt64, MutAnyOrigin]
+    var workspace: Span[UInt64, MutUntrackedOrigin]
 
     comptime if enable_profiling:
         workspace = MatmulWarpSpecializationWorkSpaceManager[

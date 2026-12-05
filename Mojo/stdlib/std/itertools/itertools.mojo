@@ -166,8 +166,8 @@ struct _Product2[IteratorTypeA: Iterator, IteratorTypeB: Copyable & Iterator](
         var initial_b_bounds = self._initial_inner_b.bounds()
 
         var lower_bound = a_bounds[0] * initial_b_bounds[0] + b_bounds[0]
-        if case .Some(a_upper) = a_bounds[1]:
-            if case .Some(initial_b_upper) = initial_b_bounds[1]:
+        if case .some(a_upper) = a_bounds[1]:
+            if case .some(initial_b_upper) = initial_b_bounds[1]:
                 var b_upper = b_bounds[1].or_else(0)
                 return (lower_bound, a_upper * initial_b_upper + b_upper)
         return (lower_bound, None)
@@ -890,12 +890,8 @@ def take_while[
         print(num)  # Prints: 1, 2, 3, 4
     ```
     """
-    # FIXME(MOCO-3238): This rebind shouldn't be needed, something isn't getting
-    # substituted through associated types right.
     return {
-        rebind_var[_TakeWhileIterator[Function].InnerIteratorType](
-            iter(iterable)
-        ),
+        iter(iterable),
         predicate^,
     }
 
@@ -1048,12 +1044,8 @@ def drop_while[
         print(num)  # Prints: 5, 6, 1, 2
     ```
     """
-    # FIXME(MOCO-3238): This rebind shouldn't be needed, something isn't getting
-    # substituted through associated types right.
     return {
-        rebind_var[_DropWhileIterator[Function].InnerIteratorType](
-            iter(iterable)
-        ),
+        iter(iterable),
         predicate^,
     }
 
@@ -1230,7 +1222,7 @@ struct _TakeIterator[InnerIteratorType: Iterator](
         var remaining = max(0, self._remaining)
         var lower, upper = self._inner.bounds()
         lower = min(lower, remaining)
-        if case .Some(upper) = upper:
+        if case .some(upper) = upper:
             return (lower, min(upper, remaining))
         return (lower, remaining)
 
@@ -1273,10 +1265,8 @@ def take[
     # Unlike `drop` and `take_while`, `take` has no `Deinitable`
     # constraint on the element type: it never discards an element, it just
     # stops yielding once `count` is reached.
-    # FIXME(MOCO-3238): This rebind shouldn't be needed, something isn't getting
-    # substituted through associated types right.
     return _TakeIterator(
-        rebind_var[IterableType.IteratorType[origin]](iter(iterable)),
+        iter(iterable),
         count=count,
     )
 
@@ -1375,7 +1365,7 @@ struct _DropIterator[InnerIteratorType: Iterator](
         var to_drop = max(0, self._to_drop)
         var lower, upper = self._inner.bounds()
         lower = max(0, lower - to_drop)
-        if case .Some(upper) = upper:
+        if case .some(upper) = upper:
             return (lower, max(0, upper - to_drop))
         return (lower, None)
 
@@ -1415,10 +1405,8 @@ def drop[
     ```
     """
     assert count >= 0, "The `count` argument must be non-negative"
-    # FIXME(MOCO-3238): This rebind shouldn't be needed, something isn't getting
-    # substituted through associated types right.
     return _DropIterator(
-        rebind_var[IterableType.IteratorType[origin]](iter(iterable)),
+        iter(iterable),
         count=count,
     )
 

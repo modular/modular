@@ -20,32 +20,20 @@ from .device import Device
 from .driver import Driver
 from std.memory import ArcPointer
 from .status import HALError, STATUS_INVALID_ARG
-from .driver import _first_accelerator, get_device_spec
-
-
-def _accelerator_plugin_entry(plugins_spec: String) -> Optional[String]:
-    """Returns the first non-`cpu` entry of a `MODULAR_DRIVER_PLUGINS` value.
-
-    An entry with no `name@` prefix counts as an accelerator.
-
-    Args:
-        plugins_spec: The `MODULAR_DRIVER_PLUGINS` value.
-
-    Returns:
-        The accelerator entry, or `None` if the value names no accelerator.
-    """
-    for entry in plugins_spec.split(";"):
-        var spec = String(entry.strip())
-        if not spec:
-            continue
-        var parts = spec.split("@", maxsplit=1)
-        if len(parts) == 1 or String(parts[0]).lower() != "cpu":
-            return spec
-    return None
+from max.gpu.host.info import default_accelerator
+from .plugin_spec import parse_driver_plugins
 
 
 struct Host(not Copyable, Movable):
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     var drivers: List[ArcPointer[Driver]]
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     def __init__(out self) raises HALError:
         var plugins_spec = getenv("MODULAR_DRIVER_PLUGINS")
@@ -55,15 +43,20 @@ struct Host(not Copyable, Movable):
             )
 
         self.drivers = []
-        var accelerator_spec = _accelerator_plugin_entry(plugins_spec)
-        if not accelerator_spec:
-            raise HALError(
-                STATUS_INVALID_ARG,
-                message="No accelerator plugin in MODULAR_DRIVER_PLUGINS",
-            )
-        # TODO: support multiple drivers
-        var driver = Driver.create(accelerator_spec.value())
-        self.drivers.append(driver^)
+        # An entry with no `name@` prefix counts as an accelerator.
+        for entry in parse_driver_plugins(plugins_spec):
+            if entry.name.lower() != "cpu":
+                # TODO: support multiple drivers
+                self.drivers.append(Driver.create(entry))
+                return
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message="No accelerator plugin in MODULAR_DRIVER_PLUGINS",
+        )
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def driver_count(self) -> Int64:
         return Int64(len(self.drivers))
@@ -78,9 +71,7 @@ struct Host(not Copyable, Movable):
 
     def accelerator(
         self, id: Int64
-    ) raises HALError -> ArcPointer[
-        Device[get_device_spec[_first_accelerator().value()]()]
-    ]:
+    ) raises HALError -> Device[default_accelerator()]:
         if id < 0 or id >= self.accelerator_count():
             raise HALError(STATUS_INVALID_ARG, message="Invalid accelerator ID")
-        return self.driver(0)[].get_device_dynamic(id)
+        return self.driver(0)[].get_accelerator(id)

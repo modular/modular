@@ -89,7 +89,7 @@ comptime _VIEW_PAGE = 128
 @inline(.always)
 def _batch_of_row(
     row: Int,
-    row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
+    row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
     num_batches: Int,
 ) -> Int:
     var r = UInt32(row)
@@ -149,10 +149,10 @@ def _latent_sparse_attention_gpu_kernel[
     round_p: Bool = False,
 ](
     out_ptr: Pointer[Scalar[out_type], MutAnyOrigin],
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
-    row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-    comp_indices: ImmPointer[Int32, ImmutAnyOrigin],
-    attn_sink: ImmPointer[Float32, ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
+    row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+    comp_indices: ImmPointer[Int32, ImmAnyOrigin],
+    attn_sink: ImmPointer[Float32, ImmAnyOrigin],
     swa_cache: swa_t,
     comp_cache: comp_t,
     num_heads: Int32,
@@ -274,10 +274,10 @@ def _latent_sparse_attention_cpu[
     window: Int,
 ](
     out_ptr: Pointer[Scalar[out_type], MutAnyOrigin],
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
-    row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-    comp_indices: ImmPointer[Int32, ImmutAnyOrigin],
-    attn_sink: ImmPointer[Float32, ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
+    row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+    comp_indices: ImmPointer[Int32, ImmAnyOrigin],
+    attn_sink: ImmPointer[Float32, ImmAnyOrigin],
     swa_cache: swa_t,
     comp_cache: comp_t,
     num_rows: Int,
@@ -347,8 +347,8 @@ def _sm100_decode_plan_kernel[
     row_batches: Pointer[UInt32, MutAnyOrigin],
     row_lengths: Pointer[UInt32, MutAnyOrigin],
     scalar_args: Pointer[Int64, MutAnyOrigin],
-    row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-    comp_indices: ImmPointer[Int32, ImmutAnyOrigin],
+    row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+    comp_indices: ImmPointer[Int32, ImmAnyOrigin],
     swa_cache: swa_t,
     comp_cache: comp_t,
     num_rows: Int32,
@@ -479,10 +479,10 @@ def _latent_sparse_attention_sm100[
     split_k: Bool,
 ](
     out_ptr: Pointer[Scalar[out_type], MutAnyOrigin],
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
-    row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-    comp_indices: ImmPointer[Int32, ImmutAnyOrigin],
-    attn_sink: ImmPointer[Float32, ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
+    row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+    comp_indices: ImmPointer[Int32, ImmAnyOrigin],
+    attn_sink: ImmPointer[Float32, ImmAnyOrigin],
     swa_cache: PagedKVCache[...],
     comp_cache: PagedKVCache[...],
     num_rows: Int,
@@ -560,12 +560,18 @@ def _latent_sparse_attention_sm100[
         attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
-    var comp_view = _flat_row_view(
-        comp_cache, row_lengths_ptr, num_rows
-    ).get_key_cache(0)
-    var swa_view = _flat_row_view(
-        swa_cache, row_lengths_ptr, num_rows
-    ).get_key_cache(0)
+    # FIXME: These views are disjoint cache leaves, but origin tracking cannot
+    # express that fact when both are passed to MLA decode.
+    var comp_view = (
+        _flat_row_view(comp_cache, row_lengths_ptr, num_rows)
+        .get_key_cache(0)
+        .unsafe_origin_cast()
+    )
+    var swa_view = (
+        _flat_row_view(swa_cache, row_lengths_ptr, num_rows)
+        .get_key_cache(0)
+        .unsafe_origin_cast()
+    )
 
     flare_mla_decoding[
         rank=3,
@@ -614,13 +620,13 @@ def latent_sparse_attention_ragged_paged[
     split_k: Bool = True,
     portable_p_bf16: Bool = False,
 ](
-    output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+    q: TileTensor[mut=False, q_type, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    comp_indices: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    comp_indices: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
     swa_cache: PagedKVCache[...],
     comp_cache: PagedKVCache[...],
     scale: Float32,
@@ -698,13 +704,13 @@ def latent_sparse_attention_ragged_paged_sm100[
     split_k: Bool = True,
     portable_p_bf16: Bool = False,
 ](
-    output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+    q: TileTensor[mut=False, q_type, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    comp_indices: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    comp_indices: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
     swa_cache: PagedKVCache[...],
     comp_cache: PagedKVCache[...],
     scale: Float32,
@@ -837,13 +843,13 @@ def latent_sparse_attention_ragged_paged_portable[
     split_k: Bool = True,
     portable_p_bf16: Bool = False,
 ](
-    output: TileTensor[mut=True, out_type, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, out_type, address_space=.generic, ...],
+    q: TileTensor[mut=False, q_type, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    comp_indices: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    attn_sink: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    comp_indices: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    attn_sink: TileTensor[mut=False, .float32, address_space=.generic, ...],
     swa_cache: PagedKVCache[...],
     comp_cache: PagedKVCache[...],
     scale: Float32,

@@ -20,7 +20,11 @@ from typing import cast
 
 import max.pipelines.architectures.hf_config_shims  # noqa: F401
 import pytest
-from _dspark_test_data import DRAFT_CONFIG
+from _dspark_test_data import (
+    DRAFT_CONFIG,
+    DRAFT_CONFIG_K31,
+    TINY_DRAFT_CONFIG_K31,
+)
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import Weights
@@ -156,7 +160,7 @@ def _speculative(num_speculative_tokens: int | None) -> SpeculativeConfig:
     )
 
 
-def test_draft_width_is_the_block_size() -> None:
+def test_draft_width_is_the_checkpoints_trained_block() -> None:
     assert (
         k3_dspark_draft_width(_speculative(7), None, DRAFT_CONFIG)
         == K3_BLOCK_SIZE
@@ -170,15 +174,25 @@ def test_draft_width_accepts_an_unset_token_count() -> None:
     )
 
 
-def test_draft_width_refuses_a_requested_mismatch() -> None:
+def test_draft_width_serves_a_narrower_block() -> None:
+    # Every block slot drafts, so a shorter block drafts fewer tokens off the
+    # same weights: the K3.1 recipe serves 5 off the 7-slot checkpoint.
+    assert k3_dspark_draft_width(_speculative(3), None, DRAFT_CONFIG) == 3
+    assert k3_dspark_draft_width(_speculative(5), None, DRAFT_CONFIG_K31) == 5
+
+
+@pytest.mark.parametrize("width", [0, 8, 16])
+def test_draft_width_refuses_a_width_past_training(width: int) -> None:
     with pytest.raises(ValueError, match="num_speculative_tokens"):
-        k3_dspark_draft_width(_speculative(3), None, DRAFT_CONFIG)
+        k3_dspark_draft_width(_speculative(width), None, DRAFT_CONFIG)
 
 
-def test_draft_width_refuses_a_foreign_block_size() -> None:
-    config = dict(DRAFT_CONFIG, block_size=16)
+def test_a_foreign_block_size_is_refused_at_parse() -> None:
+    # The trained width is a property of the checkpoint, checked where the
+    # rest of its geometry is: no published DSpark checkpoint trains wider
+    # than 7 slots.
     with pytest.raises(ValueError, match="block_size"):
-        k3_dspark_draft_width(_speculative(7), None, config)
+        parse_k3_dspark_config(dict(DRAFT_CONFIG, block_size=16))
 
 
 def test_parses_the_production_huggingface_config_path() -> None:
@@ -261,9 +275,14 @@ def test_the_latent_supports_gate_passes_the_published_checkpoint(
         pytest.param(
             {"kv_lora_rank": 24}, 1, DType.bfloat16, id="narrow_latent"
         ),
-        # A head count the mesh cannot split into whole heads per rank.
+        # A head count the mesh cannot split into whole heads per rank. An
+        # MLA draft's whole block shares one latent KV, so the KV head count
+        # moves with it.
         pytest.param(
-            {"num_attention_heads": 5}, 2, DType.bfloat16, id="odd_heads_tp2"
+            {"num_attention_heads": 5, "num_key_value_heads": 5},
+            2,
+            DType.bfloat16,
+            id="odd_heads_tp2",
         ),
         # A cache dtype the fused MLA kernels do not take.
         pytest.param(
@@ -436,3 +455,199 @@ def test_mscale_all_dim_defaults_to_torchspecs() -> None:
     assert parsed.attention_scale == pytest.approx(
         1.0 / math.sqrt(parsed.q_head_dim)
     )
+
+
+# --- The K3.1 preview drafter -------------------------------------------
+
+
+def test_parses_the_published_k31_checkpoint() -> None:
+    config = parse_k3_dspark_config(DRAFT_CONFIG_K31)
+    assert config.hidden_size == 7168
+    assert config.num_hidden_layers == 5
+    assert config.num_attention_heads == 96
+    assert config.q_head_dim == 192
+    assert config.vocab_size == 163840
+    assert config.mask_token_id == 163839
+    assert config.target_layer_ids == (75, 79, 83, 87, 91)
+    assert config.num_target_layers == 93
+    assert config.markov_rank == 512
+    assert config.rope_theta == 1e6
+    # The checkpoint names its trained width, and the build defaults to it.
+    assert config.trained_block_size == K3_BLOCK_SIZE
+    assert config.block_size == K3_BLOCK_SIZE
+    assert config.causal
+    assert config.rope_interleave
+    assert config.attn_factor == pytest.approx(0.7426255848312643)
+    # 96 query heads on one device exceeds the fold's 64-head cap, so the
+    # draft serves TP2 and up; the fused kernels have no other path for it.
+    assert not _supports_mla_latent_cache(config, DType.float8_e4m3fn, 1)
+
+
+def test_k31_moves_the_yarn_correction_onto_the_rope_table() -> None:
+    # mscale_all_dim 0.0: the table carries mscale / mscale_all_dim = 1.35,
+    # and the softmax scale falls to 1/sqrt(q_head_dim). K3's 1.0/1.0 is the
+    # mirror image: no table magnitude, mscale^2 on the scale.
+    k31 = parse_k3_dspark_config(DRAFT_CONFIG_K31)
+    k3 = parse_k3_dspark_config(DRAFT_CONFIG)
+    mscale = 0.1 * math.log(32.0) + 1.0
+    assert k31.rope_table_mscale == pytest.approx(mscale)
+    assert k31.attention_scale == pytest.approx(1.0 / math.sqrt(192))
+    assert k3.rope_table_mscale == pytest.approx(1.0)
+    assert k3.attention_scale == pytest.approx(mscale * mscale / math.sqrt(192))
+
+
+def test_k31_serves_a_narrower_block_than_it_trained() -> None:
+    assert k3_dspark_draft_width(_speculative(5), None, DRAFT_CONFIG_K31) == 5
+    config = parse_k3_dspark_config(DRAFT_CONFIG_K31, num_speculative_tokens=5)
+    assert config.block_size == 5
+    assert config.trained_block_size == K3_BLOCK_SIZE
+
+
+def test_an_unknown_key_is_refused_by_name() -> None:
+    # A knob the drafter drops surfaces nowhere else: the checkpoint loads,
+    # the block runs, and only the drafts are quietly wrong.
+    config = dict(DRAFT_CONFIG_K31, dspark_topk=8)
+    with pytest.raises(ValueError, match="dspark_topk"):
+        parse_k3_dspark_config(config)
+
+
+@pytest.mark.parametrize(
+    "transformers_keys",
+    [
+        {},
+        # The production path reads the config through transformers, whose
+        # PretrainedConfig adds its own bookkeeping on the way out.
+        {
+            "_name_or_path": "",
+            "chunk_size_feed_forward": 0,
+            "id2label": {0: "LABEL_0"},
+            "is_encoder_decoder": False,
+            "label2id": {"LABEL_0": 0},
+            "output_attentions": False,
+            "output_hidden_states": False,
+            "problem_type": None,
+            "return_dict": True,
+            "transformers_version": "4.57.0",
+            "dtype": "bfloat16",
+        },
+    ],
+)
+def test_the_k31_production_config_path_parses(
+    transformers_keys: dict[str, object],
+) -> None:
+    raw = dict(DRAFT_CONFIG_K31, **transformers_keys)
+    parsed = parse_k3_dspark_config(raw)
+    assert parsed.causal
+    assert parsed.markov_rank == 512
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        # The rope layout: only the interleaved table the fused kernel reads.
+        ("rope_interleave", False, "rope_interleave"),
+        # The block's layout: anchor-as-first-prediction, never 1+N fill-in.
+        ("sample_from_anchor", False, "sample_from_anchor"),
+        # Attention kinds and windows this drafter does not build.
+        ("mla_use_qk_norm", True, "qk norm"),
+        ("layer_types", ["full_attention", "sliding_attention"], "layer_types"),
+        ("sliding_window", 4096, "sliding_window"),
+        ("use_sliding_window", True, "sliding_window"),
+        ("sliding_window_non_causal", True, "sliding_window_non_causal"),
+        ("dflash_config", {"causal": True, "use_swa": True}, "swa"),
+        (
+            "dflash_config",
+            {"causal": True, "mask_token_id": 1},
+            "dflash_config",
+        ),
+        # Projection shapes and activations the module does not have.
+        ("attention_bias", True, "attention_bias"),
+        ("attention_dropout", 0.1, "attention_dropout"),
+        ("hidden_act", "gelu", "SiLU"),
+        ("mla_use_output_gate", True, "output gate"),
+        ("mla_use_nope", True, "yarn RoPE"),
+        ("tie_word_embeddings", True, "tie_word_embeddings"),
+        ("use_cache", False, "use_cache"),
+        ("draft_vocab_size", 1024, "draft_vocab_size"),
+        ("qk_head_dim", 128, "qk_head_dim"),
+        ("head_dim", 128, "head_dim"),
+        ("num_key_value_heads", 8, "num_key_value_heads"),
+        ("architectures", ["Qwen3DSparkModel"], "K3DSparkModel"),
+        ("torch_dtype", "float16", "bfloat16"),
+        # A causality the block cannot run, or two that disagree.
+        ("full_attention_causal", False, "full_attention_causal"),
+        ("dflash_config", {"causal": "yes"}, "causal"),
+        # A rope magnitude no engine in the chain applies.
+        (
+            "rope_parameters",
+            {
+                "rope_type": "yarn",
+                "factor": 32.0,
+                "original_max_position_embeddings": 32768,
+                "mscale": 1.0,
+                "mscale_all_dim": 0.0,
+                "attn_factor": 0.5,
+            },
+            "attn_factor",
+        ),
+    ],
+)
+def test_refuses_the_k31_knobs_it_does_not_honor(
+    field: str, value: object, message: str
+) -> None:
+    config = dict(DRAFT_CONFIG_K31)
+    config[field] = value
+    with pytest.raises(ValueError, match=message):
+        parse_k3_dspark_config(config)
+
+
+def test_is_causal_overrides_the_dflash_config() -> None:
+    # The reference resolves a top-level is_causal first, then
+    # dflash_config.causal, then the layer type.
+    config = dict(DRAFT_CONFIG_K31, is_causal=False)
+    config["dflash_config"] = {"causal": True}
+    config["full_attention_causal"] = False
+    assert not parse_k3_dspark_config(config).causal
+
+
+def test_a_config_without_a_causality_field_is_bidirectional() -> None:
+    # K3's checkpoint declares none of is_causal, dflash_config or
+    # layer_types, and the reference resolves that to a bidirectional block.
+    assert not parse_k3_dspark_config(DRAFT_CONFIG).causal
+    assert not parse_k3_dspark_config(
+        DRAFT_CONFIG_K31
+        | {
+            "dflash_config": {},
+            "full_attention_causal": False,
+            "layer_types": [],
+        }
+    ).causal
+
+
+def test_the_little_fixture_parses_at_the_k31_settings() -> None:
+    config = parse_k3_dspark_config(
+        TINY_DRAFT_CONFIG_K31, num_speculative_tokens=5
+    )
+    assert config.causal
+    assert config.block_size == 5
+    assert config.trained_block_size == K3_BLOCK_SIZE
+    # The fixture's attn_factor is the reciprocal of its own table's mscale.
+    assert config.attn_factor == pytest.approx(1.0 / config.rope_table_mscale)
+
+
+@pytest.mark.parametrize(
+    ("num_devices", "cache_dtype"),
+    [
+        pytest.param(8, DType.float8_e4m3fn, id="tp8_fp8"),
+        pytest.param(8, DType.bfloat16, id="tp8_bf16"),
+        pytest.param(4, DType.float8_e4m3fn, id="tp4_fp8"),
+    ],
+)
+def test_the_k31_latent_supports_gate_passes(
+    num_devices: int, cache_dtype: DType
+) -> None:
+    # 96 heads over 4 or 8 devices is 24 or 12 per device: under the 64-head
+    # cap the fused decode fold takes. One device would be 96, which that cap
+    # refuses -- K3.1's draft serves TP4 and TP8.
+    draft = parse_k3_dspark_config(DRAFT_CONFIG_K31)
+    assert _supports_mla_latent_cache(draft, cache_dtype, num_devices)

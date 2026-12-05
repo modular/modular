@@ -89,7 +89,7 @@ comptime _nvptx_foreign_payload_target = CompilationTarget[
 
 
 struct _GPUHooks[target: CompilationTarget](PluginHooks):
-    comptime device_kind = TargetDeviceKind.gpu
+    comptime device_kind = TargetDeviceKind.gpu()
 
 
 struct _NPUHooks[target: CompilationTarget](PluginHooks):
@@ -187,10 +187,10 @@ def test_gpu_plugin_hooks() raises:
     comptime assert hip.sleep_fn
     comptime assert not _host_target.stdlib_plugin.sleep_fn
 
-    comptime assert cuda.prefetch_fn[.GENERIC, PrefetchOptions()]
-    comptime assert not hip.prefetch_fn[.GENERIC, PrefetchOptions()]
+    comptime assert cuda.prefetch_fn[.generic, PrefetchOptions()]
+    comptime assert not hip.prefetch_fn[.generic, PrefetchOptions()]
     comptime assert _metal_m1_target.stdlib_plugin.prefetch_fn[
-        .GENERIC, PrefetchOptions()
+        .generic, PrefetchOptions()
     ]
 
     comptime assert cuda.atomic_float_minmax_via_int
@@ -293,6 +293,8 @@ def test_plugin_for_target_specializes_on_target() raises:
     assert_true(_h100_target.stdlib_plugin._handles_debug_assert)
     assert_true(_mi300x_target.stdlib_plugin._handles_debug_assert)
     assert_false(_host_target.stdlib_plugin._handles_debug_assert)
+    assert_true(_host_target.stdlib_plugin.supports_assertions)
+    assert_true(_h100_target.stdlib_plugin.supports_assertions)
 
 
 def main() raises:

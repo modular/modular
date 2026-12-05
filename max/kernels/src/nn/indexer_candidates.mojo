@@ -15,7 +15,6 @@
 from std.bit import log2_floor
 from std.collections import Array
 from std.math import ceildiv, clamp
-from std.memory import unsafe_stack_allocation
 from std.utils.index import StaticTuple
 from layout import TileTensor
 from max.gpu import (
@@ -47,7 +46,7 @@ def _raw[
     return (
         t.ptr.unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC]()
+        .unsafe_address_space_cast[.generic]()
     )
 
 
@@ -56,9 +55,9 @@ def _raw[
 def _expand[
     candidates: Int, ratio: Int, block_kv: Int
 ](
-    input: ImmPointer[Int32, ImmutAnyOrigin],
-    starts: ImmPointer[Int32, ImmutAnyOrigin],
-    stops: ImmPointer[Int32, ImmutAnyOrigin],
+    input: ImmPointer[Int32, ImmAnyOrigin],
+    starts: ImmPointer[Int32, ImmAnyOrigin],
+    stops: ImmPointer[Int32, ImmAnyOrigin],
     output: MutPointer[Int32, MutAnyOrigin],
     ends: MutPointer[Int32, MutAnyOrigin],
     input_stride: Int32,
@@ -76,7 +75,7 @@ def _expand[
         var start = starts[unsafe_offset=row * Int(start_stride)]
         var stop = stops[unsafe_offset=row * Int(stop_stride)]
         var limit = ceildiv(max(stop - start, Int32(0)), Int32(block_kv))
-        var values = Array[Int32, items](fill=Int32.MAX)
+        var values = Array[Int32, items](fill=Int32.max)
         var count = Int32(0)
         var last = Int32(-1)
         comptime for item in range(items):
@@ -91,9 +90,9 @@ def _expand[
                     last = max(last, candidate)
         count = block.sum[block_size=128](count)
         last = block.max[block_size=128](last)
-        var shared = unsafe_stack_allocation[
-            capacity, Int32, address_space=.SHARED
-        ]()
+        @__address_space(.shared)
+        var shared_storage = Array[Int32, capacity](uninitialized=True)
+        var shared = shared_storage.unsafe_ptr()
         # Register pairs and warp shuffles avoid a block barrier at every sort step.
         comptime for level in range(1, log2_floor(capacity) + 1):
             comptime stage = 1 << level
@@ -228,9 +227,9 @@ def indexer_expand_candidates[
 def _remap[
     block_kv: Int
 ](
-    columns: ImmPointer[Int32, ImmutAnyOrigin],
-    blocks: ImmPointer[Int32, ImmutAnyOrigin],
-    starts: ImmPointer[Int32, ImmutAnyOrigin],
+    columns: ImmPointer[Int32, ImmAnyOrigin],
+    blocks: ImmPointer[Int32, ImmAnyOrigin],
+    starts: ImmPointer[Int32, ImmAnyOrigin],
     output: MutPointer[Int32, MutAnyOrigin],
     count: Int32,
     width: Int32,

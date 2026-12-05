@@ -72,7 +72,7 @@ def test_tma_5d_load_kernel[
     ), "dst and cta should have the same last dimension for these test cases"
 
     var smem_tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](
         row_major[
             smem_layout.static_shape[0],
@@ -88,7 +88,7 @@ def test_tma_5d_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     var idx0, rem = divmod(block_idx.z, grid_dim1 * grid_dim2)
@@ -227,19 +227,19 @@ def test_tma_5d_load_row_major[
     comptime cta_tile_size = cta_tile_layout.size()
 
     comptime desc_tile_dim0 = Int(
-        type_of(tma_tensor).desc_shape.element_types[0].static_value
+        type_of(tma_tensor).desc_shape.Ts[0].static_value
     )
     comptime desc_tile_dim1 = Int(
-        type_of(tma_tensor).desc_shape.element_types[1].static_value
+        type_of(tma_tensor).desc_shape.Ts[1].static_value
     )
     comptime desc_tile_dim2 = Int(
-        type_of(tma_tensor).desc_shape.element_types[2].static_value
+        type_of(tma_tensor).desc_shape.Ts[2].static_value
     )
     comptime desc_tile_dim3 = Int(
-        type_of(tma_tensor).desc_shape.element_types[3].static_value
+        type_of(tma_tensor).desc_shape.Ts[3].static_value
     )
     comptime desc_tile_dim4 = Int(
-        type_of(tma_tensor).desc_shape.element_types[4].static_value
+        type_of(tma_tensor).desc_shape.Ts[4].static_value
     )
 
     comptime desc_tile_size = (

@@ -88,8 +88,8 @@ comptime CollectionFP4 = PagedKVCacheCollection[
     kv_params_fp4,
     PAGE_SIZE,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
     scale_dtype_=DType.float8_e4m3fn,
     quantization_granularity_=QUANT_GRANULARITY,
@@ -371,8 +371,8 @@ def run_case[
         KVCacheStaticParams(num_heads=1, head_size=QK_DEPTH, is_mla=True),
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var fp8_reference = ctx.enqueue_create_buffer[.float8_e4m3fn](
@@ -455,9 +455,9 @@ def run_case[
         .unsafe_origin_cast[MutAnyOrigin]()
     )
 
-    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](None)
+    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
     if with_sink:
-        attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](
+        attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](
             sink_dev.unsafe_ptr()
             .unsafe_bitcast[Float32]()
             .as_unsafe_any_origin()
@@ -490,6 +490,7 @@ def run_case[
 
     var ref_indices_ptr = ref_indices.unsafe_ptr().as_unsafe_any_origin()
 
+    @__allow_legacy_any_origin_fields
     def _launch_ref(ctx: DeviceContext[]) raises {imm}:
         @inline(.always)
         def launch[SinkType: OptionalPointer](sink: SinkType) raises {imm}:
@@ -531,11 +532,12 @@ def run_case[
                 num_partitions_in=Optional[Int](1),
             )
 
-        if case .Some(sink) = attn_sink_ptr:
+        if case .some(sink) = attn_sink_ptr:
             launch(NonNullPointer[DType.float32](sink))
         else:
             launch(NullPointer[DType.float32]())
 
+    @__allow_legacy_any_origin_fields
     def _launch_once(ctx: DeviceContext[]) raises {imm}:
         @inline(.always)
         def launch[SinkType: OptionalPointer](sink: SinkType) raises {imm}:
@@ -557,7 +559,7 @@ def run_case[
                 num_partitions_in=Optional[Int](1),
             )
 
-        if case .Some(sink) = attn_sink_ptr:
+        if case .some(sink) = attn_sink_ptr:
             launch(NonNullPointer[DType.float32](sink))
         else:
             launch(NullPointer[DType.float32]())
@@ -798,7 +800,7 @@ def test_noncausal_lengths[
             indices_ptr,
             2 * topk,
             lengths_tt,
-            Optional[ImmPointer[Float32, ImmutAnyOrigin]](None),
+            Optional[ImmPointer[Float32, ImmAnyOrigin]](None),
             Float32(1),
             ctx,
         )
@@ -846,6 +848,7 @@ def test_noncausal_lengths[
         for with_sink in [False, True]:
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def run[SinkType: OptionalPointer](sink_arg: SinkType) raises {imm}:
                 mla_prefill_sparse_nvfp4_via_fp8[
                     config=config,
@@ -929,6 +932,7 @@ def test_noncausal_lengths[
     var scratch_view = scratch_owner.view()
     var workspace = Optional[NVFP4PrefillWorkspaceView](scratch_view)
 
+    @__allow_legacy_any_origin_fields
     def build(mut builder: DeviceGraphBuilder) raises {imm}:
         with builder.recording_context() as rec:
             mla_prefill_sparse_nvfp4_via_fp8[

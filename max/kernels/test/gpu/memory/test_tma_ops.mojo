@@ -34,9 +34,9 @@ def test_async_copy_asm():
     def test_async_copy_kernel[
         smem_origin: MutOrigin, desc_origin: ImmOrigin, bar_origin: MutOrigin
     ](
-        dst_mem: MutPointer[Float32, smem_origin, address_space=.SHARED],
+        dst_mem: MutPointer[Float32, smem_origin, address_space=.shared],
         tma_descriptor: OpaquePointer[desc_origin],
-        mem_bar: MutPointer[Float32, bar_origin, address_space=.SHARED],
+        mem_bar: MutPointer[Float32, bar_origin, address_space=.shared],
         *coords: Int32,
     ):
         # CHECK: cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes
@@ -65,7 +65,7 @@ def test_async_store_asm():
     def test_async_store_kernel[
         smem_origin: ImmOrigin, desc_origin: ImmOrigin
     ](
-        src_mem: ImmPointer[Float32, smem_origin, address_space=.SHARED],
+        src_mem: ImmPointer[Float32, smem_origin, address_space=.shared],
         tma_descriptor: OpaquePointer[desc_origin],
         *coords: Int32,
     ):
@@ -101,7 +101,7 @@ def test_async_bulk_tensor_reduce_asm():
     def test_async_bulk_tensor_reduce_asm[
         smem_origin: ImmOrigin, desc_origin: ImmOrigin
     ](
-        src_mem: ImmPointer[Float32, smem_origin, address_space=.SHARED],
+        src_mem: ImmPointer[Float32, smem_origin, address_space=.shared],
         tma_descriptor: OpaquePointer[desc_origin],
         *coords: Int32,
     ):

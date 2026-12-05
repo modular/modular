@@ -103,6 +103,9 @@ def main() raises:
 
         # Wait for all GPU operations to complete.
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using the device buffer
+        # here keeps it alive until the queued work no longer needs it.
+        _ = device_buffer^
 
         # Display the final results after GPU computation.
         print("Modified host buffer:", host_buffer)

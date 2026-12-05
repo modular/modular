@@ -29,11 +29,7 @@ from std.sys import CompilationTarget, is_gpu
 # ===-----------------------------------------------------------------------===#
 
 # Enums used in time.h 's glibc
-comptime _CLOCK_REALTIME = 0
 comptime _CLOCK_MONOTONIC = 1 if CompilationTarget.is_linux() else 6
-comptime _CLOCK_PROCESS_CPUTIME_ID = 2 if CompilationTarget.is_linux() else 12
-comptime _CLOCK_THREAD_CPUTIME_ID = 3 if CompilationTarget.is_linux() else 16
-comptime _CLOCK_MONOTONIC_RAW = 4
 
 # Constants
 comptime _NSEC_PER_USEC = 1000
@@ -148,7 +144,7 @@ def global_perf_counter_ns() -> UInt64:
         The current time in ns.
     """
 
-    comptime if case .Some(_read) = CurrentPlugin.global_perf_counter_ns_fn:
+    comptime if case .some(_read) = CurrentPlugin.global_perf_counter_ns_fn:
         return _read()
     elif is_gpu():
         CompilationTarget.unsupported_target_error[
@@ -242,7 +238,7 @@ def sleep(sec: Float64):
     if sec <= 0.0:
         return
 
-    comptime if case .Some(_sleep) = CurrentPlugin.sleep_fn:
+    comptime if case .some(_sleep) = CurrentPlugin.sleep_fn:
         _sleep(sec)
         return
     elif is_gpu():

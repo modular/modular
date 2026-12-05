@@ -27,7 +27,6 @@ import torch
 from max import functional as F
 from max._interpreter_ops import gc_compile
 from max.tensor import realization_context as rc
-from max.tensor.executor import InterpreterExecutor, set_default_executor
 from max.tensor.tensor import Tensor, realization_context
 
 
@@ -38,12 +37,11 @@ def test_matmul_cpu_and_gpu_load_from_the_store(
     w_cpu = torch.randn(16, 32, dtype=torch.float32)
     a_gpu = torch.randn(8, 16, dtype=torch.float32, device="cuda")
     w_gpu = torch.randn(16, 32, dtype=torch.float32, device="cuda")
-    with set_default_executor(InterpreterExecutor()):
-        with rc.EagerRealizationContext() as ctx, realization_context(ctx):
-            y_cpu = Tensor.from_dlpack(a_cpu) @ Tensor.from_dlpack(w_cpu)
-            y_gpu = Tensor.from_dlpack(a_gpu) @ Tensor.from_dlpack(w_gpu)
-        out_cpu = torch.from_dlpack(y_cpu)
-        out_gpu = torch.from_dlpack(y_gpu)
+    with rc.EagerRealizationContext() as ctx, realization_context(ctx):
+        y_cpu = Tensor.from_dlpack(a_cpu) @ Tensor.from_dlpack(w_cpu)
+        y_gpu = Tensor.from_dlpack(a_gpu) @ Tensor.from_dlpack(w_gpu)
+    out_cpu = torch.from_dlpack(y_cpu)
+    out_gpu = torch.from_dlpack(y_gpu)
     torch.testing.assert_close(out_cpu, a_cpu @ w_cpu, rtol=1e-2, atol=1e-2)
     torch.testing.assert_close(out_gpu, a_gpu @ w_gpu, rtol=1e-2, atol=1e-2)
 
@@ -59,12 +57,11 @@ def test_unary_cpu_and_gpu_load_from_the_store(
 ) -> None:
     a_cpu = torch.randn(64, dtype=torch.float32).abs()
     a_gpu = torch.randn(64, dtype=torch.float32, device="cuda").abs()
-    with set_default_executor(InterpreterExecutor()):
-        with rc.EagerRealizationContext() as ctx, realization_context(ctx):
-            y_cpu = F.sqrt(Tensor.from_dlpack(a_cpu))
-            y_gpu = F.sqrt(Tensor.from_dlpack(a_gpu))
-        out_cpu = torch.from_dlpack(y_cpu)
-        out_gpu = torch.from_dlpack(y_gpu)
+    with rc.EagerRealizationContext() as ctx, realization_context(ctx):
+        y_cpu = F.sqrt(Tensor.from_dlpack(a_cpu))
+        y_gpu = F.sqrt(Tensor.from_dlpack(a_gpu))
+    out_cpu = torch.from_dlpack(y_cpu)
+    out_gpu = torch.from_dlpack(y_gpu)
     torch.testing.assert_close(out_cpu, a_cpu.sqrt(), rtol=1e-2, atol=1e-2)
     torch.testing.assert_close(out_gpu, a_gpu.sqrt(), rtol=1e-2, atol=1e-2)
 

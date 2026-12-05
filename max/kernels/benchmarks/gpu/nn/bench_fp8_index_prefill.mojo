@@ -344,7 +344,7 @@ def execute_fp8_index_prefill[
     )
     comptime num_layers = 1
     comptime score_bytes = bit_width_of[out_dtype]() // 8
-    comptime unwritten_score = -Scalar[out_dtype].MAX
+    comptime unwritten_score = -Scalar[out_dtype].max
 
     # The page pool, LUT width and cache-collection bound are all sized by the
     # deepest entry, as production's captured-graph metadata is. Score rows are
@@ -434,8 +434,8 @@ def execute_fp8_index_prefill[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,
@@ -515,6 +515,7 @@ def execute_fp8_index_prefill[
     ctx.enqueue_memset(o_device, unwritten_score)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def kernel_launch(launch_ctx: DeviceContext[]) raises {mut o_device, imm}:
         for chunk_begin in range(0, total_seq_len, rows_per_chunk):
             var chunk_rows = min(rows_per_chunk, total_seq_len - chunk_begin)

@@ -122,10 +122,10 @@ struct _NaiveRMSNormTileAdapter[
         # Driver-owned per-thread output fragment; see `_NaiveMatmulTileAdapter`
         # for the LOCAL->GENERIC staging dance (TODO(GEX-3912)).
         var dst_local = stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](row_major[1, 1]())
         var dst = TileTensor(
-            dst_local._storage.unsafe_address_space_cast[.GENERIC](),
+            dst_local._storage.unsafe_address_space_cast[.generic](),
             row_major[1, 1](),
         )
         dst.store((0, 0), y.cast[Self.dtype]())
@@ -133,7 +133,7 @@ struct _NaiveRMSNormTileAdapter[
         var consumer = self.tile_consumer
         consumer(
             Coord(tile_row * TM, tile_col * TN),
-            dst.address_space_cast[.LOCAL]().address_space_cast[
+            dst.address_space_cast[.local]().address_space_cast[
                 Self.TileConsumerType.src_address_space
             ](),
             Self.thread_layout,

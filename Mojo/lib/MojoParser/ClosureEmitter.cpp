@@ -168,11 +168,17 @@ static LogicalResult emitForwardingCall(ImplicitLocOpBuilder &builder,
   if (!callResult)
     return failure();
   if (!calleeSig.isAsync()) {
-    auto regRet = callResult.getIfSRValue();
-    if (regRet && resultType != regRet.getType())
-      regRet = RebindOp::create(builder, resultType, regRet);
+    Value ret;
+    if (auto regRet = callResult.getIfSRValue()) {
+      ret = regRet;
+      if (ret.getType() != resultType)
+        ret = RebindOp::create(builder, resultType, regRet);
+    } else if (calleeSig.isRefResult()) {
+      ret = callResult.getIfMLValue();
+      assert(ret); // We must be forwarding a MLValue.
+    }
 
-    IREmitter::emitNormalReturn(builder, regRet);
+    IREmitter::emitNormalReturn(builder, ret);
     return success();
   }
 
@@ -445,7 +451,7 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
   argPogs.emplace_back(
       PogMetadataAttr::get(StringAttr::get(ctx), PassingKind::PosOnly));
   // Add the rest of the arguments.
-  FnMetaOriginDataAttr oldFnMetadata = sig.getFnMetaOriginData();
+  FnOriginMetadataAttr oldFnMetadata = sig.getFnOriginMetadata();
   PogListAttr argListAttr = sig.getArgListAttrs();
   llvm::append_range(signatureInputs, sig.getArguments());
   llvm::append_range(argConventions, sig.getArgConventions());
@@ -462,11 +468,11 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
 
   // Closure storage is carried by the inserted self argument, not by FnEffects.
   auto newArgListAttr = argListAttr.cloneWith(argPogs);
-  auto metadata =
-      FnMetaOriginDataAttr::get(ctx, oldFnMetadata.getNumImplicitOriginDecls(),
-                                oldFnMetadata.getCaptureOrigins(),
-                                oldFnMetadata.getIsNestedOriginsReadOnly(),
-                                oldFnMetadata.getDefinesInteriorOrigins());
+  auto metadata = FnOriginMetadataAttr::get(
+      ctx, oldFnMetadata.getNumImplicitOriginDecls(),
+      oldFnMetadata.getCaptureOrigins(),
+      oldFnMetadata.getDefinesInteriorOrigins(),
+      oldFnMetadata.getNestedOriginAccess(), oldFnMetadata.getAccessSets());
   return FuncTypeGeneratorType::get(
       sig.getInputParamTypes(),
       FunctionType::get(ctx, signatureInputs, sig.getResults()), argConventions,
@@ -509,6 +515,25 @@ buildSymbol(ParameterEvaluationContext &evalCtx, FnOp impl,
   return impl.getBoundSymbolRef(evalCtx, bindings);
 }
 
+static LogicalResult
+addCopyMethodAndWitness(StructASTDecl &structDecl,
+                        ConformanceOp copyConformance,
+                        ArrayRef<ParamDeclAttr> structLevelParams) {
+  // A storage struct's members are its captures, so the wrapper takes a name
+  // that no capture can have.
+  auto [witnessName, wrapper] = synthesizeDefaultTraitMethod(
+      structDecl, copyConformance.getTraitSymbol(),
+      StringAttr::get(structDecl.getContext(), "copy"), "copy$closure");
+  if (!wrapper)
+    return failure();
+  auto b = ImplicitLocOpBuilder::atBlockEnd(copyConformance.getLoc(),
+                                            &copyConformance.getBody().front());
+  WitnessOp::create(b, witnessName, /*sym_visibility=*/nullptr,
+                    buildSymbol(structDecl.getShared().getEvaluationContext(),
+                                wrapper, structLevelParams));
+  return success();
+}
+
 static size_t explicitParamCount(FnOp fn) {
   return fn.getInputParams().size() -
          fn.getFuncTypeGenerator().getNumImplicitOriginDecls();
@@ -520,8 +545,7 @@ static size_t explicitParamCount(FnOp fn) {
 static LogicalResult
 emitCallForwarderBody(SharedState &shared, FnOp wrapperFn, ASTDecl &wrapperDecl,
                       TypedAttr callee, FnTypeGeneratorType calleeSig,
-                      Type resultType, ArrayRef<Type> expectedOperandTypes,
-                      bool skipFirst = false) {
+                      Type resultType, bool skipFirst = false) {
   DebugInfo::DIBuilder::ScopeGuard diScopeGuard;
   if (shared.diBuilder)
     diScopeGuard = shared.diBuilder->pushScopeGuard(wrapperFn.getLocScope());
@@ -533,15 +557,11 @@ emitCallForwarderBody(SharedState &shared, FnOp wrapperFn, ASTDecl &wrapperDecl,
   if (skipFirst)
     toForward = toForward.drop_front();
 
-  assert(toForward.size() == expectedOperandTypes.size() &&
-         "forwarder arity must match expected operand types");
-  SmallVector<Value> operands;
-  operands.reserve(toForward.size());
-  for (auto [arg, ty] : llvm::zip_equal(toForward, expectedOperandTypes))
-    operands.push_back(arg.getType() != ty
-                           ? Value(RebindOp::create(bodyBuilder, ty, arg))
-                           : Value(arg));
-
+  assert(toForward.size() == calleeSig.getArguments().size() &&
+         "forwarder arity must match the callee");
+  // Simply forward the args, the call emitters knows how to line up equal canon
+  // type.
+  SmallVector<Value> operands(toForward.begin(), toForward.end());
   return emitForwardingCall(bodyBuilder, wrapperFn, wrapperDecl, callee,
                             calleeSig, resultType, operands);
 }
@@ -609,8 +629,7 @@ static FnOp emitStorageCallWitness(
   callWitness->setAttr(kTransparentThunkCalleeExprAttr, calleeSymbol);
   auto calleeSig = cast<FnTypeGeneratorType>(calleeSymbol.getType());
   if (failed(emitCallForwarderBody(shared, callWitness, *callWitnessDecl,
-                                   calleeSymbol, calleeSig, callResult,
-                                   calleeSig.getArguments()))) {
+                                   calleeSymbol, calleeSig, callResult))) {
     shared.emitError(smLoc, "failed to emit trait-shaped __call__ forwarder");
     return {};
   }
@@ -683,10 +702,11 @@ static ConformanceOp lookupConformanceTable(StructDeclOp op,
 }
 
 static void
-generateIsTrivialSpecialAlias(StringRef name, bool value, SharedState &shared,
-                              StructASTDecl &structDecl,
+generateIsTrivialSpecialAlias(SpecialFunctionKind kind, bool value,
+                              SharedState &shared, StructASTDecl &structDecl,
                               const ClosureEmitter::ClosureParent &parent) {
   auto ctx = shared.getContext();
+  StringRef name = SpecialFunctionInfo::getIsTrivialFlagName(kind);
   auto declOp = structDecl.getOp();
   auto conformanceOp = lookupConformanceTable(declOp, parent.getSymbolRef());
 
@@ -732,7 +752,8 @@ void ClosureEmitter::addTrivialClosureLifecycle(
   declOp.setCanonicalTrait(traitType);
 
   ImplicitLocOpBuilder b(declOp->getLoc(), ctx);
-  auto addLifecycleWitness = [&](const ClosureParent &parent, FnOp impl) {
+  auto addLifecycleWitness = [&](const ClosureParent &parent,
+                                 FnOp impl) -> ConformanceOp {
     TraitDeclOp traitParent = parent.getTrait(shared).getOp();
     b.setInsertionPointToEnd(&declOp.getBodyRegion().front());
     TraitSymbolArrayAttr immediateParents =
@@ -751,6 +772,7 @@ void ClosureEmitter::addTrivialClosureLifecycle(
         buildSymbol(shared.getEvaluationContext(), impl, declOp.getParams());
     WitnessOp::create(b, parent.getWitnessName(), /*sym_visibility=*/nullptr,
                       symbol);
+    return witnessTable;
   };
 
   // The constructor is a no-op: the struct carries only compile-time
@@ -788,15 +810,15 @@ void ClosureEmitter::addTrivialClosureLifecycle(
   // Empty copy ctor.
   auto copyFnOp = structEmitter.synthesizeEmptyMoveOrCopyInit(false);
   declOp.setCopyInitAttr(copyFnOp.getBoundSymbolRef(evalCtx));
-  addLifecycleWitness(copyable, copyFnOp);
+  ConformanceOp copyConformance = addLifecycleWitness(copyable, copyFnOp);
 
   // All of these operations are trivial in all cases; the struct has no
   // runtime fields.
-  generateIsTrivialSpecialAlias("__del__is_trivial", true, shared, structDecl,
-                                deinitable);
-  generateIsTrivialSpecialAlias("__move_ctor_is_trivial", true, shared,
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kDeinit, true, shared,
+                                structDecl, deinitable);
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kMoveCtor, true, shared,
                                 structDecl, movable);
-  generateIsTrivialSpecialAlias("__copy_ctor_is_trivial", true, shared,
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kCopyCtor, true, shared,
                                 structDecl, copyable);
 
   // Marker parents (AnyType, ImplicitlyCopyable, RegisterPassable,
@@ -809,6 +831,10 @@ void ClosureEmitter::addTrivialClosureLifecycle(
   for (const ClosureParent &parent : parents)
     if (parent.isEmpty())
       addConformanceTable(structDecl, parent, {});
+  [[maybe_unused]] LogicalResult copyResult =
+      addCopyMethodAndWitness(structDecl, copyConformance, declOp.getParams());
+  assert(succeeded(copyResult) &&
+         "failed to synthesize the copy() method of an inflated closure");
 }
 
 LIT::StructType
@@ -873,11 +899,10 @@ ClosureEmitter::getInflatedClosureForFnSymbol(IREmitter &emitter, SMLoc loc,
         auto calleeSig = cast<FnTypeGeneratorType>(callee.getType());
         ArrayRef<ASTDecl *> decls = structDecl.lookupInCurrentScope(fnName);
         assert(decls.size() == 1);
-        if (failed(emitCallForwarderBody(
-                shared, callMethod, *decls.front(), callee, calleeSig, result,
-                calleeSig.getArguments(), /*skipFirst=*/true))) {
+        if (failed(emitCallForwarderBody(shared, callMethod, *decls.front(),
+                                         callee, calleeSig, result,
+                                         /*skipFirst=*/true)))
           llvm_unreachable("Internal Error: fail to forward closure call.");
-        };
         addConformanceTable(
             structDecl, callParent,
             {{"__call__", buildSymbol(shared.getEvaluationContext(), callMethod,
@@ -920,11 +945,11 @@ static FnTypeGeneratorType prependImplicitOriginDecl(FnTypeGeneratorType sig) {
     }
   } shifter;
   sig = cast<FnTypeGeneratorType>(shifter.replace(sig));
-  FnMetaOriginDataAttr oldMeta = sig.getFnMetaOriginData();
-  FnMetaOriginDataAttr newMeta = FnMetaOriginDataAttr::get(
+  FnOriginMetadataAttr oldMeta = sig.getFnOriginMetadata();
+  FnOriginMetadataAttr newMeta = FnOriginMetadataAttr::get(
       sig.getContext(), oldMeta.getNumImplicitOriginDecls() + 1,
-      oldMeta.getCaptureOrigins(), oldMeta.getIsNestedOriginsReadOnly(),
-      oldMeta.getDefinesInteriorOrigins());
+      oldMeta.getCaptureOrigins(), oldMeta.getDefinesInteriorOrigins(),
+      oldMeta.getNestedOriginAccess(), oldMeta.getAccessSets());
   return FnTypeGeneratorType::get(sig.getInputParamTypes(), sig.getValues(),
                                   sig.getArgConventions(), sig.getFnEffects(),
                                   newMeta, sig.getParamListAttrs(),
@@ -945,7 +970,7 @@ static PromotedSignature buildPromotedSignature(
     std::optional<ClosureEmitter::PromotedClosureSelfArg> selfArg) {
   MLIRContext *ctx = shared.getContext();
   size_t oldNumImplicitOrigins =
-      sig.getFnMetaOriginData().getNumImplicitOriginDecls();
+      sig.getFnOriginMetadata().getNumImplicitOriginDecls();
   assert(oldNumImplicitOrigins <= params.size());
 
   // Step 1: prepend a new origin slot for self and collect origin decls.
@@ -994,7 +1019,7 @@ static PromotedSignature buildPromotedSignature(
 
   FnTypeGeneratorType promotedSignature = FnTypeGeneratorType::get(
       sig.getInputParamTypes(), sig.getValues(), sig.getArgConventions(),
-      sig.getFnEffects(), sig.getFnMetaOriginData(), sig.getParamListAttrs(),
+      sig.getFnEffects(), sig.getFnOriginMetadata(), sig.getParamListAttrs(),
       sig.getArgListAttrs());
 
   Type selfRuntimeArgType;
@@ -1200,6 +1225,21 @@ static bool isOutlinedInteriorOrigin(
   return interiorOrigins.contains(cast<TypedAttr>(getCanonicalAttr(stripped)));
 }
 
+static bool namesOutlinedInteriorOrigin(
+    TypedAttr typed,
+    const llvm::MapVector<TypedAttr, ParamDeclRefAttr> &interiorOrigins) {
+  if (!typed)
+    return false;
+  bool found = false;
+  auto visit = [&](Attribute nested) {
+    if (isOutlinedInteriorOrigin(dyn_cast<TypedAttr>(nested), interiorOrigins))
+      found = true;
+  };
+  typed.walk(visit);
+  typed.getType().walk(visit);
+  return found;
+}
+
 static bool hasOutlinedInteriorOrigin(
     Type type,
     const llvm::MapVector<TypedAttr, ParamDeclRefAttr> &interiorOrigins) {
@@ -1377,7 +1417,7 @@ static LogicalResult outlineAndPromoteOrigins(
     SmallVector<TypedAttr> newParamValues;
     newParamValues.reserve(sym.getParamValues().size());
     for (TypedAttr pv : sym.getParamValues()) {
-      bindsOutlinedInterior |= isOutlinedInteriorOrigin(pv, interiorOrigins);
+      bindsOutlinedInterior |= namesOutlinedInteriorOrigin(pv, interiorOrigins);
       auto newPv = cast<TypedAttr>(originReplacer.replace(pv));
       if (newPv != pv) {
         changed = true;
@@ -1406,18 +1446,24 @@ static LogicalResult outlineAndPromoteOrigins(
       return {sym, WalkResult::skip()};
 
     mlir::AttrTypeReplacer symTypeReplacer;
-    symTypeReplacer.addReplacement(
-        [&](TypedAttr attr) -> std::optional<TypedAttr> {
-          if (!sugarIsa<OriginType>(attr.getType()))
-            return std::nullopt;
-          TypedAttr canon = cast<TypedAttr>(getCanonicalAttr(attr));
-          auto it = paramReplacements.find(canon);
-          if (it != paramReplacements.end())
-            return it->second;
-          return getPromotedOriginRef(ctx,
-                                      OriginType::stripMutCastAndRebind(attr),
-                                      promotedOriginNames);
-        });
+    symTypeReplacer.addReplacement([&](TypedAttr attr)
+                                       -> std::optional<TypedAttr> {
+      if (!sugarIsa<OriginType>(attr.getType()))
+        return std::nullopt;
+      TypedAttr canon = cast<TypedAttr>(getCanonicalAttr(attr));
+      auto it = paramReplacements.find(canon);
+      if (it != paramReplacements.end())
+        return it->second;
+      TypedAttr stripped = OriginType::stripMutCastAndRebind(attr);
+      if (sugarIsa<InteriorOriginAttr, OriginSubtreeAttr>(stripped)) {
+        auto outlined =
+            interiorOrigins.find(cast<TypedAttr>(getCanonicalAttr(stripped)));
+        if (outlined == interiorOrigins.end() || attr != stripped)
+          return std::nullopt;
+        return getOutlinedOriginRef(ctx, outlined->second, promotedOriginNames);
+      }
+      return getPromotedOriginRef(ctx, stripped, promotedOriginNames);
+    });
     auto newType = cast<FuncType>(symTypeReplacer.replace(sym.getType()));
     return {FuncSymbolAttr::get(sym.getSymbol(), newType, newParamValues),
             WalkResult::skip()};
@@ -1827,16 +1873,15 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
   argNames.push_back(StringAttr::get(ctx, "self"));
   argPassingKinds.push_back(PassingKind::Implicit);
 
-  // The initializer only stores the captures; it never accesses memory through
-  // them. Mark it `@__unsafe_nested_origins_read_only` so that closure can
-  // capture the same origin multiple times.
+  // The initializer does not mutate memory through its captures. Mark it
+  // read-only so that a closure can capture the same origin multiple times.
   builder.setInsertionPointToEnd(&structOp.getFields().front());
   auto [initFnOp, initDecl] = synthesizeFunction(
       structDecl, initName, {}, PogListAttr::get(ctx), initArgumentTypes,
       argConventions, PogListAttr::get(ctx, argNames, argPassingKinds),
       NoneType::get(ctx), SpecialFunctionKind::kInit, smLoc, builder,
       /*fnEffects=*/{}, /*suffix=*/"", /*synthetic=*/true,
-      InlineLevel::Automatic, /*isNestedOriginsReadOnly=*/true);
+      InlineLevel::Automatic, NestedOriginAccess::ReadOnly);
 
   // Generate the constructor body.
   if (initFnOp) {
@@ -1923,6 +1968,7 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
 
   // Emit the conformance ops into the storage struct by finding the closure
   // method and FnOp associated with each parent trait.
+  ConformanceOp copyConformance;
   auto addWitnessTable = [&](const ClosureParent &closureParent) {
     TraitDeclOp traitParent = closureParent.getTrait(shared).getOp();
     builder.setInsertionPointToEnd(&structOp.getFields().front());
@@ -1952,19 +1998,25 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
                                    structOp.getInputParams());
     WitnessOp::create(builder, closureParent.getWitnessName(),
                       /*sym_visibility=*/nullptr, symbol);
+    if (method == ClosureMethod::COPY)
+      copyConformance = witnessTable;
   };
 
   for (const ClosureParent &closureParent : closureParents)
     addWitnessTable(closureParent);
 
   bool isTrivial = convention == TypeConvention::RegisterPassableTrivial;
-  generateIsTrivialSpecialAlias("__del__is_trivial", isTrivial, shared,
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kDeinit, isTrivial, shared,
                                 structDecl, getDeinitableParent());
-  generateIsTrivialSpecialAlias("__move_ctor_is_trivial", isTrivial, shared,
-                                structDecl, getMoveParent());
+  generateIsTrivialSpecialAlias(SpecialFunctionKind::kMoveCtor, isTrivial,
+                                shared, structDecl, getMoveParent());
   if (methodImpls.contains(ClosureMethod::COPY))
-    generateIsTrivialSpecialAlias("__copy_ctor_is_trivial", isTrivial, shared,
-                                  structDecl, getCopyParent());
+    generateIsTrivialSpecialAlias(SpecialFunctionKind::kCopyCtor, isTrivial,
+                                  shared, structDecl, getCopyParent());
+  if (copyConformance &&
+      failed(addCopyMethodAndWitness(structDecl, copyConformance,
+                                     structOp.getInputParams())))
+    return {};
   LIT::StructType boundClosureStructType = structOp.bindAllReferences(
       &shared.getEvaluationContext(), concreteStructBindings);
   TypedAttr typeParamAttr =
@@ -2046,7 +2098,7 @@ static TypeConvention typeConventionOf(SharedState &shared, ParamType paramType,
 Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
                                   DefASTDecl &nestedFnDecl,
                                   ArrayRef<Capture> captures, Location location,
-                                  bool isCopyable,
+                                  ClosureCopyability copyability,
                                   ArrayRef<ParamDeclRefAttr> paramCaptures) {
   // (1) Lift the nested function into a storage struct and instantiate it.
   FnOp nestedFn = nestedFnDecl.getOp();
@@ -2080,6 +2132,7 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
         meetCaptureConvention(highestCaptureConvention, captureConventionMet);
   };
   bool allCapturesEncodable = true;
+  bool allowAnyOriginCaptures = nestedFnDecl.allowsLegacyAnyOriginCaptures();
   for (const Capture &capture : captures) {
     Value value = capture.getValue().getMlirValue();
     captureValues.push_back(value);
@@ -2104,6 +2157,20 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
     Type mlirType = value.getType();
     if (auto refType = sugarDynCast<LIT::RefType>(mlirType))
       mlirType = refType.getElementType();
+    // The storage struct hides the capture's origins from lifetime checking,
+    // so a captured AnyOrigin does not extend any lifetime.
+    if (!allowAnyOriginCaptures && typeHasAnyOrigin(shared, mlirType)) {
+      auto diag = shared.emitWarning(capture.getLoc())
+                  << "capture '" << capture.getSpelling() << "' of type "
+                  << ASTType(mlirType)
+                  << " has AnyOrigin, which the closure does not track; the "
+                     "value it refers to can be destroyed before the closure "
+                     "runs";
+      diag.attachNote(nestedFnDecl.getLoc())
+          << "add '@__allow_legacy_any_origin_fields' to the closure's 'def' "
+             "or to an enclosing function if the lifetime is managed "
+             "explicitly";
+    }
     switch (captureConvention) {
     case CaptureConvention::kConventionUnspecified:
     case CaptureConvention::kConventionMut:
@@ -2206,10 +2273,10 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
   closureParents.append(
       {getMoveParent(), getDeinitableParent(), getAnyParent()});
 
-  if (isCopyable) {
+  if (copyability != ClosureCopyability::NotCopyable)
     closureParents.push_back(getCopyParent());
+  if (copyability == ClosureCopyability::ImplicitlyCopyable)
     closureParents.push_back(getImplicitlyCopyableParent());
-  }
   if (highestCaptureConvention == TypeConvention::RegisterPassableTrivial) {
     closureParents.push_back(getTrivialRegisterTypeParent());
     closureParents.push_back(getRegisterPassableParent());
@@ -2555,7 +2622,7 @@ ASTDecl *ClosureEmitter::addCaptureValue(DefASTDecl &closure, SMLoc location,
       signatureDecl ? signatureDecl : &closure);
   captureValueDecl.setCapturedName(captureName);
   shared.addCaptureToScope(closure, result,
-                           Capture(captureValue, convention, name));
+                           Capture(captureValue, convention, name, location));
   return &captureValueDecl;
 }
 

@@ -62,7 +62,7 @@ from max.nn.kv_cache.cache_params import (
 )
 from max.nn.legacy import graph_groups
 from max.nn.legacy.comm.ep import EPBatchManager
-from max.nn.legacy.graph_groups import BatchContext, RaggedBatch
+from max.nn.legacy.graph_groups import BatchContext, RaggedBatch, StaticBuffers
 from max.nn.outputs import ReturnLogits
 from max.pipelines.architectures.deepseekV3.deepseekV3 import DeepseekV3
 from max.pipelines.architectures.deepseekV3_2.deepseekV3_2 import DeepseekV3_2
@@ -75,14 +75,14 @@ from max.pipelines.architectures.gemma4.vision_model.vision_model import (
     Gemma4VisionModel,
 )
 from max.pipelines.architectures.gemma4_modulev3.modules import Gemma4Decoder
-from max.pipelines.architectures.inkling.inkling import Inkling
-from max.pipelines.architectures.inkling.layers.vision import InklingVisionModel
-from max.pipelines.architectures.inkling.state_cache import (
-    InklingConvStateLayout,
+from max.pipelines.architectures.glm5_next import hybrid_layout
+from max.pipelines.architectures.glm5_next.vision.config import (
+    Glm5NextVisionConfig,
 )
-from max.pipelines.architectures.inkling_modulev3.modules import (
-    InklingVision as InklingVisionV3,
+from max.pipelines.architectures.glm5_next.vision.tower import (
+    Glm5NextVisionEncoder,
 )
+from max.pipelines.architectures.inkling.modules import InklingVision
 from max.pipelines.architectures.lfm2_vl.model_config import (
     ATTN_CACHE_KEY as LFM2_VL_ATTN_CACHE_KEY,
 )
@@ -144,6 +144,7 @@ from max.pipelines.lib.module_registration import (
     device_mesh,
 )
 from max.pipelines.lib.registration_runtime import batch_context_length_types
+from max.tensor.sharding import DeviceMesh
 from max.tensor.tensor_spec_serialization import (
     layout_to_json,
     layouts_from_json,
@@ -440,6 +441,52 @@ def _mimo_v2() -> tuple[_InputTree, _InputTypes]:
     return types, tuple(tree.leaves(types))
 
 
+def _glm5_next(devices: list[DeviceRef]) -> tuple[_InputTree, _InputTypes]:
+    """GLM-5.3-Flash registered by role.
+
+    Its sparse MLA and indexer caches sit beside the KDA state, and it takes
+    images, its context length and the expert exchange.
+    """
+    kv_params = hybrid_layout.construct_kv_params(
+        huggingface_config=_fake(
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            kv_lora_rank=512,
+            qk_rope_head_dim=0,
+            index_head_dim=128,
+            index_kpool=4,
+            index_topk=64,
+            layer_types=["linear_attention", "deepseek_sparse_attention"],
+            linear_attn_config={
+                "num_heads": 2,
+                "head_dim": 128,
+                "short_conv_kernel_size": 4,
+            },
+        ),
+        pipeline_config=_fake(
+            speculative=None, model=_fake(data_parallel_degree=1)
+        ),
+        devices=devices,
+        kv_cache_config=KVCacheConfig(state_pool_dtype="float32"),
+        cache_dtype=DType.float8_e4m3fn,
+    )
+    mesh = DeviceMesh(
+        tuple(Accelerator(device.id) for device in devices),
+        (len(devices),),
+        ("tp",),
+    )
+    types = decoder_input_types(
+        kv_params,
+        devices[0],
+        vision=decoder_vision_input_types(mesh, DType.bfloat16, _HIDDEN),
+        batch_context_lengths=BatchContext(
+            length=batch_context_length_types(1)
+        ),
+        ep=EPBatchManager(_ep_config()).input_tree(),
+    )
+    return types, tuple(tree.leaves(types))
+
+
 def _distributed_llama3() -> tuple[_InputTree, _InputTypes]:
     devices = _gpus(2)
     model = _model(DistributedLlama3, config=_fake(devices=devices))
@@ -496,6 +543,7 @@ def _gemma4_modulev3() -> tuple[_InputTree, _InputTypes]:
     config = _fake(
         unquantized_dtype=DType.bfloat16,
         text_config=_fake(hidden_size=_HIDDEN),
+        vision_config=_fake(),
     )
     mesh = _fake(devices=devices)
     types = decoder_input_types(
@@ -536,35 +584,6 @@ def _text_model(cls: Any, **attrs: object) -> tuple[_InputTree, _InputTypes]:
     return input_tree, tuple(tree.leaves(input_tree))
 
 
-def _inkling(devices: list[DeviceRef]) -> tuple[_InputTree, _InputTypes]:
-    """Inkling's global/sliding caches and all eight convolution-state leaves."""
-    channels = 16 // len(devices)
-    state = RecurrentStateParams(
-        regions=InklingConvStateLayout(
-            ring_len=3,
-            layers=((channels, channels, _HIDDEN, _HIDDEN),) * 2,
-            is_local=(False, True),
-        ).regions(),
-        devices=devices,
-    )
-    kv_params = MultiKVCacheParams.from_params(
-        {
-            "full_attention": _kv_params(devices),
-            "sliding_attention": _kv_params(devices),
-            "conv_state": state,
-        }
-    )
-    model = _model(
-        Inkling,
-        devices=devices,
-        num_devices=len(devices),
-        dtype=DType.bfloat16,
-        text_config=_fake(hidden_size=_HIDDEN),
-        kv_params=kv_params,
-    )
-    return Inkling.input_tree(model), Inkling.input_types(model)
-
-
 def _lfm2_vl() -> tuple[_InputTree, _InputTypes]:
     """LFM2-VL's registered decoder: paged attention, the conv state pool
     and the vision merge, in the input order its MEFs took before the
@@ -601,9 +620,90 @@ def _lfm2_vl() -> tuple[_InputTree, _InputTypes]:
     return types, tuple(tree.leaves(types))
 
 
+def _deepseek_v41_artifact(replicas: int) -> tuple[_InputTree, _InputTypes]:
+    """The V4.1 producer's eager DP/EP inputs, including startup resources."""
+    from max.pipelines.architectures.deepseekV41.interface import (
+        V41Config,
+        build_kv_params,
+        extra_inputs,
+        kv_cache_config,
+    )
+    from max.pipelines.architectures.deepseekV41.registration import (
+        DeepseekV41RequestState,
+        RegisteredDeepseekV41Decoder,
+    )
+
+    devices = _gpus(replicas)
+    config = V41Config(
+        vocab_size=129280,
+        num_hidden_layers=2,
+        num_attention_heads=8,
+        head_dim=576,
+        sliding_window=128,
+        compress_ratios=(0, 0),
+        kv_source_layer_ids=(0, 1),
+        index_head_dim=128,
+        engram_num_embeddings=(11, 13),
+        engram_head_dim=256,
+        num_dspark_stages=3,
+        hidden_size=5120,
+        moe_intermediate_size=2304,
+        q_lora_rank=1024,
+        o_lora_rank=1024,
+        o_groups=8,
+        n_routed_experts=384,
+        index_source_layer_ids=(),
+        candidate_source_layer_id=1,
+        index_n_heads=4,
+        index_topk=8,
+        candidate_topk_blocks=8,
+        hc_mult=4,
+        engram_layer_ids=(0, 1),
+        has_vision=False,
+        decoder_replay=True,
+        engram_lookback_history=True,
+        artifact_export=True,
+    )
+    declarations = extra_inputs(
+        config,
+        devices,
+        replicas,
+        artifact=True,
+    )
+    constants = StaticBuffers(
+        (name, spec)
+        for name, spec in declarations
+        if name.startswith("engram_table_")
+    )
+    dynamic = [
+        i for i, (name, _) in enumerate(declarations) if name not in constants
+    ]
+    state = DeepseekV41RequestState._group(
+        _fake(
+            _raw_checkpoint_weights=True,
+            _declarations=declarations,
+            _dynamic_indices=dynamic,
+        ),
+        [declarations[i][1] for i in dynamic],
+    )
+    ep = EPBatchManager(
+        replace(_ep_config(), n_gpus_per_node=replicas)
+    ).input_tree()
+    types = decoder_input_types(
+        build_kv_params(config, kv_cache_config(), devices, replicas),
+        devices[0],
+        data_parallel_degree=replicas,
+        constants=constants,
+        state=state,
+        ep=ep,
+        input_layout=RegisteredDeepseekV41Decoder.input_layout,
+    )
+    return types, tuple(tree.leaves(types))
+
+
 _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
-    "inkling_single_device": lambda: _inkling(_gpus(1)),
-    "inkling_multi_device": lambda: _inkling(_gpus(2)),
+    "deepseekV41_artifact_dp4": lambda: _deepseek_v41_artifact(4),
+    "deepseekV41_artifact_dp8": lambda: _deepseek_v41_artifact(8),
     "llama3_single_device": lambda: _llama3(_gpus(1)),
     "llama3_eagle_draft": lambda: _llama3(_gpus(1), hidden=True),
     "llama3_multi_device": _distributed_llama3,
@@ -627,6 +727,7 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
     "registered_decoder_total_context": _registered_decoder_total_context,
     "nemotron_h_single_device": lambda: _nemotron_h(_gpus(1)),
     "nemotron_h_multi_device": lambda: _nemotron_h(_gpus(2)),
+    "glm5_next_multi_device": lambda: _glm5_next(_gpus(2)),
     "lfm2_vl_single_device": _lfm2_vl,
     "mimo_v2": _mimo_v2,
     "flint": _flint,
@@ -649,14 +750,11 @@ def _qwen_vl_vision(cls: Any, patch_dim: int) -> _InputTree:
     )
 
 
-def _inkling_vision() -> _InputTree:
-    model = _bare(
-        InklingVisionModel,
-        config=_fake(patch_size=40, n_channels=3),
-        dtype=DType.bfloat16,
-        device=DeviceRef.GPU(0),
+def _glm5_next_vision() -> _InputTree:
+    model = _fake(
+        vision_config=Glm5NextVisionConfig(), device_ref=DeviceRef.GPU(0)
     )
-    return InklingVisionModel.input_tree(model)
+    return Glm5NextVisionEncoder.input_types(model)
 
 
 def _lfm2_vl_vision() -> _InputTree:
@@ -664,13 +762,13 @@ def _lfm2_vl_vision() -> _InputTree:
     return Lfm2VlVision.input_types(_bare(Lfm2VlVision, config=config))
 
 
-def _inkling_modulev3_vision() -> _InputTree:
+def _inkling_vision() -> _InputTree:
     model = _fake(
         config=_fake(patch_size=40, n_channels=3),
         _registered_config=_fake(devices=_gpus(1)),
     )
-    model.patch_type = partial(InklingVisionV3.patch_type, model)
-    return InklingVisionV3.input_types(model)
+    model.patch_type = partial(InklingVision.patch_type, model)
+    return InklingVision.input_types(model)
 
 
 def _muse_glimmer_vision() -> _InputTree:
@@ -694,8 +792,8 @@ def _muse_glimmer_vision() -> _InputTree:
 
 
 _VISION_CASES: dict[str, Callable[[], _InputTree]] = {
+    "glm5_next": _glm5_next_vision,
     "inkling": _inkling_vision,
-    "inkling_modulev3": _inkling_modulev3_vision,
     "gemma4": _gemma4_vision,
     "muse_glimmer": _muse_glimmer_vision,
     "qwen3_5": lambda: _qwen_vl_vision(Qwen3_5VisionTransformer, 1536),
@@ -721,7 +819,7 @@ def virtual_gpus() -> Iterator[None]:
     """Lets a layout name a GPU on the CPU-only workers."""
     set_virtual_device_api("cuda")
     set_virtual_device_target_arch("sm_80")
-    set_virtual_device_count(2)
+    set_virtual_device_count(8)
     try:
         yield
     finally:
@@ -861,9 +959,35 @@ def _runtime() -> BatchProcessorRuntime:
 @pytest.mark.parametrize("name", list(_CASES))
 def test_every_per_step_dim_has_a_maximum(name: str) -> None:
     dims = per_step_dims(_input_signature(_CASES[name]()[0])[0])
-    assert set(_runtime().max_dims(dims, _kv_params(_gpus(1)))) == set(dims)
-    # KV pages and state pool rows are sized by their owners.
-    assert not [d for d in dims if d.endswith(("total_num_pages", "_rows"))]
+    owners: dict[str, int] = {}
+    if name.startswith("deepseekV41_artifact_"):
+        from max.pipelines.architectures.deepseekV41.registration import (
+            DeepseekV41RequestState,
+        )
+
+        # A registered state store bounds its additional per-step fields;
+        # the common runtime still sizes the ordinary batch and KV metadata.
+        # The case's replicas: the per-replica replay extents follow them.
+        replicas = int(name.rpartition("_dp")[2])
+        owners = dict(
+            DeepseekV41RequestState.max_dims(
+                _fake(
+                    processor=_fake(
+                        runtime=replace(
+                            _runtime(), data_parallel_degree=replicas
+                        )
+                    ),
+                    _verify_width=0,
+                    _window=128,
+                )
+            )
+        )
+    ordinary = [dim for dim in dims if dim not in owners]
+    bounds = _runtime().max_dims(ordinary, _kv_params(_gpus(1)))
+    bounds.update((dim, owners[dim]) for dim in dims if dim in owners)
+    assert set(bounds) == set(dims)
+    # KV pages and persistent state pool rows are sized by their owners.
+    assert not [d for d in ordinary if d.endswith(("total_num_pages", "_rows"))]
 
 
 def test_max_dims_bound_the_step() -> None:

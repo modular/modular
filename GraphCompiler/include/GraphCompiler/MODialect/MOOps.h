@@ -236,10 +236,6 @@ std::optional<SmallVector<int64_t>> tryGetConstantIntVector(TensorValue val);
 /// return None.
 std::optional<SmallVector<bool>> tryGetConstantBoolVector(TensorValue val);
 
-/// If `val` comes from a list.create op whose inputs are all scalar
-/// constants, return their values, else None.
-std::optional<SmallVector<int64_t>> tryGetConstantIntVector(ListValue val);
-
 /// Extract the `MOSH::ShapeAttr` represented by `val` if possible, else return
 /// `null`.
 ShapeAttr tryGetShapeAttr(Value val);

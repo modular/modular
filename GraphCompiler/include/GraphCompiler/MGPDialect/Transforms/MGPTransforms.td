@@ -237,6 +237,17 @@ def ExecInvariantCodeMotionPass : Pass<"mgp-exec-invariant-code-motion", "MGP::M
   }];
 }
 
+def SinkCachedReadsIntoControlFlowPass
+    : Pass<"mgp-sink-cached-reads-into-control-flow", "MGP::ModelOp"> {
+  let summary = "Read cached buffers inside the grt.if branches that use them.";
+  let description = [{
+    Moves each `mgp.buffer.get_cached` that a `grt.if` takes as an input into
+    the branches that use it, passing the context and chain in instead. A read
+    in the branch can join the kernel that uses the buffer, rather than run
+    on its own before the if.
+  }];
+}
+
 //===----------------------------------------------------------------------===//
 // FixupOverhangsPass
 //===----------------------------------------------------------------------===//

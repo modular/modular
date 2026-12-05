@@ -47,12 +47,14 @@ from max.nn.kernels import (
     kda_chunk,
     kda_chunk_conv,
     kda_decode,
+    kda_gate_up,
+    kda_gate_up_servable,
     kda_verify_ring,
     kda_verify_ring_kgroup_conv,
     kda_verify_ring_kgroup_conv_servable,
 )
 from max.tensor import Tensor
-from max.tensor.sharding import NamedMapping
+from max.tensor.sharding import DeviceMapping, NamedMapping
 from max.tensor.sharding.action import PerShard
 
 from ..model_config import Glm5NextConfig
@@ -189,7 +191,7 @@ def _kda_operands(
     use it.
     """
     return _KdaOperands(
-        raw_gate=raw_gate.cast(DType.float32).reshape(head_shape),
+        raw_gate=raw_gate.reshape(head_shape),
         beta_logits=beta_logits.cast(DType.float32),
         a_log=a_log.cast(DType.float32),
         dt_bias=dt_bias.reshape(head_shape[1:]),
@@ -269,7 +271,7 @@ def _gated_norm(
     core: Tensor,
     norm_weight: Tensor,
     norm_eps: float,
-    output_gate: Tensor,
+    norm_gate: Tensor,
     head_shape: list[int],
     dtype: DType,
 ) -> Tensor:
@@ -279,7 +281,7 @@ def _gated_norm(
         norm_weight.cast(DType.float32),
         norm_eps,
         multiply_before_cast=False,
-    ) * F.sigmoid(output_gate.cast(DType.float32).reshape(head_shape))
+    ) * norm_gate.reshape(head_shape)
     return normed.cast(dtype).reshape([-1, head_shape[1] * head_shape[2]])
 
 
@@ -303,14 +305,19 @@ def _kgroup_conv_verify(
     gate_mode: KdaGateMode,
     capture: CaptureSink[KdaReplayInputs] | None,
     position: int | None,
+    norm_gate: Tensor,
+    norm_weight: Tensor,
+    norm_eps: float,
 ) -> Tensor:
-    """Runs a verify's conv and recurrence on the K-group conv op.
+    """Runs a verify's conv, recurrence and gated norm on the K-group conv op.
 
     The op runs the conv in the ring kernel, so a verify with drafts takes
-    one launch for both. A draft-free prefill takes the chunk kernel, whose
-    bf16 q, k and v come out of one ``kda_chunk_conv`` launch. Both ops take
-    ``qkv`` in the model dtype and widen it themselves, which is exact, so
-    the layer casts none of it.
+    one launch for both, and where a CTA holds a whole head the norm in it
+    too. A draft-free prefill takes the chunk kernel, whose bf16 q, k and v
+    come out of one ``kda_chunk_conv`` launch, then :func:`_gated_norm`'s
+    norm. Both ops take ``qkv`` in the model dtype and widen it themselves,
+    which is exact, so the layer casts none of it. Returns the normalized
+    readout, ``[total_tokens, heads * head_dim]`` in ``qkv``'s dtype.
     """
     operands = _kda_operands(
         raw_gate,
@@ -328,6 +335,20 @@ def _kgroup_conv_verify(
     # Sliced outside the cond, as `kda_core` slices it.
     ring_indices = layer_rows(ring_rows, layer, position)
     out_shape: list[DimLike] = [qkv.shape[0], *head_shape[1:]]
+    normed_shape: list[DimLike] = [qkv.shape[0], head_shape[1] * head_shape[2]]
+    # Both branches normalize by these, so they are made outside the cond: a
+    # weight first read inside one branch is defined in that branch's region,
+    # and the other branch cannot use it.
+    (norm_weight_value,) = norm_weight.graph_values
+    norm_weight = Tensor.from_graph_value(norm_weight_value)
+    gate = norm_gate.reshape(head_shape)
+
+    def normed(out: Tensor) -> Tensor:
+        return F.rebind(
+            out.reshape([-1, head_shape[1] * head_shape[2]]),
+            normed_shape,
+            "kda verify output rebind",
+        )
 
     def ring() -> list[Tensor]:
         out, window = kda_verify_ring_kgroup_conv(
@@ -345,8 +366,11 @@ def _kgroup_conv_verify(
             ring_pool,
             ring_indices,
             verify_width,
+            norm_weight=norm_weight,
+            norm_gate=gate,
+            norm_eps=norm_eps,
         )
-        return [F.rebind(out, out_shape, "kda verify output rebind"), window]
+        return [normed(out), window]
 
     def chunk() -> list[Tensor]:
         q, k, v, window = kda_chunk_conv(
@@ -363,7 +387,20 @@ def _kgroup_conv_verify(
         core = _chunk_core(
             q, k, v, operands, recurrent_pool, gate_mode, out_shape
         )
-        return [core, window]
+        return [
+            normed(
+                (
+                    F.rms_norm(
+                        core,
+                        norm_weight.cast(DType.float32),
+                        norm_eps,
+                        multiply_before_cast=False,
+                    )
+                    * gate
+                ).cast(qkv.dtype)
+            ),
+            window,
+        ]
 
     if kda_chunk_servable(head_shape[2], gate_mode, recurrent_pool.dtype):
         # As in `kda_core`: a draft-free prefill takes the chunk kernel.
@@ -374,24 +411,22 @@ def _kgroup_conv_verify(
         window_rows = Dim(conv_slots.shape[0]) * (
             Dim(verify_width.shape[0]) + 1
         )
-        core, window = F.cond(
+        out, window = F.cond(
             F.logical_and(
                 no_drafts,
-                _chunk_predicate(
-                    total_tokens, batch_size, head_shape[1], head_shape[2]
-                ),
+                _chunk_predicate(total_tokens, batch_size),
             ),
             [
-                TensorType(DType.float32, out_shape, device),
+                TensorType(qkv.dtype, normed_shape, device),
                 TensorType(DType.float32, [window_rows, qkv.shape[1]], device),
             ],
             chunk,
             ring,
         )
     else:
-        core, window = ring()
+        out, window = ring()
     _capture_replay(capture, qkv, conv_weight, operands, window)
-    return core
+    return out
 
 
 def kda_core(
@@ -405,7 +440,7 @@ def kda_core(
     conv_rows: Tensor,
     raw_gate: Tensor,
     beta_logits: Tensor,
-    output_gate: Tensor,
+    norm_gate: Tensor,
     a_log: Tensor,
     dt_bias: Tensor,
     norm_weight: Tensor,
@@ -420,19 +455,18 @@ def kda_core(
     ring_rows: Tensor | None = None,
     verify_width: Tensor | None = None,
     capture: CaptureSink[KdaReplayInputs] | None = None,
-    pin_decode_fma: bool = False,
     position: int | None = None,
 ) -> Tensor:
     """Runs one device's heads: conv, recurrence, gated norm.
 
     Every tensor is one device's, so the recurrence reads that device's own
-    pool rows and heads. Returns ``[total_tokens, local_heads * head_dim]`` in
-    ``q``'s dtype, the input of the row-parallel ``o_proj``. Both pools are
-    mutated in place, except under a verify (``verify_width`` set), which
-    records the recurrence into ``ring_pool`` and appends its replay inputs
-    to ``capture`` for the rollback. ``pin_decode_fma`` pins the decode
-    kernel's fused multiply-adds, which only a test of decode against the
-    verify ring needs: a speculative graph never takes the decode branch.
+    pool rows and heads. ``raw_gate`` is the forget gate before ``dt_bias``
+    and ``norm_gate`` the output gate after its sigmoid, both float32.
+    Returns ``[total_tokens, local_heads * head_dim]`` in ``q``'s dtype, the
+    input of the row-parallel ``o_proj``. Both pools are mutated in place,
+    except under a verify (``verify_width`` set), which records the
+    recurrence into ``ring_pool`` and appends its replay inputs to
+    ``capture`` for the rollback.
     """
     dtype = q.dtype
     qkv_dim = int(q.shape[-1])
@@ -440,8 +474,8 @@ def kda_core(
 
     # q, k, v in that order: the conv's channel layout.
     qkv = F.concat([q, k, v], axis=-1)
-    # The module holds each conv weight as the checkpoint's depthwise
-    # `[channels, 1, kernel]`.
+    # The module holds each conv weight as the checkpoint stores it: its
+    # dtype and depthwise `[channels, 1, kernel]` shape.
     conv_weight = (
         F.concat([q_conv, k_conv, v_conv], axis=0)
         .reshape([-1, q_conv.shape[-1]])
@@ -452,7 +486,7 @@ def kda_core(
         head_dim, gate_mode, recurrent_pool.dtype
     ):
         assert ring_pool is not None and ring_rows is not None
-        core = _kgroup_conv_verify(
+        return _kgroup_conv_verify(
             qkv,
             conv_weight,
             conv_pool,
@@ -472,9 +506,9 @@ def kda_core(
             gate_mode,
             capture,
             position,
-        )
-        return _gated_norm(
-            core, norm_weight, norm_eps, output_gate, head_shape, dtype
+            norm_gate,
+            norm_weight,
+            norm_eps,
         )
     qkv = qkv.cast(DType.float32)
     qkv_window: Tensor | None = None
@@ -531,7 +565,10 @@ def kda_core(
             gate_mode=gate_mode,
             beta_mode="logits",
             state_layout=STATE_LAYOUT,
-            pin_fma=pin_decode_fma,
+            # The verify ring spells every multiply-add as an explicit fma, and
+            # MTP's tokens are this model's greedy tokens only if decode does
+            # the same. NVIDIA pins inside the kernel; AMD takes this flag.
+            pin_fma=True,
         )
 
     def chunk(qkv_io: tuple[Tensor, Tensor, Tensor] | None = None) -> Tensor:
@@ -591,7 +628,7 @@ def kda_core(
     ]
     if verify_width is None and chunked:
         (core,) = F.cond(
-            _chunk_predicate(total_tokens, batch_size, head_shape[1], head_dim),
+            _chunk_predicate(total_tokens, batch_size),
             out_types,
             lambda: [chunk()],
             lambda: [F.rebind(decode(), out_shape, "kda decode output rebind")],
@@ -614,9 +651,7 @@ def kda_core(
         (core,) = F.cond(
             F.logical_and(
                 no_drafts,
-                _chunk_predicate(
-                    total_tokens, batch_size, head_shape[1], head_dim
-                ),
+                _chunk_predicate(total_tokens, batch_size),
             ),
             out_types,
             lambda: [chunk(_split_heads(conv_io, head_shape))],
@@ -625,7 +660,7 @@ def kda_core(
     else:
         core = verify_ring()
     return _gated_norm(
-        core, norm_weight, norm_eps, output_gate, head_shape, dtype
+        core, norm_weight, norm_eps, norm_gate, head_shape, dtype
     )
 
 
@@ -650,9 +685,11 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
         self.q_proj = head_rows(hidden, qkv_dim)
         self.k_proj = head_rows(hidden, qkv_dim)
         self.v_proj = head_rows(hidden, qkv_dim)
-        self.q_conv1d = _shard_rows(Tensor.zeros([qkv_dim, 1, kernel]))
-        self.k_conv1d = _shard_rows(Tensor.zeros([qkv_dim, 1, kernel]))
-        self.v_conv1d = _shard_rows(Tensor.zeros([qkv_dim, 1, kernel]))
+        conv_shape = [qkv_dim, 1, kernel]
+        conv_dtype = config.linear_conv_dtype
+        self.q_conv1d = _shard_rows(Tensor.zeros(conv_shape, dtype=conv_dtype))
+        self.k_conv1d = _shard_rows(Tensor.zeros(conv_shape, dtype=conv_dtype))
+        self.v_conv1d = _shard_rows(Tensor.zeros(conv_shape, dtype=conv_dtype))
 
         # The low-rank gate projections bottom out at `head_dim`, which is not
         # a head axis, so their down halves are replicated.
@@ -673,22 +710,26 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
         self.o_proj = row_parallel(Linear(qkv_dim, hidden, bias=False))
         self.verify: KdaVerify | None = None
         """Set by the speculative target around its verify, else ``None``."""
-        self.pin_decode_fma = False
-        """Whether decode pins its fused multiply-adds so its state matches a
-        verify ring's bit for bit; the pinned kernel is slower on AMD."""
 
     def forward(
         self, x: Tensor, state: KdaStateAccess, input_row_offsets: Tensor
     ) -> Tensor:
         """Runs the delta attention over ``x`` and advances ``state``."""
-        head_split = NamedMapping(x.mesh, (None, TP))
+        # Each device's heads of every row under tensor parallelism; every
+        # head of its own replica's rows under data parallelism, where the
+        # ``tp`` specs resolve to replicated weights.
+        head_split = (
+            NamedMapping(x.mesh, (None, TP))
+            if TP in x.mesh.axis_names
+            else x.mapping
+        )
         verify = self.verify
+        raw_gate, norm_gate = self._gates(x, head_split)
         core = functools.partial(
             kda_core,
             head_dim=self.head_dim,
             norm_eps=self.norm_eps,
             gate_mode=self.gate_mode,
-            pin_decode_fma=self.pin_decode_fma,
             position=state.position,
         )
         normed = F.call_on_mesh(core, x.mesh, out_specs=head_split)(
@@ -700,9 +741,9 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             self.v_conv1d,
             state.conv_pool,
             state.conv_rows,
-            self.f_b_proj(self.f_a_proj(x)),
+            raw_gate,
             self.b_proj(x),
-            self.g_b_proj(self.g_a_proj(x)),
+            norm_gate,
             self.A_log,
             self.dt_bias,
             self.o_norm.weight,
@@ -720,6 +761,32 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             ),
         )
         return self.o_proj(normed)
+
+    def _gates(
+        self, x: Tensor, head_split: DeviceMapping
+    ) -> tuple[Tensor, Tensor]:
+        """Returns the raw forget gate and the output gate after its sigmoid.
+
+        Both are float32, split by head as ``head_split`` says. Where the
+        build serves :func:`~max.nn.kernels.kda_gate_up`, both up-projections
+        take one op, which a verify's few tokens run as one launch.
+        """
+        f_down = self.f_a_proj(x)
+        g_down = self.g_a_proj(x)
+        f_up = self.f_b_proj.weight
+        g_up = self.g_b_proj.weight
+        if all(
+            kda_gate_up_servable(self.head_dim, t.dtype)
+            for t in (f_down, g_down, f_up, g_up)
+        ):
+            raw_gate, norm_gate = F.call_on_mesh(
+                kda_gate_up, x.mesh, out_specs=[head_split, head_split]
+            )(f_down, g_down, f_up, g_up)
+            return raw_gate, norm_gate
+        return (
+            self.f_b_proj(f_down).cast(DType.float32),
+            F.sigmoid(self.g_b_proj(g_down).cast(DType.float32)),
+        )
 
 
 def _shard_rows(t: Tensor) -> Tensor:

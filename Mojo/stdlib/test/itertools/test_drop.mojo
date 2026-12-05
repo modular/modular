@@ -27,7 +27,7 @@ def test_drop_basic() raises:
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
     assert_equal(next(it), 5)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -36,7 +36,7 @@ def test_drop_more_than_available() raises:
     var nums = [1, 2, 3]
     var it = drop(nums, 10)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -48,7 +48,7 @@ def test_drop_zero() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -57,7 +57,7 @@ def test_drop_empty() raises:
     var empty = List[Int]()
     var it = drop(empty, 5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -66,7 +66,7 @@ def test_drop_all() raises:
     var nums = [10, 20, 30]
     var it = drop(nums, 3)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -76,7 +76,7 @@ def test_drop_single() raises:
     var it = drop(nums, 1)
 
     assert_equal(next(it), 99)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -100,7 +100,7 @@ def test_drop_from_range() raises:
 
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -159,7 +159,7 @@ def test_drop_owned() raises:
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
     assert_equal(next(it), 5)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -188,9 +188,9 @@ def test_drop_exhausted_stays_exhausted() raises:
     var nums = [1, 2, 3]
     var it = drop(nums, 5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 

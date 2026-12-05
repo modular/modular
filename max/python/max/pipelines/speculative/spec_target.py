@@ -53,6 +53,12 @@ class Verified(Generic[_TargetHiddenT, _LogitsT]):
     """Lands state no cache length rewinds on the accepted prefix, for a
     target that keeps any. The driver calls it with its batch once the
     accepted count is set, before the draft runs."""
+    verdict: tuple[_LogitsT, _LogitsT, _LogitsT] | None = None
+    """The target's own greedy verdict on the drafts: each row's accepted
+    count, and the target's argmax at each draft position and after them,
+    as the greedy acceptance sampler returns them, in the drafts' dtype and
+    on their device. ``None`` runs the acceptance sampler on
+    :attr:`logits`."""
     replica_logits: list[_LogitsT] | None = None
     """The verify logits each data-parallel replica's leader holds for its own
     rows, ``[rows * (num_steps + 1), vocab]``, for a driver that judges the

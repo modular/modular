@@ -85,14 +85,8 @@ ParseResult IterOpaqueOp::parse(OpAsmParser &parser, OperationState &result) {
       parser.parseArgumentList(outArgs, OpAsmParser::Delimiter::Paren,
                                /*allowType=*/true))
     return mlir::failure();
-  // `returns tOpaque`: a by-value result with no block argument.
-  Type opaqueResultType;
-  if (succeeded(parser.parseOptionalKeyword("returns")) &&
-      parser.parseType(opaqueResultType))
-    return mlir::failure();
-
-  // `$results` is ordered [DPS results..., by-value opaque?, chain?],
-  // regardless of the written order.
+  // `$results` is ordered [DPS results..., chain?], regardless of the written
+  // order.
   Type chainResultType;
   for (const OpAsmParser::Argument &arg : outArgs) {
     if (isa<MO::ChainType>(arg.type)) {
@@ -102,8 +96,6 @@ ParseResult IterOpaqueOp::parse(OpAsmParser &parser, OperationState &result) {
     result.addTypes(arg.type);
     allArgInfo.push_back(arg);
   }
-  if (opaqueResultType)
-    result.addTypes(opaqueResultType);
   if (chainResultType)
     result.addTypes(chainResultType);
 
@@ -164,8 +156,6 @@ void IterOpaqueOp::print(OpAsmPrinter &p) {
     p << outputChain << ": " << outputChain.getType();
   }
   p << ") ";
-  if (Value opaqueResult = getOpaqueResult())
-    p << "returns " << opaqueResult.getType() << " ";
   p.decreaseIndent();
 
   // Inner references to the inputs print with the outer operand's SSA name.
@@ -536,25 +526,25 @@ void IterElementwiseOp::print(OpAsmPrinter &p) {
 // map.iter.elementwise.body
 //===----------------------------------------------------------------------===//
 
-// Parses an optional `max_simd_width(<limit>)`.
+// Parses an optional `max_simd_width(<width>)`.
 static ParseResult parseOptionalMaxSimdWidth(OpAsmParser &parser,
                                              OperationState &state,
                                              StringAttr name) {
   if (failed(parser.parseOptionalKeyword("max_simd_width")))
     return mlir::success();
-  TypedAttr limit;
-  if (parser.parseLParen() || MAP::parseWidthLimit(parser, limit) ||
+  TypedAttr width;
+  if (parser.parseLParen() || MAP::GCDAttr::parseSimdWidth(parser, width) ||
       parser.parseRParen())
     return mlir::failure();
-  state.addAttribute(name, limit);
+  state.addAttribute(name, width);
   return mlir::success();
 }
 
-static void printOptionalMaxSimdWidth(OpAsmPrinter &p, TypedAttr limit) {
-  if (!limit)
+static void printOptionalMaxSimdWidth(OpAsmPrinter &p, TypedAttr width) {
+  if (!width)
     return;
   p << " max_simd_width(";
-  MAP::printWidthLimit(p, limit);
+  MAP::GCDAttr::printSimdWidth(p, width);
   p << ")";
 }
 

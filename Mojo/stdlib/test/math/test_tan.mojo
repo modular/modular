@@ -81,7 +81,7 @@ def _sweep[dtype: DType]() raises where dtype.is_floating_point():
     _check_inputs(String(t"[{-dense_bound}, {dense_bound}]"), dense)
 
     var near = List[Scalar[dtype]]()
-    var up = Scalar[dtype].MAX_FINITE
+    var up = Scalar[dtype].max_finite
     for k in range(1, num_half_pi_multiples + 1):
         var c = Scalar[dtype](Float64(k) * (pi / 2))
         near.append(c)

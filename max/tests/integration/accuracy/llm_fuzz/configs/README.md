@@ -20,8 +20,6 @@ llm-fuzz knobs (defaults; the workflow can override per dispatch):
 
 - `model_profile` — required, passed as `--model-profile`
 - `scenarios` — empty runs the tool's full default suite
-- `k2vv_mode` — only meaningful when `scenarios` selects the
-  kimi-k2vv suite
 - `extra_fuzz_args` — space-separated llm-fuzz flags this deployment
   needs, such as a `--max-concurrency` matching its batch size.
   `--extra-fuzz-args` on the command line appends to these rather
@@ -63,7 +61,7 @@ Muse Glimmer). Read the config to see all of a pipeline's entries.
 Some configs set `exclude=` empty on purpose (the Nemotron DSpark config). For
 those, a failing test is a bug to fix, not an entry to add. If the bug is in
 the test, the fix lands in a scenario every pipeline shares: grep `configs/`
-and `mach/docs/models/` for the test's id, and re-validate each list and doc
+and `max/mach/docs/models/` for the test's id, and re-validate each list and doc
 that names it.
 
 MAX Serve and Mach run the same config, so both engines are fuzzed against the

@@ -177,7 +177,7 @@ def execute_ragged_flash_attention[
     lookup_table.to_device()
 
     comptime ContinuousCollection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
     var cache_lengths_device = (
         cache_lengths_managed.device_tensor().as_imm().as_unsafe_any_origin()
@@ -281,8 +281,8 @@ def execute_ragged_flash_attention[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_paged_device = PagedCollection(

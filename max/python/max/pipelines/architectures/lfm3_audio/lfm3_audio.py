@@ -187,20 +187,17 @@ class Lfm3AudioEncoderAttention(Module[..., Tensor]):
         v = self.v_proj(x).reshape((-1, kv_heads, d))
         q, k = _rotate(q, cos, sin), _rotate(k, cos, sin)
         idx = F.max(band_taps, 0)
-        # [tokens, kv_heads, window, head_dim]
+        # [tokens, window, kv_heads, head_dim]
         k_band, v_band = (
-            F.cast(F.gather(t, idx, axis=0), DType.float32).permute(
-                [0, 2, 1, 3]
-            )
-            for t in (k, v)
+            F.cast(F.gather(t, idx, axis=0), DType.float32) for t in (k, v)
         )
         q = F.cast(q, DType.float32).reshape(
             (-1, kv_heads, self.num_heads // kv_heads, d)
         )
-        scores = (q @ k_band.transpose(-1, -2)) * d**-0.5
+        scores = F.einsum("thgd,twhd->thgw", q, k_band) * d**-0.5
         valid = (band_taps >= 0).reshape((-1, 1, 1, int(band_taps.shape[1])))
         scores = F.where(valid, scores, float("-inf"))
-        out = F.softmax(scores) @ v_band
+        out = F.einsum("thgw,twhd->thgd", F.softmax(scores), v_band)
         out = F.cast(out, x.dtype).reshape((-1, self.num_heads, d))
         if hasattr(self, "gate_proj"):
             out = out * F.sigmoid(self.gate_proj(x)).reshape(

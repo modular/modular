@@ -209,7 +209,7 @@ def test_c_type_decl() raises:
     assert_equal(_c_type_decl("void *"), "void * *ptr")
     assert_equal(_c_type_decl(.array("__u64", 2)), "__u64 (*ptr)[2]")
     with assert_raises(contains="spells no C type"):
-        _ = _c_type_decl(.default)
+        _ = _c_type_decl(.default())
 
 
 def test_c_scalar_name() raises:
@@ -292,7 +292,7 @@ def test_constant_checks() raises:
 
 # The reporters come from the `abi_probe` suite's C reference.
 def test_assert_cabi_constant() raises:
-    assert_cabi_constant[AbiConstant("INT8_MIN", Int8.MIN)]()
+    assert_cabi_constant[AbiConstant("INT8_MIN", Int8.min)]()
     with assert_raises(contains="mojo_check_cabi_const_INT8_MIN"):
         assert_cabi_constant[AbiConstant("INT8_MIN", Int8(-127))]()
 

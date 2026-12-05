@@ -90,8 +90,8 @@ def router_gate_tf32_gemm[
     cta_group: Int = 2,
 ](
     c: TileTensor[.float32, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[.bfloat16, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[.float32, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[.bfloat16, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[.float32, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int,
     ctx: DeviceContext,
 ) raises:
@@ -147,6 +147,7 @@ def router_gate_tf32_gemm[
         cta_group=cta_group,
     )
 
+    @__allow_legacy_any_origin_fields
     def sum_pairs[
         dtype: DType, width: SIMDLength, *, alignment: Int
     ](idx: Coord, val: SIMD[dtype, width]) {var c}:

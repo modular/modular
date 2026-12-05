@@ -187,11 +187,11 @@ def flash_attention[
     naive_kernel: Bool = False,
     sink: Bool = False,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, q_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, address_space=.GENERIC, ...],
-    mask: TileTensor[mut=False, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, q_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, address_space=.generic, ...],
+    v: TileTensor[mut=False, address_space=.generic, ...],
+    mask: TileTensor[mut=False, address_space=.generic, ...],
     scale: Float32,
     context: DeviceContext,
     num_partitions: Optional[Int] = None,
@@ -583,8 +583,8 @@ def _flash_attention_kv_cache[
     naive_kernel: Bool = False,
     cross_p: Bool = True,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, q_layout, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, q_layout, address_space=.generic, ...],
     k: cache_t,
     v: cache_t,
     mask_functor: mask_t,
@@ -658,9 +658,9 @@ def _flash_attention_kv_cache[
         var max_prompt_len: Int
         var num_keys = Int(k.max_context_length())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
-        elif case .Some(decode_dispatch_metadata) = decode_dispatch_metadata:
+        elif case .some(decode_dispatch_metadata) = decode_dispatch_metadata:
             max_prompt_len = decode_dispatch_metadata.q_max_seq_len
         else:
             max_prompt_len = Int(k.max_prompt_length())
@@ -698,7 +698,7 @@ def _flash_attention_kv_cache[
             # `fa4_route` of `flash_attention_dispatch`.
             var max_cache_len = num_keys
             if max_prompt_len == 1 and not k.empty_cache():
-                if case .Some(decode_metadata) = decode_dispatch_metadata:
+                if case .some(decode_metadata) = decode_dispatch_metadata:
                     max_cache_len = decode_metadata.max_cache_valid_length
             # A launch whose query rows fit the split-K tile (decode, verify)
             # takes its partition count from the dispatch metadata: the engine
@@ -711,7 +711,7 @@ def _flash_attention_kv_cache[
                 split_num_partitions == 0
                 and max_prompt_len * group <= SPLIT_KV_1Q_MAX_Q_ROWS
             ):
-                if case .Some(decode_metadata) = decode_dispatch_metadata:
+                if case .some(decode_metadata) = decode_dispatch_metadata:
                     split_num_partitions = max(
                         decode_metadata.num_partitions, 0
                     )
@@ -835,9 +835,9 @@ def flash_attention[
     cross_p: Bool = True,
 ](
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
-    q: TileTensor[mut=False, dtype, q_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, q_tt_layout, address_space=.generic, ...],
     k: cache_t,
     v: cache_t,
     mask_functor: mask_t,
@@ -845,7 +845,7 @@ def flash_attention[
         mut=False,
         .uint32,
         valid_length_tt_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     scale: Float32,
@@ -994,8 +994,8 @@ def flash_attention_dispatch[
     # it.
     cross_p: Bool = True,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, q_layout, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, q_layout, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
@@ -1110,11 +1110,21 @@ def flash_attention_dispatch[
             dtype.is_float8()
             or (q_half_float and (ragged or not _use_valid_length))
         )
+        # FA4 reads the mask sink at every depth but 256 and 512, where it
+        # hands off to a kernel that does not. The FA2 prefill and decode
+        # kernels below seed it themselves, and the depths FA2 serves are
+        # exactly the ones those kernels handle, so any NVIDIA part without a
+        # FA4 or FA3 route (GB10, A100/L40) reads it too. The AMD kernels take
+        # the same `sink_weights` operand but no per-token sink, so they stay
+        # out of this allowance rather than dropping it silently.
+        comptime fa2_route = (
+            not is_sm90 and not is_sm100 and not ctx.target.is_amd_gpu()
+        )
         comptime assert not mask_t.has_token_sink or (
-            fa4_route and depth != 256 and depth != 512
+            (fa4_route and depth != 256 and depth != 512) or fa2_route
         ), (
-            "a per-token mask sink is read only by the SM100 FA4 route at a"
-            " depth other than 256 or 512"
+            "a per-token mask sink is read only by the FA4 route at a depth"
+            " other than 256 or 512, or by the FA2 route"
         )
         comptime if fa4_route:
             # Decode callers supply a graph-computed cache length; prefill does
@@ -1123,7 +1133,7 @@ def flash_attention_dispatch[
             # keeps prefill on the raw argument.
             var fa4_max_cache_len = max_cache_valid_length
             if is_token_generation:
-                if case .Some(decode_metadata) = decode_dispatch_metadata:
+                if case .some(decode_metadata) = decode_dispatch_metadata:
                     fa4_max_cache_len = decode_metadata.max_cache_valid_length
             # An explicit `num_partitions` is forwarded verbatim as FA4's exact
             # partition count (`0` == auto), not snapped to the `_bucket_ws`
@@ -1131,7 +1141,7 @@ def flash_attention_dispatch[
             # has no split-K mechanism. `dispatch_metadata.num_partitions` is
             # unused here -- FA4 sizes its own auto P.
             var fa4_num_partitions: Int = 0
-            if case .Some(num_partitions) = num_partitions:
+            if case .some(num_partitions) = num_partitions:
                 fa4_num_partitions = num_partitions
             # d256/d512 large-prefill carveout: a long prompt goes to the
             # pair-CTA `mha_sm100_depth512_dispatch`; short prefill and all
@@ -1412,7 +1422,7 @@ def flash_attention_dispatch[
                                     .as_unsafe_any_origin()
                                     .ptr
                                 )
-                                if case .Some(offsets) = kv_input_row_offsets:
+                                if case .some(offsets) = kv_input_row_offsets:
                                     mha_prefill_v2_ragged[
                                         config=v2_config,
                                         cross_attention=True,
@@ -1449,7 +1459,7 @@ def flash_attention_dispatch[
                                         sw_ptr,
                                     )
                             else:
-                                if case .Some(offsets) = kv_input_row_offsets:
+                                if case .some(offsets) = kv_input_row_offsets:
                                     mha_prefill_v2_ragged[
                                         config=v2_config, cross_attention=True
                                     ](
@@ -1641,7 +1651,7 @@ def flash_attention_dispatch[
                 var num_q_rows = q_num_matrix_view_rows(q)
 
                 var dispatch_metadata: MHADecodeDispatchMetadata
-                if case .Some(decode_metadata) = decode_dispatch_metadata:
+                if case .some(decode_metadata) = decode_dispatch_metadata:
                     dispatch_metadata = decode_metadata
                 else:
                     dispatch_metadata = (
@@ -1688,7 +1698,7 @@ def flash_attention_dispatch[
                 # For explicit/override partition counts we do not over-launch,
                 # so max == actual.
                 var max_num_partitions_value: Int
-                if case .Some(num_partitions) = num_partitions:
+                if case .some(num_partitions) = num_partitions:
                     num_partitions_value = num_partitions
                     max_num_partitions_value = num_partitions_value
                 elif (
@@ -1756,6 +1766,15 @@ def flash_attention_dispatch[
                     )
                 )
 
+                # FA2 producers store their maxima in log2 units, but the
+                # split-K reducer merges partitions in base e, so a split
+                # re-weights every non-max partition by the wrong base. Keep
+                # sink decodes on one partition, over an explicit request too,
+                # until the two agree.
+                comptime if mask_t.has_token_sink and not use_fa3_kernel:
+                    num_partitions_value = 1
+                    max_num_partitions_value = 1
+
                 comptime if (not use_fa3_kernel) and (depth % 64) != 0:
                     # FA2 kernel only supports depth % 64 == 0
                     # Assumes BSHD.
@@ -1787,6 +1806,7 @@ def flash_attention_dispatch[
                     # the split-K launch go through this one ladder, so their
                     # instantiation sets cannot drift. Returns whether a launch
                     # happened.
+                    @__allow_legacy_any_origin_fields
                     def launch_mha_decoding[
                         out_dtype: DType
                     ](
@@ -2318,10 +2338,10 @@ def _flash_attention_dense[
     sink: Bool = False,
     cross_p: Bool = True,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, dtype, q_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, dtype, q_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, address_space=.generic, ...],
+    v: TileTensor[mut=False, address_space=.generic, ...],
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
@@ -2473,11 +2493,11 @@ def flash_attention[
     cross_p: Bool = True,
 ](
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
-    q: TileTensor[mut=False, dtype, q_tt_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, q_tt_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.generic, ...],
+    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.generic, ...],
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
@@ -2567,14 +2587,14 @@ def flash_attention_ragged[
     decoding_warp_split_k: Bool = False,
     naive_kernel: Bool = False,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, type, q_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[mut=False, type, q_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, address_space=.generic, ...],
+    v: TileTensor[mut=False, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    max_prompt_len: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    max_prompt_len: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     mask_functor: mask_t,
     scale: Float32,
     ctx: DeviceContext,
@@ -2743,7 +2763,7 @@ def mha[
     _is_cache_length_accurate: Bool = False,
     _padded_ndbuffer: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -2788,7 +2808,7 @@ def mha[
 
             # this is used for cross attention where we get the num_keys
             # from kv_input_row_offsets. This is when num_keys != seq_len
-            if case .Some(kv_row_offsets) = kv_input_row_offsets:
+            if case .some(kv_row_offsets) = kv_input_row_offsets:
                 var kv_seq_start = Int(kv_row_offsets[batch_idx])
                 var kv_seq_end = Int(kv_row_offsets[batch_idx + 1])
                 var cur_kv_len = kv_seq_end - kv_seq_start
@@ -2882,7 +2902,7 @@ def mha[
             # size, and WMMA intrinsics, so each has its own kernel. RDNA
             # does not support depth 72 or 80.
             var sink_weights_ptr = OptionalReg[
-                ImmPointer[Scalar[q_type], ImmutAnyOrigin]
+                ImmPointer[Scalar[q_type], ImmAnyOrigin]
             ]()
             comptime if sink:
                 sink_weights_ptr = sink_weights.value().ptr
@@ -2949,7 +2969,7 @@ def mha_single_batch[
     group: Int = 1,
     sink: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -3033,12 +3053,12 @@ def mha_single_batch[
     comptime q_smem_size = config.q_smem_size()
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
     # There is one pre-allocated dynamic shared buffer.
     # Need to explicitly offset key after at query's end.
@@ -3051,7 +3071,7 @@ def mha_single_batch[
         k_type,
         type_of(k_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, k_smem_layout, bound=k_smem_size)
 
@@ -3064,7 +3084,7 @@ def mha_single_batch[
         v_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](v_smem, v_smem_layout, bound=v_smem_size)
 
@@ -3108,10 +3128,10 @@ def mha_single_batch[
     comptime p_frag_align = align_of[SIMD[accum_type, p_frag_size]]()
 
     var p_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]())
     var output_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]()).fill(0)
 
     # Rowwise max and sum for online softmax
@@ -3125,25 +3145,51 @@ def mha_single_batch[
         WM, accum_type, alignment=row_alignment
     ]()
 
+    # Seeding `rowmax` with the sink and `rowsum` with 1 folds the sink into the
+    # running softmax as one extra score of exp(0). `rowmax` is per thread and
+    # indexed by MMA slot, and each slot holds the row of the thread's lane
+    # group, so a per-token sink is read per slot instead of once per warp.
     comptime for i in range(0, WM, 2):
-        comptime if sink:
-            assert Bool(
-                sink_weights
-            ), "expect sink_weights to be non-null when sink=true"
-            var sink_logit_log2 = (
-                sink_weights.value()[Int(head_idx)].cast[accum_type]() * log2e
+        comptime if mask_t.has_token_sink:
+            comptime m_mma = i // 2
+            var sink_base = (
+                q_tile_idx * UInt32(BM)
+                + start_pos
+                + warp_y * UInt32(WM)
+                + UInt32(ufloordiv(umod(thread_idx.x, WARP_SIZE), 4))
             )
-            rowmax.unsafe_store(
-                i,
-                SIMD[accum_type, 2](sink_logit_log2),
-            )
-            # exp(sink_val-sink_val) = exp(0) = 1
+            var sink_pair = SIMD[accum_type, 2]()
+            comptime for sub in range(2):
+                sink_pair[sub] = (
+                    mask.token_sink(
+                        UInt32(batch_idx),
+                        head_idx,
+                        sink_base + UInt32(m_mma * MMA_M + sub * (MMA_M // 2)),
+                    ).cast[accum_type]()
+                    * log2e
+                )
+            rowmax.unsafe_store(i, sink_pair)
             rowsum.unsafe_store(i, SIMD[accum_type, 2](1))
         else:
-            rowmax.unsafe_store(
-                i, SIMD[accum_type, 2](min_or_neg_inf[accum_type]())
-            )
-            rowsum.unsafe_store(i, SIMD[accum_type, 2](0))
+            comptime if sink:
+                assert Bool(
+                    sink_weights
+                ), "expect sink_weights to be non-null when sink=true"
+                var sink_logit_log2 = (
+                    sink_weights.value()[Int(head_idx)].cast[accum_type]()
+                    * log2e
+                )
+                rowmax.unsafe_store(
+                    i,
+                    SIMD[accum_type, 2](sink_logit_log2),
+                )
+                # exp(sink_val-sink_val) = exp(0) = 1
+                rowsum.unsafe_store(i, SIMD[accum_type, 2](1))
+            else:
+                rowmax.unsafe_store(
+                    i, SIMD[accum_type, 2](min_or_neg_inf[accum_type]())
+                )
+                rowsum.unsafe_store(i, SIMD[accum_type, 2](0))
 
     # Shared memory for P = Q * K^t
     # This overlaps key tile but are used at the same time i.e. no race condition.
@@ -3155,7 +3201,7 @@ def mha_single_batch[
         v_type,
         type_of(p_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](p_smem, p_smem_layout, bound=BM * BN)
 
@@ -3514,7 +3560,7 @@ def mha_single_batch[
                 accum_type,
                 type_of(p_reg_tile_layout),
                 _,
-                address_space=.LOCAL,
+                address_space=.local,
             ](
                 p_reg_tile,
                 p_reg_tile_layout,
@@ -3635,7 +3681,7 @@ def mha_single_batch_pipelined[
     group: Int = 1,
     sink: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -3720,12 +3766,12 @@ def mha_single_batch_pipelined[
     comptime q_smem_size = config.q_smem_size()
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
     # There is one pre-allocated dynamic shared buffer.
     # Need to explicitly offset key after at query's end.
@@ -3738,7 +3784,7 @@ def mha_single_batch_pipelined[
         k_type,
         type_of(k_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, k_smem_layout, bound=k_smem_size)
 
@@ -3782,10 +3828,10 @@ def mha_single_batch_pipelined[
     comptime p_frag_align = align_of[SIMD[accum_type, p_frag_size]]()
 
     var p_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]())
     var output_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]()).fill(0)
 
     # Rowwise max and sum for online softmax
@@ -3799,28 +3845,54 @@ def mha_single_batch_pipelined[
         WM, accum_type, alignment=row_alignment
     ]()
 
+    # See `mha_single_batch`: `rowmax` is per thread and indexed by MMA slot.
     comptime for i in range(0, WM, p_frag_simdwidth):
-        comptime if sink:
-            assert Bool(
-                sink_weights
-            ), "expect sink_weights to be non-null when sink=true"
-            var sink_logit_log2 = (
-                sink_weights.value()[Int(head_idx)].cast[accum_type]() * log2e
+        comptime if mask_t.has_token_sink:
+            var sink_base = (
+                q_tile_idx * UInt32(BM)
+                + start_pos
+                + warp_y * UInt32(WM)
+                + UInt32(ufloordiv(umod(thread_idx.x, WARP_SIZE), 4))
             )
-            rowmax.unsafe_store(
-                i,
-                SIMD[accum_type, p_frag_simdwidth](sink_logit_log2),
-            )
-            # exp(sink_val-sink_val) = exp(0) = 1
+            var sink_vec = SIMD[accum_type, p_frag_simdwidth]()
+            comptime for j in range(p_frag_simdwidth):
+                sink_vec[j] = (
+                    mask.token_sink(
+                        UInt32(batch_idx),
+                        head_idx,
+                        sink_base
+                        + UInt32(
+                            ((i + j) // 2) * MMA_M
+                            + ((i + j) % 2) * (MMA_M // 2)
+                        ),
+                    ).cast[accum_type]()
+                    * log2e
+                )
+            rowmax.unsafe_store(i, sink_vec)
             rowsum.unsafe_store(i, SIMD[accum_type, p_frag_simdwidth](1))
         else:
-            rowmax.unsafe_store(
-                i,
-                SIMD[accum_type, p_frag_simdwidth](
-                    min_or_neg_inf[accum_type]()
-                ),
-            )
-            rowsum.unsafe_store(i, SIMD[accum_type, p_frag_simdwidth](0))
+            comptime if sink:
+                assert Bool(
+                    sink_weights
+                ), "expect sink_weights to be non-null when sink=true"
+                var sink_logit_log2 = (
+                    sink_weights.value()[Int(head_idx)].cast[accum_type]()
+                    * log2e
+                )
+                rowmax.unsafe_store(
+                    i,
+                    SIMD[accum_type, p_frag_simdwidth](sink_logit_log2),
+                )
+                # exp(sink_val-sink_val) = exp(0) = 1
+                rowsum.unsafe_store(i, SIMD[accum_type, p_frag_simdwidth](1))
+            else:
+                rowmax.unsafe_store(
+                    i,
+                    SIMD[accum_type, p_frag_simdwidth](
+                        min_or_neg_inf[accum_type]()
+                    ),
+                )
+                rowsum.unsafe_store(i, SIMD[accum_type, p_frag_simdwidth](0))
 
     # Shared memory for P = Q * K^t
     # Only use BN/BK tiles. Setting circular so that the prefetch in matmul
@@ -3833,7 +3905,7 @@ def mha_single_batch_pipelined[
         v_type,
         type_of(p_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](p_smem, p_smem_layout, bound=BM * BN)
 
@@ -3866,6 +3938,7 @@ def mha_single_batch_pipelined[
     #   ```
     # Only the last iteration is doing boundary check.
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def loop_over_kvcache[
         tile_size: Int, not_last_iter: Bool
     ](kv_tile_start_row: Int, end: Int) {
@@ -4164,7 +4237,7 @@ def mha_single_batch_pipelined[
                 accum_type,
                 type_of(p_reg_tile_layout),
                 _,
-                address_space=.LOCAL,
+                address_space=.local,
             ](
                 p_reg_tile,
                 p_reg_tile_layout,
@@ -4316,7 +4389,7 @@ def mha_decoding[
     decoding_warp_split_k: Bool = False,
     q_seq_len: Int = 1,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -4555,7 +4628,7 @@ def mha_decoding[
         ]()
 
         var sink_weights_ptr = OptionalReg[
-            ImmPointer[Scalar[q_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[q_type], ImmAnyOrigin]
         ]()
         comptime if sink:
             sink_weights_ptr = sink_weights.value().ptr
@@ -4640,7 +4713,7 @@ def scale_and_mask_helper[
     simd_width: Int,
 ](
     p_reg_tile: TileTensor[
-        mut=True, p_type, p_layout, address_space=.LOCAL, ...
+        mut=True, p_type, p_layout, address_space=.local, ...
     ],
     scale_log2e: Float32,
     num_keys: Int,
@@ -4744,7 +4817,7 @@ def mha_decoding_single_batch[
     decoding_warp_split_k: Bool = False,
     sink: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -4833,12 +4906,12 @@ def mha_decoding_single_batch[
     comptime q_smem_size = BM * depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
 
     comptime k_smem_size = BN * depth
@@ -4850,7 +4923,7 @@ def mha_decoding_single_batch[
         k_type,
         type_of(k_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, k_smem_layout, bound=k_smem_size)
 
@@ -4863,7 +4936,7 @@ def mha_decoding_single_batch[
         v_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](v_smem, v_smem_layout, bound=v_smem_size)
 
@@ -4884,7 +4957,7 @@ def mha_decoding_single_batch[
     comptime p_frag_align = align_of[SIMD[accum_type, p_frag_size]]()
 
     var p_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]())
 
     # Note that
@@ -4893,7 +4966,7 @@ def mha_decoding_single_batch[
     comptime num_output_rows = num_m_mmas * num_n_mmas
     comptime num_output_rows_full = num_warps_n * num_output_rows if decoding_warp_split_k else num_output_rows
     var output_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_output_rows_full, p_frag_size]()).fill(0.0)
 
     # Rowwise max and sum for online softmax
@@ -4903,13 +4976,10 @@ def mha_decoding_single_batch[
     var rowmax = unsafe_stack_allocation[WM, accum_type, alignment=row_align]()
     var rowsum = unsafe_stack_allocation[WM, accum_type, alignment=row_align]()
 
+    # See `mha_single_batch`: the per-token sink of the decoded token is the
+    # same for every row of the block, so read it per head.
     comptime for i in range(WM):
-        comptime if sink:
-            assert Bool(
-                sink_weights
-            ), "expect sink_weights to be non-null when sink=true"
-            # Warps tile the depth columns and each lane divides its fragment by
-            # its own rowsum, so every warp seeds the sink.
+        comptime if mask_t.has_token_sink:
             comptime m_mma = i // 2
             var frag_row = (
                 m_mma * MMA_M
@@ -4918,9 +4988,11 @@ def mha_decoding_single_batch[
             )
             if frag_row < group:
                 var sink_logit_log2 = (
-                    sink_weights.value()[kv_head_idx * group + frag_row].cast[
-                        accum_type
-                    ]()
+                    mask.token_sink(
+                        UInt32(batch_idx),
+                        UInt32(kv_head_idx * group + frag_row),
+                        UInt32(num_keys - 1),
+                    ).cast[accum_type]()
                     * log2e
                 )
                 rowmax[i] = sink_logit_log2
@@ -4932,8 +5004,36 @@ def mha_decoding_single_batch[
                 rowmax[i] = min_or_neg_inf[accum_type]()
                 rowsum[i] = 0.0
         else:
-            rowmax[i] = min_or_neg_inf[accum_type]()
-            rowsum[i] = 0.0
+            comptime if sink:
+                assert Bool(
+                    sink_weights
+                ), "expect sink_weights to be non-null when sink=true"
+                # Warps tile the depth columns and each lane divides its
+                # fragment by its own rowsum, so every warp seeds the sink.
+                comptime m_mma = i // 2
+                var frag_row = (
+                    m_mma * MMA_M
+                    + (i % 2) * (MMA_M // 2)
+                    + ufloordiv(umod(thread_idx.x, WARP_SIZE), 4)
+                )
+                if frag_row < group:
+                    var sink_logit_log2 = (
+                        sink_weights.value()[
+                            kv_head_idx * group + frag_row
+                        ].cast[accum_type]()
+                        * log2e
+                    )
+                    rowmax[i] = sink_logit_log2
+                    if partition_idx == 0:
+                        rowsum[i] = 1.0
+                    else:
+                        rowsum[i] = 0.0
+                else:
+                    rowmax[i] = min_or_neg_inf[accum_type]()
+                    rowsum[i] = 0.0
+            else:
+                rowmax[i] = min_or_neg_inf[accum_type]()
+                rowsum[i] = 0.0
 
     # Shared memory for P = Q * K^t
     # This overlaps key tile but are used at the same time i.e. no race condition.
@@ -4942,7 +5042,7 @@ def mha_decoding_single_batch[
     ]()
     comptime p_smem_layout = row_major[BM, BK]()
     var p_smem_iter = TileTensorIter[
-        v_type, type_of(p_smem_layout), _, address_space=.SHARED
+        v_type, type_of(p_smem_layout), _, address_space=.shared
     ](p_smem, p_smem_layout, bound=BM * BN)
 
     # Scratch shared memory for reduction across warps.
@@ -5215,7 +5315,7 @@ def mha_decoding_single_batch[
                 accum_type,
                 type_of(p_reg_tile_layout),
                 _,
-                address_space=.LOCAL,
+                address_space=.local,
             ](
                 p_reg_tile,
                 p_reg_tile_layout,
@@ -5226,7 +5326,7 @@ def mha_decoding_single_batch[
                 v_type,
                 type_of(v_sub_layout),
                 _,
-                address_space=.SHARED,
+                address_space=.shared,
                 circular=True,
             ](
                 v_smem.unsafe_offset(BN * WN * warp_x),
@@ -5288,7 +5388,7 @@ def mha_decoding_single_batch[
             accum_type,
             type_of(row_major[2 * num_warps_n, BM]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ](
             ptr=(
                 o_smem_ptr.unsafe_offset(
@@ -5428,7 +5528,7 @@ def mha_decoding_single_batch_pipelined[
     decoding_warp_split_k: Bool = False,
     sink: Bool = False,
 ](
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
@@ -5522,12 +5622,12 @@ def mha_decoding_single_batch_pipelined[
     comptime q_smem_size = BM * depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
 
     # There is one pre-allocated dynamic shared buffer.
@@ -5541,7 +5641,7 @@ def mha_decoding_single_batch_pipelined[
         k_type,
         type_of(k_smem_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem.as_unsafe_any_origin(), k_smem_layout, bound=k_smem_size)
 
@@ -5560,10 +5660,10 @@ def mha_decoding_single_batch_pipelined[
     comptime p_frag_align = align_of[SIMD[accum_type, p_frag_size]]()
 
     var p_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]())
     var output_reg_tile = stack_allocation[
-        accum_type, address_space=.LOCAL, alignment=p_frag_align
+        accum_type, address_space=.local, alignment=p_frag_align
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]()).fill(0.0)
 
     # Account for group query.
@@ -5579,13 +5679,10 @@ def mha_decoding_single_batch_pipelined[
 
     var partition_idx = block_idx.x
 
+    # See `mha_single_batch`: the per-token sink of the decoded token is the
+    # same for every row of the block, so read it per head.
     comptime for i in range(WM):
-        comptime if sink:
-            assert Bool(
-                sink_weights
-            ), "expect sink_weights to be non-null when sink=true"
-            # Warps tile the depth columns and each lane divides its fragment by
-            # its own rowsum, so every warp seeds the sink.
+        comptime if mask_t.has_token_sink:
             comptime m_mma = i // 2
             var frag_row = (
                 m_mma * MMA_M
@@ -5594,9 +5691,11 @@ def mha_decoding_single_batch_pipelined[
             )
             if frag_row < group:
                 var sink_logit_log2 = (
-                    sink_weights.value()[kv_head_idx * group + frag_row].cast[
-                        accum_type
-                    ]()
+                    mask.token_sink(
+                        UInt32(batch_idx),
+                        UInt32(kv_head_idx * group + frag_row),
+                        UInt32(num_keys - 1),
+                    ).cast[accum_type]()
                     * log2e
                 )
                 rowmax[i] = sink_logit_log2
@@ -5608,8 +5707,36 @@ def mha_decoding_single_batch_pipelined[
                 rowmax[i] = min_or_neg_inf[accum_type]()
                 rowsum[i] = 0.0
         else:
-            rowmax[i] = min_or_neg_inf[accum_type]()
-            rowsum[i] = 0.0
+            comptime if sink:
+                assert Bool(
+                    sink_weights
+                ), "expect sink_weights to be non-null when sink=true"
+                # Warps tile the depth columns and each lane divides its
+                # fragment by its own rowsum, so every warp seeds the sink.
+                comptime m_mma = i // 2
+                var frag_row = (
+                    m_mma * MMA_M
+                    + (i % 2) * (MMA_M // 2)
+                    + ufloordiv(umod(thread_idx.x, WARP_SIZE), 4)
+                )
+                if frag_row < group:
+                    var sink_logit_log2 = (
+                        sink_weights.value()[
+                            kv_head_idx * group + frag_row
+                        ].cast[accum_type]()
+                        * log2e
+                    )
+                    rowmax[i] = sink_logit_log2
+                    if partition_idx == 0:
+                        rowsum[i] = 1.0
+                    else:
+                        rowsum[i] = 0.0
+                else:
+                    rowmax[i] = min_or_neg_inf[accum_type]()
+                    rowsum[i] = 0.0
+            else:
+                rowmax[i] = min_or_neg_inf[accum_type]()
+                rowsum[i] = 0.0
 
     # Share memory tile for Value, reuse K's shared memory tile.
     comptime v_smem_size = num_pipeline_stages * BN * BK
@@ -5619,7 +5746,7 @@ def mha_decoding_single_batch_pipelined[
         v_type,
         type_of(v_smem_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](v_smem.as_unsafe_any_origin(), v_smem_layout, bound=v_smem_size)
 
@@ -5634,7 +5761,7 @@ def mha_decoding_single_batch_pipelined[
         v_type,
         type_of(p_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](p_smem, p_smem_layout, bound=p_smem_size)
 
@@ -5674,6 +5801,7 @@ def mha_decoding_single_batch_pipelined[
     )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def loop_over_kvcache[
         tile_size: Int, not_last_iter: Bool
     ](kv_tile_start_row: Int, seq_len: Int) {
@@ -5907,14 +6035,12 @@ def mha_splitk_reduce[
     num_threads: Int,
     use_exp2: Bool = False,
 ](
-    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmutAnyOrigin],
+    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmAnyOrigin],
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
     exp_sum_ptr: ImmPointer[
-        Scalar[get_accum_type[output_type]()], ImmutAnyOrigin
+        Scalar[get_accum_type[output_type]()], ImmAnyOrigin
     ],
-    qk_max_ptr: ImmPointer[
-        Scalar[get_accum_type[output_type]()], ImmutAnyOrigin
-    ],
+    qk_max_ptr: ImmPointer[Scalar[get_accum_type[output_type]()], ImmAnyOrigin],
     batch_size: Int32,
     num_partitions: Int32,
 ):
@@ -5990,14 +6116,19 @@ def mha_splitk_reduce[
     var qk_max = warp.lane_group_max[WARP_SIZE](l)
 
     # since _num_partitions <= WARP_SIZE, allocate buffer using WARP_SIZE
+    @__address_space(.shared)
+    var exp_sums_storage = Array[Scalar[accum_type], WARP_SIZE](
+        uninitialized=True
+    )
     var exp_sums = TileTensor(
-        unsafe_stack_allocation[
-            WARP_SIZE,
-            Scalar[accum_type],
-            address_space=.SHARED,
-        ](),
+        exp_sums_storage.unsafe_ptr(),
         row_major[WARP_SIZE](),
     )
+    # The vectorized accumulate below reads whole `simd_width` groups of
+    # partitions, so slots past `_num_partitions` are read as weights too. Zero
+    # them here; leftover LDS there re-weights an out-of-range plane and
+    # corrupts the reduction.
+    exp_sums[thread_idx.x] = 0
 
     var intermediate_output = TileTensor(
         intermediate_ptr,
@@ -6033,6 +6164,7 @@ def mha_splitk_reduce[
 
     # Keep captured Kahan state inlined across scalar-tail calls on Metal.
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def accum_fn[
         simd_width: Int
     ](partition_idx: Int) {
@@ -6048,12 +6180,13 @@ def mha_splitk_reduce[
         ]
 
         comptime for i in range(simd_width):
+            # The vector spans `simd_width` partitions; keep the load inside the
+            # real planes. Its weight is zero there, so the term drops out.
+            var plane = min(partition_idx + i, _num_partitions - 1)
             var x_load = intermediate_output.load[
                 width=width,
                 alignment=width * size_of[intermediate_type](),
-            ]((partition_idx + i, batch_idx, q_head_idx, depth_idx)).cast[
-                accum_type
-            ]()
+            ]((plane, batch_idx, q_head_idx, depth_idx)).cast[accum_type]()
             var scale = partition_exp_sum[i]
             var mask = SIMD[.bool, width](fill=scale > 0)
             var safe_load = mask.select(x_load, type_of(x_load)(0))
@@ -6103,11 +6236,11 @@ def mha_gpu_naive[
     _use_valid_length: Bool = False,
     _is_cache_length_accurate: Bool = False,
 ](
-    q: TileTensor[mut=False, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     valid_length: OptionalReg[ImmutTileTensor1D[.uint32]],
     scale: Float32,
     batch_size: Int,
@@ -6215,16 +6348,20 @@ def mha_gpu_naive[
         attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
+    # FIXME: Softmax reads and writes this buffer in place, but origin tracking
+    # cannot express that each row is read before it is written.
+    var p_buffer_untracked = p_buffer.unsafe_origin_cast[MutUntrackedOrigin]()
+
     def input_fn_device[
         _simd_width: Int
-    ](coords: Coord) {var p_buffer} -> SIMD[p_type, _simd_width]:
-        comptime assert p_buffer.flat_rank >= coords.flat_rank
-        return p_buffer.load[width=_simd_width](coords)
+    ](coords: Coord) {var p_buffer_untracked} -> SIMD[p_type, _simd_width]:
+        comptime assert p_buffer_untracked.flat_rank >= coords.flat_rank
+        return p_buffer_untracked.load[width=_simd_width](coords)
 
     _softmax_gpu[p_type, 1, sink=sink](
         input_fn_device,
         Coord(batch_size * num_heads, max_prompt_len, num_keys),
-        p_buffer,
+        p_buffer_untracked,
         2,
         ctx,
         sink_weights=sink_weights,
@@ -6272,7 +6409,7 @@ def _bmm0_bs[
     _is_cache_length_accurate: Bool = False,
 ](
     p_ptr: MutPointer[Scalar[p_type], MutAnyOrigin],
-    q_ptr: ImmPointer[Scalar[q_type], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[q_type], ImmAnyOrigin],
     k: k_t,
     valid_length: OptionalReg[ImmutTileTensor1D[.uint32]],
     scale: Float32,
@@ -6360,6 +6497,7 @@ def _bmm0_bs[
         )
         var accum_vec = SIMD[p_type, accum_width](0)
 
+        @__allow_legacy_any_origin_fields
         def accum_fn[
             width: Int
         ](offset: Int) {q, y, _num_heads, _depth, k_ptr, mut}:
@@ -6405,7 +6543,7 @@ def _bmm1_bs[
     _is_cache_length_accurate: Bool = False,
 ](
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
-    p_ptr: ImmPointer[Scalar[p_type], ImmutAnyOrigin],
+    p_ptr: ImmPointer[Scalar[p_type], ImmAnyOrigin],
     v: v_t,
     valid_length: OptionalReg[ImmutTileTensor1D[.uint32]],
     max_prompt_len: Int32,
@@ -6508,14 +6646,14 @@ def mha_gpu_naive[
     //,
     sink: Bool = False,
 ](
-    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.generic, ...],
+    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.generic, ...],
     mask: TileTensor[
-        mut=False, mask_type, mask_tt_layout, address_space=.GENERIC, ...
+        mut=False, mask_type, mask_tt_layout, address_space=.generic, ...
     ],
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
     scale: Float32,
     batch_size: Int,
@@ -6591,12 +6729,12 @@ def mha_gpu_naive[
     //,
     sink: Bool = False,
 ](
-    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.generic, ...],
+    k: TileTensor[mut=False, k_type, k_tt_layout, address_space=.generic, ...],
+    v: TileTensor[mut=False, v_type, v_tt_layout, address_space=.generic, ...],
     mask: MaskType,
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
     scale: Float32,
     batch_size: Int,
@@ -6678,18 +6816,18 @@ def mha_gpu_naive[
     _use_valid_length: Bool = False,
     _is_cache_length_accurate: Bool = False,
 ](
-    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
     valid_length: TileTensor[
         mut=False,
         .uint32,
         valid_length_tt_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     scale: Float32,
@@ -6775,18 +6913,18 @@ def mha_gpu_naive[
     ragged: Bool = False,
     sink: Bool = False,
 ](
-    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_type, q_tt_layout, address_space=.generic, ...],
     k: cache_t,
     v: cache_t,
     mask_functor: mask_t,
     output: TileTensor[
-        mut=True, output_type, output_tt_layout, address_space=.GENERIC, ...
+        mut=True, output_type, output_tt_layout, address_space=.generic, ...
     ],
     valid_length: TileTensor[
         mut=False,
         .uint32,
         valid_length_tt_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     scale: Float32,

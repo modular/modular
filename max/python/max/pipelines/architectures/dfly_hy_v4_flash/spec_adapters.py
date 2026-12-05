@@ -1,0 +1,413 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+"""How spec decoding calls Hy4-flash, and how its DFly drafter proposes.
+
+DFly is the target's one speculative method, and its drafter's package
+depends on the target's, so the target's call lives here.
+
+The verify runs the target over the merged window and returns, at each
+request's verified rows, the final normalized hidden state and the
+selections of the target layers the drafter reads. After the accept, the
+proposer keeps the row of each request's last committed token, which is the
+state the drafter conditions on. The block then runs at the committed
+length, in the target's DSA latent leaf, and a sequential head draws each
+draft through the target's head.
+
+The driver runs on graph values; the target and the drafter are ModuleV3, on
+one mesh. Each method wraps what it reads as ``Tensor`` values and returns
+graph values on the first device.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from max import functional as F
+from max import tree
+from max.driver import Buffer, Device
+from max.dtype import DType
+from max.graph import BufferType, TensorType, TensorValue, Value
+from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.kv_cache import PagedCacheValues as GraphPagedCacheValues
+from max.nn.legacy.graph_groups import BatchContext
+from max.nn.outputs import ReturnHiddenStates
+from max.pipelines.context import TextContext
+from max.pipelines.lib.registration_runtime import ConstantInputs
+from max.pipelines.speculative._tensor_compat import (
+    as_graph_values,
+    as_tensors,
+)
+from max.pipelines.speculative.block_driver import (
+    Accepted,
+    BlockBatch,
+    DraftSampler,
+    block_kv_with_dispatch,
+)
+from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.driver import (
+    SequentialBatch,
+    gather_variable_rows,
+)
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+)
+from max.pipelines.speculative.spec_target import Verified
+from max.tensor import Tensor
+from max.tensor.sharding import DeviceMapping, DeviceMesh
+
+from ..hy_v4_flash.decoder import HYV4FlashDecoder
+from ..hy_v4_flash.engram_inputs import HYV4FlashEngramLookback, lookback_type
+from ..hy_v4_flash.hy_v4_flash import HYV4FlashTextModel
+from ..hy_v4_flash.layers.indexer import IndexCaches
+from ..hy_v4_flash.model_config import HYV4FlashConfig
+from .dfly import HYV4FlashDFly
+from .model_config import DSA_LATENT, HYV4FlashDFlyConfig
+
+__all__ = ["ADAPTER", "DFlyHYV4FlashProposer", "HYV4FlashBlockTarget"]
+
+_SWA_LATENT = "swa_latent"
+_INDEX_TOKEN_KEY = "index_token_key"
+_INDEX_POOL = "index_pool"
+
+_BLOCK_ROWS = "dfly_block_rows"
+
+_LOOKBACK = "engram_lookback"
+_TABLES = "engram_tables"
+"""Keys of a driver batch's ``extra``: the trailing Engram inputs."""
+
+
+@dataclass(frozen=True)
+class VerifiedRows:
+    """The target state at each request's verified rows.
+
+    Each request holds ``return_n_logits`` rows, from its last committed
+    token on, ``row_offsets`` apart.
+    """
+
+    hidden: Tensor
+    """``[rows, hidden]`` final normalized hidden states."""
+    selections: list[Tensor]
+    """Per draft layer, its target layer's ``[rows, index_topk]``
+    selection."""
+    row_offsets: Tensor
+    """``[batch + 1]`` int64 offsets of each request's rows, on the first
+    device."""
+
+
+def _on_mesh(value: Tensor, mesh: DeviceMesh) -> Tensor:
+    """Copies a first-device tensor to every device of ``mesh``."""
+    if mesh.num_devices > 1:
+        return F.distributed_broadcast(value, mesh)
+    return value.to(mesh)
+
+
+def _replicated(values: Sequence[Any], mesh: DeviceMesh) -> Tensor:
+    """Wraps the driver's per-device copies of one tensor."""
+    return Tensor.from_shard_values(
+        as_tensors(list(values)), DeviceMapping.replicated(mesh)
+    )
+
+
+def _cache(
+    records: Sequence[GraphPagedCacheValues], mesh: DeviceMesh
+) -> PagedCacheValues:
+    return PagedCacheValues.from_upstream(
+        list(records), DeviceMapping.replicated(mesh)
+    )
+
+
+def _first_device(t: Tensor) -> TensorValue:
+    """The graph value of a first-device tensor."""
+    value: TensorValue = as_graph_values(t)
+    return value
+
+
+class HYV4FlashBlockTarget:
+    """Verifies the drafts with the Hy4-flash text model.
+
+    Args:
+        model: The target's text model.
+        index_layers: The target layers whose selections the drafter reads,
+            in draft layer order.
+    """
+
+    # The attention blocks take the batch's context length.
+    takes_distributed_inputs = True
+
+    def __init__(
+        self, model: HYV4FlashTextModel, index_layers: Sequence[int]
+    ) -> None:
+        self.model = model
+        self.index_layers = tuple(index_layers)
+
+    def __call__(
+        self, batch: SequentialBatch | BlockBatch
+    ) -> Verified[VerifiedRows]:
+        """Runs the target over the merged window."""
+        assert isinstance(batch, BlockBatch)
+        model = self.model
+        mesh = model.embed_tokens.weight.mesh
+        tokens = _on_mesh(as_tensors(batch.merged_tokens), mesh)
+        offsets = _replicated(batch.merged_offsets_per_dev, mesh)
+        streams, selections = model.streams(
+            tokens,
+            offsets,
+            as_tensors(batch.batch_context_lengths[0]),
+            _cache(batch.kv_collections, mesh),
+            _cache(batch.passthrough_kv[_SWA_LATENT], mesh),
+            IndexCaches(
+                token_key=_cache(batch.passthrough_kv[_INDEX_TOKEN_KEY], mesh),
+                pool=_cache(batch.passthrough_kv[_INDEX_POOL], mesh),
+            ),
+            _on_mesh(as_tensors(batch.extra[_LOOKBACK]), mesh),
+            as_tensors(list(batch.extra[_TABLES])),
+        )
+        n = as_tensors(batch.return_n_logits)
+        hidden, row_offsets = gather_variable_rows(
+            model.head(streams), offsets, n, mesh
+        )
+        return Verified(
+            logits=_first_device(model.logits(hidden)),
+            hidden=VerifiedRows(
+                hidden=hidden,
+                selections=[
+                    gather_variable_rows(selections[layer], offsets, n, mesh)[0]
+                    for layer in self.index_layers
+                ],
+                row_offsets=row_offsets,
+            ),
+        )
+
+
+class DFlyHYV4FlashProposer:
+    """Drafts a block with DFly, on the target's state and caches.
+
+    The block is the committed token then mask tokens. Slot 0 drafts
+    nothing: the head draws slot ``s + 1``'s token from its hidden state,
+    corrected by the token drawn before it.
+
+    Args:
+        drafter: The DFly drafter.
+        model: The target's text model, whose embedding and head the drafter
+            shares.
+        num_speculative_tokens: The drafts a step verifies, at most the
+            block's.
+    """
+
+    samples_from_anchor = False
+    supports_zero_draft_rows = False
+
+    def __init__(
+        self,
+        drafter: HYV4FlashDFly,
+        model: HYV4FlashTextModel,
+        *,
+        num_speculative_tokens: int,
+    ) -> None:
+        self.drafter = drafter
+        self.model = model
+        self.block_size = drafter.config.block_size
+        self.mask_token_id = drafter.config.mask_token_id
+        self.num_speculative_tokens = num_speculative_tokens
+        self.mesh = model.embed_tokens.weight.mesh
+        self._source: tuple[Tensor, list[Tensor]] | None = None
+
+    def materialize(
+        self,
+        batch: BlockBatch,
+        target_hidden: VerifiedRows,
+        ctx_kv: list[GraphPagedCacheValues],
+    ) -> None:
+        """Keeps each request's state at its last committed token.
+
+        DFly writes no context: its layers read the target's cache. Of a
+        request's verified rows, the last committed one is the row after
+        its accepted drafts.
+        """
+        del ctx_kv
+        assert batch.num_accepted is not None
+        accepted = as_tensors(batch.num_accepted).cast(DType.int64)
+        starts = F.rebind(target_hidden.row_offsets[:-1], accepted.shape)
+        rows = _on_mesh(starts + accepted, self.mesh)
+        self._source = (
+            F.gather(target_hidden.hidden, rows, axis=0),
+            [F.gather(s, rows, axis=0) for s in target_hidden.selections],
+        )
+
+    def embed_block(
+        self, batch: BlockBatch, block_ids: TensorValue
+    ) -> list[TensorValue]:
+        """Hands the ids through; :meth:`forward_block` embeds them."""
+        del batch
+        return [block_ids]
+
+    def forward_block(
+        self,
+        batch: BlockBatch,
+        embeds: list[TensorValue],
+        offsets: list[TensorValue],
+        block_kv: list[GraphPagedCacheValues],
+    ) -> Tensor:
+        """Runs the drafter over the block, at the committed length."""
+        assert self._source is not None, "materialize runs first"
+        hidden, history = self._source
+        ids = _on_mesh(as_tensors(embeds[0]), self.mesh)
+        # A named row count, since the drafter's layers run as a subgraph,
+        # whose signature takes no dim expression.
+        block_embeds = F.rebind(
+            self.model.embed_tokens(ids),
+            [_BLOCK_ROWS, self.drafter.config.hidden_size],
+        )
+        return self.drafter(
+            block_embeds,
+            hidden,
+            history,
+            _cache(
+                block_kv_with_dispatch(block_kv, self.block_size), self.mesh
+            ),
+            self.model.dsa_freqs_cis(),
+            _replicated(offsets, self.mesh),
+            as_tensors(batch.batch_context_lengths[0]),
+        )
+
+    def head(
+        self,
+        batch: BlockBatch,
+        block_hs: Tensor,
+        accepted: Accepted,
+        sampler: DraftSampler,
+    ) -> TensorValue:
+        """Draws each draft from the slot after it, one slot at a time."""
+        del batch
+        token = as_tensors(accepted.next_tokens)
+        hidden = F.rebind(
+            block_hs,
+            [token.shape[0] * self.block_size, self.drafter.config.hidden_size],
+        ).reshape([token.shape[0], self.block_size, -1])
+        drafts = []
+        for position in range(self.num_speculative_tokens):
+            corrected = self.drafter.correct(
+                hidden[:, position + 1],
+                self.model.embed_tokens(_on_mesh(token, self.mesh)),
+            )
+            token = as_tensors(
+                sampler.sample_next(
+                    _first_device(self.model.logits(corrected)), position
+                )
+            )
+            drafts.append(token)
+        return _first_device(F.stack(drafts, axis=1))
+
+
+def verify(
+    target: Any,
+    target_config: Any,
+    hidden_states: ReturnHiddenStates,
+    draft_config: Any,
+) -> HYV4FlashBlockTarget:
+    """Returns the verify of a Hy4-flash target for its DFly drafter."""
+    del target_config, hidden_states
+    assert isinstance(target, HYV4FlashDecoder)
+    assert isinstance(draft_config, HYV4FlashDFlyConfig)
+    return HYV4FlashBlockTarget(
+        target.language_model, draft_config.target_index_layers
+    )
+
+
+def block_proposer(
+    verify: Any,
+    draft: Any,
+    draft_config: Any,
+    speculative: SpeculativeConfig,
+) -> DFlyHYV4FlashProposer:
+    """Returns the DFly proposer, on the verify's target."""
+    del draft_config
+    assert isinstance(verify, HYV4FlashBlockTarget)
+    assert isinstance(draft, HYV4FlashDFly)
+    return DFlyHYV4FlashProposer(
+        draft, verify.model, num_speculative_tokens=speculative.draft_width
+    )
+
+
+def _tables(config: HYV4FlashConfig) -> ConstantInputs:
+    """The Engram tables, as the target's decoder declares them."""
+    assert config.static_constants is not None
+    return config.static_constants
+
+
+def trailing_input_types(
+    target_config: Any,
+) -> list[TensorType | BufferType]:
+    """Returns the Engram lookback, then the Engram tables."""
+    assert isinstance(target_config, HYV4FlashConfig)
+    return tree.leaves(trailing_input_tree(target_config))
+
+
+def trailing_input_tree(target_config: Any) -> Mapping[str, object]:
+    """Names the trailing inputs as the decoder's state and constants.
+
+    Ordered, since a plain dict flattens in key order and would name the
+    lookback as a table.
+    """
+    assert isinstance(target_config, HYV4FlashConfig)
+    return OrderedDict(
+        [
+            (
+                "state",
+                BatchContext(lookback_tokens=lookback_type(target_config)),
+            ),
+            ("constants", _tables(target_config).input_types),
+        ]
+    )
+
+
+def trailing_buffers(
+    target_config: Any,
+    contexts: Sequence[TextContext],
+    devices: Sequence[Device],
+) -> list[Buffer]:
+    """Returns a batch's Engram lookback, then the pinned Engram tables."""
+    assert isinstance(target_config, HYV4FlashConfig)
+    store = HYV4FlashEngramLookback(
+        target_config, max_batch_size=len(contexts), devices=devices
+    )
+    return [
+        *tree.leaves(store.prepare(contexts)),
+        *tree.leaves(_tables(target_config).buffers),
+    ]
+
+
+def extra(target_config: Any, trailing: Sequence[Value[Any]]) -> dict[str, Any]:
+    """Returns the Engram lookback and tables, as the verify reads them."""
+    del target_config
+    lookback, *tables = trailing
+    return {
+        _LOOKBACK: lookback.tensor,
+        _TABLES: [table.tensor for table in tables],
+    }
+
+
+ADAPTER = TargetAdapter(
+    primary_kv=DSA_LATENT,
+    verify=verify,
+    block_proposer=block_proposer,
+    # Accepts strictly in thinking too, as vLLM's DFly does.
+    relaxed_thinking_acceptance=False,
+    trailing_input_types=trailing_input_types,
+    trailing_input_tree=trailing_input_tree,
+    trailing_buffers=trailing_buffers,
+    extra=extra,
+)

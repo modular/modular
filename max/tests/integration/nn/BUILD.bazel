@@ -145,7 +145,7 @@ modular_py_test(
         ["*_gpu.py"],
         exclude = _NN_LIGHT_GPU_TESTS + _NN_MEDIUM_GPU_TESTS + [
             "*_distributed_gpu.py",
-            "bench_row_mean_of_squares_gpu.py",
+            "bench_eplb_accumulate_gpu.py",
             "test_conv_transpose_gpu.py",
             "test_fused_qkv_mxfp8_matmul_gpu.py",
             "test_grouped_matmul_row_invariance_gpu.py",
@@ -299,9 +299,9 @@ modular_py_test(
 )
 
 modular_py_test(
-    name = "bench_row_mean_of_squares_gpu",
+    name = "bench_eplb_accumulate_gpu",
     size = "large",
-    srcs = ["bench_row_mean_of_squares_gpu.py"],
+    srcs = ["bench_eplb_accumulate_gpu.py"],
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -310,7 +310,7 @@ modular_py_test(
         "//conditions:default": [],
     }),
     imports = ["."],
-    main = "bench_row_mean_of_squares_gpu.py",
+    main = "bench_eplb_accumulate_gpu.py",
     tags = [
         "gpu",
         "manual",
@@ -320,7 +320,7 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
-        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/legacy",
         requirement("torch"),
     ],
 )

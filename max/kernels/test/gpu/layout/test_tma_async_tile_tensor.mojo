@@ -82,13 +82,13 @@ def tma_tile_tensor_load_kernel[
     ],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     var tile = TileTensor(
         unsafe_stack_allocation[
-            tileM * tileN, Scalar[dtype], address_space=.SHARED, alignment=128
+            tileM * tileN, Scalar[dtype], address_space=.shared, alignment=128
         ](),
         row_major[tileM, tileN](),
     )
@@ -96,7 +96,7 @@ def tma_tile_tensor_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -197,7 +197,7 @@ def tma_store_rank_kernel[
     comptime rank = tile_shape.rank
     comptime size = _idx_product[tile_shape]()
     var ptr = unsafe_stack_allocation[
-        size, Float32, address_space=.SHARED, alignment=128
+        size, Float32, address_space=.shared, alignment=128
     ]()
     for i in range(thread_idx.x, size, 32):
         ptr[i] = Float32(i + 1)
@@ -233,7 +233,7 @@ def test_tma_store_rank[
 ](ctx: DeviceContext) raises:
     comptime rank = tile_shape.rank
     var dst = HostDeviceTileTensor[.float32](
-        row_major(Coord[*global_shape.element_types]()), ctx
+        row_major(Coord[*global_shape.Ts]()), ctx
     )
     var initial_host = dst.host_tensor()
     _ = initial_host.fill(-1)
@@ -337,14 +337,14 @@ def tma_prefetch_load_kernel[
     comptime size = _idx_product[tile_shape]()
     var tile = TileTensor(
         unsafe_stack_allocation[
-            size, Float32, address_space=.SHARED, alignment=128
+            size, Float32, address_space=.shared, alignment=128
         ](),
         row_major[size](),
     )
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -373,7 +373,7 @@ def test_tma_prefetch_load[
     comptime size = _idx_product[tile_shape]()
     comptime global_size = _idx_product[global_shape]()
     var src = HostDeviceTileTensor[.float32](
-        row_major(Coord[*global_shape.element_types]()), ctx
+        row_major(Coord[*global_shape.Ts]()), ctx
     )
     var src_host = src.host_tensor().reshape(row_major[global_size]())
     for i in range(global_size):

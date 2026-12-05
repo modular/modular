@@ -20,11 +20,11 @@ inline scalars between them and pointer outputs, reach the kernel intact on
 every HAL device.
 """
 
+from std.sys.info import CompilationTarget
 from std.math import exp, sqrt, tanh
 
 from layout import Idx, TensorLayout, TileTensor, row_major
 from max._driver import Driver, Context
-from max._driver.max_license.hal._machine import DeviceSpec
 from max._driver.max_license.hal.queue import Queue
 
 from ukl_test_support import (
@@ -316,8 +316,8 @@ def _attention_expected(
 
 
 def test_matmul_bias[
-    spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes four `TileTensor`s, the input and output with a row count known
     only at run time, so their dims travel with them."""
     print("matmul_bias")
@@ -367,8 +367,8 @@ def test_matmul_bias[
 
 
 def test_layer_norm[
-    spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes two inline scalars, a `Float32` epsilon and an `Int32` row
     length, among `TileTensor`s and a `Buffer` for the output pointer."""
     print("layer_norm")
@@ -414,7 +414,9 @@ def test_layer_norm[
     ctx.free_sync(src^)
 
 
-def test_gelu[spec: DeviceSpec](ctx: Context[spec], queue: Queue[spec]) raises:
+def test_gelu[
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Fills the pointers with a `Buffer` and a `BufferView`."""
     print("gelu")
     comptime n = ROWS * PROJ
@@ -432,8 +434,8 @@ def test_gelu[spec: DeviceSpec](ctx: Context[spec], queue: Queue[spec]) raises:
 
 
 def test_softmax[
-    spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes `TileTensor`s whose every dim is known only at run time."""
     print("softmax")
     var x_host = _values(ROWS * PROJ, 7, 9, 0.25)
@@ -465,8 +467,8 @@ def test_softmax[
 
 
 def test_attention[
-    spec: DeviceSpec
-](ctx: Context[spec], queue: Queue[spec]) raises:
+    target: CompilationTarget
+](ctx: Context[target], queue: Queue[target]) raises:
     """Passes four `TileTensor`s with an inline `Float32` scale between
     them."""
     print("attention")

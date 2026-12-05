@@ -29,6 +29,7 @@ from typing import Any, Union
 
 from max import tree
 from max.driver import CPU, Buffer
+from max.dtype import DType
 from max.graph import (
     BufferValue,
     Shape,
@@ -330,14 +331,21 @@ def functional(
     graph_op: Callable[..., Any],
     rule: Callable[..., list[AxisAssignment]] | None = None,
 ) -> Callable[..., Any]:
-    """Wraps a graph op so that it works with eager tensors.
+    """Wraps a graph op, or a function that calls ops, to run on tensors.
 
-    The wrapped op takes :class:`Tensor` arguments where the graph op takes
-    graph values, and returns tensors. A parameter whose type hint names a
-    graph value, as a kernel binding's do, receives each tensor as that
-    value: ``TensorValue`` to read it, ``BufferValue`` to write it, and
-    ``Value`` as whichever the tensor holds. Any other parameter receives
-    the tensors themselves.
+    The wrapped op takes :class:`~max.tensor.Tensor` arguments where the
+    graph op takes graph values, and returns tensors. A parameter whose type
+    hint names a graph value, as a kernel binding's do, receives each tensor
+    as that value: ``TensorValue`` to read it, ``BufferValue`` to write it,
+    and ``Value`` as whichever the tensor holds. Any other parameter
+    receives the tensors themselves.
+
+    Called on single-device tensors outside any other realization context,
+    the wrapped op opens one context for ``graph_op``, so every op that
+    ``graph_op`` calls joins one graph that MAX runs when the call returns.
+    Apply it as a decorator to a function that calls several ops, such as a
+    module's ``forward()``, to run those ops as one graph, as `Tensor
+    realization </develop/tensor-realization>`_ shows.
 
     On distributed tensors, the op runs on each device's shards, and
     ``rule`` says how its inputs and results may be split across devices.
@@ -1639,17 +1647,20 @@ Returns:
 #: Performs matrix multiplication. Distributed via SPMD.
 #: See :func:`max.graph.ops.matmul` for details.
 matmul = functional(ops.matmul, rule=matmul_rule)
-matmul.__doc__ = """Performs matrix multiplication between two tensors.
+matmul.__doc__ = """Computes the matrix product of two tensors.
 
 Treats the innermost two dimensions of each input as a matrix: ``lhs``
 of shape ``(..., M, K)`` and ``rhs`` of shape ``(..., K, N)`` produce
 an output of shape ``(..., M, N)``. The ``K`` dimensions must match.
-Any outer batch dimensions are broadcast. Both inputs must share a dtype,
-which the result keeps; use :func:`max.graph.ops.matmul` with ``out_dtype``
-to pick a different result dtype.
+Any outer batch dimensions are broadcast. A 1-D ``lhs`` is treated as
+``1xK`` and a 1-D ``rhs`` as ``Kx1``, and the result drops the added
+dimension.
 
-When inputs are distributed across devices, the operation is sharded
-according to the matmul sharding rule.
+When the inputs are distributed tensors, each device multiplies its own
+shards. A matmul that contracts a sharded ``K`` axis, such as a
+column-sharded ``lhs`` times a row-sharded ``rhs``, returns a
+:class:`~max.tensor.sharding.Partial` result: each device holds a partial
+sum, and :func:`allreduce_sum` adds them.
 
 .. code-block:: python
 
@@ -1662,18 +1673,24 @@ according to the matmul sharding rule.
     # result has shape (2, 2):
     # [[19.0, 22.0], [43.0, 50.0]]
 
-    # The ``@`` operator on Tensor also calls matmul.
+    # The @ operator on Tensor also calls matmul.
     result = a @ b
 
 Args:
     lhs: The left-hand side input tensor.
     rhs: The right-hand side input tensor.
+    out_dtype: The dtype of the result. Defaults to the inputs' dtype,
+        which they must then share. MAX doesn't cast the inputs, so
+        ``bfloat16`` inputs with ``out_dtype=DType.float32`` return the
+        ``float32`` accumulator without rounding it to ``bfloat16``.
 
 Returns:
-    A tensor representing the matrix product of ``lhs`` and ``rhs``.
+    A tensor holding the matrix product of ``lhs`` and ``rhs``, with
+    dtype ``out_dtype``.
 
 Raises:
-    ValueError: If ``lhs`` and ``rhs`` have different dtypes.
+    ValueError: If ``out_dtype`` is not given and ``lhs`` and ``rhs``
+        have different dtypes.
 """
 
 #: Applies layer normalization. Distributed via SPMD.
@@ -2978,12 +2995,13 @@ def _reduce_op(
     def fn(
         x: Tensor,
         axis: int | None = -1,
+        **kwargs: object,
     ) -> Tensor:
         assert isinstance(x, tensor.Tensor)
         if axis is None:
             x = reshape(x, [-1])
             axis = 0
-        return single_axis(x, axis)
+        return single_axis(x, axis, **kwargs)
 
     return fn
 
@@ -3009,16 +3027,18 @@ def _reduce_elementwise_op(
     return fn
 
 
-#: Computes the sum along one or more axes. Distributed via SPMD.
+#: Computes the sum along an axis. Distributed via SPMD.
 #: See :func:`max.graph.ops.sum` for details.
 sum = _reduce_op(ops.sum, rule=linear_reduce_rule)
-#: Computes the mean along one or more axes. Distributed via SPMD.
+#: Computes the mean along an axis. Distributed via SPMD.
 #: See :func:`max.graph.ops.mean` for details.
 mean = _reduce_op(ops.mean, rule=reduce_rule)
-#: Computes the product along one or more axes. Distributed via SPMD.
+#: Computes the product along an axis. Distributed via SPMD.
 #: See :func:`max.graph.ops.prod` for details.
 prod = _reduce_op(ops.prod, rule=reduce_rule)
-prod.__doc__ = """Computes the product of elements along a specified axis.
+prod.__doc__ = """Computes the product of elements along an axis.
+
+The reduced axis stays in the result with size ``1``, as in :func:`sum`.
 
 Args:
     x: The input tensor.
@@ -3042,6 +3062,7 @@ _argmin_impl = _reduce_op(ops.argmin, rule=reduce_rule)
 def argmax(
     x: Tensor,
     axis: int | None = -1,
+    out_dtype: DType = DType.int64,
 ) -> Tensor:
     """Returns the indices of the maximum values along an axis.
 
@@ -3071,9 +3092,10 @@ def argmax(
         axis: The axis along which to compute the argmax. Negative values
             index from the last dimension. When ``None``, the tensor is
             flattened to 1-D first. Defaults to ``-1``.
+        out_dtype: The dtype of the indices. Defaults to ``int64``.
 
     Returns:
-        A ``Tensor`` with ``int64`` dtype containing the indices of the
+        A ``Tensor`` with ``out_dtype`` dtype containing the indices of the
         maximum values along ``axis``. For an integer ``axis``, the result
         has the same rank as ``x`` with the ``axis`` dimension reduced to
         size ``1``. When ``axis`` is ``None``, the result has shape ``(1,)``.
@@ -3081,7 +3103,7 @@ def argmax(
     Raises:
         ValueError: If ``axis`` is out of range for ``x``.
     """
-    return _argmax_impl(x, axis=axis)
+    return _argmax_impl(x, axis, out_dtype=out_dtype)
 
 
 def argmin(
@@ -3465,7 +3487,7 @@ Raises:
 #: Copies a tensor setting everything outside a central band to zero. Distributed via SPMD.
 #: See :func:`max.graph.ops.band_part` for details.
 band_part = functional(ops.band_part, rule=band_part_rule)
-band_part.__doc__ = """Set all values to zero except a diagonal band of an input matrix.
+band_part.__doc__ = """Zeroes the values of a matrix outside a diagonal band.
 
 All but the last two axes are treated as batches, and
 the last two axes define the matrices.
@@ -4092,7 +4114,41 @@ def clamp(
     lower_bound: TensorValueLike,
     upper_bound: TensorValueLike,
 ) -> Tensor:
-    """Clamps tensor values to ``[lower_bound, upper_bound]``."""
+    """Returns ``x`` limited to the range ``[lower_bound, upper_bound]``.
+
+    Computes ``max(min(x, upper_bound), lower_bound)`` element-wise, so an
+    element below ``lower_bound`` becomes ``lower_bound`` and an element
+    above ``upper_bound`` becomes ``upper_bound``. :func:`clip` is the same
+    function. Clamp a tensor to ``[0, 1]``:
+
+    .. code-block:: python
+
+        from max import functional as F
+        from max.driver import CPU
+        from max.dtype import DType
+        from max.tensor import Tensor
+
+        x = Tensor([-2.0, 0.5, 3.0], dtype=DType.float32, device=CPU())
+        result = F.clamp(x, 0.0, 1.0)
+        # result is [0.0, 0.5, 1.0].
+
+    .. invisible-code-block: python
+
+        import numpy as np
+
+        np.testing.assert_allclose(result.to_numpy(), [0.0, 0.5, 1.0])
+
+    Args:
+        x: The input tensor.
+        lower_bound: The smallest value in the result. A tensor that
+            broadcasts against ``x``, or a Python scalar.
+        upper_bound: The largest value in the result. A tensor that
+            broadcasts against ``x``, or a Python scalar.
+
+    Returns:
+        A tensor with the broadcast shape of the inputs, holding each
+        element of ``x`` limited to ``[lower_bound, upper_bound]``.
+    """
     return max(min(x, upper_bound), lower_bound)
 
 
@@ -4209,7 +4265,9 @@ Returns:
     A ``Tensor`` of the same shape and dtype as ``value`` containing the
     log-softmax of ``value`` computed along ``axis``.
 """
-mean.__doc__ = """Computes the mean of elements along a specified axis.
+mean.__doc__ = """Computes the mean of elements along an axis.
+
+The reduced axis stays in the result with size ``1``, as in :func:`sum`.
 
 Args:
     x: The input tensor.
@@ -4511,7 +4569,34 @@ Raises:
     ValueError: If the dimension at ``axis`` does not have size ``1``.
     IndexError: If ``axis`` is out of range, including for a rank-zero input.
 """
-sum.__doc__ = """Computes the sum of elements along a specified axis.
+sum.__doc__ = """Computes the sum of elements along an axis.
+
+The reduced axis stays in the result with size ``1``. Sum each row of a
+``2x2`` tensor:
+
+.. code-block:: python
+
+    from max import functional as F
+    from max.driver import CPU
+    from max.dtype import DType
+    from max.tensor import Tensor
+
+    x = Tensor([[1.0, 2.0], [3.0, 4.0]], dtype=DType.float32, device=CPU())
+    row_sums = F.sum(x)
+    # row_sums has shape (2, 1): [[3.0], [7.0]].
+    total = F.sum(x, axis=None)
+    # total has shape (1,): [10.0].
+
+.. invisible-code-block: python
+
+    import numpy as np
+
+    np.testing.assert_allclose(row_sums.to_numpy(), [[3.0], [7.0]])
+    np.testing.assert_allclose(total.to_numpy(), [10.0])
+
+On a distributed tensor whose ``axis`` is sharded, each device sums its own
+shard and the result is a :class:`~max.tensor.sharding.Partial` sum across
+devices.
 
 Args:
     x: The input tensor.

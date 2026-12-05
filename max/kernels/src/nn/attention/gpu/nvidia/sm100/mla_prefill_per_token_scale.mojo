@@ -19,7 +19,7 @@ MLA kernel's per-token-scale variant (mla_prefill_kernel_per_token_scale).
 from std.sys import size_of
 from std.math import ceildiv
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.mha_mask import MHAMask, TileMaskStatus
+from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.gpu.nvidia.mha_tile_scheduler import TransientScheduler
 from nn.attention.gpu.nvidia.common import (
     get_seq_info,
@@ -198,7 +198,7 @@ __extension SM100MLA:
             var seq_info: SeqInfo = get_seq_info[
                 Self.BM,
                 Self.num_q_heads,
-                Self.MaskType.get_type_name() == "CausalMask",
+                Self.MaskType == CausalMask,
             ](batch_size, pack.max_seq_len, pack.valid_length, pack.partition)
 
             comptime cfg_1q = Self.config.switch_1q_config()
@@ -508,21 +508,21 @@ __extension SM100MLA:
                     max_seq_len.as_uint32(),
                     ragged_tma_store,
                     NullPointer[Self.output_dtype](),
-                    NonNullPointer[config.scale_dtype, AddressSpace.SHARED](
+                    NonNullPointer[config.scale_dtype, AddressSpace.shared](
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
-                                address_space=.SHARED,
+                                ImmAnyOrigin,
+                                address_space=.shared,
                             ]
                         ](q_scale_smem)
                     ),
-                    NonNullPointer[config.scale_dtype, AddressSpace.SHARED](
+                    NonNullPointer[config.scale_dtype, AddressSpace.shared](
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
-                                address_space=.SHARED,
+                                ImmAnyOrigin,
+                                address_space=.shared,
                             ]
                         ](k_scale_smem)
                     ),
@@ -694,31 +694,31 @@ __extension SM100MLA:
             Self.KVLUTType.dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
         comptime RopeMemTensorLT[elems: Int] = TileTensor[
             config.rope_gmem_dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
-        comptime q_nope_elems = type_of(q_nope_tma_op).tile_shape.element_types[
+        comptime q_nope_elems = type_of(q_nope_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_nope_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_nope_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_nope_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QNopeType = SMemTensorLT[q_nope_elems]
-        comptime q_rope_elems = type_of(q_rope_tma_op).tile_shape.element_types[
+        comptime q_rope_elems = type_of(q_rope_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_rope_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_rope_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_rope_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QRopeType = RopeMemTensorLT[q_rope_elems]
@@ -726,23 +726,15 @@ __extension SM100MLA:
             config.scale_dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
-        comptime q_scale_elems_tma = type_of(
-            q_scale_tma_op
-        ).tile_shape.element_types[0].static_value * type_of(
-            q_scale_tma_op
-        ).tile_shape.element_types[
-            1
-        ].static_value
+        comptime q_scale_elems_tma = type_of(q_scale_tma_op).tile_shape.Ts[
+            0
+        ].static_value * type_of(q_scale_tma_op).tile_shape.Ts[1].static_value
         comptime QScaleSmemType = ScaleSmemLT[q_scale_elems_tma]
-        comptime k_scale_elems_tma = type_of(
-            k_scale_tma_op
-        ).tile_shape.element_types[0].static_value * type_of(
-            k_scale_tma_op
-        ).tile_shape.element_types[
-            1
-        ].static_value
+        comptime k_scale_elems_tma = type_of(k_scale_tma_op).tile_shape.Ts[
+            0
+        ].static_value * type_of(k_scale_tma_op).tile_shape.Ts[1].static_value
         comptime KScaleSmemType = ScaleSmemLT[k_scale_elems_tma]
         comptime q_scale_elems = Self.config.BM
         comptime k_scale_elems = Self.config.BN
@@ -886,7 +878,7 @@ __extension SM100MLA:
             Self.KRopeType.dtype,
             type_of(tt_row_major[k_rope_sub_elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
 
         # K_rope shared closure. Bytes are accounted by the caller on
@@ -1058,6 +1050,7 @@ __extension SM100MLA:
             var k_scale_idx: UInt32 = 0
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_kv_buffer_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[Self.KVLUTType.dtype]]:
@@ -1067,6 +1060,7 @@ __extension SM100MLA:
                 )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_rope_smem_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[Self.KRopeType.dtype]]:
@@ -1081,6 +1075,7 @@ __extension SM100MLA:
                 )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_k_scale_smem_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[config.scale_dtype]]:
@@ -1096,6 +1091,7 @@ __extension SM100MLA:
             )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_fused[
                 partial: Bool,
                 with_q: Bool = False,
@@ -1637,6 +1633,7 @@ __extension SM100MLA:
             )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_split[
                 partial: Bool,
                 with_q: Bool = False,
@@ -1967,15 +1964,15 @@ def mla_sm100_prefill_per_token_scale[
     _ndbuffer_mha_operand: Bool,
     v_depth: Int = -1,
 ](
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
-    q_nope: TileTensor[q_dtype, address_space=.GENERIC, ...],
-    q_rope: TileTensor[rope_dtype, address_space=.GENERIC, ...],
-    q_scale: TileTensor[scale_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
+    q_nope: TileTensor[q_dtype, address_space=.generic, ...],
+    q_rope: TileTensor[rope_dtype, address_space=.generic, ...],
+    q_scale: TileTensor[scale_dtype, address_space=.generic, ...],
     k_nope: KType,
     k_rope: KRopeType,
     v: VType,
     mask_functor: MaskType,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,
@@ -2145,7 +2142,7 @@ def mla_sm100_prefill_per_token_scale[
         comptime SchedulerType = TransientScheduler[
             UInt32(cfg.BM),
             UInt32(cfg.num_q_heads),
-            flip_prompt_idx=MaskType.get_type_name() == "CausalMask",
+            flip_prompt_idx=MaskType == CausalMask,
         ]
 
         comptime SM100MLAType = SM100MLA[

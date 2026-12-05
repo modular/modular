@@ -385,8 +385,8 @@ class Gemma4(Module[..., tuple[Tensor, ...]]):
         tokens: Tensor,
         return_n_logits: Tensor,
         input_row_offsets: Tensor,
-        image_embeddings: Tensor,
-        image_token_indices: Tensor,
+        image_embeddings: Tensor | None,
+        image_token_indices: Tensor | None,
         *variadic_args,
     ) -> tuple[Tensor, ...]:
         """Runs the decoder and the vision tower together."""

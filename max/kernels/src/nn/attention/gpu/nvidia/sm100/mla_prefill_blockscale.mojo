@@ -20,7 +20,7 @@ memory before the MMA stage.
 from std.sys import size_of
 from std.math import ceildiv, align_up
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.mha_mask import MHAMask, TileMaskStatus
+from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.gpu.nvidia.mha_tile_scheduler import (
     SeqInfo,
     TransientScheduler,
@@ -378,7 +378,7 @@ __extension SM100MLA:
                     var seq_info: SeqInfo = get_seq_info[
                         Self.BM,
                         Self.num_q_heads,
-                        Self.MaskType.get_type_name() == "CausalMask",
+                        Self.MaskType == CausalMask,
                     ](batch_size, max_seq_len, valid_length, partition)
 
                     if not seq_info.is_valid():
@@ -415,7 +415,7 @@ __extension SM100MLA:
                     var seq_info: SeqInfo = get_seq_info[
                         Self.BM,
                         Self.num_q_heads,
-                        Self.MaskType.get_type_name() == "CausalMask",
+                        Self.MaskType == CausalMask,
                     ](batch_size, max_seq_len, valid_length, partition)
                     if not seq_info.is_valid():
                         return
@@ -438,7 +438,7 @@ __extension SM100MLA:
                     var seq_info: SeqInfo = get_seq_info[
                         Self.BM,
                         Self.num_q_heads,
-                        Self.MaskType.get_type_name() == "CausalMask",
+                        Self.MaskType == CausalMask,
                     ](batch_size, max_seq_len, valid_length, partition)
 
                     if not seq_info.is_valid():
@@ -471,7 +471,7 @@ __extension SM100MLA:
                     var seq_info: SeqInfo = get_seq_info[
                         Self.BM,
                         Self.num_q_heads,
-                        Self.MaskType.get_type_name() == "CausalMask",
+                        Self.MaskType == CausalMask,
                     ](batch_size, max_seq_len, valid_length, partition)
 
                     if not seq_info.is_valid():
@@ -501,7 +501,7 @@ __extension SM100MLA:
                     var seq_info: SeqInfo = get_seq_info[
                         Self.BM,
                         Self.num_q_heads,
-                        Self.MaskType.get_type_name() == "CausalMask",
+                        Self.MaskType == CausalMask,
                     ](batch_size, max_seq_len, valid_length, partition)
 
                     if not seq_info.is_valid():
@@ -595,15 +595,15 @@ __extension SM100MLA:
             Self.KVLUTType.dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
-        comptime q_elems = type_of(q_tma_op).tile_shape.element_types[
+        comptime q_elems = type_of(q_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QType = SMemTensorLT[q_elems]
@@ -724,7 +724,7 @@ __extension SM100MLA:
             Self.KRopeType.dtype,
             type_of(tt_row_major[k_rope_sub_elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
         # Full-tile byte counts (when no partial bound applies).
         comptime k_rope_full_bytes = (
@@ -864,6 +864,7 @@ __extension SM100MLA:
             kv_pipeline.state._phase = 1  # producer starts at phase 1
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_rope_smem_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[Self.KRopeType.dtype]]:
@@ -889,6 +890,7 @@ __extension SM100MLA:
             )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_fused[
                 partial: Bool,
                 with_q: Bool = False,
@@ -943,6 +945,7 @@ __extension SM100MLA:
                 )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_v_smem_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[Self.KVLUTType.dtype]]:
@@ -1116,6 +1119,7 @@ __extension SM100MLA:
             comptime produce_k_split_mbar_type = type_of(k0_mbar)
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_split[
                 partial: Bool,
                 with_q: Bool = False,
@@ -1387,13 +1391,13 @@ __extension SM100MLA:
                 Self.KRopeType.dtype,
                 type_of(tile_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ]
             comptime SmemBF16 = TileTensor[
                 Self.KVLUTType.dtype,
                 type_of(tile_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ]
             var tile_offset = Int(local_warp_idx) * tile_rows * Self.rope_depth
             var fp8_base = k_rope_smem_ptr.unsafe_bitcast[
@@ -1768,13 +1772,13 @@ def mla_sm100_prefill_blockscale[
     blockwise_scale: Int = 0,
     v_depth: Int = -1,
 ](
-    output: TileTensor[output_dtype, address_space=.GENERIC, ...],
-    q: TileTensor[q_type, address_space=.GENERIC, ...],
+    output: TileTensor[output_dtype, address_space=.generic, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     k: KVType,
     v: VType,
     k_rope: KRopeType,
     mask_functor: MaskType,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,
@@ -2004,7 +2008,7 @@ def _mla_prefill_sm100_valid_length_dispatch[
     kv_lut: KVType,
     k_rope_lut: KRopeType,
     mask_functor: MaskType,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,
@@ -2013,7 +2017,7 @@ def _mla_prefill_sm100_valid_length_dispatch[
     comptime SchedulerType = TransientScheduler[
         UInt32(fa4_config.BM),
         UInt32(fa4_config.num_q_heads),
-        flip_prompt_idx=MaskType.get_type_name() == "CausalMask",
+        flip_prompt_idx=MaskType == CausalMask,
     ]
     comptime ValidLengthType = NonNullPointer[.uint32]
     comptime SinkType = NullPointer[output_dtype]

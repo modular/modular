@@ -254,6 +254,7 @@ def _fuse_exit_concat[
 @__name(
     t"allreduce_rmsnorm_exit_concat_{in_dtype}_{dtype}_{gamma_dtype}_{ngpus}"
 )
+@__allow_legacy_any_origin_fields
 def _allreduce_rmsnorm_exit_concat_kernel[
     in_dtype: DType,
     gamma_dtype: DType,
@@ -269,7 +270,7 @@ def _allreduce_rmsnorm_exit_concat_kernel[
     simd_width: Int,
     threads_per_block: Int,
 ](
-    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin], ngpus],
+    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus],
     gamma: TileTensor[gamma_dtype, gamma_layout, gamma_origin],
     gate_up: TileTensor[dtype, gate_up_layout, gate_up_origin],
     output: TileTensor[mut=True, dtype, out_layout, out_origin],
@@ -801,6 +802,7 @@ def allreduce_rmsnorm_exit_concat[
         return
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch[simd_width: Int]() raises {imm}:
         """Runs one arm of the launch, vectorizing the rows at `simd_width`.
 
@@ -834,7 +836,7 @@ def allreduce_rmsnorm_exit_concat[
                 )
             )
 
-        comptime PtrType = ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]
+        comptime PtrType = ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
         var src_ptrs = Array[_, ngpus](
             fill_with=lambda (i: Int) -> PtrType: input_buffers[i]
             ._storage.as_imm()

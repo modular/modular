@@ -14,7 +14,6 @@
 
 from std.math import iota
 
-from std.memory import unsafe_stack_allocation
 
 from layout import (
     Coord,
@@ -344,7 +343,7 @@ def non_max_suppression[
                     per_class_scores[i] = score
                     num_boxes_remaining += 1
                 else:
-                    per_class_scores[i] = Scalar[dtype].MIN  # ~ -inf
+                    per_class_scores[i] = Scalar[dtype].min  # ~ -inf
 
             # Initialize box indices [0, 1, 2, ..., num_boxes-1]
             iota(box_idxs)
@@ -395,7 +394,7 @@ def non_max_suppression[
                     var next_box = _get_bounding_box(b, Int(box_idxs[i]), boxes)
 
                     if pred.iou(next_box) > iou_threshold.cast[dtype]():
-                        per_class_scores[Int(box_idxs[i])] = Scalar[dtype].MIN
+                        per_class_scores[Int(box_idxs[i])] = Scalar[dtype].min
                         num_boxes_remaining -= 1
 
                 pred_idx += 1
@@ -493,10 +492,10 @@ def _nms_greedy_kernel[
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     boxes_arg: ImmTileTensor[
-        dtype, BoxesLayout, ImmutAnyOrigin, Engine=BoxesEngine
+        dtype, BoxesLayout, ImmAnyOrigin, Engine=BoxesEngine
     ],
     scores_arg: ImmTileTensor[
-        dtype, ScoresLayout, ImmutAnyOrigin, Engine=ScoresEngine
+        dtype, ScoresLayout, ImmAnyOrigin, Engine=ScoresEngine
     ],
     output_arg: MutTileTensor[
         .int64, OutputLayout, MutAnyOrigin, Engine=OutputEngine
@@ -525,12 +524,18 @@ def _nms_greedy_kernel[
     var n_classes = Int(num_classes)
     var cap = Int(max_output_per_class)
 
-    var sh_score = unsafe_stack_allocation[
-        PAD, Scalar[dtype], address_space=.SHARED
-    ]()
-    var sh_index = unsafe_stack_allocation[PAD, Int32, address_space=.SHARED]()
-    var sh_alive = unsafe_stack_allocation[PAD, Bool, address_space=.SHARED]()
-    var sh_row = unsafe_stack_allocation[1, Int64, address_space=.SHARED]()
+    @__address_space(.shared)
+    var sh_score_storage = Array[Scalar[dtype], PAD](uninitialized=True)
+    var sh_score = sh_score_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var sh_index_storage = Array[Int32, PAD](uninitialized=True)
+    var sh_index = sh_index_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var sh_alive_storage = Array[Bool, PAD](uninitialized=True)
+    var sh_alive = sh_alive_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var sh_row_storage = Array[Int64, 1](uninitialized=True)
+    var sh_row = sh_row_storage.unsafe_ptr()
 
     if tid == 0:
         sh_row[0] = 0
@@ -554,17 +559,17 @@ def _nms_greedy_kernel[
                     sh_alive[i] = True
                 else:
                     # Ineligible (also NaN, which fails strict >): park at
-                    # the finite floor -MAX_FINITE. Unlike the CPU filter's
+                    # the finite floor -max_finite. Unlike the CPU filter's
                     # negative infinity, this finite key keeps the sort total
                     # on every dtype; ineligible lanes are also marked dead,
                     # so the key value never competes for selection.
-                    sh_score[i] = -Scalar[dtype].MAX_FINITE
+                    sh_score[i] = -Scalar[dtype].max_finite
                     sh_alive[i] = False
                 sh_index[i] = Int32(i)
                 i += BLOCK
             i = n + tid
             while i < PAD:
-                sh_score[i] = -Scalar[dtype].MAX_FINITE
+                sh_score[i] = -Scalar[dtype].max_finite
                 sh_index[i] = Int32(0x7FFFFFFF)
                 sh_alive[i] = False
                 i += BLOCK
@@ -711,11 +716,9 @@ def non_max_suppression_gpu[
     ScoresEngine: TensorEngine = DefaultEngine[element_width=1],
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    boxes: ImmTileTensor[
-        dtype, BoxesLayout, ImmutAnyOrigin, Engine=BoxesEngine
-    ],
+    boxes: ImmTileTensor[dtype, BoxesLayout, ImmAnyOrigin, Engine=BoxesEngine],
     scores: ImmTileTensor[
-        dtype, ScoresLayout, ImmutAnyOrigin, Engine=ScoresEngine
+        dtype, ScoresLayout, ImmAnyOrigin, Engine=ScoresEngine
     ],
     output: TileTensor[
         mut=True, .int64, OutputLayout, MutAnyOrigin, Engine=OutputEngine
@@ -769,9 +772,9 @@ def non_max_suppression_gpu[
     # exabytes of scores), so reject them here rather than silently
     # mis-executing.
     if (
-        batch > Int(Int32.MAX_FINITE)
-        or num_boxes > Int(Int32.MAX_FINITE)
-        or num_classes > Int(Int32.MAX_FINITE)
+        batch > Int(Int32.max_finite)
+        or num_boxes > Int(Int32.max_finite)
+        or num_classes > Int(Int32.max_finite)
     ):
         raise Error(
             t"non_max_suppression: batch, num_boxes, and num_classes"
@@ -838,11 +841,9 @@ def non_max_suppression[
     ScoresEngine: TensorEngine = DefaultEngine[element_width=1],
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    boxes: ImmTileTensor[
-        dtype, BoxesLayout, ImmutAnyOrigin, Engine=BoxesEngine
-    ],
+    boxes: ImmTileTensor[dtype, BoxesLayout, ImmAnyOrigin, Engine=BoxesEngine],
     scores: ImmTileTensor[
-        dtype, ScoresLayout, ImmutAnyOrigin, Engine=ScoresEngine
+        dtype, ScoresLayout, ImmAnyOrigin, Engine=ScoresEngine
     ],
     output: TileTensor[
         mut=True, .int64, OutputLayout, MutAnyOrigin, Engine=OutputEngine
@@ -965,11 +966,9 @@ def _nms_host_fallback[
     ScoresEngine: TensorEngine = DefaultEngine[element_width=1],
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    boxes: ImmTileTensor[
-        dtype, BoxesLayout, ImmutAnyOrigin, Engine=BoxesEngine
-    ],
+    boxes: ImmTileTensor[dtype, BoxesLayout, ImmAnyOrigin, Engine=BoxesEngine],
     scores: ImmTileTensor[
-        dtype, ScoresLayout, ImmutAnyOrigin, Engine=ScoresEngine
+        dtype, ScoresLayout, ImmAnyOrigin, Engine=ScoresEngine
     ],
     output: TileTensor[
         mut=True, .int64, OutputLayout, MutAnyOrigin, Engine=OutputEngine

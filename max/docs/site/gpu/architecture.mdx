@@ -10,7 +10,7 @@ programmed a GPU before, you first need to understand how the GPU hardware and
 execution model is different from a CPU. That's what this page is all
 about—there's no code here, so if you already understand GPU hardware, you can
 skip to the [Get started tutorial](/gpu/intro-tutorial/) or [GPU
-programming fundamentals](/gpu/fundamentals).
+programming fundamentals](/gpu/fundamentals/).
 
 ## GPU architecture overview
 
@@ -70,7 +70,8 @@ Each SM contains several essential components:
   arithmetic logic units (ALUs) that perform integer and floating-point
   calculations. A single SM can contain dozens or hundreds of these cores.
 - **Tensor Cores (NVIDIA)/Matrix Cores (AMD):** Specialized units optimized for
-  matrix multiplication and convolution operations.
+  matrix multiplication and convolution operations. For how they execute, see
+  [Matrix units](#matrix-units).
 - **Special Function Units (SFUs):** Handle complex mathematical operations like
   trigonometry, square roots, and exponential functions.
 - **Register Files:** Ultra-fast storage that holds intermediate results and
@@ -78,7 +79,8 @@ Each SM contains several essential components:
   space shared among active threads.
 - **Shared Memory/L1 Cache:** A programmable, low-latency memory space that
   enables data sharing between threads. This memory is typically configurable
-  between shared memory and L1 cache functions.
+  between shared memory and L1 cache functions. For how kernels use registers
+  and shared memory, see [GPU memory hierarchy](/gpu/memory/).
 - **Load/Store Units:** Manage data movement between different memory spaces,
   handling memory access requests from threads.
 
@@ -181,7 +183,7 @@ a warp can then make progress independently and reconverge in groups smaller
 than the full warp. AMD and Apple GPUs instead disable the threads that aren't
 on the current path and re-enable them at a reconvergence point. For how this
 affects synchronization within a warp, see
-[Warp-level synchronization](/gpu/block-and-warp#warp-level-synchronization).
+[Warp-level synchronization](/gpu/block-and-warp/#warp-level-synchronization).
 
 An SM can actively manage multiple warps from different thread blocks
 simultaneously, helping keep execution units busy. For example, the warp
@@ -193,7 +195,7 @@ Warps deliver several key performance advantages:
 - The hardware needs to manage only warps instead of individual threads,
   reducing scheduling overhead.
 - Threads in a warp can access contiguous memory locations efficiently through
-  memory coalescing.
+  [memory coalescing](/gpu/memory/#coalesce-memory-access).
 - The hardware schedules and issues a warp's threads as a unit, so warp-level
   operations such as shuffles, reductions, and votes have low latency. With
   independent thread scheduling, threads in a warp can be at different points in
@@ -202,9 +204,35 @@ Warps deliver several key performance advantages:
 - The warp scheduler can hide memory latency by switching between warps,
   maximizing compute resource utilization.
 
+### Matrix units
+
+Matrix units (Tensor Cores on NVIDIA GPUs, Matrix Cores on AMD GPUs) don't
+follow the SIMT model. One instruction multiplies two small matrices and adds
+the product to an accumulator, on a tile of fixed shape such as 16 × 8 × 16.
+The threads of a warp issue it together, and the hardware spreads each operand
+across their registers: each thread holds a few elements, called a *fragment*,
+in an order the hardware fixes. The inputs are usually narrow types such as
+bfloat16 or float8, and the accumulator is usually float32.
+
+The unit of issue varies by GPU:
+
+- **NVIDIA GPUs:** a 32-thread warp issues `mma` instructions.
+- **NVIDIA Hopper GPUs:** a *warpgroup* of four warps can also issue `wgmma`
+  instructions, which read operands from shared memory.
+- **NVIDIA Blackwell GPUs:** a single thread can also issue `tcgen05`
+  instructions on behalf of the whole thread block. The accumulator lives in a
+  dedicated *tensor memory* instead of registers.
+- **AMD GPUs:** a 64-thread wavefront issues MFMA instructions on CDNA GPUs,
+  and a 32-thread wave issues WMMA instructions on RDNA GPUs.
+
+To use matrix units from a Mojo kernel, see
+[Tensor cores and matrix engines](/gpu/tensor-cores/).
+
+## Next steps
+
 So far, we've explained some basic concepts about the GPU hardware and how the
 GPU executes parallel processes using threads, but without showing any code. To
 start programming a GPU with Mojo, you can either read [GPU programming
-fundamentals](/gpu/fundamentals) for an overview of the Mojo
+fundamentals](/gpu/fundamentals/) for an overview of the Mojo
 programming model, or jump right into a project with the tutorial to [Get
-started with GPU programming](/gpu/intro-tutorial).
+started with GPU programming](/gpu/intro-tutorial/).

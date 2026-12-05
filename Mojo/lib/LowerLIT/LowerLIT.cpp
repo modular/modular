@@ -413,6 +413,7 @@ LITLowerer::lowerStructDecl(StructDeclOp structDecl,
   else
     info.minAlignment =
         IntegerAttr::get(IndexType::get(structDecl.getContext()), 1);
+  info.isTransparentWrapper = structDecl.getTransparentWrapper();
   info.loc = structDecl.getLoc();
 
   // Collect the struct fields.
@@ -868,8 +869,7 @@ static LogicalResult lowerAttributesAndTypes(
                                   ParamsBindingArrayAttr::get(
                                       generator.getContext(),
                                       params.getBoundMask(), boundValues),
-                                  /*discharged=*/{},
-                                  /*evaluationContext=*/nullptr),
+                                  /*discharged=*/{}),
               WalkResult::skip());
         });
 
@@ -1005,6 +1005,9 @@ static LogicalResult lowerAttributesAndTypes(
             if (newOperands.size() != paramValues.size()) {
               TypedAttr generator =
                   cast<TypedAttr>(replacer.replace(bindParams.getGenerator()));
+              // If all params were singletons, there's nothing left to bind.
+              if (!sugarIsa<GeneratorType>(generator.getType()))
+                return std::make_pair(generator, WalkResult::skip());
               return std::make_pair(
                   BindParamsAttr::get(generator.getContext(), generator,
                                       newOperands,
@@ -1228,18 +1231,25 @@ public:
         return;
       reported.insert(cycle.begin(), cycle.end());
       auto diag = mlir::emitError(decls.get(node.name).loc)
-                  << "'" << node.name.getValue()
+                  << "'" << getSourceName(node.name)
                   << "' must not contain itself by value; store the recursive "
                      "field behind a pointer";
       for (StringAttr hop : cycle.drop_front()) {
         diag.attachNote(decls.get(hop).loc)
-            << "'" << hop.getValue() << "' holds its parameter by value";
+            << "'" << getSourceName(hop) << "' holds its parameter by value";
       }
     }
   }
 
 private:
   enum class State { Visiting, Done };
+
+  /// The struct's name as the source spells it; a struct written directly in
+  /// `lit` has only its symbol name.
+  StringRef getSourceName(StringAttr name) {
+    DebugInfo::SourceNameAttr sourceName = decls.get(name).sourceName;
+    return sourceName ? sourceName.getName().getValue() : name.getValue();
+  }
 
   void visit(StructRefNode &node) {
     state[node.name] = State::Visiting;
@@ -1261,7 +1271,9 @@ private:
 };
 
 void StructDependencyWalker::walkStructRef(LIT::StructType ref, bool indirect) {
-  StructRefNode *target = graph.lookup(ref.getName());
+  // CheckLifetimes runs this before the symbols are flattened.
+  StructRefNode *target =
+      graph.lookup(flattenSymbolRefAttr(ref.getSymbol()).getAttr());
   assert(target && "Reference to unknown struct");
 
   // Under an indirection nothing constrains the layout, so which positions the
@@ -1284,9 +1296,7 @@ void StructDependencyWalker::walkStructRef(LIT::StructType ref, bool indirect) {
 
 } // namespace
 
-/// Rejects struct layouts that contain themselves by value, which have no
-/// finite size.
-static LogicalResult analyzeStructRefs(StructDecls &decls) {
+LogicalResult LIT::checkNoByValueStructCycles(StructDecls &decls) {
   StructRefGraph graph(decls);
   return StructDependencyAnalysis(decls, graph).run();
 }
@@ -1522,7 +1532,7 @@ static FailureOr<Type> lowerStructType(StructDecls &decls,
       return failure();
     fieldTypes.push_back(reboundType);
   }
-  if (decl.isSingleElement())
+  if (decl.isTransparentWrapper)
     return replacer.asType.replace(fieldTypes.front());
   // Replace each field type individually, then create the struct.
   SmallVector<Type> replacedTypes;
@@ -1636,7 +1646,7 @@ static void populateTypeDomainRules(StructDecls &decls,
             bindParams.getContext(), cast<TypedAttr>(*generatorOr),
             ParamsBindingArrayAttr::get(bindParams.getContext(),
                                         params.getBoundMask(), loweredParams),
-            bindParams.getDischarged(), evalCtxPtr);
+            bindParams.getDischarged(), /*resultType=*/{}, evalCtxPtr);
         return evaluated;
       });
 
@@ -1676,8 +1686,7 @@ static void populateTypeDomainRules(StructDecls &decls,
                               ? StructDomain::Layout
                               : type.getDomain();
     return KGEN::StructType::get(type.getContext(), *variadicOr,
-                                 *isMemoryOnlyOr, *minAlignmentOr,
-                                 type.getIsParamPack(), domain);
+                                 *isMemoryOnlyOr, *minAlignmentOr, domain);
   });
 
   // NOTE: Downcast becomes an no-op after lower-lit. However, we should
@@ -1741,10 +1750,7 @@ static void populateTypeDomainRules(StructDecls &decls,
       return failure();
     auto mapped =
         ParamOperatorAttr::get(POC::VariadicPtrMap, *variadicOr, *addrSpaceOr);
-    return KGEN::StructType::getLayoutDomain(ref.getContext(), mapped,
-                                             /*isMemoryOnly=*/{},
-                                             /*minAlignment=*/{},
-                                             /*isParamPack=*/true);
+    return KGEN::StructType::getLayoutDomain(ref.getContext(), mapped);
   });
 
   // !lit.ref -> !kgen.pointer
@@ -1814,7 +1820,7 @@ static void populateTypeDomainRules(StructDecls &decls,
           values.push_back(value);
         }
 
-        if (decl.isSingleElement())
+        if (decl.isTransparentWrapper)
           return values.front();
 
         auto refOr = replacer.asType.replace(ref);
@@ -1833,7 +1839,7 @@ static void populateTypeDomainRules(StructDecls &decls,
         auto valueOr = replacer.asType.replaceParameter(attr.getStructValue());
         if (failed(valueOr))
           return failure();
-        if (decls.get(ref.getName()).isSingleElement())
+        if (decls.get(ref.getName()).isTransparentWrapper)
           return *valueOr;
         return KGEN::StructExtractAttr::get(*valueOr, idx);
       });
@@ -1932,7 +1938,7 @@ static void populateValueDomainRules(StructDecls &decls,
       return type;
     return KGEN::StructType::getValueDomain(
         type.getContext(), type.getElementTypesVariadic(),
-        type.getIsMemoryOnly(), type.getMinAlignment(), type.getIsParamPack());
+        type.getIsMemoryOnly(), type.getMinAlignment());
   });
 
   // A struct reference becomes a generator reference over the same parameter
@@ -1960,9 +1966,8 @@ struct LITTypeLowerer : public IRRewriter, LowerLITReplacer {
   int getField(StringAttr name, LIT::StructType ref) {
     return structDecls.fieldIndices.lookup({ref.getName(), name});
   }
-  /// Return true if the struct is single element.
-  bool isSingleElement(LIT::StructType ref) {
-    return structDecls.get(ref.getName()).isSingleElement();
+  bool isTransparentWrapper(LIT::StructType ref) {
+    return structDecls.get(ref.getName()).isTransparentWrapper;
   }
   Value getCastedToType(Location loc, Value value, Type type);
 
@@ -2079,7 +2084,7 @@ LITTypeLowerer::LITTypeLowerer(ModuleOp module, StructDecls &structDecls,
 static Value lowerOp(StructInsertOp op, StructInsertOpAdaptor adaptor,
                      LITTypeLowerer &b) {
   LIT::StructType ref = op.getContainer().getType();
-  if (b.isSingleElement(ref))
+  if (b.isTransparentWrapper(ref))
     return adaptor.getValue();
 
   int index = b.getField(op.getFieldAttr(), ref);
@@ -2090,7 +2095,7 @@ static Value lowerOp(StructInsertOp op, StructInsertOpAdaptor adaptor,
 static Value lowerOp(LIT::StructExtractOp op,
                      LIT::StructExtractOpAdaptor adaptor, LITTypeLowerer &b) {
   LIT::StructType ref = op.getContainer().getType();
-  if (b.isSingleElement(ref))
+  if (b.isTransparentWrapper(ref))
     return adaptor.getContainer();
 
   int index = b.getField(op.getFieldAttr(), ref);
@@ -2115,33 +2120,46 @@ static TypedAttr getAlignmentFromType(Type type, LITTypeLowerer &b) {
 
 static Value lowerOp(VarDeclOp op, VarDeclOpAdaptor adaptor,
                      LITTypeLowerer &b) {
-  // TODO: Storage outside the default address space needs a target-specific
-  // allocation rather than a stack slot; reject it until that lowering exists.
+  // Check if the element type is a struct with explicit alignment.
+  TypedAttr alignment = getAlignmentFromType(op.getType().getElementType(), b);
+
+  // Where a variable outside the default address space lives depends on the
+  // target, which is only known after elaboration.
   if (!op.getType().isDefaultAddrSpace()) {
-    op.emitError("variables outside the default address space are not yet "
-                 "supported");
-    return {};
+    return POP::VarAllocOp::create(b, op.getLoc(),
+                                   op.getType().getAsPointerType(),
+                                   op.getName(), alignment);
   }
 
   // Lower a lit.var.decl to pop.stack_allocation.
-  // Check if the element type is a struct with explicit alignment.
-  TypedAttr alignment = getAlignmentFromType(op.getType().getElementType(), b);
   return POP::StackAllocationOp::create(
       b, op.getLoc(), op.getType().getAsPointerType(),
       /*count=*/1, alignment, /*markedLifetimes=*/true);
 }
 
+/// Return the stack slot that the lit.var.decl producing `var` was lowered
+/// to, or null if it was lowered to a `pop.var_alloc`, which has no lifetime
+/// markers.
+static Value getLoweredStackSlot(Value var) {
+  Value ptr = var.getDefiningOp()->getOperand(0);
+  return ptr.getDefiningOp<POP::StackAllocationOp>() ? ptr : Value();
+}
+
 static Value lowerOp(VarLifetimeStartOp op, VarLifetimeStartOpAdaptor adaptor,
                      LITTypeLowerer &b) {
-  b.replaceOpWithNewOp<POP::StackAllocLifetimeStartOp>(
-      op, op.getArg().getDefiningOp()->getOperand(0));
+  if (Value slot = getLoweredStackSlot(op.getArg()))
+    b.replaceOpWithNewOp<POP::StackAllocLifetimeStartOp>(op, slot);
+  else
+    b.eraseOp(op);
   return {};
 }
 
 static Value lowerOp(VarLifetimeEndOp op, VarLifetimeEndOpAdaptor adaptor,
                      LITTypeLowerer &b) {
-  b.replaceOpWithNewOp<POP::StackAllocLifetimeEndOp>(
-      op, op.getArg().getDefiningOp()->getOperand(0));
+  if (Value slot = getLoweredStackSlot(op.getArg()))
+    b.replaceOpWithNewOp<POP::StackAllocLifetimeEndOp>(op, slot);
+  else
+    b.eraseOp(op);
   return {};
 }
 
@@ -2229,7 +2247,7 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     // Field name access: lower to kgen.struct.gep with computed index
     auto ref =
         cast<LIT::StructType>(op.getContainer().getType().getElementType());
-    if (b.isSingleElement(ref))
+    if (b.isTransparentWrapper(ref))
       return adaptor.getContainer();
 
     int index = b.getField(op.getFieldAttr(), ref);
@@ -2242,7 +2260,7 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     // return it directly instead of creating a GEP.
     auto elementType = op.getContainer().getType().getElementType();
     if (auto ref = dyn_cast<LIT::StructType>(elementType)) {
-      if (b.isSingleElement(ref))
+      if (b.isTransparentWrapper(ref))
         return adaptor.getContainer();
     }
 
@@ -2265,14 +2283,10 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     // This catches cases where parametric types have resolved identically.
     bool isIdentity = adaptor.getContainer().getType() == resultType;
 
-    auto isNonPackStruct =
-        isa<KGEN::StructType>(containerElemType) &&
-        !cast<KGEN::StructType>(containerElemType).getIsParamPack();
-
     // Detection method 2: Container already flattened to a concrete scalar.
     // This catches cases where the struct was flattened before this point.
     bool isFlattenedNonStruct =
-        !isNonPackStruct && !isa<KGEN::ParamType>(containerElemType);
+        !isa<KGEN::StructType, KGEN::ParamType>(containerElemType);
 
     if (isIdentity || isFlattenedNonStruct)
       return adaptor.getContainer();
@@ -2419,7 +2433,7 @@ LogicalResult LITTypeLowerer::materializeLowering(OpT op) {
 static LogicalResult lowerLITTypes(ModuleOp module, StructDecls &state,
                                    mlir::LockedSymbolTableCollection &symtab) {
   // Reject the layouts that contain themselves by value.
-  if (failed(analyzeStructRefs(state)))
+  if (failed(checkNoByValueStructCycles(state)))
     return failure();
   LITTypeLowerer b(module, state, symtab);
 

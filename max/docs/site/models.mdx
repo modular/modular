@@ -7,9 +7,9 @@ The table below lists all the model architectures currently supported by MAX.
 
 Each model architecture represents a family of different models, as defined by
 Hugging Face Transformers. The example model names are Hugging Face repository
-IDs, such as `google/gemma-3-27b-it` for the `Gemma3ForCausalLM` architecture,
-but you can use any model from Hugging Face that's based on an architecture
-below.
+IDs, such as `google/gemma-3-27b-it` for the `Gemma3ForConditionalGeneration`
+architecture, but you can use any model from Hugging Face that's based on an
+architecture below.
 
 To deploy any of these models with MAX, pass the model name to the [`max
 serve`](/cli/serve/) or [`docker run`](/container/) command. Try it now
@@ -19,6 +19,19 @@ architectures](/develop/serve-custom-model-architectures/).
 
 You can also see the
 [model source code in GitHub](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures).
+
+Qwen3 text generation (`Qwen3ForCausalLM`, `Qwen3MoeForCausalLM`) ships in the
+`max[contrib]` package instead of in the built-in tree below; install it with
+`pip install "max[contrib]"` and pass the model name to `max serve` as usual.
+Gemma 3 text generation also ships in `max[contrib]`, but only serves from that
+package when ModuleV3 is not preferred (`--no-prefer-module-v3`) or the
+ModuleV3 implementation cannot serve the checkpoint's encoding; otherwise the
+built-in `Gemma3ForCausalLM_ModuleV3` serves it. Without the extra, `max serve`
+stops with an error naming `max[contrib]` rather than loading another task's
+architecture. Qwen3 embedding checkpoints such as
+`Qwen/Qwen3-Embedding-8B` share the `Qwen3ForCausalLM` name, so pass
+`--task embeddings_generation` to serve them. See [Contribute a model to MAX
+Contrib](/develop/contrib-models/).
 
 {/*********** CAUTION *************
 
@@ -90,10 +103,11 @@ You can also see the
     <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/deepseekV41"><code>DeepseekV41ForCausalLM</code></a></td>
       <td className='models'>
-        <a href="https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-NVFP4">nvidia/DeepSeek-V4.1-Flash-NVFP4</a>
+        <a href="https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-NVFP4">nvidia/DeepSeek-V4.1-Flash-NVFP4</a>,<br/>
+        <a href="https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-1017-NVFP4">nvidia/DeepSeek-V4.1-Flash-1017-NVFP4</a>
       </td>
       <td className='modality'>image-to-text,<br/>text-to-text</td>
-      <td className='encodings'>float32, float4_e2m1fnx2, float8_e4m3fn</td>
+      <td className='encodings'>float4_e2m1fnx2, float8_e4m3fn</td>
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
@@ -145,10 +159,11 @@ You can also see the
     <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dspark_deepseekV41"><code>DSparkDeepseekV41DraftModel</code></a></td>
       <td className='models'>
-        <a href="https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-NVFP4">nvidia/DeepSeek-V4.1-Flash-NVFP4</a>
+        <a href="https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-NVFP4">nvidia/DeepSeek-V4.1-Flash-NVFP4</a>,<br/>
+        <a href="https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-1017-NVFP4">nvidia/DeepSeek-V4.1-Flash-1017-NVFP4</a>
       </td>
       <td className='modality'>text-to-text</td>
-      <td className='encodings'>float32, float4_e2m1fnx2, float8_e4m3fn</td>
+      <td className='encodings'>float4_e2m1fnx2, float8_e4m3fn</td>
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
@@ -201,16 +216,6 @@ You can also see the
       <td className='modality'>image-to-image,<br/>text-to-image</td>
       <td className='encodings'>bfloat16, float4_e2m1fnx2</td>
       <td className='gpus'>No</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma3"><code>Gemma3ForCausalLM</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/google/gemma-3-1b-it">google/gemma-3-1b-it</a>,<br/>
-        <a href="https://huggingface.co/google/gemma-3-1b-pt">google/gemma-3-1b-pt</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16</td>
-      <td className='gpus'>Yes</td>
     </tr>
     <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma3multimodal"><code>Gemma3ForConditionalGeneration</code></a></td>
@@ -266,16 +271,7 @@ You can also see the
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/glm5_next"><code>Glm5NextForConditionalGeneration</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/zai-org/GLM-5.3-Flash">zai-org/GLM-5.3-Flash</a>
-      </td>
-      <td className='modality'>image-to-text,<br/>text-to-text,<br/>video-to-text</td>
-      <td className='encodings'>float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/glm5_1"><code>GlmMoeDsaForCausalLM</code></a></td>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/glm5_1_modulev3"><code>GlmMoeDsaForCausalLM</code></a></td>
       <td className='models'>
         <a href="https://huggingface.co/zai-org/GLM-5.1">zai-org/GLM-5.1</a>,<br/>
         <a href="https://huggingface.co/zai-org/GLM-5.1-FP8">zai-org/GLM-5.1-FP8</a>,<br/>
@@ -549,15 +545,6 @@ You can also see the
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/mtp_glm5_next"><code>MTPGlm5NextDraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/zai-org/GLM-5.3-Flash">zai-org/GLM-5.3-Flash</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/mtp_inkling"><code>MTPInklingDraftModel</code></a></td>
       <td className='models'>
         <a href="https://huggingface.co/thinkingmachines/Inkling">thinkingmachines/Inkling</a>
@@ -686,27 +673,15 @@ You can also see the
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/qwen3"><code>Qwen3ForCausalLM</code></a></td>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/qwen3_embedding"><code>Qwen3ForCausalLM</code></a></td>
       <td className='models'>
-        <a href="https://huggingface.co/Qwen/Qwen3-8B">Qwen/Qwen3-8B</a>,<br/>
-        <a href="https://huggingface.co/Qwen/Qwen3-30B-A3B">Qwen/Qwen3-30B-A3B</a>,<br/>
         <a href="https://huggingface.co/Qwen/Qwen3-Embedding-0.6B">Qwen/Qwen3-Embedding-0.6B</a>,<br/>
         <a href="https://huggingface.co/Qwen/Qwen3-Embedding-4B">Qwen/Qwen3-Embedding-4B</a>,<br/>
         <a href="https://huggingface.co/Qwen/Qwen3-Embedding-8B">Qwen/Qwen3-Embedding-8B</a>
       </td>
-      <td className='modality'>text-to-embeddings,<br/>text-to-text</td>
-      <td className='encodings'>bfloat16, float32, float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/qwen3"><code>Qwen3MoeForCausalLM</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/Qwen/Qwen3-30B-A3B-Instruct">Qwen/Qwen3-30B-A3B-Instruct</a>,<br/>
-        <a href="https://huggingface.co/Qwen/Qwen3-30B-A3B-Instruct-2507-FP8">Qwen/Qwen3-30B-A3B-Instruct-2507-FP8</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16, float32, float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
+      <td className='modality'>text-to-embeddings</td>
+      <td className='encodings'>bfloat16, float32</td>
+      <td className='gpus'>No</td>
     </tr>
     <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/qwen3vl_moe"><code>Qwen3VLForConditionalGeneration</code></a></td>
@@ -752,6 +727,16 @@ You can also see the
       </td>
       <td className='modality'>text-to-image</td>
       <td className='encodings'>bfloat16</td>
+      <td className='gpus'>No</td>
+    </tr>
+    <tr>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/ricursiveforcausallm"><code>RicursiveForCausalLM</code></a></td>
+      <td className='models'>
+        <a href="https://huggingface.co/ricursiveAI/Ripple-65B-Base-Preview">ricursiveAI/Ripple-65B-Base-Preview</a>,<br/>
+        <a href="https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4">ricursiveAI/Ripple-65B-Preview-NVFP4</a>
+      </td>
+      <td className='modality'>text-to-text</td>
+      <td className='encodings'>bfloat16, float32, float4_e2m1fnx2</td>
       <td className='gpus'>No</td>
     </tr>
     <tr>

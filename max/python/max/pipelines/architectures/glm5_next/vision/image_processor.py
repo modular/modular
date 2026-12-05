@@ -42,6 +42,8 @@ count and the sampler that picks the frames.
 
 from __future__ import annotations
 
+import json
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -49,6 +51,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 from PIL import Image
+from transformers.utils import cached_file
 from typing_extensions import Self
 
 __all__ = [
@@ -56,14 +59,39 @@ __all__ = [
     "GLM5_IMAGE_STD",
     "Glm5NextImageProcessor",
     "Glm5NextPatchifier",
+    "load_processor_config",
     "smart_resize",
 ]
+
+logger = logging.getLogger("max.pipelines")
+
+_PROCESSOR_CONFIG = "processor_config.json"
 
 GLM5_IMAGE_MEAN = (0.48145466, 0.4578275, 0.40821073)
 """OpenAI CLIP channel means, as shipped in ``processor_config.json``."""
 
 GLM5_IMAGE_STD = (0.26862954, 0.26130258, 0.27577711)
 """OpenAI CLIP channel standard deviations."""
+
+
+def load_processor_config(
+    model_path: str, revision: str | None
+) -> dict[str, Any]:
+    """Reads ``processor_config.json``, or ``{}`` if the checkpoint has none."""
+    try:
+        path = cached_file(model_path, _PROCESSOR_CONFIG, revision=revision)
+    except OSError:
+        path = None
+    if path is None:
+        logger.warning(
+            "%s has no %s; preprocessing images with GLM-5.3-Flash's "
+            "published defaults.",
+            model_path,
+            _PROCESSOR_CONFIG,
+        )
+        return {}
+    with open(path) as f:
+        return json.load(f)
 
 
 def _align(value: int, factor: int) -> int:

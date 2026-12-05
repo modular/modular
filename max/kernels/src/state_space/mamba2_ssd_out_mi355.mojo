@@ -86,14 +86,14 @@ comptime Acc = SIMD[DType.float32, 4]
 comptime F4 = SIMD[DType.float32, 4]
 
 comptime LPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+    _, MutUntrackedOrigin, address_space=AddressSpace.shared
 ]
 comptime Lds = LPtr[UInt8]
 comptime GPtr = Pointer[
-    _, ImmUntrackedOrigin, address_space=AddressSpace.GLOBAL
+    _, ImmUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime GMutPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.GLOBAL
+    _, MutUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime LdsAtomic = Atomic[UInt32, scope="workgroup"]
 
@@ -163,10 +163,6 @@ struct SsdMi355Params(DevicePassable, ImplicitlyCopyable):
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "SsdMi355Params"
 
 
 @fieldwise_init
@@ -743,7 +739,7 @@ def ssd_out_mi355_kernel(params: SsdMi355Params):
     """Persistent: workgroup c takes items c, c + grid, ... Waves 0-1 load,
     2-9 compute."""
     var lds = external_memory[
-        UInt8, address_space=AddressSpace.SHARED, alignment=128
+        UInt8, address_space=AddressSpace.shared, alignment=128
     ]()
     zero_words(lds_at[UInt32](lds, OFF_WORDS), NWORDS)
     var tab = Table(params, 2)

@@ -98,7 +98,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from max.gpu.host import KernelLoadScope
 from max.gpu.host import HIP
 from max.gpu.host import CUDA
-from layout import Idx, TileTensor, row_major
+from layout import Coord, Idx, TileTensor, row_major
 from layout.tile_tensor import (
     NullableTileTensor,
     _ComptimeConditionalTileTensor,
@@ -334,7 +334,7 @@ def _ffi_void_ptr[
 
     Returns None when the optional is empty.
     """
-    if case .Some(ptr) = ptr:
+    if case .some(ptr) = ptr:
         return rebind[OpaquePointer[MutAnyOrigin]](ptr)
     return None
 
@@ -370,7 +370,7 @@ def _get_global_handle[
 ](ctx: DeviceContext) raises -> Handle[backend]:
     var HANDLE_NAME = String(t"LINALG_VENDOR_BLAS_{backend}_{ctx.device().id}")
     var global_ptr = _get_global_or_null(HANDLE_NAME)
-    if case .Some(global_ptr) = global_ptr:
+    if case .some(global_ptr) = global_ptr:
         var ptr = global_ptr.unsafe_bitcast[Handle[backend]]()
         _attach_handle_to_stream(ctx, ptr[])
         return ptr[]
@@ -499,7 +499,7 @@ def matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -507,7 +507,7 @@ def matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = False,
@@ -522,19 +522,19 @@ def matmul[
         return String(
             trace_arg(
                 "A",
-                (Int(a_tensor.dim[0]()), Int(a_tensor.dim[1]())),
+                Coord(Int(a_tensor.dim[0]()), Int(a_tensor.dim[1]())),
                 a_type,
             ),
             ";",
             trace_arg(
                 "B",
-                (Int(b_tensor.dim[0]()), Int(b_tensor.dim[1]())),
+                Coord(Int(b_tensor.dim[0]()), Int(b_tensor.dim[1]())),
                 b_type,
             ),
             ";",
             trace_arg(
                 "C",
-                (Int(c_tensor.dim[0]()), Int(c_tensor.dim[1]())),
+                Coord(Int(c_tensor.dim[0]()), Int(c_tensor.dim[1]())),
                 c_type,
             ),
             ";transpose_a=",
@@ -965,7 +965,7 @@ def _cublasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -973,7 +973,7 @@ def _cublasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = True,
@@ -1326,7 +1326,11 @@ def _cublasLt_matmul[
     if algorithm_count == 0:
         raise Error("No algorithm was found!")
 
-    var matmul_workspace = ctx.enqueue_create_buffer[.uint8](workspace_size)
+    # cuBLASLt requires at least 1 byte of workspace.
+    var algo_workspace_size = heuristic_result.workspaceSize
+    var matmul_workspace = ctx.enqueue_create_buffer[.uint8](
+        max(algo_workspace_size, 1)
+    )
 
     var d_void = _ffi_void_ptr(d.ptr)
     if c_row_major:
@@ -1356,7 +1360,7 @@ def _cublasLt_matmul[
                 matmul_workspace.unsafe_ptr()
                 .unsafe_bitcast[NoneType]()
                 .as_unsafe_any_origin(),  # workspace
-                workspace_size,  # workspace_size_in_bytes
+                algo_workspace_size,  # workspace_size_in_bytes
                 cuda_stream.value()[],  # stream
             ),
             msg="failed to cublasLtMatmul for c_row_major=True",
@@ -1388,7 +1392,7 @@ def _cublasLt_matmul[
                 matmul_workspace.unsafe_ptr()
                 .unsafe_bitcast[NoneType]()
                 .as_unsafe_any_origin(),  # workspace
-                workspace_size,  # workspace_size_in_bytes
+                algo_workspace_size,  # workspace_size_in_bytes
                 cuda_stream.value()[],  # stream
             ),
             msg="failed to cublasLtMatmul for c_row_major=False",
@@ -1445,7 +1449,7 @@ def _hipblasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -1453,7 +1457,7 @@ def _hipblasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = True,

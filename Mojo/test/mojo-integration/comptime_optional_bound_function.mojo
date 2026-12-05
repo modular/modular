@@ -52,10 +52,10 @@ comptime compile_time_hook = Optional[HookFn](lowered[name="sqrt"])
 
 
 def main() raises:
-    comptime if case .Some(f) = run_time_hook:
+    comptime if case .some(f) = run_time_hook:
         assert_equal(f(Float32(1)), 2)
 
-    comptime if case .Some(f) = compile_time_hook:
+    comptime if case .some(f) = compile_time_hook:
         assert_equal(f(Float32(16)), 4)
 
     # `value()` returns the payload by reference, a separate read-back path.

@@ -14,7 +14,7 @@
 # shellcheck disable=SC2034  # Variables are used when sourced
 
 # DeepSeek-V4-Flash-0731 at TP2 on 2x B200. The limits match the Mach export
-# (mach/docs/models/deepseek-v4-flash.md): batch 32, 32K context, 4,096-token
+# (max/mach/docs/models/deepseek-v4-flash.md): batch 32, 32K context, 4,096-token
 # chunks. Mach serves it behind the orchestrator with
 # `--tokenizer-config {"mode":"optimized"} --format-spec deepseek_v4`.
 batch_size=32
@@ -28,7 +28,6 @@ extra_pipelines_args=(
 
 model_profile=deepseek_v4
 scenarios=
-k2vv_mode=
 circuit_breaker=0
 
 # Thinking is on by default, so a request without max_tokens can reason to

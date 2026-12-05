@@ -37,7 +37,7 @@ def test_philox_wrapper_basic() raises:
     for _ in range(100):
         var u32 = rng.next_uint32()
         # Just verify it's a valid uint32 (will always be true, but documents expectation)
-        assert_true(u32 <= UInt32.MAX, "Should generate valid uint32")
+        assert_true(u32 <= UInt32.max, "Should generate valid uint32")
 
     # Test next_uint64 produces consistent results
     var rng1 = _PhiloxWrapper(seed=42)

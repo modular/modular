@@ -152,7 +152,7 @@ def bench_scatter[
 
     # Build TileTensor arrays for the scatter API.
     comptime InputTileType = TileTensor[
-        dtype, type_of(row_major(num_elems)), ImmutAnyOrigin
+        dtype, type_of(row_major(num_elems)), ImmAnyOrigin
     ]
     var tt_in_bufs = Array[InputTileType, dp_size](
         fill_with=lambda (dp_idx: Int) -> InputTileType: TileTensor(
@@ -171,6 +171,7 @@ def bench_scatter[
         list_of_ctx[gpu_idx].synchronize()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_iter(
         mut bencher: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut tt_in_bufs, imm}:

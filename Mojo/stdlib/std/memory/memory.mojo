@@ -19,6 +19,7 @@ from std.memory import unsafe_memcmp
 ```
 """
 
+from std.bit import byte_swap
 from std.math import iota
 from std.traits import (
     IsTriviallyCopyable,
@@ -30,6 +31,7 @@ from std.ffi import external_call
 from std.sys import (
     align_of,
     codegen_unreachable,
+    Endian,
     get_defined_string,
     is_gpu,
     llvm_intrinsic,
@@ -62,6 +64,95 @@ def _memcmp_impl_unconstrained[
 
 
 @inline(.always)
+def _memcmp_scalar_window[
+    word: DType
+](s1: ImmPointer[Byte, ...], s2: ImmPointer[Byte, ...], offset: Int) -> Int:
+    var a = (
+        s1.unsafe_offset(offset)
+        .unsafe_bitcast[Scalar[word]]()
+        .unsafe_load[alignment=1]()
+    )
+    var b = (
+        s2.unsafe_offset(offset)
+        .unsafe_bitcast[Scalar[word]]()
+        .unsafe_load[alignment=1]()
+    )
+    if a == b:
+        return 0
+    # After a byte swap, the first differing byte is the most significant
+    # one, so a single integer comparison orders the windows.
+    comptime if Endian.native() != .big:
+        a = byte_swap(a)
+        b = byte_swap(b)
+    return -1 if a < b else 1
+
+
+@inline(.always)
+def _memcmp_vector_window[
+    dtype: DType, //, width: Int
+](
+    s1: ImmPointer[Scalar[dtype], ...],
+    s2: ImmPointer[Scalar[dtype], ...],
+    offset: Int,
+) -> Int:
+    var s1i = s1.unsafe_load[width=width](offset)
+    var s2i = s2.unsafe_load[width=width](offset)
+    var diff = s1i.ne(s2i)
+    if any(diff):
+        var index = Int(
+            diff.select(
+                iota[.uint8, width](), SIMD[.uint8, width](255)
+            ).reduce_min()
+        )
+        return -1 if s1i[index] < s2i[index] else 1
+    return 0
+
+
+# The two helpers below compare `count` bytes, at least one window and less
+# than two, with one window at each end. When the first window matches, the
+# bytes the windows share are equal, so the second window still finds the
+# first difference.
+@inline(.always)
+def _memcmp_scalar_windows[
+    word: DType
+](s1: ImmPointer[Byte, ...], s2: ImmPointer[Byte, ...], count: Int) -> Int:
+    var result = _memcmp_scalar_window[word](s1, s2, 0)
+    if result != 0:
+        return result
+    return _memcmp_scalar_window[word](s1, s2, count - size_of[Scalar[word]]())
+
+
+@inline(.always)
+def _memcmp_vector_windows[
+    width: Int
+](s1: ImmPointer[Byte, ...], s2: ImmPointer[Byte, ...], count: Int) -> Int:
+    var result = _memcmp_vector_window[width](s1, s2, 0)
+    if result != 0:
+        return result
+    return _memcmp_vector_window[width](s1, s2, count - width)
+
+
+# Compares `4 <= count < limit` bytes with the widest windows that fit.
+# Below 16 bytes the windows are plain integers, since a narrow vector costs
+# more to search for the differing lane.
+@inline(.always)
+def _memcmp_short_bytes[
+    limit: Int
+](s1: ImmPointer[Byte, ...], s2: ImmPointer[Byte, ...], count: Int) -> Int:
+    if count < 8:
+        return _memcmp_scalar_windows[.uint32](s1, s2, count)
+    if count < 16:
+        return _memcmp_scalar_windows[.uint64](s1, s2, count)
+    comptime assert limit <= 64, "add a window width for wider vectors"
+    comptime if limit > 32:
+        if count >= 32:
+            return _memcmp_vector_windows[32](s1, s2, count)
+    comptime if limit > 16:
+        return _memcmp_vector_windows[16](s1, s2, count)
+    return 0
+
+
+@inline(.always)
 def _memcmp_opt_impl_unconstrained[
     dtype: DType, //
 ](
@@ -71,6 +162,14 @@ def _memcmp_opt_impl_unconstrained[
 ) -> Int:
     comptime simd_width = simd_width_of[dtype]()
     if count < simd_width:
+        # The byte path, which strings take, compares 4 or more bytes in
+        # windows. It is only measured on CPUs with vectors up to 64 bytes,
+        # so GPUs and wider targets such as Hexagon HVX keep the loop.
+        comptime if dtype == .uint8 and not is_gpu() and simd_width <= 64:
+            if count >= 4:
+                return _memcmp_short_bytes[simd_width](
+                    s1.unsafe_bitcast[Byte](), s2.unsafe_bitcast[Byte](), count
+                )
         for i in range(count):
             var s1i = s1[unsafe_offset=i]
             var s2i = s2[unsafe_offset=i]
@@ -81,30 +180,11 @@ def _memcmp_opt_impl_unconstrained[
     var last = count - simd_width
 
     for i in range(0, last, simd_width):
-        var s1i = s1.unsafe_load[width=simd_width](i)
-        var s2i = s2.unsafe_load[width=simd_width](i)
-        var diff = s1i.ne(s2i)
-        if any(diff):
-            var index = Int(
-                diff.select(
-                    iota[.uint8, simd_width](),
-                    SIMD[.uint8, simd_width](255),
-                ).reduce_min()
-            )
-            return -1 if s1i[index] < s2i[index] else 1
+        var result = _memcmp_vector_window[simd_width](s1, s2, i)
+        if result != 0:
+            return result
 
-    var s1i = s1.unsafe_load[width=simd_width](last)
-    var s2i = s2.unsafe_load[width=simd_width](last)
-    var diff = s1i.ne(s2i)
-    if any(diff):
-        var index = Int(
-            diff.select(
-                iota[.uint8, simd_width](),
-                SIMD[.uint8, simd_width](255),
-            ).reduce_min()
-        )
-        return -1 if s1i[index] < s2i[index] else 1
-    return 0
+    return _memcmp_vector_window[simd_width](s1, s2, last)
 
 
 @inline(.always)
@@ -123,16 +203,16 @@ def _memcmp_impl[
 
 @inline(.always)
 def unsafe_memcmp[
-    type: AnyType, address_space: AddressSpace
+    T: AnyType, address_space: AddressSpace
 ](
-    s1: ImmPointer[type, _, address_space=address_space],
-    s2: ImmPointer[type, _, address_space=address_space],
+    s1: ImmPointer[T, _, address_space=address_space],
+    s2: ImmPointer[T, _, address_space=address_space],
     count: Int,
 ) -> Int:
     """Compares two buffers. Both strings are assumed to be of the same length.
 
     Parameters:
-        type: The element type.
+        T: The element type.
         address_space: The address space of the pointer.
 
     Args:
@@ -145,9 +225,9 @@ def unsafe_memcmp[
         s1 < s2. The comparison is performed by the first different byte in the
         byte strings.
     """
-    var byte_count = count * size_of[type]()
+    var byte_count = count * size_of[T]()
 
-    comptime if size_of[type]() % size_of[UInt32]() == 0:
+    comptime if size_of[T]() % size_of[UInt32]() == 0:
         return _memcmp_impl(
             s1.unsafe_bitcast[UInt32](),
             s2.unsafe_bitcast[UInt32](),
@@ -420,15 +500,15 @@ def unsafe_memset_zero[
 
 @inline(.always)
 def _malloc[
-    type: AnyType,
+    T: AnyType,
     /,
 ](
     size: Int,
     /,
     *,
-    alignment: Int = align_of[type](),
+    alignment: Int = align_of[T](),
     out result: Optional[
-        Pointer[type, MutUntrackedOrigin, address_space=.GENERIC]
+        Pointer[T, MutUntrackedOrigin, address_space=.generic]
     ],
 ):
     comptime MlirPointerType = type_of(result).T._mlir_type

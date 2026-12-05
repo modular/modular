@@ -583,7 +583,7 @@ def naive_tensor[
     comptime frag_size = MMA_M * MMA_N // WARP_SIZE
 
     # Allocate only small register tile for accumulating partial results
-    var c_reg = stack_allocation[dtype=output_type, address_space=.LOCAL](
+    var c_reg = stack_allocation[dtype=output_type, address_space=.local](
         row_major[1, frag_size]()
     ).fill(0)
 
@@ -696,10 +696,10 @@ def basic_shared_mem[
     ]()
 
     # Allocate shared memory for tiles of A and B
-    var A_sram_tile = stack_allocation[dtype=input_type, address_space=.SHARED](
+    var A_sram_tile = stack_allocation[dtype=input_type, address_space=.shared](
         row_major[BM, BK]()
     )
-    var B_sram_tile = stack_allocation[dtype=input_type, address_space=.SHARED](
+    var B_sram_tile = stack_allocation[dtype=input_type, address_space=.shared](
         row_major[BK, BN]()
     )
 
@@ -707,7 +707,7 @@ def basic_shared_mem[
     comptime frag_size = MMA_M * MMA_N // WARP_SIZE
 
     # Allocate register tile for accumulating partial results
-    var c_reg = stack_allocation[dtype=output_type, address_space=.LOCAL](
+    var c_reg = stack_allocation[dtype=output_type, address_space=.local](
         row_major[1, frag_size]()
     ).fill(0)
 
@@ -844,10 +844,10 @@ def multi_block_tiled[
     ]()
 
     # Allocate shared memory for tiles of A and B
-    var A_sram_tile = stack_allocation[dtype=input_type, address_space=.SHARED](
+    var A_sram_tile = stack_allocation[dtype=input_type, address_space=.shared](
         row_major[BM, BK]()
     )
-    var B_sram_tile = stack_allocation[dtype=input_type, address_space=.SHARED](
+    var B_sram_tile = stack_allocation[dtype=input_type, address_space=.shared](
         row_major[BK, BN]()
     )
 
@@ -855,7 +855,7 @@ def multi_block_tiled[
     comptime frag_size = MMA_M * MMA_N // WARP_SIZE
 
     # Allocate register tile for accumulating partial results
-    var c_reg = stack_allocation[dtype=output_type, address_space=.LOCAL](
+    var c_reg = stack_allocation[dtype=output_type, address_space=.local](
         row_major[WM // MMA_M, (WN * frag_size) // MMA_N]()
     ).fill(0)
 
@@ -1012,10 +1012,10 @@ def scheduler_hints[
     ]()
 
     # Allocate single set of shared memory buffers (single buffering to fit memory limit)
-    var A_sram_tile = stack_allocation[dtype=input_type, address_space=.SHARED](
+    var A_sram_tile = stack_allocation[dtype=input_type, address_space=.shared](
         row_major[BM, BK]()
     )
-    var B_sram_tile = stack_allocation[dtype=input_type, address_space=.SHARED](
+    var B_sram_tile = stack_allocation[dtype=input_type, address_space=.shared](
         row_major[BK, BN]()
     )
 
@@ -1023,7 +1023,7 @@ def scheduler_hints[
     comptime frag_size = MMA_M * MMA_N // WARP_SIZE
 
     # Allocate register tile for accumulating partial results
-    var c_reg = stack_allocation[dtype=output_type, address_space=.LOCAL](
+    var c_reg = stack_allocation[dtype=output_type, address_space=.local](
         row_major[WM // MMA_M, (WN * frag_size) // MMA_N]()
     ).fill(0)
 
@@ -1205,23 +1205,23 @@ def double_buffer[
 
     # Allocate two sets of shared memory buffers for double buffering
     var A_sram_buffer_0 = stack_allocation[
-        dtype=input_type, address_space=.SHARED
+        dtype=input_type, address_space=.shared
     ](row_major[BM, BK]())
     var A_sram_buffer_1 = stack_allocation[
-        dtype=input_type, address_space=.SHARED
+        dtype=input_type, address_space=.shared
     ](row_major[BM, BK]())
     var B_sram_buffer_0 = stack_allocation[
-        dtype=input_type, address_space=.SHARED
+        dtype=input_type, address_space=.shared
     ](row_major[BK, BN]())
     var B_sram_buffer_1 = stack_allocation[
-        dtype=input_type, address_space=.SHARED
+        dtype=input_type, address_space=.shared
     ](row_major[BK, BN]())
 
     # Calculate correct accumulator fragment size based on MMA configuration
     comptime frag_size = MMA_M * MMA_N // WARP_SIZE
 
     # Allocate register tile for accumulating partial results
-    var c_reg = stack_allocation[dtype=output_type, address_space=.LOCAL](
+    var c_reg = stack_allocation[dtype=output_type, address_space=.local](
         row_major[WM // MMA_M, (WN * frag_size) // MMA_N]()
     ).fill(0)
     # Thread layout for memory transfers
@@ -1439,10 +1439,10 @@ def mma_tile_buffers[
     comptime swizzle = Optional[Swizzle](
         Swizzle(log2_floor(WARP_SIZE // MMA_M) + 1, 0, 1)
     )
-    var a_smem = stack_allocation[input_type, address_space=.SHARED](
+    var a_smem = stack_allocation[input_type, address_space=.shared](
         row_major[BM, BK]()
     )
-    var b_smem = stack_allocation[input_type, address_space=.SHARED](
+    var b_smem = stack_allocation[input_type, address_space=.shared](
         row_major[BN, BK]()
     )
 
@@ -1452,10 +1452,10 @@ def mma_tile_buffers[
     comptime load_thread_cols = BK // simd_width
     comptime load_thread_rows = num_threads // load_thread_cols
     comptime load_layout = row_major[load_thread_rows, load_thread_cols]()
-    var a_load_reg = stack_allocation[input_type, address_space=.LOCAL](
+    var a_load_reg = stack_allocation[input_type, address_space=.local](
         row_major[1, BM * BK // num_threads]()
     )
-    var b_load_reg = stack_allocation[input_type, address_space=.LOCAL](
+    var b_load_reg = stack_allocation[input_type, address_space=.local](
         row_major[1, BN * BK // num_threads]()
     )
     var a_loader = RegTileLoader[input_type, load_layout](
@@ -1484,6 +1484,7 @@ def mma_tile_buffers[
     var k_counter = 0
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def load_tiles_from_dram() {mut k_counter, imm}:
         a_loader.load(
             a_load_reg,

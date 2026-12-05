@@ -24,7 +24,7 @@ T = TypeVar("T", bound=Module[..., Any], default=Module[..., Any])
 
 
 class ModuleList(list[T], Module[[Tensor], Tensor]):
-    """A ``Module`` subclass which is locally a list container.
+    """A :class:`~max.nn.Module` subclass which is locally a list container.
 
     ``ModuleList`` instances will use the stringified integer index of their
     submodules as the name of the module for the purposes of
@@ -79,20 +79,73 @@ class ModuleList(list[T], Module[[Tensor], Tensor]):
     __repr__ = Module.__repr__
 
 
-class Sequential(ModuleList[T]):
-    """A ``Module`` subclass which holds a sequence of unary modules.
+class ModuleDict(dict[str, T], Module[[Tensor], Tensor]):
+    """A :class:`Module` subclass that stores child modules by string key.
 
-    A unary ``Module`` is one whose ``forward()`` method has the signature::
+    The keys become child names in qualified paths. A pipeline stage that
+    selects a subset of a complete model's layers keeps each layer's qualified
+    path unchanged.
+
+    For example:
+
+    .. code-block:: python
+
+        from max.nn import Linear, ModuleDict
+
+        layers = ModuleDict({"3": Linear(5, 10), "7": Linear(10, 5)})
+
+        assert dict(layers.parameters).keys() == {
+            "3.weight", "3.bias", "7.weight", "7.bias"
+        }
+    """
+
+    def __tree_flatten__(self) -> tuple[dict[Any, Any], None]:
+        """Returns the held modules by key, then the attributes."""
+        children: dict[Any, Any] = dict(self)
+        attributes, _ = super().__tree_flatten__()
+        children.update(attributes)
+        return children, None
+
+    @classmethod
+    def __tree_empty__(cls, meta: None) -> "ModuleDict[Any]":
+        """Creates an empty dict whose children are set afterwards."""
+        del meta
+        return dict.__new__(cls)
+
+    def __tree_setattr__(self, key: Any, value: Any) -> None:
+        """Holds a digit-string ``key``'s child, else sets an attribute.
+
+        The keys are layer ids, as a ``ModuleList``'s are.
+        """
+        if isinstance(key, str) and key.isdigit():
+            self[key] = value
+        else:
+            super().__tree_setattr__(key, value)
+
+    def __rich_repr__(self):
+        """Omits the path for children in the repr."""
+        for _, child in self.children:
+            yield child
+
+    # C3 linearization resolves dict.__repr__ before Module.__repr__.
+    __repr__ = Module.__repr__
+
+
+class Sequential(ModuleList[T]):
+    """A :class:`~max.nn.Module` that applies its children in sequence.
+
+    A unary :class:`~max.nn.Module` is one whose ``forward()`` method has the
+    signature::
 
         def forward(self, x: Tensor) -> Tensor: ...
 
-    ``Sequential`` is itself a unary ``Module``. Its ``forward()`` method
-    computes the result of applying each of its child modules
-    in sequence to its input.
+    ``Sequential`` is itself a unary :class:`~max.nn.Module`. Its
+    ``forward()`` method computes the result of applying each of its child
+    modules in sequence to its input.
 
-    For example, this will apply a linear transformation up to a dimension
-    of 10, apply a LayerNorm, and then apply a final linear transformation
-    to reduce back to the input dimension of 5:
+    For example, this applies a linear transformation up to a dimension
+    of 10 and then applies a second linear transformation to reduce back to
+    the input dimension of 5:
 
     .. code-block:: python
 

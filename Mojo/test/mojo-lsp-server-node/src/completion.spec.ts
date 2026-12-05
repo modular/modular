@@ -192,9 +192,9 @@ def function(arg: Foo):
         "__deinit__",
         "__init__",
         "__dunder__",
-        "__copy_ctor_is_trivial",
-        "__del__is_trivial",
-        "__move_ctor_is_trivial",
+        "__unsafe_is_trivially_copyable",
+        "__unsafe_is_trivially_deinitable",
+        "__unsafe_is_trivially_movable",
         "___another__",
         "__other",
       ]

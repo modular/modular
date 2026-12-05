@@ -128,7 +128,7 @@ trait AOperandLoader:
             Self.num_n_mmas,
             b_type=Self.b_type,
         ].AccumType,
-        b_sub: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin],
+        b_sub: TileTensor[Self.b_type, b_layout, ImmAnyOrigin],
         conv: ConvIm2colParams,
         k_strip: Int32,
         *,
@@ -212,7 +212,7 @@ struct DenseALoader[
             Self.num_n_mmas,
             b_type=Self.b_type,
         ].AccumType,
-        b_sub: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin],
+        b_sub: TileTensor[Self.b_type, b_layout, ImmAnyOrigin],
         conv: ConvIm2colParams,  # unused by the dense path
         k_strip: Int32,
         *,
@@ -378,7 +378,7 @@ struct Im2colALoader[
             Self.num_n_mmas,
             b_type=Self.b_type,
         ].AccumType,
-        b_sub: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin],
+        b_sub: TileTensor[Self.b_type, b_layout, ImmAnyOrigin],
         conv: ConvIm2colParams,
         k_strip: Int32,
         *,
@@ -709,7 +709,7 @@ struct AppleM5MatMul[
     ](
         mut loader: L,
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=_],
-        b: TileTensor[L.b_type, b_layout, ImmutAnyOrigin, Engine=_],
+        b: TileTensor[L.b_type, b_layout, ImmAnyOrigin, Engine=_],
         k: Int,
         conv: ConvIm2colParams,
         log2_grid_m: UInt32,
@@ -959,6 +959,7 @@ struct AppleM5MatMul[
         # arithmetic. The epilogue contract matches AMD's: it receives
         # `SIMD[c_type, width]` at absolute (row, col).
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _apply_epilogue[
             bounded: Bool
         ](tile_row_base: Int, tile_col_base: Int) {imm}:
@@ -1083,6 +1084,7 @@ struct AppleM5MatMul[
         # is only entered when `c_type == fp32` (use_epilogue_path is False),
         # so the rebind is a no-op at runtime.
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _fast_path_store[
             bounded: Bool
         ](valid_rows: Int = 0, valid_cols: Int = 0) {imm}:
@@ -1147,6 +1149,7 @@ struct AppleM5MatMul[
         else:
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _full_strip(
                 k_strip: Int32,
             ) {mut loader, mut mma_op, mut accum, imm}:
@@ -1216,8 +1219,8 @@ struct AppleM5MatMul[
         b_engine: TensorEngine,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
     ):
@@ -1270,8 +1273,8 @@ struct AppleM5MatMul[
         EpilogueFnType: ElementwiseEpilogueFn,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
         epilogue_fn: EpilogueFnType,
@@ -1316,8 +1319,8 @@ struct AppleM5MatMul[
         ComputeFnType: ElementwiseComputeFn,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
         compute_fn: ComputeFnType,
@@ -1366,8 +1369,8 @@ struct AppleM5MatMul[
         has_compute_fn: Bool,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
         epilogue_fn: EpilogueFnType,
@@ -1438,8 +1441,8 @@ struct AppleM5MatMul[
         seed_from_output: Bool = False,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
         k_strip_start_dev: Int32,
@@ -1534,12 +1537,12 @@ struct AppleM5MatMul[
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         input: TileTensor[
-            Self.in_type, input_layout, ImmutAnyOrigin, Engine=input_engine
+            Self.in_type, input_layout, ImmAnyOrigin, Engine=input_engine
         ],
         # Conv filter is `in_type` (the `Im2colALoader`'s `b_type == in_type`);
         # the body's `b` param keys on the loader's `b_type`, so this stays
         # `Self.in_type`, not `Self.b_type`.
-        b: TileTensor[Self.in_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        b: TileTensor[Self.in_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         conv: ConvIm2colParams,
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
@@ -1611,9 +1614,9 @@ struct AppleM5MatMul[
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         input: TileTensor[
-            Self.in_type, input_layout, ImmutAnyOrigin, Engine=input_engine
+            Self.in_type, input_layout, ImmAnyOrigin, Engine=input_engine
         ],
-        b: TileTensor[Self.in_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        b: TileTensor[Self.in_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         conv: ConvIm2colParams,
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
@@ -1672,9 +1675,9 @@ struct AppleM5MatMul[
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         input: TileTensor[
-            Self.in_type, input_layout, ImmutAnyOrigin, Engine=input_engine
+            Self.in_type, input_layout, ImmAnyOrigin, Engine=input_engine
         ],
-        b: TileTensor[Self.in_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        b: TileTensor[Self.in_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         conv: ConvIm2colParams,
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
@@ -1737,9 +1740,9 @@ struct AppleM5MatMul[
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         input: TileTensor[
-            Self.in_type, input_layout, ImmutAnyOrigin, Engine=input_engine
+            Self.in_type, input_layout, ImmAnyOrigin, Engine=input_engine
         ],
-        b: TileTensor[Self.in_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        b: TileTensor[Self.in_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         conv: ConvIm2colParams,
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
@@ -1810,8 +1813,8 @@ struct AppleM5MatMul[
         b_engine: TensorEngine,
     ](
         partials_ptr: MutPointer[Float32, MutAnyOrigin],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.in_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.in_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
         k_per_split: Int32,
@@ -1951,6 +1954,7 @@ struct AppleM5MatMul[
         else:
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _full_strip(gstrip: Int32) {mut accum, imm}:
                 var a_sub = a_slab.tile[SG_M, BK](0, Int(gstrip))
                 var b_sub = b_slab.tile[BK, SG_N](Int(gstrip), 0)
@@ -1997,7 +2001,7 @@ struct AppleM5MatMul[
         c_engine: TensorEngine,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        partials_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+        partials_ptr: ImmPointer[Float32, ImmAnyOrigin],
         num_splits: Int32,
     ):
         """Sum `num_splits` fp32 partials per output element, cast, store.
@@ -2028,7 +2032,7 @@ struct AppleM5MatMul[
         EpilogueFnType: ElementwiseEpilogueFn,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        partials_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+        partials_ptr: ImmPointer[Float32, ImmAnyOrigin],
         num_splits: Int32,
         epilogue_fn: EpilogueFnType,
     ):
@@ -2060,7 +2064,7 @@ struct AppleM5MatMul[
         ComputeFnType: ElementwiseComputeFn,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        partials_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+        partials_ptr: ImmPointer[Float32, ImmAnyOrigin],
         num_splits: Int32,
         compute_fn: ComputeFnType,
     ):
@@ -2097,7 +2101,7 @@ struct AppleM5MatMul[
         has_compute_fn: Bool,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        partials_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+        partials_ptr: ImmPointer[Float32, ImmAnyOrigin],
         num_splits: Int32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -2341,7 +2345,7 @@ def enqueue_apple_matmul[
     # on BYTE extent (element count * dtype size), the conservative bound.
     comptime a_bytes = size_of[Scalar[in_type]]()
     comptime c_bytes = size_of[Scalar[c_type]]()
-    comptime kI32Max = Int(Int32.MAX)
+    comptime kI32Max = Int(Int32.max)
     var fits_i32 = (
         (m * n) * c_bytes <= kI32Max
         and (m * k) * a_bytes <= kI32Max
@@ -2771,7 +2775,7 @@ def enqueue_apple_matmul_split_k[
     # applied to the raw 64-bit pointer before the int32-indexed view is
     # built.
     comptime a_bytes = size_of[Scalar[in_type]]()
-    comptime kI32Max = Int(Int32.MAX)
+    comptime kI32Max = Int(Int32.max)
     var fits_i32 = (
         (m * n) * size_of[Float32]() <= kI32Max
         and (m * k) * a_bytes <= kI32Max
@@ -2937,7 +2941,7 @@ def enqueue_apple_matmul_clamp_chain[
 
     comptime a_bytes = size_of[Scalar[in_type]]()
     comptime c_bytes = size_of[Scalar[c_type]]()
-    comptime kI32Max = Int(Int32.MAX)
+    comptime kI32Max = Int(Int32.max)
     var fits_i32 = (
         (m * n) * c_bytes <= kI32Max
         and (m * k) * a_bytes <= kI32Max

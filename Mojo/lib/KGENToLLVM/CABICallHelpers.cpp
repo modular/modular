@@ -115,6 +115,9 @@ SmallVector<Value> CABICallHelper::prepareArg(const CoercionInfo &coercion,
                                               DirectRewriter &rewriter) const {
   SmallVector<Value> result;
 
+  if (coercion.isIgnore())
+    return result;
+
   if (coercion.isIdentity()) {
     // No coercion - pass directly
     result.push_back(squashPointlessCasts(originalArg));
@@ -177,6 +180,9 @@ Value CABICallHelper::extractReturn(const CoercionInfo &retClass,
     return LoadOp::create(rewriter, loc, origRetTy, sretPointer);
   }
 
+  if (retClass.isIgnore())
+    return UndefOp::create(rewriter, loc, origRetTy);
+
   if (retClass.isIdentity()) {
     // No coercion - use directly
     return callResult;
@@ -204,13 +210,39 @@ CABICallPrep CABICallHelper::prepareCall(TypeRange argTypes,
     llvmArgTypes.push_back(tc->convertType(t));
   Type llvmRetTy = retType ? tc->convertType(retType) : Type();
 
-  SignatureClassification sigClass = handler->computeSignatureInfo(
-      argTypes, retType, loc, CABIRole::Caller, numFixedArgs);
+  SignatureClassification sigClass =
+      handler->computeSignatureInfo(argTypes, retType, loc, numFixedArgs);
 
   LLVMFunctionType sig = sigClass.getFunctionType(
       ctx, argValues.getTypes(), llvmRetTy, isVariadic, numFixedArgs);
   auto [callArgs, sretPtr] = buildCallArgs(sigClass.args, sigClass.ret,
                                            argValues, llvmRetTy, loc, rewriter);
+
+  // C applies the default argument promotions to a variadic argument: 'float'
+  // becomes 'double', and an integer narrower than 'int' becomes 'int'. C does
+  // not promote an aggregate, also when it is coerced to one of these types.
+  // Thus, only an identity argument changes.
+  for (size_t idx = numFixedArgs; idx < argTypes.size(); ++idx) {
+    CoercionInfo &info = sigClass.args[idx];
+    if (!info.isIdentity())
+      continue;
+    Value &arg = callArgs[sigClass.getLLVMParamIndex(idx)];
+    if (llvmArgTypes[idx].isF32()) {
+      arg = FPExtOp::create(rewriter, loc, rewriter.getF64Type(), arg);
+    } else if (IntExtKind ext =
+                   CabiUtils::classifyExtendedScalar(argTypes[idx], *tc).ext;
+               ext != IntExtKind::None) {
+      Type i32 = rewriter.getI32Type();
+      arg = ext == IntExtKind::SExt
+                ? Value(SExtOp::create(rewriter, loc, i32, arg))
+                : Value(ZExtOp::create(rewriter, loc, i32, arg));
+      // The value is now fully ABI extended, so it needs no extension
+      // attribute.
+      info.ext = IntExtKind::None;
+    }
+    llvmArgTypes[idx] = arg.getType();
+  }
+
   return {sig,       std::move(sigClass), std::move(llvmArgTypes),
           llvmRetTy, std::move(callArgs), sretPtr};
 }
@@ -246,8 +278,11 @@ Value CABICallHelper::finishCall(CallOp call, const CABICallPrep &prep,
         paramAttrs, [&](const NamedAttrList &attrs) -> Attribute {
           return attrs.getDictionary(ctx);
         })));
-  assert(sigClass.getResultAttrs(ctx).empty() &&
-         "Not expecting call-side result attrs");
+  if (NamedAttrList resultAttrs = sigClass.getResultAttrs(ctx);
+      !resultAttrs.empty()) {
+    call.setResAttrsAttr(
+        rewriter.getArrayAttr({resultAttrs.getDictionary(ctx)}));
+  }
 
   // A tail call frees the caller's frame before the callee runs. The sret
   // alloca and the copy behind a plain indirect argument live there; a
@@ -262,7 +297,9 @@ Value CABICallHelper::finishCall(CallOp call, const CABICallPrep &prep,
 
   if (!prep.retType)
     return {};
-  Value callResult = sigClass.ret.useSRet ? Value() : call.getResult();
+  Value callResult = sigClass.ret.useSRet || sigClass.ret.isIgnore()
+                         ? Value()
+                         : call.getResult();
   return extractReturn(sigClass.ret, callResult, prep.sretPtr, prep.retType,
                        loc, rewriter);
 }

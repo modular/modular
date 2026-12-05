@@ -37,10 +37,10 @@ func.func @staticSum(%ctx: !mogg.context, %x: !mogg.tensor, %out: !mogg.tensor) 
   return
 }
 
-// A dynamic axis has no `cols`.
+// A dynamic axis has no `cols`. A multi-field fold is expensive.
 // CHECK-LABEL: func.func @dynamicArgMax
 // CHECK:       mogg.call.rowwise
-// CHECK-SAME:  attributes {dtype_size = 0 : i64, num_phases = 1 : i64, simd_monoid = @builtin_kernels.monoids.ArgMax}
+// CHECK-SAME:  attributes {computationally_expensive, dtype_size = 0 : i64, num_phases = 1 : i64, simd_monoid = @builtin_kernels.monoids.ArgMax}
 func.func @dynamicArgMax(%ctx: !mogg.context, %m: !mogg.dim, %n: !mogg.dim, %x: !mogg.tensor, %ov: !mogg.tensor, %oi: !mogg.tensor) {
   %shape = mogg.shape.create(%m, %n) <shape = #mosh<ape[dyn, dyn]> : !mosh.ape> : !mogg.dim, !mogg.dim
   mogg.call.rowwise shape(%shape) axis(0) context(%ctx) (%row : !map.index<2>) capturing {%cx = %x : !mogg.tensor, %cv = %ov : !mogg.tensor, %ci = %oi : !mogg.tensor} device = "cpu" {
@@ -317,6 +317,29 @@ func.func @foldOfCache(%ctx: !mogg.context, %x: !mogg.tensor, %h: !mogg.tensor, 
       %v = mogg.rowwise.cache.load %c : !mogg.simd<f32>
       %y = mogg.call.elementwise @builtin_kernels.elementwise.Div(%v, %acc2) moOpName = "mo.div" : !mogg.simd<f32>, !mogg.simd<f32> -> !mogg.simd<f32>
       mogg.tensor.store %co[%j] = %y : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
+    }
+  }
+  return
+}
+
+// Per-row stores next to a map phase keep the row whole: `Row.emit` runs once
+// per row.
+// CHECK-LABEL: func.func @emitNextToMap
+// CHECK:       mogg.call.rowwise
+// CHECK-SAME:  attributes {cols = 128 : i64, computationally_expensive, dtype_size = 0 : i64, num_phases = 2 : i64
+func.func @emitNextToMap(%ctx: !mogg.context, %x: !mogg.tensor, %out: !mogg.tensor, %sum: !mogg.tensor) {
+  %shape = mogg.shape.create() <shape = #mosh<ape[8, 128]> : !mosh.ape>
+  mogg.call.rowwise shape(%shape) axis(1) context(%ctx) (%row : !map.index<2>) capturing {%cx = %x : !mogg.tensor, %co = %out : !mogg.tensor, %cs = %sum : !mogg.tensor} device = "cpu" {
+    %acc = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<f32> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<f32>
+      mogg.yield %v : !mogg.simd<f32>
+    }
+    mogg.rowwise.emit {
+      mogg.tensor.store %cs[%row] = %acc : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
+    }
+    mogg.rowwise.map (%j : !map.index<2>) {
+      %v = mogg.tensor.load %cx[%j] : !mogg.tensor, !map.index<2> -> !mogg.simd<f32>
+      mogg.tensor.store %co[%j] = %v : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
     }
   }
   return

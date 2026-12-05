@@ -31,8 +31,8 @@ struct SpinWaiter(Defaultable):
 
     var storage: c_size_t
     """Underlying SpinWaiter instance.
-    
-    This memory must be sized and aligned to accommodate a 
+
+    This memory must be sized and aligned to accommodate a
     C++ SpinWaiter<true> class instance.
     """
 
@@ -61,8 +61,13 @@ struct BlockingSpinLock(Defaultable):
     """A basic locking implementation that uses an integer to represent the
     owner of the lock."""
 
-    comptime UNLOCKED: Int64 = -1
+    comptime unlocked: Int64 = -1
     """Non-zero means locked, -1 means unlocked."""
+
+    @doc_hidden
+    @deprecated(use=unlocked)
+    comptime UNLOCKED = Self.unlocked
+    """Alias for `unlocked`."""
 
     var counter: Atomic[Int64]
     """The atomic counter implementing the spin lock."""
@@ -70,7 +75,7 @@ struct BlockingSpinLock(Defaultable):
     def __init__(out self):
         """Default constructor."""
 
-        self.counter = Atomic[Int64](Self.UNLOCKED)
+        self.counter = Atomic[Int64](Self.unlocked)
 
     def lock(mut self, owner: Int):
         """Acquires the lock.
@@ -79,14 +84,14 @@ struct BlockingSpinLock(Defaultable):
             owner: The lock's owner (usually an address).
         """
 
-        var expected = Int64(Self.UNLOCKED)
+        var expected = Int64(Self.unlocked)
         var waiter = SpinWaiter()
         while not self.counter.compare_exchange[
             success_ordering=.acquire, failure_ordering=.relaxed
         ](expected, Int64(owner)):
             # this should be yield
             waiter.wait()
-            expected = Self.UNLOCKED
+            expected = Self.unlocked
 
     def unlock(mut self, owner: Int) -> Bool:
         """Releases the lock.
@@ -104,7 +109,7 @@ struct BlockingSpinLock(Defaultable):
         if self.counter.load[ordering=.relaxed]() != Int64(owner):
             # No one else can modify other than owner
             return False
-        self.counter.store[ordering=.release](Self.UNLOCKED)
+        self.counter.store[ordering=.release](Self.unlocked)
         return True
 
 

@@ -67,6 +67,7 @@ def legalize_topk_ids[
 
         # The top-k ids for a token should be unique. If not, we will assign a
         # random id to the duplicate id.
+        @__allow_legacy_any_origin_fields
         def is_duplicate() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
@@ -215,13 +216,13 @@ def test_combine[
         dispatch_send_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * n_tokens_per_rank * msg_bytes))
         dispatch_recv_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * max_recv_num_tokens * msg_bytes))
         dispatch_recv_count_bufs_list.append(ctx.enqueue_create_buffer[.uint64](n_slots * n_experts))
-        ctx.enqueue_memset(dispatch_recv_count_bufs_list[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(dispatch_recv_count_bufs_list[i], UInt64.max_finite)
 
         # Combine buffers
         combine_send_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * max_recv_num_tokens * combine_msg_bytes))
         combine_recv_bufs_list.append(ctx.enqueue_create_buffer[.uint8](n_slots * n_tokens_per_rank * top_k * combine_msg_bytes))
         combine_recv_count_bufs_list.append(ctx.enqueue_create_buffer[.uint64](n_slots * n_experts))
-        ctx.enqueue_memset(combine_recv_count_bufs_list[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(combine_recv_count_bufs_list[i], UInt64.max_finite)
 
         # Shared atomic counter
         atomic_counters_list.append(ctx.enqueue_create_buffer[.int32](
@@ -346,7 +347,7 @@ def test_combine[
     def get_atomic_counters(dev_idx: Int, slot_idx: Int, out result: EPLocalSyncCounters[n_experts]) raises {mut atomic_counters_list, imm}:
         return EPLocalSyncCounters[n_experts](atomic_counters_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * EPLocalSyncCounters[n_experts].total_size()))
 
-    comptime get_topk_ids_tensor_result_type = TileTensor[.int32, type_of(topk_ids_layout), ImmutAnyOrigin]
+    comptime get_topk_ids_tensor_result_type = TileTensor[.int32, type_of(topk_ids_layout), ImmAnyOrigin]
     @inline(.always)
     def get_topk_ids_tensor(dev_idx: Int, slot_idx: Int, out result: get_topk_ids_tensor_result_type) raises {imm}:
         return type_of(result)(
@@ -354,7 +355,7 @@ def test_combine[
             layout=topk_ids_layout
         )
 
-    comptime get_input_tokens_tensor_result_type = TileTensor[input_type, type_of(input_tokens_layout), ImmutAnyOrigin]
+    comptime get_input_tokens_tensor_result_type = TileTensor[input_type, type_of(input_tokens_layout), ImmAnyOrigin]
     @inline(.always)
     def get_input_tokens_tensor(dev_idx: Int, slot_idx: Int, out result: get_input_tokens_tensor_result_type) raises {imm}:
         return type_of(result)(
@@ -453,6 +454,7 @@ def test_combine[
     ]
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def run_dispatch_async(dev_idx: Int, slot_idx: Int) raises {imm}:
         var ctx = list_of_ctx[dev_idx]
         ctx.enqueue_function[dispatch_async](
@@ -470,6 +472,7 @@ def test_combine[
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def run_dispatch_async_wait(dev_idx: Int, slot_idx: Int) raises {imm}:
         var ctx = list_of_ctx[dev_idx]
         ctx.enqueue_function[dispatch_wait](
@@ -492,6 +495,7 @@ def test_combine[
         run_dispatch_async_wait(dev_idx, slot_idx)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def run_combine_async(dev_idx: Int, slot_idx: Int) raises {imm}:
         var ctx = list_of_ctx[dev_idx]
         ctx.enqueue_function[combine_async](
@@ -513,6 +517,7 @@ def test_combine[
         var output_2_tensor = get_output_2_tensor(dev_idx, slot_idx)
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def store_output_2[
             dtype: DType, width: SIMDLength, *, alignment: Int = 1
         ](coords: Coord, val: SIMD[dtype, width]) {var output_2_tensor}:
@@ -556,10 +561,10 @@ def test_combine[
         var ctx = list_of_ctx[dev_idx]
         ctx.enqueue_memset(atomic_counters_list[dev_idx], Int32(0))
         ctx.enqueue_memset(
-            dispatch_recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE
+            dispatch_recv_count_bufs_list[dev_idx], UInt64.max_finite
         )
         ctx.enqueue_memset(
-            combine_recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE
+            combine_recv_count_bufs_list[dev_idx], UInt64.max_finite
         )
 
     # Each device resets its own recv counts on its own stream, but peers
@@ -682,6 +687,7 @@ def test_combine[
     print("Verifying results...")
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def verify_results(dev_idx: Int) raises {imm}:
         var ctx = list_of_ctx[dev_idx]
 

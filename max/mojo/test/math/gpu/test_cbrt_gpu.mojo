@@ -37,8 +37,8 @@ def _special_values[dtype: DType]() -> List[Scalar[dtype]]:
         inf[dtype](),
         -inf[dtype](),
         nan[dtype](),
-        Scalar[dtype].MIN_FINITE,
-        Scalar[dtype].MAX_FINITE,
+        Scalar[dtype].min_finite,
+        Scalar[dtype].max_finite,
         Scalar[dtype](1.0),
         Scalar[dtype](-1.0),
         Scalar[dtype](8.0),
@@ -78,7 +78,7 @@ def _ulp_diff(got: Scalar, want: type_of(got)) -> UInt64:
     """Returns the ulp distance between two values of one dtype.
 
     Bit-identical values (NaN included) are 0 apart. A NaN, an infinity, or a
-    sign mismatch on either side, other than +0 against -0, is `UInt64.MAX`,
+    sign mismatch on either side, other than +0 against -0, is `UInt64.max`,
     so no tolerance lets such a result through.
     """
     var a = _bits(got)
@@ -86,12 +86,12 @@ def _ulp_diff(got: Scalar, want: type_of(got)) -> UInt64:
     if a == b:
         return 0
     if isnan(got) or isnan(want) or isinf(got) or isinf(want):
-        return UInt64.MAX
+        return UInt64.max
     comptime sign = UInt64(1) << UInt64(bit_width_of[got.dtype]() - 1)
     var mag_a = a & (sign - 1)
     var mag_b = b & (sign - 1)
     if (a & sign) != (b & sign):
-        return 0 if (mag_a | mag_b) == 0 else UInt64.MAX
+        return 0 if (mag_a | mag_b) == 0 else UInt64.max
     return mag_a - mag_b if mag_a >= mag_b else mag_b - mag_a
 
 
@@ -195,20 +195,20 @@ def test_ulp_diff() raises:
     assert_equal(_ulp_diff(f32_inf, f32_inf), 0)
     assert_equal(_ulp_diff(Float32(-1.0), Float32(-1.0000001)), 1)
     assert_equal(_ulp_diff(Float32(1.0), Float32(0.99999994)), 1)
-    assert_equal(_ulp_diff(Float32(-4.0), Float32(1.0)), UInt64.MAX)
+    assert_equal(_ulp_diff(Float32(-4.0), Float32(1.0)), UInt64.max)
     # A subnormal literal would flush to zero; build the value from bits.
     comptime neg_f32_min = Float32(from_bits=UInt32(0x80000001))
-    assert_equal(_ulp_diff(neg_f32_min, Float32(0.0)), UInt64.MAX)
-    assert_equal(_ulp_diff(f32_inf, Float32.MAX_FINITE), UInt64.MAX)
-    assert_equal(_ulp_diff(nan[.float32](), Float32(1.0)), UInt64.MAX)
-    assert_equal(_ulp_diff(Float32(1.0), nan[.float32]()), UInt64.MAX)
-    assert_equal(_ulp_diff(f64_inf, Float64.MAX_FINITE), UInt64.MAX)
+    assert_equal(_ulp_diff(neg_f32_min, Float32(0.0)), UInt64.max)
+    assert_equal(_ulp_diff(f32_inf, Float32.max_finite), UInt64.max)
+    assert_equal(_ulp_diff(nan[.float32](), Float32(1.0)), UInt64.max)
+    assert_equal(_ulp_diff(Float32(1.0), nan[.float32]()), UInt64.max)
+    assert_equal(_ulp_diff(f64_inf, Float64.max_finite), UInt64.max)
     assert_equal(
         _ulp_diff(bitcast[.float64](UInt64(0x7FF0000000000001)), f64_inf),
-        UInt64.MAX,
+        UInt64.max,
     )
-    assert_equal(_ulp_diff(Float64(-4.0), Float64(1.0)), UInt64.MAX)
-    assert_equal(_ulp_diff(Float64.MAX_FINITE, -Float64.MAX_FINITE), UInt64.MAX)
+    assert_equal(_ulp_diff(Float64(-4.0), Float64(1.0)), UInt64.max)
+    assert_equal(_ulp_diff(Float64.max_finite, -Float64.max_finite), UInt64.max)
     assert_equal(_ulp_diff(Float64(1.0), Float64(1.0000000000000002)), 1)
     assert_equal(_ulp_diff(Float16(1.0), Float16(1.0009765625)), 1)
     assert_equal(_ulp_diff(BFloat16(1.0), BFloat16(1.0078125)), 1)

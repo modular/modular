@@ -17,7 +17,7 @@
 from std.itertools import product
 from std.memory.alloc import unsafe_alloc
 
-comptime INF = Float32.MAX
+comptime INF = Float32.max
 
 # ========================== CPU IMPLEMENTATION ==========================
 

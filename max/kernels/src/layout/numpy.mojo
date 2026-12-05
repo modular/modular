@@ -25,9 +25,7 @@ from .tile_tensor import TileTensor
 from .tensor_engine import DefaultEngine, TensorEngine
 
 
-comptime _NumPyLayout[rank: Int] = RowMajorLayout[
-    *DynamicCoord[.int, rank].element_types
-]
+comptime _NumPyLayout[rank: Int] = RowMajorLayout[*DynamicCoord[.int, rank].Ts]
 """The layout of a `TileTensor` borrowed from a NumPy array: row-major with
 one runtime extent per axis."""
 

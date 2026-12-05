@@ -13,23 +13,14 @@
 
 # shellcheck disable=SC2034  # Variables are used when sourced
 
-# The 2xMI355 deployment, as in
-# glm5_next/recipes/glm_5_3_flash_fp8_tp_ep_2x_mi355.yaml, with prefix
-# caching on so needle_prefix_cache tests it, as Mach serves it.
-batch_size=8
+# Fuzzed on Mach only (no MAX Serve lane), on two MI355s at TP2/EP2, as the
+# smoke key zai-org/GLM-5.3-Flash__tpep_mi355 serves it.
 max_length=16384
-
-extra_pipelines_args=(
-  --ep-size 2
-  --device-memory-utilization=0.78
-  --enable-structured-output
-)
 
 # llm-fuzz knobs. Empty scenarios runs the tool's full default suite.
 # GLM-5.3 uses the GLM-4.5+ tool format the glm-5.1 scenarios target.
 model_profile=glm-5.1
 scenarios=
-k2vv_mode=
 circuit_breaker=0
 
 # GLM-5.3's chat template has no thinking toggle: it always opens <think>, and

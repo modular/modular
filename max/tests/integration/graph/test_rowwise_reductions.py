@@ -14,7 +14,7 @@
 
 Covers every reduction that runs as a Mojo Row API kernel:
 the pure reductions (``reduce_sum/max/min/mean/product``, ``argmax``,
-``argmin``, ``reduce_min_and_max``) and the last-axis norm-type ops
+``argmin``) and the last-axis norm-type ops
 (``softmax``, ``logsoftmax``, ``layer_norm``, ``rms_norm``,
 ``row_mean_of_squares``), plus graphs that fuse elementwise ops around a
 reduction into one generated kernel (``FUSED_OPS``). Each op is checked against
@@ -23,20 +23,21 @@ across a few small column counts (even + odd), on the inner axis and -- for the
 pure arbitrary-axis reductions -- on a non-inner axis, in bfloat16, float16 and
 float32 where precision makes it meaningful, plus a CPU-only 8-byte-element
 group (see :data:`WIDE_CPU_SPECS`) for what only the widest element can reach.
-``rms_norm``, ``softmax``, ``logsoftmax`` and the residual rms_norm pair
-(``rms_norm(rms_norm(x) + residual)``) also run on edge-case shapes
-(:data:`RMS_NORM_SPECS`, :data:`SOFTMAX_SPECS`,
-:data:`RESIDUAL_RMS_NORM_SPECS`): no rows, odd, many and long
+``rms_norm``, ``layer_norm``, ``softmax``, ``logsoftmax`` and the residual
+rms_norm pair (``rms_norm(rms_norm(x) + residual)``) also run on edge-case
+shapes (:data:`RMS_NORM_SPECS`, :data:`LAYER_NORM_SPECS`,
+:data:`SOFTMAX_SPECS`, :data:`RESIDUAL_RMS_NORM_SPECS`): no rows, odd, many and long
 rows (the GPU split-K and CPU split-axis tiers), and ranks 1 and 5; for
 ``rms_norm``, static row widths and both ``multiply_before_cast`` orders with a
 weight offset.
 
 Every case runs on both the CPU and the GPU -- the GPU is where the cooperative
 tiers, the cross-thread combine and the split-K path live, so it is the priority
-target rather than an afterthought. Two further inner-axis groups are GPU-only:
-the ops whose monoid state is narrower than the 4-byte word that combine
-exchanges (:data:`GPU_SUBWORD_SPECS`) and the split-K cross-block join
-(:data:`GPU_SPLITK_SPECS`), neither of which any CPU case can reach.
+target rather than an afterthought. Three further inner-axis groups are
+GPU-only: the ops whose monoid state is narrower than the 4-byte word that
+combine exchanges (:data:`GPU_SUBWORD_SPECS`), the split-K cross-block join
+(:data:`GPU_SPLITK_SPECS`), and static-shape argmax/argmin, whose 32-bit index
+runs each GPU tier at width 8 (:data:`GPU_STATIC_ARG_SPECS`).
 
 These are small, fast CI shapes. The bandwidth-oriented perf grid for the same
 ops lives in the manual benchmark at
@@ -58,8 +59,10 @@ import torch
 from _rowwise_reduction_specs import (
     FUSED_OPS,
     GPU_SPLITK_SPECS,
+    GPU_STATIC_ARG_SPECS,
     GPU_SUBWORD_SPECS,
     INNER_SPECS,
+    LAYER_NORM_SPECS,
     NONINNER_SPECS,
     RESIDUAL_RMS_NORM_EPS2,
     RESIDUAL_RMS_NORM_SPECS,
@@ -68,11 +71,13 @@ from _rowwise_reduction_specs import (
     RMS_NORM_WEIGHT_OFFSET,
     SOFTMAX_SPECS,
     WIDE_CPU_SPECS,
+    LayerNormSpec,
     ResidualRmsNormSpec,
     RmsNormSpec,
     RowwiseSpec,
     SoftmaxSpec,
     build_graph,
+    build_layer_norm_graph,
     build_residual_rms_norm_graph,
     build_rms_norm_graph,
     build_softmax_graph,
@@ -80,6 +85,7 @@ from _rowwise_reduction_specs import (
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
+from max.graph import DeviceRef, Graph, TensorType, ops
 from test_common.reduction_graphs import LAYER_NORM_EPS, RMS_NORM_EPS
 
 # Ops whose output is integer indices.
@@ -90,8 +96,16 @@ _INNER_COLS = [32, 127, 128, 512]
 _INNER_ROWS = 8
 # Non-inner (reduce over axis 0): (reduce_len, cols). Even + odd reduce length,
 # even + odd cols, and short reduce axes crossed with SIMD-divisible and
-# non-SIMD-divisible cols at small and large output counts.
-_NONINNER_SHAPES = [(33, 16), (64, 33), (8, 8192), (8, 8193), (8, 9)]
+# non-SIMD-divisible cols at small and large output counts. The widest one is
+# one slice that the CPU tier splits into column blocks.
+_NONINNER_SHAPES = [
+    (33, 16),
+    (64, 33),
+    (8, 8192),
+    (8, 8193),
+    (8, 9),
+    (4, 65537),
+]
 
 
 def _torch_dtype(dtype: DType) -> torch.dtype:
@@ -162,7 +176,6 @@ def _tol(op: str, dtype: DType) -> tuple[float, float, float]:
         "reduce_min",
         "argmax",
         "argmin",
-        "reduce_min_and_max",
     ):
         # max/min and the selected argmax/argmin value are representable
         # exactly, so both dtypes match to a tight absolute tolerance.
@@ -228,19 +241,6 @@ def _reference_and_check(
         # Tie-safe: the value at the chosen index must equal the true extremum.
         assert np.array_equal(got_val, ref), (
             f"{op} {label}: index selected a non-extreme value"
-        )
-        return
-
-    if op == "reduce_min_and_max":
-        got = _read_f32(outs[0])
-        norm_axis = axis + xf.dim() if axis < 0 else axis
-        got_min = np.take(got, 0, axis=norm_axis)
-        got_max = np.take(got, 1, axis=norm_axis)
-        _assert_close(
-            got_min, xf.amin(dim=axis).numpy(), op, dtype, f"{label}/min"
-        )
-        _assert_close(
-            got_max, xf.amax(dim=axis).numpy(), op, dtype, f"{label}/max"
         )
         return
 
@@ -413,6 +413,19 @@ def test_rowwise_inner_gpu_splitk(
     )
 
 
+@pytest.mark.parametrize("spec", GPU_STATIC_ARG_SPECS, ids=lambda s: s.name)
+def test_rowwise_inner_gpu_static_arg(
+    session: InferenceSession, spec: RowwiseSpec
+) -> None:
+    assert spec.shape is not None
+    rows, cols = spec.shape
+    model = session.load(build_graph(spec))
+    x = _make_input(spec.op, rows, cols, spec.dtype)
+    _reference_and_check(
+        spec.op, spec.dtype, model, x, -1, [], f"{rows}x{cols}"
+    )
+
+
 # Shapes for the rms_norm and softmax graphs, by input rank: no rows, short and
 # odd rows, widths on either side of powers of two, many rows, and few long
 # rows, which take the GPU split-K tier (rows of at least 224 KB) and the CPU
@@ -444,7 +457,9 @@ _EDGE_SHAPES: dict[int, list[tuple[int, ...]]] = {
 _STATIC_OUTER = [(3, 41), (1, 513)]
 
 
-def _rms_norm_shapes(spec: RmsNormSpec) -> list[tuple[int, ...]]:
+def _edge_case_shapes(
+    spec: RmsNormSpec | LayerNormSpec,
+) -> list[tuple[int, ...]]:
     if spec.static_cols:
         return [(*outer, spec.static_cols) for outer in _STATIC_OUTER]
     return _EDGE_SHAPES[spec.rank]
@@ -453,7 +468,7 @@ def _rms_norm_shapes(spec: RmsNormSpec) -> list[tuple[int, ...]]:
 @pytest.mark.parametrize("spec", RMS_NORM_SPECS, ids=lambda s: s.name)
 def test_rms_norm_edges(session: InferenceSession, spec: RmsNormSpec) -> None:
     model = session.load(build_rms_norm_graph(spec))
-    for shape in _rms_norm_shapes(spec):
+    for shape in _edge_case_shapes(spec):
         torch.manual_seed(0)
         x = torch.randn(shape).to(_torch_dtype(spec.dtype))
         weight = _make_weight(1, shape[-1], spec.dtype)
@@ -463,6 +478,27 @@ def test_rms_norm_edges(session: InferenceSession, spec: RmsNormSpec) -> None:
         scale = weight.to(torch.float32) + RMS_NORM_WEIGHT_OFFSET
         ref = (xf * torch.rsqrt(ms + RMS_NORM_EPS) * scale).numpy()
         _assert_close(got, ref, "rms_norm", spec.dtype, f"shape={shape}")
+
+
+@pytest.mark.parametrize("spec", LAYER_NORM_SPECS, ids=lambda s: s.name)
+def test_layer_norm_edges(
+    session: InferenceSession, spec: LayerNormSpec
+) -> None:
+    model = session.load(build_layer_norm_graph(spec))
+    for shape in _edge_case_shapes(spec):
+        torch.manual_seed(0)
+        x = torch.randn(shape).to(_torch_dtype(spec.dtype))
+        gamma = _make_weight(1, shape[-1], spec.dtype)
+        beta = _make_weight(2, shape[-1], spec.dtype)
+        got = _read_f32(_feed(model, [x, gamma, beta])[0])
+        ref = torch.nn.functional.layer_norm(
+            x.to(torch.float32),
+            (shape[-1],),
+            gamma.to(torch.float32),
+            beta.to(torch.float32),
+            eps=LAYER_NORM_EPS,
+        ).numpy()
+        _assert_close(got, ref, "layer_norm", spec.dtype, f"shape={shape}")
 
 
 def _rms_norm_ref(
@@ -551,3 +587,37 @@ def test_softmax_edges(session: InferenceSession, spec: SoftmaxSpec) -> None:
             else torch.log_softmax(xf, dim=-1)
         ).numpy()
         _assert_close(got, ref, spec.op, spec.dtype, f"shape={shape}")
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_per_row_output_next_to_a_map_phase(
+    session: InferenceSession, device: str
+) -> None:
+    """A sum the graph outputs, also read by a per-element and a per-row
+    consumer, fuses into one rowwise kernel: the per-row outputs are written
+    once per row, next to the map phase that writes every element."""
+    dev = DeviceRef.CPU() if device == "cpu" else DeviceRef.GPU()
+    x_t = TensorType(DType.float32, ["r", "c"], device=dev)
+    with Graph(f"per_row_output_{device}", input_types=[x_t]) as graph:
+        x = graph.inputs[0].tensor
+        s = ops.sum(x, axis=-1)
+        graph.output(x / s, s, s * 2.0)
+    model = session.load(graph)
+    # Without the fusion, the division runs in a kernel of its own.
+    summaries = model.kernel_summaries
+    rowwise = [k for k in summaries if "Rowwise(" in k]
+    assert len(rowwise) == 1, summaries
+    assert "mo.div" in rowwise[0] and "mo.mul" in rowwise[0], rowwise
+    assert sum("mo.div" in k for k in summaries) == 1, summaries
+
+    for shape in ((3, 129), (64, 4096)):
+        torch.manual_seed(0)
+        x_in = torch.randn(shape) + 2.0
+        y, s_out, t = (_read_f32(b) for b in _feed(model, [x_in]))
+        s_ref = x_in.sum(-1, keepdim=True).numpy()
+        label = f"device={device} shape={shape}"
+        np.testing.assert_allclose(s_out, s_ref, rtol=1e-4, err_msg=label)
+        np.testing.assert_allclose(t, s_ref * 2.0, rtol=1e-4, err_msg=label)
+        np.testing.assert_allclose(
+            y, x_in.numpy() / s_ref, rtol=1e-4, atol=1e-6, err_msg=label
+        )

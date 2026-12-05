@@ -790,7 +790,7 @@ def test_varlen_causal_conv1d_fwd_gpu_conv_states_deep_row_no_alias() raises:
     comptime batch = 1
     comptime total_seqlen = 1
 
-    # cache_idx_deep * batch_stride == 2**32 exactly: one past UInt32.MAX.
+    # cache_idx_deep * batch_stride == 2**32 exactly: one past UInt32.max.
     var cache_idx_deep = 1 << 30
     var num_slots = cache_idx_deep + 1
     var deep_offset = cache_idx_deep * batch_stride

@@ -42,7 +42,6 @@ CPU path is the same arithmetic in the same order.
 """
 
 from std.math import ceildiv
-from std.memory import unsafe_stack_allocation
 
 import max.gpu.primitives.warp as warp
 from max.gpu import WARP_SIZE, block_idx, grid_dim, thread_idx
@@ -65,7 +64,7 @@ comptime MAX_GRID_Y = 65535
 @inline(.always)
 def _batch_of_row(
     row: Int,
-    row_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    row_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     num_batches: Int,
 ) -> Int:
     var r = UInt32(row)
@@ -84,12 +83,12 @@ def _indexer_score_cpu[
     head_dim: Int,
     chunk: Int,
 ](
-    output: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
-    weights: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    row_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    base_t: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    cutoff_t: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .float32, address_space=.generic, ...],
+    q: TileTensor[mut=False, q_type, address_space=.generic, ...],
+    weights: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    row_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    base_t: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    cutoff_t: TileTensor[mut=False, .int32, address_space=.generic, ...],
     cache: cache_t,
     num_rows: Int,
     num_heads: Int,
@@ -136,14 +135,14 @@ def indexer_score_ragged_paged[
     //,
     num_heads: Int,
 ](
-    output: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
-    weights: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .float32, address_space=.generic, ...],
+    q: TileTensor[mut=False, q_type, address_space=.generic, ...],
+    weights: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    base: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    cutoff: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    base: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    cutoff: TileTensor[mut=False, .int32, address_space=.generic, ...],
     cache: cache_t,
     ctx: DeviceContext,
 ) raises:
@@ -280,14 +279,14 @@ def _indexer_score_gpu[
     lanes: Int,
     max_col_blocks: Int = MAX_GRID_Y,
 ](
-    output: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, q_type, address_space=.GENERIC, ...],
-    weights: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .float32, address_space=.generic, ...],
+    q: TileTensor[mut=False, q_type, address_space=.generic, ...],
+    weights: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    base: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    cutoff: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    base: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    cutoff: TileTensor[mut=False, .int32, address_space=.generic, ...],
     cache: cache_t,
     num_rows: Int,
     num_batches: Int,
@@ -326,12 +325,14 @@ def _indexer_score_gpu[
             var base_b = Int(rebind[Int32](base.load((b,))))
             var cutoff_t = Int(rebind[Int32](cutoff.load((t,))))
 
-            var sq = unsafe_stack_allocation[
-                num_heads * head_dim, Float32, address_space=.SHARED
-            ]()
-            var sw = unsafe_stack_allocation[
-                num_heads, Float32, address_space=.SHARED
-            ]()
+            @__address_space(.shared)
+            var sq_storage = Array[Float32, num_heads * head_dim](
+                uninitialized=True
+            )
+            var sq = sq_storage.unsafe_ptr()
+            @__address_space(.shared)
+            var sw_storage = Array[Float32, num_heads](uninitialized=True)
+            var sw = sw_storage.unsafe_ptr()
             var query_staged = False
             for tile in range(block_idx.y, ceildiv(n, cols), grid_dim.y):
                 var c0 = tile * cols
@@ -420,7 +421,7 @@ def _indexer_score_gpu[
                 if part == 0 and c < n:
                     output.store((t, c), score)
 
-    ctx.enqueue_function(
+    ctx.enqueue_closure(
         kernel,
         grid_dim=(grid[0], grid[1]),
         block_dim=block_size,

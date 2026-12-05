@@ -288,7 +288,7 @@ def test_matmul_sm90[
                     (i, j), c_host_ref[i * N + j]
                 )
 
-    comptime if case .Some(threshold) = measure_threshold:
+    comptime if case .some(threshold) = measure_threshold:
         assert_with_measure[relative_difference](
             c_host,
             c_host_ref,

@@ -80,10 +80,10 @@ def arg_nonzero[
         var j: Int = 0
         for i in range(numel):
             var indices = _get_start_indices_of_nth_subvolume[0](
-                i, coord_to_index_list(input_buffer.layout.shape_coord())
+                i, input_buffer.layout.shape_coord()
             )
-            var offset = input_buffer.layout(Coord(indices))
-            if input_buffer[Coord(indices)] != 0:
+            var offset = input_buffer.layout(indices)
+            if input_buffer[indices] != 0:
                 var out_row = j
                 j += 1
 
@@ -111,7 +111,7 @@ def _arg_nonzero_count_kernel[
     CountsEngine: TensorEngine,
 ](
     input_buffer: TileTensor[
-        dtype, InputLayout, ImmutAnyOrigin, Engine=InputEngine
+        dtype, InputLayout, ImmAnyOrigin, Engine=InputEngine
     ],
     counts: TileTensor[
         mut=True,
@@ -201,7 +201,7 @@ def _arg_nonzero_emit_kernel[
     OffsetsEngine: TensorEngine,
 ](
     input_buffer: TileTensor[
-        dtype, InputLayout, ImmutAnyOrigin, Engine=InputEngine
+        dtype, InputLayout, ImmAnyOrigin, Engine=InputEngine
     ],
     output_buffer: TileTensor[
         mut=True,
@@ -211,7 +211,7 @@ def _arg_nonzero_emit_kernel[
         Engine=OutputEngine,
     ],
     offsets: TileTensor[
-        DType.int64, OffsetsLayout, ImmutAnyOrigin, Engine=OffsetsEngine
+        DType.int64, OffsetsLayout, ImmAnyOrigin, Engine=OffsetsEngine
     ],
     tile_len_arg: Int64,
     num_elements_arg: Int64,

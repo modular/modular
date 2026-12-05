@@ -21,6 +21,8 @@ defect.
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 from _tp_model_test_utils import spec_decode_context
@@ -38,6 +40,10 @@ from max.pipelines.architectures.kimi_k3_modulev3.spec_mla import (
     kimi_k3_mla_table_rows,
     kimi_k3_spec_num_draft_tokens,
 )
+from max.pipelines.architectures.kimi_k3_modulev3.state_cache import (
+    indexer_cache_params,
+    sparse_mla_cache,
+)
 from max.pipelines.context import TextContext, TokenBuffer
 from max.pipelines.kv_cache import KVCacheConfig
 from max.pipelines.kv_cache.paged_kv_cache._common import (
@@ -52,6 +58,11 @@ _PAGE_SIZE = 128
 _NUM_DRAFT_TOKENS = 7
 _VERIFY_ROWS = 8
 _MAX_SEQ_LEN = 16384
+_INDEX_TOPK = 2048
+_INDEX_HEAD_DIM = 128
+_INDEXER_CACHE_DTYPES = (DType.float8_e4m3fn, DType.float32)
+"""The indexer K cache's ``(values, scales)`` dtypes, which
+``KimiDSAConfig.indexer_cache_dtypes`` resolves for this checkpoint."""
 _EXTENT_RNG = np.random.default_rng(20261118)
 """One draw shared by the extent tests, so failures reproduce."""
 
@@ -263,6 +274,98 @@ def test_dspark_leaf_covers_verify_window_across_page() -> None:
     ), (
         f"the decode-assumption leaf reserved {decode_assumed_len} slots and"
         " was NOT one page short of the verify window; the RED case no longer"
+        " reproduces the defect"
+    )
+
+
+def _k31_leaves(
+    draft_width: int,
+) -> tuple[MLAKVCacheParams, MLAKVCacheParams]:
+    """A K3.1 build's two attention leaves, as its config builds them.
+
+    ``KimiK3Config.construct_kv_params`` keys the MLA latent leaf for sparse
+    attention and derives the indexer's K leaf from it, in that order, so the
+    indexer inherits every pool-wide field rather than restating it.
+    """
+    mla = KVCacheConfig().to_params(
+        dtype=DType.bfloat16,
+        n_kv_heads=1,
+        head_dim=576,
+        num_layers=24,
+        devices=[DeviceRef.CPU()],
+        data_parallel_degree=1,
+        is_mla=True,
+        num_q_heads=96,
+        speculative_method="dspark" if draft_width else None,
+        num_draft_tokens=draft_width,
+    )
+    assert isinstance(mla, MLAKVCacheParams)
+    attn = sparse_mla_cache(mla, index_topk=_INDEX_TOPK)
+    indexer = indexer_cache_params(
+        attn,
+        num_layers=24,
+        index_head_dim=_INDEX_HEAD_DIM,
+        dtypes=_INDEXER_CACHE_DTYPES,
+    )
+    return attn, indexer
+
+
+def test_indexer_leaf_reserves_the_verify_rows() -> None:
+    """The indexer K leaf must be page-sized for the drafts a verify writes.
+
+    A verify writes ``1 + K`` indexer K rows per request, one per query row,
+    exactly as it writes the MLA latent. The leaf is derived from the MLA one
+    rather than sized on its own, and an undersized leaf writes past a
+    request's last page -- onto the null page, silently, which reads back as
+    the zeros it never held.
+    """
+    committed = 125
+    context = _mid_decode_context(committed)
+    verify_window = committed + _VERIFY_ROWS
+
+    attn, indexer = _k31_leaves(_NUM_DRAFT_TOKENS)
+    # The two leaves of one step must agree on the draft width, which is what
+    # lets the tree hold them at all.
+    assert attn.num_draft_tokens == _NUM_DRAFT_TOKENS
+    assert indexer.num_draft_tokens == _NUM_DRAFT_TOKENS
+    assert indexer.num_draft_tokens_per_step == _NUM_DRAFT_TOKENS
+    # ... and on the sparse dispatch identity the MLA leaf captured.
+    assert indexer.sparse_indices_stride == attn.sparse_indices_stride
+    assert indexer.resolved_sparse_physical_indices
+    # The leaf stores what the config resolved, and quantizes each key as one
+    # block so it holds exactly one scale per token.
+    assert (
+        indexer.dtype,
+        indexer.kv_cache_scale_dtype,
+    ) == _INDEXER_CACHE_DTYPES
+    assert indexer.kvcache_quant_config is not None
+    assert (
+        indexer.kvcache_quant_config.quantization_granularity == _INDEX_HEAD_DIM
+    )
+
+    verify_pages = ceildiv(verify_window, _PAGE_SIZE)
+    for name, leaf in (("attn", attn), ("indexer", indexer)):
+        length = _compute_seq_len(
+            context, leaf.num_draft_tokens, leaf.num_draft_tokens_per_step
+        )
+        assert ceildiv(length, _PAGE_SIZE) >= verify_pages, (
+            f"the {name} leaf reserved {length} slots, short of the"
+            f" {verify_window}-row verify window"
+        )
+
+    # The decode-assumption leaf is one page short: what an indexer leaf
+    # rebuilt without the draft width would reserve.
+    decode_assumed = dataclasses.replace(
+        indexer, num_draft_tokens=0, speculative_method=None
+    )
+    short = _compute_seq_len(
+        context,
+        decode_assumed.num_draft_tokens,
+        decode_assumed.num_draft_tokens_per_step,
+    )
+    assert ceildiv(short, _PAGE_SIZE) < verify_pages, (
+        f"an indexer leaf with no draft width reserved {short} slots and was"
+        " NOT one page short of the verify window; the RED case no longer"
         " reproduces the defect"
     )
 

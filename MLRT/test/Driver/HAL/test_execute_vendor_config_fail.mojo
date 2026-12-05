@@ -12,10 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 # RUN: not %mojo-no-debug --target-accelerator=nvidia:sm80 %s 2>&1 | FileCheck %s
 
+from std.sys.info import CompilationTarget
 from max._driver import Driver
-from max._driver.max_license.hal.device import DeviceSpec
-from max._driver.max_license.hal.execution_config._nvidia.a100 import (
-    A100ExecutionConfiguration,
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    GPUExecutionConfiguration,
 )
 from max._driver.max_license.hal.queue import Queue
 
@@ -24,14 +24,16 @@ def scale(x: Float32, result: MutPointer[Float32, MutUntrackedOrigin]):
     result[] = 2 * x
 
 
-def launch[spec: DeviceSpec](queue: Queue[spec]) raises:
+def launch[target: CompilationTarget](queue: Queue[target]) raises:
     # A vendor config can hold constant memory mappings, which the launch
     # would drop.
     # CHECK: HAL `Queue.execute` does not support `constant_memory` mappings.
     queue.execute[scale](
         Float32(1),
         MutPointer[Float32, MutUntrackedOrigin](unsafe_from_address=8),
-        execution_config=A100ExecutionConfiguration(grid_dim=1, block_dim=1),
+        execution_config=GPUExecutionConfiguration[has_constant_memory=True](
+            grid_dim=1, block_dim=1
+        ),
     )
 
 

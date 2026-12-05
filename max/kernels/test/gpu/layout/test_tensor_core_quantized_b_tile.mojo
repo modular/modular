@@ -50,7 +50,7 @@ def quantized_b_kernel[
     output_origin: MutOrigin,
 ](output: TileTensor[.bfloat16, output_layout, output_origin],):
     comptime assert output.rank == output.flat_rank == 4
-    var source = stack_allocation[packed_dtype, address_space=.SHARED](
+    var source = stack_allocation[packed_dtype, address_space=.shared](
         row_major[1, 388]()
     )
     comptime for kg in range(3):
@@ -63,11 +63,11 @@ def quantized_b_kernel[
     # A 16-byte source prefix and scalar-aligned padded registers retain the
     # real packed-word load contract without relying on contiguous destinations.
     var warp_tile = source.slice[0:1, 4:388]()
-    var storage = stack_allocation[.bfloat16, address_space=.LOCAL](
+    var storage = stack_allocation[.bfloat16, address_space=.local](
         row_major[NF, 5]()
     )
     var registers = storage.slice[0:NF, 0:4]()
-    var scale_storage = stack_allocation[.bfloat16, address_space=.LOCAL](
+    var scale_storage = stack_allocation[.bfloat16, address_space=.local](
         row_major[NF, 3]()
     )
     var scales = scale_storage.slice[0:NF, 1:2]()

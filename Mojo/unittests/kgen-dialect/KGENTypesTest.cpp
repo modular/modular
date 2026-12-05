@@ -73,14 +73,14 @@ TEST_F(FuncTypeGeneratorTypeTest, TestSpecialization) {
         StringAttr::get(&ctx), PassingKind::PosOnly, VariadicKind::None);
     PogListAttr pogs =
         PogListAttr::get(&ctx, SmallVector<PogMetadataAttr>{posOnly});
-    FnMetaOriginDataAttr fnMetadata = FnMetaOriginDataAttr::get(
+    FnOriginMetadataAttr fnMetadata = FnOriginMetadataAttr::get(
         &ctx,
         /*numImplicitOriginDecls=*/0, /*captureOrigins=*/nullptr,
-        /*isNestedOriginsReadOnly=*/false, /*definesInteriorOrigins=*/false);
-    FnMetaOriginDataAttr fnMetadataNoParams = FnMetaOriginDataAttr::get(
+        /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
+    FnOriginMetadataAttr fnMetadataNoParams = FnOriginMetadataAttr::get(
         &ctx,
         /*numImplicitOriginDecls=*/0, /*captureOrigins=*/nullptr,
-        /*isNestedOriginsReadOnly=*/false, /*definesInteriorOrigins=*/false);
+        /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
     FuncTypeGeneratorType sigGen =
         FuncTypeGeneratorType::get(inputParamTypes, funcType, /*argConvs=*/{},
                                    /*effects=*/{}, fnMetadata,

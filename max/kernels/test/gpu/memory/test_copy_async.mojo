@@ -16,7 +16,6 @@ from max.gpu.host import get_gpu_target
 from max.gpu.host.compile import _compile_code
 from max.gpu.memory import CacheEviction, async_copy
 from max.gpu.sync import async_copy_arrive, mbarrier_init, mbarrier_test_wait
-from std.memory import unsafe_stack_allocation
 from std.testing import assert_true
 
 
@@ -25,8 +24,8 @@ def test_mbarrier[
 ](
     addr0: MutPointer[Int8, origin],
     addr1: MutPointer[UInt8, origin],
-    addr2: MutPointer[Float32, origin, address_space=.SHARED],
-    addr3: MutPointer[Float64, origin, address_space=.SHARED],
+    addr2: MutPointer[Float32, origin, address_space=.shared],
+    addr3: MutPointer[Float64, origin, address_space=.shared],
 ):
     async_copy_arrive(addr0)
     async_copy_arrive(addr1)
@@ -43,7 +42,7 @@ def _verify_mbarrier(asm: StringSpan) raises -> None:
 
 def test_mbarrier_global_rejected[
     origin: MutOrigin
-](addr: MutPointer[Float32, origin, address_space=.GLOBAL]):
+](addr: MutPointer[Float32, origin, address_space=.global]):
     async_copy_arrive(addr)
 
 
@@ -91,7 +90,7 @@ def test_mbarrier_global_rejected_sm90() raises:
 
 def test_mbarrier_init[
     origin: MutOrigin
-](shared_mem: MutPointer[Int32, origin, address_space=.SHARED],):
+](shared_mem: MutPointer[Int32, origin, address_space=.shared],):
     mbarrier_init(shared_mem, 4)
 
 
@@ -120,7 +119,7 @@ def test_mbarrier_init_sm90() raises:
 
 def test_mbarrier_test_wait[
     origin: MutOrigin
-](shared_mem: MutPointer[Int32, origin, address_space=.SHARED], state: Int,):
+](shared_mem: MutPointer[Int32, origin, address_space=.shared], state: Int,):
     var done = False
     while not done:
         done = mbarrier_test_wait(shared_mem, state)
@@ -149,10 +148,10 @@ def test_mbarrier_test_wait_sm90() raises:
 
 def test_async_copy[
     origin: ImmOrigin
-](src: ImmPointer[Float32, origin, address_space=.GLOBAL]):
-    var shared_mem = unsafe_stack_allocation[
-        4, DType.float32, address_space=.SHARED
-    ]()
+](src: ImmPointer[Float32, origin, address_space=.global]):
+    @__address_space(.shared)
+    var shared_mem_storage = Array[Float32, 4](uninitialized=True)
+    var shared_mem = shared_mem_storage.unsafe_ptr()
     async_copy[4](src, shared_mem)
     async_copy[16](src, shared_mem)
 
@@ -180,10 +179,10 @@ def test_async_copy_sm90() raises:
 
 def test_async_copy_l2_prefetch[
     origin: ImmOrigin
-](src: ImmPointer[Float32, origin, address_space=.GLOBAL]):
-    var shared_mem = unsafe_stack_allocation[
-        4, DType.float32, address_space=.SHARED
-    ]()
+](src: ImmPointer[Float32, origin, address_space=.global]):
+    @__address_space(.shared)
+    var shared_mem_storage = Array[Float32, 4](uninitialized=True)
+    var shared_mem = shared_mem_storage.unsafe_ptr()
     async_copy[4, bypass_L1_16B=False, l2_prefetch=128](src, shared_mem)
     async_copy[16, bypass_L1_16B=False, l2_prefetch=64](src, shared_mem)
 
@@ -212,10 +211,10 @@ def test_async_copy_l2_prefetch_sm90() raises:
 
 def test_async_copy_with_zero_fill_kernel[
     origin: ImmOrigin
-](src: ImmPointer[Float32, origin, address_space=.GLOBAL]):
-    var shared_mem = unsafe_stack_allocation[
-        4, DType.float32, address_space=.SHARED
-    ]()
+](src: ImmPointer[Float32, origin, address_space=.global]):
+    @__address_space(.shared)
+    var shared_mem_storage = Array[Float32, 4](uninitialized=True)
+    var shared_mem = shared_mem_storage.unsafe_ptr()
     async_copy[4, bypass_L1_16B=False, l2_prefetch=128, fill=Float32(0)](
         src, shared_mem
     )
@@ -228,14 +227,14 @@ def _find_required(
     text: StringSpan, needle: StaticString, start: Int = 0
 ) raises -> Int:
     """Returns where `needle` first occurs in `text`, at or after `start`."""
-    __guard case .Some(index) = text.find(needle, start) else:
+    guard case .some(index) = text.find(needle, start) else:
         raise Error(t"expected to find {needle}")
     return index
 
 
 def _rfind_required(text: StringSpan, needle: StaticString) raises -> Int:
     """Returns where `needle` last occurs in `text`."""
-    __guard case .Some(index) = text.rfind(needle) else:
+    guard case .some(index) = text.rfind(needle) else:
         raise Error(t"expected to find {needle}")
     return index
 
@@ -285,11 +284,11 @@ def test_async_copy_with_zero_fill() raises:
 
 def test_async_copy_with_eviction[
     origin: ImmOrigin
-](src: ImmPointer[Float32, origin, address_space=.GLOBAL]):
+](src: ImmPointer[Float32, origin, address_space=.global]):
     print("test_async_copy_with_eviction")
-    var shared_mem = unsafe_stack_allocation[
-        4, DType.float32, address_space=.SHARED
-    ]()
+    @__address_space(.shared)
+    var shared_mem_storage = Array[Float32, 4](uninitialized=True)
+    var shared_mem = shared_mem_storage.unsafe_ptr()
     async_copy[4, eviction_policy=CacheEviction.EVICT_FIRST](src, shared_mem)
     async_copy[16, eviction_policy=CacheEviction.EVICT_FIRST](src, shared_mem)
     async_copy[16, eviction_policy=CacheEviction.EVICT_LAST](src, shared_mem)
@@ -297,10 +296,10 @@ def test_async_copy_with_eviction[
 
 def async_copy_with_non_zero_fill_kernel[
     origin: ImmOrigin
-](src: ImmPointer[Int32, origin, address_space=.GLOBAL]):
-    var shared_mem = unsafe_stack_allocation[
-        4, DType.int32, address_space=.SHARED
-    ]()
+](src: ImmPointer[Int32, origin, address_space=.global]):
+    @__address_space(.shared)
+    var shared_mem_storage = Array[Int32, 4](uninitialized=True)
+    var shared_mem = shared_mem_storage.unsafe_ptr()
     async_copy[16, bypass_L1_16B=False, l2_prefetch=128, fill=Int32(32)](
         src, shared_mem, predicate=True
     )

@@ -108,5 +108,5 @@ exports_files(
     [
         "testdata/split_kv_decode_partitions.csv",
     ],
-    visibility = ["//mach:__subpackages__"],
+    visibility = ["//max/mach:__subpackages__"],
 )

@@ -23,6 +23,7 @@ from std.ffi import (
     c_long,
     c_size_t,
     c_pid_t,
+    c_uint,
     external_call,
     CStringSpan,
 )
@@ -72,21 +73,21 @@ def exit(status: c_int) -> Never:
 # stdio.h — input/output operations
 # ===-----------------------------------------------------------------------===#
 
-comptime FILE_ptr = Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+comptime FilePtr = Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
 
 
 @inline(.always)
-def fdopen(fd: c_int, mode: CStringSpan[_]) -> FILE_ptr:
-    return external_call["fdopen", FILE_ptr](fd, mode)
+def fdopen(fd: c_int, mode: CStringSpan[_]) -> FilePtr:
+    return external_call["fdopen", FilePtr](fd, mode)
 
 
 @inline(.always)
-def fclose(stream: FILE_ptr) -> c_int:
+def fclose(stream: FilePtr) -> c_int:
     return external_call["fclose", c_int](stream)
 
 
 @inline(.always)
-def fflush(stream: FILE_ptr) -> c_int:
+def fflush(stream: FilePtr) -> c_int:
     return external_call["fflush", c_int](stream)
 
 
@@ -94,18 +95,18 @@ def fflush(stream: FILE_ptr) -> c_int:
 def popen(
     command: CStringSpan[_],
     type: CStringSpan[_],
-) -> FILE_ptr:
-    return external_call["popen", FILE_ptr](command, type)
+) -> FilePtr:
+    return external_call["popen", FilePtr](command, type)
 
 
 @inline(.always)
-def pclose(stream: FILE_ptr) -> c_int:
+def pclose(stream: FilePtr) -> c_int:
     return external_call["pclose", c_int](stream)
 
 
 @inline(.always)
 def setvbuf(
-    stream: FILE_ptr,
+    stream: FilePtr,
     buffer: Optional[Pointer[c_char, MutUntrackedOrigin]],
     mode: c_int,
     size: c_size_t,
@@ -139,9 +140,7 @@ def posix_spawnp[
     pid: MutPointer[c_pid_t, _],
     file: CStringSpan[_],
     argv: Pointer[Optional[CStringSpan[argv_origin]], _],
-    envp: Optional[
-        Pointer[Optional[CStringSpan[ImmutAnyOrigin]], ImmutAnyOrigin]
-    ],
+    envp: Optional[Pointer[Optional[CStringSpan[ImmAnyOrigin]], ImmAnyOrigin]],
 ) -> c_int:
     """[`posix_spawn`](https://pubs.opengroup.org/onlinepubs/007904975/functions/posix_spawn.html)
     — function creates a new process (child process) from the specified process image.
@@ -166,7 +165,7 @@ def posix_spawnp[
 
 @inline(.always)
 def _get_environ() -> (
-    Optional[Pointer[Optional[CStringSpan[ImmutAnyOrigin]], ImmutAnyOrigin]]
+    Optional[Pointer[Optional[CStringSpan[ImmAnyOrigin]], ImmAnyOrigin]]
 ):
     """Returns the process environment pointer (POSIX `environ`).
 
@@ -175,7 +174,7 @@ def _get_environ() -> (
         suitable for passing as the `envp` argument to `posix_spawnp`.
     """
     comptime _EnvpType = Optional[
-        Pointer[Optional[CStringSpan[ImmutAnyOrigin]], ImmutAnyOrigin]
+        Pointer[Optional[CStringSpan[ImmAnyOrigin]], ImmAnyOrigin]
     ]
     comptime if CompilationTarget.is_macos():
         # _NSGetEnviron() from <crt_externs.h> returns char ***,
@@ -236,13 +235,13 @@ def vfork() -> c_int:
 
 
 struct SignalCodes:
-    comptime HUP = 1  # (hang up)
-    comptime INT = 2  # (interrupt)
-    comptime QUIT = 3  # (quit)
-    comptime ABRT = 6  # (abort)
-    comptime KILL = 9  # (non-catchable, non-ignorable kill)
-    comptime ALRM = 14  # (alarm clock)
-    comptime TERM = 15  # (software termination signal)
+    comptime hup = 1  # (hang up)
+    comptime int = 2  # (interrupt)
+    comptime quit = 3  # (quit)
+    comptime abrt = 6  # (abort)
+    comptime kill = 9  # (non-catchable, non-ignorable kill)
+    comptime alrm = 14  # (alarm clock)
+    comptime term = 15  # (software termination signal)
 
 
 @inline(.always)
@@ -317,7 +316,7 @@ struct FcntlFDFlags:
 
 
 @inline(.always)
-def fcntl[*types: Intable](fd: c_int, cmd: c_int, *args: *types) -> c_int:
+def fcntl[*Ts: Intable](fd: c_int, cmd: c_int, *args: *Ts) -> c_int:
     """[`fcntl()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fcntl.html)
     — file control.
     """
@@ -352,11 +351,11 @@ def dlclose(handle: Optional[MutPointer[NoneType, _]]) -> c_int:
 @inline(.always)
 def dlsym[
     # Default `dlsym` result is an OpaquePointer.
-    result_type: AnyType = NoneType
+    T: AnyType = NoneType
 ](
     handle: Optional[Pointer[NoneType, _]],
     name: ImmPointer[c_char, _],
-    out result: Optional[Pointer[result_type, MutUntrackedOrigin]],
+    out result: Optional[Pointer[T, MutUntrackedOrigin]],
 ):
     result = external_call["dlsym", type_of(result)](handle, name)
 
@@ -413,6 +412,34 @@ struct timespec(TrivialRegisterPassable, Writable):
 
     var tv_sec: time_t
     var tv_nsec: c_long
+
+
+comptime clockid_t = c_int
+"""C `clockid_t`: the ID of a clock."""
+
+comptime CLOCK_REALTIME: clockid_t = platform_map[
+    T=clockid_t, "CLOCK_REALTIME", linux=clockid_t(0)
+]()
+"""The wall-clock time, which jumps when the system time is set. Linux only."""
+comptime CLOCK_MONOTONIC: clockid_t = platform_map[
+    T=clockid_t, "CLOCK_MONOTONIC", linux=clockid_t(1)
+]()
+"""A clock that never jumps and stops while the system is suspended. Linux
+only."""
+comptime CLOCK_BOOTTIME: clockid_t = platform_map[
+    T=clockid_t, "CLOCK_BOOTTIME", linux=clockid_t(7)
+]()
+"""Like `CLOCK_MONOTONIC`, but it runs while the system is suspended. Linux
+only."""
+
+
+@fieldwise_init
+struct itimerspec(TrivialRegisterPassable, Writable):
+    """C `struct itimerspec`: a timer's interval and its next expiration.
+    Linux only."""
+
+    var it_interval: timespec
+    var it_value: timespec
 
 
 # ===-----------------------------------------------------------------------===#
@@ -494,3 +521,91 @@ def munmap(addr: MutPointer[NoneType, _], length: c_size_t) -> c_int:
     — unmap pages of memory.
     """
     return external_call["munmap", c_int](addr, length)
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/eventfd.h — event notification
+# ===-----------------------------------------------------------------------===#
+
+comptime EFD_SEMAPHORE: c_int = platform_map[
+    T=c_int, "EFD_SEMAPHORE", linux=c_int(0o1)
+]()
+"""Each read takes 1 from the counter, rather than all of it. Linux only."""
+comptime EFD_CLOEXEC: c_int = platform_map[
+    T=c_int, "EFD_CLOEXEC", linux=c_int(0o2000000)
+]()
+"""Set close-on-exec on the new descriptor. Linux only."""
+comptime EFD_NONBLOCK: c_int = platform_map[
+    T=c_int, "EFD_NONBLOCK", linux=c_int(0o4000)
+]()
+"""Make the new descriptor non-blocking. Linux only."""
+
+
+@inline(.always)
+def eventfd(initval: c_uint, flags: c_int) -> c_int:
+    """[`eventfd()`](https://man7.org/linux/man-pages/man2/eventfd.2.html)
+    — create a descriptor that holds a 64-bit counter. A write adds to the
+    counter, and a read returns it and resets it to 0. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "eventfd is Linux-only"
+    return external_call["eventfd", c_int](initval, flags)
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/timerfd.h — timer notification
+# ===-----------------------------------------------------------------------===#
+
+comptime TFD_CLOEXEC: c_int = platform_map[
+    T=c_int, "TFD_CLOEXEC", linux=c_int(0o2000000)
+]()
+"""Set close-on-exec on the new descriptor. Linux only."""
+comptime TFD_NONBLOCK: c_int = platform_map[
+    T=c_int, "TFD_NONBLOCK", linux=c_int(0o4000)
+]()
+"""Make the new descriptor non-blocking. Linux only."""
+
+comptime TFD_TIMER_ABSTIME: c_int = platform_map[
+    T=c_int, "TFD_TIMER_ABSTIME", linux=c_int(1 << 0)
+]()
+"""`it_value` is a time on the timer's clock, not a delay. Linux only."""
+comptime TFD_TIMER_CANCEL_ON_SET: c_int = platform_map[
+    T=c_int, "TFD_TIMER_CANCEL_ON_SET", linux=c_int(1 << 1)
+]()
+"""Fail reads of an absolute `CLOCK_REALTIME` timer with `ECANCELED` when the
+clock is set. Linux only."""
+
+
+@inline(.always)
+def timerfd_create(clockid: clockid_t, flags: c_int) -> c_int:
+    """[`timerfd_create()`](https://man7.org/linux/man-pages/man2/timerfd_create.2.html)
+    — create a timer that reports its expirations through a descriptor. A
+    read returns the number of expirations since the last read, as a
+    `UInt64`. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "timerfd is Linux-only"
+    return external_call["timerfd_create", c_int](clockid, flags)
+
+
+@inline(.always)
+def timerfd_settime(
+    fd: c_int,
+    flags: c_int,
+    new_value: ImmPointer[itimerspec, _],
+    old_value: Optional[MutPointer[itimerspec, _]],
+) -> c_int:
+    """[`timerfd_settime()`](https://man7.org/linux/man-pages/man2/timerfd_settime.2.html)
+    — arm a timer, or disarm it with an `it_value` of 0. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "timerfd is Linux-only"
+    return external_call["timerfd_settime", c_int](
+        fd, flags, new_value, old_value
+    )
+
+
+@inline(.always)
+def timerfd_gettime(fd: c_int, curr_value: MutPointer[itimerspec, _]) -> c_int:
+    """[`timerfd_gettime()`](https://man7.org/linux/man-pages/man2/timerfd_gettime.2.html)
+    — get the time left until a timer expires, and its interval. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "timerfd is Linux-only"
+    return external_call["timerfd_gettime", c_int](fd, curr_value)

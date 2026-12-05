@@ -295,14 +295,21 @@ device enumeration and context creation, needs no extra ceremony: every plugin
 supports it, and its exported symbols form a base table with the declared
 function prototypes. A shared conformance test suite runs against every plugin.
 
+`SDK/include/HAL/M_driver_hal_symbols.inc` lists every entry point, sorted into
+capability groups. Every plugin exports the whole `core` group. A plugin exports
+an optional group, such as peer access, completion flags or TMA descriptor
+encoding, in full or not at all, and loads either way. On the Mojo side each
+group is one `HALSymbolGroup` struct (`RawPluginBase` for `core`), and a test
+fails when a struct and its manifest group list different symbols.
+
 ### Plugin hooks
 
 Plugin hooks are compile-time Mojo implementations of behavior specific to a
-device or vendor behind a common API. Each backend declares a `HalPluginHooks`
+device or vendor behind a common API. Each backend declares a `MaxPluginHooks`
 struct (see
-[`hal/_plugin/_trait.mojo`](hal/_plugin/_trait.mojo)) with its
-execution configuration type and its extension set. Optional hooks left as
-`None` add no cost.
+[`_plugin/_trait.mojo`](../../_plugin/_trait.mojo)) with its
+execution configuration type, extension set, argument packer and launcher.
+Optional hooks left as `None` add no cost.
 
 Hooks overlap with standard library plugins: a vendor can use a hook point to
 override functions such as `exp()`, `tanh()`, or `abort()`, or to pick the
@@ -367,7 +374,9 @@ Extensions are also a path for prototyping and promotion. Features such as
 well onto a shared API today. As extensions, they can ship without forcing a
 shared API on backends that don't fit it, and a common tensor type can
 graduate into the HAL later if enough backends converge. Backends come up
-quickly this way, while the shared API stays stable.
+quickly this way, while the shared API stays stable. TMA descriptor encoding
+(`SupportsTensorMapV1`) and occupancy queries (`SupportsOccupancyV1`) are
+extensions for this reason, so a plugin without them exports neither.
 
 #### Example: graph capture (proposed)
 

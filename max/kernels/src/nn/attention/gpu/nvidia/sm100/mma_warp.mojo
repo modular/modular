@@ -13,7 +13,8 @@
 """MMA warp logic for FA4 (SM100 Flash Attention)."""
 
 from std.math import align_up, ceildiv
-from std.sys import size_of, get_defined_bool
+from std.sys import size_of, get_defined_bool, get_defined_int
+from std.time import sleep
 from max.gpu.compute.arch.mma_nvidia_sm100 import (
     MMASmemDescriptorPair,
     UMMAKind,
@@ -321,16 +322,20 @@ def fa4_mma[
     # from the OTHER stage's S columns (TMEM_P{wg}). Shared-KV path only (the
     # headline config); split-KV is rejected at compile time.
     comptime CrossP = crossp_effective and type_of(mbars).CrossP_enabled
+    comptime FA4_TEST_DELAY_LAST_PV1_NS = get_defined_int[
+        "FA4_TEST_DELAY_LAST_PV1_NS", 0
+    ]()
 
     # Called after consumer_s[*].wait(phase), which orders the vote write
     # (softmax) before this read. Peel writes no vote -> reads 0 -> never skips.
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def blasst_should_skip(wg: UInt32, phase: UInt32) {imm} -> Bool:
         return blasst_vote_unanimous(blasst_vote, wg, phase)
 
     @inline(.always)
     def _commit(
-        mbar: Pointer[address_space=.SHARED, ...],
+        mbar: Pointer[address_space=.shared, ...],
     ) {imm}:
         """Arrive at mbar: multicast for pair-CTA, local elect for single."""
         comptime if config.pair_cta:
@@ -549,6 +554,7 @@ def fa4_mma[
     # it last if anything is ever appended here.
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def _body_1q() {
         mut consumer_s1,
         mut o1_tmem,
@@ -1744,6 +1750,7 @@ def fa4_mma[
             _commit(pipeline_o1.producer_mbar())
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def _body_2q() {imm}:
         comptime if config.use_shared_kv:
             # ---- Shared KV mode ----
@@ -1975,6 +1982,12 @@ def fa4_mma[
                     rel_slot = (
                         0 if rel_slot == UInt32(last_stage) else rel_slot + 1
                     )
+
+                    # Test-only: stall the MMA warp before the last PV1 so the
+                    # softmax warps run ahead, as a descheduled MMA warp would.
+                    comptime if FA4_TEST_DELAY_LAST_PV1_NS > 0:
+                        if iter_count == 0:
+                            sleep(Float64(FA4_TEST_DELAY_LAST_PV1_NS) * 1e-9)
 
                     # PV1(n-1): P1(n-1) * V_{n-1} -> O1 (cross p1_tmem in S0
                     # window; JIT-protected -- softmax stored P1(n-1) after

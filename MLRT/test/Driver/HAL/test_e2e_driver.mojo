@@ -10,12 +10,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+from std.sys.info import CompilationTarget
 from std.os import getenv
 from max._driver import Driver, Context, copy
+from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.device import (
     Device,
-    DeviceSpec,
-    get_device_spec,
 )
 from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.plugin import MemoryHandle
@@ -26,8 +26,8 @@ from std.testing import assert_equal
 
 
 def vec_add(
-    a: Pointer[Float32, ImmutAnyOrigin],
-    b: Pointer[Float32, ImmutAnyOrigin],
+    a: Pointer[Float32, ImmAnyOrigin],
+    b: Pointer[Float32, ImmAnyOrigin],
     result: Pointer[Float32, MutAnyOrigin],
     n: Int,
 ):
@@ -38,8 +38,8 @@ def vec_add(
 
 
 def do_execute[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     # Compile the kernel and load it into the plugin.
     ref (bundle, info) = ctx.compile[type_of(vec_add), vec_add]()
     print("Compiled and loaded bundle")
@@ -164,8 +164,8 @@ def do_execute[
 
 
 def do_offset_copy_test[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     """Copies into the upper half of a buffer through an offset `BufferView`
     and reads the whole buffer back."""
     comptime n = 256
@@ -204,8 +204,8 @@ def do_offset_copy_test[
 
 
 def do_fill_test[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     """Fills a buffer with a repeated 32-bit pattern and reads it back."""
     comptime n = 256
     var pattern = 0xDEADBEEF
@@ -235,8 +235,8 @@ def do_fill_test[
 
 
 def do_pinned_copy_test[
-    device_spec: DeviceSpec,
-](mut ctx: Context[device_spec]) raises:
+    target: CompilationTarget,
+](mut ctx: Context[target]) raises:
     """Pinned host buffers ride host transports through the unified copy."""
     comptime n = 256
     var queue = ctx.create_queue()
@@ -287,14 +287,14 @@ def main() raises:
     print("Driver:", driver[].name())
     print("Devices:", driver[].device_count())
 
-    var device: ArcPointer[Device[get_device_spec[0]()]]
+    var device: Device[default_accelerator()]
     try:
         device = driver[].get_device[0]()
     except e:
         raise Error(e)
-    print("Device", device[].id, "OK")
+    print("Device", device[]._core[].id, "OK")
 
-    var ctx: ArcPointer[Context[get_device_spec[0]()]]
+    var ctx: Context[default_accelerator()]
     try:
         ctx = device[].get_context()
     except e:

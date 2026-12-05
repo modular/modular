@@ -94,11 +94,11 @@ from extensibility import (
 def generic_fused_qkv_matmul_kv_cache_bshd_paged[
     dtype: DType,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     output: TileTensor[mut=True, dtype, ...],
     ctx: DeviceContext,
 ) raises:
@@ -167,11 +167,11 @@ def _fused_qkv_matmul_kv_cache[
     cache_t: KVCacheT,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     output: TileTensor[mut=True, dtype, ...],
     context: DeviceContext,
 ) raises:
@@ -211,11 +211,11 @@ def _fused_qkv_matmul_kv_cache_impl[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     output: TileTensor[mut=True, dtype, ...],
     context: DeviceContext,
 ) raises:
@@ -318,8 +318,8 @@ def _matmul_common[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     context: DeviceContext,
 ) raises:
@@ -378,12 +378,12 @@ def generic_flash_attention_kv_cache_padded[
     local_window_size: Int = -1,
     num_heads: Int = -1,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     scale: Float32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ) raises:
@@ -438,18 +438,19 @@ def _flash_attention_dispatch[
     mask_str: StaticString,
     local_window_size: Int = -1,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_cache: collection_t,
     layer_idx: UInt32,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     scale: Float32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ) raises:
     var k = kv_cache.get_key_cache(Int(layer_idx))
     var v = kv_cache.get_value_cache(Int(layer_idx))
 
+    @__allow_legacy_any_origin_fields
     def _dispatch_flash_attention[
         mask_t: MHAMask
     ](mask: mask_t) raises {var k, var v, imm}:
@@ -879,7 +880,7 @@ def _fused_qk_rms_norm_rope_process_row[
     comptime smem_align = align_of[SIMD[accum_type, simd_width]]()
     var s_norm = stack_allocation[
         accum_type,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=smem_align,
     ](row_major[head_dim]())
     if idx < num_cols:
@@ -1930,7 +1931,7 @@ def nvfp4_kv_write_row[
         )
         var s_norm = stack_allocation[
             accum_type,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=align_of[SIMD[accum_type, simd_width]](),
         ](row_major[head_dim]())
         if active:
@@ -1941,7 +1942,7 @@ def nvfp4_kv_write_row[
         # so the roped row is staged again to hand every thread back the
         # contiguous slice it quantizes.
         var s_row = stack_allocation[
-            dtype, address_space=.SHARED, alignment=vec_align
+            dtype, address_space=.shared, alignment=vec_align
         ](row_major[head_dim]())
         if active:
             comptime if interleaved:
@@ -3149,7 +3150,11 @@ def rms_norm_kv_cache_ragged_paged[
 
     # Rank of ragged tensors of shape (total_seq_len, num_heads, head_dim).
     comptime rank = 3 if per_head_norm else 2
-    var k_cache = kv_collection.get_key_cache(Int(layer_idx))
+    # FIXME: RMSNorm reads and writes this cache in place, but origin tracking
+    # cannot express that each element is loaded before it is overwritten.
+    var k_cache = kv_collection.get_key_cache(
+        Int(layer_idx)
+    ).unsafe_origin_cast()
     var kv_params = k_cache.kv_params
     comptime rms_norm_cols = gamma.static_shape[0]
 
@@ -3288,7 +3293,11 @@ def rms_norm_value_cache_ragged_paged[
     ), "input_row_offsets must be rank 1"
 
     comptime rank = 3 if per_head_norm else 2
-    var v_cache = kv_collection.get_value_cache(Int(layer_idx))
+    # FIXME: RMSNorm reads and writes this cache in place, but origin tracking
+    # cannot express that each element is loaded before it is overwritten.
+    var v_cache = kv_collection.get_value_cache(
+        Int(layer_idx)
+    ).unsafe_origin_cast()
     var kv_params = v_cache.kv_params
     comptime rms_norm_cols = gamma.static_shape[0]
 
@@ -3471,21 +3480,21 @@ def generic_get_paged_cache[
 def generic_get_paged_cache[
     v_head_size: Int = -1,
 ](
-    blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
+    blocks: TileTensor[mut=True, address_space=.generic, ...],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_prompt_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_cache_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     out result: PagedKVCacheCollection[
         blocks.dtype,
@@ -3709,31 +3718,31 @@ def generic_get_paged_cache_with_scales[
 
 
 def generic_get_paged_cache_with_scales(
-    blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
+    blocks: TileTensor[mut=True, address_space=.generic, ...],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_prompt_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_cache_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
-    scales: TileTensor[mut=True, address_space=.GENERIC, ...],
+    scales: TileTensor[mut=True, address_space=.generic, ...],
     scales_page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     scales_lookup_table: TileTensor[
         mut=False,
         DType.uint32,
         origin=lookup_table.origin,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     out result: PagedKVCacheCollection[
@@ -3881,11 +3890,11 @@ def generic_get_paged_cache_with_scales(
 def paged_cache_rows[
     v_head_size: Int = -1,
 ](
-    blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
-    page_stride: TileTensor[DType.int64, address_space=.GENERIC, ...],
-    cache_lengths: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    split_args: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    blocks: TileTensor[mut=True, address_space=.generic, ...],
+    page_stride: TileTensor[DType.int64, address_space=.generic, ...],
+    cache_lengths: TileTensor[DType.uint32, address_space=.generic, ...],
+    lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
+    split_args: TileTensor[DType.uint32, address_space=.generic, ...],
     first_row: Int,
     num_rows: Int,
     max_lengths_slot: Int,
@@ -3899,8 +3908,8 @@ def paged_cache_rows[
         ),
         blocks.static_shape[3],
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutUntrackedOrigin,
     ],
 ):

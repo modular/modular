@@ -429,6 +429,9 @@ private:
                        unsigned Abbrev);
   void writeDILayerLocList(const DILayerLocList *N,
                            SmallVectorImpl<uint64_t> &Record, unsigned Abbrev);
+  void writeMDFunctionLocalContext(const MDFunctionLocalContext *N,
+                                   SmallVectorImpl<uint64_t> &Record,
+                                   unsigned Abbrev);
   void writeDIImportedEntity(const DIImportedEntity *N,
                              SmallVectorImpl<uint64_t> &Record,
                              unsigned Abbrev);
@@ -1028,9 +1031,6 @@ static uint64_t getAttrKindEncoding(Attribute::AttrKind Kind) {
     llvm_unreachable("Can not encode end-attribute kinds marker.");
   case Attribute::None:
     llvm_unreachable("Can not encode none-attribute.");
-  case Attribute::EmptyKey:
-  case Attribute::TombstoneKey:
-    llvm_unreachable("Trying to encode EmptyKey/TombstoneKey");
   default:
     return M::KGEN::LLVM::UNSUPPORTED_ATTR_KIND_ENCODING;
   }
@@ -2564,6 +2564,14 @@ void ModuleBitcodeWriter::writeDILayerLocList(const DILayerLocList *,
                                               SmallVectorImpl<uint64_t> &,
                                               unsigned) {
   llvm_unreachable("DILayerLocList cannot be encoded in this bitcode version");
+}
+
+// Function-local metadata (FLMD) postdates this bitcode format, whose readers
+// have no record for it. Mojo debug info never builds it.
+void ModuleBitcodeWriter::writeMDFunctionLocalContext(
+    const MDFunctionLocalContext *, SmallVectorImpl<uint64_t> &, unsigned) {
+  llvm_unreachable(
+      "MDFunctionLocalContext cannot be encoded in this bitcode version");
 }
 
 void ModuleBitcodeWriter::writeDIImportedEntity(

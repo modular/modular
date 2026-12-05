@@ -1,9 +1,9 @@
 """An internal Mojo toolchain to point to our local tools."""
 
-load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@cfg_workaround.bzl", "CFG_WORKAROUND")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_mojo//mojo:providers.bzl", "MojoInfo", "MojoToolchainInfo")
+load("@rules_mojo//mojo/private:utils.bzl", "parse_env")  # buildifier: disable=bzl-visibility
 
 MojoBuildEnvInfo = provider(
     doc = "Extra environment variables to merge into Mojo build-tool action envs.",
@@ -13,10 +13,15 @@ MojoBuildEnvInfo = provider(
 )
 
 def _mojo_toolchain_impl(ctx):
-    tool_files = []
-    for dep in [ctx.attr.lld, ctx.attr.mojo]:
-        tool_files.append(dep[DefaultInfo].default_runfiles.files)
-        tool_files.append(dep[DefaultInfo].files)
+    precompile_files = []
+    for dep in ctx.attr.precompile_tools + [ctx.attr.mojo]:
+        precompile_files.append(dep[DefaultInfo].default_runfiles.files)
+        precompile_files.append(dep[DefaultInfo].files)
+
+    build_files = []
+    for dep in ctx.attr.build_tools + [ctx.attr.lld]:
+        build_files.append(dep[DefaultInfo].default_runfiles.files)
+        build_files.append(dep[DefaultInfo].files)
 
     copts = []
     gpu_toolchain = ctx.toolchains["@rules_mojo//:gpu_toolchain_type"]
@@ -29,12 +34,6 @@ def _mojo_toolchain_impl(ctx):
         if min_os:
             copts.append("--target-triple=arm64-apple-macosx{}".format(min_os))
 
-    hal_device_context = ctx.attr._hal_device_context[BuildSettingInfo].value
-    if hal_device_context:
-        # Mojo code reads this define when a compile elaborates it, so every
-        # Mojo compile needs it, not only the compile of the `max` package.
-        copts.extend(["-D", "HAL_DEVICE_CONTEXT"])
-
     copts_toolchain = ctx.toolchains["@rules_mojo//:copts_toolchain_type"]
     if copts_toolchain:
         copts.extend(copts_toolchain.copts_toolchain_info.copts)
@@ -42,14 +41,18 @@ def _mojo_toolchain_impl(ctx):
     else:
         precompile_copts = []
 
+    precompile_targets = ctx.attr.precompile_tools + [ctx.attr.mojo]
+    build_targets = ctx.attr.build_tools + [ctx.attr.lld] + precompile_targets
+
     # Expose compiler plugin env for build actions.  Rules that invoke the Mojo
     # compiler (kgen.bzl, and rules_mojo via patch) merge this into their action
     # env so that MODULAR_COMPILER_PLUGINS is set automatically when the plugin
     # is present, without requiring a hardcoded --action_env in local.bazelrc.
-    build_env = {}
+    build_env = ctx.attr.precompile_env | ctx.attr.build_env
     if ctx.file.compiler_plugin:
         build_env["MODULAR_COMPILER_PLUGINS"] = ctx.file.compiler_plugin.path
-        tool_files.append(depset([ctx.file.compiler_plugin]))
+        build_files.append(depset([ctx.file.compiler_plugin]))
+        build_targets.append(ctx.attr.compiler_plugin)
 
     # Let a plugin contribute extra build-action env (e.g. a plugin-specific SDK
     # lib path) so it reaches only mojo build actions, not a global --action_env
@@ -60,12 +63,12 @@ def _mojo_toolchain_impl(ctx):
     # Expose driver plugins for test runtime.  The runtime_env and
     # extra_runfiles fields are merged by rules_mojo into RunEnvironmentInfo
     # so tests find the plugins without a hardcoded --test_env in local.bazelrc.
-    runtime_env = {}
+    runtime_env = dict(ctx.attr.runtime_env)
     extra_runfiles = []
     entries = []
     for target, plugin_name in ctx.attr.driver_plugins.items():
         plugin = target[DefaultInfo].files.to_list()[0]
-        entries.append((plugin_name + "@" if plugin_name else "") + plugin.short_path)
+        entries.append((plugin_name + "@" if plugin_name else "") + "$(location " + str(target.label) + ")")
         extra_runfiles.append(plugin)
 
         # The plugin's shared library deps, which its RPATH finds in runfiles.
@@ -76,22 +79,57 @@ def _mojo_toolchain_impl(ctx):
     return [
         platform_common.ToolchainInfo(
             mojo_toolchain_info = MojoToolchainInfo(
-                all_tools = tool_files,
-                copts = copts,
+                copts = precompile_copts + copts,
+                build_env = build_env,
+                preprocessed_build_env = parse_env(ctx, build_env, build_targets),
+                build_tools = precompile_files + build_files,
                 precompile_copts = precompile_copts,
+                precompile_env = ctx.attr.precompile_env,
+                preprocessed_precompile_env = parse_env(ctx, ctx.attr.precompile_env, precompile_targets),
+                precompile_tools = precompile_files,
                 lld = ctx.executable.lld,
                 mojo = ctx.executable.mojo,
                 implicit_deps = ctx.attr.implicit_deps,
+                runtime_env = runtime_env,
+                preprocessed_runtime_env = parse_env(ctx, runtime_env, ctx.attr.driver_plugins.keys()),
+                extra_runfiles = extra_runfiles + ctx.files.extra_runfiles,
             ),
-            build_env = build_env,
-            runtime_env = runtime_env,
-            extra_runfiles = extra_runfiles,
         ),
     ]
 
 mojo_toolchain = rule(
     implementation = _mojo_toolchain_impl,
     attrs = {
+        "copts": attr.string_list(
+            mandatory = False,
+            doc = "Additional compiler options to pass to the Mojo compiler. Additive on precompile_copts.",
+        ),
+        "build_env": attr.string_dict(
+            mandatory = False,
+            doc = "Dict of environment variables to set during compilation. Additive on precompile_env.",
+        ),
+        "build_tools": attr.label_list(
+            providers = [DefaultInfo],
+            allow_files = True,
+            mandatory = False,
+            cfg = CFG_WORKAROUND,  # NOTE: This differs from the rules_mojo toolchain
+            doc = "Additional tools to make available to Mojo compile actions. Additive on precompile_tools.",
+        ),
+        "precompile_copts": attr.string_list(
+            mandatory = False,
+            doc = "Additional compiler options to pass to the Mojo compiler when running 'mojo precompile'.",
+        ),
+        "precompile_env": attr.string_dict(
+            mandatory = False,
+            doc = "Dict of environment variables to set during precompilation.",
+        ),
+        "precompile_tools": attr.label_list(
+            providers = [DefaultInfo],
+            allow_files = True,
+            mandatory = False,
+            cfg = CFG_WORKAROUND,  # NOTE: This differs from the rules_mojo toolchain
+            doc = "Additional tools to make available to Mojo precompile actions.",
+        ),
         "lld": attr.label(
             allow_files = True,
             mandatory = True,
@@ -111,17 +149,31 @@ mojo_toolchain = rule(
             cfg = "target",
             doc = "Implicit dependencies that every target should depend on, providing either CcInfo, or MojoInfo.",
         ),
+        "runtime_env": attr.string_dict(
+            mandatory = False,
+            doc = "Dict of environment variables to set on compiled Mojo programs at runtime.",
+        ),
+        "extra_runfiles": attr.label_list(
+            providers = [DefaultInfo],
+            allow_files = True,
+            mandatory = False,
+            cfg = "target",
+            doc = "Additional files to make available to compiled Mojo programs at runtime.",
+        ),
+        # TODO: Plumb through as `build_env` and `build_tools`
         "compiler_plugin": attr.label(
             mandatory = False,
             allow_single_file = True,
             cfg = CFG_WORKAROUND,
             doc = "Optional compiler plugin (.so) to set via MODULAR_COMPILER_PLUGINS in build actions.",
         ),
+        # TODO: Plumb through as `runtime_env` and `extra_runfiles`
         "driver_plugins": attr.label_keyed_string_dict(
             allow_files = True,
             cfg = "target",
             doc = "Optional driver plugins (.so) to set via MODULAR_DRIVER_PLUGINS at test runtime, each mapped to an optional name to register it under.",
         ),
+        # TODO: Unify with `build_env`
         "extra_build_env": attr.label(
             mandatory = False,
             providers = [MojoBuildEnvInfo],
@@ -130,9 +182,6 @@ mojo_toolchain = rule(
         ),
         "_macos_constraint": attr.label(
             default = Label("@platforms//os:macos"),
-        ),
-        "_hal_device_context": attr.label(
-            default = Label("//:hal_device_context"),
         ),
     },
     toolchains = [

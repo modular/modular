@@ -11,23 +11,29 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
 from std.ffi import _DLHandle
+from std.memory import MutOpaquePointer
 
+from ..buffer import Buffer
 from ..plugin import RawDriver
 from ..plugins import (
     ContextHandle,
     DeviceHandle,
     FlagHandle,
+    FunctionHandle,
     HALPluginConstructable,
 )
-from ..status import STATUS_UNKNOWN_SYMBOL, HALError
+from ..status import STATUS_INVALID_ARG, STATUS_UNKNOWN_SYMBOL, HALError
 from .completion_flag import (
     CompletionFlagAddressV1,
     CompletionFlagResetV1,
     CompletionFlagV1,
     FlagConditionSet,
 )
+from .occupancy import OccupancyV1
+from .tensor_map import TensorMapV1
 
 
 trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
@@ -35,7 +41,7 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
 
     Each backend provides a struct conforming to this trait to expose its
     surface of HAL extension functions. A plugin advertises its extension set
-    via the `comptime extensions` member on `HalPluginHooks`, and each
+    via the `comptime extensions` member on `MaxPluginHooks`, and each
     `Device` holds one behind its `extensions()` accessor.
 
     A capability is a `Supports<Name>V<N>` trait; the vendor set holds its
@@ -96,7 +102,7 @@ trait SupportsPeerAccessV1(Deinitable, Movable):
         device: Pointer[DeviceHandle.T, device_origin],
         peer: Pointer[DeviceHandle.T, peer_origin],
     ) raises HALError -> Bool:
-        if case .Some(group) = self.peer_group():
+        if case .some(group) = self.peer_group():
             return group.can_access_peer(
                 driver,
                 rebind[DeviceHandle](device),
@@ -112,7 +118,7 @@ trait SupportsPeerAccessV1(Deinitable, Movable):
         context: Pointer[ContextHandle.T, context_origin],
         peer: Pointer[ContextHandle.T, peer_origin],
     ) raises HALError:
-        if case .Some(group) = self.peer_group():
+        if case .some(group) = self.peer_group():
             group.enable_peer_access(
                 driver,
                 rebind[ContextHandle](context),
@@ -125,6 +131,95 @@ trait SupportsPeerAccessV1(Deinitable, Movable):
             )
 
 
+trait SupportsHostPointerV1(Deinitable, Movable):
+    """Capability: the host may map some of this backend's memory.
+
+    A host pointer to host-reachable memory is legitimate, as `vkMapMemory`
+    is; a host-side device address is not, because kernels get memory through
+    the plugin's argument encoding.
+
+    A backend that can never map memory does not conform, which compiles
+    host access out. Reachability is per allocation, from the plugin's
+    `"host_reachable"` memory property.
+
+    Take the extension set from the device or context, not from the buffer:
+    `buf.extensions()` borrows `buf`, which then cannot be mapped mutably.
+
+    ```mojo
+    comptime Ext = type_of(device.extensions())
+    comptime if conforms_to(Ext, SupportsHostPointerV1):
+        ref ext = device.extensions()
+        if ext.host_reachable(buf):
+            var hp = ext.unsafe_host_ptr(buf)
+    ```
+    """
+
+    def host_reachable[
+        target: CompilationTarget, //
+    ](self, buffer: Buffer[target]) raises HALError -> Bool:
+        """Reports whether the host may dereference `buffer`'s memory.
+
+        Parameters:
+            target: The device the buffer lives on.
+
+        Args:
+            buffer: The allocation to ask about.
+
+        Returns:
+            True if `unsafe_host_ptr` can map `buffer`. False for an empty
+            buffer.
+
+        Raises:
+            If the plugin fails to answer for this allocation.
+        """
+        # An empty allocation has a null handle, which plugins may not accept.
+        if buffer._core.byte_size == 0:
+            return False
+        return (
+            buffer._context[]
+            .raw_driver()[]
+            .get_memory_property["host_reachable", Bool](buffer._core._handle)
+        )
+
+    def unsafe_host_ptr[
+        target: CompilationTarget, mut: Bool, //, origin: Origin[mut=mut]
+    ](self, ref[origin] buffer: Buffer[target]) raises HALError -> Pointer[
+        UInt8, origin
+    ]:
+        """Returns a host pointer to `buffer`'s memory.
+
+        This maps host-reachable memory; it is not the buffer's device
+        address. Reads are valid only after the device work that wrote the
+        buffer completes, and host writes must not race device work on the
+        same memory. Mappings of device memory may be write-combined, so use
+        a queue copy for bulk transfers.
+
+        Parameters:
+            target: The device the buffer lives on.
+            mut: Whether the borrow of `buffer` is mutable.
+            origin: The origin of the borrow of `buffer`.
+
+        Args:
+            buffer: The allocation to map.
+
+        Returns:
+            A host pointer to the first byte of `buffer`.
+
+        Raises:
+            If `host_reachable(buffer)` is False, or the plugin fails to map
+            the memory.
+        """
+        if not self.host_reachable(buffer):
+            raise HALError(
+                STATUS_INVALID_ARG,
+                message=(
+                    "the host cannot reach this memory; copy it with a queue"
+                    " transfer instead"
+                ),
+            )
+        return buffer._context[].memory_get_host_address[origin](buffer)
+
+
 trait PeerAccessV1(TrivialRegisterPassable):
     # Status messages are driver-scoped, hence the `RawDriver` argument.
     def can_access_peer(
@@ -134,6 +229,72 @@ trait PeerAccessV1(TrivialRegisterPassable):
 
     def enable_peer_access(
         self, driver: RawDriver, context: ContextHandle, peer: ContextHandle
+    ) raises HALError:
+        ...
+
+
+trait SupportsTraceCaptureV1(Deinitable, Movable):
+    """Capability: vendor GPU trace capture (`M_driver_trace_capture.h`).
+
+    The trace format is the vendor's: Metal writes a `.gputrace` document,
+    and a CUDA plugin could map the pair to `cuProfilerStart` and
+    `cuProfilerStop`.
+
+    Vendors set `TraceCaptureGroup` and implement only `trace_capture_group()`,
+    as `MetalHALExtensions` does. It is None for a plugin without the group,
+    in which case starting or stopping a capture raises `STATUS_UNKNOWN_SYMBOL`.
+    """
+
+    comptime TraceCaptureGroup: TraceCaptureV1
+
+    def trace_capture_group(self) -> OptionalReg[Self.TraceCaptureGroup]:
+        """Returns the loaded capture symbols, or None when the plugin has
+        none."""
+        ...
+
+    def supports_trace_capture(self) -> Bool:
+        return Bool(self.trace_capture_group())
+
+    def start_trace_capture[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        var path: String,
+    ) raises HALError:
+        if case .some(group) = self.trace_capture_group():
+            group.start_capture(driver, rebind[ContextHandle](context), path^)
+        else:
+            raise HALError(
+                STATUS_UNKNOWN_SYMBOL,
+                message="plugin does not export trace capture",
+            )
+
+    def stop_trace_capture[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+    ) raises HALError:
+        if case .some(group) = self.trace_capture_group():
+            group.stop_capture(driver, rebind[ContextHandle](context))
+        else:
+            raise HALError(
+                STATUS_UNKNOWN_SYMBOL,
+                message="plugin does not export trace capture",
+            )
+
+
+trait TraceCaptureV1(TrivialRegisterPassable):
+    def start_capture(
+        self, driver: RawDriver, context: ContextHandle, var path: String
+    ) raises HALError:
+        ...
+
+    def stop_capture(
+        self, driver: RawDriver, context: ContextHandle
     ) raises HALError:
         ...
 
@@ -191,7 +352,7 @@ trait SupportsCompletionFlagV1(Deinitable, Movable):
 def _flag_group[
     Ext: SupportsCompletionFlagV1
 ](ext: Ext) raises HALError -> Ext.FlagGroup:
-    if case .Some(group) = ext.completion_flag():
+    if case .some(group) = ext.completion_flag():
         return group
     raise HALError(
         STATUS_UNKNOWN_SYMBOL, message="plugin does not export completion flags"
@@ -218,8 +379,149 @@ trait SupportsCompletionFlagAddressV1(SupportsCompletionFlagV1):
         ...
 
 
+trait SupportsTensorMapV1(Deinitable, Movable):
+    """Capability: Tensor Memory Accelerator descriptors (`M_driver_tma.h`).
+
+    Vendors set `TensorMapGroup` and implement only `tensor_map()`, as
+    `CUDAHALExtensions` does. It is None for plugins without a TMA engine,
+    such as `CPUPlugin.so` in a CUDA build.
+    """
+
+    comptime TensorMapGroup: TensorMapV1
+
+    def tensor_map(self) -> OptionalReg[Self.TensorMapGroup]:
+        """Returns the loaded encoders, or None when the plugin has none."""
+        ...
+
+    def encode_tensor_map_tiled[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        tensor_map: MutOpaquePointer[_],
+        data_type: Int32,
+        rank: Int32,
+        global_device_address: UInt64,
+        global_dim: Pointer[mut=False, UInt64, _],
+        global_strides: Pointer[mut=False, UInt64, _],
+        box_dim: Pointer[mut=False, UInt32, _],
+        element_strides: Pointer[mut=False, UInt32, _],
+        interleave: Int32,
+        swizzle: Int32,
+        l2_promotion: Int32,
+        oob_fill: Int32,
+    ) raises HALError:
+        _tensor_map_group(self).encode_tiled(
+            driver,
+            rebind[ContextHandle](context),
+            tensor_map,
+            data_type,
+            rank,
+            global_device_address,
+            global_dim,
+            global_strides,
+            box_dim,
+            element_strides,
+            interleave,
+            swizzle,
+            l2_promotion,
+            oob_fill,
+        )
+
+    def encode_tensor_map_im2col[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        tensor_map: MutOpaquePointer[_],
+        data_type: Int32,
+        rank: Int32,
+        global_device_address: UInt64,
+        global_dim: Pointer[mut=False, UInt64, _],
+        global_strides: Pointer[mut=False, UInt64, _],
+        pixel_box_lower_corner: Pointer[mut=False, Int32, _],
+        pixel_box_upper_corner: Pointer[mut=False, Int32, _],
+        channels_per_pixel: Int32,
+        pixels_per_column: Int32,
+        element_strides: Pointer[mut=False, UInt32, _],
+        interleave: Int32,
+        swizzle: Int32,
+        l2_promotion: Int32,
+        oob_fill: Int32,
+    ) raises HALError:
+        _tensor_map_group(self).encode_im2col(
+            driver,
+            rebind[ContextHandle](context),
+            tensor_map,
+            data_type,
+            rank,
+            global_device_address,
+            global_dim,
+            global_strides,
+            pixel_box_lower_corner,
+            pixel_box_upper_corner,
+            channels_per_pixel,
+            pixels_per_column,
+            element_strides,
+            interleave,
+            swizzle,
+            l2_promotion,
+            oob_fill,
+        )
+
+
+def _tensor_map_group[
+    Ext: SupportsTensorMapV1
+](ext: Ext) raises HALError -> Ext.TensorMapGroup:
+    if case .some(group) = ext.tensor_map():
+        return group
+    raise HALError(
+        STATUS_UNKNOWN_SYMBOL, message="plugin does not export tensor maps"
+    )
+
+
+trait SupportsOccupancyV1(Deinitable, Movable):
+    """Capability: per-multiprocessor occupancy queries (CUDA, HIP).
+
+    Vendors set `OccupancyGroup` and implement only `occupancy()`. It is None
+    for plugins without the query, such as `CPUPlugin.so` in a CUDA build.
+    """
+
+    comptime OccupancyGroup: OccupancyV1
+
+    def occupancy(self) -> OptionalReg[Self.OccupancyGroup]:
+        """Returns the loaded occupancy symbol, or None when the plugin has
+        none."""
+        ...
+
+    def occupancy_max_active_blocks[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        function: FunctionHandle,
+        block_size: Int32,
+        dynamic_shared_memory_bytes: UInt64,
+    ) raises HALError -> Int32:
+        if case .some(group) = self.occupancy():
+            return group.max_active_blocks(
+                driver,
+                rebind[ContextHandle](context),
+                function,
+                block_size,
+                dynamic_shared_memory_bytes,
+            )
+        raise HALError(
+            STATUS_UNKNOWN_SYMBOL,
+            message="plugin does not export occupancy queries",
+        )
+
+
 struct DefaultHALExtensions(HALExtensions):
-    """`HALExtensions` implementation used when no plugin is active."""
+    """`HALExtensions` implementation for targets no plugin claims."""
 
     def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
         pass

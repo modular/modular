@@ -661,15 +661,15 @@ def _online_softmax_scratch_kernel[
     comptime frag_cols = 2 if WARP_SIZE == 32 else 1
     comptime frag_size = frag_rows * frag_cols
     comptime rows = (WARP_SIZE // 4) * frag_rows
-    var scores = stack_allocation[dtype=.float32, address_space=.LOCAL](
+    var scores = stack_allocation[dtype=.float32, address_space=.local](
         row_major[1, frag_size]()
     )
-    var accum = stack_allocation[dtype=.float32, address_space=.LOCAL](
+    var accum = stack_allocation[dtype=.float32, address_space=.local](
         row_major[1, frag_size]()
     )
     var rowmax = stack_allocation[dtype=.float32](row_major[1, frag_rows]())
     var rowsum = stack_allocation[dtype=.float32](row_major[1, frag_rows]())
-    var scratch = stack_allocation[dtype=.float32, address_space=.SHARED](
+    var scratch = stack_allocation[dtype=.float32, address_space=.shared](
         row_major[4, rows]()
     )
     comptime for row in range(frag_rows):

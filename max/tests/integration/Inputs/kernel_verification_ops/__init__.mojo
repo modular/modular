@@ -26,7 +26,6 @@ from extensibility import (
     TileTensorable,
 )
 from layout import Coord
-from std.utils.index import IndexList
 
 
 @extensibility.register("my_add")
@@ -57,7 +56,7 @@ struct MyAdd:
 def my_add_shape(
     x: Some[Tensor],
     y: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     raise "NotImplemented"
 
 
@@ -180,7 +179,7 @@ struct OpWidthDeviceContext:
 @extensibility.register_shape_function("op_with_device_context")
 def op_with_device_context_shape(
     x: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     raise "NotImplemented"
 
 
@@ -208,7 +207,7 @@ struct OpWithMultipleOutputs:
 @extensibility.register_shape_function("op_with_multiple_outputs")
 def op_with_multiple_outputs_shape(
     x: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     raise "NotImplemented"
 
 
@@ -220,45 +219,6 @@ struct OpWithoutOutputs:
     ):
         comptime assert conforms_to(type_of(x), TileTensorable)
         print(x.to_tile_tensor().as_imm().load[width=1](Coord(0)))
-
-
-struct MyIntMemory(Movable):
-    var val: Int
-
-    def __init__(out self, val: Int):
-        self.val = val
-
-    def __deinit__(deinit self):
-        print("MyInt ")
-
-
-@extensibility.register("make_my_int_memory")
-struct MakeMyIntMemory:
-    @staticmethod
-    def execute(x: Some[Input & Tensor]) -> MyIntMemory:
-        comptime assert conforms_to(type_of(x), TileTensorable)
-        comptime assert type_of(x).dtype == .int32
-        comptime assert type_of(x).rank == 1
-        return MyIntMemory(
-            Int(x.to_tile_tensor[.int32]().as_imm().load[width=1](Coord(0)))
-        )
-
-
-@fieldwise_init
-struct MyIntReg(TrivialRegisterPassable):
-    var val: Int
-
-
-@extensibility.register("make_my_int_reg")
-struct MakeMyIntReg:
-    @staticmethod
-    def execute(x: Some[Input & Tensor]) -> MyIntReg:
-        comptime assert conforms_to(type_of(x), TileTensorable)
-        comptime assert type_of(x).dtype == .int32
-        comptime assert type_of(x).rank == 1
-        return MyIntReg(
-            Int(x.to_tile_tensor[.int32]().as_imm().load[width=1](Coord(0)))
-        )
 
 
 @extensibility.register("variadic_input_to_output")
@@ -359,7 +319,7 @@ struct BinaryKernelWithRaises:
 def binary_kernel_with_raises_shape(
     x: Some[Tensor],
     y: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     raise "NotImplemented"
 
 
@@ -605,7 +565,7 @@ struct FillFromHostScalar:
             ptr[unsafe_offset=tid] = value
 
         comptime block_dim = 256
-        ctx.enqueue_function(
+        ctx.enqueue_closure(
             fill_kernel,
             grid_dim=ceildiv(length, block_dim),
             block_dim=block_dim,

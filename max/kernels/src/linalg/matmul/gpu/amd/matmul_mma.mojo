@@ -24,6 +24,8 @@ Data-movement primitives (TileLoaderLDS, _load_from_lds, load_lds_fragment)
 live in structured_kernels.amd_tile_io.
 """
 
+from std.sys import size_of
+
 from max.gpu.compute.mma import mma as gpu_mma
 from max.gpu import lane_id, WARP_SIZE
 from layout import TensorLayout, TileTensor
@@ -32,6 +34,7 @@ from layout.tensor_core import num_matrix_reg
 from layout.layout import row_major, col_major
 from layout.tile_tensor import stack_allocation
 from structured_kernels.amd_tile_io import SMemTile, load_lds_fragment
+from structured_kernels.amd_tile_io_conv import load_rscf_b_fragments
 
 
 # ===----------------------------------------------------------------------=== #
@@ -108,30 +111,30 @@ struct QuadrantMmaOp[
         Self.in_type,
         type_of(Self._a_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _b_reg: TileTensor[
         Self.in_type,
         type_of(Self._b_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _c_reg: TileTensor[
         Self.out_type,
         type_of(Self._c_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @inline(.always)
     def __init__(out self):
-        self._a_reg = stack_allocation[Self.in_type, address_space=.LOCAL](
+        self._a_reg = stack_allocation[Self.in_type, address_space=.local](
             Self._a_reg_layout
         )
-        self._b_reg = stack_allocation[Self.in_type, address_space=.LOCAL](
+        self._b_reg = stack_allocation[Self.in_type, address_space=.local](
             Self._b_reg_layout
         )
-        self._c_reg = stack_allocation[Self.out_type, address_space=.LOCAL](
+        self._c_reg = stack_allocation[Self.out_type, address_space=.local](
             Self._c_reg_layout
         )
         comptime for m in range(Self.num_m_mmas):
@@ -188,6 +191,41 @@ struct QuadrantMmaOp[
         load_lds_fragment[Self.MMA_K, Self.swizzle](smem_tile, reg_quad)
 
     @inline(.always)
+    def load_b_quadrant_rscf[
+        which: Int, tile_n: Int
+    ](
+        self,
+        smem: Pointer[Scalar[Self.in_type], address_space=.shared, ...],
+        pair0: Int,
+    ):
+        """Load B quadrant `which` from a K-major `[BK][tile_n]` LDS sub-tile.
+
+        The transposing counterpart of `load_b_quadrant` for a filter that was
+        DMA'd as stored (RSCF, `N` contiguous) rather than repacked to FRSC.
+        Fills the same register fragments, so `mma_quadrant` is unchanged.
+
+        Parameters:
+            which: Quadrant index selecting which half of the B register
+                tile to fill.
+            tile_n: Row length of the LDS sub-tile in elements.
+
+        Args:
+            smem: Start of the LDS sub-tile for this quadrant.
+            pair0: Index of the first 32-byte (16 element) column pair this
+                warp reads.
+        """
+        comptime assert (
+            Self.MMA_N == 16
+            and Self.MMA_K == 32
+            and size_of[Self.in_type]() == 2
+        ), "RSCF B fragments are built for 16x16x32 16-bit MFMA"
+        comptime reg_cols = Self.num_k_mmas * Self._mma_frag_width
+        var reg_quad = self._b_reg.tile[Self.quad_n, reg_cols](which, 0)
+        load_rscf_b_fragments[tile_n, Self.num_k_mmas, Self.quad_n](
+            smem, reg_quad, pair0
+        )
+
+    @inline(.always)
     def mma_quadrant[which_a: Int, which_b: Int](self):
         """Execute MMA for quadrant (which_a, which_b) via TiledMma.
 
@@ -219,7 +257,7 @@ struct QuadrantMmaOp[
         Self.out_type,
         type_of(Self._c_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]:
         """Return the accumulator register tile."""
         return self._c_reg
@@ -262,10 +300,10 @@ struct TiledMma[
         b_layout: TensorLayout,
         c_layout: TensorLayout,
     ](
-        a_reg: TileTensor[Self.in_type, a_layout, _, address_space=.LOCAL],
-        b_reg: TileTensor[Self.in_type, b_layout, _, address_space=.LOCAL],
+        a_reg: TileTensor[Self.in_type, a_layout, _, address_space=.local],
+        b_reg: TileTensor[Self.in_type, b_layout, _, address_space=.local],
         c_reg: TileTensor[
-            Self.out_type, c_layout, MutUntrackedOrigin, address_space=.LOCAL
+            Self.out_type, c_layout, MutUntrackedOrigin, address_space=.local
         ],
     ):
         """Execute group_size MMA operations across the K dimension.
@@ -375,30 +413,30 @@ struct MmaOp[
         Self.in_type,
         type_of(Self._a_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _b_reg: TileTensor[
         Self.in_type,
         type_of(Self._b_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _c_reg: TileTensor[
         Self.out_type,
         type_of(Self._c_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @inline(.always)
     def __init__(out self):
-        self._a_reg = stack_allocation[Self.in_type, address_space=.LOCAL](
+        self._a_reg = stack_allocation[Self.in_type, address_space=.local](
             Self._a_reg_layout
         )
-        self._b_reg = stack_allocation[Self.in_type, address_space=.LOCAL](
+        self._b_reg = stack_allocation[Self.in_type, address_space=.local](
             Self._b_reg_layout
         )
-        self._c_reg = stack_allocation[Self.out_type, address_space=.LOCAL](
+        self._c_reg = stack_allocation[Self.out_type, address_space=.local](
             Self._c_reg_layout
         )
         comptime for m in range(Self.num_m_mmas):

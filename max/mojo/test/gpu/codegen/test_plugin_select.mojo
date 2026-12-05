@@ -74,7 +74,7 @@ struct PayloadStdPlugin(StdPlugin):
 
 
 struct PayloadStdPluginHooks(PluginHooks):
-    comptime device_kind = TargetDeviceKind.gpu
+    comptime device_kind = TargetDeviceKind.gpu()
 
 
 # Named only by its triple, as `--target-triple` builds it: no
@@ -190,18 +190,18 @@ def test_builtin_targets_carry_their_plugin() raises:
     comptime apple = get_gpu_target["apple-m4"]()
     # The plugin comes from the payload, not from a registry entry.
     comptime assert (
-        nvidia._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
+        nvidia._first_conforming_plugin[MaxPlugin, Default=DefaultMaxPlugin]
         == CudaMaxPlugin
     )
     comptime assert (
-        amd._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
+        amd._first_conforming_plugin[MaxPlugin, Default=DefaultMaxPlugin]
         == HipMaxPlugin
     )
     comptime assert (
-        apple._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
+        apple._first_conforming_plugin[MaxPlugin, Default=DefaultMaxPlugin]
         == MetalMaxPlugin
     )
-    comptime assert MaxPluginForTarget[nvidia] == CudaMaxPluginHooks
+    comptime assert MaxPluginForTarget[nvidia] == CudaMaxPluginHooks[nvidia]
     comptime assert MaxPluginForTarget[amd] == HipMaxPluginHooks[amd]
     comptime assert MaxPluginForTarget[apple] == MetalMaxPluginHooks
     var llvm = _compile_barrier_kernel[nvidia]()
@@ -231,7 +231,9 @@ def test_unlisted_stdlib_plugin_gets_default() raises:
 
 
 def test_bare_triple_follows_vendor() raises:
-    comptime assert MaxPluginForTarget[_bare_target] == CudaMaxPluginHooks
+    comptime assert (
+        MaxPluginForTarget[_bare_target] == CudaMaxPluginHooks[_bare_target]
+    )
     assert_true("@llvm.nvvm.barrier" in _compile_barrier_kernel[_bare_target]())
     comptime amd = CompilationTarget[
         _mlir_value=__mlir_attr[

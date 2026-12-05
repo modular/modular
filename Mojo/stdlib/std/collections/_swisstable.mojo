@@ -22,7 +22,7 @@ or an h2 fingerprint (0x00-0x7F) derived from the top 7 bits of the hash.
 """
 
 from std.bit import count_trailing_zeros, next_power_of_two
-from std.hash import Hasher, default_hasher
+from std.hash import Hasher, DefaultHasher, HasherBuilder
 from std.math import ceildiv
 from std.memory import (
     alloc,
@@ -210,7 +210,6 @@ struct Group(Copyable, Movable):
 struct SwissTableEntry[
     K: KeyElement,
     V: Movable,
-    H: Hasher & Defaultable & Deinitable,
 ](
     Copyable where conforms_to(K, Copyable) and conforms_to(V, Copyable),
     Deinitable where (
@@ -228,7 +227,6 @@ struct SwissTableEntry[
             `Copyable` is required only for entry copy construction.
         V: The value type. Must be `Movable`. `Copyable` is required only for
             entry copy construction.
-        H: The type of the hasher used to hash the key.
     """
 
     var _hash: UInt64
@@ -238,14 +236,20 @@ struct SwissTableEntry[
     var value: Self.V
     """The value associated with the key."""
 
-    def __init__(out self, var key: Self.K, var value: Self.V):
+    def __init__[
+        S: HasherBuilder
+    ](out self, var key: Self.K, var value: Self.V, state: S):
         """Create an entry from a key and value, computing the hash.
 
         Args:
             key: The key of the entry.
             value: The value of the entry.
+            state: The hasher state used for hashing the key.
+
+        Parameters:
+            S: The hasher state used to hash the key.
         """
-        self._hash = hash[Self.H](key)
+        self._hash = state.hash(key)
         self.key = key^
         self.value = value^
 
@@ -313,7 +317,6 @@ struct SwissTableEntry[
 struct SwissTable[
     K: KeyElement,
     V: Movable,
-    H: Hasher & Defaultable & Deinitable = default_hasher,
 ](
     Copyable where conforms_to(K, Copyable) and conforms_to(V, Copyable),
     Deinitable where (
@@ -335,7 +338,6 @@ struct SwissTable[
             `Copyable` is required only for table copy construction.
         V: The value type. Must be `Movable`. `Copyable` is required only for
             table copy construction.
-        H: The hasher type.
     """
 
     var _ctrl: Pointer[UInt8, MutUntrackedOrigin]
@@ -344,9 +346,7 @@ struct SwissTable[
     The last GROUP_WIDTH bytes mirror the first GROUP_WIDTH for SIMD wrapping.
     """
 
-    var _slots: Pointer[
-        SwissTableEntry[Self.K, Self.V, Self.H], MutUntrackedOrigin
-    ]
+    var _slots: Pointer[SwissTableEntry[Self.K, Self.V], MutUntrackedOrigin]
     """Flat slot array. Size is _capacity. Only occupied slots are initialized.
     """
 
@@ -396,9 +396,7 @@ struct SwissTable[
         ).unsafe_leak()
         unsafe_memset(self._ctrl, CTRL_EMPTY, self._capacity + GROUP_WIDTH)
         self._slots = alloc(
-            Layout[SwissTableEntry[Self.K, Self.V, Self.H]](
-                length=self._capacity
-            )
+            Layout[SwissTableEntry[Self.K, Self.V]](length=self._capacity)
         ).unsafe_leak()
         self._len = 0
         self._growth_left = self._capacity * 7 // 8
@@ -429,9 +427,7 @@ struct SwissTable[
         )
 
         self._slots = alloc(
-            Layout[SwissTableEntry[Self.K, Self.V, Self.H]](
-                length=self._capacity
-            )
+            Layout[SwissTableEntry[Self.K, Self.V]](length=self._capacity)
         ).unsafe_leak()
         for i in range(self._capacity):
             if is_occupied(self._ctrl[unsafe_offset=i]):
@@ -501,9 +497,7 @@ struct SwissTable[
             Both `K` and `V` must be `Deinitable`, since entries are
             destroyed in place.
         """
-        comptime if not IsTriviallyDeinitable[
-            SwissTableEntry[Self.K, Self.V, Self.H]
-        ]:
+        comptime if not IsTriviallyDeinitable[SwissTableEntry[Self.K, Self.V]]:
             for i in range(self._capacity):
                 if is_occupied(self._ctrl[unsafe_offset=i]):
                     (self._slots.unsafe_offset(i)).unsafe_deinit_pointee()
@@ -779,7 +773,7 @@ struct SwissTable[
         ).unsafe_leak()
         unsafe_memset(self._ctrl, CTRL_EMPTY, new_capacity + GROUP_WIDTH)
         self._slots = alloc(
-            Layout[SwissTableEntry[Self.K, Self.V, Self.H]](length=new_capacity)
+            Layout[SwissTableEntry[Self.K, Self.V]](length=new_capacity)
         ).unsafe_leak()
         self._capacity = new_capacity
         self._growth_left = new_capacity * 7 // 8 - self._len

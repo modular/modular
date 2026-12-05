@@ -93,11 +93,8 @@ class ConditionEncoder(Module[[Tensor], Tensor]):
                 config.condition_hidden_dim,
             ]
         )
-        weights = F.softmax(self.layer_weight_logits).reshape(
-            [1, 1, config.num_condition_layers, 1]
-        )
-        # F.sum keeps the reduced axis, hence the squeeze.
-        mixed = F.squeeze(F.sum(x * weights, axis=2), 2)
+        weights = F.softmax(self.layer_weight_logits)
+        mixed = F.einsum("bflh,l->bfh", x, weights)
         mixed = self.layer_scale * mixed
 
         return self._resample(self.proj(mixed), int(frames))

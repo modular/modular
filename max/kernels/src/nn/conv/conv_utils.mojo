@@ -506,21 +506,15 @@ def get_conv_shape[
     var filter_dims = DynamicCoord[.int64, rank]()
 
     comptime for i in range(rank):
-        output_dims[i] = rebind[output_dims.element_types[i]](
-            Int64(output.dim[i + 1]())
-        )
-        input_dims[i] = rebind[input_dims.element_types[i]](
-            Int64(input.dim[i + 1]())
-        )
+        output_dims[i] = rebind[output_dims.Ts[i]](Int64(output.dim[i + 1]()))
+        input_dims[i] = rebind[input_dims.Ts[i]](Int64(input.dim[i + 1]()))
 
         comptime if filter_packed:
-            filter_dims[i] = rebind[filter_dims.element_types[i]](
+            filter_dims[i] = rebind[filter_dims.Ts[i]](
                 Int64(filter.dim[i + 1]())
             )
         else:
-            filter_dims[i] = rebind[filter_dims.element_types[i]](
-                Int64(filter.dim[i]())
-            )
+            filter_dims[i] = rebind[filter_dims.Ts[i]](Int64(filter.dim[i]()))
 
     return ConvShape[rank](
         n=Int(input.dim[0]()),

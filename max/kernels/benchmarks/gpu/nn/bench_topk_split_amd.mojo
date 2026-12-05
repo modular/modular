@@ -167,9 +167,9 @@ def _bench(
         for b in range(rows):
             h[b] = Int32(bound_words[b]) if bounds_path != "" else Int32(N)
 
-    var sp = rebind[ImmPointer[Float32, ImmutAnyOrigin]](scores.unsafe_ptr())
+    var sp = rebind[ImmPointer[Float32, ImmAnyOrigin]](scores.unsafe_ptr())
     var rb = RowBoundsPtr(
-        rebind[ImmPointer[Int32, ImmutAnyOrigin]](bounds.unsafe_ptr())
+        rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds.unsafe_ptr())
     )
     var op = rebind[MutPointer[Int32, MutAnyOrigin]](old_out.unsafe_ptr())
     var np = rebind[MutPointer[Int32, MutAnyOrigin]](new_out.unsafe_ptr())
@@ -190,6 +190,7 @@ def _bench(
         in_dtype=.float32,
     ]
 
+    @__allow_legacy_any_origin_fields
     def run_old(c: DeviceContext) raises {imm}:
         c.enqueue_function[old_kernel](
             sp,
@@ -206,6 +207,7 @@ def _bench(
             ),
         )
 
+    @__allow_legacy_any_origin_fields
     def run_new(c: DeviceContext) raises {imm}:
         _histsel_split_topk(
             c, sp, np, cp, csp, N, K, rows, rb, slices, slice_len

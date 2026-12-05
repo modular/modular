@@ -122,7 +122,7 @@ def allreduce_test[
 
     # Build TileTensor arrays for the allreduce API.
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
     var in_tensors = Array[InTensorType, num_buffers](uninitialized=True)
 
@@ -135,7 +135,7 @@ def allreduce_test[
             list_of_ctx[i].enqueue_copy(unicast_buf, host_buffers[i])
         # All GPUs use the same multicast pointer
         in_tensors[0] = TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 multicast_buf.multicast_buffer_for(list_of_ctx[0]).unsafe_ptr()
             ),
             row_major(length),
@@ -143,7 +143,7 @@ def allreduce_test[
     else:
         for i in range(ngpus):
             in_tensors[i] = TileTensor(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr()
                 ),
                 row_major(length),
@@ -184,6 +184,7 @@ def allreduce_test[
         comptime if use_custom_epilogue:
             # Custom epilogue that negates values to distinguish from default
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def outputs_lambda[
                 _dtype: DType,
                 _width: SIMDLength,
@@ -333,7 +334,7 @@ def allreduce_naive_test() raises -> None:
 
     # Build TileTensor arrays for the kernel API.
     comptime InTensorType = TileTensor[
-        .float32, type_of(row_major(length)), ImmutAnyOrigin
+        .float32, type_of(row_major(length)), ImmAnyOrigin
     ]
     var in_tensors = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InTensorType: TileTensor(
@@ -362,6 +363,7 @@ def allreduce_naive_test() raises -> None:
     comptime for i in range(ngpus):
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def outputs_lambda[
             _dtype: DType,
             _width: SIMDLength,

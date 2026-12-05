@@ -27,10 +27,10 @@ comptime CABI_TYPEDEFS = TypeList.of[Trait=AbiTypedefLike]()
 # narrower, like a constant stored in a struct field. `UINT64_MAX` is
 # negative as an `Int64`.
 comptime CABI_CONSTANTS = [
-    AbiConstant("INT8_MIN", Int8.MIN),
-    AbiConstant("UINT16_MAX", UInt16.MAX),
-    AbiConstant("UINT32_MAX", UInt32.MAX),
-    AbiConstant("INT64_MIN", Int64.MIN),
-    AbiConstant("UINT64_MAX", UInt64.MAX),
+    AbiConstant("INT8_MIN", Int8.min),
+    AbiConstant("UINT16_MAX", UInt16.max),
+    AbiConstant("UINT32_MAX", UInt32.max),
+    AbiConstant("INT64_MIN", Int64.min),
+    AbiConstant("UINT64_MAX", UInt64.max),
 ]
 """The constants to check."""

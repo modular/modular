@@ -31,6 +31,7 @@ from typing import Protocol, runtime_checkable
 
 from max import functional as F
 from max.graph import BufferValue, TensorValue
+from max.nn import Embedding
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.pipelines.speculative.block_driver import (
@@ -116,11 +117,15 @@ class K3DSparkProposer:
         draft: K3DSpark,
         lm_head_weight: Tensor,
         config: K3DSparkDraftConfig,
+        embed_tokens: Embedding | None = None,
     ) -> None:
         self.draft = draft
         self.lm_head_weight = lm_head_weight
         self.config = config
-        self.mesh = draft.embed_tokens.weight.mesh
+        self.embed_tokens = (
+            draft.embed_tokens if embed_tokens is None else embed_tokens
+        )
+        self.mesh = self.embed_tokens.weight.mesh
         self.block_size = config.block_size
         self.mask_token_id = config.mask_token_id
         self.hidden_size = config.hidden_size
@@ -156,9 +161,10 @@ class K3DSparkProposer:
     def embed_block(
         self, batch: BlockBatch, block_ids: TensorValue
     ) -> list[TensorValue]:
-        """Embeds the block through the drafter's own embedding."""
+        """Embeds the block through the drafter's or its target's table."""
+        del batch
         ids = _replicate(Tensor.from_graph_value(block_ids), self.mesh)
-        return _shards(self.draft.embed_tokens(ids))
+        return _shards(self.embed_tokens(ids))
 
     def forward_block(
         self,
@@ -249,10 +255,13 @@ def k3_dspark_block_proposer(
 
     The drafter scores through its target's LM head, so the verify object
     must carry the built target module as ``target`` -- the module whose
-    ``lm_head_weight`` the head's GEMM runs through.
+    ``lm_head_weight`` the head's GEMM runs through. A checkpoint with no
+    table of its own embeds the block through that same module's frozen
+    ``embed_tokens``.
 
     Raises:
-        ValueError: If the verify carries no built target with an LM head.
+        ValueError: If the verify carries no built target with an LM head,
+            or the drafter needs the target's embedding and it carries none.
     """
     del speculative
     assert isinstance(draft, K3DSpark)
@@ -269,4 +278,14 @@ def k3_dspark_block_proposer(
             " verify's ``target``, holding the target's ``lm_head_weight``"
             " the drafter scores through."
         )
-    return K3DSparkProposer(draft, head_weight, draft_config)
+    embed_tokens = None
+    if not draft.owns_embed_tokens:
+        candidate = getattr(verify.target, "embed_tokens", None)
+        if not isinstance(candidate, Embedding):
+            raise ValueError(
+                "The K3 DSpark draft ships no ``embed_tokens``, so it embeds"
+                " its block through the target's: the verify's ``target`` is"
+                " not the built KimiK3Model, which holds the frozen table."
+            )
+        embed_tokens = candidate
+    return K3DSparkProposer(draft, head_weight, draft_config, embed_tokens)

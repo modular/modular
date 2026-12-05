@@ -28,11 +28,11 @@ from unittest.mock import MagicMock
 
 import dsml_fixtures
 import pytest
-from max.pipelines.architectures.deepseekV4.reasoning import (
-    DeepseekV4ReasoningParser,
-)
 from max.pipelines.architectures.deepseekV41.encoding_dsv41 import (
     thinking_end_token,
+)
+from max.pipelines.architectures.deepseekV41.reasoning import (
+    DeepseekV41ReasoningParser,
 )
 from max.pipelines.architectures.deepseekV41.tool_parser import (
     DeepseekV41ToolParser,
@@ -298,7 +298,7 @@ def test_thinking_then_forced_tool_call_is_enforced_after_think() -> None:
     full_turn = dsml_fixtures.tool_turn("weather_thinking")
     assert full_turn.startswith("<think>")
     reasoning = full_turn[len("<think>") : full_turn.index(thinking_end_token)]
-    end_ids = _ids(DeepseekV4ReasoningParser.REASONING_END)
+    end_ids = _ids(DeepseekV41ReasoningParser.REASONING_END)
 
     state = GrammarEnforcementState(tools_forced=True, grammar_enforced=False)
     state.thinking_region_delimiters = StructuredOutputRegionDelimiters(

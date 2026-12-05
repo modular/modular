@@ -110,10 +110,11 @@ def bulk_mma_pair_cta_kernel[
     cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](2, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
+    c_origin: MutOrigin,
 ](
     a_tma_op: TMATensorTile[ab_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[ab_type, b_tile_shape, b_desc_shape],
-    c: TileTensor[c_type, c_layout, MutAnyOrigin],
+    c: TileTensor[c_type, c_layout, c_origin],
     num_iters_dev: Int32,
 ):
     # `Int` is not device-passable; widen the fixed-width arg.
@@ -143,7 +144,7 @@ def bulk_mma_pair_cta_kernel[
         stride_types=BSmemLayout._stride_types,
     ]()
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=8]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=8]()
 
     comptime a_smem_bytes = BM * BK * size_of[ab_type]()
     comptime b_smem_bytes = BN * BK * size_of[ab_type]()
@@ -244,18 +245,16 @@ def bulk_mma_pair_cta_kernel[
         rank_n,
     )
 
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[
         0
-    ].static_value if transpose_b else b_desc_shape.element_types[
-        1
-    ].static_value
-    comptime a_tma_load_size = a_desc_shape.element_types[
+    ].static_value if transpose_b else b_desc_shape.Ts[1].static_value
+    comptime a_tma_load_size = a_desc_shape.Ts[
         0
-    ].static_value * a_desc_shape.element_types[1].static_value
-    comptime b_tma_load_size = b_desc_shape.element_types[
+    ].static_value * a_desc_shape.Ts[1].static_value
+    comptime b_tma_load_size = b_desc_shape.Ts[
         0
-    ].static_value * b_desc_shape.element_types[1].static_value
+    ].static_value * b_desc_shape.Ts[1].static_value
 
     var a_multicast_mask: UInt16 = 0x0
     var b_multicast_mask: UInt16 = 0x0
@@ -293,15 +292,15 @@ def bulk_mma_pair_cta_kernel[
             var a_smem_slice = TileTensor(
                 a_smem.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
                 row_major[
-                    a_tile_shape.element_types[0].static_value,
-                    a_tile_shape.element_types[1].static_value,
+                    a_tile_shape.Ts[0].static_value,
+                    a_tile_shape.Ts[1].static_value,
                 ](),
             )
             var b_smem_slice = TileTensor(
                 b_smem.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
                 row_major[
-                    b_tile_shape.element_types[0].static_value,
-                    b_tile_shape.element_types[1].static_value,
+                    b_tile_shape.Ts[0].static_value,
+                    b_tile_shape.Ts[1].static_value,
                 ](),
             )
 
@@ -427,10 +426,11 @@ def bulk_mma_pair_cta_ts_kernel[
     cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](2, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
+    c_origin: MutOrigin,
 ](
     a_tma_op: TMATensorTile[ab_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[ab_type, b_tile_shape, b_desc_shape],
-    c: TileTensor[c_type, c_layout, MutAnyOrigin],
+    c: TileTensor[c_type, c_layout, c_origin],
     num_iters_dev: Int32,
 ):
     """TS pair-CTA kernel: A from TMEM (via tcgen05_cp), B from SMEM."""
@@ -463,7 +463,7 @@ def bulk_mma_pair_cta_ts_kernel[
         ab_type, BN, BK, b_swizzle
     ]
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=8]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=8]()
 
     comptime a_smem_bytes = BM * BK * size_of[ab_type]()
     comptime b_smem_bytes = BN * BK * size_of[ab_type]()
@@ -553,18 +553,16 @@ def bulk_mma_pair_cta_ts_kernel[
         rank_n,
     )
 
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[
         0
-    ].static_value if transpose_b else b_desc_shape.element_types[
-        1
-    ].static_value
-    comptime a_tma_load_size = a_desc_shape.element_types[
+    ].static_value if transpose_b else b_desc_shape.Ts[1].static_value
+    comptime a_tma_load_size = a_desc_shape.Ts[
         0
-    ].static_value * a_desc_shape.element_types[1].static_value
-    comptime b_tma_load_size = b_desc_shape.element_types[
+    ].static_value * a_desc_shape.Ts[1].static_value
+    comptime b_tma_load_size = b_desc_shape.Ts[
         0
-    ].static_value * b_desc_shape.element_types[1].static_value
+    ].static_value * b_desc_shape.Ts[1].static_value
 
     var a_multicast_mask: UInt16 = 0x0
     var b_multicast_mask: UInt16 = 0x0
@@ -602,15 +600,15 @@ def bulk_mma_pair_cta_ts_kernel[
             var a_smem_slice = TileTensor(
                 a_smem.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
                 row_major[
-                    a_tile_shape.element_types[0].static_value,
-                    a_tile_shape.element_types[1].static_value,
+                    a_tile_shape.Ts[0].static_value,
+                    a_tile_shape.Ts[1].static_value,
                 ](),
             )
             var b_smem_slice = TileTensor(
                 b_smem.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
                 row_major[
-                    b_tile_shape.element_types[0].static_value,
-                    b_tile_shape.element_types[1].static_value,
+                    b_tile_shape.Ts[0].static_value,
+                    b_tile_shape.Ts[1].static_value,
                 ](),
             )
 
@@ -890,6 +888,7 @@ def test_bulk_mma_pair_cta[
             cluster_shape=cluster_shape,
             a_swizzle=a_swizzle,
             b_swizzle=b_swizzle,
+            c_origin=c_dev.origin,
         ]
         ctx.enqueue_function[kernel](
             a_tma_op,
@@ -918,6 +917,7 @@ def test_bulk_mma_pair_cta[
             cluster_shape=cluster_shape,
             a_swizzle=a_swizzle,
             b_swizzle=b_swizzle,
+            c_origin=c_dev.origin,
         ]
         ctx.enqueue_function[kernel](
             a_tma_op,

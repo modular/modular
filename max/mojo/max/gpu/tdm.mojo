@@ -251,7 +251,7 @@ struct TDMDescriptor(TrivialRegisterPassable):
         comptime pad_amount_code = (
             pad_amount_bytes // 4 - 1
         ) if pad_enabled else 0
-        comptime field16_max = Int(UInt16.MAX)
+        comptime field16_max = Int(UInt16.max)
         comptime assert (
             tile_dim0 >= 1 and tile_dim0 <= field16_max
         ), "tile_dim0 must be in 1..65535 elements"

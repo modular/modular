@@ -385,7 +385,7 @@ def test_conv_states_pool_offset_avoids_32bit_wrap() raises:
     var conv_states_batch_stride = UInt32(dim * state_len)  # 12288
     var true_offset = UInt64(cache_idx) * UInt64(conv_states_batch_stride)
     assert_true(
-        true_offset > UInt64(UInt32.MAX),
+        true_offset > UInt64(UInt32.max),
         "test setup must actually cross the 32-bit boundary",
     )
 

@@ -15,10 +15,13 @@ driver_option_tablegen(
 modular_cc_binary(
     name = "kgen",
     srcs = glob(["*.cpp"]),
+    # OptTable.inc includes this through DRIVER_OPTIONS_PATH.
+    additional_compiler_inputs = ["KGENOptions.inc"],
     dynamic_deps = [
         "@llvm-project//llvm:LLVM",
         "//AsyncRT:RuntimeGlobals",
         "//MLRT:Driver/Compilation",
+        "//Mojo:KGENPassCLOptions",
         "//Support:Globals",
         "//bazel/internal:MLIR",
     ],
@@ -31,7 +34,6 @@ modular_cc_binary(
     }),
     deps = [
         ":KGEN.inc_files",
-        "//:accel_registration",
         "//AsyncRT:Runtime",
         "//AsyncRT:RuntimeGlobals.static",
         "//Config",

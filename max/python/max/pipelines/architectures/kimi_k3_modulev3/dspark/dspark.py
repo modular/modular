@@ -22,9 +22,10 @@ block-diffusion schedule. Each step
    since the cache length advances by the committed rows only and the next
    step's store overwrites the rest;
 3. runs the block -- the committed token followed by ``block_size - 1`` mask
-   slots, embedded through the drafter's own ``embed_tokens`` -- through the
-   layers (:meth:`K3DSpark.forward_block`), which each store the block rows'
-   latent and attend non-causally over the context plus the whole block;
+   slots, embedded through the drafter's embedding (its own when the
+   checkpoint ships one, else the target's) -- through the layers
+   (:meth:`K3DSpark.forward_block`), which each store the block rows'
+   latent and attend over the context plus the block;
 4. scores every block slot through the target's LM head
    (:meth:`K3DSpark.logits`), and the proposer chains the slots through the
    Markov head, each position's bias seeded by the token drawn before it.
@@ -34,19 +35,22 @@ ops over the same compressed cache -- and differs in its knobs:
 
 * yarn RoPE on the rope slice -- the target applies none -- through the
   fused store, whose real rope table replaces the target's identity one;
+  K3.1's table carries a 1.35 magnitude the K3 one does not (see
+  :meth:`~.config.K3DSparkDraftConfig.rope_table_mscale`);
 * no output gate (``mla_use_output_gate=false``);
 * dual-source latent: the context rows' latent comes from the projected
   taps, the block rows' from the evolving block hidden states, both through
   the same ``kv_a_proj_with_mqa`` and both stored ``cache_length + row`` in;
-* ``NULL_MASK`` -- every block row attends to its request's whole cache,
-  itself included, the block-diffusion mask.
+* the block's mask, from the checkpoint: K3's is ``NULL_MASK`` -- every block
+  row attends to its request's whole cache, itself included, the
+  block-diffusion mask -- and K3.1's is ``CAUSAL_MASK``, so block row *i*
+  also sees only block rows ``0..i``.
 
 The KV leaf is the compressed latent: one ``kv_lora_rank +
 qk_rope_head_dim`` row per token, a single KV head, ``kv_b_proj`` absorbed
 into the kernel as ``w_k``/``w_uk``/``w_uv`` -- exactly the target's own
 latent path (``KimiK3MLAAttention.forward_latent_ragged``), which the
-drafter's context store and non-causal block call share with it. The
-decompressed per-head form this drafter first shipped with is gone; a
+drafter's context store and non-causal block call share with it. A
 checkpoint whose latent the fused MLA kernels cannot serve is refused at
 config time (``dspark/model_config.py``).
 """
@@ -78,7 +82,7 @@ from ..layers.mla_attention import (
     kimi_k3_mla_prefill_plan,
 )
 from ..layers.tensor_parallel import check_divisible
-from .config import K3DSparkDraftConfig, yarn_get_mscale
+from .config import K3DSparkDraftConfig
 
 __all__ = [
     "K3DSpark",
@@ -107,13 +111,14 @@ def _yarn_correction_dim(
 def k3_dspark_yarn_freqs_cis(
     config: K3DSparkDraftConfig, positions: int
 ) -> np.ndarray:
-    """The yarn RoPE table for the drafter's rope slice, un-mscaled.
+    """The yarn RoPE table for the drafter's rope slice.
 
     ``[positions, qk_rope_head_dim]`` float32, row ``p`` holding the
     per-pair ``(cos, sin)`` of ``p * inv_freq`` -- the layout the fused rope
-    kernel's interleaved rotation reads. The table carries no mscale on
-    the published checkpoint (its config declares 1.0 for both fields);
-    the whole correction rides the attention scale instead.
+    kernel's interleaved rotation reads. The table carries
+    ``mscale / mscale_all_dim``: 1.0 on the K3 checkpoint, whose config
+    declares 1.0 for both fields, and 1.35 on K3.1's, which declares
+    ``mscale_all_dim: 0.0`` and so leaves the whole correction here.
 
     Args:
         config: The drafter's config, whose rope fields shape the table.
@@ -160,9 +165,7 @@ def k3_dspark_yarn_freqs_cis(
     # Fast rotations keep their frequencies; slow ones interpolate by the
     # yarn factor.
     inv_freq = (inter * ramp + extra * (1.0 - ramp)).astype(np.float32)
-    mscale = yarn_get_mscale(
-        config.rope_factor, config.rope_mscale
-    ) / yarn_get_mscale(config.rope_factor, config.rope_mscale_all_dim)
+    mscale = config.rope_table_mscale
     t = np.arange(positions, dtype=np.float32)
     freqs = np.outer(t, inv_freq)
     return np.stack(
@@ -171,7 +174,7 @@ def k3_dspark_yarn_freqs_cis(
 
 
 class K3DSparkMLAAttention(Module[..., Tensor]):
-    """Dual-source MLA attention: yarn rope, no gate, non-causal blocks.
+    """Dual-source MLA attention: yarn rope, no gate, the checkpoint's mask.
 
     Q comes from the rows the caller runs (context rows never do); the
     rows' latent lands in the drafter's own paged cache at ``cache_length +
@@ -201,6 +204,11 @@ class K3DSparkMLAAttention(Module[..., Tensor]):
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.v_head_dim = config.v_head_dim
+        self.mask_variant = (
+            MHAMaskVariant.CAUSAL_MASK
+            if config.causal
+            else MHAMaskVariant.NULL_MASK
+        )
         self.kv_lora_rank = config.kv_lora_rank
         hidden = config.hidden_size
         eps = config.rms_norm_eps
@@ -279,8 +287,8 @@ class K3DSparkMLAAttention(Module[..., Tensor]):
 
         The target's ``forward_latent_ragged`` with the drafter's knobs: the
         YaRN rope table and scale instead of the identity table and
-        ``q_head_dim ** -0.5``, ``NULL_MASK`` instead of causal, and no
-        output gate.
+        ``q_head_dim ** -0.5``, the checkpoint's block mask instead of
+        causal, and no output gate.
         """
         total = x.shape[0]
         q = F.reshape(
@@ -329,7 +337,7 @@ class K3DSparkMLAAttention(Module[..., Tensor]):
             kv_params=self.kv_params,
             kv_collection=kv_collection,
             layer_idx=self._layer(),
-            mask_variant=MHAMaskVariant.NULL_MASK,
+            mask_variant=self.mask_variant,
             scale=self.config.attention_scale,
             epsilon=self.kv_a_layernorm.eps,
             v_head_dim=self.v_head_dim,
@@ -416,16 +424,26 @@ class K3DSparkMarkovHead(Module[..., Tensor]):
         )
 
     def bias_float32(self, previous: Tensor) -> Tensor:
-        """``markov_w2(markov_w1[previous])`` computed in float32 on rank 0.
+        """``markov_w2(markov_w1[previous])`` accumulated in float32 on rank 0.
 
         The weights are replicated, so the head runs once, on the first
-        device's copy, beside the chain that reads it. Widening before the
-        matmul keeps the bias from rounding to bf16, which would move every
-        step's argmax near ties.
+        device's copy, beside the chain that reads it. The table stays in the
+        checkpoint's bfloat16 and only the accumulator is float32: widening a
+        bfloat16 operand to float32 is exact, so each product is the one the
+        widened matmul forms, and the float32 output keeps the bias from
+        rounding to bf16, which would move every step's argmax near ties.
+        Reading 160 MiB instead of the 320 MiB of materialized float32 is the
+        whole cost of this launch, once per draft slot.
+
+        Summation order is not part of the contract: a bfloat16 table and its
+        exact float32 widening are the same real operands, so the two orders
+        agree to the last float32 ulp of the reduction, not bit for bit.
         """
         embed = self.markov_w1.weight.local_shards[0]
-        return F.gather(embed, previous, axis=0).cast(DType.float32) @ (
-            self.markov_w2.weight.local_shards[0].cast(DType.float32).T
+        return F.matmul(
+            F.gather(embed, previous, axis=0),
+            self.markov_w2.weight.local_shards[0].T,
+            out_dtype=DType.float32,
         )
 
 
@@ -434,13 +452,10 @@ class K3DSpark(Module[..., Tensor]):
 
     Holds no head of its own: the caller scores the block through the
     target's LM head weight (``logits``), as the published checkpoint
-    ships none.
+    ships none. A checkpoint without its own block embedding (the K3.1
+    draft's) is built with ``owns_embed_tokens=False`` and embeds the block
+    through the target's frozen table instead, which the proposer resolves.
     """
-
-    has_own_embed_tokens = True
-    """The drafter embeds the block through its own embedding, never the
-    target's: the fused pairing shares the target's module onto a draft
-    only when this stays unset."""
 
     def __init__(
         self,
@@ -449,6 +464,7 @@ class K3DSpark(Module[..., Tensor]):
         *,
         max_seq_len: int,
         mla_buffer_size: int,
+        owns_embed_tokens: bool = True,
     ) -> None:
         """Builds the drafter on the current default device and dtype.
 
@@ -461,9 +477,15 @@ class K3DSpark(Module[..., Tensor]):
                 clamps its window to, shared by every layer of one forward
                 -- sized with the drafter's own head count and block width
                 (``dspark/model_config.py``), never the target's.
+            owns_embed_tokens: Whether the checkpoint ships
+                ``embed_tokens.weight``. A checkpoint that does not carries
+                no table, so none is built and the block embeds through the
+                target's (the proposer resolves it); the module's own
+                weights then hold no embedding for the checkpoint to miss.
         """
         super().__init__()
         self.config = config
+        self.owns_embed_tokens = owns_embed_tokens
         self.kv_params = kv_params
         self.block_size = config.block_size
         self.mla_buffer_size = mla_buffer_size
@@ -474,7 +496,8 @@ class K3DSpark(Module[..., Tensor]):
             bias=False,
         )
         self.context_norm = RMSNorm(hidden, eps=eps)
-        self.embed_tokens = Embedding(config.vocab_size, dim=hidden)
+        if owns_embed_tokens:
+            self.embed_tokens = Embedding(config.vocab_size, dim=hidden)
         self.layers = ModuleList(
             [
                 K3DSparkLayer(config, kv_params, i)
@@ -511,8 +534,23 @@ class K3DSpark(Module[..., Tensor]):
         )
 
     def project_context(self, taps: Tensor) -> Tensor:
-        """Projects the concatenated target taps to the context stream."""
-        return self.context_norm(self.context_proj(taps))
+        """Projects the concatenated target taps to the context stream.
+
+        Under TP the projection is output-sharded (each device computes a
+        disjoint slice of the context's columns, so no element is reduced
+        across devices) and the slices are all-gathered back to the full
+        stream before the norm, which needs whole rows. The gather moves
+        ``[rows, hidden]`` per device -- kilobytes at decode batch sizes --
+        against the 5-tap weight's ``num_context_features * hidden``-wide
+        rows that otherwise stream from every device's HBM every step.
+        """
+        ctx = self.context_proj(taps)
+        if any(
+            isinstance(placement, Sharded) and placement.axis == 0
+            for placement in self.context_proj.weight.placements
+        ):
+            ctx = F.allgather(ctx, tensor_axis=-1, mesh_axis=TP)
+        return self.context_norm(ctx)
 
     def materialize(
         self,
@@ -637,11 +675,14 @@ class K3DSpark(Module[..., Tensor]):
 def tensor_parallel_k3_dspark(draft: K3DSpark, mesh: DeviceMesh) -> K3DSpark:
     """Shards the drafter by head along the ``tp`` mesh axis.
 
-    The context projection, the embedding, every norm, and the Markov head
-    stay replicated: the taps and block ids arrive replicated and the serial
-    chain runs on one device. ``q_b_proj`` and ``kv_b_proj`` shard on their
-    output, ``o_proj`` and the MLP's ``down_proj`` on their input, leaving
-    partial sums the layers reduce.
+    The context projection shards on its output -- each device computes a
+    disjoint slice of the context stream's columns, gathered back to whole
+    rows by :meth:`K3DSpark.project_context` -- so its 5-tap weight streams
+    once across the mesh instead of from every device. The embedding, every
+    norm, and the Markov head stay replicated: the taps and block ids arrive
+    replicated and the serial chain runs on one device. ``q_b_proj`` and
+    ``kv_b_proj`` shard on their output, ``o_proj`` and the MLP's
+    ``down_proj`` on their input, leaving partial sums the layers reduce.
     """
     tp = mesh.axis_size(TP)
     if tp == 1:
@@ -650,7 +691,11 @@ def tensor_parallel_k3_dspark(draft: K3DSpark, mesh: DeviceMesh) -> K3DSpark:
     check_divisible(
         "DSpark intermediate size", draft.config.intermediate_size, tp
     )
+    check_divisible(
+        "DSpark context projection width", draft.config.hidden_size, tp
+    )
     row_mapping = NamedMapping(mesh, (TP, None))
+    draft.context_proj.weight = draft.context_proj.weight.to(row_mapping)
     for layer in draft.layers:
         layer.self_attn.q_b_proj.weight = layer.self_attn.q_b_proj.weight.to(
             row_mapping

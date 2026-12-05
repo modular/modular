@@ -53,6 +53,7 @@ from .shared_head import SharedHeadMTPDraft, SharedHeadMTPProposer
 
 __all__ = [
     "BLOCK_METHODS",
+    "REGISTERED_DRAFT_METHODS",
     "SEQUENTIAL_METHODS",
     "block_proposer",
     "capture_layers",
@@ -64,9 +65,16 @@ SEQUENTIAL_METHODS: frozenset[SpeculativeMethod] = frozenset({"eagle", "mtp"})
 """The one-token-per-step methods :func:`sequential_proposer` runs."""
 
 BLOCK_METHODS: frozenset[SpeculativeMethod] = frozenset(
-    {"dflash", "dflash2", "dspark"}
+    {"dflash", "dflash2", "dspark", "dfly", "dspine"}
 )
-"""The block-drafting methods :func:`block_proposer` runs."""
+"""The block-drafting methods. :func:`block_proposer` runs all but
+``dfly`` and ``dspine``: ``dfly``'s target adapter supplies its
+proposer, and ``dspine``'s comes from a registered draft."""
+
+REGISTERED_DRAFT_METHODS: frozenset[SpeculativeMethod] = frozenset({"dspine"})
+"""Methods whose proposer comes only from a registered draft. The resolver
+still tries the target adapter's block proposer first, which serves none of
+these methods today."""
 
 
 def target_hidden_states(

@@ -116,6 +116,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
     ],
     deps = [
+        "//max/python/max/_artifact:export",
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
@@ -286,4 +287,42 @@ modular_eager_py_test(
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
         "//max/python/max/support",
     ],
+)
+
+# Byte parity of the sharded context projection against the replicated
+# one: the production-width GEMM's slice on one device, and the real
+# module's sharded-vs-replicated projection on a two-device mesh.
+modular_eager_py_test(
+    name = "context_proj_parity_tests_2gpu",
+    size = "large",
+    srcs = ["test_context_proj_parity.py"],
+    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
+    exec_properties = {
+        "test.resources:gpu-1": "0",
+        "test.resources:gpu-2": "0.01",
+        "test.resources:gpu-memory": "24",
+    },
+    # MI355-only, like the reference numerics targets above.
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    tags = ["gpu"],
+    target_compatible_with = ["//:has_multi_gpu"],
+    deps = [
+        ":dspark_test_utils",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
+        requirement("numpy"),
+    ],
+)
+
+# The Python files, which test_no_legacy_ep_imports scans.
+filegroup(
+    name = "py_srcs",
+    srcs = glob(["**/*.py"]),
 )

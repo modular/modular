@@ -80,8 +80,8 @@ def test_grouped_tensormap_update_kernel[
         dtype,
         type_of(
             row_major[
-                num_groups * Int(tile_shape.element_types[0].static_value),
-                Int(tile_shape.element_types[1].static_value),
+                num_groups * Int(tile_shape.Ts[0].static_value),
+                Int(tile_shape.Ts[1].static_value),
             ]()
         ),
         dst_a_origin,
@@ -90,8 +90,8 @@ def test_grouped_tensormap_update_kernel[
         dtype,
         type_of(
             row_major[
-                num_groups * Int(tile_shape.element_types[0].static_value),
-                Int(tile_shape.element_types[1].static_value),
+                num_groups * Int(tile_shape.Ts[0].static_value),
+                Int(tile_shape.Ts[1].static_value),
             ]()
         ),
         dst_b_origin,
@@ -118,30 +118,30 @@ def test_grouped_tensormap_update_kernel[
     3. Load A and B tiles using block's GMEM tensormaps
     4. Store results to output for verification
     """
-    comptime M = Int(tile_shape.element_types[0].static_value)
-    comptime N = Int(tile_shape.element_types[1].static_value)
+    comptime M = Int(tile_shape.Ts[0].static_value)
+    comptime N = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     # Allocate SMEM for tiles
     var tile_a = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[M, N]())
 
     var tile_b = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[M, N]())
 
     # Allocate SMEM for tensormap descriptors
     var smem_desc_a = unsafe_stack_allocation[
-        1, TMADescriptor, alignment=128, address_space=.SHARED
+        1, TMADescriptor, alignment=128, address_space=.shared
     ]()
     var smem_desc_b = unsafe_stack_allocation[
-        1, TMADescriptor, alignment=128, address_space=.SHARED
+        1, TMADescriptor, alignment=128, address_space=.shared
     ]()
 
     # Allocate barriers
     var mbar = unsafe_stack_allocation[
-        2, SharedMemBarrier, address_space=.SHARED, alignment=8
+        2, SharedMemBarrier, address_space=.shared, alignment=8
     ]()
 
     barrier()  # Initial sync before entering loop
@@ -230,8 +230,8 @@ def test_grouped_tensormap_update[
     """
     print("  Testing", num_groups, "groups with tile shape", tile_shape)
 
-    comptime M = Int(tile_shape.element_types[0].static_value)
-    comptime N = Int(tile_shape.element_types[1].static_value)
+    comptime M = Int(tile_shape.Ts[0].static_value)
+    comptime N = Int(tile_shape.Ts[1].static_value)
     comptime tile_layout = row_major[M, N]()
     comptime num_blocks = 1  # Single block for this test
 

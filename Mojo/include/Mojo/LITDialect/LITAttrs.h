@@ -32,7 +32,9 @@ class OriginSetType;
 class RefPackType;
 class TraitType;
 class StructFieldOp;
-class FnMetaOriginDataAttr;
+class FnOriginMetadataAttr;
+class FnTypeGeneratorType;
+class CachedOriginFinder;
 } // namespace LIT
 } // namespace M::KGEN
 

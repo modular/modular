@@ -532,9 +532,9 @@ def test_a_cycle_round_trips_through_anything_that_exists_early() -> None:
     assert list(nodes(ring_a, Cell, shared=True)) == ["", "link"]
 
 
-def test_a_cycle_that_cannot_close_names_the_fix() -> None:
-    """The two ways a cycle fails: nothing mutable on it to close through, and a
-    node that has to be built from children it does not have yet."""
+def test_unsupported_cycles_raise() -> None:
+    """Cycles that cannot be rebuilt raise: any cycle without ``shared``, a
+    cycle through a tuple, and one through a node without ``__tree_empty__``."""
     inner: list[Any] = [None]
     inner[0] = (inner,)
     with pytest.raises(ValueError, match="closes through a tuple"):
@@ -545,11 +545,23 @@ def test_a_cycle_that_cannot_close_names_the_fix() -> None:
     with pytest.raises(TypeError, match="__tree_empty__"):
         unflatten(*_flat(rigid, shared=True))
 
-    # Without ``shared`` there is no reference to spell a cycle with at all.
+    # Without ``shared``, nothing can refer back to a value, so any cycle fails.
     self_ref: dict[str, Any] = {}
     self_ref["self"] = self_ref
     with pytest.raises(ValueError, match=r"cycle at 'self'.*shared=True"):
         flatten(self_ref)
+
+    # Every walk names the cycle's full path, through keys, indices and fields.
+    deep: dict[str, Any] = {"a": [0, Pair(1, None)]}
+    deep["a"][1].right = deep
+    loop: list[Any] = []
+    via_tuple = (loop,)
+    loop.append(via_tuple)
+    for walk in (flatten, leaves, lambda tree, **kw: nodes(tree, Pair, **kw)):
+        with pytest.raises(ValueError, match=r"cycle at 'a\.1\.right'"):
+            walk(deep)
+        with pytest.raises(ValueError, match=r"cycle at 'k\.1\.0\.0'.*tuple"):
+            walk({"k": [5, via_tuple]}, shared=True)
 
 
 # ═══ Paths ════════════════════════════════════════════════════════════════════

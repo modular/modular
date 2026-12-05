@@ -58,6 +58,7 @@ from std.utils.coord import Coord
 @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
 def multicast_tma_wgmma_kernel[
     CLayout: TensorLayout,
+    c_origin: MutOrigin,
     a_type: DType,
     b_type: DType,
     c_type: DType,
@@ -79,17 +80,17 @@ def multicast_tma_wgmma_kernel[
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    c: TileTensor[c_type, CLayout, MutAnyOrigin],
+    c: TileTensor[c_type, CLayout, c_origin],
     num_iters: Int,
 ):
     comptime assert c.rank == c.flat_rank == 2
     comptime assert type_of(c).LayoutType.shape_known
     var a_smem_tile = stack_allocation[
-        dtype=a_type, address_space=.SHARED, alignment=128
+        dtype=a_type, address_space=.shared, alignment=128
     ](a_smem_layout)
 
     var b_smem_tile = stack_allocation[
-        dtype=b_type, address_space=.SHARED, alignment=128
+        dtype=b_type, address_space=.shared, alignment=128
     ](b_smem_layout)
 
     comptime accum_type = get_accum_type[a_type]()
@@ -119,7 +120,7 @@ def multicast_tma_wgmma_kernel[
 
     comptime c_frag_size = wgmma_shape[0] * wgmma_shape[1] // 128
     var c_reg_tile = stack_allocation[
-        dtype=accum_type, address_space=.LOCAL, alignment=16
+        dtype=accum_type, address_space=.local, alignment=16
     ](row_major[num_m_mmas * num_n_mmas, c_frag_size]())
 
     _ = c_reg_tile.fill(0.0)
@@ -137,7 +138,7 @@ def multicast_tma_wgmma_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     if thread_idx.x == 0:
@@ -385,7 +386,7 @@ def test_multicast_tma_wgmma[
     comptime b_rows = BN // CLUSTER_M if partitioned_multicast else BN
     comptime b_tma_op_shape = coord[b_rows, BK]
     comptime b_tile_rows = (
-        b_tma_op_shape.element_types[0].static_value if transpose_b else BK
+        b_tma_op_shape.Ts[0].static_value if transpose_b else BK
     )
     comptime b_tile_cols = BK if transpose_b else BN
     var b_tma_op = create_tma_tile[
@@ -394,8 +395,10 @@ def test_multicast_tma_wgmma[
         swizzle_mode=b_swizzle,
     ](ctx, b.device_tensor())
 
+    var c_dev = c.device_tensor()
     comptime kernel = multicast_tma_wgmma_kernel[
         type_of(row_major[M, N]()),
+        c_dev.origin,
         a_type,
         b_type,
         c_type,
@@ -419,7 +422,7 @@ def test_multicast_tma_wgmma[
     ctx.enqueue_function[kernel](
         a_tma_op,
         b_tma_op,
-        c.device_tensor().as_unsafe_any_origin(),
+        c_dev,
         K // BK,
         grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
         block_dim=(128),

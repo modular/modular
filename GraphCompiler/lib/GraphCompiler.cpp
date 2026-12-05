@@ -56,11 +56,12 @@
 #include "mlir/Support/Timing.h"
 
 using namespace M;
+using namespace M::MLRT;
 using namespace MO;
 
 void M::MO::loadDialects(mlir::DialectRegistry &registry) {
   registry.insert<MO::MODialect, MOSH::MOSHDialect, MOGG::MOGGDialect,
-                  MGP::MGPDialect, GRT::GRTDialect, RMO::RMODialect,
+                  MGP::MGPDialect, MLRT::GRT::GRTDialect, RMO::RMODialect,
                   MAP::MAPDialect>();
   M::registerAllKGENDialects(registry);
   M::registerKGENToLLVMTranslation(registry);
@@ -223,16 +224,13 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
   auto kernelLibraryPaths =
       llvm::to_vector_of<std::string>(opts.kernelLibraryPaths);
 
-  // Skipped when the caller already seeded decls and
-  // `mogg.opaque_type_mapping` via `MOGG::copyKernelDecls`. RewriteOpaqueTypes
-  // still runs so freshly-cloned `!mo.opaque<"simple">` uses get rewritten.
+  // Skipped when the caller already seeded decls via `MOGG::copyKernelDecls`.
   if (!opts.kernelDeclsPrePopulated) {
     pm.addPass(MOGG::createImportPackages(
         {.mojoPkgPaths = kernelLibraryPaths, .litMlirPaths = {}}));
     pm.addPass(MOGG::createVerifyKernels());
   }
 
-  pm.addPass(MOGG::createRewriteOpaqueTypes());
   pm.addPass(KGEN::createVerifyParameters());
 
   if (opts.debugPrintAllTensors)
@@ -260,6 +258,7 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
     pm.addPass(MO::createConstantFoldPass(cacheDir, kernelLibraryPaths));
 
   pm.addPass(MO::createHoistConstantSubgraphsIntoParent());
+  pm.addNestedPass<MO::GraphOp>(MO::createHoistConstantsOutOfIf());
   pm.addNestedPass<MO::GraphOp>(mlir::createCSEPass());
 
   SymbolicOptimizationOptions symbolicOptimizationOpts;
@@ -336,7 +335,10 @@ void M::MO::buildMapPipeline(mlir::OpPassManager &pm,
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
   pm.addNestedPass<GraphOp>(MAP::createReductionLoopInvariantCodeMotion());
-  pm.addNestedPass<GraphOp>(MAP::createReductionCSE());
+  // Map phases may hoist the same row value, and map-rcse needs one copy.
+  pm.addNestedPass<GraphOp>(mlir::createCSEPass());
+  pm.addNestedPass<GraphOp>(
+      MAP::createReductionCommonSubexpressionElimination());
 
   // After fusion settles, give every fused-output epilogue a real store pointer
   // (plus a pre-cast accumulation buffer for mixed-precision accumulation).
@@ -360,7 +362,9 @@ void M::MO::buildMapPipeline(mlir::OpPassManager &pm,
   // the duplicate captures.
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
-  // Last, once views are hoisted out of the loop bodies.
+  // Last, once views are hoisted out of the loop bodies; the width is
+  // inferred on the flattened loops.
+  pm.addNestedPass<GraphOp>(MAP::createFlattenShapes());
   pm.addNestedPass<GraphOp>(MAP::createInferMaxSimdWidth());
 }
 
@@ -391,6 +395,7 @@ void M::MO::buildMgpPipeline(mlir::OpPassManager &pm,
   pm.addPass(MGP::createSimplifyChainsPass());
   pm.addPass(MGP::createConcatInPlacePass());
   pm.addPass(MGP::createExecInvariantCodeMotionPass());
+  pm.addPass(MGP::createSinkCachedReadsIntoControlFlowPass());
 
   // After ExecInvariantCodeMotion: buffer reuse can block hoisting.
   pm.addPass(MGP::createSimpleBufferReusePass());

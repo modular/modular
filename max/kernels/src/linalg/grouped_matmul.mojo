@@ -28,7 +28,7 @@ from max.gpu.host import (
     get_gpu_target,
 )
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
-from max.gpu.host.info import H100, _is_sm10x_gpu, is_gpu
+from max.gpu.host.info import H100, _is_sm10x_gpu, _is_sm12x_gpu, is_gpu
 from max.gpu import (
     WARP_SIZE,
     block_dim,
@@ -66,6 +66,10 @@ from std.utils.numerics import get_accum_type
 from .matmul.gpu.sm90.dispatch import _find_largest_bn_for_sm90_matmul
 from .matmul.gpu.sm90.grouped_matmul import grouped_matmul_sm90
 from .matmul.vendor.blas import matmul as vendor_matmul
+from .grouped_gemv import (
+    GROUPED_GEMV_MAX_ROWS,
+    grouped_gemv_decode,
+)
 from .utils import (
     ElementwiseComputeFn,
     ElementwiseEpilogueFn,
@@ -358,6 +362,7 @@ def grouped_matmul_amd_kernel_launcher[
 
     # Takes this group's rows from 0; the epilogues take rows of all of `c`.
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def group_epilogue_fn[
         dtype: DType, width: SIMDLength, *, alignment: Int
     ](idx: Coord, val: SIMD[dtype, width]) {
@@ -493,7 +498,7 @@ def dispatch_amd_matmul_by_block_shape[
         # SM idle time by scoring how evenly work distributes across all SMs.
         # Lower score = better load balance (fewer idle SMs in the last wave).
         var best_idx = -1
-        var best_score = Int.MAX
+        var best_score = Int.max
         var sm_count = ctx.default_device_info.sm_count
 
         comptime for i in range(len(block_shape_list)):
@@ -575,12 +580,12 @@ def grouped_matmul_amd[
     has_epilogue_fn: Bool = False,
     has_compute_fn: Bool = False,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[a_type, address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[a_type, address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
-    b: TileTensor[b_type, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    b: TileTensor[b_type, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     num_active_experts: Int,
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
@@ -705,13 +710,13 @@ def grouped_matmul[
     a_plane_splits: Tuple[Int, Int] = (0, 0),
     pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[address_space=.GENERIC, ...],
-    b: TileTensor[address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[address_space=.generic, ...],
+    b: TileTensor[address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     expert_usage_stats: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     ctx: DeviceContext,
     host_stats: Optional[Tuple[Int, Int]] = None,
@@ -788,6 +793,19 @@ def grouped_matmul[
         and is_expert_shape_static
         and not c_is_fp32
     )
+    # GB10 (sm_121) has neither the SM90 nor the SM100 grouped kernel, so a
+    # bfloat16 MoE would otherwise fall through to the scalar naive kernel. One
+    # dense matmul per active expert reuses a tuned kernel instead, at the cost
+    # of one launch per expert.
+    comptime is_by_expert_applicable = (
+        _is_sm12x_gpu(ctx.default_device_info)
+        and a_type == b_type
+        and (a_type == .bfloat16 or a_type == .float16)
+        and is_expert_shape_static
+        and not a_plane_select_on
+        and not has_epilogue_fn
+        and not has_compute_fn
+    )
 
     # `grouped_matmul_amd` is only valid when `K` is aligned to `BK` and
     # at least `2 * BK`. If there's only a single K tile,
@@ -855,7 +873,7 @@ def grouped_matmul[
         # reads the device tensor directly and never calls this.
         @inline(.always)
         def resolve_usage_stats() raises {imm} -> Tuple[Int, Int]:
-            if case .Some(host_stats) = host_stats:
+            if case .some(host_stats) = host_stats:
                 return host_stats
             # The sync below aborts an in-flight device-graph capture. On AMD
             # use host-known upper bounds instead: no group has more rows than
@@ -972,6 +990,44 @@ def grouped_matmul[
                     launch[32]()
             else:
                 launch[32]()
+        elif is_by_expert_applicable:
+            var stats = resolve_usage_stats()
+            var max_num_tokens_per_expert = stats[0]
+            var num_active_experts = stats[1]
+            # One launch covers every active expert. A group of a few rows
+            # takes the kernel that splits K across the CTA; taller groups stay
+            # on the tiled path, where this GEMV was measured nine times slower
+            # (time to first token 2.1 s to 19.7 s on a 24-layer MoE).
+            comptime gemv_row_bytes = 16 // size_of[a_type]()
+            var aligned_k = Int(b.dim[2]()) % gemv_row_bytes == 0
+            if max_num_tokens_per_expert <= GROUPED_GEMV_MAX_ROWS and aligned_k:
+                grouped_gemv_decode(
+                    c,
+                    a.as_imm(),
+                    b.as_imm(),
+                    a_offsets,
+                    expert_ids,
+                    max_num_tokens_per_expert,
+                    num_active_experts,
+                    ctx,
+                )
+            else:
+                naive_grouped_matmul[
+                    has_epilogue_fn=has_epilogue_fn,
+                    has_compute_fn=has_compute_fn,
+                    a_plane_splits=a_plane_splits,
+                ](
+                    c,
+                    a,
+                    b,
+                    a_offsets,
+                    expert_ids,
+                    max_num_tokens_per_expert,
+                    num_active_experts,
+                    ctx,
+                    epilogue_fn,
+                    compute_fn,
+                )
         elif is_amd_kernel_applicable:
             var stats = resolve_usage_stats()
             var max_num_tokens_per_expert = stats[0]
@@ -1121,11 +1177,11 @@ def grouped_matmul[
     a_plane_splits: Tuple[Int, Int] = (0, 0),
     pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[address_space=.GENERIC, ...],
-    b: TileTensor[address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[address_space=.generic, ...],
+    b: TileTensor[address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
@@ -1178,11 +1234,11 @@ def naive_grouped_matmul[
     has_compute_fn: Bool = False,
     a_plane_splits: Tuple[Int, Int] = (0, 0),
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
@@ -1570,17 +1626,17 @@ def grouped_matmul_rowwise_dynamic_scaled_fp8[
     transpose_b: Bool = True,
     pdl_level: PDLLevel = PDLLevel.ON,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, Engine=_, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, Engine=_, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, Engine=_, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, Engine=_, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, Engine=_, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, Engine=_, ...],
     a_scales: TileTensor[
-        mut=False, a_scales_type, address_space=.GENERIC, Engine=_, ...
+        mut=False, a_scales_type, address_space=.generic, Engine=_, ...
     ],
     b_scales: TileTensor[
-        mut=False, b_scales_type, address_space=.GENERIC, Engine=_, ...
+        mut=False, b_scales_type, address_space=.generic, Engine=_, ...
     ],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
@@ -1803,11 +1859,11 @@ def grouped_matmul_vendor[
     transpose_b: Bool = True,
     use_tf32: Bool = False,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,

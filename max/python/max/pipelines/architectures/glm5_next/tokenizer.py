@@ -29,7 +29,6 @@ positions; the decoder is NoPE, so there are no position ids to adjust.
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Mapping, Sequence
 from functools import partial
 from typing import Any, NamedTuple
@@ -59,41 +58,19 @@ from max.pipelines.modeling.types import (
 )
 from max.support.image import hash_image
 from PIL import Image
-from transformers.utils import cached_file
 
 from .context import Glm5NextTextAndVisionContext
 from .text_tokenizer import GlmTokenizer
-from .vision.image_processor import Glm5NextImageProcessor
+from .vision.image_processor import (
+    Glm5NextImageProcessor,
+    load_processor_config,
+)
 from .vision.video_processor import Glm5NextVideoProcessor
-
-logger = logging.getLogger("max.pipelines")
 
 __all__ = ["Glm5NextTokenizer"]
 
-_PROCESSOR_CONFIG = "processor_config.json"
-
 # An image's patch rows and its `(t, h, w)` grid.
 _PreprocessedImage = tuple[npt.NDArray[np.float32], tuple[int, int, int]]
-
-
-def _load_processor_config(
-    model_path: str, revision: str | None
-) -> dict[str, Any]:
-    """Reads ``processor_config.json``, or ``{}`` if the checkpoint has none."""
-    try:
-        path = cached_file(model_path, _PROCESSOR_CONFIG, revision=revision)
-    except OSError:
-        path = None
-    if path is None:
-        logger.warning(
-            "%s has no %s; preprocessing images with GLM-5.3-Flash's "
-            "published defaults.",
-            model_path,
-            _PROCESSOR_CONFIG,
-        )
-        return {}
-    with open(path) as f:
-        return json.load(f)
 
 
 class _Video(NamedTuple):
@@ -148,7 +125,7 @@ class Glm5NextTokenizer(GlmTokenizer):
         self._video_token_id = int(hf_config.video_token_id)
         self._video_start_token_id = int(hf_config.video_start_token_id)
         self._video_end_token_id = int(hf_config.video_end_token_id)
-        processor_config = _load_processor_config(model_path, revision)
+        processor_config = load_processor_config(model_path, revision)
         self.image_processor = Glm5NextImageProcessor.from_processor_config(
             processor_config
         )

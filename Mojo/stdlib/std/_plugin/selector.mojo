@@ -64,15 +64,15 @@ struct PluginSelector[
     )
 
     comptime for_target_or_default[
-        target: _TargetType, default: Self.Trait
+        target: _TargetType, Default: Self.Trait
     ]: Self.Trait = (
-        default if not _index_lt[
+        Default if not _index_lt[
             Self._index_or_length[target], Self._length
         ]() else Self.PluginTypes._get_type_at_index[
             Self._index_or_length[target]
         ]
     )
-    """Yields the plugin matching `target`, or `default` when none does.
+    """Yields the plugin matching `target`, or `Default` when none does.
 
     Unlike `for_target`, a target whose stdlib plugin no entry names doesn't
     fail to compile, so a registry can serve targets it doesn't list.

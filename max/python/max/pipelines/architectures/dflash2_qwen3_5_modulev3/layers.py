@@ -198,8 +198,8 @@ class DFlash2CandidateSelector(Module[..., Tensor]):
         predecessors = F.gather(
             self.predecessor_codebook, predecessor_ids, axis=0
         )
-        edges = F.matmul(
-            predecessors * hidden.unsqueeze(2), successors.transpose(-1, -2)
+        edges = F.einsum(
+            "blpr,blr,blcr->blpc", predecessors, hidden, successors
         )
         return unary_logits.unsqueeze(2) + edges
 

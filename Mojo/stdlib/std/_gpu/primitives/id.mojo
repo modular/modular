@@ -92,7 +92,7 @@ def lane_id() -> Int:
 def _lane_id() -> Int:
     comptime assert is_gpu(), "This function only applies to GPUs."
 
-    comptime if case .Some(f) = CurrentPlugin.gpu_id_fn["lane_id", ""]:
+    comptime if case .some(f) = CurrentPlugin.gpu_id_fn["lane_id", ""]:
         return f()
     else:
         CompilationTarget.unsupported_target_error[
@@ -123,7 +123,7 @@ struct _ThreadIdx(Defaultable, TrivialRegisterPassable):
             The `x`, `y`, or `z` coordinates of a thread within a block.
         """
         _verify_xyz[dim]()
-        comptime if case .Some(f) = CurrentPlugin.gpu_id_fn["thread_idx", dim]:
+        comptime if case .some(f) = CurrentPlugin.gpu_id_fn["thread_idx", dim]:
             return f()
         else:
             CompilationTarget.unsupported_target_error[
@@ -158,7 +158,7 @@ struct _BlockIdx(Defaultable, TrivialRegisterPassable):
             The `x`, `y`, or `z` coordinates of a block within a grid.
         """
         _verify_xyz[dim]()
-        comptime if case .Some(f) = CurrentPlugin.gpu_id_fn["block_idx", dim]:
+        comptime if case .some(f) = CurrentPlugin.gpu_id_fn["block_idx", dim]:
             return f()
         else:
             CompilationTarget.unsupported_target_error[
@@ -192,7 +192,7 @@ struct _BlockDim(Defaultable, TrivialRegisterPassable):
         """
         _verify_xyz[dim]()
 
-        comptime if case .Some(f) = CurrentPlugin.gpu_id_fn["block_dim", dim]:
+        comptime if case .some(f) = CurrentPlugin.gpu_id_fn["block_dim", dim]:
             return f()
         else:
             CompilationTarget.unsupported_target_error[
@@ -229,7 +229,7 @@ struct _GridDim(Defaultable, TrivialRegisterPassable):
         """
         _verify_xyz[dim]()
 
-        comptime if case .Some(f) = CurrentPlugin.gpu_id_fn["grid_dim", dim]:
+        comptime if case .some(f) = CurrentPlugin.gpu_id_fn["grid_dim", dim]:
             return f()
         else:
             CompilationTarget.unsupported_target_error[
@@ -297,7 +297,7 @@ struct _ClusterDim(Defaultable, TrivialRegisterPassable):
             The `x`, `y`, or `z` dimension of the cluster.
         """
         _verify_xyz[dim]()
-        comptime if case .Some(f) = CurrentPlugin.gpu_id_fn["cluster_dim", dim]:
+        comptime if case .some(f) = CurrentPlugin.gpu_id_fn["cluster_dim", dim]:
             return f()
         else:
             CompilationTarget.unsupported_target_error[
@@ -331,7 +331,7 @@ struct _ClusterIdx(Defaultable, TrivialRegisterPassable):
             The `x`, `y`, or `z` coordinates of a cluster within a grid.
         """
         _verify_xyz[dim]()
-        comptime if case .Some(f) = CurrentPlugin.gpu_id_fn["cluster_idx", dim]:
+        comptime if case .some(f) = CurrentPlugin.gpu_id_fn["cluster_idx", dim]:
             return f()
         else:
             CompilationTarget.unsupported_target_error[
@@ -365,7 +365,7 @@ struct _ClusterBlockIdx(Defaultable, TrivialRegisterPassable):
             The `x`, `y`, or `z` coordinates of a threadblock within a cluster.
         """
         _verify_xyz[dim]()
-        comptime if case .Some(f) = CurrentPlugin.gpu_id_fn[
+        comptime if case .some(f) = CurrentPlugin.gpu_id_fn[
             "block_id_in_cluster", dim
         ]:
             return f()

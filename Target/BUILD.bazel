@@ -9,16 +9,19 @@ package(default_visibility = ["//MLRT:__subpackages__"])
 modular_cc_library(
     name = "DriverPlugin",
     srcs = [
+        "lib/DriverPlugin/DriverCreate.cpp",
         "lib/DriverPlugin/DriverPlugin.cpp",
         "lib/DriverPlugin/setup_driver_functions.inc",
     ],
     hdrs = [
+        "include/Target/DriverCreate.h",
         "include/Target/DriverPlugin.h",
     ],
     includes = ["include"],
     visibility = ["//visibility:public"],
     deps = [
         "//MLRT:Driver/DeviceContextHeaders",
+        "//MLRT:Driver/DriverPluginSpec",
         "//SDK:HAL",
         "//Support:Base",
         "//Support:SymbolExport",
@@ -52,6 +55,20 @@ modular_cc_binary(
     ],
 )
 
+# Header only, with no gtest of its own: its users link either LLVM's gtest or
+# `@googletest`, and two copies in one binary break gtest's registries. That
+# is also why clang-tidy cannot compile the header by itself.
+modular_cc_library(
+    name = "HALSymbolGroup",
+    testonly = True,
+    hdrs = ["test/HALSymbolGroup.h"],
+    tags = ["no-clang-tidy-headers"],
+    visibility = [
+        "//MLRT:__subpackages__",
+        "//plugins:__subpackages__",
+    ],
+)
+
 modular_cc_library(
     name = "DriverPluginTests",
     testonly = True,
@@ -63,10 +80,29 @@ modular_cc_library(
         "//plugins:__subpackages__",
     ],
     deps = [
+        ":HALSymbolGroup",
+        "//MLRT:Driver/DriverPluginSpec",
         "//SDK:HAL",
+        "@llvm-project//llvm:Support",
         "@llvm-project//third-party/unittest:gtest",
     ],
     alwayslink = True,
+)
+
+modular_cc_test(
+    name = "FixtureTest",
+    size = "small",
+    srcs = [
+        "test/Fixture.h",
+        "test/FixtureTest.cpp",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":HALSymbolGroup",
+        "//MLRT:Driver/DriverPluginSpec",
+        "//SDK:HAL",
+        "@llvm-project//llvm:Support",
+    ],
 )
 
 modular_cc_test(
@@ -97,7 +133,7 @@ modular_cc_test(
 # single-GPU CUDAPluginTest with a multi-GPU requirement.
 modular_cc_test(
     name = "CUDAPeerCopyTest",
-    size = "small",
+    size = "large",
     srcs = ["test/Fixture.h"],
     data = [":CUDAPlugin.so"],
     env = {
@@ -116,6 +152,35 @@ modular_cc_test(
     deps = [
         ":DriverPluginTests",
         "@tl_expected",
+    ],
+)
+
+# Needs two GPUs so that hiding one with `CUDA_VISIBLE_DEVICES` changes the
+# count. A separate binary, without `:DriverPluginTests`, so no other test
+# initializes CUDA before the variable is narrowed.
+modular_cc_test(
+    name = "CUDAVisibleDevicesTest",
+    size = "small",
+    srcs = [
+        "test/CUDAVisibleDevicesTest.cpp",
+        "test/Fixture.h",
+    ],
+    copts = ["-Wno-global-constructors"],
+    data = [":CUDAPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "$(location :CUDAPlugin.so)",
+    },
+    gpu_constraints = [
+        "//:nvidia_gpu",
+        "//:has_multi_gpu",
+    ],
+    tags = ["gpu"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":HALSymbolGroup",
+        "//MLRT:Driver/DriverPluginSpec",
+        "//SDK:HAL",
+        "@llvm-project//llvm:Support",
     ],
 )
 
@@ -244,6 +309,35 @@ modular_cc_test(
     ],
 )
 
+# The same tests launched with `MTL_CAPTURE_ENABLED=1`, which Metal reads only
+# at process start, so the trace capture tests run instead of skipping.
+modular_cc_test(
+    name = "MetalPluginTest_capture_enabled",
+    size = "small",
+    srcs = [
+        "lib/Metal/Common.h",
+        "lib/Metal/MetalCpp.h",
+        "test/Fixture.h",
+        "test/MetalPluginTest.cpp",
+    ],
+    data = [":MetalPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "$(location :MetalPlugin.so)",
+        "MTL_CAPTURE_ENABLED": "1",
+    },
+    gpu_constraints = ["//:apple_gpu"],
+    tags = ["gpu"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":DriverPluginTests",
+        ":Support",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+        "@metal-cpp//:metal-cpp",
+        "@tl_expected",
+    ],
+)
+
 modular_cc_binary(
     # avoids the `lib` prefix; plugins are not traditional libs
     name = "CPUPlugin.so",
@@ -269,27 +363,43 @@ modular_cc_binary(
     ],
 )
 
-modular_cc_test(
-    name = "CPUPluginTest",
-    size = "small",
-    srcs = [
-        "lib/CPU/Common.h",
-        "test/CPUPluginTest.cpp",
-        "test/Fixture.h",
-    ],
-    data = [":CPUPlugin.so"],
-    env = {
-        "MODULAR_DRIVER_PLUGINS": "$(location :CPUPlugin.so)",
-    },
-    visibility = ["//visibility:private"],
-    deps = [
-        ":DriverPluginTests",
-        ":Support",
-        "@dlpack",
-        "@llvm-project//llvm:Support",
-        "@tl_expected",
-    ],
-)
+_CPU_PLUGIN_TEST_ENV = {
+    "MODULAR_DRIVER_PLUGINS": "CPU@$(location :CPUPlugin.so)",
+}
+
+# `CPUPluginSharedContextsTest` runs the context-level cases
+# in the shared session, which no other host test reaches.
+[
+    modular_cc_test(
+        name = name,
+        size = "small",
+        srcs = [
+            "lib/CPU/Common.h",
+            "test/CPUPluginTest.cpp",
+            "test/Fixture.h",
+        ],
+        data = [":CPUPlugin.so"],
+        env = env,
+        visibility = ["//visibility:private"],
+        deps = [
+            ":DriverPluginTests",
+            ":Support",
+            "@dlpack",
+            "@llvm-project//llvm:Support",
+            "@tl_expected",
+        ],
+    )
+    for name, env in [
+        ("CPUPluginTest", _CPU_PLUGIN_TEST_ENV),
+        (
+            "CPUPluginSharedContextsTest",
+            dict(
+                _CPU_PLUGIN_TEST_ENV,
+                MODULAR_DRIVER_TEST_SHARE_CONTEXTS = "1",
+            ),
+        ),
+    ]
+]
 
 modular_cc_binary(
     name = "LegacyStubPlugin.so",
@@ -314,7 +424,26 @@ modular_cc_test(
         "LEGACY_STUB_PLUGIN": "$(rootpath :LegacyStubPlugin.so)",
     },
     visibility = ["//visibility:private"],
-    deps = [":DriverPlugin"],
+    deps = [
+        ":DriverPlugin",
+        "//MLRT:Driver/DriverPluginSpec",
+    ],
+)
+
+modular_cc_test(
+    name = "DriverCreateTest",
+    size = "small",
+    srcs = ["test/DriverCreateTest.cpp"],
+    data = [":LegacyStubPlugin.so"],
+    env = {
+        "LEGACY_STUB_PLUGIN": "$(rootpath :LegacyStubPlugin.so)",
+    },
+    visibility = ["//visibility:private"],
+    deps = [
+        ":DriverPlugin",
+        "//SDK:HAL",
+        "//Support:Base",
+    ],
 )
 
 modular_cc_library(

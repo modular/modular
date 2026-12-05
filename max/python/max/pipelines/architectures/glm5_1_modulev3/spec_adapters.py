@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The ModuleV3 GLM-5.x decoder's call, and its NextN layer's proposer.
+"""The GLM-5.x decoder's call, and its NextN layer's proposer.
 
 Both run on ``Tensor`` values: the proposer is a
 :class:`~max.pipelines.speculative.driver.TensorAdapter`, and the verify
@@ -33,8 +33,9 @@ from max.nn.common_layers.mesh_axis import DP
 from max.nn.common_layers.multi_latent_attention import (
     MLAPrefillMetadata,
 )
-from max.nn.legacy.comm.ep import EPCommBuffers
+from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.pipelines.lib.data_parallel import replica_mapping
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
@@ -52,9 +53,17 @@ from max.pipelines.speculative.driver import (
     SequentialBatch,
     TensorAdapter,
     gather_variable_rows,
+    gather_verify_prefix,
+    replica_size,
 )
-from max.pipelines.speculative.spec_adapters import HISPARSE_INPUTS
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters import (
+    HISPARSE_INPUTS,
+    STAGE_BOUNDARY,
+)
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
 from max.tensor.sharding import (
@@ -62,22 +71,21 @@ from max.tensor.sharding import (
     DeviceMesh,
     Replicated,
     Sharded,
-    Unknown,
 )
 
-from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
-from ..deepseekV3_2_modulev3.deepseekV3_2 import (
-    hisparse_inputs_from_values,
-    project_to_logits,
-)
-from ..deepseekV3_2_modulev3.layers.prefill_context_parallel import (
+from .glm5_1 import Glm5_1Decoder
+from .layers.prefill_context_parallel import (
     PrefillContextParallelStep,
     prefill_predicate,
 )
-from ..deepseekV3_2_modulev3.layers.sparse_mla import Selection
-from ..deepseekV3_2_modulev3.nextn import DeepseekV3_2NextN
-from ..deepseekV3_modulev3.deepseekV3 import gather_last_tokens
-from .glm5_1 import Glm5_1Decoder
+from .layers.sparse_mla import Selection
+from .model_config import sparse_selection_width
+from .nextn import Glm5_1NextN
+from .text_model import (
+    gather_last_tokens,
+    hisparse_inputs_from_values,
+    project_to_logits,
+)
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.driver import SequentialProposer
@@ -112,13 +120,7 @@ def _kv_mapping(mesh: DeviceMesh, data_parallel_degree: int) -> DeviceMapping:
     """
     if data_parallel_degree == 1:
         return DeviceMapping.replicated(mesh)
-    return DeviceMapping(
-        mesh,
-        tuple(
-            Unknown() if name == DP else Replicated()
-            for name in mesh.axis_names
-        ),
-    )
+    return replica_mapping(mesh)
 
 
 def _replica_rows(mesh: DeviceMesh) -> DeviceMapping:
@@ -179,11 +181,10 @@ class Glm5_1Target:
         assert mesh is not None
         kv_mapping = _kv_mapping(mesh, batch.data_parallel_degree)
 
-        comm_buffers = None
-        ep_batch_manager = self.target.ep_batch_manager
-        if ep_batch_manager is not None:
-            assert batch.ep_inputs is not None
-            comm_buffers = ep_batch_manager.comm_buffers(batch.ep_inputs)
+        assert self.target.ep_config is None or batch.ep_inputs is not None
+        ep = ep_init.flat_buffers(
+            self.target.ep_config, batch.ep_inputs or (), mesh
+        )
 
         data_parallel_splits: Tensor | None = None
         merged_offsets_i64: Tensor | None = None
@@ -218,8 +219,16 @@ class Glm5_1Target:
             _context_lengths(batch),
             data_parallel_splits,
             merged_offsets_i64,
-            comm_buffers,
+            ep,
             hisparse,
+            # A later pipeline stage starts from the previous stage's hidden
+            # states over the merged window instead of embedding its tokens.
+            boundary=batch.extra.get(STAGE_BOUNDARY),
+            verify_lengths=(
+                as_tensors(batch.verify_lengths)
+                if batch.verify_lengths is not None
+                else None
+            ),
         )
         # Under data parallelism each device's shard is its replica's rows,
         # the layout the proposer's step 0 reads.
@@ -245,9 +254,10 @@ class Glm5_1MTPProposer(TensorAdapter):
     step_hidden_mode = ReturnHiddenStates.LAST_PER_DEVICE
     uses_thinking_phase = True
     supports_zero_draft_rows = False
+    reads_verify_lengths = True
     takes_distributed_inputs = True
 
-    def __init__(self, draft: DeepseekV3_2NextN, target: Glm5_1Decoder) -> None:
+    def __init__(self, draft: Glm5_1NextN, target: Glm5_1Decoder) -> None:
         self.draft = draft
         self.language_model = target.language_model
         mesh = self.language_model.mesh
@@ -287,13 +297,28 @@ class Glm5_1MTPProposer(TensorAdapter):
         # ``return_n_logits`` rows, which the driver gathers at the accepted
         # position. Under data parallelism the hidden states and top-k stay
         # with their replica, and only the logit rows join the whole batch.
-        rows, _ = gather_variable_rows(
-            h,
-            offsets,
-            batch.return_n_logits,
-            self.mesh,
-            data_parallel_degree=batch.data_parallel_degree,
-        )
+        # A per-row window holds only the row's first k_r drafts, so the
+        # fixed-stride tail gather would read rows no draft of its own owns.
+        if batch.verify_lengths is not None:
+            rows, _ = gather_verify_prefix(
+                h,
+                offsets,
+                as_tensors(batch.verify_lengths),
+                batch.distributed.data_parallel_splits
+                if batch.distributed is not None
+                else None,
+                batch.return_n_logits,
+                self.mesh,
+                batch.data_parallel_degree,
+            )
+        else:
+            rows, _ = gather_variable_rows(
+                h,
+                offsets,
+                batch.return_n_logits,
+                self.mesh,
+                data_parallel_degree=batch.data_parallel_degree,
+            )
         reuse: list[Tensor] = []
         if self.reuse is not None:
             # Only a draft without DCP reuses its selection, and only a
@@ -399,6 +424,7 @@ class Glm5_1MTPProposer(TensorAdapter):
                 F.cast(batch.distributed.host_query_offsets, DType.int64),
                 batch.distributed.data_parallel_splits,
                 rows,
+                replica_size(rows.mesh),
                 prefix=split_prefix,
             )
         kv_mapping = _kv_mapping(self.mesh, batch.data_parallel_degree)
@@ -421,12 +447,10 @@ class Glm5_1MTPProposer(TensorAdapter):
             # Host-substitute the D2H buffer_length copy, as the target does.
             mla_prefill_metadata.buffer_lengths = _context_lengths(batch)
 
-        comm_buffers: EPCommBuffers | None = None
-        if self.draft.ep_batch_manager is not None:
-            assert batch.ep_inputs is not None
-            comm_buffers = self.draft.ep_batch_manager.comm_buffers(
-                batch.ep_inputs
-            )
+        assert self.draft.ep_config is None or batch.ep_inputs is not None
+        ep = ep_init.flat_buffers(
+            self.draft.ep_config, batch.ep_inputs or (), self.mesh
+        )
 
         def draft(
             pcp: PrefillContextParallelStep | None = None,
@@ -439,7 +463,7 @@ class Glm5_1MTPProposer(TensorAdapter):
                 offsets,
                 freqs_cis,
                 mla_prefill_metadata,
-                comm_buffers,
+                ep,
                 Tensor.from_shard_values(reuse, rows)
                 if reuse is not None
                 else None,
@@ -484,7 +508,7 @@ def verify(
     hidden_states: ReturnHiddenStates,
     draft_config: Any,
 ) -> VerifyFn:
-    """Returns the verify of a ModuleV3 GLM-5.x decoder.
+    """Returns the verify of a GLM-5.x decoder.
 
     Raises:
         ValueError: If the target wasn't built to return the normalized
@@ -494,14 +518,14 @@ def verify(
     del target_config, draft_config
     if hidden_states != ReturnHiddenStates.ALL_NORMALIZED:
         raise ValueError(
-            "A ModuleV3 GLM-5.x target verifies only for a draft that reads"
+            "A GLM-5.x target verifies only for a draft that reads"
             f" its normalized hidden states. Got {hidden_states.value}."
         )
     assert isinstance(target, Glm5_1Decoder)
     config = target.config
-    if len(config.devices) > 1 and target.ep_batch_manager is None:
+    if len(config.devices) > 1 and target.ep_config is None:
         raise ValueError(
-            "MTP with a ModuleV3 GLM-5.x target on several devices requires"
+            "MTP with a GLM-5.x target on several devices requires"
             " expert parallelism over all of them."
         )
     return Glm5_1Target(target)
@@ -510,9 +534,9 @@ def verify(
 def ep_input_tree(target: Any) -> object | None:
     """Returns the group that names the target's EP inputs, if EP is on."""
     assert isinstance(target, Glm5_1Decoder)
-    if target.ep_batch_manager is None:
+    if target.ep_config is None:
         return None
-    return target.ep_batch_manager.input_tree()
+    return ep_init.payload_types(target.ep_config)
 
 
 def hisparse_input_types(
@@ -533,7 +557,7 @@ def sequential_proposer(
     """Returns the NextN layer's proposer, which reads the verified target."""
     del draft_config, speculative
     assert isinstance(verify, Glm5_1Target)
-    assert isinstance(draft, DeepseekV3_2NextN)
+    assert isinstance(draft, Glm5_1NextN)
     return Glm5_1MTPProposer(draft, verify.target)
 
 
@@ -542,17 +566,28 @@ def check(speculative: SpeculativeConfig, structured_output: bool) -> None:
     del structured_output
     if not speculative.is_mtp():
         raise ValueError(
-            "A ModuleV3 GLM-5.x target speculates only with its NextN layer,"
+            "A GLM-5.x target speculates only with its NextN layer,"
             f" got --speculative-method {speculative.speculative_method!r}."
         )
 
 
-def _takes_prefill_rows(target_config: Any) -> bool:
-    """Returns whether the MTP verify commits a prefill row.
-
-    Attention that splits positions across ranks takes no prompt row.
-    """
-    return target_config.decode_context_parallel_degree <= 1
+def _per_row_layout_error(
+    data_parallel_degree: int,
+    hisparse: bool,
+    decode_context_parallel_degree: int,
+) -> str | None:
+    """Returns why a layout cannot serve the per-row MTP verify."""
+    if (
+        data_parallel_degree == 1
+        and not hisparse
+        and decode_context_parallel_degree <= 1
+    ):
+        return None
+    return (
+        "per-row verify is checked on the TP8/EP8 layout alone: "
+        "--data-parallel-degree 1, no --hisparse, "
+        "--decode-context-parallel-degree 1"
+    )
 
 
 ADAPTER = TargetAdapter(
@@ -562,7 +597,17 @@ ADAPTER = TargetAdapter(
     hisparse_input_types=hisparse_input_types,
     check=check,
     sequential_proposer=sequential_proposer,
-    verify_takes_prefill_rows=_takes_prefill_rows,
+    # The whole-batch `.cp` route already takes a prompt row, and the
+    # split that makes a mixed step fast (K up to 7) commits one too,
+    # so the fused graph takes a prompt row at every degree.
+    verify_takes_prefill_rows=always_takes_prefill_rows,
     # The NextN head reads each position's successor token.
     successor_replay=True,
+    # The NextN layer reads the final hidden states, the embedding and head
+    # the last stage builds, and its own caches.
+    speculates_on_last_stage=True,
+    per_row_verify_methods=frozenset({"mtp"}),
+    # Per-row verify is checked on the TP8/EP8 shape alone: one attention
+    # replica, no HiSparse, no decode context parallelism.
+    per_row_verify_layout_error=_per_row_layout_error,
 )

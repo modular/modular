@@ -29,7 +29,7 @@ struct ZeroedMmap[*, mut: Bool = False]:
     """A zero-filled anonymous memory mapping, unmapped on destruction.
 
     The kernel backs a page of the mapping with memory only when something
-    touches it, so a test can pass a buffer of more than `c_int.MAX` bytes to
+    touches it, so a test can pass a buffer of more than `c_int.max` bytes to
     a syscall that touches few of its pages.
     """
 
@@ -72,7 +72,6 @@ struct ZeroedMmap[*, mut: Bool = False]:
     # Without this, a call through a mutable `ref self` counts as a write to
     # the mapping and invalidates the spans already formed from it. This is
     # safe because forming a span changes neither the mapping nor its bytes.
-    @__unsafe_nested_origins_read_only
     def as_bytes[
         origin: Origin[mut=Self.mut], //
     ](ref[origin] self) -> Span[Byte, Self._InteriorOrigin[origin]]:

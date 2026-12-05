@@ -121,7 +121,7 @@ def reference_masked_probs_topk_only(
     # at or above it (ties included, matching the kernel). The test fillers
     # produce distinct values, so extracting k distinct values is the k-th
     # element here.
-    var bound = Float64.MAX
+    var bound = Float64.max
     var kth = 0.0
     for _ in range(k_eff):
         var best = -1.0

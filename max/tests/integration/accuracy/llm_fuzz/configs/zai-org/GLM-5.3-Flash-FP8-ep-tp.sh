@@ -13,20 +13,12 @@
 
 # shellcheck disable=SC2034  # Variables are used when sourced
 
-# 8x B200: TP8 attention, EP8 MoE. The glm5_next parsers are the arch default.
-batch_size=32
+# Fuzzed on Mach only (no MAX Serve lane), on eight B200s at TP8/EP8, as the
+# smoke key zai-org/GLM-5.3-Flash__tpep_8xb200 serves it.
 max_length=131072
-
-extra_pipelines_args=(
-  --ep-size 8
-  --max-batch-input-tokens 8192
-  --device-memory-utilization 0.78
-  --enable-structured-output
-)
 
 model_profile=glm-5.1
 scenarios=
-k2vv_mode=
 circuit_breaker=0
 
 # shellcheck source=/dev/null

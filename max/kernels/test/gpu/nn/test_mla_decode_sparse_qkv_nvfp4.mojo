@@ -157,10 +157,10 @@ def _decode[
     has_lengths: Bool = False,
 ](
     cache: cache_t,
-    out_tt: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q_tt: TileTensor[.float8_e4m3fn, address_space=.GENERIC, ...],
-    row_offsets_tt: TileTensor[.uint32, address_space=.GENERIC, ...],
-    scalar_args_buf_tt: TileTensor[.int64, address_space=.GENERIC, ...],
+    out_tt: TileTensor[mut=True, address_space=.generic, ...],
+    q_tt: TileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    row_offsets_tt: TileTensor[.uint32, address_space=.generic, ...],
+    scalar_args_buf_tt: TileTensor[.int64, address_space=.generic, ...],
     indices: MutPointer[Int32, MutAnyOrigin],
     logical: MutPointer[Int32, MutAnyOrigin],
     indices_stride: Int,
@@ -692,8 +692,8 @@ def run_nvfp4_vs_fp8[
         kv_params_fp8,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime CollectionFP4 = PagedKVCacheCollection[
@@ -701,8 +701,8 @@ def run_nvfp4_vs_fp8[
         kv_params_fp4,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float8_e4m3fn,
         quantization_granularity_=QUANT_GRANULARITY,
@@ -1115,6 +1115,7 @@ def run_nvfp4_vs_fp8[
 
     comptime if perf_iters > 0:
 
+        @__allow_legacy_any_origin_fields
         def _launch_fp8(ctx: DeviceContext[]) raises {imm}:
             _decode[num_heads, use_causal, skip=skip, has_lengths=has_lengths](
                 kv_fp8,
@@ -1129,6 +1130,7 @@ def run_nvfp4_vs_fp8[
                 lengths_ptr,
             )
 
+        @__allow_legacy_any_origin_fields
         def _launch_fp4(ctx: DeviceContext[]) raises {imm}:
             _decode[num_heads, use_causal, skip=skip, has_lengths=has_lengths](
                 kv_fp4,

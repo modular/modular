@@ -797,9 +797,7 @@ struct _TwoLevelLayout[
             else:
                 coordinate = outer_value
             Pointer(to=result[i]).write(
-                rebind[ResultType.element_types[i]](
-                    Scalar[out_dtype](coordinate)
-                )
+                rebind[ResultType.Ts[i]](Scalar[out_dtype](coordinate))
             )
         return result
 

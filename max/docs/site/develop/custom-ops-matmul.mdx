@@ -12,18 +12,21 @@ import { requirementsWithGPU } from '../requirements';
 
 A GPU kernel that produces correct output and one that runs fast are different
 problems. Memory access patterns, thread occupancy, and warp utilization
-determine where time actually goes — none of that is visible from the output.
+determine where time goes, and none of that is visible from the output.
 
 This tutorial uses a matrix multiplication kernel as the teaching vehicle. You
-won't end up with a production matmul — MAX already provides tuned
-implementations you can call through the Python API — but you'll work
+won't end up with a production matmul (MAX already provides tuned
+implementations you can call through the Python API), but you'll work
 through optimization strategies that apply to any GPU custom op you write in
 Mojo.
 
-The examples build a graph directly with `max.graph` and call the kernel with
-`ops.custom()`. The kernel is independent of that choice: the same kernel runs
-from an eager tensor with `F.custom()` or from a layer's `forward()`. See
-[Build custom ops for GPUs](/develop/build-custom-ops/) for both entry points.
+The examples build a graph directly with [`max.graph`](/api/python/graph/) and
+call the kernel with
+[`ops.custom()`](/api/python/graph.ops/#max.graph.ops.custom). The kernel is
+independent of that choice: the same kernel runs from an eager tensor with
+[`F.custom()`](/api/python/functional/#max.functional.custom) or from a layer's
+`forward()`. See [Build custom ops for GPUs](/develop/build-custom-ops/) for
+both entry points.
 
 :::note
 
@@ -37,7 +40,7 @@ By the end of this tutorial, you'll be able to:
 - Identify the bottleneck in a naive GPU kernel using benchmark output
 - Apply memory coalescing and vectorized loads to reduce global memory traffic
 - Use shared memory tiling to improve data reuse across threads
-- Access GPU hardware features like Tensor Cores from a Mojo custom op
+- Access GPU hardware features like tensor cores from a Mojo custom op
 
 ## Requirements
 
@@ -47,6 +50,12 @@ url="/system-requirements/" />
 To use a GPU, your system must meet the [GPU
 requirements](/system-requirements/#gpu-compatibility).
 
+On NVIDIA, this example needs an Ampere or later GPU (compute capability 8.0 or
+higher). The `tiled` through `block_tiled_vectorized` kernels copy tiles into
+shared memory with asynchronous copy instructions that earlier NVIDIA GPUs, such
+as the T4, don't have. The `tensor_core` kernel also needs an NVIDIA Ampere or
+later GPU or an AMD CDNA GPU. On other GPUs, the example skips it.
+
 ## Run and compare the results
 
 To get a sense of how each implementation of the custom op (kernel) performs,
@@ -54,103 +63,110 @@ download the code and run the benchmark script:
 
 1. Get the example code from GitHub:
 
-    ```bash
-    git clone https://github.com/modular/modular.git
-    ```
+   ```bash
+   git clone https://github.com/modular/modular.git
+   ```
 
 2. If you don't have it, install [`pixi`](https://pixi.sh/latest/):
 
-    ```sh
-    curl -fsSL https://pixi.sh/install.sh | sh
-    ```
+   ```sh
+   curl -fsSL https://pixi.sh/install.sh | sh
+   ```
 
    Then restart your terminal for the changes to take effect.
 
 3. Run all the matmul examples:
 
-    ```bash
-    cd modular/max/examples/custom_ops
+   ```bash
+   cd modular/max/examples/custom_ops
 
-    pixi run python matrix_multiplication.py
-    ```
+   pixi run python matrix_multiplication.py
+   ```
 
    As long as you have a compatible GPU, this compiles, runs, and prints the
-   results of each matmul implementation that we'll discuss below.
+   results of each matmul implementation that we'll discuss below. If your GPU
+   doesn't support the `tensor_core` kernel, the script says so and skips it.
 
 4. Run the `matmul` benchmarks to see the impact of each optimization:
 
-    ```bash
-    pixi run mojo benchmarks.mojo --matmul
-    ```
+   ```bash
+   pixi run mojo benchmarks.mojo --matmul
+   ```
 
    This also runs each implementation but also benchmarks them and prints a
    comparison table. For example (this is running on a `g5-2xlarge` instance;
    your results will vary):
 
-    ```output
-    ---------------------------------------------------------------------------------------------------------
-    | name                       | met (ms)            | iters | GFLOPS/s           | GElems/s              |
-    ---------------------------------------------------------------------------------------------------------
-    | cpu/naive                  | 1647.331583         | 2     | 1.3183084343256959 | 0.0006415126201098278 |
-    | gpu/naive                  | 2.842315817535545   | 422   | 764.0569378680037  | 0.37180386270949084   |
-    | gpu/coalescing             | 1.0952283930000002  | 1000  | 1982.8659792606384 | 0.9648982867448362    |
-    | gpu/tiled                  | 0.981560302         | 1000  | 2212.48874427279   | 1.076636858526905     |
-    | gpu/tiled_register         | 0.39235773577501637 | 3058  | 5534.977195518529  | 2.693419559863031     |
-    | gpu/block_tiled            | 0.38266733939393943 | 3135  | 5675.141033565811  | 2.7616258070879858    |
-    | gpu/block_tiled_vectorized | 0.3684924709677419  | 3255  | 5893.447739370804  | 2.8678577807157195    |
-    | gpu/tensor_core            | 0.18174263374734928 | 6602  | 11949.266252072646 | 5.814728103198369     |
-    ---------------------------------------------------------------------------------------------------------
-    ```
+   ```output
+   ---------------------------------------------------------------------------------------------------------
+   | name                       | met (ms)            | iters | GFLOPS/s           | GElems/s              |
+   ---------------------------------------------------------------------------------------------------------
+   | cpu/naive                  | 1647.331583         | 2     | 1.3183084343256959 | 0.0006415126201098278 |
+   | gpu/naive                  | 2.842315817535545   | 422   | 764.0569378680037  | 0.37180386270949084   |
+   | gpu/coalescing             | 1.0952283930000002  | 1000  | 1982.8659792606384 | 0.9648982867448362    |
+   | gpu/tiled                  | 0.981560302         | 1000  | 2212.48874427279   | 1.076636858526905     |
+   | gpu/tiled_register         | 0.39235773577501637 | 3058  | 5534.977195518529  | 2.693419559863031     |
+   | gpu/block_tiled            | 0.38266733939393943 | 3135  | 5675.141033565811  | 2.7616258070879858    |
+   | gpu/block_tiled_vectorized | 0.3684924709677419  | 3255  | 5893.447739370804  | 2.8678577807157195    |
+   | gpu/tensor_core            | 0.18174263374734928 | 6602  | 11949.266252072646 | 5.814728103198369     |
+   ---------------------------------------------------------------------------------------------------------
+   ```
 
 ## Writing a matmul kernel
 
-MAX models are built as computational graphs using the
+MAX models are computational graphs, built with the
 [`Graph`](/api/python/generated/max.graph.Graph/) API. MAX's graph compiler
 optimizes these graphs for the hardware they run on.
 
-Each node in a MAX graph is defined by an operation that performs a calculation
-on zero or more inputs and produces one or more outputs. These inputs and
-outputs tend to be in the form of tensors, and the operations are usually
-data-parallel calculations that are accelerated on CPUs or GPUs. In MAX, these
-operations are written using [Mojo](https://mojolang.org/docs/manual/), a
-Python-family language built for high-performance computation.
+Each node in a MAX graph is an operation that performs a calculation on zero or
+more inputs and produces one or more outputs. These inputs and outputs tend to
+be in the form of tensors, and the operations are usually data-parallel
+calculations that MAX accelerates on CPUs or GPUs. In MAX, these operations
+are written in [Mojo](https://mojolang.org/docs/manual/), a Python-family
+language built for high-performance computation.
 
 Matrix multiplications are key components in modern AI models, accounting for a
 sizable fraction of the GPU workload when running these models. Optimizations
 applied to matrix multiplication calculations can have a significant impact on
 the throughput of models on GPUs.
 
-To review, a matrix multiplication involves multiplying two matrices, A and B,
-to produce a new matrix C.
+To review, a matrix multiplication involves multiplying two matrices, `A` and
+`B`, to produce a new matrix `C`.
 
 <figure>
-  <img src={require('./images/custom-ops-matmul/matrix_multiplication.png').default}
-       className="light" alt="" />
-  <img src={require('./images/custom-ops-matmul/matrix_multiplication_dark.png').default}
-       className="dark" alt="" />
+
+![Matrix A, M by K, and matrix B, K by N, beside the output matrix C, M by N. Row i of A is blue, column j of B is orange, and the element of C where they meet is half blue and half orange.](./images/custom-ops-matmul/matrix-multiplication.svg#light)
+![Matrix A, M by K, and matrix B, K by N, beside the output matrix C, M by N. Row i of A is blue, column j of B is orange, and the element of C where they meet is half blue and half orange.](./images/custom-ops-matmul/matrix-multiplication-dark.svg#dark)
+
+<figcaption><b>Figure 1.</b> Each value of <code>C</code> is the dot product of
+a row of <code>A</code> and a column of <code>B</code>. The element at row i,
+column j of <code>C</code> (blue and orange) combines row i of <code>A</code>
+(blue) with column j of <code>B</code> (orange).</figcaption>
+
 </figure>
 
-Each value in the output matrix is the dot product of a row from A and a column
-from B. In a worst case scenario, when multiplying an MxK matrix by a KxN
-matrix, calculating one output value requires loading `2 * K` values and
+Each value in the output matrix is the dot product of a row from `A` and a
+column from `B`. In a worst case scenario, when multiplying an MxK matrix by a
+KxN matrix, calculating one output value requires loading `2 * K` values and
 performing `K` floating-point multiplications.
 
 ### Structure of the custom operation
 
-The matrix multiplication algorithms demonstrated here are encapsulated within a
-custom MAX graph operation. AI models in MAX are built from a graph of
-operations like this. This example runs one such operation in isolation. The
+A custom MAX graph operation encapsulates the matrix multiplication algorithms
+demonstrated here. AI models in MAX are graphs of operations like
+this one. This example runs one such operation in isolation. The
 `matrix_multiplication.py` file exercises seven different matrix multiplication
 algorithms using a single-operation graph and shows that the results of
-multiplying two random matrices are the same for each.
+multiplying two random matrices are the same for each. It skips the
+`tensor_core` algorithm on GPUs that don't support it.
 
-These results can be seen by running at the command line using
+To see these results, run the following at the command line:
 
 ```sh
 pixi run python matrix_multiplication.py
 ```
 
-The single-operation graph is constructed using the following function:
+The following function constructs the single-operation graph:
 
 ```python
 def matrix_multiplication(
@@ -208,22 +224,24 @@ def matrix_multiplication(
     return result.to(CPU())
 ```
 
-A single `matrix_multiplication` operation is used, and the algorithm variant is
-specified by the `algorithm` compile-time parameter.
+The graph uses a single `matrix_multiplication` operation, and the `algorithm`
+compile-time parameter specifies the algorithm variant.
 
-The custom operation itself is defined in Mojo within the
-`kernels/matrix_multiplication.mojo` file. Its `execute()` method takes each
-tensor argument as a generic type bounded by tensor traits (written compactly as
-`Some[Input & Tensor]`), projects them to `TileTensor` views, and passes them to
-`run()`. The `run()` method hosts all of the setup code for branching execution
-based on whether the operation is running on CPU or GPU, and then selecting and
-running a specific algorithm. The benchmarks call `run()` directly. Mojo
-supports compile-time specialization of code based on parameters like target
-hardware, and that is also extended here to user-supplied algorithm choice.
-Compiling only the code paths used for a particular piece of hardware avoids
-run-time branching and allows full utilization of an accelerator or CPU.
+The example defines the custom operation itself in Mojo, in the
+`kernels/matrix_multiplication.mojo` file. The operation's `execute()` method
+takes each tensor argument as a generic type bounded by tensor traits (written
+compactly as `Some[Input & Tensor]`), projects them to
+[`TileTensor`](/api/mojo/layout/tile_tensor/TileTensor/) views, and passes them
+to `run()`. The `run()` method hosts all of the setup code for branching
+execution based on whether the operation is running on CPU or GPU, and then
+selecting and running a specific algorithm. The benchmarks call `run()`
+directly. Mojo supports compile-time specialization of code based on parameters
+like target hardware, and this example also extends that to user-supplied
+algorithm choice. Compiling only the code paths used for a particular piece of
+hardware avoids run-time branching and allows full utilization of an accelerator
+or CPU.
 
-Each algorithm is contained within its own function in
+Each algorithm has its own function in
 `kernels/matrix_multiplication.mojo`. Next, we'll discuss how each works.
 
 On GPU, `run()` launches the selected kernel on those `TileTensor` views. The
@@ -238,30 +256,30 @@ checks output bounds before storing results.
 The algorithms demonstrated in this example follow steps 1-6 in the progression
 detailed by Simon Boehm in
 [his excellent blog post](https://siboehm.com/articles/22/CUDA-MMM) on writing
-performant matrix multiplications. Each algorithm is represented by a shortened
-parameter name from the following list:
+performant matrix multiplications. A shortened parameter name from the
+following list represents each algorithm:
 
-1. **naive**: Naive matrix multiplication with no optimizations.
-2. **coalescing**: Applying memory coalescing.
-3. **tiled**: Reworking to use shared memory tiling.
-4. **tiled_register**: Using shared memory tiling and register tiling.
-5. **block_tiled**: Introducing block tiling.
-6. **block_tiled_vectorized**: Block tiling with vectorized memory access.
-7. **tensor_core**: Using Tensor Cores for matrix multiplication.
+1. `naive`: Naive matrix multiplication with no optimizations.
+2. `coalescing`: Applying memory coalescing.
+3. `tiled`: Reworking to use shared memory tiling.
+4. `tiled_register`: Using shared memory tiling and register tiling.
+5. `block_tiled`: Introducing block tiling.
+6. `block_tiled_vectorized`: Block tiling with vectorized memory access.
+7. `tensor_core`: Using tensor cores for matrix multiplication.
 
-The last algorithm is not from Simon's original list, but shows how to access
-Tensor Core hardware using MAX in Mojo.
+The last algorithm isn't from Simon's original list, but shows how to access
+tensor core hardware using MAX in Mojo.
 
 Each algorithm is meant to show a progressive improvement in performance of
-matrix multiplication on GPUs. To start with, the impact of each optimization
-can be seen by running a set of benchmarks against the algorithms in sequence:
+matrix multiplication on GPUs. To start with, you can see the effect of each
+optimization by running a set of benchmarks against the algorithms in sequence:
 
 ```sh
 pixi run mojo benchmarks.mojo --matmul
 ```
 
 The results on an NVIDIA A100 GPU for 32-bit floats and input matrices sized to
-4096x4096 look like the following at the time this is written:
+4096x4096 look like the following at the time of writing:
 
 | Algorithm              | GFLOPS/s |
 |------------------------|---------:|
@@ -278,33 +296,53 @@ be the same.
 ### Layouts and `TileTensor`
 
 The `matrix_multiplication` custom operation uses
-[layouts](/api/mojo/layout/layout/Layout/) and
-[`TileTensor`](/api/mojo/layout/tile_tensor/TileTensor/) to
+[layouts](/api/mojo/layout/layout/Layout/) and `TileTensor` to
 represent the input and output matrices, so it's helpful to understand a little
 bit about these types before getting started.
 
 A _layout_ represents a mapping from a set of logical coordinates to a single,
-one-dimensional coordinate—such as an array index or memory offset. For example,
-a layout could represent a 2x6, row-major layout:
+one-dimensional coordinate, such as an array index or memory offset. For
+example, a layout could represent a 2x6, row-major layout:
 
 ```mojo
 var my_layout = row_major[2, 6]()
 print(my_layout)
 ```
 
-```plaintext
+```output
 ((2, 6):(6, 1))
- 1  |  6 |  7 |  8 |  9 | 10 | 11 |
-    +----+----+----+----+----+----+
 ```
 
+The output shows the layout's shape, 2x6, and its strides: moving one row
+advances the offset by 6, and moving one column advances it by 1. So the layout
+maps coordinate (i, j) to offset `i * 6 + j`, as figure 2 shows.
+
+<figure>
+
+![A grid of 2 rows and 6 columns. Row 0 holds offsets 0 to 5 and row 1 holds offsets 6 to 11.](./images/custom-ops-matmul/layout-row-major-2x6.svg#light)
+![A grid of 2 rows and 6 columns. Row 0 holds offsets 0 to 5 and row 1 holds offsets 6 to 11.](./images/custom-ops-matmul/layout-row-major-2x6-dark.svg#dark)
+
+<figcaption><b>Figure 2.</b> The memory offset of each coordinate in the
+<code>row_major&#91;2, 6&#93;()</code> layout. Coordinate (i, j) maps to offset i × 6 +
+j.</figcaption>
+
+</figure>
+
 A `TileTensor` consists of a layout and a pointer to memory. With the layout
-`row_major[2, 6]()`, the value at (1, 1) is stored at memory offset 7.
+`row_major[2, 6]()`, the tensor stores the value at (1, 1) at memory offset 7.
 
 A tile tensor can point to an existing buffer, or you can allocate memory to
-store the tensor data. One `TileTensor` method you'll see a lot in the
-following sections is `tile()`, which returns a new `TileTensor` which is a
-subset of the original, but points to the same underlying data.
+store the tensor data. For example, this allocates a tensor with the layout
+above:
+
+```mojo
+var my_tensor = stack_allocation[DType.float32](my_layout)
+```
+
+One `TileTensor` method you'll see a lot in the following sections is
+[`tile()`](/api/mojo/layout/tile_tensor/TileTensor/#tile), which returns a new
+`TileTensor` that's a subset of the original, but points to the same underlying
+data.
 
 For example, you can extract a 2x2 tile of the above tensor:
 
@@ -312,26 +350,28 @@ For example, you can extract a 2x2 tile of the above tensor:
 var tile = my_tensor.tile[2, 2](0, 1)
 ```
 
-The layout of the extracted tile looks like this:
+The tile has the layout `((2, 2):(6, 1))`, and it covers offsets 2, 3, 8, and 9
+of the original tensor, as figure 3 shows.
 
-```plaintext
-       0    1
-    +----+----+
- 0  |  2 |  3 |
-    +----+----+
- 1  |  8 |  9 |
-    +----+----+
-```
+<figure>
 
-This just scratches the surface of layouts and `TileTensor`,
-which provide powerful tools for manipulating data and writing parallel
-algorithms. For more information, see
+![The same 2 by 6 grid of offsets, with the cells for offsets 2, 3, 8, and 9, in columns 2 and 3, colored blue and outlined as one tile.](./images/custom-ops-matmul/layout-tile-2x2.svg#light)
+![The same 2 by 6 grid of offsets, with the cells for offsets 2, 3, 8, and 9, in columns 2 and 3, colored blue and outlined as one tile.](./images/custom-ops-matmul/layout-tile-2x2-dark.svg#dark)
+
+<figcaption><b>Figure 3.</b> The offsets that
+<code>my_tensor.tile&#91;2, 2&#93;(0, 1)</code> covers, in blue. The tile is a view of
+the original memory, so its rows are still 6 elements apart.</figcaption>
+
+</figure>
+
+Layouts and `TileTensor` can do much more than this section shows. For more
+information, see
 [`TileTensor` layouts](/tile-tensor/layouts/)
 and [Using `TileTensor`](/tile-tensor/tensors/).
 
 ## Kernel 1: Naive matrix multiplication with no optimizations
 
-The very first algorithm to start with is a "naive" matrix multiplication, one
+The first algorithm is a "naive" matrix multiplication, one
 that expresses the problem but makes no attempt at optimizing for how GPUs
 actually work.
 
@@ -372,13 +412,13 @@ def naive_matrix_multiplication[
 
 However, if you glance up at the benchmark table in the previous section,
 you'll see that the naive kernel reaches roughly 2.7% of the throughput of
-`block_tiled_vectorized`. There's clearly a lot of upside if this core
-algorithm can be improved.
+`block_tiled_vectorized`, so there's a lot of room to improve this core
+algorithm.
 
 ## Kernel 2: Apply memory coalescing
 
-Global memory accesses can be coalesced by mapping the thread block's x axis
-to columns and its y axis to rows:
+The coalescing kernel coalesces global memory accesses by mapping the thread
+block's x axis to columns and its y axis to rows:
 
 ```mojo
 var row = block_dim.y * block_idx.y + thread_idx.y
@@ -397,20 +437,28 @@ for their own mapping, so both handle rectangular matrices correctly.
 Shared memory on the GPU is far faster to access than global memory, so a next
 step is to rework the matrix multiplication to tile the computation and load
 values into shared memory. The signature for this kernel is the same as the
-previous two, with the addition of a new `BK` parameter, representing the tile
-size along the K axis.
+previous two, with two new parameters: `BK`, the tile size along the K axis, and
+`NUM_THREADS`, the number of threads per block.
 
-The input matrices A and B are loaded into shared memory in tiles of size BM x
-BK and BK x BN, respectively. Within the tile, values are accessed from shared
-memory, significantly reducing the memory access latency in between arithmetic
-operations. Since each value in shared memory is used by BK threads (32 in this
-case), this greatly reduces the number of reads from global memory.
+The kernel loads the input matrices `A` and `B` into shared memory in tiles of
+size `BM` x `BK` and `BK` x `BN`, respectively. Within the tile, the kernel
+reads values from shared memory, significantly reducing the memory access
+latency in between arithmetic operations. Since each value in shared memory
+serves 32 threads (16 on AMD GPUs), this greatly reduces the number of reads
+from global memory.
 
 <figure>
-  <img src={require('./images/custom-ops-matmul/matrix_multiplication_tiled.png').default}
-       className="light" alt="" />
-  <img src={require('./images/custom-ops-matmul/matrix_multiplication_tiled_dark.png').default}
-       className="dark" alt="" />
+
+![Matrices A, B, and C, each divided into a 3 by 3 grid of tiles by dashed lines. A blue tile of A labeled BM by BK and an orange tile of B labeled BK by BN feed a tile of C labeled BM by BN. Arrows labeled next step point from the tile of A to the tile on its right, and from the tile of B to the tile below it.](./images/custom-ops-matmul/matrix-multiplication-tiled.svg#light)
+![Matrices A, B, and C, each divided into a 3 by 3 grid of tiles by dashed lines. A blue tile of A labeled BM by BK and an orange tile of B labeled BK by BN feed a tile of C labeled BM by BN. Arrows labeled next step point from the tile of A to the tile on its right, and from the tile of B to the tile below it.](./images/custom-ops-matmul/matrix-multiplication-tiled-dark.svg#dark)
+
+<figcaption><b>Figure 4.</b> Each thread block computes one <code>BM</code> ×
+<code>BN</code> tile of <code>C</code>. At each step, it loads a <code>BM</code>
+× <code>BK</code> tile of <code>A</code> (blue) and a <code>BK</code> ×
+<code>BN</code> tile of <code>B</code> (orange) into shared memory, then moves
+along the K axis to the next tiles, outlined with dashes. Dashed gray lines mark
+the tile boundaries.</figcaption>
+
 </figure>
 
 This version corresponds to "Kernel 3: Shared Memory Cache-Blocking" in Simon's
@@ -420,7 +468,7 @@ Each thread is still computing a single output value, but it calculates a
 partial result for each tile worth of input data, and accumulates the partial
 results to calculate the final value.
 
-We'll walk through the interesting part of the kernel.
+The rest of this section walks through the body of the kernel.
 
 The `TileTensor` `tile()` method provides a view to one tile of a tensor,
 without copying any data. It serves multiple purposes here. First, for the
@@ -432,17 +480,25 @@ var row, col = udivmod(thread_idx.x, BN)
 var dst = c.tile[BM, BN](block_idx.y, block_idx.x)
 ```
 
-The `dst` value is the tile of the output tensor that the current
-block is responsible for generating. `dst` is a 32x32 tile of the output tensor,
-but instead of the 32x32 thread blocks used for previous kernels, this kernel is
-invoked with a one-dimensional thread block of 32*32 threads. The threads are
-mapped onto the output tile in row-major order, like this:
+The `dst` value is the tile of the output tensor that the current block is
+responsible for generating. `dst` is a 32x32 tile of the output tensor, but
+instead of the 32x32 thread blocks used for previous kernels, the example
+launches this kernel with a one-dimensional thread block of 1,024 (32 × 32)
+threads. (On AMD GPUs, the example uses 16x16 tiles and 256 (16 × 16) threads.)
+The kernel maps the threads onto the output tile in row-major order, like this:
 
 <figure>
-  <img src={require('./images/custom-ops-matmul/tiled_dst_tile.png').default}
-       className="light" alt="" />
-  <img src={require('./images/custom-ops-matmul/tiled_dst_tile_dark.png').default}
-       className="dark" alt="" />
+
+![Matrix C divided into a 3 by 3 grid of blocks, with block (0, 1) colored blue and expanded into dst, a 32 by 32 grid. Each cell of dst shows a thread index in row-major order: row 0 holds 0 to 31, colored blue and labeled warp 0, row 1 holds 32 to 63, and row 31 holds 992 to 1023.](./images/custom-ops-matmul/tiled-dst-tile.svg#light)
+![Matrix C divided into a 3 by 3 grid of blocks, with block (0, 1) colored blue and expanded into dst, a 32 by 32 grid. Each cell of dst shows a thread index in row-major order: row 0 holds 0 to 31, colored blue and labeled warp 0, row 1 holds 32 to 63, and row 31 holds 992 to 1023.](./images/custom-ops-matmul/tiled-dst-tile-dark.svg#dark)
+
+<figcaption><b>Figure 5.</b> The thread block with <code>block_idx.y</code> 0
+and <code>block_idx.x</code> 1 computes the <code>dst</code> tile at block
+(0, 1) of <code>C</code>. Each value in <code>dst</code> is the
+<code>thread_idx.x</code> of the thread that computes it, so the 32 threads of
+warp 0 (blue) write one row of adjacent values. The figure shows the NVIDIA
+sizes; on AMD GPUs, the tile is 16 × 16.</figcaption>
+
 </figure>
 
 As in the previous example, accessing memory in this order is more efficient for
@@ -454,10 +510,10 @@ of the input tensors.
 
 ```mojo
 var a_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BM, BK]())
 var b_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BK, BN]())
 
 var dst_reg: c.ElementType = 0
@@ -476,12 +532,12 @@ memory.
 
 The
 [`GenericToSharedAsyncTileCopier`](/api/mojo/layout/tile_io/GenericToSharedAsyncTileCopier/)
-type deserves special note. This takes the place of the CUDA pattern of
-instructing each thread which value or values to copy to shared memory. The
-`thread_layout` parameter associates individual threads with values, and the
-copier ensures efficient memory copies. Note that this API works across
-different GPU types, using NVIDIA-specific asynchronous copy APIs where
-available.
+type takes the place of the CUDA pattern of instructing each thread which value
+or values to copy to shared memory. The `thread_layout` parameter associates
+individual threads with values, and the copier ensures efficient memory copies.
+The API works across GPU types. On NVIDIA GPUs it uses the asynchronous copy
+instructions that the Ampere architecture introduced, so this kernel and the
+ones after it need an Ampere or later NVIDIA GPU.
 
 ```mojo
 for block in range(Int(b.dim[0]()) // BK):
@@ -501,15 +557,18 @@ for block in range(Int(b.dim[0]()) // BK):
     barrier()
 ```
 
-The `async_copy_commit_group()` and `async_copy_wait_all()` calls ensure that
-all in-flight asynchronous transfers are complete, and the following
-`barrier()` ensures every thread has finished writing into shared memory before
-any thread reads from it in the inner loop, which accumulates the partial
-results for the current output tile. The `comptime for` construct tells the
-compiler that this loop can be unrolled at compile time, since `BK` is a
-parameter, static at runtime.
+The
+[`async_copy_commit_group()`](/api/mojo/max/gpu/memory/memory/async_copy_commit_group/)
+and
+[`async_copy_wait_all()`](/api/mojo/max/gpu/memory/memory/async_copy_wait_all/)
+calls ensure that all in-flight asynchronous transfers are complete, and the
+following [`barrier()`](/api/mojo/max/gpu/sync/sync/barrier/) ensures every
+thread has finished writing into shared memory before any thread reads from it
+in the inner loop, which accumulates the partial results for the current output
+tile. The `comptime for` construct tells the compiler that it can unroll this
+loop at compile time, since `BK` is a parameter, static at runtime.
 
-Finally, after all of the tiles have been processed, the results are written to
+Finally, after the kernel processes all of the tiles, it writes the results to
 the output tensor.
 
 ```mojo
@@ -528,28 +587,34 @@ all GPUs.
 
 ## Kernel 4: Use shared memory tiling and register tiling
 
-Expanding upon the advantages of using shared memory tiling, the partial results
-can be accumulated in tiled registers and then the final results transferred
-from there to global memory.
+Expanding upon the advantages of using shared memory tiling, the kernel can
+accumulate the partial results in tiled registers and then transfer the final
+results from there to global memory.
 
 In this version, each thread is responsible for calculating multiple values of
-C, further reducing the memory bandwidth required for each calculation.
-Specifically, each thread calculates a column of 8 results:
+`C`, further reducing the memory bandwidth required for each calculation.
+Specifically, each thread calculates a column of `TM` results (16 in this
+example):
 
 <figure>
-  <img src={require('./images/custom-ops-matmul/matrix_multiplication_1D_blocktiled.png').default}
-       className="light" alt="" />
-  <img src={require('./images/custom-ops-matmul/matrix_multiplication_1D_blocktiled_dark.png').default}
-       className="dark" alt="" />
+
+![Three rectangles: a_smem, 64 by 8, on the left, b_smem, 8 by 64, on top, and dst, 64 by 64. A blue strip of 16 values in one column of a_smem and one orange value in b_smem line up with a column of 16 values in dst, labeled TM = 16 values.](./images/custom-ops-matmul/matrix-multiplication-register-tiled.svg#light)
+![Three rectangles: a_smem, 64 by 8, on the left, b_smem, 8 by 64, on top, and dst, 64 by 64. A blue strip of 16 values in one column of a_smem and one orange value in b_smem line up with a column of 16 values in dst, labeled TM = 16 values.](./images/custom-ops-matmul/matrix-multiplication-register-tiled-dark.svg#dark)
+
+<figcaption><b>Figure 6.</b> Each thread computes a column of <code>TM</code> =
+16 values of <code>dst</code>. At each step k, it multiplies the 16 values in
+column k of <code>a_smem</code> (blue) by one value in row k of
+<code>b_smem</code> (orange), and adds the products to its column.</figcaption>
+
 </figure>
 
 This kernel adds another new parameter to the signature, `TM`, which specifies
 the size of the register tile. You'll notice the code looks very similar to the
-previous kernel, except that the results are stored to a register tile. Also,
-note that the inner loop is structured so that the thread uses a single value
-from B for all of the calculations for a single register tile.
+previous kernel, except that it stores the results to a register tile. Also,
+note that the inner loop lets the thread use a single value from `B` for all of
+the calculations for a single register tile.
 
-Here's the interesting part of this kernel:
+Here's the body of this kernel:
 
 ```mojo
 var row, col = udivmod(thread_idx.x, BN)
@@ -557,14 +622,14 @@ var row, col = udivmod(thread_idx.x, BN)
 var dst = c.tile[BM, BN](block_idx.y, block_idx.x).tile[TM, 1](row, col)
 
 var a_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BM, BK]())
 var b_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BK, BN]())
 
 var dst_reg = stack_allocation[
-    dtype=dtype, address_space=.LOCAL
+    dtype=dtype, address_space=.local
 ](row_major[TM]())
 dst_reg.copy_from(dst)
 
@@ -604,11 +669,12 @@ block tiling strategy. In this kernel, each thread calculates the output values
 for a `TM`x`TN` tile of the output tensor. (`TM` and `TN` are kernel
 parameters; this kernel uses 8x8 tiles.)
 
-In addition to caching a block's worth of the A & B matrices in shared memory,
-each thread copies 8-unit vectors of the input matrices into local storage to
-further reduce memory access latency. Then it uses a local `outer_product_acc()`
-helper (defined at the top of `matrix_multiplication.mojo`) to calculate and
-accumulate the outer products of the two vectors.
+In addition to caching a block's worth of the `A` and `B` matrices in shared
+memory, each thread copies 8-unit vectors of the input matrices into local
+storage to further reduce memory access latency. Then it uses the
+[`outer_product_acc()`](/api/mojo/layout/math/outer_product_acc/) function from
+the [`layout.math`](/api/mojo/layout/math/) module to calculate and accumulate
+the outer products of the two vectors.
 
 ```mojo
 var partition_row, partition_col = udivmod(thread_idx.x, BN // TN)
@@ -618,21 +684,21 @@ var dst = c.tile[BM, BN](block_idx.y, block_idx.x).tile[TM, TN](
 )
 
 var a_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BM, BK]())
 var b_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BK, BN]())
 
 var dst_reg = stack_allocation[
-    dtype=dtype, address_space=.LOCAL
+    dtype=dtype, address_space=.local
 ](row_major[TM, TN]())
 dst_reg.copy_from(dst)
 
-var a_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+var a_reg = stack_allocation[dtype=dtype, address_space=.local](
     row_major[TM]()
 )
-var b_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+var b_reg = stack_allocation[dtype=dtype, address_space=.local](
     row_major[TN]()
 )
 
@@ -667,16 +733,15 @@ algorithm.
 
 ## Kernel 6: Block tiling with vectorized memory access
 
-As a final optimization to our block-tiling kernel, memory accesses can be
-vectorized to improve memory access bandwidth. The new tool in this kernel is
-the
+As a final optimization to our block-tiling kernel, the kernel vectorizes memory
+accesses to improve memory access bandwidth. The new tool in this kernel is the
 [`TileTensor.vectorize()`](/api/mojo/layout/tile_tensor/TileTensor/#vectorize)
-method, which produces a vectorized view of a tile so that multiple values can
-be loaded or stored as a single SIMD vector. The `B` tile copies straight into
-row-major shared memory, but `a_smem` switches to column-major so the inner loop
-can read `TM` contiguous M-elements at a fixed K. Each thread does a vectorized
-K-load from global `A` and scalar-scatters the lanes into `a_smem`, transposing
-`A` on the way in.
+method, which produces a vectorized view of a tile so that the kernel can load
+or store multiple values as a single SIMD vector. The `B` tile copies straight
+into row-major shared memory, but `a_smem` switches to column-major so the inner
+loop can read `TM` contiguous M-elements at a fixed K. Each thread does a
+vectorized K-load from global `A` and scalar-scatters the lanes into `a_smem`,
+transposing `A` on the way in.
 
 ```mojo
 from std.sys.info import simd_width_of
@@ -689,21 +754,21 @@ var dst = c.tile[BM, BN](block_idx.y, block_idx.x).tile[TM, TN](
 )
 
 var a_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](col_major[BM, BK]())
 var b_smem = stack_allocation[
-    dtype=dtype, address_space=.SHARED
+    dtype=dtype, address_space=.shared
 ](row_major[BK, BN]())
 
 var dst_reg = stack_allocation[
-    dtype=dtype, address_space=.LOCAL
+    dtype=dtype, address_space=.local
 ](row_major[TM, TN]())
 dst_reg.copy_from(dst)
 
-var a_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+var a_reg = stack_allocation[dtype=dtype, address_space=.local](
     row_major[TM]()
 )
-var b_reg = stack_allocation[dtype=dtype, address_space=.LOCAL](
+var b_reg = stack_allocation[dtype=dtype, address_space=.local](
     row_major[TN]()
 )
 
@@ -755,22 +820,23 @@ dst.copy_from(dst_reg)
 From beginning to end, we've gained more than 36x in matrix multiplication
 speed within our MAX custom operation.
 
-## Kernel 7: Use Tensor Cores for matrix multiplication
+## Kernel 7: Use tensor cores for matrix multiplication
 
 Modern GPUs have dedicated hardware units for performing accelerated matrix
-multiplication called Tensor Cores. These Tensor Cores can perform matrix
+multiplication called tensor cores. These tensor cores can perform matrix
 multiplications an order of magnitude or more faster than general purpose GPU
 hardware. However, they can be a challenge to work with.
 
 MAX contains interfaces that make it more ergonomic to program these dedicated
-hardware units. The following example performs the same
-calculation as the preceding kernels, on a Tensor Core. The tensor interfaces,
-allocations, copies, and Tensor Core helpers all operate on `TileTensor`
-natively:
+hardware units. The following example performs the same calculation as the
+preceding kernels, on a tensor core. The tensor interfaces, allocations, copies,
+and tensor core helpers all operate on `TileTensor` natively. For an explanation
+of how this kernel uses the
+[`TensorCore`](/api/mojo/layout/tensor_core/TensorCore/) API, see
+[Tensor cores and matrix engines](/gpu/tensor-cores/).
 
 ```mojo
 from std.math.uutils import udivmod
-from std.utils.index import Index
 from max.gpu import block_idx, warp_id
 from max.gpu.sync import barrier
 from layout import TensorLayout, TileTensor, coord, row_major, stack_allocation
@@ -810,17 +876,19 @@ def tensor_core_matrix_multiplication[
         WM % MMA_M == 0 and WN % MMA_N == 0 and K % MMA_K == 0
     ), "Warp tile should be an integer multiple of instruction shape"
 
-    var mma_op = TensorCore[A.dtype, C.dtype, coord[MMA_M, MMA_N, MMA_K]]()
+    comptime MmaOp = TensorCore[C.dtype, A.dtype, coord[MMA_M, MMA_N, MMA_K]]
+    var mma_op = MmaOp()
+    comptime c_frag_size = MmaOp.c_reg_type.length
 
-    var A_sram_tile = stack_allocation[A.dtype, address_space=.SHARED](
+    var A_sram_tile = stack_allocation[A.dtype, address_space=.shared](
         row_major[BM, BK]()
     )
-    var B_sram_tile = stack_allocation[B.dtype, address_space=.SHARED](
+    var B_sram_tile = stack_allocation[B.dtype, address_space=.shared](
         row_major[BK, BN]()
     )
 
-    var c_reg = stack_allocation[C.dtype, address_space=.LOCAL](
-        row_major[WM // MMA_M, (WN * 4) // MMA_N]()
+    var c_reg = stack_allocation[C.dtype, address_space=.local](
+        row_major[WM // MMA_M, (WN // MMA_N) * c_frag_size]()
     ).fill(0)
 
     for k_i in range(K // BK):
@@ -842,7 +910,7 @@ def tensor_core_matrix_multiplication[
         comptime for mma_k in range(BK // MMA_K):
             comptime for mma_m in range(WM // MMA_M):
                 comptime for mma_n in range(WN // MMA_N):
-                    var c_reg_m_n = c_reg.tile[1, 4](mma_m, mma_n)
+                    var c_reg_m_n = c_reg.tile[1, c_frag_size](mma_m, mma_n)
 
                     var A_mma_tile = A_warp_tile.tile[MMA_M, MMA_K](
                         mma_m, mma_k
@@ -861,7 +929,7 @@ def tensor_core_matrix_multiplication[
     comptime for mma_m in range(WM // MMA_M):
         comptime for mma_n in range(WN // MMA_N):
             var C_mma_tile = C_warp_tile.tile[MMA_M, MMA_N](mma_m, mma_n)
-            var c_reg_m_n = c_reg.tile[1, 4](mma_m, mma_n)
+            var c_reg_m_n = c_reg.tile[1, c_frag_size](mma_m, mma_n)
             mma_op.store_d(C_mma_tile, c_reg_m_n)
 ```
 
@@ -874,18 +942,18 @@ show what each algorithmic change buys.
 ## Next steps
 
 - Follow [our tutorial for building a custom operation from
-scratch](/develop/build-custom-ops/).
+  scratch](/develop/build-custom-ops/).
 
-- See the [GPU programming](/gpu/architecture/)
-  page in the Mojo manual.
+- See [Intro to GPUs](/gpu/architecture/) for the GPU concepts this
+  tutorial relies on.
 
-- See the [`gpu`](https://docs.modular.com/api/mojo/max/gpu/) module for detail
+- See the [`max.gpu`](/api/mojo/max/gpu/) module for detail
   on Mojo's GPU programming functions and types, and the documentation on
   [`@extensibility.register`](/api/mojo/extensibility/decorators/register/)
   shows how to register custom graph operations.
 
 - Join our [Modular Forum](https://forum.modular.com/) and [Discord
-community](https://discord.gg/modular) to share your experiences and get
-support.
+  community](https://discord.gg/modular) to share your experiences and get
+  support.
 
 Share your projects and experiences with `#ModularAI` on social media.

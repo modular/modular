@@ -202,6 +202,7 @@ __enum _UnaryMathOp(ImplicitlyCopyable):
     case sin
     case cos
     case tanh
+    case round
 
 
 __enum _BinaryMathOp(ImplicitlyCopyable):
@@ -398,17 +399,18 @@ def _exp2_float32(x: SIMD[.float32, _]) -> type_of(x):
 
 @inline(.always)
 def _ldexp_impl[
-    dtype: DType, width: SIMDLength, //
+    dtype: DType, width: SIMDLength, //, exp_offset: Int = 0
 ](x: SIMD[dtype, width], exp: SIMD[dtype, width]) -> SIMD[dtype, width]:
     """Computes elementwise ldexp function.
 
     The ldexp function multiplies a floating point value x by the number 2
-    raised to the exp power. I.e. $ldexp(x,exp)$ calculate the value of $x *
-    2^{exp}$ and is used within the $erf$ function.
+    raised to the exp + exp_offset power. I.e. $ldexp(x,exp)$ calculate the
+    value of $x * 2^{exp + exp_offset}$ and is used within the $erf$ function.
 
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector.
         width: The width of the input and output SIMD vector.
+        exp_offset: Compile-time offset added to the exponent.
 
     Args:
         x: SIMD vector of floating point values.
@@ -427,6 +429,9 @@ def _ldexp_impl[
     ):
         var res: SIMD[dtype, width] = 0
         var zero: SIMD[dtype, hardware_width] = 0
+        var adjusted_exp = exp
+        comptime if exp_offset != 0:
+            adjusted_exp += Scalar[dtype](exp_offset)
 
         comptime for idx in range(width // hardware_width):
             comptime i = idx * hardware_width
@@ -438,7 +443,7 @@ def _ldexp_impl[
                 has_side_effect=False,
             ](
                 x.slice[hardware_width, offset=i](),
-                exp.slice[hardware_width, offset=i](),
+                adjusted_exp.slice[hardware_width, offset=i](),
                 zero,
                 Int16(-1),
                 Int32(4),
@@ -449,7 +454,7 @@ def _ldexp_impl[
 
     comptime integral_type = FPUtils[dtype].integral_type
     var m = exp.cast[integral_type]() + SIMD[integral_type, width](
-        FPUtils[dtype].exponent_bias()
+        FPUtils[dtype].exponent_bias() + exp_offset
     )
 
     return x * type_of(x)(
@@ -493,23 +498,22 @@ def ldexp[
 def _exp_taylor[
     dtype: DType, width: SIMDLength, //
 ](x: SIMD[dtype, width]) -> SIMD[dtype, width]:
-    comptime coefficients = List(
-        [
-            Scalar[dtype](1.0),
-            1.0,
-            0.5,
-            0.16666666666666666667,
-            0.041666666666666666667,
-            0.0083333333333333333333,
-            0.0013888888888888888889,
-            0.00019841269841269841270,
-            0.000024801587301587301587,
-            2.7557319223985890653e-6,
-            2.7557319223985890653e-7,
-            2.5052108385441718775e-8,
-            2.0876756987868098979e-9,
-        ]
-    )
+    comptime coefficients = [
+        Scalar[dtype](1.0),
+        1.0,
+        0.5,
+        0.16666666666666666667,
+        0.041666666666666666667,
+        0.0083333333333333333333,
+        0.0013888888888888888889,
+        0.00019841269841269841270,
+        0.000024801587301587301587,
+        2.7557319223985890653e-6,
+        2.7557319223985890653e-7,
+        2.5052108385441718775e-8,
+        2.0876756987868098979e-9,
+        1.6059043836821614599e-10,
+    ]
     return polynomial_evaluate[
         coefficients[:] if dtype == .float64 else coefficients[:8],
     ](x)
@@ -558,8 +562,6 @@ def exp[
 def _exp_impl[
     dtype: DType, width: SIMDLength, //
 ](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
-    comptime neg_ln2 = -0.69314718055966295651160180568695068359375
-
     comptime if dtype not in (DType.float32, DType.float64):
         return exp(x.cast[.float32]()).cast[dtype]()
 
@@ -575,7 +577,9 @@ def _exp_impl[
 
     var xc = x.clamp(min_val, max_val)
     var k = floor(xc.fma(log2e, 0.5))
-    var r = k.fma(neg_ln2, xc)
+    var r = k.fma(-_ln2_hi_f64, xc)
+    comptime if dtype == .float64:
+        r = k.fma(-_ln2_lo_f64, r)
     return max(_ldexp_impl(_exp_taylor(r), k), xc)
 
 
@@ -593,7 +597,9 @@ def exp(x: ComplexSIMD[...]) -> type_of(x):
 
 
 @inline(.always)
-def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
+def _exp2_approx_f32[
+    width: Int
+](x: SIMD[.float32, width]) -> SIMD[.float32, width]:
     """Computes a fast approximation of 2^x using a fused analytic (FA-4)
         exponential method, using Polynomial (Horner form):
         p(r) = c0 + r*(c1 + r*(c2 + r*c3))
@@ -620,7 +626,7 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
         The input must be a SIMD vector of 32-bit floating-point values.
 
     Parameters:
-        W: The width of the SIMD vector.
+        width: The width of the SIMD vector.
 
     Args:
         x: The input SIMD vector representing the exponent.
@@ -649,19 +655,19 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
     # --- Kernel ---------------------------------------------------------------
 
     # 1) clamp in float
-    var x_min = max(x, SIMD[.float32, W](EXP2_MIN_INPUT))
+    var x_min = max(x, SIMD[.float32, width](EXP2_MIN_INPUT))
 
     # 2) bias trick: vi = round(x_min) in float via +bias then −bias
     # (works for |x| < 2^23; we use 1.5*2^23 to behave well around 0 and negatives)
-    var vb = x_min + SIMD[.float32, W](ROUND_BIAS_F32)
-    var vi = vb + SIMD[.float32, W](NEG_ROUND_BIAS_F32)
+    var vb = x_min + SIMD[.float32, width](ROUND_BIAS_F32)
+    var vi = vb + SIMD[.float32, width](NEG_ROUND_BIAS_F32)
 
     # 3) fractional part in [−0.5, 0.5] without extra clamp
     var r = x_min - vi
 
     # 4) cubic (FA-4) poly approximation Degree-3 coefficients for 2^r
     #  A cubic gives the best throughput/accuracy trade-off for softmax on GPU:
-    #  only ~3 FMAs in the hot path, vectorizes cleanly (SIMD W=1/2), and yields
+    #  only ~3 FMAs in the hot path, vectorizes cleanly (width 1/2), and yields
     #  low relative error that remains stable once we subtract max(x) before
     #  exponentiation. Going to degree-4/5 reduces error a bit but costs extra
     #  FMAs, registers, and latency with minimal end-to-end benefit.
@@ -680,7 +686,7 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
     ](r)
 
     # 5) exponent as int lanes (no extra clamp needed due to early float clamp)
-    var n = SIMD[.int32, W](vi)
+    var n = SIMD[.int32, width](vi)
 
     # result: 2^x ≈ 2^n * p
     return ldexp(p, n)
@@ -688,7 +694,9 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
 
 # ---------- e^x helpers ----------
 @inline(.always)
-def exp_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
+def exp_approx_f32[
+    width: Int
+](x: SIMD[.float32, width]) -> SIMD[.float32, width]:
     """Computes a fast approximate e^x for SIMD vectors of 32-bit floats
     using the base-2 approximation as a backend.
 
@@ -702,7 +710,7 @@ def exp_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
         The input must be a SIMD vector of 32-bit floating-point values.
 
     Parameters:
-        W: The width of the SIMD vector.
+        width: The width of the SIMD vector.
 
     Args:
         x: The input SIMD vector representing the exponent.
@@ -710,7 +718,7 @@ def exp_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
     Returns:
         A SIMD vector containing the approximate value of e^x.
     """
-    return _exp2_approx_f32[W](x * SIMD[.float32, W](log2e))
+    return _exp2_approx_f32[width](x * SIMD[.float32, width](log2e))
 
 
 # ===----------------------------------------------------------------------=== #
@@ -876,7 +884,7 @@ def _log_base[
     else:
         y = y.fma(log2e, exp)
     y = x.eq(inf[dtype]()).select(x, y)
-    return x.eq(0).select(Scalar[dtype].MIN, x.gt(0).select(y, nan[dtype]()))
+    return x.eq(0).select(Scalar[dtype].min, x.gt(0).select(y, nan[dtype]()))
 
 
 @inline(.always)
@@ -1090,11 +1098,16 @@ def tanh[
     """
 
     if __is_run_in_comptime_interpreter:
+        comptime if size_of[dtype]() < size_of[DType.float32]():
+            return tanh(x.cast[.float32]()).cast[dtype]()
         return _tanh_impl(x)
 
     comptime hook = CurrentPlugin.unary_math_fn[.tanh, dtype, width]
     comptime if hook:
         return comptime (hook.value())(x)
+
+    comptime if size_of[dtype]() < size_of[DType.float32]():
+        return _narrow_from_f32[dtype](tanh(x.cast[.float32]()))
 
     return _tanh_impl(x)
 
@@ -1103,6 +1116,7 @@ def tanh[
 def _tanh_impl[
     dtype: DType, width: SIMDLength, //
 ](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
+    comptime assert dtype in (DType.float32, DType.float64)
     comptime if dtype == .float64 and not is_gpu():
         # For float64 on CPU, use the expm1-based identity for full accuracy:
         #   tanh(x) = -expm1(-2|x|) / (expm1(-2|x|) + 2)
@@ -1115,6 +1129,17 @@ def _tanh_impl[
         var e = expm1((-2) * x_abs)
         return copysign((-e) / (e + 2), xc64)
 
+    var pq = _tanh_ratio(x)
+    return pq[0] / pq[1]
+
+
+@inline(.always)
+def _tanh_ratio[
+    dtype: DType, width: SIMDLength, //
+](x: SIMD[dtype, width]) -> Tuple[
+    type_of(x), type_of(x)
+] where dtype.is_floating_point():
+    """Returns `(p, q)` with `tanh(x)` approximated by `p / q`."""
     var xc = x.clamp(-9, 9)
     var x_squared = xc * xc
 
@@ -1139,7 +1164,7 @@ def _tanh_impl[
         ],
     ](x_squared)
 
-    return numerator / denominator
+    return (numerator, denominator)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1993,14 +2018,50 @@ def cosh[
         The `cosh` of the input.
     """
 
-    # Compute exponential of absolute value: e^|x|
-    # Using |x| exploits the even symmetry of cosh
-    var e = exp(abs(x))
+    _assert_float64_supported[dtype, "cosh"]()
 
-    # Compute cosh(x) = (e^|x| + e^-|x|) / 2
-    # Rearranged as: 0.5 * e^|x| + 0.5 / e^|x|
-    # This form is more efficient than (e + 1/e) / 2
-    return 0.5 * e + 0.5 / e
+    # Computing the whole function in float32 and rounding once is more
+    # accurate than 16-bit arithmetic.
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](cosh(x.cast[.float32]()))
+
+    var q = _quarter_exp(abs(x))
+    return q.fma(2.0, 0.125 / _clamp_quarter_exp(q))
+
+
+@inline(.always)
+def _clamp_quarter_exp[
+    dtype: DType, width: SIMDLength, //
+](q: SIMD[dtype, width]) -> type_of(q):
+    """Returns `q` clamped so that `0.125 / q` is not subnormal.
+
+    A subnormal quotient is slow on x86. At the clamp, `0.125 / q` is already
+    too small to change `2 * q +- 0.125 / q`.
+    """
+    return min(q, Scalar[dtype](1 << 29))
+
+
+@inline(.always)
+def _quarter_exp[
+    dtype: DType, width: SIMDLength, //
+](ax: SIMD[dtype, width]) -> type_of(ax) where dtype.is_floating_point():
+    """Returns `e^ax / 4` for `ax >= 0`.
+
+    Dividing by 4 through the exponent keeps the result finite where `e^ax`
+    itself overflows, so callers can recover `e^ax / 2` via `fma(q, 2, ...)`
+    without branching at the overflow threshold.
+    """
+    comptime f64 = dtype == .float64
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if f64 else _ln2_hi_f32)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if f64 else _ln2_lo_f32)
+    # k must be finite and small for the integer conversion in ldexp; `min`
+    # lowers to `minnum`, which maps both inf and NaN to `k_clamp`, while `r`
+    # keeps them so the result overflows to inf or stays NaN.
+    comptime k_clamp = Scalar[dtype](710.5 if f64 else 89.5)
+    var k = round(min(ax, k_clamp) * log2e)
+    var r = k.fma(-ln2_hi, ax)
+    r = k.fma(-ln2_lo, r)
+    return _ldexp_impl[exp_offset=-2](_exp_taylor(r), k)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -2026,25 +2087,34 @@ def sinh[
     Returns:
         The `sinh` of the input.
     """
+    _assert_float64_supported[dtype, "sinh"]()
 
-    # Compute e = expm1(|x|) = e^|x| - 1
-    # Using |x| since we'll apply sign later (sinh is odd)
-    # expm1 is more accurate than exp(x) - 1 for small x
-    var e = expm1(abs(x))
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](sinh(x.cast[.float32]()))
 
-    # Compute sinh(|x|) using the formula: e * (e+2) / (2(e+1))
-    # This is derived from sinh(x) = (e^x - e^-x) / 2
-    # Step 1: Compute (e + 2) / (e + 1)
-    var y = (e + 2.0) / (e + 1.0)
-
-    # Step 2: Multiply by 0.5 * e to complete the formula
-    y = y * 0.5 * e
-
-    # Apply the sign of the original input
-    # sinh is an odd function: sinh(-x) = -sinh(x)
-    y = copysign(y, x)
-
-    return y
+    var ax = abs(x)
+    var q = _quarter_exp(ax)
+    var y = q.fma(2.0, (-0.125) / _clamp_quarter_exp(q))
+    # 2 * q - 0.125 / q cancels for small |x|, where the Taylor series
+    # converges fast instead.
+    var x2 = ax * ax
+    var x3 = x2 * ax
+    # The first term left out is below half an ulp of sinh for |x| <= 1.
+    comptime coefficients = [
+        Scalar[dtype](1.0 / 6.0),
+        1.0 / 120.0,
+        1.0 / 5040.0,
+        1.0 / 362880.0,
+        1.0 / 39916800.0,
+        1.0 / 6227020800.0,
+        1.0 / 1307674368000.0,
+        1.0 / 355687428096000.0,
+    ]
+    var p = polynomial_evaluate[
+        coefficients[:] if dtype == .float64 else coefficients[:4],
+    ](x2)
+    y = ax.le(1).select(p.fma(x3, ax), y)
+    return copysign(y, x)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -3488,7 +3558,7 @@ def _pow_mod[
     # Products of residues below 2^32 fit in 64 bits; larger ones need a
     # 128-bit `%`, which is a library call.
     comptime is_64_bit = bit_width_of[dtype]() == 64
-    if is_64_bit and m > UInt32.MAX.cast[.uint64]():
+    if is_64_bit and m > UInt32.max.cast[.uint64]():
         r = _pow_mod_loop(
             b.cast[.uint128](), e.cast[.uint128](), m.cast[.uint128]()
         ).cast[.uint64]()
@@ -3660,16 +3730,20 @@ comptime _SQRT2 = 1.41421356237309504880168872420969807856967187537694
 
 comptime _LN2 = 0.69314718055994530941723212145817656807550013436026
 
-# ln2 = _LN2_HI_F64 + _LN2_LO_F64, where _LN2_HI_F64 has 32 significant bits
-# (21 trailing zero bits), so k * _LN2_HI_F64 is exact for |k| < 2^21.
-comptime _LN2_HI_F64 = 6.93147180369123816490e-01
-comptime _LN2_LO_F64 = 1.90821492927058770002e-10
+# ln2 = _ln2_hi_f64 + _ln2_lo_f64, where _ln2_hi_f64 has 32 significant bits
+# (21 trailing zero bits), so k * _ln2_hi_f64 is exact for |k| < 2^21.
+comptime _ln2_hi_f64 = 6.93147180369123816490e-01
+comptime _ln2_lo_f64 = 1.90821492927058770002e-10
+# float32 split: _ln2_hi_f32 has 15 significant bits (9 trailing zero bits),
+# so k * _ln2_hi_f32 is exact for |k| < 512.
+comptime _ln2_hi_f32 = 0.693145751953125
+comptime _ln2_lo_f32 = 1.42860682030941723212e-6
 
 comptime _F32_ABS_MASK = 0x7FFFFFFF
 
 
-comptime _TWO_OVER_PI_BITS: List[UInt64] = [
-    0x0000000000000000,
+comptime _TWO_OVER_PI_BITS = [
+    UInt64(0x0000000000000000),
     0xA2F9836E4E441529,
     0xFC2757D1F534DDC0,
     0xDB6295993C439041,
@@ -3923,8 +3997,8 @@ def _erfc_exp[
     # ln2_hi has 21 (float64) or 9 (float32) trailing zero bits, so k * ln2_hi
     # is exact over the clamped range of k.
     comptime is_f64 = dtype == .float64
-    comptime ln2_hi = Scalar[dtype](_LN2_HI_F64 if is_f64 else 6.9314575195e-01)
-    comptime ln2_lo = Scalar[dtype](_LN2_LO_F64 if is_f64 else 1.4286067653e-06)
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if is_f64 else _ln2_hi_f32)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if is_f64 else _ln2_lo_f32)
     # For float32, |k| <= 245 here, within the 2 * 126 that `_scale_pow2`
     # handles.
     comptime bound = Scalar[dtype](1200.0 if is_f64 else 170.0)
@@ -4008,7 +4082,8 @@ def _scale_down_bits[
     # Subnormal result: shift the full significand right and round to
     # nearest even; a carry into bit mantissa_width encodes the minimum
     # normal correctly. Shifts past mantissa_width + 1 round to zero.
-    var s = min(TInt(1) - new_e, TInt(mantissa_width + 2))
+    # Clamp below too: the compile-time interpreter rejects negative shifts.
+    var s = (TInt(1) - new_e).clamp(TInt(1), TInt(mantissa_width + 2))
     var sig = (mag & mantissa_mask) | TInt(1 << mantissa_width)
     var q = sig >> s
     var rem = sig & ((TInt(1) << s) - 1)
@@ -5005,9 +5080,9 @@ def _expm1_accurate[
     comptime mant_bits = Scalar[uint_t](23 if is_f32 else 52)
     comptime bias = Scalar[int_t](127 if is_f32 else 1023)
     # x - k*ln2 = xr + c, with k * ln2_hi exact for every k reached here.
-    comptime ln2_hi = Scalar[dtype](6.9313812256e-01 if is_f32 else _LN2_HI_F64)
-    comptime ln2_lo = Scalar[dtype](9.0580006145e-06 if is_f32 else _LN2_LO_F64)
-    # Largest x with a finite result: log(MAX_FINITE) rounded down.
+    comptime ln2_hi = Scalar[dtype](6.9313812256e-01 if is_f32 else _ln2_hi_f64)
+    comptime ln2_lo = Scalar[dtype](9.0580006145e-06 if is_f32 else _ln2_lo_f64)
+    # Largest x with a finite result: log(max_finite) rounded down.
     comptime o_threshold = Scalar[dtype](
         88.72283172607421875 if is_f32 else 7.09782712893383973096e02
     )
@@ -5260,124 +5335,124 @@ def _j0y0_pq[
     """
     # Intervals [8, inf), [_PQ_SPLIT_5, 8), [_PQ_SPLIT_3, _PQ_SPLIT_5),
     # [2, _PQ_SPLIT_3).
-    comptime PR8: List[Scalar[dtype]] = [
-        0.0,
+    comptime PR8 = [
+        Scalar[dtype](0.0),
         -7.03124999999900357484e-02,
         -8.08167041275349795626e00,
         -2.57063105679704847262e02,
         -2.48521641009428822144e03,
         -5.25304380490729545272e03,
     ]
-    comptime PR5: List[Scalar[dtype]] = [
-        -1.14125464691894502584e-11,
+    comptime PR5 = [
+        Scalar[dtype](-1.14125464691894502584e-11),
         -7.03124940873599280078e-02,
         -4.15961064470587782438e00,
         -6.76747652265167261021e01,
         -3.31231299649172967747e02,
         -3.46433388365604912451e02,
     ]
-    comptime PR3: List[Scalar[dtype]] = [
-        -2.54704601771951915620e-09,
+    comptime PR3 = [
+        Scalar[dtype](-2.54704601771951915620e-09),
         -7.03119616381481654654e-02,
         -2.40903221549529611423e00,
         -2.19659774734883086467e01,
         -5.80791704701737572236e01,
         -3.14479470594888503854e01,
     ]
-    comptime PR2: List[Scalar[dtype]] = [
-        -8.87534333032526411254e-08,
+    comptime PR2 = [
+        Scalar[dtype](-8.87534333032526411254e-08),
         -7.03030995483624743247e-02,
         -1.45073846780952986357e00,
         -7.63569613823527770791e00,
         -1.11931668860356747786e01,
         -3.23364579351335335033e00,
     ]
-    comptime PS8: List[Scalar[dtype]] = [
-        1.16534364619668181717e02,
+    comptime PS8 = [
+        Scalar[dtype](1.16534364619668181717e02),
         3.83374475364121826715e03,
         4.05978572648472545552e04,
         1.16752972564375915681e05,
         4.76277284146730962675e04,
     ]
-    comptime PS5: List[Scalar[dtype]] = [
-        6.07539382692300335975e01,
+    comptime PS5 = [
+        Scalar[dtype](6.07539382692300335975e01),
         1.05125230595704579173e03,
         5.97897094333855784498e03,
         9.62544514357774460223e03,
         2.40605815922939109441e03,
     ]
-    comptime PS3: List[Scalar[dtype]] = [
-        3.58560338055209726349e01,
+    comptime PS3 = [
+        Scalar[dtype](3.58560338055209726349e01),
         3.61513983050303863820e02,
         1.19360783792111533330e03,
         1.12799679856907414432e03,
         1.73580930813335754692e02,
     ]
-    comptime PS2: List[Scalar[dtype]] = [
-        2.22202997532088808441e01,
+    comptime PS2 = [
+        Scalar[dtype](2.22202997532088808441e01),
         1.36206794218215208048e02,
         2.70470278658083486789e02,
         1.53875394208320329881e02,
         1.46576176948256193810e01,
     ]
-    comptime QR8: List[Scalar[dtype]] = [
-        0.0,
+    comptime QR8 = [
+        Scalar[dtype](0.0),
         7.32421874999935051953e-02,
         1.17682064682252693899e01,
         5.57673380256401856059e02,
         8.85919720756468632317e03,
         3.70146267776887834771e04,
     ]
-    comptime QR5: List[Scalar[dtype]] = [
-        1.84085963594515531381e-11,
+    comptime QR5 = [
+        Scalar[dtype](1.84085963594515531381e-11),
         7.32421766612684765896e-02,
         5.83563508962056953777e00,
         1.35111577286449829671e02,
         1.02724376596164097464e03,
         1.98997785864605384631e03,
     ]
-    comptime QR3: List[Scalar[dtype]] = [
-        4.37741014089738620906e-09,
+    comptime QR3 = [
+        Scalar[dtype](4.37741014089738620906e-09),
         7.32411180042911447163e-02,
         3.34423137516170720929e00,
         4.26218440745412650017e01,
         1.70808091340565596283e02,
         1.66733948696651168575e02,
     ]
-    comptime QR2: List[Scalar[dtype]] = [
-        1.50444444886983272379e-07,
+    comptime QR2 = [
+        Scalar[dtype](1.50444444886983272379e-07),
         7.32234265963079278272e-02,
         1.99819174093815998816e00,
         1.44956029347885735348e01,
         3.16662317504781540833e01,
         1.62527075710929267416e01,
     ]
-    comptime QS8: List[Scalar[dtype]] = [
-        1.63776026895689824414e02,
+    comptime QS8 = [
+        Scalar[dtype](1.63776026895689824414e02),
         8.09834494656449805916e03,
         1.42538291419120476348e05,
         8.03309257119514397345e05,
         8.40501579819060512818e05,
         -3.43899293537866615225e05,
     ]
-    comptime QS5: List[Scalar[dtype]] = [
-        8.27766102236537761883e01,
+    comptime QS5 = [
+        Scalar[dtype](8.27766102236537761883e01),
         2.07781416421392987104e03,
         1.88472887785718085070e04,
         5.67511122894947329769e04,
         3.59767538425114471465e04,
         -5.35434275601944773371e03,
     ]
-    comptime QS3: List[Scalar[dtype]] = [
-        4.87588729724587182091e01,
+    comptime QS3 = [
+        Scalar[dtype](4.87588729724587182091e01),
         7.09689221056606015736e02,
         3.70414822620111362994e03,
         6.46042516752568917582e03,
         2.51633368920368957333e03,
         -1.49247451836156386662e02,
     ]
-    comptime QS2: List[Scalar[dtype]] = [
-        3.03655848355219184498e01,
+    comptime QS2 = [
+        Scalar[dtype](3.03655848355219184498e01),
         2.69348118608049844624e02,
         8.44783757595320139444e02,
         8.82935845112488550512e02,
@@ -5540,124 +5615,124 @@ def _j1y1_pone_qone[
     e_j1.c; the float32 path uses the same coefficients rounded to float)."""
     # Intervals [8, inf), [_PQ_SPLIT_5, 8), [_PQ_SPLIT_3, _PQ_SPLIT_5),
     # [2, _PQ_SPLIT_3).
-    comptime PR8: List[Scalar[dtype]] = [
-        0.00000000000000000000e00,
+    comptime PR8 = [
+        Scalar[dtype](0.00000000000000000000e00),
         1.17187499999988647970e-01,
         1.32394806593073575129e01,
         4.12051854307378562225e02,
         3.87474538913960532227e03,
         7.91447954031891731574e03,
     ]
-    comptime PS8: List[Scalar[dtype]] = [
-        1.14207370375678408436e02,
+    comptime PS8 = [
+        Scalar[dtype](1.14207370375678408436e02),
         3.65093083420853463394e03,
         3.69562060269033463555e04,
         9.76027935934950801311e04,
         3.08042720627888811578e04,
     ]
-    comptime PR5: List[Scalar[dtype]] = [
-        1.31990519556243522749e-11,
+    comptime PR5 = [
+        Scalar[dtype](1.31990519556243522749e-11),
         1.17187493190614097638e-01,
         6.80275127868432871736e00,
         1.08308182990189109773e02,
         5.17636139533199752805e02,
         5.28715201363337541807e02,
     ]
-    comptime PS5: List[Scalar[dtype]] = [
-        5.92805987221131331921e01,
+    comptime PS5 = [
+        Scalar[dtype](5.92805987221131331921e01),
         9.91401418733614377743e02,
         5.35326695291487976647e03,
         7.84469031749551231769e03,
         1.50404688810361062679e03,
     ]
-    comptime PR3: List[Scalar[dtype]] = [
-        3.02503916137373618024e-09,
+    comptime PR3 = [
+        Scalar[dtype](3.02503916137373618024e-09),
         1.17186865567253592491e-01,
         3.93297750033315640650e00,
         3.51194035591636932736e01,
         9.10550110750781271918e01,
         4.85590685197364919645e01,
     ]
-    comptime PS3: List[Scalar[dtype]] = [
-        3.47913095001251519989e01,
+    comptime PS3 = [
+        Scalar[dtype](3.47913095001251519989e01),
         3.36762458747825746741e02,
         1.04687139975775130551e03,
         8.90811346398256432622e02,
         1.03787932439639277504e02,
     ]
-    comptime PR2: List[Scalar[dtype]] = [
-        1.07710830106873743082e-07,
+    comptime PR2 = [
+        Scalar[dtype](1.07710830106873743082e-07),
         1.17176219462683348094e-01,
         2.36851496667608785174e00,
         1.22426109148261232917e01,
         1.76939711271687727390e01,
         5.07352312588818499250e00,
     ]
-    comptime PS2: List[Scalar[dtype]] = [
-        2.14364859363821409488e01,
+    comptime PS2 = [
+        Scalar[dtype](2.14364859363821409488e01),
         1.25290227168402751090e02,
         2.32276469057162813669e02,
         1.17679373287147100768e02,
         8.36463893371618283368e00,
     ]
-    comptime QR8: List[Scalar[dtype]] = [
-        0.00000000000000000000e00,
+    comptime QR8 = [
+        Scalar[dtype](0.00000000000000000000e00),
         -1.02539062499992714161e-01,
         -1.62717534544589987888e01,
         -7.59601722513950107896e02,
         -1.18498066702429587167e04,
         -4.84385124285750353010e04,
     ]
-    comptime QS8: List[Scalar[dtype]] = [
-        1.61395369700722909556e02,
+    comptime QS8 = [
+        Scalar[dtype](1.61395369700722909556e02),
         7.82538599923348465381e03,
         1.33875336287249578163e05,
         7.19657723683240939863e05,
         6.66601232617776375264e05,
         -2.94490264303834643215e05,
     ]
-    comptime QR5: List[Scalar[dtype]] = [
-        -2.08979931141764104297e-11,
+    comptime QR5 = [
+        Scalar[dtype](-2.08979931141764104297e-11),
         -1.02539050241375426231e-01,
         -8.05644828123936029840e00,
         -1.83669607474888380239e02,
         -1.37319376065508163265e03,
         -2.61244440453215656817e03,
     ]
-    comptime QS5: List[Scalar[dtype]] = [
-        8.12765501384335777857e01,
+    comptime QS5 = [
+        Scalar[dtype](8.12765501384335777857e01),
         1.99179873460485964642e03,
         1.74684851924908907677e04,
         4.98514270910352279316e04,
         2.79480751638918118260e04,
         -4.71918354795128470869e03,
     ]
-    comptime QR3: List[Scalar[dtype]] = [
-        -5.07831226461766561369e-09,
+    comptime QR3 = [
+        Scalar[dtype](-5.07831226461766561369e-09),
         -1.02537829820837089745e-01,
         -4.61011581139473403113e00,
         -5.78472216562783643212e01,
         -2.28244540737631695038e02,
         -2.19210128478909325622e02,
     ]
-    comptime QS3: List[Scalar[dtype]] = [
-        4.76651550323729509273e01,
+    comptime QS3 = [
+        Scalar[dtype](4.76651550323729509273e01),
         6.73865112676699709482e02,
         3.38015286679526343505e03,
         5.54772909720722782367e03,
         1.90311919338810798763e03,
         -1.35201191444307340817e02,
     ]
-    comptime QR2: List[Scalar[dtype]] = [
-        -1.78381727510958865572e-07,
+    comptime QR2 = [
+        Scalar[dtype](-1.78381727510958865572e-07),
         -1.02517042607985553460e-01,
         -2.75220568278187460720e00,
         -1.96636162643703720221e01,
         -4.23253133372830490089e01,
         -2.13719211703704061733e01,
     ]
-    comptime QS2: List[Scalar[dtype]] = [
-        2.95333629060523854548e01,
+    comptime QS2 = [
+        Scalar[dtype](2.95333629060523854548e01),
         2.52981549982190529136e02,
         7.57502834868645436472e02,
         7.39393205320467245656e02,
@@ -6058,8 +6133,8 @@ def _log_combine[
     """Returns `k*ln2 + log(1 + f) + c` for small `c`; ln2 is split so that
     `k * ln2_hi` is exact."""
     comptime is_f64 = dtype == .float64
-    comptime ln2_hi = Scalar[dtype](_LN2_HI_F64 if is_f64 else 6.9313812256e-01)
-    comptime ln2_lo = Scalar[dtype](_LN2_LO_F64 if is_f64 else 9.0580006145e-06)
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if is_f64 else 6.9313812256e-01)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if is_f64 else 9.0580006145e-06)
     var hfsq = 0.5 * f * f
     return k.fma(ln2_hi, -((hfsq - (_log_kernel(f) + k.fma(ln2_lo, c))) - f))
 
@@ -7262,10 +7337,10 @@ def _erfc_f64[width: SIMDLength, //](x: SIMD[.float64, width]) -> type_of(x):
     var zz = zh * zh
     var a = _two_sum(ax.lt(split).select(ra, rb), (zh - ax) * (zh + ax))
     var k = floor((a[0] - zz - 0.5625).clamp(-1200.0, 1200.0) * log2e + 0.5)
-    var b = _two_sum(-zz - k * _LN2_HI_F64, type_of(x)(-0.5625))
+    var b = _two_sum(-zz - k * _ln2_hi_f64, type_of(x)(-0.5625))
     var c = _two_sum(b[0], a[0])
     var e_hi = c[0]
-    var e_lo = k * _LN2_LO_F64 - ((b[1] + c[1]) + a[1])
+    var e_lo = k * _ln2_lo_f64 - ((b[1] + c[1]) + a[1])
     # fdlibm e_exp.c kernel: exp(e_hi - e_lo) = 1 - q.
     var r = e_hi - e_lo
     var t = r * r

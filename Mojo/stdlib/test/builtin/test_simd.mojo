@@ -36,8 +36,7 @@ from std.testing.prop import PropTest
 # extensions in them.
 from std.testing.prop.strategy import SIMD
 
-from std.utils import StaticTuple
-from std.utils.numerics import isfinite, isinf, isnan, nan
+from std.utils.numerics import inf, isfinite, isinf, isnan, nan
 from test_utils import check_convertible_to_python, check_python_object
 
 
@@ -153,7 +152,7 @@ def test_cast_init() raises:
 
 
 def test_init_from_index() raises:
-    comptime a = UInt.MAX
+    comptime a = UInt.max
     comptime a_str = String(a)
     assert_equal(a_str, String(UInt128(a)))
     assert_equal(a_str, String(Int128(a)))
@@ -361,14 +360,14 @@ def test_simd_repr_and_write_repr_to() raises:
     _test_repr(UInt(7), "UInt(7)")
 
     # Integer boundary values (min/max for different sizes)
-    _test_repr(Int8.MIN, "Int8(-128)")
-    _test_repr(Int8.MAX, "Int8(127)")
-    _test_repr(UInt8.MAX, "UInt8(255)")
-    _test_repr(Int64.MIN, "Int64(-9223372036854775808)")
+    _test_repr(Int8.min, "Int8(-128)")
+    _test_repr(Int8.max, "Int8(127)")
+    _test_repr(UInt8.max, "UInt8(255)")
+    _test_repr(Int64.min, "Int64(-9223372036854775808)")
 
     # size > 1 keeps the verbose `SIMD[...]` form.
     _test_repr(
-        SIMD[.uint32, 2](0, UInt32.MAX),
+        SIMD[.uint32, 2](0, UInt32.max),
         "SIMD[DType.uint32, 2](0, 4294967295)",
     )
 
@@ -404,7 +403,7 @@ def test_simd_repr_and_write_repr_to() raises:
 
     # Float special values (inf, -inf, nan, -0.0)
     _test_repr(
-        SIMD[.float32, 4](Float32.MAX, Float32.MIN, -0.0, nan[.float32]()),
+        SIMD[.float32, 4](Float32.max, Float32.min, -0.0, nan[.float32]()),
         "SIMD[DType.float32, 4](inf, -inf, -0.0, nan)",
     )
 
@@ -953,6 +952,34 @@ def test_divmod() raises:
     )
 
 
+def test_divmod_float_zero_divisor() raises:
+    # A float zero divisor gives the IEEE results of `//` and `%` (inf or
+    # nan), not 0. Integer zero divisors still give 0 (see `test_divmod`).
+    var x = black_box(SIMD[DType.float64, 4](1.0, -1.0, 0.0, 7.0))
+    var y = black_box(SIMD[DType.float64, 4](0.0, 0.0, 0.0, 2.0))
+    var q, r = divmod(x, y)
+    assert_true(isinf(q[0]) and q[0] > 0)
+    assert_true(isinf(q[1]) and q[1] < 0)
+    assert_true(isnan(q[2]))
+    assert_equal(q[3], 3.0)
+    assert_true(isnan(r[0]))
+    assert_true(isnan(r[1]))
+    assert_true(isnan(r[2]))
+    assert_equal(r[3], 1.0)
+
+    # Same as `//` and `%`, lane by lane (`nan != nan`, so compare the masks).
+    var fq = x // y
+    assert_equal(isnan(q), isnan(fq))
+    assert_equal(isinf(q), isinf(fq))
+    assert_equal(q.lt(0), fq.lt(0))
+    assert_equal(isnan(r), isnan(x % y))
+
+    # Float32, evaluated at compile time.
+    comptime ct = divmod(Float32(1.0), Float32(0.0))
+    assert_true(isinf(ct[0]) and ct[0] > 0)
+    assert_true(isnan(ct[1]))
+
+
 def test_rmod() raises:
     assert_equal(Int32(3).__rmod__(Int32(Int(4))), 1)
 
@@ -1122,6 +1149,13 @@ def test_shuffle() raises:
         vec.shuffle[0, 2, 4, 6](vec), SIMD[dtype, width](100, 102, 100, 102)
     )
 
+    comptime reverse: Array[SIMDLength, width] = [3, 2, 1, 0]
+    assert_equal(vec.shuffle[reverse](), SIMD[dtype, width](103, 102, 101, 100))
+    comptime evens: Array[SIMDLength, width] = [0, 2, 4, 6]
+    assert_equal(
+        vec.shuffle[evens](vec), SIMD[dtype, width](100, 102, 100, 102)
+    )
+
     assert_equal(
         vec._shuffle_variadic[7, 6, 5, 4, 3, 2, 1, 0, output_size=2 * width](
             vec
@@ -1130,23 +1164,16 @@ def test_shuffle() raises:
     )
 
     assert_equal(
-        vec._shuffle_list[width, StaticTuple[SIMDLength, width](3, 2, 1, 0)](
-            vec
-        ),
+        vec._shuffle_list[width, reverse](vec),
         SIMD[dtype, width](103, 102, 101, 100),
     )
     assert_equal(
-        vec._shuffle_list[width, StaticTuple[SIMDLength, width](0, 2, 4, 6)](
-            vec
-        ),
+        vec._shuffle_list[width, evens](vec),
         SIMD[dtype, width](100, 102, 100, 102),
     )
 
     assert_equal(
-        vec._shuffle_list[
-            2 * width,
-            StaticTuple[SIMDLength, 2 * width](7, 6, 5, 4, 3, 2, 1, 0),
-        ](vec),
+        vec._shuffle_list[2 * width, [7, 6, 5, 4, 3, 2, 1, 0]](vec),
         SIMD[dtype, 2 * width](103, 102, 101, 100, 103, 102, 101, 100),
     )
 
@@ -1376,8 +1403,8 @@ def test_extract() raises:
 
 def test_limits() raises:
     def test_integral_overflow[dtype: DType]() raises:
-        var max_value = Scalar[dtype].MAX
-        var min_value = Scalar[dtype].MIN
+        var max_value = Scalar[dtype].max
+        var min_value = Scalar[dtype].min
         assert_equal(max_value + 1, min_value)
 
     test_integral_overflow[.int]()
@@ -1413,12 +1440,12 @@ def test_abs() raises:
         SIMD[.bool, 4](True, False, True, False),
     )
     # Test signed minimum representable values
-    assert_equal(abs(Int8.MIN), Int8.MIN)
-    assert_equal(abs(Int16.MIN), Int16.MIN)
-    assert_equal(abs(Int32.MIN), Int32.MIN)
-    assert_equal(abs(Int64.MIN), Int64.MIN)
-    assert_equal(abs(Int128.MIN), Int128.MIN)
-    assert_equal(abs(Int256.MIN), Int256.MIN)
+    assert_equal(abs(Int8.min), Int8.min)
+    assert_equal(abs(Int16.min), Int16.min)
+    assert_equal(abs(Int32.min), Int32.min)
+    assert_equal(abs(Int64.min), Int64.min)
+    assert_equal(abs(Int128.min), Int128.min)
+    assert_equal(abs(Int256.min), Int256.min)
 
 
 def test_clamp() raises:
@@ -1709,6 +1736,21 @@ def test_reduce() raises:
     test_dtype[.bfloat16]()
 
 
+def test_reduce_operand_order() raises:
+    # A reduce closure need not commute. Each step passes lane `i` as `lhs`
+    # and lane `i + width / 2` as `rhs`.
+    def combine[
+        width: SIMDLength
+    ](lhs: SIMD[.int32, width], rhs: SIMD[.int32, width]) -> SIMD[
+        .int32, width
+    ]:
+        return lhs * 2 + rhs
+
+    var x = SIMD[.int32, 8](1, 2, 3, 4, 5, 6, 7, 8)
+    assert_equal(x.reduce[2](combine), SIMD[.int32, 2](27, 36))
+    assert_equal(x.reduce(combine), 90)
+
+
 def test_reduce_bit_count() raises:
     var int_0xFFFF = Int32(0xFFFF)
     assert_equal(int_0xFFFF.reduce_bit_count(), 16)
@@ -1943,25 +1985,25 @@ def test_powf_large_whole_exponent() raises:
 
 
 def test_pow_large_integer_exponent() raises:
-    # Integer exponents too large for an Int32, and each type's `MIN`.
+    # Integer exponents too large for an Int32, and each type's `min`.
     comptime inf = FloatLiteral.infinity
     assert_equal(Float64(2.0) ** Int64(4294967296), inf)
     assert_equal(Float64(0.5) ** Int64(4294967296), 0.0)
     assert_equal(Float64(-2.0) ** Int64(4294967297), -inf)
     assert_equal(Float64(2.0) ** Int64(-4294967295), 0.0)
     assert_equal(Float64(2.0) ** Int64(-2147483649), 0.0)
-    assert_equal(Float64(2.0) ** Int32.MIN, 0.0)
-    assert_equal(Float64(2.0) ** Int64.MIN, 0.0)
-    assert_equal(Float64(-1.0) ** Int64.MIN, 1.0)
-    assert_equal(Float64(-1.0) ** Int64.MAX, -1.0)
-    assert_equal(Float64(1.0) ** UInt64.MAX, 1.0)
-    assert_equal(Float64(2.0) ** Int8.MIN, 2.938735877055719e-39)
+    assert_equal(Float64(2.0) ** Int32.min, 0.0)
+    assert_equal(Float64(2.0) ** Int64.min, 0.0)
+    assert_equal(Float64(-1.0) ** Int64.min, 1.0)
+    assert_equal(Float64(-1.0) ** Int64.max, -1.0)
+    assert_equal(Float64(1.0) ** UInt64.max, 1.0)
+    assert_equal(Float64(2.0) ** Int8.min, 2.938735877055719e-39)
 
     # Integer results wrap modulo 2^64, as for any other `Int64` product.
     assert_equal(Int64(3) ** Int64(4294967296), 2491309678558969857)
     assert_equal(Int64(7) ** Int64(4294967297), -5799782102597631993)
-    assert_equal(Int64(-3) ** Int64.MAX, 6148914691236517205)
-    assert_equal(UInt64(3) ** UInt64.MAX, 12297829382473034411)
+    assert_equal(Int64(-3) ** Int64.max, 6148914691236517205)
+    assert_equal(UInt64(3) ** UInt64.max, 12297829382473034411)
 
 
 def test_rpow() raises:
@@ -2580,12 +2622,12 @@ def test_is_power_of_two() raises:
     )
 
     # Test edge cases: negative numbers and boundary values
-    var signed_edge_cases = SIMD[.int32, 4](-4, -1, Int32.MAX, Int32(2**31))
+    var signed_edge_cases = SIMD[.int32, 4](-4, -1, Int32.max, Int32(2**31))
     var signed_results = signed_edge_cases.is_power_of_two()
     var expected_signed = SIMD[.bool, 4](False, False, False, False)
     assert_equal(signed_results, expected_signed)
 
-    assert_equal(Int64.MIN.is_power_of_two(), False)
+    assert_equal(Int64.min.is_power_of_two(), False)
 
 
 def test_comptime() raises:
@@ -2934,6 +2976,78 @@ def test_convertible_to_python() raises:
         String(non_raising_to_python(UInt64(12345678901234567890))),
         "12345678901234567890",
     )
+
+
+def test_float8_e8m0fnu_cast_folds_like_runtime() raises:
+    # A constant cast is folded by the compiler and a runtime one goes through
+    # the lowered conversion; both round the magnitude up to a power of two.
+    var runtime = List[Float32]()
+    runtime.append(1.1)
+    runtime.append(-4096.0)
+    runtime.append(0.0)
+    runtime.append(-inf[.float32]())
+
+    var folded = List[UInt8]()
+    folded.append(bitcast[.uint8](Float32(1.1).cast[.float8_e8m0fnu]()))
+    folded.append(bitcast[.uint8](Float32(-4096.0).cast[.float8_e8m0fnu]()))
+    folded.append(bitcast[.uint8](Float32(0.0).cast[.float8_e8m0fnu]()))
+    folded.append(
+        bitcast[.uint8](Float32(-inf[.float32]()).cast[.float8_e8m0fnu]())
+    )
+
+    var expected = List[UInt8]()
+    expected.append(128)  # 2**1
+    expected.append(139)  # 2**12
+    expected.append(0)  # 2**-127
+    expected.append(0xFF)  # NaN
+
+    for i in range(len(runtime)):
+        assert_equal(
+            bitcast[.uint8](runtime[i].cast[.float8_e8m0fnu]()), expected[i]
+        )
+        assert_equal(folded[i], expected[i])
+
+
+def test_cast_to_float8_from_non_float32() raises:
+    # Only `f32 -> fp8` lowers directly, so every other source widens to f32
+    # first; the widening must not change the narrowed result.
+    assert_equal(bitcast[.uint8](UInt64(4).cast[.float8_e4m3fn]()), 0x48)
+    assert_equal(bitcast[.uint8](Int32(-4).cast[.float8_e5m2]()), 0xC4)
+    assert_equal(bitcast[.uint8](BFloat16(2.5).cast[.float8_e4m3fn]()), 0x42)
+    assert_equal(bitcast[.uint8](Float16(2.5).cast[.float8_e5m2]()), 0x41)
+    assert_equal(bitcast[.uint8](Float64(2.5).cast[.float8_e4m3fnuz]()), 0x4A)
+    assert_equal(bitcast[.uint8](Float32(2.5).cast[.float8_e4m3fn]()), 0x42)
+
+
+def test_float8_to_float8_cast() raises:
+    # A value outside the narrower range saturates to its largest finite.
+    var e5m2 = List[Float8_e5m2]()
+    e5m2.append(1.0)
+    e5m2.append(-2.5)
+    e5m2.append(0.0)
+    e5m2.append(57344.0)  # e5m2's largest finite, past e4m3fn's range
+    var to_e4m3 = List[UInt8]()
+    to_e4m3.append(0x38)  # 1.0
+    to_e4m3.append(0xC2)  # -2.5
+    to_e4m3.append(0x00)  # 0.0
+    to_e4m3.append(0x7E)  # 448.0, e4m3fn's largest finite
+    for i in range(len(e5m2)):
+        assert_equal(
+            bitcast[.uint8](e5m2[i].cast[.float8_e4m3fn]()), to_e4m3[i]
+        )
+
+    var e4m3 = List[Float8_e4m3fn]()
+    e4m3.append(1.0)
+    e4m3.append(-2.5)
+    e4m3.append(0.0)
+    e4m3.append(448.0)
+    var to_e5m2 = List[UInt8]()
+    to_e5m2.append(0x3C)  # 1.0
+    to_e5m2.append(0xC1)  # -2.5
+    to_e5m2.append(0x00)  # 0.0
+    to_e5m2.append(0x5F)  # 448.0, exact in e5m2
+    for i in range(len(e4m3)):
+        assert_equal(bitcast[.uint8](e4m3[i].cast[.float8_e5m2]()), to_e5m2[i])
 
 
 def main() raises:

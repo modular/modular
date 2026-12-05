@@ -1,0 +1,1164 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+
+
+# ===-----------------------------------------------------------------------===#
+# General imports
+# ===-----------------------------------------------------------------------===#
+
+"""Registers reduction graph ops (sum, mean, argmax, and related) over tensor axes."""
+
+import extensibility
+
+# ===-----------------------------------------------------------------------===#
+# Kernel imports
+# ===-----------------------------------------------------------------------===#
+from builtin_kernels.rowwise_reductions import (
+    top_token_columns,
+    TopTokenColumns,
+    TopTokenLogitColumns,
+    TopTokenPiecesColumns,
+)
+
+from max.gpu.host import DeviceContext
+from max.gpu.host.info import is_cpu, is_gpu
+from nn import arg_nonzero
+from nn.argsort import argsort
+from nn.cumsum import cumsum
+from nn.normalization import apply_qk_rms_norm, group_norm
+from builtin_kernels.rowwise_normalization import (
+    layer_norm_rope_ragged,
+    rms_norm_residual_add,
+    row_mean_of_squares_qk,
+)
+from nn.topk import _top_k_cpu, top_k, top_k_shape_impl, topk_gpu
+from nn.topk_per_row import TOPK_PER_ROW_MAX_K, topk_per_row_gpu
+from state_space.rms_norm_fused_residual import (
+    _rms_norm_fused_residual_cpu_entry,
+)
+from extensibility import (
+    Fused,
+    Input,
+    InputTensor,
+    LoadAccess,
+    Loadable,
+    Output,
+    OutputTensor,
+    Storable,
+    StoreAccess,
+    Tensor,
+    TileTensorable,
+    UnsafeFusedView,
+    unsafe_fused_view,
+)
+from extensibility import (
+    _FusedInputTensor as FusedInputTensor,
+)
+from extensibility import (
+    _FusedOutputTensor as FusedOutputTensor,
+)
+from std.logger import Logger
+from std.sys import align_of
+
+comptime logger = Logger()
+"""Logger for the reductions module."""
+
+from std.utils.coord import (
+    ComptimeInt,
+    Coord,
+    DynamicCoord,
+)
+from layout import UNKNOWN_VALUE
+
+# ===-----------------------------------------------------------------------===#
+
+
+@extensibility.register("mo.arg_nonzero")
+struct ArgNonZero:
+    """Registers the `mo.arg_nonzero` graph op with the graph compiler."""
+
+    @staticmethod
+    def execute(
+        output_buffer: Some[Output & Tensor],
+        input_buffer: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `mo.arg_nonzero` graph op.
+
+        Args:
+            output_buffer: Output tensor receiving the nonzero indices.
+            input_buffer: Input tensor whose nonzero indices are found.
+            ctx: Device context used to enqueue GPU work.
+        """
+        comptime assert conforms_to(type_of(output_buffer), TileTensorable)
+        comptime assert conforms_to(type_of(input_buffer), TileTensorable)
+        comptime assert type_of(output_buffer).rank == 2
+
+        arg_nonzero.arg_nonzero(
+            input_buffer.to_tile_tensor(),
+            output_buffer.to_tile_tensor(),
+            ctx,
+        )
+
+
+@extensibility.register_shape_function("mo.arg_nonzero")
+def arg_nonzero_shape(input_buffer: Some[TileTensorable]) -> Coord[Int, Int]:
+    """Computes the output shape for the `mo.arg_nonzero` graph op.
+
+    Args:
+        input_buffer: Input tensor whose nonzero element indices are returned.
+
+    Returns:
+        The two-element output shape of the nonzero element indices.
+    """
+    return arg_nonzero.arg_nonzero_shape(input_buffer.to_tile_tensor())
+
+
+@extensibility.register("reduction.row_mean_of_squares_qk")
+struct RowMeanOfSquaresQK:
+    """Fused per-row mean of squares for two operands Q and K.
+
+    For `q` of shape `[M, Nq]` and `k` of shape `[M, Nk]` (sharing rows but with
+    possibly different column counts), computes `out[m, 0] = mean_n(q[m,n]^2)`
+    and `out[m, 1] = mean_n(k[m,n]^2)` into a `[M, 2]` output. The square and
+    accumulation always run in float32. This is a single-launch fusion of two
+    `row_mean_of_squares` reductions plus a concat, used for cross-head
+    QK-RMSNorm statistics under tensor parallelism.
+    """
+
+    @staticmethod
+    def execute(
+        output: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        k: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `reduction.row_mean_of_squares_qk` graph op.
+
+        Args:
+            output: Output tensor of shape `[M, 2]` receiving the per-row
+                mean of squares for `q` and `k`.
+            q: Query tensor of shape `[M, Nq]`.
+            k: Key tensor of shape `[M, Nk]`.
+            ctx: Device context used to enqueue the kernel.
+        """
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(q), TileTensorable)
+        comptime assert conforms_to(type_of(k), TileTensorable)
+        comptime in_dtype = type_of(q).dtype
+        comptime assert (
+            type_of(k).dtype == in_dtype
+        ), "q and k must share a dtype"
+        comptime assert type_of(output).rank == 2
+        comptime assert type_of(q).rank == 2
+        comptime assert type_of(k).rank == 2
+
+        var output_tile = output.to_tile_tensor()
+        var q_tile = q.to_tile_tensor()
+        var k_tile = k.to_tile_tensor()
+
+        # Each tile's `dim()` carries its own linear index type, so the two
+        # sides need a common type before they can be compared.
+        if (
+            Int(output_tile.dim[0]()) != Int(q_tile.dim[0]())
+            or Int(output_tile.dim[0]()) != Int(k_tile.dim[0]())
+            or Int(output_tile.dim[1]()) != 2
+        ):
+            raise Error("output must have shape [rows, 2] matching q/k rows")
+
+        # `k` is bitcast to `q`'s dtype to unify the single `in_dtype` kernel
+        # parameter (q and k share a dtype, asserted above).
+        row_mean_of_squares_qk(
+            output_tile,
+            q_tile,
+            k_tile.bitcast[in_dtype](),
+            Int(q_tile.dim[0]()),
+            Int(q_tile.dim[1]()),
+            Int(k_tile.dim[1]()),
+            ctx,
+        )
+
+
+@extensibility.register_shape_function("reduction.row_mean_of_squares_qk")
+def reduce_row_mean_of_squares_qk_shape(
+    q: Some[Tensor], k: Some[Tensor]
+) -> DynamicCoord[.int, 2]:
+    """Computes the output shape for the `reduction.row_mean_of_squares_qk` graph op.
+
+    Args:
+        q: Query tensor of shape `[M, Nq]` whose per-row mean of squares
+            forms output column 0.
+        k: Key tensor of shape `[M, Nk]` whose per-row mean of squares
+            forms output column 1; must share row count with `q`.
+
+    Returns:
+        The output shape `[M, 2]` with per-row mean of squares
+        for `q` and `k`.
+    """
+    comptime assert (
+        type_of(q).rank == 2 and type_of(k).rank == 2
+    ), "q and k must be rank 2"
+    var q_shape = q.shape()
+    return DynamicCoord[.int, 2](Int(q_shape[0]), 2)
+
+
+@extensibility.register("norm.apply_qk_rms_norm")
+struct ApplyQKRMSNorm:
+    """Fused per-element QK-RMSNorm apply for two operands Q and K.
+
+    Given the already cross-rank-reduced per-row statistics `qk_var [M, 2]`
+    (col 0 = mean(q^2), col 1 = mean(k^2), float32) and per-column float32
+    scales `gamma_q [Nq]` / `gamma_k [Nk]`, applies in a single launch:
+
+    `q_out[m,c] = cast((cast(q[m,c], f32) * rsqrt(qk_var[m,0] + eps)) * gamma_q[c], q.dtype)`
+    and likewise for K with column 1. The grouping `((x * rs) * gamma)` then
+    cast matches the unfused graph this replaces for bit-accuracy. This fuses
+    the QK-RMSNorm apply chain (~7 tiny elementwise/View kernels) into one
+    launch, used for cross-head QK-RMSNorm under tensor parallelism.
+
+    Outputs (in order): `q_out [M, Nq]`, `k_out [M, Nk]` (both q/k dtype).
+    Inputs (in order): `q [M, Nq]`, `k [M, Nk]` (activation dtype),
+    `qk_var [M, 2]` (float32), `gamma_q [Nq]` (float32),
+    `gamma_k [Nk]` (float32). Attribute: `epsilon` (float32 host scalar).
+    """
+
+    @staticmethod
+    def execute(
+        q_out: Some[Output & Tensor],
+        k_out: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        k: Some[Input & Tensor],
+        qk_var: Some[Input & Tensor],
+        gamma_q: Some[Input & Tensor],
+        gamma_k: Some[Input & Tensor],
+        epsilon: Float32,
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `norm.apply_qk_rms_norm` graph op.
+
+        Args:
+            q_out: Output tensor receiving the normalized `q`.
+            k_out: Output tensor receiving the normalized `k`.
+            q: Query input tensor.
+            k: Key input tensor.
+            qk_var: Per-row variance tensor of shape `[M, 2]`.
+            gamma_q: Per-column scale weights for `q`.
+            gamma_k: Per-column scale weights for `k`.
+            epsilon: Small constant for numerical stability.
+            ctx: Device context used to enqueue the kernel.
+
+        Raises:
+            Error: If output shapes do not match the corresponding inputs.
+        """
+        comptime assert conforms_to(type_of(q_out), TileTensorable)
+        comptime assert conforms_to(type_of(k_out), TileTensorable)
+        comptime assert conforms_to(type_of(q), TileTensorable)
+        comptime assert conforms_to(type_of(k), TileTensorable)
+        comptime assert conforms_to(type_of(qk_var), TileTensorable)
+        comptime assert conforms_to(type_of(gamma_q), TileTensorable)
+        comptime assert conforms_to(type_of(gamma_k), TileTensorable)
+        comptime in_dtype = type_of(q).dtype
+        comptime assert (
+            type_of(k).dtype == in_dtype
+        ), "q and k must share a dtype"
+        comptime out_dtype = type_of(q_out).dtype
+        comptime assert (
+            out_dtype == in_dtype and type_of(k_out).dtype == in_dtype
+        ), "outputs must match the q/k dtype"
+        comptime assert type_of(qk_var).dtype == DType.float32
+        comptime assert type_of(gamma_q).dtype == DType.float32
+        comptime assert type_of(gamma_k).dtype == DType.float32
+        comptime assert type_of(q_out).rank == 2
+        comptime assert type_of(k_out).rank == 2
+        comptime assert type_of(q).rank == 2
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(qk_var).rank == 2
+        comptime assert type_of(gamma_q).rank == 1
+        comptime assert type_of(gamma_k).rank == 1
+
+        var q_out_tile = q_out.to_tile_tensor()
+        var k_out_tile = k_out.to_tile_tensor()
+        var q_tile = q.to_tile_tensor()
+        var k_tile = k.to_tile_tensor()
+        var qk_var_tile = qk_var.to_tile_tensor()
+        var gamma_q_tile = gamma_q.to_tile_tensor()
+        var gamma_k_tile = gamma_k.to_tile_tensor()
+
+        # Each tile's `dim()` carries its own linear index type, so the two
+        # sides need a common type before they can be compared.
+        if Int(q_out_tile.dim[0]()) != Int(q_tile.dim[0]()) or Int(
+            q_out_tile.dim[1]()
+        ) != Int(q_tile.dim[1]()):
+            raise Error("q_out must have shape [rows, Nq] matching q")
+        if Int(k_out_tile.dim[0]()) != Int(k_tile.dim[0]()) or Int(
+            k_out_tile.dim[1]()
+        ) != Int(k_tile.dim[1]()):
+            raise Error("k_out must have shape [rows, Nk] matching k")
+        if (
+            Int(qk_var_tile.dim[0]()) != Int(q_tile.dim[0]())
+            or Int(qk_var_tile.dim[0]()) != Int(k_tile.dim[0]())
+            or Int(qk_var_tile.dim[1]()) != 2
+        ):
+            raise Error("qk_var must have shape [rows, 2] matching q/k rows")
+        if Int(gamma_q_tile.dim[0]()) != Int(q_tile.dim[1]()):
+            raise Error("gamma_q must have shape [Nq] matching q cols")
+        if Int(gamma_k_tile.dim[0]()) != Int(k_tile.dim[1]()):
+            raise Error("gamma_k must have shape [Nk] matching k cols")
+
+        # `out_dtype` is inferred from `q_out`; `k_out` shares the same dtype
+        # (asserted above), so bitcast its tile tensor to unify the single
+        # `out_dtype` parameter. Likewise `in_dtype` is inferred from `q`, so
+        # bitcast `k`.
+        apply_qk_rms_norm(
+            q_out_tile,
+            k_out_tile.bitcast[out_dtype](),
+            gamma_q_tile.bitcast[DType.float32](),
+            gamma_k_tile.bitcast[DType.float32](),
+            qk_var_tile.bitcast[DType.float32](),
+            q_tile,
+            k_tile.bitcast[in_dtype](),
+            epsilon,
+            Int(q_tile.dim[0]()),
+            Int(q_tile.dim[1]()),
+            Int(k_tile.dim[1]()),
+            ctx,
+        )
+
+
+@extensibility.register("mo.composite.layer_norm_rope_ragged")
+struct LayerNormRopeRagged:
+    """Registers the `mo.composite.layer_norm_rope_ragged` graph op with the graph compiler.
+
+    Fuses LayerNorm with ragged RoPE applied to the leading `freqs_cis`-width
+    columns of the normalized output; the remaining columns pass through
+    unrotated.
+    """
+
+    @staticmethod
+    def execute[
+        interleaved: Bool,
+    ](
+        output: Some[Output & Fused & StoreAccess & Tensor],
+        input: Some[Input & Fused & LoadAccess & Tensor],
+        gamma: Some[Input & Tensor],
+        beta: Some[Input & Tensor],
+        epsilon: Float32,
+        input_row_offsets: Some[Input & Tensor],
+        start_pos: Some[Input & Tensor],
+        freqs_cis: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime assert conforms_to(type_of(beta), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(start_pos), TileTensorable)
+        comptime assert conforms_to(type_of(freqs_cis), TileTensorable)
+        comptime input_dtype = type_of(input).dtype
+        comptime output_dtype = type_of(output).dtype
+        comptime freq_dtype = type_of(freqs_cis).dtype
+        comptime rank = type_of(input).rank
+        comptime assert type_of(output).rank == rank
+        comptime assert type_of(gamma).rank == 1
+        comptime assert type_of(beta).rank == 1
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(start_pos).rank == 1
+        comptime assert type_of(freqs_cis).rank == 2
+
+        # Project the host proxies to their access-enabled views so the
+        # closures can load and store on the GPU lane.
+        comptime assert conforms_to(type_of(input), UnsafeFusedView)
+        var input_view = unsafe_fused_view(input)
+        comptime assert conforms_to(type_of(input_view), Loadable)
+        comptime assert conforms_to(type_of(output), UnsafeFusedView)
+        var output_view = unsafe_fused_view(output)
+        comptime assert conforms_to(type_of(output_view), Storable)
+
+        if output.shape() != input.shape():
+            raise Error("Input and output buffers are not same shape")
+        if Int(gamma.shape()[0].value()) != Int(
+            input.shape()[rank - 1].value()
+        ):
+            raise Error("Gamma size does not match dimension of reduction.")
+        if Int(beta.shape()[0].value()) != Int(input.shape()[rank - 1].value()):
+            raise Error("Beta size does not match dimension of reduction.")
+
+        @inline(.always)
+        def input_fn[
+            width: Int, alignment: Int
+        ](coords: Coord) {var input_view} -> SIMD[input_dtype, width]:
+            return rebind[SIMD[input_dtype, width]](
+                input_view.load[width=width, element_alignment=alignment](
+                    coords
+                )
+            )
+
+        @inline(.always)
+        def output_fn[
+            width: SIMDLength, alignment: Int
+        ](coords: Coord, val: SIMD[output_dtype, width]) {var output_view}:
+            output_view.store[width=width, element_alignment=alignment](
+                coords,
+                rebind[SIMD[type_of(output_view).dtype, width]](val),
+            )
+
+        comptime ln_cols = type_of(input)._shape_types[rank - 1].static_value
+
+        comptime if ln_cols != UNKNOWN_VALUE:
+            layer_norm_rope_ragged[
+                input_dtype,
+                output_dtype,
+                freq_dtype,
+                rank,
+                interleaved=interleaved,
+            ](
+                input_fn,
+                output_fn,
+                input.shape().flatten(),
+                ComptimeInt[ln_cols](),
+                gamma.to_tile_tensor[input_dtype](),
+                beta.to_tile_tensor[input_dtype](),
+                epsilon.cast[input_dtype](),
+                input_row_offsets.to_tile_tensor[.uint32](),
+                start_pos.to_tile_tensor[.uint32](),
+                freqs_cis.to_tile_tensor(),
+                ctx,
+            )
+        else:
+            layer_norm_rope_ragged[
+                input_dtype,
+                output_dtype,
+                freq_dtype,
+                rank,
+                interleaved=interleaved,
+            ](
+                input_fn,
+                output_fn,
+                input.shape().flatten(),
+                Int(input.shape()[rank - 1].value()),
+                gamma.to_tile_tensor[input_dtype](),
+                beta.to_tile_tensor[input_dtype](),
+                epsilon.cast[input_dtype](),
+                input_row_offsets.to_tile_tensor[.uint32](),
+                start_pos.to_tile_tensor[.uint32](),
+                freqs_cis.to_tile_tensor(),
+                ctx,
+            )
+
+
+@extensibility.register("mo.reduce.group_norm")
+struct ReduceGroupNorm:
+    """Registers the `mo.reduce.group_norm` graph op with the graph compiler."""
+
+    @staticmethod
+    def execute(
+        output: Some[Output & Tensor],
+        input: Some[Input & Fused & LoadAccess & Tensor],
+        gamma: Some[Input & Fused & LoadAccess & Tensor],
+        beta: Some[Input & Fused & LoadAccess & Tensor],
+        epsilon: Float32,
+        num_groups: Int32,
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `mo.reduce.group_norm` graph op.
+
+        Args:
+            output: Output tensor receiving the result.
+            input: Input tensor to reduce.
+            gamma: Per-column scale weights.
+            beta: Per-column shift weights.
+            epsilon: Small constant for numerical stability.
+            num_groups: Number of groups for group normalization.
+            ctx: Device context used to enqueue the kernel.
+
+        Raises:
+            Error: If the operation parameters are invalid.
+        """
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime dtype = type_of(input).dtype
+        comptime rank = type_of(input).rank
+        comptime assert type_of(output).rank == rank
+        comptime assert type_of(gamma).dtype == dtype
+        comptime assert type_of(gamma).rank == 1
+        comptime assert type_of(beta).dtype == dtype
+        comptime assert type_of(beta).rank == 1
+
+        # Project the host proxies to their access-enabled views so the
+        # closures can load and store on the GPU lane.
+        comptime assert conforms_to(type_of(input), UnsafeFusedView)
+        var input_view = unsafe_fused_view(input)
+        comptime assert conforms_to(type_of(input_view), Loadable)
+        comptime assert conforms_to(type_of(gamma), UnsafeFusedView)
+        var gamma_view = unsafe_fused_view(gamma)
+        comptime assert conforms_to(type_of(gamma_view), Loadable)
+        comptime assert conforms_to(type_of(beta), UnsafeFusedView)
+        var beta_view = unsafe_fused_view(beta)
+        comptime assert conforms_to(type_of(beta_view), Loadable)
+
+        @inline(.always)
+        def input_fn[
+            width: Int
+        ](coords: Coord) {var input_view} -> SIMD[dtype, width]:
+            return rebind[SIMD[dtype, width]](
+                input_view.load[width=width](coords)
+            )
+
+        @inline(.always)
+        def gamma_fn[
+            width: Int
+        ](coords: Coord) {var gamma_view} -> SIMD[dtype, width]:
+            return rebind[SIMD[dtype, width]](
+                gamma_view.load[width=width](coords)
+            )
+
+        @inline(.always)
+        def beta_fn[
+            width: Int
+        ](coords: Coord) {var beta_view} -> SIMD[dtype, width]:
+            return rebind[SIMD[dtype, width]](
+                beta_view.load[width=width](coords)
+            )
+
+        group_norm[dtype, rank](
+            input_fn,
+            gamma_fn,
+            beta_fn,
+            shape=input.shape().flatten(),
+            epsilon=epsilon,
+            groups=num_groups,
+            output=output.to_tile_tensor[dtype](),
+            ctx=ctx,
+        )
+
+
+@extensibility.register("mo.composite.rms_norm_residual_add")
+struct RMSNormResidualAdd:
+    """Fused single-norm residual-add + RMSNorm.
+
+    Computes ``intermediate = input + residual_input`` and
+    ``output = rms_norm(intermediate, gamma, epsilon, weight_offset)`` in a
+    single launch, returning both ``output`` and ``intermediate``. This is the
+    canonical transformer/mamba pre-norm boundary ``rms_norm(residual + out)``
+    where the pre-add value is carried forward as the next block's residual.
+    GPUs run the rowwise kernel; the CPU reuses the ``state_space``
+    fused-residual kernel.
+    """
+
+    @staticmethod
+    def execute[
+        epsilon: Float32,
+        weight_offset: Float32,
+        multiply_before_cast: Bool = True,
+    ](
+        output: Some[Output & Tensor],
+        residual_output: Some[Output & Tensor],
+        input: Some[Input & Fused & LoadAccess & Tensor],
+        residual_input: Some[Input & Fused & LoadAccess & Tensor],
+        gamma: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(residual_output), TileTensorable)
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime dtype = type_of(input).dtype
+        comptime rank = type_of(input).rank
+        comptime assert type_of(output).rank == rank
+        comptime assert type_of(residual_output).rank == rank
+        comptime assert type_of(residual_input).dtype == dtype
+        comptime assert type_of(residual_input).rank == rank
+        comptime assert type_of(gamma).rank == 1
+
+        if output.shape() != input.shape():
+            raise Error("Input and output buffers are not same shape")
+
+        if input.shape() != residual_input.shape():
+            raise Error("Input and residual input buffers are not same shape")
+
+        # Project the host proxies to their access-enabled views, which load
+        # on either lane.
+        comptime assert conforms_to(type_of(input), UnsafeFusedView)
+        var input_view = unsafe_fused_view(input)
+        comptime assert conforms_to(type_of(input_view), Loadable)
+        comptime assert conforms_to(type_of(residual_input), UnsafeFusedView)
+        var residual_input_view = unsafe_fused_view(residual_input)
+        comptime assert conforms_to(type_of(residual_input_view), Loadable)
+        var output_tile = output.to_tile_tensor[dtype]()
+        var residual_output_tile = residual_output.to_tile_tensor[dtype]()
+
+        @inline(.always)
+        def output_fn[
+            width: SIMDLength, alignment: Int
+        ](coords: Coord, val: SIMD[dtype, width]) {var output_tile} -> None:
+            output_tile.store[
+                width=width,
+                alignment=min(
+                    type_of(output).alignment, alignment * align_of[dtype]()
+                ),
+            ](coords, val)
+
+        @inline(.always)
+        def residual_output_fn[
+            width: SIMDLength, alignment: Int
+        ](coords: Coord, val: SIMD[dtype, width]) {
+            var residual_output_tile
+        } -> None:
+            residual_output_tile.store[
+                width=width,
+                alignment=min(
+                    type_of(residual_output).alignment,
+                    alignment * align_of[dtype](),
+                ),
+            ](coords, val)
+
+        comptime if ctx.target.is_gpu():
+
+            @inline(.always)
+            def input_fn[
+                width: Int, alignment: Int
+            ](coords: Coord) {var input_view} -> SIMD[dtype, width]:
+                return rebind[SIMD[dtype, width]](
+                    input_view.load[width=width, element_alignment=alignment](
+                        coords
+                    )
+                )
+
+            @inline(.always)
+            def residual_input_fn[
+                width: Int, alignment: Int
+            ](coords: Coord) {var residual_input_view} -> SIMD[dtype, width]:
+                return rebind[SIMD[dtype, width]](
+                    residual_input_view.load[
+                        width=width, element_alignment=alignment
+                    ](coords)
+                )
+
+            # Pass the static row width when known so the Row register-caches
+            # the sum between the reduction and the store; a dynamic width
+            # falls back to streaming.
+            comptime cols = type_of(input)._shape_types[rank - 1].static_value
+
+            comptime if cols != UNKNOWN_VALUE:
+                rms_norm_residual_add[
+                    dtype,
+                    rank,
+                    epsilon=epsilon,
+                    weight_offset=weight_offset,
+                    multiply_before_cast=multiply_before_cast,
+                ](
+                    input_fn,
+                    residual_input_fn,
+                    output_fn,
+                    residual_output_fn,
+                    input.shape().flatten(),
+                    ComptimeInt[cols](),
+                    gamma.to_tile_tensor[dtype](),
+                    ctx,
+                )
+            else:
+                rms_norm_residual_add[
+                    dtype,
+                    rank,
+                    epsilon=epsilon,
+                    weight_offset=weight_offset,
+                    multiply_before_cast=multiply_before_cast,
+                ](
+                    input_fn,
+                    residual_input_fn,
+                    output_fn,
+                    residual_output_fn,
+                    input.shape().flatten(),
+                    Int(input.shape()[rank - 1].value()),
+                    gamma.to_tile_tensor[dtype](),
+                    ctx,
+                )
+        else:
+            # CPU path: the migrated CPU kernel takes unified closures that
+            # capture the views directly, so it can run the callbacks end to
+            # end at runtime (see `RMSNormFusedResidual`).
+            @inline(.always)
+            def input_fn_cpu[
+                width: Int
+            ](coords: Coord) {var input_view} -> SIMD[dtype, width]:
+                return rebind[SIMD[dtype, width]](
+                    input_view.load[width=width](coords)
+                )
+
+            @inline(.always)
+            def residual_input_fn_cpu[
+                width: Int
+            ](coords: Coord) {var residual_input_view} -> SIMD[dtype, width]:
+                return rebind[SIMD[dtype, width]](
+                    residual_input_view.load[width=width](coords)
+                )
+
+            _rms_norm_fused_residual_cpu_entry[
+                multiply_before_cast=multiply_before_cast
+            ](
+                input_fn_cpu,
+                residual_input_fn_cpu,
+                output_fn,
+                residual_output_fn,
+                input.shape().flatten(),
+                gamma.to_tile_tensor[dtype](),
+                epsilon,
+                weight_offset.cast[dtype](),
+            )
+
+
+@extensibility.register("mo.bottom_k")
+struct BottomK:
+    """Registers the `mo.bottom_k` graph op with the graph compiler."""
+
+    @staticmethod
+    def execute(
+        values: Some[Output & Tensor],
+        indices: Some[Output & Tensor],
+        input: Some[Input & Tensor],
+        k: Scalar,
+        axis: Scalar,
+        sorted: Scalar[.bool],
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `mo.bottom_k` graph op.
+
+        Args:
+            values: See the graph op signature.
+            indices: See the graph op signature.
+            input: Input tensor to reduce.
+            k: Number of elements to select.
+            axis: See the graph op signature.
+            sorted: Whether to sort the selected elements.
+            ctx: Device context used to enqueue the kernel.
+
+        Raises:
+            Error: If the operation parameters are invalid.
+        """
+        comptime assert conforms_to(type_of(values), TileTensorable)
+        comptime assert conforms_to(type_of(indices), TileTensorable)
+        comptime assert conforms_to(type_of(input), TileTensorable)
+        comptime dtype = type_of(values).dtype
+        comptime assert type_of(input).rank == type_of(values).rank
+        comptime assert type_of(indices).rank == type_of(values).rank
+
+        var input_tile = input.to_tile_tensor[dtype]()
+        top_k[
+            KEngine=type_of(input_tile).Engine,
+            largest=False,
+        ](
+            input_tile,
+            Int(k),
+            Int(axis),
+            values.to_tile_tensor(),
+            indices.to_tile_tensor[.int64](),
+            sorted,
+            ctx,
+        )
+
+
+@extensibility.register_shape_function("mo.bottom_k")
+def bottom_k_shape(
+    input: Some[TileTensorable],
+    k: Scalar,
+    axis: Scalar,
+    sorted: Scalar[.bool],
+) raises -> DynamicCoord[.int, type_of(input).rank]:
+    """Computes the output shape for the `mo.bottom_k` graph op.
+
+    Args:
+        input: Input tensor to select the bottom-k values from.
+        k: Number of smallest elements to select along `axis`.
+        axis: Dimension along which to select the bottom-k elements.
+        sorted: Whether to sort the selected elements in ascending order.
+
+    Returns:
+        The output shape after selecting the bottom-k values along `axis`.
+    """
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        top_k_shape_impl(
+            input.to_tile_tensor(),
+            Int(k),
+            Int(axis),
+        )
+    )
+
+
+@extensibility.register("mo.top_k")
+struct TopK:
+    """Registers the `mo.top_k` graph op with the graph compiler."""
+
+    @staticmethod
+    def execute[
+        _trace_name: StaticString,
+    ](
+        values: Some[Output & Tensor],
+        indices: Some[Output & Tensor],
+        input: Some[Input & Tensor],
+        k: Scalar,
+        axis: Scalar,
+        sorted: Scalar[.bool],
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `mo.top_k` graph op.
+
+        Parameters:
+            _trace_name: Name used for tracing and debugging.
+
+        Args:
+            values: See the graph op signature.
+            indices: See the graph op signature.
+            input: Input tensor to reduce.
+            k: Number of elements to select.
+            axis: See the graph op signature.
+            sorted: Whether to sort the selected elements.
+            ctx: Device context used to enqueue the kernel.
+
+        Raises:
+            Error: If the operation parameters are invalid.
+        """
+        comptime assert conforms_to(type_of(values), TileTensorable)
+        comptime assert conforms_to(type_of(indices), TileTensorable)
+        comptime assert conforms_to(type_of(input), TileTensorable)
+        comptime dtype = type_of(values).dtype
+        comptime assert type_of(input).rank == type_of(values).rank
+        comptime assert type_of(indices).rank == type_of(values).rank
+
+        var input_tile = input.to_tile_tensor[dtype]()
+        top_k[
+            KEngine=type_of(input_tile).Engine,
+            largest=True,
+        ](
+            input_tile,
+            Int(k),
+            Int(axis),
+            values.to_tile_tensor(),
+            indices.to_tile_tensor[.int64](),
+            sorted,
+            ctx,
+        )
+
+
+@extensibility.register_shape_function("mo.top_k")
+def top_k_shape(
+    input: Some[TileTensorable],
+    k: Scalar,
+    axis: Scalar,
+    sorted: Scalar[.bool],
+) raises -> DynamicCoord[.int, type_of(input).rank]:
+    """Computes the output shape for the `mo.top_k` graph op.
+
+    Args:
+        input: Input tensor to select the top-k values from.
+        k: Number of largest elements to select along `axis`.
+        axis: Dimension along which to select the top-k elements.
+        sorted: Whether to sort the selected elements in descending order.
+
+    Returns:
+        The output shape after selecting the top-k values along `axis`.
+    """
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        top_k_shape_impl(
+            input.to_tile_tensor(),
+            Int(k),
+            Int(axis),
+        )
+    )
+
+
+@extensibility.register("reduction.top_k.per_row")
+struct TopKPerRow:
+    """Registers the `reduction.top_k.per_row` graph op with the graph compiler.
+
+    `mo.top_k` over the last axis of a `[rows, n]` input, with a count per
+    row: row `r` keeps the first `k[r]` picks `mo.top_k` with `max_k` makes
+    for it, in descending order, and pads the rest of its `max_k` slots with
+    the dead value and index `-1`. Equal values may come out in any order,
+    and which of them fill the last slots is unspecified. The input must
+    not contain NaN. On GPU, float32 and bfloat16 rows with
+    `max_k <= 2048` run the block-wide top-k in `topk_per_row`, which
+    selects all picks without one serial reduction per pick.
+    """
+
+    @staticmethod
+    def execute[
+        max_k: Int,
+    ](
+        values: Some[Output & Tensor],
+        indices: Some[Output & Tensor],
+        input: Some[Input & Tensor],
+        k: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `reduction.top_k.per_row` graph op.
+
+        Parameters:
+            max_k: Output width, the largest count any row may ask for.
+
+        Args:
+            values: `[rows, max_k]` selected values.
+            indices: `[rows, max_k]` their column indices.
+            input: `[rows, n]` values to select from.
+            k: `[rows]` picks per row, each in `[0, max_k]`.
+            ctx: Device context used to enqueue the kernel.
+
+        Raises:
+            Error: If the operation parameters are invalid.
+        """
+        comptime assert conforms_to(type_of(values), TileTensorable)
+        comptime assert conforms_to(type_of(indices), TileTensorable)
+        comptime assert conforms_to(type_of(input), TileTensorable)
+        comptime assert conforms_to(type_of(k), TileTensorable)
+        comptime dtype = type_of(values).dtype
+        comptime assert type_of(values).rank == 2
+        comptime assert type_of(indices).rank == 2
+        comptime assert type_of(input).rank == 2
+        comptime assert type_of(k).rank == 1
+        # `top_k` fixes the layout of its `k`; the kernels it forwards to
+        # infer it, the way `sampler.fused_token_sampling` calls them.
+        var k_tt = k.to_tile_tensor[.int64]().as_unsafe_any_origin().as_imm()
+        comptime if ctx.target.is_cpu():
+            _top_k_cpu[largest=True](
+                input.to_tile_tensor[dtype](),
+                max_k,
+                1,
+                values.to_tile_tensor(),
+                indices.to_tile_tensor[.int64](),
+                1000,
+                sorted=True,
+                ctx=Optional(ctx.assert_cpu_target()),
+                k=k_tt,
+            )
+        elif (
+            dtype in (DType.float32, DType.bfloat16)
+            and 0 < max_k <= TOPK_PER_ROW_MAX_K
+            and not ctx.target.is_apple_gpu()
+        ):
+            # The per-row kernel takes flat pointers; a non-pointer storage
+            # policy aborts here at run time.
+            topk_per_row_gpu(
+                ctx,
+                input.to_tile_tensor[dtype]()
+                .as_unsafe_any_origin()
+                .ptr.as_imm(),
+                k.to_tile_tensor[.int64]().as_unsafe_any_origin().ptr.as_imm(),
+                values.to_tile_tensor().as_unsafe_any_origin().ptr,
+                indices.to_tile_tensor[.int64]().as_unsafe_any_origin().ptr,
+                Int(input.shape()[0].value()),
+                Int(input.shape()[1].value()),
+                max_k,
+            )
+        else:
+            topk_gpu[sampling=False, largest=True](
+                ctx,
+                max_k,
+                input.to_tile_tensor[dtype](),
+                values.to_tile_tensor(),
+                indices.to_tile_tensor[.int64](),
+                k=k_tt,
+            )
+
+
+@extensibility.register("mo.cumsum")
+struct CumSum:
+    """Registers the `mo.cumsum` graph op with the graph compiler."""
+
+    @staticmethod
+    def execute[
+        exclusive: Int,
+        reverse: Int,
+        axis: Int,
+    ](
+        output: Some[Output & Tensor],
+        input: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `mo.cumsum` graph op.
+
+        Parameters:
+            exclusive: See the graph op signature.
+            reverse: See the graph op signature.
+            axis: Dimension along which to reduce.
+
+        Args:
+            output: Output tensor receiving the result.
+            input: Input tensor to reduce.
+            ctx: Device context used to enqueue the kernel.
+
+        Raises:
+            Error: If the GPU kernel launch fails.
+        """
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(input), TileTensorable)
+        comptime dtype = type_of(output).dtype
+        comptime assert type_of(input).rank == type_of(output).rank
+
+        cumsum[dtype, Bool(exclusive), Bool(reverse), axis=axis](
+            output.to_tile_tensor(),
+            input.to_tile_tensor[dtype](),
+            ctx,
+        )
+
+
+@extensibility.register("mx.argsort")
+struct ArgSort[*, ascending: Bool]:
+    """Registers the `mx.argsort` graph op with the graph compiler."""
+
+    @staticmethod
+    def execute(
+        indices: Some[Output & Tensor],
+        input: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `mx.argsort` graph op.
+
+        Args:
+            indices: See the graph op signature.
+            input: Input tensor to reduce.
+            ctx: Device context used to enqueue the kernel.
+
+        Raises:
+            Error: If the operation parameters are invalid.
+        """
+        comptime assert conforms_to(type_of(indices), TileTensorable)
+        comptime assert conforms_to(type_of(input), TileTensorable)
+        comptime assert type_of(indices).rank == 1
+        comptime assert type_of(input).rank == 1
+
+        var indices_tensor = indices.to_tile_tensor()
+        var input_tensor = input.to_tile_tensor()
+
+        comptime if ctx.target.is_cpu():
+            argsort[ascending=Self.ascending](indices_tensor, input_tensor)
+        else:
+            argsort[ascending=Self.ascending](indices_tensor, input_tensor, ctx)
+
+
+def _top_token_execute[
+    Columns: TopTokenColumns
+](
+    output: Some[Output & Tensor],
+    input: Some[Input & Fused & LoadAccess & Tensor],
+    ctx: DeviceContext,
+) raises:
+    """Runs `Columns`' top-token reduction over `[rows, vocab]` logits
+    into a `[rows, Columns.columns]` fp32 output."""
+    comptime assert conforms_to(type_of(output), TileTensorable)
+    comptime in_dtype = type_of(input).dtype
+    comptime assert type_of(output).rank == 2
+    comptime assert type_of(input).rank == 2
+    comptime assert (
+        in_dtype.is_floating_point()
+    ), "top-token ops require floating-point logits"
+
+    if (
+        Int(output.shape()[0].value()) != Int(input.shape()[0].value())
+        or Int(output.shape()[1].value()) != Columns.columns
+    ):
+        raise Error(String(t"output must have shape [rows, {Columns.columns}]"))
+
+    # Project the host proxy to its access-enabled view so the closure
+    # can load on the GPU lane.
+    comptime assert conforms_to(type_of(input), UnsafeFusedView)
+    var input_view = unsafe_fused_view(input)
+    comptime assert conforms_to(type_of(input_view), Loadable)
+    var output_tile = output.to_tile_tensor()
+
+    @inline(.always)
+    def input_fn[
+        width: Int, alignment: Int
+    ](coords: Coord) {var input_view} -> SIMD[in_dtype, width]:
+        return rebind[SIMD[in_dtype, width]](
+            input_view.load[width=width, element_alignment=alignment](coords)
+        )
+
+    @inline(.always)
+    def output_fn[
+        width: SIMDLength
+    ](coords: Coord, val: SIMD[.float32, width]) {var output_tile}:
+        # The emit puts column `c` at position `c` of the reduce axis.
+        output_tile.store[width=width, alignment=align_of[DType.float32]()](
+            coords,
+            rebind[SIMD[output_tile.dtype, width]](val),
+        )
+
+    top_token_columns[in_dtype, Columns=Columns, reduce_dim=1](
+        input_fn, output_fn, input.shape().flatten(), ctx
+    )
+
+
+@extensibility.register("spec.top_token_logit")
+struct TopTokenLogitOp:
+    """Registers the `spec.top_token_logit` graph op.
+
+    Scores each row of a `[rows, vocab]` logits tensor with the
+    head-free draft score `-log(excluded_mass)`, one launch per call on
+    CPU and GPU. Masked `-inf` logits contribute nothing; a row whose
+    only finite logit is the top scores `+inf` (the caller clamps).
+    """
+
+    @staticmethod
+    def execute(
+        output: Some[Output & Tensor],
+        input: Some[Input & Fused & LoadAccess & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `spec.top_token_logit` graph op.
+
+        Args:
+            output: Output tensor of shape `[rows, 1]` receiving the
+                per-row scores.
+            input: Logits tensor of shape `[rows, vocab]`.
+            ctx: Device context used to enqueue the kernel.
+
+        Raises:
+            Error: If `output` does not have shape `[rows, 1]`.
+        """
+        _top_token_execute[TopTokenLogitColumns](output, input, ctx)
+
+
+@extensibility.register("spec.top_token_pieces")
+struct TopTokenPiecesOp:
+    """Registers the `spec.top_token_pieces` graph op.
+
+    Reduces each row of a `[rows, vocab]` logits tensor to the three
+    pieces a vocabulary-sharded greedy drafter allgathers — the row
+    max, the lowest index of the max plus `start`, and the excluded
+    mass — one launch per call on CPU and GPU. Masked `-inf` logits
+    contribute nothing; a row whose only finite logit is the top
+    leaves an excluded mass of zero.
+    """
+
+    @staticmethod
+    def execute[
+        start: Int,
+        _trace_name: StaticString,
+    ](
+        output: Some[Output & Tensor],
+        input: Some[Input & Fused & LoadAccess & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        """Executes the `spec.top_token_pieces` graph op.
+
+        Parameters:
+            start: The shard's start in the joined vocabulary, added
+                to each row's local max index.
+            _trace_name: Name used for tracing and debugging.
+
+        Args:
+            output: Output tensor of shape `[rows, 3]` receiving the
+                per-row pieces.
+            input: Logits tensor of shape `[rows, vocab]`.
+            ctx: Device context used to enqueue the kernel.
+
+        Raises:
+            Error: If `output` does not have shape `[rows, 3]`.
+        """
+        _top_token_execute[TopTokenPiecesColumns[start]](output, input, ctx)

@@ -149,12 +149,20 @@ def test_configure_trivial_flags() raises:
 
 def test_helpers_match_underlying_flags() raises:
     # The helpers must agree with the raw trait fields they wrap.
-    assert_equal(IsTriviallyMovable[Int], Int.__move_ctor_is_trivial)
-    assert_equal(IsTriviallyCopyable[Int], Int.__copy_ctor_is_trivial)
-    assert_equal(IsTriviallyDeinitable[Int], Int.__del__is_trivial)
-    assert_equal(IsTriviallyMovable[String], String.__move_ctor_is_trivial)
-    assert_equal(IsTriviallyCopyable[String], String.__copy_ctor_is_trivial)
-    assert_equal(IsTriviallyDeinitable[String], String.__del__is_trivial)
+    assert_equal(IsTriviallyMovable[Int], Int.__unsafe_is_trivially_movable)
+    assert_equal(IsTriviallyCopyable[Int], Int.__unsafe_is_trivially_copyable)
+    assert_equal(
+        IsTriviallyDeinitable[Int], Int.__unsafe_is_trivially_deinitable
+    )
+    assert_equal(
+        IsTriviallyMovable[String], String.__unsafe_is_trivially_movable
+    )
+    assert_equal(
+        IsTriviallyCopyable[String], String.__unsafe_is_trivially_copyable
+    )
+    assert_equal(
+        IsTriviallyDeinitable[String], String.__unsafe_is_trivially_deinitable
+    )
 
 
 def has_trivial_where_clauses[

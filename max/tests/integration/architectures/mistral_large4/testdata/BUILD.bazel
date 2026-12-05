@@ -22,7 +22,7 @@ filegroup(
         "ml4_nvfp4_params.json",
     ],
     visibility = [
-        "//mach:__subpackages__",
+        "//max/mach:__subpackages__",
         "//max/tests/integration/architectures/mistral_large4:__pkg__",
     ],
 )

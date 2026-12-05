@@ -65,6 +65,8 @@ typedef M_driver_status_t (*M_driver_device_get_func_ptr_t)(
  * - "name": null-terminated device name string. The value parameter is a
  *   `char *` buffer; the plugin writes up to 256 bytes including the
  *   terminator.
+ * - "arch": null-terminated compile-target architecture name, written like
+ *   "name". Optional; a plugin whose target the host derives omits it.
  * - "host_unified": write an `int64_t`, 1 when the device and the host draw
  *   from one physical memory pool. Hardware topology, not addressability.
  * - "max_allocation_size": write a `uint64_t`, the largest single allocation

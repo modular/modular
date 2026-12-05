@@ -215,7 +215,7 @@ struct PyObjectPtr(
 
     @inline(.always)
     def __int__(self) -> Int:
-        if case .Some(unsized_obj_ptr) = self._unsized_obj_ptr:
+        if case .some(unsized_obj_ptr) = self._unsized_obj_ptr:
             return Int(unsized_obj_ptr)
         else:
             return 0
@@ -488,13 +488,13 @@ comptime destructor = def(PyObjectPtr) thin abi("C") -> None
 """`typedef void (*destructor)(PyObject*)`."""
 comptime reprfunc = def(PyObjectPtr) thin abi("C") -> PyObjectPtr
 """`typedef PyObject *(*reprfunc)(PyObject*)`."""
-comptime Typed_initproc = def(
+comptime initproc = def(
     PyObjectPtr,
     PyObjectPtr,
     PyObjectPtr,  # NULL if no keyword arguments were passed
 ) thin abi("C") -> c_int
 """`typedef int (*initproc)(PyObject*, PyObject*, PyObject*)`."""
-comptime Typed_newfunc = def(
+comptime newfunc = def(
     PyTypeObjectPtr,
     PyObjectPtr,
     PyObjectPtr,
@@ -523,7 +523,7 @@ struct PyType_Slot(ImplicitlyCopyable, RegisterPassable):
         )
 
     @staticmethod
-    def tp_init(func: Typed_initproc) -> Self:
+    def tp_init(func: initproc) -> Self:
         return PyType_Slot(Py_tp_init, _fn_ptr_as_opaque(func))
 
     @staticmethod
@@ -536,7 +536,7 @@ struct PyType_Slot(ImplicitlyCopyable, RegisterPassable):
         )
 
     @staticmethod
-    def tp_new(func: Typed_newfunc) -> Self:
+    def tp_new(func: newfunc) -> Self:
         return PyType_Slot(Py_tp_new, _fn_ptr_as_opaque(func))
 
     @staticmethod
@@ -792,13 +792,13 @@ struct PyModuleDef(Movable, Writable):
 
 struct ExternalFunction[
     name: StaticString,
-    type: TrivialRegisterPassable,
+    T: TrivialRegisterPassable,
 ]:
     @staticmethod
     @inline(.always)
-    def load(lib: _DLHandle) -> Self.type:
+    def load(lib: _DLHandle) -> Self.T:
         """Loads this external function from an opened dynamic library."""
-        return lib._get_function[Self.name, Self.type]()
+        return lib._get_function[Self.name, Self.T]()
 
 
 # external functions for the CPython C API
@@ -808,13 +808,13 @@ struct ExternalFunction[
 comptime PyRun_SimpleString = ExternalFunction[
     "PyRun_SimpleString",
     # int PyRun_SimpleString(const char *command)
-    def(Optional[Pointer[c_char, ImmutAnyOrigin]]) thin abi("C") -> c_int,
+    def(Optional[Pointer[c_char, ImmAnyOrigin]]) thin abi("C") -> c_int,
 ]
 comptime PyRun_String = ExternalFunction[
     "PyRun_String",
     # PyObject *PyRun_String(const char *str, int start, PyObject *globals, PyObject *locals)
     def(
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         c_int,
         PyObjectPtr,
         PyObjectPtr,
@@ -824,8 +824,8 @@ comptime Py_CompileString = ExternalFunction[
     "Py_CompileString",
     # PyObject *Py_CompileString(const char *str, const char *filename, int start)
     def(
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         c_int,
     ) thin abi("C") -> PyObjectPtr,
 ]
@@ -864,7 +864,7 @@ comptime PyErr_SetString = ExternalFunction[
     "PyErr_SetString",
     # void PyErr_SetString(PyObject *type, const char *message)
     def(
-        PyObjectPtr, Optional[Pointer[c_char, ImmutAnyOrigin]]
+        PyObjectPtr, Optional[Pointer[c_char, ImmAnyOrigin]]
     ) thin abi("C") -> None,
 ]
 comptime PyErr_SetNone = ExternalFunction[
@@ -891,11 +891,6 @@ comptime PyErr_Fetch = ExternalFunction[
         Optional[Pointer[PyObjectPtr, MutUntrackedOrigin]],
         Optional[Pointer[PyObjectPtr, MutUntrackedOrigin]],
     ) thin abi("C") -> None,
-]
-comptime PyErr_Restore = ExternalFunction[
-    "PyErr_Restore",
-    # void PyErr_Restore(PyObject *type, PyObject *value, PyObject *traceback)
-    def(PyObjectPtr, PyObjectPtr, PyObjectPtr) thin abi("C") -> None,
 ]
 
 # Initialization, Finalization, and Threads
@@ -931,12 +926,12 @@ comptime PyGILState_Check = ExternalFunction[
 comptime PyImport_ImportModule = ExternalFunction[
     "PyImport_ImportModule",
     # PyObject *PyImport_ImportModule(const char *name)
-    def(Optional[Pointer[c_char, ImmutAnyOrigin]]) thin abi("C") -> PyObjectPtr,
+    def(Optional[Pointer[c_char, ImmAnyOrigin]]) thin abi("C") -> PyObjectPtr,
 ]
 comptime PyImport_AddModule = ExternalFunction[
     "PyImport_AddModule",
     # PyObject *PyImport_AddModule(const char *name)
-    def(Optional[Pointer[c_char, ImmutAnyOrigin]]) thin abi("C") -> PyObjectPtr,
+    def(Optional[Pointer[c_char, ImmAnyOrigin]]) thin abi("C") -> PyObjectPtr,
 ]
 
 # Abstract Objects Layer
@@ -945,14 +940,14 @@ comptime PyObject_HasAttrString = ExternalFunction[
     "PyObject_HasAttrString",
     # int PyObject_HasAttrString(PyObject *o, const char *attr_name)
     def(
-        PyObjectPtr, Optional[Pointer[c_char, ImmutAnyOrigin]]
+        PyObjectPtr, Optional[Pointer[c_char, ImmAnyOrigin]]
     ) thin abi("C") -> c_int,
 ]
 comptime PyObject_GetAttrString = ExternalFunction[
     "PyObject_GetAttrString",
     # PyObject *PyObject_GetAttrString(PyObject *o, const char *attr_name)
     def(
-        PyObjectPtr, Optional[Pointer[c_char, ImmutAnyOrigin]]
+        PyObjectPtr, Optional[Pointer[c_char, ImmAnyOrigin]]
     ) thin abi("C") -> PyObjectPtr,
 ]
 comptime PyObject_SetAttrString = ExternalFunction[
@@ -960,7 +955,7 @@ comptime PyObject_SetAttrString = ExternalFunction[
     # int PyObject_SetAttrString(PyObject *o, const char *attr_name, PyObject *v)
     def(
         PyObjectPtr,
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         PyObjectPtr,
     ) thin abi("C") -> c_int,
 ]
@@ -1251,9 +1246,9 @@ comptime PyUnicode_DecodeUTF8 = ExternalFunction[
     "PyUnicode_DecodeUTF8",
     # PyObject *PyUnicode_DecodeUTF8(const char *str, Py_ssize_t size, const char *errors)
     def(
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         Py_ssize_t,
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
     ) thin abi("C") -> PyObjectPtr,
 ]
 comptime PyUnicode_AsUTF8AndSize = ExternalFunction[
@@ -1262,7 +1257,7 @@ comptime PyUnicode_AsUTF8AndSize = ExternalFunction[
     def(
         PyObjectPtr,
         Optional[Pointer[Py_ssize_t, MutUntrackedOrigin]],
-    ) thin abi("C") -> Optional[Pointer[c_char, ImmutAnyOrigin]],
+    ) thin abi("C") -> Optional[Pointer[c_char, ImmAnyOrigin]],
 ]
 
 # Tuple Objects
@@ -1363,7 +1358,7 @@ comptime PyModule_AddObjectRef = ExternalFunction[
     # int PyModule_AddObjectRef(PyObject *module, const char *name, PyObject *value)
     def(
         PyObjectPtr,
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         PyObjectPtr,
     ) thin abi("C") -> c_int,
 ]
@@ -1385,7 +1380,7 @@ comptime PyCapsule_New = ExternalFunction[
     # PyObject *PyCapsule_New(void *pointer, const char *name, PyCapsule_Destructor destructor)
     def(
         OpaquePointer[MutUntrackedOrigin],
-        Optional[Pointer[c_char, ImmutAnyOrigin]],
+        Optional[Pointer[c_char, ImmAnyOrigin]],
         PyCapsule_Destructor,
     ) thin abi("C") -> PyObjectPtr,
 ]
@@ -1393,15 +1388,8 @@ comptime PyCapsule_GetPointer = ExternalFunction[
     "PyCapsule_GetPointer",
     # void *PyCapsule_GetPointer(PyObject *capsule, const char *name)
     def(
-        PyObjectPtr, Optional[Pointer[c_char, ImmutAnyOrigin]]
+        PyObjectPtr, Optional[Pointer[c_char, ImmAnyOrigin]]
     ) thin abi("C") -> OpaquePointer[MutUntrackedOrigin],
-]
-comptime PyCapsule_IsValid = ExternalFunction[
-    "PyCapsule_IsValid",
-    # int PyCapsule_IsValid(PyObject *capsule, const char *name)
-    def(
-        PyObjectPtr, Optional[Pointer[c_char, ImmutAnyOrigin]]
-    ) thin abi("C") -> c_int,
 ]
 
 # Memory Management
@@ -1526,9 +1514,9 @@ struct GILReleased(Movable):
 
 
 def _untracked_symbol[
-    result_type: AnyType
+    T: AnyType
 ](mut lib: OwnedDLHandle, name: StringSpan) -> Optional[
-    Pointer[result_type, MutUntrackedOrigin]
+    Pointer[T, MutUntrackedOrigin]
 ]:
     """Resolves a symbol and drops the borrow tying it to `lib`.
 
@@ -1540,7 +1528,7 @@ def _untracked_symbol[
     of the same struct, so the library outlives every read of them.
 
     Parameters:
-        result_type: The type of the symbol to return.
+        T: The type of the symbol to return.
 
     Args:
         lib: The library to resolve the symbol in.
@@ -1549,7 +1537,7 @@ def _untracked_symbol[
     Returns:
         An optional pointer to the symbol, or `None` if not found.
     """
-    __guard case .Some(ptr) = lib.get_symbol[result_type](name) else:
+    guard case .some(ptr) = lib.get_symbol[T](name) else:
         return None
     return ptr.unsafe_origin_cast[MutUntrackedOrigin]()
 
@@ -1576,142 +1564,140 @@ struct CPython(Defaultable, Movable):
     # ordered based on https://docs.python.org/3/c-api/index.html
 
     # The Very High Level Layer
-    var _PyRun_SimpleString: PyRun_SimpleString.type
-    var _PyRun_String: PyRun_String.type
-    var _Py_CompileString: Py_CompileString.type
-    var _PyEval_EvalCode: PyEval_EvalCode.type
+    var _PyRun_SimpleString: PyRun_SimpleString.T
+    var _PyRun_String: PyRun_String.T
+    var _Py_CompileString: Py_CompileString.T
+    var _PyEval_EvalCode: PyEval_EvalCode.T
     # Reference Counting
-    var _Py_NewRef: Py_NewRef.type
-    var _Py_IncRef: Py_IncRef.type
-    var _Py_DecRef: Py_DecRef.type
+    var _Py_NewRef: Py_NewRef.T
+    var _Py_IncRef: Py_IncRef.T
+    var _Py_DecRef: Py_DecRef.T
     # Exception Handling
-    var _PyErr_Clear: PyErr_Clear.type
-    var _PyErr_SetString: PyErr_SetString.type
-    var _PyErr_SetNone: PyErr_SetNone.type
-    var _PyErr_Occurred: PyErr_Occurred.type
-    var _PyErr_GetRaisedException: PyErr_GetRaisedException.type
-    var _PyErr_Fetch: PyErr_Fetch.type
-    var _PyErr_Restore: PyErr_Restore.type
+    var _PyErr_Clear: PyErr_Clear.T
+    var _PyErr_SetString: PyErr_SetString.T
+    var _PyErr_SetNone: PyErr_SetNone.T
+    var _PyErr_Occurred: PyErr_Occurred.T
+    var _PyErr_GetRaisedException: PyErr_GetRaisedException.T
+    var _PyErr_Fetch: PyErr_Fetch.T
     # Initialization, Finalization, and Threads
-    var _PyEval_SaveThread: PyEval_SaveThread.type
-    var _PyEval_RestoreThread: PyEval_RestoreThread.type
-    var _PyGILState_Ensure: PyGILState_Ensure.type
-    var _PyGILState_Release: PyGILState_Release.type
-    var _PyGILState_Check: PyGILState_Check.type
+    var _PyEval_SaveThread: PyEval_SaveThread.T
+    var _PyEval_RestoreThread: PyEval_RestoreThread.T
+    var _PyGILState_Ensure: PyGILState_Ensure.T
+    var _PyGILState_Release: PyGILState_Release.T
+    var _PyGILState_Check: PyGILState_Check.T
     # Importing Modules
-    var _PyImport_ImportModule: PyImport_ImportModule.type
-    var _PyImport_AddModule: PyImport_AddModule.type
+    var _PyImport_ImportModule: PyImport_ImportModule.T
+    var _PyImport_AddModule: PyImport_AddModule.T
     # Abstract Objects Layer
     # Object Protocol
-    var _PyObject_HasAttrString: PyObject_HasAttrString.type
-    var _PyObject_GetAttrString: PyObject_GetAttrString.type
-    var _PyObject_SetAttrString: PyObject_SetAttrString.type
-    var _PyObject_Str: PyObject_Str.type
-    var _PyObject_Hash: PyObject_Hash.type
-    var _PyObject_IsTrue: PyObject_IsTrue.type
-    var _PyObject_Type: PyObject_Type.type
-    var _PyObject_Length: PyObject_Length.type
-    var _PyObject_GetItem: PyObject_GetItem.type
-    var _PyObject_SetItem: PyObject_SetItem.type
-    var _PyObject_GetIter: PyObject_GetIter.type
+    var _PyObject_HasAttrString: PyObject_HasAttrString.T
+    var _PyObject_GetAttrString: PyObject_GetAttrString.T
+    var _PyObject_SetAttrString: PyObject_SetAttrString.T
+    var _PyObject_Str: PyObject_Str.T
+    var _PyObject_Hash: PyObject_Hash.T
+    var _PyObject_IsTrue: PyObject_IsTrue.T
+    var _PyObject_Type: PyObject_Type.T
+    var _PyObject_Length: PyObject_Length.T
+    var _PyObject_GetItem: PyObject_GetItem.T
+    var _PyObject_SetItem: PyObject_SetItem.T
+    var _PyObject_GetIter: PyObject_GetIter.T
     # Call Protocol
-    var _PyObject_Call: PyObject_Call.type
-    var _PyObject_CallObject: PyObject_CallObject.type
+    var _PyObject_Call: PyObject_Call.T
+    var _PyObject_CallObject: PyObject_CallObject.T
     # Number Protocol
-    var _PyNumber_Long: PyNumber_Long.type
-    var _PyNumber_Float: PyNumber_Float.type
-    var _PyNumber_Add: PyNumber_Add.type
-    var _PyNumber_Subtract: PyNumber_Subtract.type
-    var _PyNumber_Multiply: PyNumber_Multiply.type
-    var _PyNumber_TrueDivide: PyNumber_TrueDivide.type
-    var _PyNumber_FloorDivide: PyNumber_FloorDivide.type
-    var _PyNumber_Remainder: PyNumber_Remainder.type
-    var _PyNumber_Lshift: PyNumber_Lshift.type
-    var _PyNumber_Rshift: PyNumber_Rshift.type
-    var _PyNumber_And: PyNumber_And.type
-    var _PyNumber_Or: PyNumber_Or.type
-    var _PyNumber_Xor: PyNumber_Xor.type
-    var _PyNumber_Power: PyNumber_Power.type
-    var _PyNumber_Negative: PyNumber_Negative.type
-    var _PyNumber_Positive: PyNumber_Positive.type
-    var _PyNumber_Invert: PyNumber_Invert.type
-    var _PyNumber_InPlaceAdd: PyNumber_InPlaceAdd.type
-    var _PyNumber_InPlaceSubtract: PyNumber_InPlaceSubtract.type
-    var _PyNumber_InPlaceMultiply: PyNumber_InPlaceMultiply.type
-    var _PyNumber_InPlaceTrueDivide: PyNumber_InPlaceTrueDivide.type
-    var _PyNumber_InPlaceFloorDivide: PyNumber_InPlaceFloorDivide.type
-    var _PyNumber_InPlaceRemainder: PyNumber_InPlaceRemainder.type
-    var _PyNumber_InPlaceLshift: PyNumber_InPlaceLshift.type
-    var _PyNumber_InPlaceRshift: PyNumber_InPlaceRshift.type
-    var _PyNumber_InPlaceAnd: PyNumber_InPlaceAnd.type
-    var _PyNumber_InPlaceOr: PyNumber_InPlaceOr.type
-    var _PyNumber_InPlaceXor: PyNumber_InPlaceXor.type
-    var _PyNumber_InPlacePower: PyNumber_InPlacePower.type
+    var _PyNumber_Long: PyNumber_Long.T
+    var _PyNumber_Float: PyNumber_Float.T
+    var _PyNumber_Add: PyNumber_Add.T
+    var _PyNumber_Subtract: PyNumber_Subtract.T
+    var _PyNumber_Multiply: PyNumber_Multiply.T
+    var _PyNumber_TrueDivide: PyNumber_TrueDivide.T
+    var _PyNumber_FloorDivide: PyNumber_FloorDivide.T
+    var _PyNumber_Remainder: PyNumber_Remainder.T
+    var _PyNumber_Lshift: PyNumber_Lshift.T
+    var _PyNumber_Rshift: PyNumber_Rshift.T
+    var _PyNumber_And: PyNumber_And.T
+    var _PyNumber_Or: PyNumber_Or.T
+    var _PyNumber_Xor: PyNumber_Xor.T
+    var _PyNumber_Power: PyNumber_Power.T
+    var _PyNumber_Negative: PyNumber_Negative.T
+    var _PyNumber_Positive: PyNumber_Positive.T
+    var _PyNumber_Invert: PyNumber_Invert.T
+    var _PyNumber_InPlaceAdd: PyNumber_InPlaceAdd.T
+    var _PyNumber_InPlaceSubtract: PyNumber_InPlaceSubtract.T
+    var _PyNumber_InPlaceMultiply: PyNumber_InPlaceMultiply.T
+    var _PyNumber_InPlaceTrueDivide: PyNumber_InPlaceTrueDivide.T
+    var _PyNumber_InPlaceFloorDivide: PyNumber_InPlaceFloorDivide.T
+    var _PyNumber_InPlaceRemainder: PyNumber_InPlaceRemainder.T
+    var _PyNumber_InPlaceLshift: PyNumber_InPlaceLshift.T
+    var _PyNumber_InPlaceRshift: PyNumber_InPlaceRshift.T
+    var _PyNumber_InPlaceAnd: PyNumber_InPlaceAnd.T
+    var _PyNumber_InPlaceOr: PyNumber_InPlaceOr.T
+    var _PyNumber_InPlaceXor: PyNumber_InPlaceXor.T
+    var _PyNumber_InPlacePower: PyNumber_InPlacePower.T
     # Object Protocol (rich comparison)
-    var _PyObject_RichCompare: PyObject_RichCompare.type
+    var _PyObject_RichCompare: PyObject_RichCompare.T
     # Sequence Protocol
-    var _PySequence_Contains: PySequence_Contains.type
+    var _PySequence_Contains: PySequence_Contains.T
     # Iterator Protocol
-    var _PyIter_Check: PyIter_Check.type
-    var _PyIter_Next: PyIter_Next.type
+    var _PyIter_Check: PyIter_Check.T
+    var _PyIter_Next: PyIter_Next.T
     # Concrete Objects Layer
     # Type Objects
-    var _PyType_GetFlags: PyType_GetFlags.type
-    var _PyType_IsSubtype: PyType_IsSubtype.type
-    var _PyType_GenericAlloc: PyType_GenericAlloc.type
-    var _PyType_GetName: PyType_GetName.type
-    var _PyType_FromSpec: PyType_FromSpec.type
+    var _PyType_GetFlags: PyType_GetFlags.T
+    var _PyType_IsSubtype: PyType_IsSubtype.T
+    var _PyType_GenericAlloc: PyType_GenericAlloc.T
+    var _PyType_GetName: PyType_GetName.T
+    var _PyType_FromSpec: PyType_FromSpec.T
     # The None Object
     var _Py_None: PyObjectPtr
     # Integer Objects
     var _PyLong_Type: PyTypeObjectPtr
-    var _PyLong_FromSsize_t: PyLong_FromSsize_t.type
-    var _PyLong_FromSize_t: PyLong_FromSize_t.type
-    var _PyLong_AsSsize_t: PyLong_AsSsize_t.type
-    var _PyLong_AsSize_t: PyLong_AsSize_t.type
+    var _PyLong_FromSsize_t: PyLong_FromSsize_t.T
+    var _PyLong_FromSize_t: PyLong_FromSize_t.T
+    var _PyLong_AsSsize_t: PyLong_AsSsize_t.T
+    var _PyLong_AsSize_t: PyLong_AsSize_t.T
     # Boolean Objects
     var _PyBool_Type: PyTypeObjectPtr
-    var _PyBool_FromLong: PyBool_FromLong.type
+    var _PyBool_FromLong: PyBool_FromLong.T
     # Floating-Point Objects
     var _PyFloat_Type: PyTypeObjectPtr
-    var _PyFloat_FromDouble: PyFloat_FromDouble.type
-    var _PyFloat_AsDouble: PyFloat_AsDouble.type
+    var _PyFloat_FromDouble: PyFloat_FromDouble.T
+    var _PyFloat_AsDouble: PyFloat_AsDouble.T
     # Unicode Objects and Codecs
-    var _PyUnicode_DecodeUTF8: PyUnicode_DecodeUTF8.type
-    var _PyUnicode_AsUTF8AndSize: PyUnicode_AsUTF8AndSize.type
+    var _PyUnicode_DecodeUTF8: PyUnicode_DecodeUTF8.T
+    var _PyUnicode_AsUTF8AndSize: PyUnicode_AsUTF8AndSize.T
     # Tuple Objects
-    var _PyTuple_New: PyTuple_New.type
-    var _PyTuple_GetItem: PyTuple_GetItem.type
-    var _PyTuple_SetItem: PyTuple_SetItem.type
+    var _PyTuple_New: PyTuple_New.T
+    var _PyTuple_GetItem: PyTuple_GetItem.T
+    var _PyTuple_SetItem: PyTuple_SetItem.T
     # List Objects
-    var _PyList_New: PyList_New.type
-    var _PyList_GetItem: PyList_GetItem.type
-    var _PyList_SetItem: PyList_SetItem.type
+    var _PyList_New: PyList_New.T
+    var _PyList_GetItem: PyList_GetItem.T
+    var _PyList_SetItem: PyList_SetItem.T
     # Dictionary Objects
     var _PyDict_Type: PyTypeObjectPtr
-    var _PyDict_New: PyDict_New.type
-    var _PyDict_SetItem: PyDict_SetItem.type
-    var _PyDict_GetItemWithError: PyDict_GetItemWithError.type
-    var _PyDict_Next: PyDict_Next.type
+    var _PyDict_New: PyDict_New.T
+    var _PyDict_SetItem: PyDict_SetItem.T
+    var _PyDict_GetItemWithError: PyDict_GetItemWithError.T
+    var _PyDict_Next: PyDict_Next.T
     # Set Objects
-    var _PySet_New: PySet_New.type
-    var _PySet_Add: PySet_Add.type
+    var _PySet_New: PySet_New.T
+    var _PySet_Add: PySet_Add.T
     # Module Objects
-    var _PyModule_GetDict: PyModule_GetDict.type
-    var _PyModule_Create2: PyModule_Create2.type
-    var _PyModule_AddFunctions: PyModule_AddFunctions.type
-    var _PyModule_AddObjectRef: PyModule_AddObjectRef.type
+    var _PyModule_GetDict: PyModule_GetDict.T
+    var _PyModule_Create2: PyModule_Create2.T
+    var _PyModule_AddFunctions: PyModule_AddFunctions.T
+    var _PyModule_AddObjectRef: PyModule_AddObjectRef.T
     # Slice Objects
-    var _PySlice_New: PySlice_New.type
+    var _PySlice_New: PySlice_New.T
     # Capsules
-    var _PyCapsule_New: PyCapsule_New.type
-    var _PyCapsule_GetPointer: PyCapsule_GetPointer.type
-    var _PyCapsule_IsValid: PyCapsule_IsValid.type
+    var _PyCapsule_New: PyCapsule_New.T
+    var _PyCapsule_GetPointer: PyCapsule_GetPointer.T
     # Memory Management
-    var _PyObject_Free: PyObject_Free.type
+    var _PyObject_Free: PyObject_Free.T
     # Object Implementation Support
     # Common Object Structures
-    var _Py_Is: Py_Is.type
+    var _Py_Is: Py_Is.T
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -1793,7 +1779,6 @@ struct CPython(Defaultable, Movable):
         else:
             self._PyErr_GetRaisedException = _PyErr_GetRaisedException_dummy
         self._PyErr_Fetch = PyErr_Fetch.load(self.lib.borrow())
-        self._PyErr_Restore = PyErr_Restore.load(self.lib.borrow())
         # Initialization, Finalization, and Threads
         self._PyEval_SaveThread = PyEval_SaveThread.load(self.lib.borrow())
         self._PyEval_RestoreThread = PyEval_RestoreThread.load(
@@ -1981,7 +1966,6 @@ struct CPython(Defaultable, Movable):
         self._PyCapsule_GetPointer = PyCapsule_GetPointer.load(
             self.lib.borrow()
         )
-        self._PyCapsule_IsValid = PyCapsule_IsValid.load(self.lib.borrow())
         # Memory Management
         self._PyObject_Free = PyObject_Free.load(self.lib.borrow())
         # Object Implementation Support
@@ -2088,7 +2072,7 @@ struct CPython(Defaultable, Movable):
         # instance.
         var maybe_ptr = self.lib.get_symbol[PyObjectPtr](global_name)
 
-        if case .Some(ptr) = maybe_ptr:
+        if case .some(ptr) = maybe_ptr:
             return ptr[]
         else:
             abort(t"error: symbol `{global_name}` not found in CPython library")
@@ -2270,7 +2254,7 @@ struct CPython(Defaultable, Movable):
         References:
         - https://docs.python.org/3/c-api/exceptions.html#c.PyErr_SetString
         """
-        self._PyErr_SetString(type, unsafe_cast[origin=ImmutAnyOrigin](message))
+        self._PyErr_SetString(type, unsafe_cast[origin=ImmAnyOrigin](message))
 
     def PyErr_SetNone(self, type: PyObjectPtr):
         """This is a shorthand for `PyErr_SetObject(type, Py_None)`.
@@ -2328,50 +2312,6 @@ struct CPython(Defaultable, Movable):
         )
 
         return value
-
-    def PyErr_FetchTriple(
-        self,
-    ) -> Tuple[PyObjectPtr, PyObjectPtr, PyObjectPtr]:
-        """Retrieve and clear the error indicator as a `(type, value,
-        traceback)` triple of new references.
-
-        Unlike `PyErr_Fetch`, this returns all three references so a caller can
-        hand them straight back to `PyErr_Restore` without leaking. Works on
-        every supported CPython version; the 3.12 deprecation of the underlying
-        C function does not remove it.
-
-        References:
-        - https://docs.python.org/3/c-api/exceptions.html#c.PyErr_Fetch
-        """
-        var type = PyObjectPtr()
-        var value = PyObjectPtr()
-        var traceback = PyObjectPtr()
-
-        self._PyErr_Fetch(
-            Pointer(to=type).unsafe_origin_cast[MutUntrackedOrigin](),
-            Pointer(to=value).unsafe_origin_cast[MutUntrackedOrigin](),
-            Pointer(to=traceback).unsafe_origin_cast[MutUntrackedOrigin](),
-        )
-
-        return (type, value, traceback)
-
-    def PyErr_Restore(
-        self,
-        type: PyObjectPtr,
-        value: PyObjectPtr,
-        traceback: PyObjectPtr,
-    ):
-        """Set the error indicator from a `(type, value, traceback)` triple,
-        stealing a reference to each argument.
-
-        Pairs with `PyErr_FetchTriple`: passing back exactly what was fetched
-        round-trips the indicator (including the null-fields case, which clears
-        it).
-
-        References:
-        - https://docs.python.org/3/c-api/exceptions.html#c.PyErr_Restore
-        """
-        self._PyErr_Restore(type, value, traceback)
 
     # ===-------------------------------------------------------------------===#
     # Initialization, Finalization, and Threads
@@ -3088,17 +3028,6 @@ struct CPython(Defaultable, Movable):
     # ref: https://docs.python.org/3/c-api/type.html
     # ===-------------------------------------------------------------------===#
 
-    def PyType_GetFlags(
-        self,
-        type: PyTypeObjectPtr,
-    ) -> c_ulong:
-        """Return the `tp_flags` member of type.
-
-        References:
-        - https://docs.python.org/3/c-api/type.html#c.PyType_GetFlags
-        """
-        return self._PyType_GetFlags(type)
-
     def PyType_HasFeature(
         self, ptr: PyTypeObjectPtr, feature: c_ulong
     ) -> c_int:
@@ -3110,18 +3039,6 @@ struct CPython(Defaultable, Movable):
         - https://docs.python.org/3.13/c-api/type.html#c.PyType_HasFeature
         """
         return c_int(self._PyType_GetFlags(ptr) & feature)
-
-    def PyType_IsSubtype(
-        self,
-        a: PyTypeObjectPtr,
-        b: PyTypeObjectPtr,
-    ) -> c_int:
-        """Return true if *a* is a subtype of *b*.
-
-        References:
-        - https://docs.python.org/3/c-api/type.html#c.PyType_IsSubtype
-        """
-        return self._PyType_IsSubtype(a, b)
 
     def PyType_GenericAlloc(
         self,
@@ -3401,7 +3318,7 @@ struct CPython(Defaultable, Movable):
     # TODO: fix signature to take unicode and size as args
     def PyUnicode_AsUTF8AndSize(
         self, obj: PyObjectPtr
-    ) -> Optional[StringSpan[ImmutAnyOrigin]]:
+    ) -> Optional[StringSpan[ImmAnyOrigin]]:
         """Return a pointer to the UTF-8 encoding of the Unicode object, and
         store the size of the encoded representation (in bytes) in `size`.
 
@@ -3415,7 +3332,7 @@ struct CPython(Defaultable, Movable):
         )
         if length == Py_ssize_t(-1):
             return None
-        return StringSpan[ImmutAnyOrigin](
+        return StringSpan[ImmAnyOrigin](
             unsafe_from_utf8=Span(
                 unsafe_ptr=ptr.value().unsafe_bitcast[Byte](),
                 length=Int(length),
@@ -3678,7 +3595,7 @@ struct CPython(Defaultable, Movable):
         - https://docs.python.org/3/c-api/module.html#c.PyModule_AddObjectRef
         """
         return self._PyModule_AddObjectRef(
-            module, unsafe_cast[origin=ImmutAnyOrigin](name), value
+            module, unsafe_cast[origin=ImmAnyOrigin](name), value
         )
 
     # ===-------------------------------------------------------------------===#
@@ -3754,27 +3671,6 @@ struct CPython(Defaultable, Movable):
         if self.PyErr_Occurred():
             raise self.get_error()
         return r
-
-    def PyCapsule_IsValid(
-        self,
-        capsule: PyObjectPtr,
-        var name: String,
-    ) -> Bool:
-        """Return whether `capsule` is a valid capsule bearing the given name.
-
-        Does not set an exception and is safe to call with an error already
-        pending.
-
-        References:
-        - https://docs.python.org/3/c-api/capsule.html#c.PyCapsule_IsValid
-        """
-        return (
-            self._PyCapsule_IsValid(
-                capsule,
-                name.as_c_string_span().ptr().as_unsafe_any_origin(),
-            )
-            != 0
-        )
 
     # ===-------------------------------------------------------------------===#
     # Memory Management

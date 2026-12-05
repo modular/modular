@@ -79,7 +79,7 @@ def cluster_large_smem(
     comptime last = LARGE_SMEM_BYTES // size_of[Int32]() - BLOCK_SIZE
     wait_on_dependent_grids()
     var smem = external_memory[
-        Int32, address_space=.SHARED, alignment=align_of[Int32]()
+        Int32, address_space=.shared, alignment=align_of[Int32]()
     ]()
     var t = Int(thread_idx.x)
     smem[t] = Int32(t)

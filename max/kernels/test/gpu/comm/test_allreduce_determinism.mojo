@@ -213,7 +213,7 @@ def allreduce_determinism_test[
     )
 
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
     var in_tensors = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InTensorType: TileTensor(
@@ -266,6 +266,7 @@ def allreduce_determinism_test[
                 var out_tensor = out_tensors[i]
 
                 @inline(.always)
+                @__allow_legacy_any_origin_fields
                 def store_out[
                     _dtype: DType,
                     _width: SIMDLength,
@@ -376,7 +377,7 @@ def _bit_stable[
         run0_hash = rank0_hash
         return True
     match (rank0_hash, run0_hash):
-        case (.Some(got), .Some(want)):
+        case (.some(got), .some(want)):
             if got != want:
                 print(
                     t"RUN-TO-RUN DIVERGENCE in {what} at run {run} hash"
@@ -462,7 +463,7 @@ def fused_rmsnorm_determinism_test[
         ]: Signal.unsafe_ptr_from(sigs_fused[i])
     )
     comptime in_layout = row_major(Idx[rows], Idx[cols])
-    comptime InTile = TileTensor[dtype, type_of(in_layout), ImmutAnyOrigin]
+    comptime InTile = TileTensor[dtype, type_of(in_layout), ImmAnyOrigin]
     var in_tiles = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InTile: TileTensor(
             in_dev[i], in_layout
@@ -484,13 +485,13 @@ def fused_rmsnorm_determinism_test[
         comptime for i in range(ngpus):
             lamport_allreduce_rmsnorm[dtype, ngpus](
                 i,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr()
                 ),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     out_dev[i].unsafe_ptr()
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 rank_sigs_lamport,
@@ -629,7 +630,7 @@ def fused_fp8_residual_determinism_test[
         ]: Signal.unsafe_ptr_from(sigs[i])
     )
     comptime in_layout = row_major(Idx[rows], Idx[cols])
-    comptime InTile = TileTensor[in_dtype, type_of(in_layout), ImmutAnyOrigin]
+    comptime InTile = TileTensor[in_dtype, type_of(in_layout), ImmAnyOrigin]
     var in_tiles = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InTile: TileTensor(
             in_dev[i], in_layout

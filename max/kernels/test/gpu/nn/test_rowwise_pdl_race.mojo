@@ -10,13 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""PDL race test for the row-wise kernels behind layer norm, a softmax-shaped
-body (`_rowwise_softmax`) and the reduce-shaped argmax.
+"""PDL race test for the row-wise kernels behind a softmax-shaped body
+(`_rowwise_softmax`) and the reduce-shaped argmax.
 
 A real PDL chain with no host sync between the launches:
 
 1. `slow_producer` releases its dependents at entry, spins, and only then
-   publishes the activation. It starts from a stale sentinel, so a norm that
+   publishes the activation. It starts from a stale sentinel, so a kernel that
    reads its input before its own `wait_on_dependent_grids()` computes the
    wrong row statistics.
 2. The row-wise kernel is launched with the PDL attribute at the level it
@@ -50,13 +50,12 @@ only once the grid has finished and an early release cannot be observed; the
 split-K release case reports itself as skipped under that allocator instead.
 """
 
-from std.math import ceildiv, exp, rsqrt
+from std.math import ceildiv, exp
 from std.os import getenv
 from std.sys import align_of, get_defined_int
 from std.sys.intrinsics import llvm_intrinsic
 from std.time import global_perf_counter_ns
 
-from builtin_kernels.rowwise_normalization import layer_norm
 from builtin_kernels.rowwise_reductions import reduce_argmax
 from _rowwise_softmax import softmax
 from layout import Coord, TileTensor, row_major
@@ -71,7 +70,6 @@ from max.gpu.primitives.grid_controls import (
 from std.utils.index import Index
 
 comptime dtype = DType.bfloat16
-comptime EPS = Float32(0.001)
 
 
 def slow_producer[
@@ -141,25 +139,11 @@ def _x(r: Int, c: Int) -> Float64:
     return 0.5 + Float64((c * 7 + r * 3) % 11) * 0.25
 
 
-def _gamma(c: Int) -> Float64:
-    return 0.5 + Float64(c % 5) * 0.25
-
-
-def _beta(c: Int) -> Float64:
-    return Float64(c % 3 - 1) * 0.25
-
-
 def _close(got: Float64, want: Float64, atol: Float64) -> Bool:
     return abs(got - want) <= atol + 0.03 * abs(want)
 
 
-struct Kind:
-    comptime LAYER = 1
-    comptime SOFTMAX = 2
-
-
 def _run_body[
-    kind: Int,
     InputFn: ImplicitlyCopyable
     & RegisterPassable
     & (def[width: Int, alignment: Int](Coord) -> SIMD[dtype, width]),
@@ -176,28 +160,11 @@ def _run_body[
     output_fn: OutputFn,
     rows: Int,
     cols: Int,
-    gamma: TileTensor[mut=False, dtype, ...],
-    beta: TileTensor[mut=False, dtype, ...],
 ) raises:
-    var shape = Coord(Index(rows, cols))
-    comptime if kind == Kind.LAYER:
-        layer_norm[dtype, 2](
-            input_fn,
-            output_fn,
-            shape,
-            Int(cols),
-            gamma,
-            beta,
-            EPS.cast[dtype](),
-            ctx,
-        )
-    else:
-        softmax[dtype](input_fn, output_fn, shape, Int(cols), ctx)
+    softmax[dtype](input_fn, output_fn, Coord(Index(rows, cols)), cols, ctx)
 
 
-def run_case[
-    kind: Int
-](
+def run_case(
     ctx: DeviceContext,
     label: String,
     rows: Int,
@@ -209,32 +176,21 @@ def run_case[
     var n = rows * cols
     var real_h = ctx.enqueue_create_host_buffer[dtype](n)
     var stale_h = ctx.enqueue_create_host_buffer[dtype](n)
-    var gamma_h = ctx.enqueue_create_host_buffer[dtype](cols)
-    var beta_h = ctx.enqueue_create_host_buffer[dtype](cols)
     var result_h = ctx.enqueue_create_host_buffer[dtype](n)
     for r in range(rows):
         for c in range(cols):
             real_h[r * cols + c] = _x(r, c).cast[dtype]()
             stale_h[r * cols + c] = Scalar[dtype](1.0)
-    for c in range(cols):
-        gamma_h[c] = _gamma(c).cast[dtype]()
-        beta_h[c] = _beta(c).cast[dtype]()
 
     var real_d = ctx.enqueue_create_buffer[dtype](n)
     var act_d = ctx.enqueue_create_buffer[dtype](n)
     var out_d = ctx.enqueue_create_buffer[dtype](n)
     var result_d = ctx.enqueue_create_buffer[dtype](n)
-    var gamma_d = ctx.enqueue_create_buffer[dtype](cols)
-    var beta_d = ctx.enqueue_create_buffer[dtype](cols)
     ctx.enqueue_copy(real_d, real_h)
-    ctx.enqueue_copy(gamma_d, gamma_h)
-    ctx.enqueue_copy(beta_d, beta_h)
 
     var shape = Index(rows, cols)
     var act_t = TileTensor(act_d, row_major(Coord(shape)))
     var out_t = TileTensor(out_d, row_major(Coord(shape)))
-    var gamma = TileTensor(gamma_d, row_major(Coord(Index(cols))))
-    var beta = TileTensor(beta_d, row_major(Coord(Index(cols))))
 
     @inline(.always)
     def input_fn[
@@ -266,7 +222,7 @@ def run_case[
             attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_END),
         )
 
-        _run_body[kind](ctx, input_fn, output_fn, rows, cols, gamma, beta)
+        _run_body(ctx, input_fn, output_fn, rows, cols)
 
         ctx.enqueue_function[consumer[dtype]](
             out_d,
@@ -283,36 +239,18 @@ def run_case[
         var bad = 0
         var first = -1
         for r in range(rows):
-            var mean = Float64(0)
-            var ms = Float64(0)
             var mx = Float64(-1e30)
             for c in range(cols):
-                var v = Float64(_x(r, c).cast[dtype]())
-                mean += v
-                ms += v * v
-                mx = max(mx, v)
-            mean /= Float64(cols)
-            ms /= Float64(cols)
+                mx = max(mx, Float64(_x(r, c).cast[dtype]()))
             var denom = Float64(0)
             for c in range(cols):
                 denom += exp(Float64(_x(r, c).cast[dtype]()) - mx)
             for c in range(cols):
                 var v = Float64(_x(r, c).cast[dtype]())
-                var want: Float64
-                comptime if kind == Kind.LAYER:
-                    var var_ = ms - mean * mean
-                    want = (v - mean) * rsqrt(var_ + Float64(EPS)) * _gamma(
-                        c
-                    ) + _beta(c)
-                else:
-                    want = exp(v - mx) / denom
-                if not _close(
-                    Float64(result_h[r * cols + c]),
-                    want,
-                    # Softmax outputs are ~1/cols, so only a relative check
-                    # tells the real row from the uniform stale one.
-                    Float64(0) if kind == Kind.SOFTMAX else Float64(0.03),
-                ):
+                var want = exp(v - mx) / denom
+                # Softmax outputs are ~1/cols, so only a relative check tells
+                # the real row from the uniform stale one.
+                if not _close(Float64(result_h[r * cols + c]), want, 0):
                     if first < 0:
                         first = r * cols + c
                     bad += 1
@@ -340,8 +278,6 @@ def run_case[
     _ = act_d^
     _ = out_d^
     _ = result_d^
-    _ = gamma_d^
-    _ = beta_d^
 
 
 def _v(a: Int, o: Int) -> Float32:
@@ -506,9 +442,7 @@ def _report_release(
         print("PASS:", label)
 
 
-def run_release_case[
-    kind: Int
-](
+def run_release_case(
     ctx: DeviceContext,
     label: String,
     rows: Int,
@@ -520,34 +454,24 @@ def run_release_case[
     default PDL level."""
     var n = rows * cols
     var act_h = ctx.enqueue_create_host_buffer[dtype](n)
-    var gamma_h = ctx.enqueue_create_host_buffer[dtype](cols)
-    var beta_h = ctx.enqueue_create_host_buffer[dtype](cols)
     var flags_h = ctx.enqueue_create_host_buffer[DType.int32](2)
     for r in range(rows):
         for c in range(cols):
             act_h[r * cols + c] = _x(r, c).cast[dtype]()
-    for c in range(cols):
-        gamma_h[c] = _gamma(c).cast[dtype]()
-        beta_h[c] = _beta(c).cast[dtype]()
     var act_d = ctx.enqueue_create_buffer[dtype](n)
     var out_d = ctx.enqueue_create_buffer[dtype](n)
-    var gamma_d = ctx.enqueue_create_buffer[dtype](cols)
-    var beta_d = ctx.enqueue_create_buffer[dtype](cols)
     var flags_d = ctx.enqueue_create_buffer[DType.int32](2)
     ctx.enqueue_copy(act_d, act_h)
-    ctx.enqueue_copy(gamma_d, gamma_h)
-    ctx.enqueue_copy(beta_d, beta_h)
 
     var shape = Index(rows, cols)
     var act_t = TileTensor(act_d, row_major(Coord(shape)))
     var out_t = TileTensor(out_d, row_major(Coord(shape)))
-    var gamma = TileTensor(gamma_d, row_major(Coord(Index(cols))))
-    var beta = TileTensor(beta_d, row_major(Coord(Index(cols))))
     var flags = (
         flags_d.unsafe_ptr().unsafe_mut_cast[True]().as_unsafe_any_origin()
     )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def input_fn[
         width: Int, alignment: Int
     ](coords: Coord) {var act_t, var flags} -> SIMD[dtype, width]:
@@ -564,7 +488,7 @@ def run_release_case[
 
     ctx.enqueue_memset[DType.int32](flags_d, 0)
     ctx.synchronize()
-    _run_body[kind](ctx, input_fn, output_fn, rows, cols, gamma, beta)
+    _run_body(ctx, input_fn, output_fn, rows, cols)
     ctx.enqueue_function[release_probe](
         flags,
         grid_dim=1,
@@ -611,6 +535,7 @@ def run_release_argmax_case[
     )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def input_fn[
         width: Int, alignment: Int
     ](coords: Coord) {var act_t, var flags} -> SIMD[adt, width]:
@@ -658,20 +583,6 @@ def run_release_argmax_case[
         _report_release(label, flags_h, True, failures)
 
 
-def run_levels[
-    kind: Int
-](
-    ctx: DeviceContext,
-    name: String,
-    rows: Int,
-    cols: Int,
-    iters: Int,
-    delay_us: Int,
-    mut failures: Int,
-) raises:
-    run_case[kind](ctx, name, rows, cols, iters, delay_us, failures)
-
-
 def main() raises:
     var iters = get_defined_int["ITERS", 8]()
     # The producer keeps spinning for DELAY_US after releasing the row-wise
@@ -680,18 +591,12 @@ def main() raises:
     var delay_us = get_defined_int["DELAY_US", 3000]()
     var failures = 0
     with DeviceContext() as ctx:
-        run_levels[Kind.LAYER](
-            ctx, "layer warp 4x1024", 4, 1024, iters, delay_us, failures
-        )
-        run_levels[Kind.LAYER](
-            ctx, "layer block 3x4096", 3, 4096, iters, delay_us, failures
-        )
         # Softmax: block tier, and the per-element split-K tier whose K+1
         # launches each wait on the previous phase.
-        run_levels[Kind.SOFTMAX](
+        run_case(
             ctx, "softmax block 32x4096", 32, 4096, iters, delay_us, failures
         )
-        run_levels[Kind.SOFTMAX](
+        run_case(
             ctx, "softmax splitk 2x131072", 2, 131072, iters, delay_us, failures
         )
         # Reduce-shaped argmax, one case per tier that takes the early
@@ -721,8 +626,7 @@ def main() raises:
             ctx, "argmax coop 4096x8", 4096, 8, iters, delay_us, failures
         )
         # When the grid releases its dependent: early, at the default level.
-        # The block tiers of layer norm and softmax, and the split-K and tiled
-        # argmax tiers; the split-K softmax phases always release at exit.
+        # The block tier of softmax, and the split-K and tiled argmax tiers; the split-K softmax phases always release at exit.
         # The probe's module is loaded first: a cold first launch takes
         # longer than a gated load waits for it.
         var warm_d = ctx.enqueue_create_buffer[DType.int32](2)
@@ -734,10 +638,7 @@ def main() raises:
             attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_END),
         )
         ctx.synchronize()
-        run_release_case[Kind.LAYER](
-            ctx, "release layer block 3x4096", 3, 4096, True, failures
-        )
-        run_release_case[Kind.SOFTMAX](
+        run_release_case(
             ctx,
             "release softmax block 32x4096",
             32,

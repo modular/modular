@@ -49,6 +49,16 @@ logger = logging.getLogger(__name__)
 MAX_CONTEXT_USAGE_RATIO = 0.95
 
 
+def _describe_context_budget(
+    max_context_length: int, model_max_length: int
+) -> str:
+    """Describes the usable context for log and error messages."""
+    return (
+        f"{max_context_length} tokens ({MAX_CONTEXT_USAGE_RATIO} x model max"
+        f" length {model_max_length})"
+    )
+
+
 @dataclass
 class _SysPromptDraft:
     """A request's system-prompt slice prior to decode/encode resolution.
@@ -188,6 +198,9 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             tokenizer.model_max_length, np.iinfo(np.int64).max
         )
         max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
+        context_budget = _describe_context_budget(
+            max_context_length, model_max_length
+        )
 
         num_turns_dist = BaseDistribution.from_distribution_parameter(num_turns)
         assert num_turns_dist is not None
@@ -222,6 +235,8 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
         )
         follow_up_turns = follow_up_turn_samples.requests
         follow_up_turn_idx_offset = 0
+        kept_turns_per_truncated_session: list[int] = []
+        num_dropped_turns = 0
 
         sessions: list[ChatSession] = []
         for session_id, first_turn in enumerate(first_turns):
@@ -257,11 +272,16 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                     follow_up_turn.output_len or 0
                 )
                 if current_context_length + turn_tokens > max_context_length:
-                    logger.info(
-                        f"Session {session_id}: stopping early at turn {i + 1}"
-                        f"(original: {num_turns_per_session[session_id]}):"
-                        f" context would be {current_context_length + turn_tokens}"
-                        f" > max {max_context_length} at turn {i + 2}"
+                    logger.debug(
+                        f"Session {session_id}: kept {i + 1} of"
+                        f" {num_turns_per_session[session_id]} turns; turn"
+                        f" {i + 2} would bring the context to"
+                        f" {current_context_length + turn_tokens} tokens,"
+                        f" over {max_context_length}."
+                    )
+                    kept_turns_per_truncated_session.append(i + 1)
+                    num_dropped_turns += num_turns_per_session[session_id] - (
+                        i + 1
                     )
                     break
                 current_context_length += turn_tokens
@@ -283,6 +303,22 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             follow_up_turn_idx_offset += num_turns_per_session[session_id] - 1
 
             sessions.append(ChatSession(session_id, messages))
+
+        if kept_turns_per_truncated_session:
+            fewest_kept_turns = min(kept_turns_per_truncated_session)
+            most_kept_turns = max(kept_turns_per_truncated_session)
+            kept_turns_range = (
+                f"{fewest_kept_turns}"
+                if fewest_kept_turns == most_kept_turns
+                else f"{fewest_kept_turns}-{most_kept_turns}"
+            )
+            logger.warning(
+                f"Stopped {len(kept_turns_per_truncated_session)} of"
+                f" {num_chat_sessions} chat sessions early so that each"
+                f" fits in {context_budget}: dropped {num_dropped_turns} of"
+                f" {sum(num_turns_per_session)} turns; truncated sessions"
+                f" kept {kept_turns_range} turns."
+            )
 
         return ChatSamples(
             chat_sessions=sessions,
@@ -454,6 +490,10 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
 
         if input_len is None:
             raise ValueError("input_len is required for RandomBenchmarkDataset")
+        if not 0.0 <= sys_prompt_ratio <= 1.0:
+            raise ValueError(
+                f"sys_prompt_ratio must be in [0, 1], got {sys_prompt_ratio}"
+            )
         if sys_prompt_ratio > 0 and max_num_unique_sys_prompt <= 0:
             raise ValueError(
                 "max_num_unique_sys_prompt must be greater than 0 when"
@@ -485,6 +525,21 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             max(round(output_dist.sample_value()), min_output_len)
             for _ in range(num_requests)
         ]
+
+        max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
+        context_budget = _describe_context_budget(
+            max_context_length, model_max_length
+        )
+        longest_output_len = max(output_lens, default=0)
+        if longest_output_len + min_input_len > max_context_length:
+            raise ValueError(
+                f"Output length {longest_output_len} (longest sampled from"
+                f" output_len={output_len!r}) leaves no room for a"
+                f" prompt of at least {min_input_len} tokens:"
+                f" {longest_output_len} + {min_input_len} exceeds"
+                f" {context_budget}. Lower the output length or use a model"
+                " with a longer context."
+            )
 
         image_width, image_height = None, None
         if image_size:
@@ -520,8 +575,6 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                 for _ in range(max_num_unique_sys_prompt)
             ]
 
-        max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
-
         # Track longest system prompt per unique idx for prefix-cache warmup.
         # Prompts with the same idx are repetitions of the same base token
         # sequence, so at the token-ID level the shortest is always a prefix of
@@ -539,25 +592,19 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
         pending: list[_PendingRequest] = []
         # `image_token_len` is invariant across requests today; hoist it.
         image_token_len = image_count * 256
+        num_capped_requests = 0
         for i in range(num_requests):
             input_len_cur = input_lens[i]
             output_len_cur = (
                 int(output_lens[i]) if output_lens[i] is not None else 0
             )
             if input_len_cur + output_len_cur > max_context_length:
-                # Cap over-length sequences.
-                logger.info(
-                    f"Capping too long sequences ({input_len_cur} + {output_len_cur})"
-                    f" > {max_context_length})..."
-                )
+                num_capped_requests += 1
                 input_len_cur = max_context_length - output_len_cur
 
             # Calculate per-request system prompt length based on this request's
             # input length multiplied by sys_prompt_ratio.
-            sys_prompt_len_i = min(
-                max_context_length,
-                int(np.floor(input_lens[i] * sys_prompt_ratio)),
-            )
+            sys_prompt_len_i = int(np.floor(input_len_cur * sys_prompt_ratio))
             user_prompt_len = input_len_cur - sys_prompt_len_i
 
             # Generate system prompt tokens for this request.
@@ -625,6 +672,13 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                     images=images,
                     sys_prompt=sys_prompt_draft,
                 )
+            )
+
+        if num_capped_requests:
+            logger.warning(
+                f"Shortened the prompts of {num_capped_requests} of"
+                f" {num_requests} requests so that input + output fits in"
+                f" {context_budget}."
             )
 
         # Batch decode in one shared-pool fan-out, then batch the encode

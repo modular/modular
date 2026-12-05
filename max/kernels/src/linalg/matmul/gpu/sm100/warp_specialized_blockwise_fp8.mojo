@@ -246,8 +246,8 @@ def load_AB[
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
     comptime a_scales_tma_load_size = _idx_product[a_scales_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = load_mma_pipeline.producer_stage()
 
@@ -322,14 +322,14 @@ def multi_stage_reg_epilogue[
         mut=True,
         accum_type,
         LayoutType=accum_layout,
-        address_space=.LOCAL,
+        address_space=.local,
         ...,
     ],
     c_lower_main_tile: TileTensor[
         mut=True,
         accum_type,
         LayoutType=accum_layout,
-        address_space=.LOCAL,
+        address_space=.local,
         ...,
     ],
     c_tiles: SMemTileArray2DRowMajor[c_type, ...],
@@ -526,14 +526,14 @@ def promote_accumulators[
         mut=True,
         accum_type,
         LayoutType=accum_layout,
-        address_space=.LOCAL,
+        address_space=.local,
         ...,
     ],
     c_lower_main_tile: TileTensor[
         mut=True,
         accum_type,
         LayoutType=accum_layout,
-        address_space=.LOCAL,
+        address_space=.local,
         ...,
     ],
     mma_output_pipeline: ProducerConsumerPipeline[num_accum_pipeline_stages],
@@ -909,7 +909,7 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
     cluster_dim: StaticTuple[Int32, 3],
     num_iters: Int32,
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     problem_shape: StaticTuple[Int32, 3],
 ):
@@ -1006,13 +1006,13 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     comptime a_scales_smem_tile_size = BM
 
     var base_ptr_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
 
@@ -1415,11 +1415,11 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
             )
             # final results accumulator regs for C
             var c_upper_main_tile = stack_allocation[
-                dtype=accum_type, address_space=.LOCAL
+                dtype=accum_type, address_space=.local
             ](row_major[reg_info[0], reg_info[1]]())
 
             var c_lower_main_tile = stack_allocation[
-                dtype=accum_type, address_space=.LOCAL
+                dtype=accum_type, address_space=.local
             ](row_major[reg_info[0], reg_info[1]]())
 
             _ = c_upper_main_tile.fill(0.0)

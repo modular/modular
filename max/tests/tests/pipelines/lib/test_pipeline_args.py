@@ -720,7 +720,7 @@ def test_cascade_knob_aliases_parse() -> None:
     The knobs are gated behind ``--cascade`` on the click side, which is
     where the prefix comes from; the cascade entry point accepts both
     spellings so a ``max serve --cascade`` command line can be copied to
-    ``//mach:cascade`` verbatim.
+    ``//max/mach:cascade`` verbatim.
     """
     app = cyclopts.App(name="probe", help_formatter="plain")
     received: list[ContextConfig] = []

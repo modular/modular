@@ -21,6 +21,7 @@
 #include "llvm/ADT/ScopeExit.h"
 
 #include <cstdio>
+#include <cstring>
 #include <dlfcn.h>
 #include <vector>
 
@@ -31,6 +32,18 @@ M_driver_slice M_driver_slice_from(const char *s) {
 }
 
 // Extend test-cases per-plugin beyond the common ones in PluginTest.cpp
+
+// HIP has no TMA engine and no queue-ordered allocation.
+TEST_F(DriverPluginTest, OptionalGroups) {
+  EXPECT_FALSE(memory_async_group.present());
+  EXPECT_TRUE(occupancy_group.present());
+  EXPECT_FALSE(tensor_map_group.present());
+  EXPECT_TRUE(current_context_group.present());
+  EXPECT_TRUE(host_func_group.present());
+  EXPECT_TRUE(completion_flag_group.present());
+  EXPECT_TRUE(completion_flag_reset_group.present());
+  EXPECT_TRUE(completion_flag_address_group.present());
+}
 
 TEST_F(DriverPluginTest, CustomStatusMessage) {
   char errorMessage[1024];
@@ -402,4 +415,57 @@ TEST_F(DriverPluginQueueTest, VecAdd) {
 
   for (size_t i = 0; i < length; i++)
     EXPECT_EQ(outHost[i], static_cast<float>(i) + 2.0f);
+}
+
+TEST_F(DriverPluginDeviceTest, ReportsFlagConditions) {
+  auto conditions = reinterpret_cast<M_driver_flag_conditions_func_ptr_t>(
+      dlsym(soHandle, "M_driver_flag_conditions"));
+  ASSERT_NE(conditions, nullptr);
+  for (M_driver_device_t device : devices) {
+    uint32_t mask = 0;
+    ASSERT_SUCCESS(conditions(device, &mask));
+    EXPECT_EQ(mask, uint32_t{M_DRIVER_FLAG_CONDITION_GEQ |
+                             M_DRIVER_FLAG_CONDITION_EQ});
+  }
+}
+
+// The shared cases accept a plugin without these optional properties; this
+// backend reports both.
+TEST_F(DriverPluginDeviceTest, ReportsArch) {
+  for (M_driver_device_t device : devices) {
+    char arch[M_DRIVER_DEVICE_PROPERTY_MAX_LEN] = {};
+    ASSERT_SUCCESS(
+        device_property(device, M_DRIVER_DEVICE_PROPERTY_ARCH, &arch));
+    EXPECT_NE(std::strlen(arch), 0u);
+  }
+}
+
+TEST_F(DriverPluginQueueTest, ReportsNativeHandle) {
+  for (M_driver_queue_t queue : queues) {
+    uint64_t handle = 0;
+    ASSERT_SUCCESS(
+        queue_property(queue, M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE, &handle));
+    EXPECT_NE(handle, 0u);
+  }
+}
+
+// Which allocations the host can reach, which the shared case leaves to the
+// plugin.
+TEST_F(DriverPluginContextTest, HostReachableAllocations) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t pinned = nullptr, device = nullptr;
+    ASSERT_SUCCESS(memory_alloc_pinned(context, 64, &pinned));
+    auto freePinned =
+        llvm::scope_exit([&] { memory_free_pinned(context, pinned); });
+    ASSERT_SUCCESS(memory_alloc_sync(context, 64, &device));
+    auto freeDevice =
+        llvm::scope_exit([&] { memory_free_sync(context, device); });
+    bool reachable = false;
+    ASSERT_SUCCESS(memory_property(
+        pinned, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_TRUE(reachable);
+    ASSERT_SUCCESS(memory_property(
+        device, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_EQ(reachable, false);
+  }
 }

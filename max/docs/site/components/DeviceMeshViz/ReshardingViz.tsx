@@ -1,118 +1,142 @@
-import React, { useId, useRef, useState } from 'react';
-import clsx from 'clsx';
+import React, { useId } from 'react';
 import { TensorGrid } from './TensorGrid';
+import { sideRowStart } from './steps';
 import styles from './styles.module.scss';
 
-const PLACEMENTS = [
-  { label: 'Sharded(0)', replicated: false },
-  { label: 'Replicated()', replicated: true },
-];
+type ReshardSide = {
+  label: string;
+  activeRows: number;
+  caption: string;
+  description: string;
+  cellValue?: string;
+};
 
-export function ReshardingViz() {
+type ReshardScenario = {
+  tensorName: string;
+  rows: number;
+  columns: number;
+  collective: string;
+  showCoordinates?: boolean;
+  from: ReshardSide;
+  to: ReshardSide;
+};
+
+const SHARDED_TO_REPLICATED: ReshardScenario = {
+  tensorName: 'x',
+  rows: 8,
+  columns: 4,
+  collective: 'allgather()',
+  showCoordinates: true,
+  from: {
+    label: 'Sharded(0)',
+    activeRows: 4,
+    caption: 'x: Sharded(0)',
+    description: 'Each device holds one 4-row shard of x.',
+  },
+  to: {
+    label: 'Replicated()',
+    activeRows: 8,
+    caption: 'y = transfer_to(x, DeviceMapping(mesh, (Replicated(),)))',
+    description:
+      'transfer_to() returns y with all 8 rows on each device. x remains Sharded(0).',
+  },
+};
+
+export function ReshardingViz({
+  scenario = SHARDED_TO_REPLICATED,
+}: {
+  scenario?: ReshardScenario;
+}) {
   const captionId = useId();
-  const placementLabelId = useId();
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [replicated, setReplicated] = useState(false);
-  const localRows = replicated ? 8 : 4;
-  const tensorName = replicated ? 'y' : 'x';
 
-  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-
-    event.preventDefault();
-    const nextReplicated = event.key === 'ArrowRight';
-    setReplicated(nextReplicated);
-    optionRefs.current[Number(nextReplicated)]?.focus();
-  }
+  const renderSide = (side: ReshardSide) => (
+    <div className={styles.side}>
+      <p className={styles.sideHeading}>{side.label}</p>
+      <div className={styles.devices}>
+        {[0, 1].map((device) => (
+          <div className={styles.device} key={device}>
+            <div className={styles.panelHeading}>
+              <code>[{device}]</code>
+              <span className={styles.shape}>
+                ({side.activeRows}, {scenario.columns})
+              </span>
+            </div>
+            <TensorGrid
+              rows={scenario.rows}
+              columns={scenario.columns}
+              activeRowStart={sideRowStart(
+                side.activeRows,
+                device,
+                scenario.rows
+              )}
+              activeRowCount={side.activeRows}
+              showCoordinates={scenario.showCoordinates}
+              cellValue={side.cellValue}
+              label={`${scenario.tensorName}.local_shards[${device}]`}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 
   return (
     <figure className={styles.root} aria-describedby={captionId}>
-      <div className={styles.placementControl}>
-        <span className={styles.placementLabel} id={placementLabelId}>
-          Placement
-        </span>
-        <div
-          className={styles.placementToggle}
-          role="group"
-          aria-labelledby={placementLabelId}
-          onKeyDown={handleKeyDown}
-        >
-          {PLACEMENTS.map((placement, index) => (
-            <button
-              type="button"
-              className={clsx(
-                styles.placementOption,
-                replicated === placement.replicated &&
-                  styles.placementOptionActive
-              )}
-              key={placement.label}
-              ref={(element) => {
-                optionRefs.current[index] = element;
-              }}
-              tabIndex={replicated === placement.replicated ? 0 : -1}
-              aria-pressed={replicated === placement.replicated}
-              onFocus={() => setReplicated(placement.replicated)}
-              onClick={() => setReplicated(placement.replicated)}
-            >
-              {placement.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
       <div className={styles.reshardScene}>
-        <div className={styles.panelHeading}>
-          <code>{tensorName}.local_shards</code>
-          <span className={styles.shape}>
-            {replicated ? 'Replicated()' : 'Sharded(0)'}
-          </span>
-        </div>
-        <div className={styles.reshardDevices}>
-          {[0, 1].map((device) => (
-            <React.Fragment key={device}>
-              {device === 1 && (
-                <div
-                  className={clsx(
-                    styles.gatherCue,
-                    !replicated && styles.gatherCueHidden
-                  )}
-                  aria-hidden="true"
-                >
-                  <span>allgather()</span>
-                  <span className={styles.gatherArrow}>↔</span>
-                </div>
-              )}
-              <div className={styles.device}>
-                <div className={styles.panelHeading}>
-                  <code>[{device}]</code>
-                  <span className={styles.shape}>({localRows}, 4)</span>
-                </div>
-                <TensorGrid
-                  rows={8}
-                  columns={4}
-                  activeRowStart={replicated ? 0 : device * 4}
-                  activeRowCount={localRows}
-                  showCoordinates
-                  label={`${tensorName}.local_shards[${device}]`}
-                />
-              </div>
-            </React.Fragment>
-          ))}
+        <p className={styles.sceneHeading}>
+          <code>{scenario.tensorName}.local_shards</code>
+        </p>
+        <div className={styles.twoSides}>
+          {renderSide(scenario.from)}
+          <div className={styles.sideCue} aria-hidden="true">
+            <span>{scenario.collective}</span>
+            <span className={styles.sideCueArrow}>→</span>
+          </div>
+          {renderSide(scenario.to)}
         </div>
       </div>
-
       <figcaption className={styles.mapping} id={captionId}>
         <span className={styles.srOnly}>
-          {replicated
-            ? 'transfer_to() returns y with all 8 rows on each device. x remains Sharded(0).'
-            : 'Each device holds one 4-row shard of x.'}
+          {scenario.from.description} {scenario.to.description}
         </span>
-        <code aria-live="polite" aria-atomic="true">
-          {replicated
-            ? 'y = transfer_to(x, DeviceMapping(mesh, (Replicated(),)))'
-            : 'x: Sharded(0)'}
-        </code>
+        <code>{scenario.to.caption}</code>
       </figcaption>
     </figure>
   );
+}
+
+export function PartialSumViz({
+  rows = 4,
+  columns = 4,
+  partialValue,
+  totalValue,
+}: {
+  rows?: number;
+  columns?: number;
+  partialValue: string;
+  totalValue: string;
+}) {
+  const scenario: ReshardScenario = {
+    tensorName: 'y',
+    rows,
+    columns,
+    collective: 'allreduce()',
+    showCoordinates: false,
+    from: {
+      label: 'Partial()',
+      activeRows: rows,
+      caption: 'y: Partial()',
+      description: `Each device holds one term of the sum: ${partialValue} in every element.`,
+      cellValue: partialValue,
+    },
+    to: {
+      label: 'Replicated()',
+      activeRows: rows,
+      caption: 'y.to(DeviceMapping(mesh, (Replicated(),)))',
+      description: `The allreduce adds the terms, so every device holds ${totalValue} in every element.`,
+      cellValue: totalValue,
+    },
+  };
+
+  return <ReshardingViz scenario={scenario} />;
 }

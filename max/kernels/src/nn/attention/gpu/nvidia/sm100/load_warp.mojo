@@ -249,7 +249,7 @@ def fa4_load[
         KVLUTType.dtype,
         type_of(tt_row_major[q_elements]()),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     var kv_head_idx: UInt32
@@ -303,7 +303,7 @@ def fa4_load[
         eviction_policy: CacheEviction = q_default_eviction,
     ](
         smem_dst: QType,
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         depth_idx: UInt32 = 0,
     ) {imm}:
         """Issue Q TMA elect-predicated on `e`. Caller no longer needs
@@ -549,6 +549,7 @@ def fa4_load[
     # `v_tma_op`, `config`. Caller owns `populate`, `smem_ptr`, and the
     # producer-pipeline acquire/step lifecycle.
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def _produce_k[
         partial: Bool,
         qk_stage: Int = 0,
@@ -919,6 +920,7 @@ def fa4_load[
         # The caller still owns `populate` (K computes `rows`, V reuses it)
         # and any interleaved Q TMA.
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _emit_k[
             partial: Bool,
             with_q: Bool = False,
@@ -960,6 +962,7 @@ def fa4_load[
                 kv_pipeline.state.step()
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _emit_v[
             partial: Bool, acquire: Bool = True
         ](

@@ -20,9 +20,13 @@
 #include "Fixture.h"
 #include "HAL/M_driver_bundle.h"
 #include "HAL/M_driver_common.h"
+#include "HAL/M_driver_trace_capture.h"
 #include "Target/lib/Support/HostMemory.h"
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <thread>
@@ -129,6 +133,26 @@ TEST_F(DriverPluginDeviceTest, HostUnifiedPropertyIsTrue) {
     ASSERT_SUCCESS(device_property(
         device, M_DRIVER_DEVICE_PROPERTY_HOST_UNIFIED, &unified));
     EXPECT_EQ(unified, 1);
+  }
+}
+
+// The shared cases accept a plugin without these optional properties; this
+// backend reports both.
+TEST_F(DriverPluginDeviceTest, ReportsArch) {
+  for (M_driver_device_t device : devices) {
+    char arch[M_DRIVER_DEVICE_PROPERTY_MAX_LEN] = {};
+    ASSERT_SUCCESS(
+        device_property(device, M_DRIVER_DEVICE_PROPERTY_ARCH, &arch));
+    EXPECT_NE(std::strlen(arch), 0u);
+  }
+}
+
+TEST_F(DriverPluginQueueTest, ReportsNativeHandle) {
+  for (M_driver_queue_t queue : queues) {
+    uint64_t handle = 0;
+    ASSERT_SUCCESS(
+        queue_property(queue, M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE, &handle));
+    EXPECT_NE(handle, 0u);
   }
 }
 
@@ -506,14 +530,18 @@ TEST_F(DriverMetalPluginFunctionTest, QueueExecuteRejectsLaunchAttributes) {
   }
 }
 
-TEST_F(DriverMetalPluginFunctionTest, OccupancyIsUnsupported) {
-  for (size_t i = 0; i < contexts.size(); i++) {
-    int32_t numBlocks = -1;
-    EXPECT_EQ(M_DRIVER_STATUS_UNSUPPORTED,
-              function_occupancy_max_active_blocks(contexts[i], functions[i],
-                                                   32, 0, &numBlocks));
-    EXPECT_EQ(numBlocks, -1);
-  }
+// Metal publishes no per-core residency limits, and from M3 on (Dynamic
+// Caching) residency depends on run-time register and memory use, so there is
+// no static occupancy answer. Metal has no TMA engine.
+TEST_F(DriverPluginTest, OptionalGroups) {
+  EXPECT_TRUE(memory_async_group.present());
+  EXPECT_FALSE(occupancy_group.present());
+  EXPECT_FALSE(tensor_map_group.present());
+  EXPECT_TRUE(current_context_group.present());
+  EXPECT_FALSE(host_func_group.present());
+  EXPECT_TRUE(completion_flag_group.present());
+  EXPECT_TRUE(completion_flag_reset_group.present());
+  EXPECT_FALSE(completion_flag_address_group.present());
 }
 
 // Requesting more dynamic threadgroup (shared) memory than the device supports
@@ -1389,4 +1417,180 @@ TEST_F(DriverPluginQueueTest, PeerCopyIsUnsupported) {
             queue_copy_inter_device(nullptr, &view, &view, contexts[0]));
   EXPECT_EQ(M_DRIVER_STATUS_BAD_CONTEXT,
             copy_inter_device_sync(nullptr, &view, &view, contexts[0]));
+}
+
+namespace {
+struct TraceCapture {
+  M_driver_trace_capture_start_func_ptr_t start;
+  M_driver_trace_capture_stop_func_ptr_t stop;
+};
+
+TraceCapture lookupCapture(void *soHandle) {
+  return {(M_driver_trace_capture_start_func_ptr_t)dlsym(
+              soHandle, "M_driver_trace_capture_start"),
+          (M_driver_trace_capture_stop_func_ptr_t)dlsym(
+              soHandle, "M_driver_trace_capture_stop")};
+}
+
+// Metal reads MTL_CAPTURE_ENABLED when the process launches, so a test can
+// only check which mode it was started in.
+bool captureEnabled() {
+  const char *value = std::getenv("MTL_CAPTURE_ENABLED");
+  return value != nullptr && std::string(value) == "1";
+}
+
+std::string capturePath(const char *name) {
+  const char *dir = std::getenv("TEST_TMPDIR");
+  return std::string(dir ? dir : "/tmp") + "/" + name + ".gputrace";
+}
+} // namespace
+
+TEST_F(DriverPluginQueueTest, TraceCaptureUnsupportedWithoutEnv) {
+  if (captureEnabled())
+    GTEST_SKIP() << "MTL_CAPTURE_ENABLED=1 is set";
+  TraceCapture capture = lookupCapture(soHandle);
+  ASSERT_NE(capture.start, nullptr);
+  ASSERT_NE(capture.stop, nullptr);
+  EXPECT_EQ(M_DRIVER_STATUS_UNSUPPORTED,
+            capture.start(contexts[0], capturePath("unsupported").c_str()));
+  EXPECT_NE(M_DRIVER_STATUS_SUCCESS, capture.stop(contexts[0]));
+}
+
+// A capture around a synchronized copy writes a trace document, and only the
+// context that started it can stop it.
+TEST_F(DriverPluginQueueTest, TraceCaptureWritesTrace) {
+  if (!captureEnabled())
+    GTEST_SKIP() << "capture needs MTL_CAPTURE_ENABLED=1 at launch";
+  TraceCapture capture = lookupCapture(soHandle);
+  ASSERT_NE(capture.start, nullptr);
+
+  M_driver_context_t other = nullptr;
+  ASSERT_SUCCESS(context_create(devices[0], &other));
+  auto destroyOther = llvm::scope_exit([&] { context_destroy(other); });
+
+  std::string path = capturePath("round_trip");
+  std::filesystem::remove_all(path);
+  ASSERT_SUCCESS(capture.start(contexts[0], path.c_str()));
+  EXPECT_NE(M_DRIVER_STATUS_SUCCESS, capture.start(other, path.c_str()));
+
+  M_driver_memory_t src = nullptr, dst = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 256, &src));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 256, &dst));
+  M_driver_memory_view srcView{src, /*offset=*/0, 256};
+  M_driver_memory_view dstView{dst, /*offset=*/0, 256};
+  ASSERT_SUCCESS(queue_copy_intra_device(queues[0], &dstView, &srcView));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+
+  EXPECT_NE(M_DRIVER_STATUS_SUCCESS, capture.stop(other));
+  ASSERT_SUCCESS(capture.stop(contexts[0]));
+  EXPECT_NE(M_DRIVER_STATUS_SUCCESS, capture.stop(contexts[0]));
+  EXPECT_TRUE(std::filesystem::exists(path)) << path;
+
+  memory_free_sync(contexts[0], src);
+  memory_free_sync(contexts[0], dst);
+}
+
+// Destroying the context that owns a capture ends it, so another context can
+// start the next one.
+TEST_F(DriverPluginQueueTest, TraceCaptureEndsWithOwnerContext) {
+  if (!captureEnabled())
+    GTEST_SKIP() << "capture needs MTL_CAPTURE_ENABLED=1 at launch";
+  TraceCapture capture = lookupCapture(soHandle);
+  ASSERT_NE(capture.start, nullptr);
+
+  M_driver_context_t owner = nullptr;
+  ASSERT_SUCCESS(context_create(devices[0], &owner));
+  std::string ownerPath = capturePath("destroyed_owner");
+  std::filesystem::remove_all(ownerPath);
+  ASSERT_SUCCESS(capture.start(owner, ownerPath.c_str()));
+  ASSERT_SUCCESS(context_destroy(owner));
+
+  std::string path = capturePath("after_owner");
+  std::filesystem::remove_all(path);
+  ASSERT_SUCCESS(capture.start(contexts[0], path.c_str()));
+  EXPECT_SUCCESS(capture.stop(contexts[0]));
+}
+
+TEST_F(DriverPluginDeviceTest, ReportsFlagConditions) {
+  auto conditions = reinterpret_cast<M_driver_flag_conditions_func_ptr_t>(
+      dlsym(soHandle, "M_driver_flag_conditions"));
+  ASSERT_NE(conditions, nullptr);
+  for (M_driver_device_t device : devices) {
+    uint32_t mask = 0;
+    ASSERT_SUCCESS(conditions(device, &mask));
+    EXPECT_EQ(mask, uint32_t{M_DRIVER_FLAG_CONDITION_GEQ});
+  }
+}
+
+// Flag behavior the HAL leaves undefined on other plugins.
+struct DriverMetalPluginFlagTest : DriverPluginQueueTest {
+  void SetUp() override {
+    DriverPluginQueueTest::SetUp();
+    if (this->HasFatalFailure())
+      return;
+    create = reinterpret_cast<M_driver_flag_create_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_create"));
+    destroyFlag = reinterpret_cast<M_driver_flag_destroy_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_destroy"));
+    signal = reinterpret_cast<M_driver_flag_signal_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_signal"));
+    load = reinterpret_cast<M_driver_flag_load_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_load"));
+    wait = reinterpret_cast<M_driver_queue_wait_flag_func_ptr_t>(
+        dlsym(soHandle, "M_driver_queue_wait_flag"));
+    ASSERT_TRUE(create && destroyFlag && signal && load && wait);
+  }
+
+  M_driver_flag_create_func_ptr_t create = nullptr;
+  M_driver_flag_destroy_func_ptr_t destroyFlag = nullptr;
+  M_driver_flag_signal_func_ptr_t signal = nullptr;
+  M_driver_flag_load_func_ptr_t load = nullptr;
+  M_driver_queue_wait_flag_func_ptr_t wait = nullptr;
+};
+
+// An `MTLSharedEvent` cannot decrease, so a lower signal is rejected.
+TEST_F(DriverMetalPluginFlagTest, FlagSignalLowerRejected) {
+  M_driver_flag_t flag = nullptr;
+  ASSERT_SUCCESS(create(contexts[0], &flag));
+  ASSERT_SUCCESS(signal(flag, 5));
+  EXPECT_EQ(signal(flag, 4), M_DRIVER_STATUS_INVALID_ARG);
+  uint64_t value = 0;
+  ASSERT_SUCCESS(load(flag, &value));
+  EXPECT_EQ(value, 5u);
+  EXPECT_SUCCESS(signal(flag, 5));
+  EXPECT_SUCCESS(destroyFlag(contexts[0], flag));
+}
+
+// The queue holds its own reference to the event, so a flag can go before the
+// wait on it drains.
+TEST_F(DriverMetalPluginFlagTest, FlagDestroyWithQueuedWait) {
+  for (int i = 0; i < 100; ++i) {
+    M_driver_flag_t flag = nullptr;
+    ASSERT_SUCCESS(create(contexts[0], &flag));
+    ASSERT_SUCCESS(wait(queues[0], flag, 1, M_DRIVER_FLAG_CONDITION_GEQ));
+    ASSERT_SUCCESS(signal(flag, 1));
+    ASSERT_SUCCESS(destroyFlag(contexts[0], flag));
+    ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  }
+}
+
+// Which allocations the host can reach, which the shared case leaves to the
+// plugin.
+TEST_F(DriverPluginContextTest, HostReachableAllocations) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t pinned = nullptr, device = nullptr;
+    ASSERT_SUCCESS(memory_alloc_pinned(context, 64, &pinned));
+    auto freePinned =
+        llvm::scope_exit([&] { memory_free_pinned(context, pinned); });
+    ASSERT_SUCCESS(memory_alloc_sync(context, 64, &device));
+    auto freeDevice =
+        llvm::scope_exit([&] { memory_free_sync(context, device); });
+    bool reachable = false;
+    ASSERT_SUCCESS(memory_property(
+        pinned, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_TRUE(reachable);
+    ASSERT_SUCCESS(memory_property(
+        device, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_EQ(reachable, true);
+  }
 }

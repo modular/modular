@@ -147,6 +147,22 @@ static constexpr StringRef subtreeInteriorOriginAttrName =
 /// it.  This is used by CheckLifetimes to model subtree origins.
 InteriorOriginAttr getInteriorForSubtreeOrigin(OriginSubtreeAttr subtree);
 
+/// Call \p fn for each interior origin that \p origin mentions. A subtree
+/// origin (~a) may have erased an interior origin, so this reports its
+/// synthetic interior origin.
+void forEachInteriorOrigin(TypedAttr origin,
+                           llvm::function_ref<void(InteriorOriginAttr)> fn);
+
+/// Return the default access through an argument's implicit reference origin.
+/// Returns the mutability of the default root access, or nullopt when the
+/// convention cannot be refined.
+std::optional<bool> getDefaultArgumentAccess(ArgConvention convention);
+
+/// Return true if the actual argument's refined access contract is no broader
+/// than the expected argument's contract.
+bool areArgumentAccessesSubtype(FuncType actual, size_t actualIndex,
+                                FuncType expected, size_t expectedIndex);
+
 /// Pretty print a nested symbol reference to a name.
 void printNestedSymbolReference(raw_ostream &os, SymbolRefAttr symbol);
 
@@ -165,6 +181,13 @@ ParseResult parseOriginSet(AsmParser &p, SmallVectorImpl<TypedAttr> &lifetimes);
 OptionalParseResult
 parseOptionalOriginSet(AsmParser &p, SmallVectorImpl<TypedAttr> &lifetimes);
 void printOriginSet(AsmPrinter &p, ArrayRef<TypedAttr> lifetimes);
+
+/// Parse and print refined argument access specifications.
+OptionalParseResult
+parseOptionalOriginAccessSets(AsmParser &p,
+                              SmallVectorImpl<OriginAccessSetAttr> &accessSets);
+void printOriginAccessSets(AsmPrinter &p,
+                           ArrayRef<OriginAccessSetAttr> accessSets);
 
 /// Return true if the origin set parameter is an empty set.
 bool isEmptyOriginSet(TypedAttr attr);
@@ -224,6 +247,13 @@ LogicalResult verifyPassingKinds(function_ref<InFlightDiagnostic()> emitError,
 
 // Trait symbols sorting and canonicalization.
 void sortAndDeduplicateTraitSymbols(SmallVectorImpl<TraitSymbolAttr> &symbols);
+/// Return the constraint of each symbol in `symbols`, in the same order, from
+/// `constraintMap`. A symbol without an entry is unconditional. An empty
+/// `constraintMap` gives an empty list, which is the unconditional form of a
+/// trait composition.
+SmallVector<ConstraintAttr> getTraitConstraintsInSymbolOrder(
+    MLIRContext *context, ArrayRef<TraitSymbolAttr> symbols,
+    const DenseMap<TraitSymbolAttr, ConstraintAttr> &constraintMap);
 void canonicalizeTraitCompositionSymbols(
     SmallVectorImpl<TraitSymbolAttr> &symbols,
     llvm::function_ref<TraitDeclOp(SymbolRefAttr)> traitDeclResolver);

@@ -910,7 +910,7 @@ kgen.func @raise_in_for_inside_try_does_not_leave(%end: index) -> index {
     lit.try "t0" {
       hlcf.for [%idx0 to %end step %idx1 slt add] (%i = %idx0 : index) {
         kgen.call @may_raise(%i) : (index) -> ()
-        lit.try.raise "t0"
+        lit.try.raise "t0" handler 0
       }
       hlcf.break %idx2 : index
     }
@@ -933,9 +933,9 @@ kgen.func @raise_in_for_inside_try_does_not_leave(%end: index) -> index {
 kgen.func @raise_targets_enclosing_try() -> index {
   %idx0 = index.constant 0
   lit.try "t0" {
-    lit.try.raise "t0"
+    lit.try.raise "t0" handler 0
   } except () {
-    lit.try.raise "t0"
+    lit.try.raise "t0" handler 0
   } else () {
     lit.try.yield
   }
@@ -959,4 +959,71 @@ kgen.func @no_fallthrough_after_all_arms_return() -> index {
   // CHECK: index.add
   %1 = index.add %idx0, %idx1
   hlcf.return %1 : index
+}
+
+// COM: The loop before the break keeps SCCP walking past the if, although no
+// COM: yield defines %x. The pop.add fold must then read %x as unknown.
+// CHECK-LABEL: @if_result_without_reached_yield
+kgen.func @if_result_without_reached_yield() -> !kgen.scalar<index> {
+  %idx0 = index.constant 0
+  %one = kgen.param.constant: scalar<index> = <1>
+  %zero = kgen.param.constant: scalar<index> = <0>
+  %true = kgen.param.constant: scalar<bool> = <true>
+  // CHECK: [[LOOP:%.*]] = hlcf.loop
+  %0 = hlcf.loop(%arg0 = %zero: !kgen.scalar<index>) -> !kgen.scalar<index> {
+    %x = hlcf.if %true -> !kgen.scalar<index> {
+      %i = hlcf.loop(%arg1 = %idx0: index) -> index {
+        hlcf.break %arg1: index
+      }
+      hlcf.break %arg0: !kgen.scalar<index>
+    } else {
+      hlcf.yield %arg0: !kgen.scalar<index>
+    }
+    // CHECK: pop.add
+    %y = pop.add %x, %one : !kgen.scalar<index>
+    hlcf.continue %y : !kgen.scalar<index>
+  }
+  // CHECK: hlcf.return [[LOOP]]
+  hlcf.return %0: !kgen.scalar<index>
+}
+
+// COM: The same as @if_result_without_reached_yield, for an hlcf.switch case.
+// CHECK-LABEL: @switch_result_without_reached_yield
+kgen.func @switch_result_without_reached_yield() -> !kgen.scalar<index> {
+  %idx0 = index.constant 0
+  %idx1 = index.constant 1
+  %one = kgen.param.constant: scalar<index> = <1>
+  %zero = kgen.param.constant: scalar<index> = <0>
+  // CHECK: [[LOOP:%.*]] = hlcf.loop
+  %0 = hlcf.loop(%arg0 = %zero: !kgen.scalar<index>) -> !kgen.scalar<index> {
+    %x = hlcf.switch %idx1 -> !kgen.scalar<index>
+    default {
+      hlcf.yield %arg0: !kgen.scalar<index>
+    }
+    case 1 {
+      %i = hlcf.loop(%arg1 = %idx0: index) -> index {
+        hlcf.break %arg1: index
+      }
+      hlcf.break %arg0: !kgen.scalar<index>
+    }
+    // CHECK: pop.add
+    %y = pop.add %x, %one : !kgen.scalar<index>
+    hlcf.continue %y : !kgen.scalar<index>
+  }
+  // CHECK: hlcf.return [[LOOP]]
+  hlcf.return %0: !kgen.scalar<index>
+}
+
+// COM: An op with a region that is not a control-flow node. Its result must
+// COM: be unknown when the pop.add folder reads it.
+// CHECK-LABEL: @region_op_result_is_unknown
+kgen.func @region_op_result_is_unknown() -> !kgen.scalar<index> {
+  %one = kgen.param.constant: scalar<index> = <1>
+  // CHECK: [[R:%.*]] = "test.region_op"
+  %r = "test.region_op"() ({
+    "test.terminator"() : () -> ()
+  }) : () -> !kgen.scalar<index>
+  // CHECK: pop.add [[R]]
+  %y = pop.add %r, %one : !kgen.scalar<index>
+  hlcf.return %y: !kgen.scalar<index>
 }

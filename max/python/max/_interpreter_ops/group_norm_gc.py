@@ -45,7 +45,7 @@ from collections.abc import Sequence
 from math import prod
 
 from max import engine
-from max._core.dialects import kgen, mo
+from max._core.dialects import mo
 from max._interpreter_ops import gc_compile
 from max.driver import Device
 from max.dtype import DType
@@ -92,7 +92,6 @@ def _group_norm_graph(module: Module, device: Device, dtype: DType) -> None:
             beta=beta,
             epsilon=epsilon,
             num_groups=num_groups,
-            output_param_decls=kgen.ParamDeclArrayAttr([]),
         )[0].tensor
         graph.output(result)
 

@@ -528,6 +528,20 @@ MojoInflightDiag SharedState::emitError(llvm::SMLoc loc, const Twine &message) {
   return diags.emitError(loc, message);
 }
 
+bool SharedState::checkExprTooDeep(llvm::SMLoc loc) {
+  if (exprNestingDepth <= frontendOptions.maxExprNestingDepth)
+    return false;
+  if (!exprTooDeepDiagnosed) {
+    auto diag = emitError(loc, "expression is nested too deeply; split it into "
+                               "smaller expressions");
+    diag.attachNote(loc) << "the nesting limit is "
+                         << size_t(frontendOptions.maxExprNestingDepth)
+                         << "; raise it with --max-expr-nesting-depth";
+  }
+  exprTooDeepDiagnosed = true;
+  return true;
+}
+
 /// Emit a warning.
 MojoInflightDiag SharedState::emitWarning(Location loc, const Twine &message) {
   return diags.emitWarning(loc, message);
@@ -1120,6 +1134,10 @@ ASTType SharedState::getStandardCollectionType(llvm::SMLoc loc,
 
 ASTType SharedState::getBuiltinSliceType(llvm::SMLoc loc, StringRef name) {
   return getCachedBuiltinType({"std", "builtin", "builtin_slice"}, name, loc);
+}
+
+ASTType SharedState::getBuiltinEnumType(llvm::SMLoc loc, StringRef name) {
+  return getCachedBuiltinType({"std", "builtin", "_enum"}, name, loc);
 }
 
 ASTType SharedState::getBuiltinStubsMLIRType(llvm::SMLoc loc) {

@@ -106,7 +106,7 @@ def kernel_4[
     comptime num_n_mmas = BN // MMA_N
     comptime num_k_mmas = BK // MMA_K
 
-    comptime TMA_BN = c_tile_shape.element_types[1].static_value
+    comptime TMA_BN = c_tile_shape.Ts[1].static_value
 
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
@@ -123,11 +123,11 @@ def kernel_4[
     ]
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.SHARED, MutUntrackedOrigin]
+        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
     ](
         external_memory[
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="tmem_test_dynamic_shared_memory",
         ]()
@@ -343,8 +343,8 @@ def kernel_4[
             .tile[BM, TMA_BN](Int(thread_idx.x), 0)
             .reshape(
                 row_major[
-                    c_tile_shape.element_types[0].static_value,
-                    c_tile_shape.element_types[1].static_value,
+                    c_tile_shape.Ts[0].static_value,
+                    c_tile_shape.Ts[1].static_value,
                 ]()
             )
         )

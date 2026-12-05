@@ -14,10 +14,19 @@
 # RUN: %mojo %s 2 1234 5678
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from max.gpu.host import DefaultDeviceTypeEncoder
+from max.gpu.host import DefaultDeviceTypeEncoder, default_accelerator
 from std.reflection import reflect
 from std.testing import assert_equal
-from std.sys import argv
+from std.sys import CompilationTarget, argv
+from std.sys.info import _accelerator_arch, _current_target
+
+
+comptime _test_target = CompilationTarget[
+    _mlir_value=(
+        _current_target() if _accelerator_arch()
+        == "" else default_accelerator()._mlir_value
+    )
+]()
 
 
 # Host-side DevicePassable types with non-identity device representations.
@@ -33,10 +42,6 @@ struct HostInt(DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable):
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode(self.value * 2, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "HostInt"
 
 
 struct HostString(DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable):
@@ -64,10 +69,6 @@ struct HostString(DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable):
         comptime for i in range(4):
             device_value[i] += 1
         encoder.encode(device_value, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "HostString"
 
 
 def host_string_device_image(value: HostString) -> SIMD[.uint8, 4]:
@@ -129,7 +130,7 @@ def verify_device_passable_interface[
     assert_equal(closure(4), 108)
 
     var encoded = alloc[DeviceClosureType]({length = 1}).unsafe_leak()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     closure._to_device_type(encoder, encoded.unsafe_bitcast[NoneType]())
 
     comptime device_type = reflect[DeviceClosureType]

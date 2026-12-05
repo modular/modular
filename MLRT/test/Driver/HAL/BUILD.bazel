@@ -31,6 +31,15 @@ modular_cc_binary(
     deps = ["//SDK:HAL"],
 )
 
+modular_cc_binary(
+    name = "PartialGroupPlugin.so",
+    testonly = True,
+    srcs = ["partial_group_plugin.c"],
+    linkshared = True,
+    linkstatic = False,
+    deps = ["//SDK:HAL"],
+)
+
 # ---------------------------------------------------------------------------
 # Mock-based test — runs without GPU, exercises full HAL lifecycle.
 # ---------------------------------------------------------------------------
@@ -66,6 +75,56 @@ mojo_test(
     env = {
         "CPU_PLUGIN": "$(rootpath //Target:CPUPlugin.so)",
         "MOCK_PLUGIN": "$(rootpath :MockPlugin.so)",
+    },
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+mojo_test(
+    name = "test_hal_plugin_spec.mojo.test",
+    srcs = ["test_hal_plugin_spec.mojo"],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+        "@mojo//:test_utils",
+    ],
+)
+
+# Version negotiation and a failed create against the mock.
+mojo_test(
+    name = "test_hal_plugin_load.mojo.test",
+    srcs = ["test_hal_plugin_load.mojo"],
+    data = [
+        ":MockPlugin.so",
+        ":PartialGroupPlugin.so",
+    ],
+    env = {
+        "MOCK_PLUGIN": "$(rootpath :MockPlugin.so)",
+        "PARTIAL_GROUP_PLUGIN": "$(rootpath :PartialGroupPlugin.so)",
+    },
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+        "@mojo//:test_utils",
+    ],
+)
+
+# ---------------------------------------------------------------------------
+# The HAL headers and the Mojo plugin bindings against `M_driver_hal_symbols.inc`.
+# Loads no plugin.
+# ---------------------------------------------------------------------------
+mojo_test(
+    name = "test_hal_symbol_manifest.mojo.test",
+    srcs = ["test_hal_symbol_manifest.mojo"],
+    data = [
+        "//SDK:hal_headers",
+        "//SDK:include/HAL/M_driver_hal_symbols.inc",
+    ],
+    env = {
+        "HAL_HEADERS": "$(rootpaths //SDK:hal_headers)",
+        "HAL_SYMBOL_MANIFEST": "$(rootpath //SDK:include/HAL/M_driver_hal_symbols.inc)",
     },
     deps = [
         "//max:max_mojo",
@@ -422,11 +481,22 @@ lit_tests(
     srcs = [
         "test_execute_arg_count_fail.mojo",
         "test_execute_int_arg_fail.mojo",
+        "test_execute_launch_attributes_fail.mojo",
         "test_execute_non_passable_arg_fail.mojo",
         "test_execute_vendor_config_fail.mojo",
     ],
     mojo_deps = [
         "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+lit_tests(
+    name = "lit_hal_device_context",
+    size = "small",
+    srcs = ["test_device_context_arg_count_fail.mojo"],
+    mojo_deps = [
+        "//max/mojo/max/_driver/max_license:max",
         "@mojo//:std",
     ],
 )

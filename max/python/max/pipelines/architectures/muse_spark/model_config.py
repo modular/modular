@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -58,8 +57,6 @@ from typing_extensions import Self, override
 
 from .mesh import bf16_dispatch, device_mesh, ep_config
 from .vision.vision_model import parse_vision_config
-
-logger = logging.getLogger("max.pipelines")
 
 _EXCLUDED_LAYER = re.compile(r"layers\.(\d+)\.")
 _LANGUAGE_MODULE = re.compile(r"model\.language_model\.layers\.(\d+)\.(.+)")
@@ -169,37 +166,6 @@ def parse_nvfp4(
     )
 
 
-def reconcile_expert_dtypes(
-    quant_config: QuantConfig, expert_dtypes: Mapping[int, DType]
-) -> QuantConfig:
-    """Makes the quantized expert layers match the checkpoint's tensors.
-
-    The config's exclude lists are a claim about the weights; the tensor
-    dtypes are what the kernels read, so they win.
-
-    Args:
-        quant_config: The config parsed from ``quantization_config``.
-        expert_dtypes: Each layer's routed-expert weight dtype, ``uint8`` for
-            packed NVFP4.
-
-    Returns:
-        ``quant_config``, with ``mlp_quantized_layers`` replaced when the
-        tensors disagree with it.
-    """
-    quantized = {
-        i for i, dtype in expert_dtypes.items() if dtype == DType.uint8
-    }
-    if quantized == quant_config.mlp_quantized_layers:
-        return quant_config
-    logger.warning(
-        "Muse Spark quantization_config marks expert layers %s NVFP4, but the"
-        " checkpoint packs layers %s; following the checkpoint",
-        sorted(quant_config.mlp_quantized_layers),
-        sorted(quantized),
-    )
-    return replace(quant_config, mlp_quantized_layers=quantized)
-
-
 @dataclass(kw_only=True)
 class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     """Text decoder configuration for Muse Spark."""
@@ -289,6 +255,7 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
             devices=devices,
             kv_cache_config=kv_cache_config,
             cache_dtype=cache_dtype,
+            mha_num_q_heads=huggingface_config.num_attention_heads,
             n_kv_heads=huggingface_config.num_key_value_heads,
             head_dim=huggingface_config.head_dim,
         )
@@ -587,23 +554,8 @@ class MuseSparkConfig(
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> None:
-        """Resolves output modes and checkpoint expert dtypes for registration."""
+        """Resolves the output modes for registration."""
+        del huggingface_config, state_dict
         self.text_config = replace(
             self.text_config, return_logits=outputs.return_logits
         )
-        nvfp4 = self.text_config.nvfp4
-        if nvfp4 is not None:
-            expert_gate_up = re.compile(
-                r"decoder\.language_model\.layers\.(\d+)\.mlp\.experts\.gate_up_proj(\.weight)?"
-            )
-            expert_dtypes = {
-                int(match[1]): data.dtype
-                for name, data in state_dict.items()
-                if (match := expert_gate_up.fullmatch(name))
-            }
-            self.text_config.nvfp4 = replace(
-                nvfp4,
-                quant_config=reconcile_expert_dtypes(
-                    nvfp4.quant_config, expert_dtypes
-                ),
-            )

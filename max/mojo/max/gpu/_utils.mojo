@@ -28,7 +28,7 @@ from std.utils import StaticTuple
 def to_llvm_shared_cluster_mem_ptr[
     type: AnyType
 ](
-    ptr: Pointer[type, address_space=.SHARED_CLUSTER, ...]
+    ptr: Pointer[type, address_space=.shared_cluster, ...]
 ) -> __mlir_type.`!llvm.ptr<7>`:
     """Cast shared cluster memory pointer to LLVMPointer Type.
 
@@ -43,7 +43,7 @@ def to_llvm_shared_cluster_mem_ptr[
 @inline(.always)
 def to_llvm_global_mem_ptr[
     type: AnyType
-](ptr: Pointer[type, address_space=.GLOBAL, ...]) -> __mlir_type.`!llvm.ptr<1>`:
+](ptr: Pointer[type, address_space=.global, ...]) -> __mlir_type.`!llvm.ptr<1>`:
     """Cast global memory pointer to LLVMPointer Type.
 
     Args:
@@ -60,7 +60,7 @@ def to_llvm_global_mem_ptr[
 @inline(.always)
 def to_llvm_shared_mem_ptr[
     type: AnyType
-](ptr: Pointer[type, address_space=.SHARED, ...]) -> __mlir_type.`!llvm.ptr<3>`:
+](ptr: Pointer[type, address_space=.shared, ...]) -> __mlir_type.`!llvm.ptr<3>`:
     """Cast shared memory pointer to LLVMPointer Type.
 
     Args:
@@ -318,9 +318,9 @@ def _get_kgen_struct_fields[n: Int, dtype: DType]() -> StaticString:
 comptime _kgen_pack_splat_type[dtype: DType, n: Int] = __mlir_type[
     `!kgen.struct<`,
     ~TypeList.splat[
-        Trait=TrivialRegisterPassable, count=n, type=Scalar[dtype]
+        Trait=TrivialRegisterPassable, count=n, T=Scalar[dtype]
     ]().values,
-    ` isParamPack>`,
+    `>`,
 ]
 
 

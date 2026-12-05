@@ -52,10 +52,10 @@ def test_ldmatrix_fp8[
     var d = SIMD[accum_type, c_frag_size](0)
 
     var a_shared = unsafe_stack_allocation[
-        M * K, input_type, alignment=32, address_space=.SHARED
+        M * K, input_type, alignment=32, address_space=.shared
     ]()
     var b_shared = unsafe_stack_allocation[
-        N * K, input_type, alignment=32, address_space=.SHARED
+        N * K, input_type, alignment=32, address_space=.shared
     ]()
 
     for i in range(lane_id(), M * K, WARP_SIZE):
@@ -146,25 +146,15 @@ def check_ldmatrix_fp8[
     comptime BLOCK_DIM = 16
 
     # Create TileTensors for the naive kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects (enqueue_function
-    # requires exact type matches).
+    # matmul_kernel_naive takes immutable a/b.
     var c_ref_tt = TileTensor(
         c_device_ref,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Scalar[input_type], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
+    var a_tt = TileTensor(a_device, row_major(M, K)).as_imm()
     var b_tt = TileTensor(
-        ImmPointer[Scalar[input_type], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device.unsafe_ptr())
-        ),
-        row_major(N, K),
-    )  # N x K for transpose_b=True
+        b_device, row_major(N, K)
+    ).as_imm()  # N x K for transpose_b=True
 
     comptime kernel = matmul_kernel_naive[
         DType.float32,

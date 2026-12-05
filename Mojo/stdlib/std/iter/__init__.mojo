@@ -56,6 +56,7 @@ from std.builtin.rebind import downcast
 
 
 from std.builtin.variadics import TypeList
+from std.os import abort
 
 
 # ===-----------------------------------------------------------------------===#
@@ -157,7 +158,7 @@ trait Iterator(Deinitable, Movable):
 
         Returns:
             A tuple where the first element is the lower bound and the second
-            is an optional upper bound (`None` means unknown or `upper > Int.MAX`).
+            is an optional upper bound (`None` means unknown or `upper > Int.max`).
 
         Safety:
 
@@ -216,6 +217,147 @@ trait Iterator(Deinitable, Movable):
             return self.__next__()
         except StopIteration:
             return None
+
+    def count(var self) -> Int:
+        """Consumes the iterator and returns how many elements it yielded.
+
+        Each element is advanced past and destroyed, so the iterator is
+        exhausted afterwards. Unlike `len()`, which is O(1), this walks the
+        whole iterator. An iterator that can compute its remaining length
+        cheaply can override this method.
+
+        Returns:
+            The number of elements the iterator yielded before it stopped.
+
+        Preconditions:
+            The iterator must yield at most `Int.max` elements.
+
+        Constraints:
+            `Self.Element` must conform to `Deinitable` so the elements can
+            be discarded.
+
+        Performance:
+            O(n), where n is the number of remaining elements.
+
+        Examples:
+
+        ```mojo
+        var nums = [10, 20, 30]
+        print(iter(nums).count())  # 3
+        ```
+        """
+        # Same workaround as `nth`: drop it once MOCO-3947 lets us put the
+        # bound in a `where` clause on the method.
+        comptime assert conforms_to(Self.Element, Deinitable)
+        comptime if conforms_to(Self, Sized):
+            return len(self)
+
+        var n = 0
+        try:
+            while True:
+                _ = self.__next__()
+                # TODO: Figure out if this should be a debug or safe check
+                assert n != Int.max, "Iterator.count: overflow encountered"
+                n += 1
+        except StopIteration:
+            pass
+        return n
+
+    def fold[
+        E: AnyType, //, Accumulator: Movable
+    ](
+        var self,
+        var initial: Accumulator,
+        folder: Some[
+            def(var Accumulator, var Self.Element) raises E -> Accumulator
+        ],
+    ) raises E -> Accumulator:
+        """Combines the elements into one value, starting from `initial`.
+
+        Consumes the iterator. Calls `folder(accumulator, element)` once per
+        element, in order, and uses each result as the accumulator for the
+        next call. If `folder` raises, `fold()` stops and propagates the
+        error. If `folder` doesn't raise, neither does `fold()`.
+
+        Parameters:
+            E: The type of error that `folder` raises, inferred from
+                `folder`.
+            Accumulator: The type of the accumulated value.
+
+        Args:
+            initial: The starting value of the accumulator.
+            folder: The function that combines the accumulator with the next
+                element and returns the new accumulator.
+
+        Returns:
+            The final accumulator, or `initial` if the iterator is empty.
+
+        Raises:
+            E: If `folder` raises for any element.
+
+        Examples:
+
+        ```mojo
+        var nums = [1, 2, 3, 4]
+        var product = iter(nums).fold(1, Int.__mul__)
+        print(product)  # 24
+        ```
+        """
+        var acc = initial^
+        while True:
+            var element: Self.Element
+            try:
+                element = self.__next__()
+            except StopIteration:
+                return acc^
+            acc = folder(acc^, element^)
+
+    def reduce[
+        E: AnyType, //
+    ](
+        var self,
+        reducer: Some[
+            def(var Self.Element, var Self.Element) raises E -> Self.Element
+        ],
+    ) raises E -> Optional[Self.Element]:
+        """Combines the elements into one value, starting from the first one.
+
+        Consumes the iterator. Behaves like `fold()` with the first element
+        as the initial accumulator. If `reducer` raises, `reduce()` stops and
+        propagates the error. If `reducer` doesn't raise, neither does
+        `reduce()`.
+
+        Parameters:
+            E: The type of error that `reducer` raises, inferred from
+                `reducer`.
+
+        Args:
+            reducer: The function that combines the accumulator with the next
+                element and returns the new accumulator.
+
+        Returns:
+            The final accumulator, or `None` if the iterator is empty.
+
+        Raises:
+            E: If `reducer` raises for any element.
+
+        Examples:
+
+        ```mojo
+        var nums = [3, 1, 4, 1, 5]
+        var largest = iter(nums).reduce(
+            lambda (a: Int, b: Int) -> Int: max(a, b)
+        )
+        if case .Some(value) = largest:
+            print(value)  # 5
+        ```
+        """
+        var first: Self.Element
+        try:
+            first = self.__next__()
+        except StopIteration:
+            return None
+        return self^.fold(first^, reducer)
 
 
 @inline(.always)
@@ -548,16 +690,16 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
                     Pointer(to=res[i]).unsafe_deinit_pointee()
 
             std.memory.forget_deinit(res^)
-            raise StopIteration
+            raise
 
     def bounds(self) -> Tuple[Int, Optional[Int]]:
-        var res_lower = Int.MAX
+        var res_lower = Int.max
         var res_upper = Optional[Int](None)
         comptime for i in range(Self._InjectedValues.__len__()):
             var lower, upper = self._values[i].bounds()
             res_lower = min(res_lower, lower)
-            if case .Some(upper) = upper:
-                res_upper = min(res_upper.or_else(Int.MAX), upper)
+            if case .some(upper) = upper:
+                res_upper = min(res_upper.or_else(Int.max), upper)
 
         return (res_lower, res_upper)
 
@@ -725,10 +867,8 @@ def map[
         print(elem)
     ```
     """
-    # FIXME(MOCO-3238): This rebind shouldn't be needed, something isn't getting
-    # substituted through associated types right.
     return {
-        rebind_var[_MapIterator[Function].InnerIteratorType](iter(iterable)),
+        iter(iterable),
         function^,
     }
 
@@ -848,10 +988,8 @@ def filter[
         print(elem)
     ```
     """
-    # FIXME(MOCO-3238): This rebind shouldn't be needed, something isn't getting
-    # substituted through associated types right.
     return {
-        rebind_var[_FilterIterator[Function].InnerIteratorType](iter(iterable)),
+        iter(iterable),
         function^,
     }
 
@@ -929,7 +1067,7 @@ struct _PeekableIterator[InnerIterator: Iterator](
     def bounds(self) -> Tuple[Int, Optional[Int]]:
         var peek_len = 1 if self._next else 0
         var lower, upper = self._inner.bounds()
-        if case .Some(upper) = upper:
+        if case .some(upper) = upper:
             return (lower + peek_len, upper + peek_len)
         else:
             return (lower + peek_len, None)
@@ -1048,10 +1186,10 @@ struct _ChainedIterator[*Ts: Iterator](
                 continue
 
             var lb, ub = self._iterators[i].bounds()
-            final_lb = final_lb + min(lb, Int.MAX - final_lb)
+            final_lb = final_lb + min(lb, Int.max - final_lb)
             match (final_ub, ub):
-                case (.Some(total), .Some(upper)):
-                    final_ub = total + min(upper, Int.MAX - total)
+                case (.some(total), .some(upper)):
+                    final_ub = total + min(upper, Int.max - total)
                 case _:
                     final_ub = None
         return final_lb, final_ub
@@ -1116,14 +1254,14 @@ def chain[
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _map_iterable_iterator[origin: Origin, T: Iterable] = T.IteratorType[
+comptime _MapIterableIterator[origin: Origin, T: Iterable] = T.IteratorType[
     origin
 ]
 comptime _iterable_to_iterator[origin: Origin, *Ts: Iterable] = TypeList[
     Trait=Iterable, Ts.values
-]().map[_map_iterable_iterator[origin, ...]]()
+]().map[_MapIterableIterator[origin, ...]]()
 
-comptime _map_iterable_owned_iterator[T: IterableOwned] = T.IteratorOwnedType
+comptime _MapIterableOwnedIterator[T: IterableOwned] = T.IteratorOwnedType
 comptime _iterable_owned_to_iterator[*Ts: IterableOwned] = TypeList[
     Trait=IterableOwned, Ts.values
-]().map[_map_iterable_owned_iterator]()
+]().map[_MapIterableOwnedIterator]()

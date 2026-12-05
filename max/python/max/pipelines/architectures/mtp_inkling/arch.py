@@ -10,14 +10,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Registers the Inkling MTP draft."""
+"""Registers the Inkling MTP draft for the ModuleV3 target."""
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextAndVisionContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import PipelineTask
 
-from ..inkling.model_config import InklingConfig
+from ..inkling.arch_config import InklingArchConfig
 from ..inkling.tokenizer import InklingTokenizer
 from .draft import InklingMTPDraft, mtp_draft_registration
 from .model_config import (
@@ -29,14 +29,13 @@ from .weight_adapters import inkling_mtp_weight_rules
 __all__ = ["mtp_inkling_draft_arch"]
 
 # The MTP depths ship in the target's checkpoint, which has no config of its
-# own, so spec decoding names this architecture from the target's. It has
-# no pipeline model of its own.
+# own, so spec decoding names this architecture from the target's.
 mtp_inkling_draft_arch = SupportedArchitecture(
     name="MTPInklingDraftModel",
     task=PipelineTask.TEXT_GENERATION,
     example_repo_ids=["thinkingmachines/Inkling"],
-    default_encoding=InklingConfig.DEFAULT_ENCODING,
-    supported_encodings=InklingConfig.SUPPORTED_ENCODINGS,
+    default_encoding=InklingArchConfig.DEFAULT_ENCODING,
+    supported_encodings=InklingArchConfig.SUPPORTED_ENCODINGS,
     # Split over the target's devices, as the target is.
     multi_gpu_supported=True,
     supports_device_graph_capture=True,

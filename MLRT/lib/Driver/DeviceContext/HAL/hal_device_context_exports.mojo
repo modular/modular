@@ -31,11 +31,13 @@ from std.ffi import c_char, CStringSpan, external_call
 # backend, where each wrapper holds the HAL implementation.
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,
-    _wrap_hal_memory,
+    _HALBufferInner,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
+    _check_device_to_device_copy,
     _DeviceContextScope,
+    _enqueue_copy_device_to_device,
     use_legacy_backend,
 )
 from max._driver.max_license.device_context_dispatch.host_buffer import (
@@ -84,7 +86,7 @@ comptime _DeviceContextBoxPtr = Pointer[DeviceContext[], MutUntrackedOrigin]
 # reads as a pointer to that view; the release entries bitcast back to the
 # concrete box type.
 comptime _DeviceBufferBoxPtr = Pointer[DeviceBuffer[.uint8], MutUntrackedOrigin]
-comptime _DeviceStreamBoxPtr = Pointer[DeviceStream, MutUntrackedOrigin]
+comptime _DeviceStreamBoxPtr = Pointer[DeviceStream[], MutUntrackedOrigin]
 comptime _DeviceEventBoxPtr = Pointer[DeviceEvent, MutUntrackedOrigin]
 comptime _DeviceContextScopeBoxPtr = Pointer[
     _DeviceContextScope[default_accelerator()], MutUntrackedOrigin
@@ -119,7 +121,7 @@ def _err_cstr(msg: String) -> _CString[]:
 
 @export
 def MojoHAL_strfree(s: _CString[]) abi("C"):
-    if case .Some(s) = s:
+    if case .some(s) = s:
         # `_alloc_cstr` allocated this via `alloc[UInt8]`. `CStringSpan` hands
         # back a safe immutable pointer, so rebuild the matching mutable,
         # untracked `UInt8` allocation pointer from its address and free that.
@@ -279,7 +281,9 @@ def MojoHAL_DeviceContext_createBufferOwning(
     owning: Bool,
 ) abi("C") -> _CString[]:
     try:
-        var buf = _wrap_hal_memory(ctx[], ptr, Int(byte_size), owning=owning)
+        var buf = DeviceBuffer[.uint8](
+            ctx[], ptr, Int(byte_size), owning=owning
+        )
         var boxed = alloc(Layout[DeviceBuffer[.uint8]].single())
         boxed.unsafe_ptr().unsafe_write(buf^)
         out_buf[] = boxed^.unsafe_leak()
@@ -312,8 +316,8 @@ def MojoHAL_DeviceBuffer_relinquishOwnership(
         var boxed = buf
         var hal_buf = boxed[].unwrap_hal()
         _ = (
-            hal_buf._ctx.unwrap_hal()
-            ._context[]
+            hal_buf._inner[]
+            ._buffer._context[]
             .unwrap_memory(hal_buf._inner[]._buffer)
         )
         return None
@@ -358,22 +362,32 @@ def MojoHAL_HostBuffer_release(buf: _DeviceBufferBoxPtr) abi("C"):
 
 
 @export
-def MojoHAL_DeviceContext_enqueueCopy(
+def MojoHAL_DeviceContext_enqueueCopyDeviceToDevice(
     ctx: _DeviceContextBoxPtr,
-    dst: _RawMemoryPtr,
-    src: _RawMemoryPtr,
+    dst: _DeviceBufferBoxPtr,
+    src: _DeviceBufferBoxPtr,
+    src_byte_offset: UInt64,
     byte_size: UInt64,
 ) abi("C") -> _CString[]:
-    # Direction-agnostic, mirroring the legacy two-pointer copy (DtoD under
-    # unified virtual addressing). Only used for genuine device-to-device
-    # copies; host<->device dispatch happens in the C++ shim via the
-    # direction-specific entries below.
-    # Zero-sized copies are no-ops (legacy semantics); the pointers may be
-    # null, which the plugin rejects.
+    # `src` keeps its own context, so a source on another device takes the
+    # plugin's inter-device copy. The C++ shim orders the copy against the
+    # source's stream unless its caller opted out; host<->device copies use
+    # the entries below.
+    # Zero-sized copies are no-ops (legacy semantics).
     if byte_size == 0:
         return None
     try:
-        ctx[].enqueue_copy(dst, src, Int(byte_size))
+        var hal_ctx = ctx[].unwrap_hal()
+        var dst_buf = dst[].unwrap_hal()
+        var src_buf = src[].unwrap_hal()
+        _check_device_to_device_copy(hal_ctx, dst_buf, src_buf)
+        ref src_hal = src_buf._inner[]._buffer
+        _enqueue_copy_device_to_device(
+            hal_ctx,
+            dst_buf._inner[]._buffer.view(byte_offset=0, byte_size=byte_size),
+            src_hal.view(byte_offset=src_byte_offset, byte_size=byte_size),
+            src_hal._context[],
+        )
         return None
     except e:
         return _err_cstr(String(e))
@@ -395,7 +409,7 @@ def MojoHAL_DeviceContext_enqueueCopyToDevice(
         return None
     try:
         var ctxref = ctx[]
-        var dst_buf = _wrap_hal_memory(
+        var dst_buf = DeviceBuffer[.uint8](
             ctxref, dst, Int(byte_size), owning=False
         )
         ctxref.enqueue_copy(dst_buf, src)
@@ -418,7 +432,7 @@ def MojoHAL_DeviceContext_enqueueCopyFromDevice(
         return None
     try:
         var ctxref = ctx[]
-        var src_buf = _wrap_hal_memory(
+        var src_buf = DeviceBuffer[.uint8](
             ctxref, src, Int(byte_size), owning=False
         )
         ctxref.enqueue_copy(dst, src_buf)
@@ -441,7 +455,7 @@ def MojoHAL_DeviceContext_enqueueSetMemory(
         return None
     try:
         ref device_ctx = ctx[]
-        var view = _wrap_hal_memory(
+        var view = DeviceBuffer[.uint8](
             device_ctx, dst, Int(byte_size), owning=False
         )
         device_ctx.unwrap_hal()._stream[].fill(
@@ -494,9 +508,13 @@ def MojoHAL_DeviceContext_maxAllocationSize(
     try:
         var hal_ctx = ctx[].unwrap_hal()
         ref device = hal_ctx._device[]
-        var size = device._raw[].get_optional_device_property[
-            "max_allocation_size", UInt64
-        ](device._handle)
+        var size = (
+            device._core[]
+            ._raw[]
+            .get_optional_device_property["max_allocation_size", UInt64](
+                device._core[]._handle
+            )
+        )
         out_has_limit[] = Bool(size)
         out_size[] = size.or_else(0)
         return None
@@ -553,7 +571,7 @@ def MojoHAL_DeviceContext_getApi(
 @export
 def MojoHAL_DeviceContext_id(ctx: _DeviceContextBoxPtr) abi("C") -> Int64:
     # Field read, bypassing `id()` (which raises only for signature parity).
-    return ctx[].unwrap_hal()._device[].id
+    return ctx[].unwrap_hal()._device[]._core[].id
 
 
 @export
@@ -621,7 +639,7 @@ def MojoHAL_HostBuffer_createSubBuffer(
     if byte_size > parent_size or parent_size - byte_size < byte_offset:
         return _err_cstr("offset, len and elem_size are out of range")
     try:
-        var view = _wrap_hal_memory(
+        var view = DeviceBuffer[.uint8](
             rebind_var[DeviceContext[]](parent_buf.unwrap_hal()._ctx),
             parent_buf.unsafe_ptr().unsafe_offset(Int(byte_offset)),
             Int(byte_size),
@@ -629,9 +647,9 @@ def MojoHAL_HostBuffer_createSubBuffer(
         )
         # The view's wrapper is non-owning; retaining the parent's inner keeps
         # the pinned allocation alive for the view's lifetime.
-        view.unwrap_hal()._inner[]._parent_host = [
+        view.unwrap_hal()._inner[]._parent = _HALBufferInner.Parent(
             parent_buf.unwrap_hal()._inner
-        ]
+        )
         var boxed = alloc(Layout[DeviceBuffer[.uint8]].single())
         boxed.unsafe_ptr().unsafe_write(view^)
         out_buf[] = boxed^.unsafe_leak()
@@ -655,7 +673,7 @@ def MojoHAL_DeviceBuffer_createSubBuffer(
     if byte_size > parent_size or parent_size - byte_size < byte_offset:
         return _err_cstr("offset, len and elem_size are out of range")
     try:
-        var view = _wrap_hal_memory(
+        var view = DeviceBuffer[.uint8](
             rebind_var[DeviceContext[]](parent_buf.unwrap_hal()._ctx),
             parent_buf.unwrap_hal()._device_ptr.unsafe_offset(Int(byte_offset)),
             Int(byte_size),
@@ -746,7 +764,7 @@ def MojoHAL_DeviceContext_memmapFile(
         return _err_cstr("failed to mmap file")
 
     try:
-        var view = _wrap_hal_memory(ctx[], base, Int(size), owning=False)
+        var view = DeviceBuffer[.uint8](ctx[], base, Int(size), owning=False)
         var boxed = alloc(Layout[_MmapBox].single())
         boxed.unsafe_ptr().unsafe_write(_MmapBox(view^, base, UInt64(size)))
         out_buf[] = boxed^.unsafe_leak().unsafe_bitcast[DeviceBuffer[.uint8]]()
@@ -784,8 +802,8 @@ def MojoHAL_DeviceContext_stream(
 ) abi("C") -> _CString[]:
     comptime assert not use_legacy_backend(), "HAL backend only"
     var hal_ctx = ctx[].unwrap_hal()
-    var stream = DeviceStream(_impl=_HALDeviceStream(ctx[], hal_ctx._stream))
-    var boxed = alloc(Layout[DeviceStream].single())
+    var stream = DeviceStream[](_impl=_HALDeviceStream(ctx[], hal_ctx._stream))
+    var boxed = alloc(Layout[DeviceStream[]].single())
     boxed.unsafe_ptr().unsafe_write(stream^)
     out_stream[] = boxed^.unsafe_leak()
     return None
@@ -799,7 +817,7 @@ def MojoHAL_DeviceContext_createStream(
 ) abi("C") -> _CString[]:
     try:
         var stream = ctx[].create_stream(priority=Int(priority))
-        var boxed = alloc(Layout[DeviceStream].single())
+        var boxed = alloc(Layout[DeviceStream[]].single())
         boxed.unsafe_ptr().unsafe_write(stream^)
         out_stream[] = boxed^.unsafe_leak()
         return None
@@ -830,7 +848,7 @@ def MojoHAL_DeviceStream_release(stream: _DeviceStreamBoxPtr) abi("C"):
     boxed.unsafe_deinit_pointee()
     dealloc(
         ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
-            Layout[DeviceStream].single()
+            Layout[DeviceStream[]].single()
         )
     )
 

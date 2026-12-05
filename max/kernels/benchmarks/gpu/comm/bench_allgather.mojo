@@ -198,7 +198,7 @@ def bench_allgather[
 
     # Build TileTensor arrays for allgather.
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(lengths[0])), ImmutAnyOrigin
+        dtype, type_of(row_major(lengths[0])), ImmAnyOrigin
     ]
     var tt_in = Array[InTileType, ngpus](uninitialized=True)
 
@@ -217,6 +217,7 @@ def bench_allgather[
         list_of_ctx[gpu_idx].synchronize()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_iter(
         mut bencher: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut tt_in, imm}:

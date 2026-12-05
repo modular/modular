@@ -50,12 +50,12 @@ kgen.func @union_create_2(%arg0: f64) -> !pop.union<f64> {
 // CHECK-LABEL: @union_create_3
 kgen.func @union_create_3(%arg0: !kgen.struct<(i32, i32)>) -> !pop.union<struct<(i32, i32)>> {
   // CHECK:           %[[VAL_0:.*]] = llvm.mlir.constant(1 : i64) : i64
-  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(i32, array<4 x i8>)> {alignment = 4 : i64} : (i64) -> !llvm.ptr
+  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(i32, i32)> {alignment = 4 : i64} : (i64) -> !llvm.ptr
   // CHECK:           llvm.intr.lifetime.start %[[VAL_1]] : !llvm.ptr
   // CHECK:           llvm.store %arg0, %[[VAL_1]] : !llvm.struct<(i32, i32)>, !llvm.ptr
-  // CHECK:           %[[VAL_2:.*]] = llvm.load %[[VAL_1]] : !llvm.ptr -> !llvm.struct<(i32, array<4 x i8>)>
+  // CHECK:           %[[VAL_2:.*]] = llvm.load %[[VAL_1]] : !llvm.ptr -> !llvm.struct<(i32, i32)>
   // CHECK:           llvm.intr.lifetime.end %[[VAL_1]] : !llvm.ptr
-  // CHECK:           llvm.return %[[VAL_2]] : !llvm.struct<(i32, array<4 x i8>)>
+  // CHECK:           llvm.return %[[VAL_2]] : !llvm.struct<(i32, i32)>
   %0 = pop.union.wrap %arg0 : !kgen.struct<(i32, i32)> as <struct<(i32, i32)>>
   hlcf.return %0 : !pop.union<struct<(i32, i32)>>
 }
@@ -78,12 +78,12 @@ kgen.func @union_create_4(%arg0: !kgen.struct<(i32, i64, i32)>) -> !pop.union<st
 // Note: struct type changed due to alignment-based padding.
 kgen.func @union_create_5(%arg0: !kgen.struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>) -> !pop.union<struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>> {
   // CHECK:           %[[VAL_0:.*]] = llvm.mlir.constant(1 : i64) : i64
-  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(f32, array<20 x i8>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(f32, array<2 x i64>, i32)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
   // CHECK:           llvm.intr.lifetime.start %[[VAL_1]] : !llvm.ptr
   // CHECK:           llvm.store %arg0, %[[VAL_1]] : !llvm.struct<(array<2 x i16>, array<4 x i8>, struct<(struct<(i8, i32)>, vector<2xf32>)>)>, !llvm.ptr
-  // CHECK:           %[[VAL_2:.*]] = llvm.load %[[VAL_1]] : !llvm.ptr -> !llvm.struct<(f32, array<20 x i8>)>
+  // CHECK:           %[[VAL_2:.*]] = llvm.load %[[VAL_1]] : !llvm.ptr -> !llvm.struct<(f32, array<2 x i64>, i32)>
   // CHECK:           llvm.intr.lifetime.end %[[VAL_1]] : !llvm.ptr
-  // CHECK:           llvm.return %[[VAL_2]] : !llvm.struct<(f32, array<20 x i8>)>
+  // CHECK:           llvm.return %[[VAL_2]] : !llvm.struct<(f32, array<2 x i64>, i32)>
   %0 = pop.union.wrap %arg0 : !kgen.struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)> as <struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>>
   hlcf.return %0 : !pop.union<struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>>
 }
@@ -131,9 +131,9 @@ kgen.func @union_get_1(%arg0: !pop.union<f64>) -> f64 {
 // CHECK-LABEL: @union_get_2
 kgen.func @union_get_2(%arg0: !pop.union<struct<(i32, i32)>>) -> !kgen.struct<(i32, i32)>{
   // CHECK:           %[[VAL_0:.*]] = llvm.mlir.constant(1 : i64) : i64
-  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(i32, array<4 x i8>)> {alignment = 4 : i64} : (i64) -> !llvm.ptr
+  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(i32, i32)> {alignment = 4 : i64} : (i64) -> !llvm.ptr
   // CHECK:           llvm.intr.lifetime.start %[[VAL_1]] : !llvm.ptr
-  // CHECK:           llvm.store %arg0, %[[VAL_1]] : !llvm.struct<(i32, array<4 x i8>)>, !llvm.ptr
+  // CHECK:           llvm.store %arg0, %[[VAL_1]] : !llvm.struct<(i32, i32)>, !llvm.ptr
   // CHECK:           %[[VAL_2:.*]] = llvm.load %[[VAL_1]] : !llvm.ptr -> !llvm.struct<(i32, i32)>
   // CHECK:           llvm.intr.lifetime.end %[[VAL_1]] : !llvm.ptr
   // CHECK:           llvm.return %[[VAL_2]] : !llvm.struct<(i32, i32)>
@@ -157,9 +157,9 @@ kgen.func @union_get_3(%arg0: !pop.union<struct<(i32, i64, i32)>, array<4, i64>>
 // Union alignment is now max of variant alignments (simd<2, f32> = 8 bytes).
 kgen.func @union_get_4(%arg0: !pop.union<struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>>) -> !kgen.struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)> {
   // CHECK:           %[[VAL_0:.*]] = llvm.mlir.constant(1 : i64) : i64
-  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(f32, array<20 x i8>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(f32, array<2 x i64>, i32)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
   // CHECK:           llvm.intr.lifetime.start %[[VAL_1]] : !llvm.ptr
-  // CHECK:           llvm.store %arg0, %[[VAL_1]] : !llvm.struct<(f32, array<20 x i8>)>, !llvm.ptr
+  // CHECK:           llvm.store %arg0, %[[VAL_1]] : !llvm.struct<(f32, array<2 x i64>, i32)>, !llvm.ptr
   // CHECK:           %[[VAL_2:.*]] = llvm.load %[[VAL_1]] : !llvm.ptr -> !llvm.struct<(array<2 x i16>, array<4 x i8>, struct<(struct<(i8, i32)>, vector<2xf32>)>)>
   // CHECK:           llvm.intr.lifetime.end %[[VAL_1]] : !llvm.ptr
   %0 = pop.union.unwrap %arg0 : <struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>> as !kgen.struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>
@@ -208,8 +208,7 @@ kgen.func @union_constant_0() -> !pop.union<i32> {
 
 // CHECK-LABEL: @union_constant_1
 kgen.func @union_constant_1() -> !pop.union<struct<(i32, i64, i32)>, struct<(f64, f32)>> {
-  // CHECK: %[[VAL_0:.*]] = llvm.mlir.undef : !llvm.array<1 x i64>
-  // CHECK: %[[VAL_1:.*]] = llvm.mlir.undef : !llvm.struct<(f64, array<1 x i64>)>
+  // CHECK: %[[VAL_1:.*]] = llvm.mlir.undef : !llvm.struct<(f64, i64)>
   // CHECK: %[[VAL_2:.*]] = llvm.mlir.constant(32 : i64) : i64
   // CHECK: %[[VAL_3:.*]] = llvm.mlir.constant(0 : i32) : i32
   // CHECK: %[[VAL_4:.*]] = llvm.mlir.constant(0 : i64) : i64
@@ -233,10 +232,9 @@ kgen.func @union_constant_1() -> !pop.union<struct<(i32, i64, i32)>, struct<(f64
   // CHECK: %[[VAL_22:.*]] = llvm.shl %[[VAL_21]], %[[VAL_2]] : i64
   // CHECK: %[[VAL_23:.*]] = llvm.or %[[VAL_19]], %[[VAL_22]] : i64
   // CHECK: %[[VAL_24:.*]] = llvm.bitcast %[[VAL_15]] : i64 to f64
-  // CHECK: %[[VAL_25:.*]] = llvm.insertvalue %[[VAL_24]], %[[VAL_1]][0] : !llvm.struct<(f64, array<1 x i64>)>
-  // CHECK: %[[VAL_26:.*]] = llvm.insertvalue %[[VAL_23]], %[[VAL_0]][0] : !llvm.array<1 x i64>
-  // CHECK: %[[VAL_27:.*]] = llvm.insertvalue %[[VAL_26]], %[[VAL_25]][1] : !llvm.struct<(f64, array<1 x i64>)>
-  // CHECK: llvm.return %[[VAL_27]] : !llvm.struct<(f64, array<1 x i64>)>
+  // CHECK: %[[VAL_25:.*]] = llvm.insertvalue %[[VAL_24]], %[[VAL_1]][0] : !llvm.struct<(f64, i64)>
+  // CHECK: %[[VAL_27:.*]] = llvm.insertvalue %[[VAL_23]], %[[VAL_25]][1] : !llvm.struct<(f64, i64)>
+  // CHECK: llvm.return %[[VAL_27]] : !llvm.struct<(f64, i64)>
   %0 = kgen.param.constant: union<struct<(i32, i64, i32)>, struct<(f64, f32)>> = <{:struct<(i32, i64, i32)> { 1, 2, 3 }}>
   hlcf.return %0 : !pop.union<struct<(i32, i64, i32)>, struct<(f64, f32)>>
 }
@@ -323,11 +321,11 @@ kgen.func @union_unwrap_nonempty_with_empty_sibling(%arg0: !pop.union<struct<(i8
 
 // Regression test for MOCO-3900: representative must be i8, not i1.
 // CHECK-LABEL: @union_wrap_struct_with_trailing_bool
-// CHECK-SAME:  -> !llvm.struct<(i8, array<1 x i8>)>
+// CHECK-SAME:  -> !llvm.struct<(i8, i8)>
 kgen.func @union_wrap_struct_with_trailing_bool(%arg0: !kgen.struct<(i8, i1)>) -> !pop.union<struct<(i8, i1)>> {
   // CHECK:      llvm.store %arg0, %{{.*}} : !llvm.struct<(i8, i1)>, !llvm.ptr
-  // CHECK:      %[[V:.*]] = llvm.load %{{.*}} : !llvm.ptr -> !llvm.struct<(i8, array<1 x i8>)>
-  // CHECK:      llvm.return %[[V]] : !llvm.struct<(i8, array<1 x i8>)>
+  // CHECK:      %[[V:.*]] = llvm.load %{{.*}} : !llvm.ptr -> !llvm.struct<(i8, i8)>
+  // CHECK:      llvm.return %[[V]] : !llvm.struct<(i8, i8)>
   %0 = pop.union.wrap %arg0 : !kgen.struct<(i8, i1)> as <struct<(i8, i1)>>
   hlcf.return %0 : !pop.union<struct<(i8, i1)>>
 }
@@ -344,21 +342,21 @@ kgen.func @union_unwrap_struct_with_trailing_bool(%arg0: !pop.union<struct<(i8, 
 // Same regression, compile-time-constant path. 170 = 0xAA = -86 as i8.
 // CHECK-LABEL: @union_constant_struct_with_trailing_bool
 kgen.func @union_constant_struct_with_trailing_bool() -> !pop.union<struct<(i8, i1)>> {
-  // CHECK-DAG:  %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i8, array<1 x i8>)>
+  // CHECK-DAG:  %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i8, i8)>
   // CHECK-DAG:  %[[BYTE:.*]] = llvm.mlir.constant(-86 : i8) : i8
-  // CHECK:      %[[F0:.*]] = llvm.insertvalue %{{.*}}, %[[UNDEF]][0] : !llvm.struct<(i8, array<1 x i8>)>
-  // CHECK:      %{{.*}} = llvm.insertvalue %{{.*}}, %[[F0]][1] : !llvm.struct<(i8, array<1 x i8>)>
+  // CHECK:      %[[F0:.*]] = llvm.insertvalue %{{.*}}, %[[UNDEF]][0] : !llvm.struct<(i8, i8)>
+  // CHECK:      %{{.*}} = llvm.insertvalue %{{.*}}, %[[F0]][1] : !llvm.struct<(i8, i8)>
   %0 = kgen.param.constant: union<struct<(i8, i1)>> = <{:struct<(i8, i1)> { 170, 1 }}>
   hlcf.return %0 : !pop.union<struct<(i8, i1)>>
 }
 
 // Reversed field order: proves the fix is order-independent.
 // CHECK-LABEL: @union_wrap_struct_with_leading_bool
-// CHECK-SAME:  -> !llvm.struct<(i8, array<1 x i8>)>
+// CHECK-SAME:  -> !llvm.struct<(i8, i8)>
 kgen.func @union_wrap_struct_with_leading_bool(%arg0: !kgen.struct<(i1, i8)>) -> !pop.union<struct<(i1, i8)>> {
   // CHECK:      llvm.store %arg0, %{{.*}} : !llvm.struct<(i1, i8)>, !llvm.ptr
-  // CHECK:      %[[V:.*]] = llvm.load %{{.*}} : !llvm.ptr -> !llvm.struct<(i8, array<1 x i8>)>
-  // CHECK:      llvm.return %[[V]] : !llvm.struct<(i8, array<1 x i8>)>
+  // CHECK:      %[[V:.*]] = llvm.load %{{.*}} : !llvm.ptr -> !llvm.struct<(i8, i8)>
+  // CHECK:      llvm.return %[[V]] : !llvm.struct<(i8, i8)>
   %0 = pop.union.wrap %arg0 : !kgen.struct<(i1, i8)> as <struct<(i1, i8)>>
   hlcf.return %0 : !pop.union<struct<(i1, i8)>>
 }
@@ -374,10 +372,10 @@ kgen.func @union_unwrap_struct_with_leading_bool(%arg0: !pop.union<struct<(i1, i
 
 // CHECK-LABEL: @union_constant_struct_with_leading_bool
 kgen.func @union_constant_struct_with_leading_bool() -> !pop.union<struct<(i1, i8)>> {
-  // CHECK-DAG:  %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i8, array<1 x i8>)>
+  // CHECK-DAG:  %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i8, i8)>
   // CHECK-DAG:  %[[BYTE:.*]] = llvm.mlir.constant(-86 : i8) : i8
-  // CHECK:      llvm.insertvalue %{{.*}}[0] : !llvm.struct<(i8, array<1 x i8>)>
-  // CHECK:      llvm.insertvalue %{{.*}}[1] : !llvm.struct<(i8, array<1 x i8>)>
+  // CHECK:      llvm.insertvalue %{{.*}}[0] : !llvm.struct<(i8, i8)>
+  // CHECK:      llvm.insertvalue %{{.*}}[1] : !llvm.struct<(i8, i8)>
   %0 = kgen.param.constant: union<struct<(i1, i8)>> = <{:struct<(i1, i8)> { 1, 170 }}>
   hlcf.return %0 : !pop.union<struct<(i1, i8)>>
 }

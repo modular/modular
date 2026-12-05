@@ -225,7 +225,7 @@ def main() raises:
         d_send.append(ctx.enqueue_create_buffer[.uint8](MAX_TOK * msg_bytes))
         d_recv.append(ctx.enqueue_create_buffer[.uint8](MAX_RECV * msg_bytes))
         d_recv_count.append(ctx.enqueue_create_buffer[.uint64](N_EXPERTS))
-        ctx.enqueue_memset(d_recv_count[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(d_recv_count[i], UInt64.max_finite)
         c_send.append(ctx.enqueue_create_buffer[.uint8](4096))
         c_recv.append(
             ctx.enqueue_create_buffer[.uint8](
@@ -234,7 +234,7 @@ def main() raises:
         )
         ctx.enqueue_memset(c_recv[i], UInt8(0))
         c_recv_count.append(ctx.enqueue_create_buffer[.uint64](N_EXPERTS))
-        ctx.enqueue_memset(c_recv_count[i], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(c_recv_count[i], UInt64.max_finite)
         counters.append(ctx.enqueue_create_buffer[.int32](counters_size))
         ctx.enqueue_memset(counters[i], Int32(0))
         d_out.append(ctx.enqueue_create_buffer[input_type](MAX_RECV * HIDDEN))
@@ -274,14 +274,14 @@ def main() raises:
         c_recv_ptrs[i] = UInt64(Int(c_recv[i].unsafe_ptr()))
         c_recv_count_ptrs[i] = UInt64(Int(c_recv_count[i].unsafe_ptr()))
     var c_ptrs_layout = row_major[N_RANKS]()
-    var c_send_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin](
+    var c_send_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin](
         ptr=c_send_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout
     )
-    var c_recv_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmutAnyOrigin](
+    var c_recv_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin](
         ptr=c_recv_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout
     )
     var c_recv_count_tt = TileTensor[
-        .uint64, type_of(c_ptrs_layout), ImmutAnyOrigin
+        .uint64, type_of(c_ptrs_layout), ImmAnyOrigin
     ](ptr=c_recv_count_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout)
     var counters_layout = row_major[counters_size]()
     var out_tt_layout = row_major((Idx[MAX_RECV], Idx[HIDDEN]))
@@ -326,20 +326,21 @@ def main() raises:
     ]
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_dispatch_async(
         d: Int, rnd: Int, rows: Int
     ) raises {mut r_tok, mut r_topk, mut d_send, mut counters, imm}:
         var tok_layout = row_major((rows, Idx[HIDDEN]))
         var topk_layout = row_major(rows, Idx[TOP_K])
         ctxs[d].enqueue_function[dispatch_async](
-            TileTensor[input_type, type_of(tok_layout), ImmutAnyOrigin](
+            TileTensor[input_type, type_of(tok_layout), ImmAnyOrigin](
                 ptr=r_tok[d]
                 .unsafe_ptr()
                 .unsafe_offset(rnd * MAX_TOK * HIDDEN)
                 .as_unsafe_any_origin(),
                 layout=tok_layout,
             ),
-            TileTensor[.int32, type_of(topk_layout), ImmutAnyOrigin](
+            TileTensor[.int32, type_of(topk_layout), ImmAnyOrigin](
                 ptr=r_topk[d]
                 .unsafe_ptr()
                 .unsafe_offset(rnd * MAX_TOK * TOP_K)
@@ -359,6 +360,7 @@ def main() raises:
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_dispatch_wait(
         d: Int,
     ) raises {
@@ -400,12 +402,13 @@ def main() raises:
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_combine(
         d: Int, rnd: Int, rows: Int
     ) raises {mut r_w, mut r_out, mut counters, mut d_out, mut src_info, imm}:
         var w_layout = row_major((rows, Idx[TOP_K]))
         var o_layout = row_major((rows, Idx[HIDDEN]))
-        var w_tt = TileTensor[.float32, type_of(w_layout), ImmutAnyOrigin](
+        var w_tt = TileTensor[.float32, type_of(w_layout), ImmAnyOrigin](
             ptr=r_w[d]
             .unsafe_ptr()
             .unsafe_offset(rnd * MAX_TOK * TOP_K)

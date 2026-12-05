@@ -1317,7 +1317,7 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
           if (intAttr.getValue().isZero()) {
             if (!hasContextualType)
               os << "AddressSpace";
-            os << ".GENERIC";
+            os << ".generic";
             return;
           }
         }
@@ -1694,6 +1694,39 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
   else
     ASTType(resultType).print(os, ctx);
   printGeneratorBodyConstraints(os, type.getParamListAttrs(), evaluator, ctx);
+  auto originMetadata = cast<FnOriginMetadataAttr>(fnType.getMetadata());
+  if (!originMetadata.getAccessSets().empty()) {
+    os << " __accesses(";
+    bool first = true;
+    for (OriginAccessSetAttr accessSet : originMetadata.getAccessSets()) {
+      if (accessSet.getAccesses().empty()) {
+        if (!first)
+          os << ", ";
+        first = false;
+        os << "none ";
+        ASTType::printOriginParam(os, accessSet.getRoot(), ctx.shared,
+                                  /*elideOriginOf=*/true);
+        continue;
+      }
+      for (TypedAttr access : accessSet.getAccesses()) {
+        if (!first)
+          os << ", ";
+        first = false;
+        bool isMutable =
+            cast<OriginType>(access.getType()).isMutableKnown(true);
+        os << (isMutable ? "mut " : "imm ");
+        ASTType::printOriginParam(os, OriginMutCastAttr::strip(access),
+                                  ctx.shared, /*elideOriginOf=*/true);
+      }
+    }
+    os << ')';
+  } else if (originMetadata.getNestedOriginAccess() ==
+             NestedOriginAccess::ReadOnly) {
+    os << " __accesses(\"__unsafe_nested_origins_read_only\")";
+  } else if (originMetadata.getNestedOriginAccess() ==
+             NestedOriginAccess::ReadNone) {
+    os << " __accesses(\"__unsafe_nested_origins_read_none\")";
+  }
 }
 
 static bool tryPrintParamClosureSourceName(ASTTypePrinterContext ctx,

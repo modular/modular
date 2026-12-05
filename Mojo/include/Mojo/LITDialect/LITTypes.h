@@ -103,8 +103,8 @@ public:
   }
 
   /// Get the signature metadata.
-  FnMetaOriginDataAttr getFnMetaOriginData() {
-    return cast<FnMetaOriginDataAttr>(
+  FnOriginMetadataAttr getFnOriginMetadata() {
+    return cast<FnOriginMetadataAttr>(
         getBodyFnType().getMetadataAttr().getMetadata());
   }
 
@@ -120,11 +120,6 @@ public:
 
   /// Get the origin set of the capture lifetimes.
   TypedAttr getCaptureOrigins() { return getBodyFnType().getCaptureOrigins(); }
-
-  /// Get whether nested lifetimes are excluded from exclusivity checking.
-  bool getIsNestedOriginsReadOnly() {
-    return getBodyFnType().getIsNestedOriginsReadOnly();
-  }
 
   /// Get whether the function establishes new interior origins.
   bool getDefinesInteriorOrigins() {
@@ -200,6 +195,10 @@ public:
   PogListAttr getParamListAttrs();
 
   FuncType getBody();
+
+  /// Return true if a `!lit.unresolved` type occurs anywhere in this
+  /// signature, including nested positions.
+  bool hasUnresolvedEntry();
 
   /// Reconstruct the generator using a list of named input parameters; these
   /// are prepended to the current signature and references are remapped to

@@ -603,14 +603,14 @@ def test_stable_sort_stress() raises:
 
 
 def test_sort_scalar() raises:
-    var listi32 = random_numbers[.int32](50, max=Int(Int32.MAX))
+    var listi32 = random_numbers[.int32](50, max=Int(Int32.max))
     sort(listi32)
     assert_sorted(listi32)
 
-    # Note: We'd use Float32.MAX_FINITE here, but it doesn't fit in Int
-    # (random_numbers takes Int max). Float32.MAX returns inf, so we use Int.MAX
+    # Note: We'd use Float32.max_finite here, but it doesn't fit in Int
+    # (random_numbers takes Int max). Float32.max returns inf, so we use Int.max
     # which is safe and provides good coverage (9.2e18 >> typical float32 values)
-    var listf32 = random_numbers[.float32](50, max=Int.MAX)
+    var listf32 = random_numbers[.float32](50, max=Int.max)
     sort(listf32)
     assert_sorted(listf32)
 
@@ -620,7 +620,7 @@ def test_ensure_no_copies() raises:
         seed(0)
         var list = List[CopyCounter[UInt64]](capacity=50)
         for _ in range(50):
-            list.append(CopyCounter[UInt64](random_ui64(min=0, max=UInt64.MAX)))
+            list.append(CopyCounter[UInt64](random_ui64(min=0, max=UInt64.max)))
         return list^
 
     def verify_list(list: List[CopyCounter[UInt64]]) raises:

@@ -35,18 +35,18 @@ from builtin_kernels.rowwise_reductions import reduce_argmax, reduce_argmin
 from max.algorithm.backend.cpu.parallelize import _get_num_workers
 from std.testing import TestSuite, assert_equal, assert_true
 from std.utils.coord import Coord
-from std.utils.numerics import nan
+from std.utils.numerics import inf, max_finite, nan, neg_inf
 
 
 def _argmax_index(values: List[Float32]) -> Int:
-    var acc = ArgMax[.float32, 1]()
+    var acc = ArgMax[.float32, W=1]()
     for i in range(len(values)):
         acc.accumulate[.float32, 1](values[i], Int64(i))
     return Int(acc.reduce().acc_indices[0])
 
 
 def _argmin_index(values: List[Float32]) -> Int:
-    var acc = ArgMin[.float32, 1]()
+    var acc = ArgMin[.float32, W=1]()
     for i in range(len(values)):
         acc.accumulate[.float32, 1](values[i], Int64(i))
     return Int(acc.reduce().acc_indices[0])
@@ -125,7 +125,7 @@ def test_argmax_ties_keep_lowest_index() raises:
 def test_argmax_skips_trailing_nan() raises:
     # The NaN arrives after the winner, so it must not displace it. Before the
     # fix the `le` compare took the NaN, and the `eq` in `reduce` then matched
-    # no lane, emitting the `Int64.MAX` identity.
+    # no lane.
     var nan_f32 = nan[.float32]()
     assert_equal(_argmax_index([1.0, 2.0, nan_f32]), 1)
 
@@ -133,6 +133,18 @@ def test_argmax_skips_trailing_nan() raises:
 def test_argmax_all_nan_reports_zero() raises:
     var nan_f32 = nan[.float32]()
     assert_equal(_argmax_index([nan_f32, nan_f32, nan_f32]), 0)
+
+
+def test_argmax_lowest_finite_beats_neg_inf() raises:
+    # The identity is `-inf`, not the lowest finite value, so a lowest finite
+    # value still wins over a leading `-inf`.
+    var lowest = -max_finite[.float32]()
+    assert_equal(_argmax_index([neg_inf[.float32](), lowest]), 1)
+
+
+def test_argmax_all_neg_inf_reports_zero() raises:
+    var ninf = neg_inf[.float32]()
+    assert_equal(_argmax_index([ninf, ninf, ninf]), 0)
 
 
 def test_argmin_plain() raises:
@@ -147,6 +159,16 @@ def test_argmin_skips_trailing_nan() raises:
 def test_argmin_all_nan_reports_zero() raises:
     var nan_f32 = nan[.float32]()
     assert_equal(_argmin_index([nan_f32, nan_f32, nan_f32]), 0)
+
+
+def test_argmin_highest_finite_beats_inf() raises:
+    var highest = max_finite[.float32]()
+    assert_equal(_argmin_index([inf[.float32](), highest]), 1)
+
+
+def test_argmin_all_inf_reports_zero() raises:
+    var pinf = inf[.float32]()
+    assert_equal(_argmin_index([pinf, pinf, pinf]), 0)
 
 
 def test_argmax_splitk_winner_in_non_first_split() raises:

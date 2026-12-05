@@ -10,19 +10,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Constructs Inkling's registered MTP depths."""
+"""Constructs Inkling's registered MTP depths on ModuleV3."""
 
 from max.pipelines.lib.registration_draft import DraftRegistration
+from max.tensor import default_dtype
 
 from ..inkling.mtp import InklingMultiTokenPredictor
-from .model_config import MTPInklingDraftArchConfig, configure_mtp_draft
+from .model_config import (
+    MTPInklingDraftArchConfig,
+    configure_mtp_draft,
+)
 
 
 class InklingMTPDraft(InklingMultiTokenPredictor):
     """Builds the checkpoint's selected depths from their finalized config."""
 
     def __init__(self, config: MTPInklingDraftArchConfig) -> None:
-        super().__init__(config, config.num_draft_depths, config.kv_params)
+        with default_dtype(config.dtype):
+            super().__init__(config, config.num_draft_depths, config.kv_params)
 
 
 mtp_draft_registration = DraftRegistration[

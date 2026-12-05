@@ -25,8 +25,8 @@ from std.sys import size_of
 comptime _STAGING_BYTE_CAP = 32 * 1024 * 1024
 
 comptime _DynamicLayout[rank: Int] = TileLayout[
-    shape_types=DynamicCoord[.int64, rank].element_types,
-    stride_types=DynamicCoord[.int64, rank].element_types,
+    shape_types=DynamicCoord[.int64, rank].Ts,
+    stride_types=DynamicCoord[.int64, rank].Ts,
 ]
 
 comptime ShardStackInput[dtype: DType, rank: Int] = TileTensor[

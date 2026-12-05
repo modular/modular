@@ -11,10 +11,24 @@ max.pipelines.lib.arch_lookup
 
 .. currentmodule:: max.pipelines.lib.arch_lookup
 
+Classes
+-------
+
 .. autosummary::
    :nosignatures:
    :toctree: generated
    :template: autosummary/class.rst
 
+   ArchitectureTaskMismatch
    PipelineModelType
    SupportedArchitecture
+
+Lookups
+-------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   find_architecture_task

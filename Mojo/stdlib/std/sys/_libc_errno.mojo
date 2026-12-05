@@ -75,8 +75,8 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
             var err = get_errno()
             if err == ErrNo.ENOENT:
                 # Handle missing path, clear errno, and continue
-                set_errno(ErrNo.SUCCESS)
-            elif err != ErrNo.SUCCESS:
+                set_errno(ErrNo.success)
+            elif err != ErrNo.success:
                 # Else abort on error
                 abort("unexpected errno")
         ```
@@ -85,9 +85,15 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
     var value: c_int
     """The numeric error code value."""
 
-    # fmt: off
-    comptime SUCCESS        = Self(0)
+    comptime success = Self(0)
     """Success."""
+
+    @doc_hidden
+    @deprecated(use=success)
+    comptime SUCCESS = Self.success
+    """Alias for `success`."""
+
+    # fmt: off
     comptime EPERM          = Self(1)
     """Operation not permitted."""
     comptime ENOENT         = Self(2)
@@ -404,7 +410,7 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
             value: The numeric error code.
         """
         assert (
-            0 <= value <= Int(c_int.MAX)
+            0 <= value <= Int(c_int.max)
         ), "constructed ErrNo from an `Int` out of range of `c_int`"
         self.value = c_int(value)
 
@@ -416,7 +422,7 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
         """
 
         comptime if CompilationTarget.is_macos():
-            assert self != ErrNo.SUCCESS, "macos can't stringify ErrNo.SUCCESS"
+            assert self != ErrNo.success, "macos can't stringify ErrNo.success"
         var ptr = external_call[
             "strerror", Pointer[c_char, ImmUntrackedOrigin]
         ](self.value)

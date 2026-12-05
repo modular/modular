@@ -140,7 +140,7 @@ struct sockaddr_in6(ImplicitlyCopyable, SockaddrIn6, Writable):
         return self.sin6_scope_id
 
 
-comptime _SUN_PATH_LEN = 104
+comptime _sun_path_len = 104
 
 
 @fieldwise_init
@@ -151,7 +151,7 @@ struct sockaddr_un(Copyable, Writable):
     """The total length of the address."""
     var sun_family: sa_family_t
     """The address family (`AF_UNIX`)."""
-    var sun_path: Array[c_char, _SUN_PATH_LEN]
+    var sun_path: Array[c_char, _sun_path_len]
     """The filesystem path, NUL-terminated unless it fills the array."""
 
 

@@ -28,7 +28,6 @@ from std.ffi import (
 
 from std.memory import (
     ImmPointer,
-    MutOpaquePointer,
     MutPointer,
     OpaquePointer,
     Pointer,
@@ -39,10 +38,12 @@ from .status import (
     STATUS_SUCCESS,
     STATUS_UNKNOWN_ERROR,
     STATUS_UNKNOWN_PROPERTY_NAME,
+    STATUS_UNKNOWN_SYMBOL,
     HALError,
 )
 
 from .plugins import *
+from .plugin_spec import DriverPluginEntry
 
 
 @fieldwise_init
@@ -57,36 +58,26 @@ struct RawDriver(Movable):
     var _driver_handle: DriverHandle
 
     @staticmethod
-    def load(plugin_spec: String) raises HALError -> Self:
-        """Load a plugin from a spec string of the form 'name@/path/to/lib.so'.
+    def load(entry: DriverPluginEntry) raises HALError -> Self:
+        """Load a plugin and create its driver.
 
-        If no '@' is present, the entire string is used as both name and path.
+        A bare path's name is its path. A failure keeps the status the plugin
+        or the loader reported.
         """
-        var name: String
-        var so_path: String
-        var parts = plugin_spec.split("@", maxsplit=1)
-        if len(parts) == 2:
-            name = String(parts[0])
-            so_path = String(parts[1])
-        else:
-            name = plugin_spec
-            so_path = plugin_spec
-
-        var raw: RawPlugin
-        var driver_handle: DriverHandle
+        var lib: OwnedDLHandle
         try:
-            var lib = OwnedDLHandle(so_path, RTLD.NOW)
-            raw = RawPlugin(lib^, so_path)
-            raw.name = name
-            raw.so_path = so_path
-
-            driver_handle = raw._create_init_driver()
+            lib = OwnedDLHandle(entry.path, RTLD.NOW)
         except e:
             raise HALError(
                 STATUS_UNKNOWN_ERROR,
-                message=String(t"failed to load plugin '{so_path}': {e}"),
+                message=String(t"failed to open plugin '{entry.path}': {e}"),
             )
-
+        var raw = RawPlugin(
+            lib^,
+            name=entry.name if entry.name else entry.path,
+            so_path=entry.path,
+        )
+        var driver_handle = raw._create_init_driver()
         return RawDriver(raw^, driver_handle)
 
     def __deinit__(deinit self):
@@ -184,8 +175,19 @@ struct RawDriver(Movable):
                 message=String(t"failed to destroy context: {err.message}"),
             )
 
+    def _current_context(self) raises HALError -> RawPluginCurrentContext:
+        if case .some(group) = self._raw.current_context:
+            return group
+        raise HALError(
+            STATUS_UNKNOWN_SYMBOL,
+            message=String(
+                t"plugin {self._raw.name} does not export the current_context"
+                t" group"
+            ),
+        )
+
     def set_context_current(self, context: ContextHandle) raises HALError:
-        var status = self._raw.base.context_set_current.get()(context)
+        var status = self._current_context().context_set_current.get()(context)
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
             raise HALError(
@@ -197,8 +199,10 @@ struct RawDriver(Movable):
         self, context: ContextHandle
     ) raises HALError -> Int:
         var driver_context = MaybeUninit[Int]()
-        var status = self._raw.base.context_get_current_driver_context.get()(
-            context, OutParam[Int](to=driver_context)
+        var status = (
+            self._current_context().context_get_current_driver_context.get()(
+                context, OutParam[Int](to=driver_context)
+            )
         )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
@@ -213,8 +217,10 @@ struct RawDriver(Movable):
     def set_current_driver_context(
         self, context: ContextHandle, driver_context: Int
     ) raises HALError:
-        var status = self._raw.base.context_set_current_driver_context.get()(
-            context, driver_context
+        var status = (
+            self._current_context().context_set_current_driver_context.get()(
+                context, driver_context
+            )
         )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
@@ -699,6 +705,16 @@ struct RawDriver(Movable):
                 message=String(t"failed to fill memory: {err.message}"),
             )
 
+    def _host_func(self) raises HALError -> RawPluginHostFunc:
+        if case .some(group) = self._raw.host_func:
+            return group
+        raise HALError(
+            STATUS_UNKNOWN_SYMBOL,
+            message=String(
+                t"plugin {self._raw.name} does not export the host_func group"
+            ),
+        )
+
     def queue_launch_host_func[
         origin: MutOrigin
     ](
@@ -709,7 +725,7 @@ struct RawDriver(Movable):
     ) raises HALError:
         """Enqueues a host function callback on the queue (e.g.
         cuLaunchHostFunc)."""
-        var status = self._raw.base.queue_launch_host_func.get()(
+        var status = self._host_func().queue_launch_host_func.get()(
             queue, func, user_data
         )
         if status != STATUS_SUCCESS:
@@ -866,118 +882,32 @@ struct RawDriver(Movable):
                 ),
             )
 
-    def function_occupancy_max_active_blocks(
-        self,
-        context: ContextHandle,
-        func: FunctionHandle,
-        block_size: Int32,
-        dynamic_shared_memory_bytes: UInt64,
-    ) raises HALError -> Int32:
-        var num_blocks = MaybeUninit[Int32]()
-        var status = self._raw.base.function_occupancy_max_active_blocks.get()(
+    def get_optional_function_property[
+        name: StringLiteral, T: TrivialRegisterPassable
+    ](
+        self, context: ContextHandle, function: FunctionHandle
+    ) raises HALError -> OptionalReg[T]:
+        """Queries a property of a loaded function, returning None when the
+        plugin does not expose it (`UNKNOWN_PROPERTY_NAME`). Any other failure
+        raises."""
+        var value = MaybeUninit[T]()
+        var status = self._raw.base.function_property.get()(
             context,
-            func,
-            block_size,
-            dynamic_shared_memory_bytes,
-            OutParam[Int32](to=num_blocks),
+            function,
+            name.as_c_string_span(),
+            OutParam[T](to=value).unsafe_bitcast[NoneType](),
         )
+        if status == STATUS_UNKNOWN_PROPERTY_NAME:
+            return OptionalReg[T]()
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
             raise HALError(
                 err.status,
                 message=String(
-                    t"failed to query function occupancy: {err.message}"
+                    t"failed to get function property '{name}': {err.message}"
                 ),
             )
-        return num_blocks.unsafe_assume_init()
-
-    def tensor_map_encode_tiled(
-        self,
-        context: ContextHandle,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        box_dim: Pointer[mut=False, UInt32, _],
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes a tiled TMA descriptor into `tensor_map` (128 host bytes)."""
-        var status = self._raw.base.tensor_map_encode_tiled.get()(
-            context,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            box_dim,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
-        if status != STATUS_SUCCESS:
-            var err = self.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(
-                    t"failed to encode tiled tensor map: {err.message}"
-                ),
-            )
-
-    def tensor_map_encode_im2col(
-        self,
-        context: ContextHandle,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        pixel_box_lower_corner: Pointer[mut=False, Int32, _],
-        pixel_box_upper_corner: Pointer[mut=False, Int32, _],
-        channels_per_pixel: Int32,
-        pixels_per_column: Int32,
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes an im2col TMA descriptor into `tensor_map`."""
-        var status = self._raw.base.tensor_map_encode_im2col.get()(
-            context,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            pixel_box_lower_corner,
-            pixel_box_upper_corner,
-            channels_per_pixel,
-            pixels_per_column,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
-        if status != STATUS_SUCCESS:
-            var err = self.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(
-                    t"failed to encode im2col tensor map: {err.message}"
-                ),
-            )
+        return OptionalReg[T](value.unsafe_assume_init())
 
     def unload_function(
         self,
@@ -1073,30 +1003,4 @@ struct RawDriver(Movable):
 
     def get_status_message(self, status: Int64) raises HALError -> HALError:
         """Retrieve the human-readable message associated with a status code."""
-        var buf = List[Int8](length=1024, fill=0)
-        var ret = self._raw.base.status_message.get()(
-            self._driver_handle,
-            status,
-            MutPointer(to=buf.unsafe_ptr()[]),
-            Int64(len(buf)),
-        )
-
-        if ret == STATUS_SUCCESS:
-            try:
-                return HALError(
-                    status,
-                    message=CStringSpan(
-                        unsafe_from_ptr=Pointer(to=buf[0]).unsafe_bitcast[
-                            c_char
-                        ]()
-                    ),
-                )
-            except:
-                return HALError(
-                    status, message="(failed to decode status message)"
-                )
-        else:
-            return HALError(
-                status,
-                message="(problem retrieving status message)",
-            )
+        return self._raw.status_message(self._driver_handle, status)

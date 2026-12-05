@@ -18,10 +18,10 @@ description: >
     bsearch, errno
   Probes: ~/here/studio-claude/share-data/ (FINDINGS.md, inject/)
   Tests: Mojo/docs/site/code/manual/interop/passing-data-to-c/tests.mojo */}
-{/* Compiler verified: 2026-11-17, repo build at b8bcc16b3cc (bazel tests
-    on macOS ARM64, Linux x86-64, and Linux ARM64). */}
-{/* Last updated: 2026-11-17 (Check your declarations absorbs the
-    signature rule from libraries.mdx) */}
+{/* Compiler verified: 2026-11-30, repo build at f07606080eb (bazel tests
+    on macOS ARM64; Linux last checked 2026-11-17 at b8bcc16b3cc). */}
+{/* Last updated: 2026-11-30 (DOCS-3083: guard replaces if-not and
+    if-case early exits) */}
 
 These examples call functions from the C standard library, so they run without
 any extra build steps. A function in your own library follows the same rules.
@@ -114,7 +114,7 @@ def main() raises:
     var file = external_call["fopen", FILE](
         "/etc/hosts".as_c_string_span(), "r".as_c_string_span()
     )
-    if not file:
+    guard file else:
         return
     var line = Array[c_char, 256](fill=0)
     # char *fgets(char *buf, int size, FILE *stream);
@@ -154,12 +154,13 @@ def main():
     var block = external_call[
         "malloc", Optional[Pointer[UInt8, MutUntrackedOrigin]]
     ](c_size_t(SIZE))
-    if case .Some(ptr) = block:
-        var bytes = Span(unsafe_ptr=ptr, length=SIZE)
-        bytes[0] = 42
-        print(bytes[0])  # 42
-        # void free(void *ptr);
-        external_call["free", NoneType](ptr)
+    guard case .some(ptr) = block else:
+        return
+    var bytes = Span(unsafe_ptr=ptr, length=SIZE)
+    bytes[0] = 42
+    print(bytes[0])  # 42
+    # void free(void *ptr);
+    external_call["free", NoneType](ptr)
 ```
 
 Mojo doesn't free this memory. Free it once with `free()`, unless you hand
@@ -185,9 +186,9 @@ struct CBuffer:
         var block = external_call[
             "malloc", Optional[Pointer[UInt8, MutUntrackedOrigin]]
         ](c_size_t(size))
-        if not block:
+        guard case .some(ptr) = block else:
             raise Error("malloc failed")
-        self.ptr = block.value()
+        self.ptr = ptr
         self.size = size
 
     def __enter__(self) -> Span[UInt8, MutUntrackedOrigin]:

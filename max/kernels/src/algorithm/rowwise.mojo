@@ -154,7 +154,7 @@ def reduce[
         ctx: The dispatch bundle.
         tile_fn: Per-tile callback; closes over input/output closures.
     """
-    comptime AxisT = type_of(row_coords).element_types[params.axis]
+    comptime AxisT = type_of(row_coords).Ts[params.axis]
     comptime assert not AxisT.is_static_value and AxisT.DTYPE == DType.int, (
         "the reduce axis of `row_coords` must be a dynamic `Int`; convert the"
         " row's coords with `make_dynamic[DType.int]()` first"
@@ -203,7 +203,7 @@ def reduce[
         tile_fn: Per-tile callback; closes over input closures and
             folds each tile into `state`.
     """
-    comptime AxisT = type_of(row_coords).element_types[params.axis]
+    comptime AxisT = type_of(row_coords).Ts[params.axis]
     comptime assert not AxisT.is_static_value and AxisT.DTYPE == DType.int, (
         "the reduce axis of `row_coords` must be a dynamic `Int`; convert the"
         " row's coords with `make_dynamic[DType.int]()` first"
@@ -444,7 +444,7 @@ def strided_load[
 #
 # - `num_phases > 1`: normalize-shaped — output keeps the input shape,
 #   per-element emission along the axis (e.g. `softmax`, `layer_norm`,
-#   `rms_norm`, `rms_norm_rope`). Body writes
+#   `rms_norm`). Body writes
 #   via `rowwise.elementwise` inside `rowwise.reduce` over the row. The
 #   reduce-shaped single-launch split-K (partials-buffer join) does not
 #   apply here — its last-block-only emission can't produce per-element
@@ -456,11 +456,11 @@ def strided_load[
 # `num_phases` is the number of plain (uncached) `row.reduce` calls plus one:
 # the 8 pure reductions plus `row_mean_of_squares` pass `1` (the reduce's own
 # result IS the final output — no separate normalize phase); `rms_norm` /
-# `layer_norm` / `rms_norm_rope` / `layer_norm_rope_ragged` pass `2`, and so
+# `layer_norm` / `layer_norm_rope_ragged` pass `2`, and so
 # does the generated rms_norm_fused_residual_add (its second reduce reads a
 # cache);
-# `softmax` / `log_softmax` / `rms_norm_fused_quantize_dynamic_scaled_fp8`
-# pass `3` (two plain reduces, then the per-element write). Cached reduces,
+# `softmax` / `log_softmax` pass `3` (two plain reduces, then the
+# per-element write). Cached reduces,
 # `cache`, and `emit` aren't phase-aware, so a body using them must leave
 # `dtype_size = 0` (asserted). Asserted `> 0`; a reduce-shaped body's
 # `num_phases == 1` never reaches the phase-aware split-K branch (that branch
@@ -671,7 +671,8 @@ def launch[
             `row.reduce` phases before a final per-element write).
             Asserted `> 0`.
         computationally_expensive: GPU author hint — flips the block tier's
-            SIMD-full threshold for compute-heavy bodies. CPU ignores.
+            SIMD-full threshold for compute-heavy bodies, and lowers a
+            reduce-shaped body's warp-tier chunk cap. CPU ignores.
         dtype_size: Normalize-shaped (`num_phases > 1`) only. Byte size
             of the body's primary dtype (`size_of[dtype]()`), used by the
             GPU phase-aware split-K byte gate; any value `> 0` also opts
@@ -981,7 +982,7 @@ struct RowCache[
                 Int(warp_id()) * Self.cols
             ) if Self.params._tier == ReduceTier.Warp else 0
             var sh = MutPointer[
-                Scalar[Self.T], MutUntrackedOrigin, address_space=.SHARED
+                Scalar[Self.T], MutUntrackedOrigin, address_space=.shared
             ](unsafe_from_address=self._shmem_addr)
             return sh.unsafe_load[width=w, alignment=al](
                 warp_off + Int(coord[Self.axis])
@@ -1203,7 +1204,7 @@ struct Row[
         """Runs one reduction phase: folds `contribute(tile, idx)` into
         `M` across the row, cross-thread-joins, and returns the joined
         state. The body reads `M`'s result fields (e.g. `ReduceSum.acc[0]`,
-        `Welford.mean[0]`, `ArgMin.best_idx`).
+        `Welford.mean[0]`, `ArgMin.acc_indices[0]`).
 
         `contribute` is a value closure (its copy-captured state rides the
         value); the tier loop's `reduce_tile` captures it directly.
@@ -1610,7 +1611,7 @@ struct Row[
                     Scalar[T],
                     name=_STAGED_SHMEM_NAME,
                     alignment=align_of[SIMD[T, Self._W]](),
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ]()
                 var warp_off = (
                     Int(warp_id()) * Self._cols

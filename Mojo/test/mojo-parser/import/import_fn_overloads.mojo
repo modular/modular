@@ -15,7 +15,7 @@
 # resolves from a single origin: the package __init__.mojo re-exports
 # module1's `foo`, and module2's same-named `foo` is reachable only via
 # qualified access or its own import - importing both under one name is
-# deprecated (see decls/conflicting_imports_errors.mojo).
+# deprecated (see decls/conflicting_imports_diags.mojo).
 
 # RUN: %parse-mojo-isolated -split-input-file -I%S/inputs -verify-diagnostics %s
 
@@ -34,6 +34,10 @@ import fn_overload_package.module2
 def main():
     _ = fn_overload_package.module1.foo(42)      # ok
     _ = fn_overload_package.module2.foo("hello") # ok
+    # expected-error @+1 {{invalid call to 'foo': value passed to 'x' cannot be converted from 'StringLiteral["hello"]' to 'Int'}}
+    _ = fn_overload_package.module1.foo("hello")
+    # expected-error @+1 {{invalid call to 'foo': value passed to 'x' cannot be converted from 'IntLiteral[42]' to 'String'}}
+    _ = fn_overload_package.module2.foo(42)
 
 # // -----
 

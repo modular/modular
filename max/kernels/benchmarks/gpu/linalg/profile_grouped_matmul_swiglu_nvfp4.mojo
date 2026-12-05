@@ -450,7 +450,7 @@ def main() raises:
         var c_swiglu_scales_ptr = rebind[
             MutPointer[Scalar[NVFP4_SF_DTYPE], MutAnyOrigin]
         ](s_tt.ptr)
-        var c_input_scales_ptr = rebind[ImmPointer[Float32, ImmutAnyOrigin]](
+        var c_input_scales_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](
             input_scales_tt.ptr
         )
         var swiglu_out = RealSwiGLUOutput[
@@ -471,6 +471,7 @@ def main() raises:
         )
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def kernel_launch(
             ctx: DeviceContext[], iteration: Int
         ) raises {
@@ -556,7 +557,7 @@ def main() raises:
                             ctx,
                             swiglu_out,
                             a_row_scales=RealRowScales(
-                                rebind[ImmPointer[BFloat16, ImmutAnyOrigin]](
+                                rebind[ImmPointer[BFloat16, ImmAnyOrigin]](
                                     row_scales_dev.unsafe_ptr()
                                 )
                             ),
@@ -653,7 +654,7 @@ def main() raises:
                         M,
                         ctx,
                         a_row_scales=RealRowScales(
-                            rebind[ImmPointer[BFloat16, ImmutAnyOrigin]](
+                            rebind[ImmPointer[BFloat16, ImmAnyOrigin]](
                                 row_scales_dev.unsafe_ptr()
                             )
                         ),

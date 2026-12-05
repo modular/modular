@@ -11,6 +11,25 @@ developer workflow—for an API programming guide using the MAX Python API, see
 the
 [custom model architectures tutorial](https://max.modular.com/develop/serve-custom-model-architectures/).
 
+## Choose where the architecture ships
+
+An architecture ships in one of two places:
+
+- **Built in**: the model serves from every MAX installation, and its package
+  lives under `max/python/max/pipelines/architectures/`. The steps below
+  register a built-in architecture.
+- **Community**: the model serves from installs that add the `max[contrib]`
+  extra. The family lives under
+  `max/contrib/python/max_contrib/architectures/`. Qwen3 and Gemma 3 text
+  generation ship this way. A config or layer that built-in architectures also
+  read lives in a neutral built-in package, such as
+  `architectures/gemma_common/`, which both trees import.
+
+[Contribute a model to MAX
+Contrib](https://max.modular.com/develop/contrib-models/) covers the community
+layout, the neutral packages that built-in consumers import, registration, and
+what MAX 27.1 requires of an architecture.
+
 ## 1. Set up your development environment
 
 See the [MAX framework developer guide](/max/docs/development.md) to
@@ -288,8 +307,10 @@ the [`max/pipelines/architectures/`](/max/python/max/pipelines/architectures/)
 directory, such as:
 
   - **LLaMA family**: `llama3/` - Popular open-source language models.
-  - **Gemma family**: `gemma3/` - Google's Gemma models.
-  - **Qwen family**: `qwen3/` - Alibaba's Qwen models.
+  - **Gemma family**: `gemma4/`, with the shared Gemma 3 pieces in
+    `gemma_common/` - Google's Gemma models.
+  - **Qwen family**: `qwen3_5/`, with the shared Qwen3 config and layers in
+    `qwen3_common/` - Alibaba's Qwen models.
 
   Each subdirectory represents a different model family with its own
   implementation that you can study and adapt for your custom architecture.

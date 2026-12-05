@@ -75,14 +75,14 @@ def mha_operand_tma_copy_kernel[
     # TMA load/store share the same opaque swizzled byte region; no scalar
     # indexing of the shared storage is needed between the transfers.
     var smem_tile = stack_allocation[
-        dtype=kv_t.dtype, address_space=.SHARED, alignment=128
+        dtype=kv_t.dtype, address_space=.shared, alignment=128
     ](row_major[smem_layout.size()]())
 
     # Initialize barrier
     ref mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()[0]
 
@@ -95,7 +95,7 @@ def mha_operand_tma_copy_kernel[
     # Calculate col coordinates
     # Declare row coordinates
 
-    comptime tile_m = Int(tile_shape.element_types[0].static_value)
+    comptime tile_m = Int(tile_shape.Ts[0].static_value)
     comptime elements = _idx_product[tile_shape]()
     comptime swizzle_granularity = swizzle_mode.bytes() // size_of[kv_t.dtype]()
     # Loop over columns to copy full head size
@@ -240,7 +240,7 @@ def test_continuous_kv_cache[
     print(msg)
 
     comptime Collection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
 
     # Initialize cache blocks
@@ -444,8 +444,8 @@ def test_paged_kv_cache[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 

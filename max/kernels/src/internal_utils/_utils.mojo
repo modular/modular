@@ -35,7 +35,7 @@ from max.gpu.host import (
     GridBlockLaunchConfig,
 )
 from std.random import Random
-from std.utils import IndexList
+from std.utils.coord import Coord, DynamicCoord
 
 
 struct InitializationType(
@@ -82,10 +82,6 @@ struct InitializationType(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "InitializationType"
 
     def __init__(out self, value: Int):
         self._value = Int64(value)
@@ -221,13 +217,13 @@ def get_defined_shape[name: StaticString, default: StaticString]() -> List[Int]:
     return materialize[shape]()
 
 
-def int_list_to_tuple[x: List[Int]]() -> IndexList[len(x)]:
-    var t = IndexList[len(x)]()
+def int_list_to_tuple[x: List[Int]]() -> DynamicCoord[DType.int, len(x)]:
+    var t = Array[Int, len(x)](fill=0)
 
     comptime for i in range(len(x)):
         comptime xi = x[i]
         t[i] = xi
-    return t
+    return Coord(t)
 
 
 def _get_arg(handle: String) -> Optional[String]:
@@ -254,14 +250,14 @@ def _get_arg(handle: String) -> Optional[String]:
 
 def arg_parse(handle: String, default: Int) raises -> Int:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return Int(val)
     return default
 
 
 def arg_parse(handle: String, default: Bool) raises -> Bool:
     var val = _get_arg(handle)
-    if case .Some(value) = val:
+    if case .some(value) = val:
         match value:
             case "True":
                 return True
@@ -274,14 +270,14 @@ def arg_parse(handle: String, default: Bool) raises -> Bool:
 
 def arg_parse(handle: String, default: String) raises -> String:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return val
     return default
 
 
 def arg_parse(handle: String, default: Float64) raises -> Float64:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return atof(val)
     return default
 
@@ -402,6 +398,7 @@ def init_vector_gpu[
     var tid = global_idx.x
     var stride = grid_dim.x * block_dim.x
 
+    @__allow_legacy_any_origin_fields
     def apply(values: SIMD[dtype, 4]) {mut tid, imm}:
         comptime for i in range(4):
             # Every store is guarded, not just the last: the launch rounds the
@@ -427,7 +424,7 @@ def init_vector_gpu[
                 values = SIMD[dtype, 4](rng.step_uniform())
 
             elif dtype.is_unsigned():
-                values = (rng.step() & Scalar[dtype].MAX.cast[.uint32]()).cast[
+                values = (rng.step() & Scalar[dtype].max.cast[.uint32]()).cast[
                     dtype
                 ]()
             else:
@@ -483,6 +480,7 @@ def _init_block_scaled_scales_gpu[
     var tid = global_idx.x
     var stride = grid_dim.x * block_dim.x
 
+    @__allow_legacy_any_origin_fields
     def apply(values: SIMD[dtype, 4]) {mut tid, imm}:
         comptime for i in range(4):
             # Same short-buffer guard as `init_vector_gpu`: the last store's

@@ -12,16 +12,25 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.ffi import c_int
-from std.io import IOError, IOErrorKind
+from std.io import IOError
 from std.sys._libc import FcntlCommands, FcntlFDFlags, fcntl
-from std.testing import TestSuite, assert_equal, assert_not_equal, assert_true
+from std.testing import (
+    TestSuite,
+    assert_equal,
+    assert_not_equal,
+    assert_raises,
+    assert_true,
+)
 
 from std.net._socket import Socket
-from std.net.addr import SocketAddr, SocketAddrV4
+from std.net.addr import SocketAddr, SocketAddrV4, SocketAddrV6
 from std.net._sys.unix import (
     AF_INET,
     AF_UNIX,
+    F_GETFL,
+    F_SETFL,
     MSG_PEEK,
+    O_NONBLOCK,
     SOCK_DGRAM,
     SOCK_STREAM,
     SOL_SOCKET,
@@ -98,14 +107,106 @@ def test_recv_peek() raises:
     with_connected_pair(body)
 
 
+def bound_datagram_socket() raises -> AutoClose:
+    var sock = AutoClose(Socket(domain=AF_INET, type=SOCK_DGRAM))
+    sock.socket.bind(.v4(SocketAddrV4(.localhost, 0)))
+    return sock^
+
+
+def recv_from_string(
+    sock: Socket, flags: c_int = 0, *, capacity: Int = 16
+) raises IOError -> Tuple[String, SocketAddr]:
+    var buffer = List[Byte](length=capacity, fill=0)
+    var count, addr = sock.recv_from(buffer, flags=flags)
+    return (String(from_utf8_lossy=buffer[:count]), addr)
+
+
+def test_send_to_and_recv_from() raises:
+    var sender = bound_datagram_socket()
+    var receiver = bound_datagram_socket()
+    var sent = sender.socket.send_to(
+        "ping".as_bytes(), receiver.socket.local_addr()
+    )
+    var message, addr = recv_from_string(receiver.socket)
+    assert_equal(sent, 4)
+    assert_equal(message, "ping")
+    assert_equal(addr, sender.socket.local_addr())
+
+
+def receiver_with_ping_pong() raises -> AutoClose:
+    """Returns a socket with the datagrams "ping" and then "pong" waiting."""
+    var sender = bound_datagram_socket()
+    var receiver = bound_datagram_socket()
+    var addr = receiver.socket.local_addr()
+    _ = sender.socket.send_to("ping".as_bytes(), addr)
+    _ = sender.socket.send_to("pong".as_bytes(), addr)
+    return receiver^
+
+
+def test_recv_from_peek() raises:
+    var receiver = receiver_with_ping_pong()
+    assert_equal(recv_from_string(receiver.socket, MSG_PEEK)[0], "ping")
+    assert_equal(recv_from_string(receiver.socket)[0], "ping")
+
+
+def test_recv_from_drops_the_rest_of_a_long_datagram() raises:
+    var receiver = receiver_with_ping_pong()
+    assert_equal(recv_from_string(receiver.socket, capacity=2)[0], "pi")
+    assert_equal(recv_from_string(receiver.socket)[0], "pong")
+
+
+def test_send_to_wrong_version_raises() raises:
+    var sock = bound_datagram_socket()
+    # The error's kind varies by OS.
+    with assert_raises():
+        _ = sock.socket.send_to(
+            "ping".as_bytes(), .v6(SocketAddrV6(.localhost, 9))
+        )
+
+
+def start_connect(sock: Socket, addr: SocketAddr) raises:
+    """Starts connecting `sock` to `addr` without waiting for the connection,
+    which leaves it as a `connect` that a signal interrupts does."""
+    var flags = fcntl(sock.unsafe_fd(), F_GETFL)
+    assert_not_equal(flags, -1)
+    assert_not_equal(fcntl(sock.unsafe_fd(), F_SETFL, flags | O_NONBLOCK), -1)
+    # The connect fails with `EINPROGRESS` while the connection is set up.
+    with assert_raises[IOError]():
+        sock.connect(addr)
+
+
+def test_finish_connect() raises:
+    var listener = AutoClose(Socket(domain=AF_INET, type=SOCK_STREAM))
+    listener.socket.bind(.v4(SocketAddrV4(.localhost, 0)))
+    listener.socket.listen(backlog=1)
+    var addr = listener.socket.local_addr()
+    var client = AutoClose(Socket(domain=AF_INET, type=SOCK_STREAM))
+    start_connect(client.socket, addr)
+    client.socket.finish_connect(addr)
+    assert_equal(client.socket.peer_addr(), addr)
+    _ = listener^
+
+
+def test_finish_connect_raises_the_connect_error() raises:
+    var closed = AutoClose(Socket(domain=AF_INET, type=SOCK_STREAM))
+    closed.socket.bind(.v4(SocketAddrV4(.localhost, 0)))
+    # The socket is closed right after `local_addr()`, its last use, which
+    # leaves a port that nothing listens on.
+    var addr = closed.socket.local_addr()
+    var client = AutoClose(Socket(domain=AF_INET, type=SOCK_STREAM))
+    start_connect(client.socket, addr)
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .connection_refused
+    ):
+        client.socket.finish_connect(addr)
+
+
 def test_non_ip_address_raises() raises:
     var sock = AutoClose(Socket(domain=AF_UNIX, type=SOCK_STREAM))
-    var kind = IOErrorKind.uncategorized
-    try:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .invalid_input
+    ):
         _ = sock.socket.local_addr()
-    except e:
-        kind = e.kind()
-    assert_equal(kind, .invalid_input)
 
 
 def test_option_round_trip() raises:

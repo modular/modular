@@ -124,7 +124,7 @@ def _clock32() -> UInt32:
 def _slot_ptr() -> SharedMemPointer[UInt64]:
     var base = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="mha_dynamic_shared_memory",
     ]()
@@ -280,7 +280,7 @@ def _cta_rec_ptr() -> SharedMemPointer[UInt64]:
     # wait for it, which inflates exactly the phases being measured.
     var base = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="mha_dynamic_shared_memory",
     ]()

@@ -168,3 +168,152 @@ mo.graph @softmaxImplemented(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 12
   %y = mo.composite.reduce.softmax(%x) [axis = 1] : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32>
   mo.output %y : !mo.tensor<[8, 128], f32>
 }
+
+// -----
+
+// rms_norm followed by a per-token quantize becomes the ops they are made of,
+// as the hand-written fused kernel computes them: the normalized row stays in
+// f32 into the quantize, which takes the row's max-abs, a scale in the scales
+// dtype, a reciprocal that is zero where it isn't finite, and a clamp before
+// the cast. A host constant `scale_ub` is built again on the device.
+// CHECK-LABEL: mo.graph @rmsNormQuantize
+// CHECK-NOT:     mo.composite.rms_norm_fused_quantize_dynamic_scaled_fp8
+// CHECK:         %[[XA:.*]] = mo.cast(%arg0) : (!mo.tensor<[8, 128], bf16, gpu:0>) -> !mo.tensor<[8, 128], f32, gpu:0>
+// CHECK:         mo.rsqrt
+// CHECK:         %[[NORMED:.*]] = mo.mul(%{{.*}}, %{{.*}}) : !mo.tensor<[8, 128], f32, gpu:0>
+// CHECK:         %[[W:.*]] = mo.cast(%arg1) : (!mo.tensor<[128], bf16, gpu:0>) -> !mo.tensor<[128], f32, gpu:0>
+// CHECK:         %[[GB:.*]] = mo.static.broadcast_to(%{{.*}}) : !mo.tensor<[128], f32, gpu:0> -> !mo.tensor<[8, 128], f32, gpu:0>
+// CHECK:         %[[N:.*]] = mo.mul(%[[NORMED]], %[[GB]]) : !mo.tensor<[8, 128], f32, gpu:0>
+// CHECK-NOT:     mo.cast(%[[N]])
+// CHECK:         %[[ABS:.*]] = mo.abs(%[[N]])
+// CHECK:         %[[MAX:.*]] = mo.reduce.max(%[[ABS]]) : (!mo.tensor<[8, 128], f32, gpu:0>) -> !mo.tensor<[8, 1], f32, gpu:0>
+// CHECK:         %[[UB:.*]] = mo.constant <#M.dense_array<1.200000e+03> : tensor<f32>> : !mo.tensor<[], f32, gpu:0>
+// CHECK:         %[[UB16:.*]] = mo.cast(%[[UB]]) : (!mo.tensor<[], f32, gpu:0>) -> !mo.tensor<[], bf16, gpu:0>
+// CHECK:         %[[MAX16:.*]] = mo.cast(%[[MAX]]) : (!mo.tensor<[8, 1], f32, gpu:0>) -> !mo.tensor<[8, 1], bf16, gpu:0>
+// CHECK:         %[[UBB:.*]] = mo.static.broadcast_to(%[[UB16]])
+// CHECK:         %[[CAPPED:.*]] = mo.min(%[[MAX16]], %[[UBB]]) : !mo.tensor<[8, 1], bf16, gpu:0>
+// CHECK:         %[[FP8MAX:.*]] = mo.constant <#M.dense_array<4.480000e+02> : {{.*}}> : !mo.tensor<[], f32, gpu:0>
+// CHECK:         %[[FP8MAX16:.*]] = mo.cast(%[[FP8MAX]])
+// CHECK:         %[[FP8MAXB:.*]] = mo.static.broadcast_to(%[[FP8MAX16]])
+// CHECK:         %[[SCALE:.*]] = mo.div(%[[CAPPED]], %[[FP8MAXB]]) : !mo.tensor<[8, 1], bf16, gpu:0>
+// CHECK:         %[[SCALEA:.*]] = mo.cast(%[[SCALE]]) : (!mo.tensor<[8, 1], bf16, gpu:0>) -> !mo.tensor<[8, 1], f32, gpu:0>
+// CHECK:         %[[INV:.*]] = mo.div(%{{.*}}, %[[SCALEA]]) : !mo.tensor<[8, 1], f32, gpu:0>
+// CHECK:         %[[INF:.*]] = mo.is_inf(%[[INV]])
+// CHECK:         %[[NAN:.*]] = mo.is_nan(%[[INV]])
+// CHECK:         %[[BAD:.*]] = mo.or(%[[INF]], %[[NAN]])
+// CHECK:         %[[SAFE:.*]] = mo.select(%[[BAD]], %{{.*}}, %[[INV]])
+// CHECK:         %[[SAFEB:.*]] = mo.static.broadcast_to(%[[SAFE]]) : !mo.tensor<[8, 1], f32, gpu:0> -> !mo.tensor<[8, 128], f32, gpu:0>
+// CHECK:         %[[SCALED:.*]] = mo.mul(%[[N]], %[[SAFEB]])
+// CHECK:         %[[LO:.*]] = mo.max(%[[SCALED]], %{{.*}}) : !mo.tensor<[8, 128], f32, gpu:0>
+// CHECK:         %[[HI:.*]] = mo.min(%[[LO]], %{{.*}}) : !mo.tensor<[8, 128], f32, gpu:0>
+// CHECK:         %[[Q:.*]] = mo.cast(%[[HI]]) : (!mo.tensor<[8, 128], f32, gpu:0>) -> !mo.tensor<[8, 128], f8e4m3fn, gpu:0>
+// CHECK:         %[[SCALES:.*]] = mo.static.reshape(%[[SCALE]]) : !mo.tensor<[8, 1], bf16, gpu:0> -> !mo.tensor<[1, 8], bf16, gpu:0>
+// CHECK:         mo.output %[[Q]], %[[SCALES]]
+mo.graph @rmsNormQuantize(%x: !mo.tensor<[8, 128], bf16, gpu:0>, %w: !mo.tensor<[128], bf16, gpu:0>) -> (!mo.tensor<[8, 128], f8e4m3fn, gpu:0>, !mo.tensor<[1, 8], bf16, gpu:0>) {
+  %ub = mo.constant <#M.dense_array<1.200000e+03> : tensor<f32>> : !mo.tensor<[], f32, cpu:0>
+  %q:2 = mo.composite.rms_norm_fused_quantize_dynamic_scaled_fp8(%x, %w, %ub) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>} : (!mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[128], bf16, gpu:0>, !mo.tensor<[], f32, cpu:0>) -> (!mo.tensor<[8, 128], f8e4m3fn, gpu:0>, !mo.tensor<[1, 8], bf16, gpu:0>)
+  mo.output %q#0, %q#1 : !mo.tensor<[8, 128], f8e4m3fn, gpu:0>, !mo.tensor<[1, 8], bf16, gpu:0>
+}
+
+// -----
+
+// The scale divides by the output dtype's largest value, f32 scales need no
+// cast, and a `scale_ub` computed on the host is copied over.
+// CHECK-LABEL: mo.graph @rmsNormQuantizeFnuz
+// CHECK:         %[[MAX:.*]] = mo.reduce.max
+// CHECK:         %[[UB:.*]], %{{.*}} = mo.transfer[%{{.*}}] %arg2 : !mo.tensor<[], f32> to <"gpu", 0>
+// CHECK:         %[[UBB:.*]] = mo.static.broadcast_to(%[[UB]])
+// CHECK:         mo.min(%[[MAX]], %[[UBB]]) : !mo.tensor<[8, 1], f32, gpu:0>
+// CHECK:         mo.constant <#M.dense_array<2.400000e+02> : {{.*}}> : !mo.tensor<[], f32, gpu:0>
+// CHECK:         mo.cast(%{{.*}}) : (!mo.tensor<[8, 128], f32, gpu:0>) -> !mo.tensor<[8, 128], f8e4m3fnuz, gpu:0>
+// CHECK:         mo.static.reshape(%{{.*}}) : !mo.tensor<[8, 1], f32, gpu:0> -> !mo.tensor<[1, 8], f32, gpu:0>
+mo.graph @rmsNormQuantizeFnuz(%x: !mo.tensor<[8, 128], bf16, gpu:0>, %w: !mo.tensor<[128], bf16, gpu:0>, %ub: !mo.tensor<[], f32, cpu:0>) -> (!mo.tensor<[8, 128], f8e4m3fnuz, gpu:0>, !mo.tensor<[1, 8], f32, gpu:0>) {
+  %q:2 = mo.composite.rms_norm_fused_quantize_dynamic_scaled_fp8(%x, %w, %ub) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<1.0> : tensor<f32>} : (!mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[128], bf16, gpu:0>, !mo.tensor<[], f32, cpu:0>) -> (!mo.tensor<[8, 128], f8e4m3fnuz, gpu:0>, !mo.tensor<[1, 8], f32, gpu:0>)
+  mo.output %q#0, %q#1 : !mo.tensor<[8, 128], f8e4m3fnuz, gpu:0>, !mo.tensor<[1, 8], f32, gpu:0>
+}
+
+// -----
+
+// A target that registers a kernel for the fused op keeps running it.
+// CHECK-LABEL: mo.graph @rmsNormQuantizeImplemented
+// CHECK:         mo.composite.rms_norm_fused_quantize_dynamic_scaled_fp8
+// CHECK-NOT:     mo.reduce.max
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+mogg.kernel.decl @plugin_rms_norm_quantize registration = "mo.composite.rms_norm_fused_quantize_dynamic_scaled_fp8" execute = #kf struct_params = [] is_user_defined = false
+
+mo.graph @rmsNormQuantizeImplemented(%x: !mo.tensor<[8, 128], bf16, gpu:0>, %w: !mo.tensor<[128], bf16, gpu:0>, %ub: !mo.tensor<[], f32, cpu:0>) -> (!mo.tensor<[8, 128], f8e4m3fn, gpu:0>, !mo.tensor<[1, 8], f32, gpu:0>) {
+  %q:2 = mo.composite.rms_norm_fused_quantize_dynamic_scaled_fp8(%x, %w, %ub) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>} : (!mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[128], bf16, gpu:0>, !mo.tensor<[], f32, cpu:0>) -> (!mo.tensor<[8, 128], f8e4m3fn, gpu:0>, !mo.tensor<[1, 8], f32, gpu:0>)
+  mo.output %q#0, %q#1 : !mo.tensor<[8, 128], f8e4m3fn, gpu:0>, !mo.tensor<[1, 8], f32, gpu:0>
+}
+
+// -----
+
+// With no kernel registered for it, layer_norm becomes the ops it is made of,
+// as the hand-written kernel computes it: a bf16 input accumulates in f32,
+// Welford's statistics give the variance, epsilon is rounded to the input
+// dtype first, and the inverse deviation is taken once per row.
+// CHECK-LABEL: mo.graph @layerNormBf16
+// CHECK-NOT:     mo.composite.reduce.layer_norm
+// CHECK:         %[[XA:.*]] = mo.cast(%arg0) : (!mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 128], f32>
+// CHECK:         %[[N:.*]], %[[MEAN:.*]], %[[M2:.*]] = mo.reduce.mean_var(%[[XA]]) : (!mo.tensor<[8, 128], f32>) -> (!mo.tensor<[8, 1], f32>, !mo.tensor<[8, 1], f32>, !mo.tensor<[8, 1], f32>)
+// CHECK:         %[[E16:.*]] = mo.cast(%arg3) : (!mo.tensor<[], f32>) -> !mo.tensor<[], bf16>
+// CHECK:         %[[E:.*]] = mo.cast(%[[E16]]) : (!mo.tensor<[], bf16>) -> !mo.tensor<[], f32>
+// CHECK:         %[[VAR:.*]] = mo.div(%[[M2]], %[[N]]) : !mo.tensor<[8, 1], f32>
+// CHECK:         %[[EB:.*]] = mo.static.broadcast_to(%[[E]]) : !mo.tensor<[], f32> -> !mo.tensor<[8, 1], f32>
+// CHECK:         %[[V:.*]] = mo.add(%[[VAR]], %[[EB]]) : !mo.tensor<[8, 1], f32>
+// CHECK:         %[[INV:.*]] = mo.rsqrt(%[[V]]) : !mo.tensor<[8, 1], f32>
+// CHECK:         %[[MEANB:.*]] = mo.static.broadcast_to(%[[MEAN]]) : !mo.tensor<[8, 1], f32> -> !mo.tensor<[8, 128], f32>
+// CHECK:         %[[C:.*]] = mo.sub(%[[XA]], %[[MEANB]]) : !mo.tensor<[8, 128], f32>
+// CHECK:         %[[INVB:.*]] = mo.static.broadcast_to(%[[INV]]) : !mo.tensor<[8, 1], f32> -> !mo.tensor<[8, 128], f32>
+// CHECK:         %[[CI:.*]] = mo.mul(%[[C]], %[[INVB]]) : !mo.tensor<[8, 128], f32>
+// CHECK:         %[[G:.*]] = mo.cast(%arg1) : (!mo.tensor<[128], bf16>) -> !mo.tensor<[128], f32>
+// CHECK:         %[[GB:.*]] = mo.static.broadcast_to(%[[G]]) : !mo.tensor<[128], f32> -> !mo.tensor<[8, 128], f32>
+// CHECK:         %[[S:.*]] = mo.mul(%[[CI]], %[[GB]]) : !mo.tensor<[8, 128], f32>
+// CHECK:         %[[B:.*]] = mo.cast(%arg2) : (!mo.tensor<[128], bf16>) -> !mo.tensor<[128], f32>
+// CHECK:         %[[BB:.*]] = mo.static.broadcast_to(%[[B]]) : !mo.tensor<[128], f32> -> !mo.tensor<[8, 128], f32>
+// CHECK:         %[[Y:.*]] = mo.add(%[[S]], %[[BB]]) : !mo.tensor<[8, 128], f32>
+// CHECK:         %[[OUT:.*]] = mo.cast(%[[Y]]) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], bf16>
+// CHECK:         mo.output %[[OUT]]
+mo.graph @layerNormBf16(%x: !mo.tensor<[8, 128], bf16>, %g: !mo.tensor<[128], bf16>, %b: !mo.tensor<[128], bf16>, %eps: !mo.tensor<[], f32>) -> !mo.tensor<[8, 128], bf16> {
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[8, 128], bf16>, !mo.tensor<[128], bf16>, !mo.tensor<[128], bf16>, !mo.tensor<[], f32>) -> !mo.tensor<[8, 128], bf16>
+  mo.output %y : !mo.tensor<[8, 128], bf16>
+}
+
+// -----
+
+// On a GPU, the host epsilon is copied to the device.
+// CHECK-LABEL: mo.graph @layerNormGpu
+// CHECK:         mo.reduce.mean_var
+// CHECK:         mo.transfer[{{.*}}] %arg3
+// CHECK:         mo.rsqrt
+mo.graph @layerNormGpu<M, N>(%x: !mo.tensor<[M, N], f32, gpu:0>, %g: !mo.tensor<[N], f32, gpu:0>, %b: !mo.tensor<[N], f32, gpu:0>, %eps: !mo.tensor<[], f32, cpu:0>) -> !mo.tensor<[M, N], f32, gpu:0> {
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[M, N], f32, gpu:0>, !mo.tensor<[N], f32, gpu:0>, !mo.tensor<[N], f32, gpu:0>, !mo.tensor<[], f32, cpu:0>) -> !mo.tensor<[M, N], f32, gpu:0>
+  mo.output %y : !mo.tensor<[M, N], f32, gpu:0>
+}
+
+// -----
+
+// A row of one element is its own mean, with no deviation: no reduction.
+// CHECK-LABEL: mo.graph @layerNormUnitRow
+// CHECK-NOT:     mo.reduce.mean_var
+// CHECK:         %[[M2:.*]] = mo.sub(%arg0, %arg0) : !mo.tensor<[8, 1], f32>
+// CHECK:         mo.div(%[[M2]], %{{.*}}) : !mo.tensor<[8, 1], f32>
+// CHECK:         mo.sub(%arg0, %arg0) : !mo.tensor<[8, 1], f32>
+mo.graph @layerNormUnitRow(%x: !mo.tensor<[8, 1], f32>, %g: !mo.tensor<[1], f32>, %b: !mo.tensor<[1], f32>, %eps: !mo.tensor<[], f32>) -> !mo.tensor<[8, 1], f32> {
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[8, 1], f32>, !mo.tensor<[1], f32>, !mo.tensor<[1], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[8, 1], f32>
+  mo.output %y : !mo.tensor<[8, 1], f32>
+}
+
+// -----
+
+// A target that registers a kernel for layer_norm keeps running it.
+// CHECK-LABEL: mo.graph @layerNormImplemented
+// CHECK:         mo.composite.reduce.layer_norm
+// CHECK-NOT:     mo.reduce.mean_var
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+mogg.kernel.decl @plugin_layer_norm registration = "mo.composite.reduce.layer_norm" execute = #kf struct_params = [] is_user_defined = false
+
+mo.graph @layerNormImplemented(%x: !mo.tensor<[8, 128], f32>, %g: !mo.tensor<[128], f32>, %b: !mo.tensor<[128], f32>, %eps: !mo.tensor<[], f32>) -> !mo.tensor<[8, 128], f32> {
+  %y = mo.composite.reduce.layer_norm(%x, %g, %b, %eps) : (!mo.tensor<[8, 128], f32>, !mo.tensor<[128], f32>, !mo.tensor<[128], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[8, 128], f32>
+  mo.output %y : !mo.tensor<[8, 128], f32>
+}

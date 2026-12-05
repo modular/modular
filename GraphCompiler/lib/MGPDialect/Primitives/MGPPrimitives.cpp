@@ -20,7 +20,6 @@
 #include "GraphCompiler/MGPDialect/Primitives/KernelLogger.h"
 #include "GraphCompiler/MGPDialect/RT/BinaryID.h"
 #include "GraphCompiler/Support/CompiledKernelsContext.h"
-#include "GraphCompiler/Support/List.h"
 #include "Init/Init.h"
 #include "MLRT/Core/Tensor/StateContext.h"
 #include "MLRT/Core/Tensor/StateSlot.h"
@@ -119,12 +118,15 @@ static void mgp_context_create(Result<StateContext> result,
 /// Packs pointers to the input and output async values (then the constant
 /// resources) into the array the kernel ABI expects.
 template <typename OperandTy, typename ResultTy>
-llvm::SmallVector<void *> getKernelInputs(OperandTy &operands,
-                                          ResultTy &results,
-                                          MEFListAttr constantResources) {
-  M_PROFILE_RANGE("getKernelInputs", M_PROFILE_COLOR_TEAL);
+llvm::SmallVector<void *, 16> getKernelInputs(OperandTy &operands,
+                                              ResultTy &results,
+                                              MEFListAttr constantResources) {
+  M_PROFILE_TRACY_ZONE("getKernelInputs", M_PROFILE_COLOR_TEAL);
 
-  llvm::SmallVector<void *> kernelInputs;
+  // SmallVector<void *> holds six elements inline by default, and a kernel's
+  // inputs are one per operand and result plus two per constant resource, so
+  // anything beyond a handful of operands allocates on every launch.
+  llvm::SmallVector<void *, 16> kernelInputs;
   kernelInputs.reserve(results.size() + operands.size() +
                        constantResources.size());
 
@@ -143,19 +145,20 @@ llvm::SmallVector<void *> getKernelInputs(OperandTy &operands,
         const_cast<void *>(reinterpret_cast<const void *>(attr.get())));
 
     size_t byteCount = 1;
-    if (attr.getAttrKind() == MEF::AttributeKind::kString) {
-      byteCount = M::decodeMEFArrayLength(attr.get());
+    if (attr.getAttrKind() == MLRT::MEF::AttributeKind::kString) {
+      byteCount = M::MLRT::decodeMEFArrayLength(attr.get());
     } else if (((uint8_t)attr.getAttrKind()) &
-               ((uint8_t)MEF::AttributeKind::mArrayType)) {
-      byteCount = M::decodeMEFArrayLength(attr.get()) *
-                  M::MEF::getWidthInBits(attr.getAttrKind()) / 8;
+               ((uint8_t)MLRT::MEF::AttributeKind::mArrayType)) {
+      byteCount = M::MLRT::decodeMEFArrayLength(attr.get()) *
+                  M::MLRT::MEF::getWidthInBits(attr.getAttrKind()) / 8;
     } else {
-      ASSERT_STREAM(attr.getAttrKind() != MEF::AttributeKind::kBool &&
-                        attr.getAttrKind() != MEF::AttributeKind::kDictionary &&
-                        attr.getAttrKind() != MEF::AttributeKind::kList &&
-                        attr.getAttrKind() != MEF::AttributeKind::kType &&
-                        attr.getAttrKind() != MEF::AttributeKind::kSymbolRef,
-                    "unhandled type of resources.");
+      ASSERT_STREAM(
+          attr.getAttrKind() != MLRT::MEF::AttributeKind::kBool &&
+              attr.getAttrKind() != MLRT::MEF::AttributeKind::kDictionary &&
+              attr.getAttrKind() != MLRT::MEF::AttributeKind::kList &&
+              attr.getAttrKind() != MLRT::MEF::AttributeKind::kType &&
+              attr.getAttrKind() != MLRT::MEF::AttributeKind::kSymbolRef,
+          "unhandled type of resources.");
     }
     kernelInputs.push_back(reinterpret_cast<void *>(byteCount));
   }
@@ -167,7 +170,7 @@ llvm::SmallVector<void *> getKernelInputs(OperandTy &operands,
 /// such context for pinning; otherwise kNoDevicePreference and null.
 static std::pair<int, M::Driver::DeviceContextRef>
 deviceHintAndContextFor(const RemainingArguments &operands) {
-  M_PROFILE_RANGE("deviceHintAndContextFor", M_PROFILE_COLOR_TEAL);
+  M_PROFILE_TRACY_ZONE("deviceHintAndContextFor", M_PROFILE_COLOR_TEAL);
 
   llvm::SmallVector<M::Driver::DeviceContextRef, 8> acceleratorContexts;
 
@@ -203,8 +206,8 @@ mgp_generic_execute(StateContext &ctx, RemainingArguments operands,
                     MEFAttr<uint64_t> cFunctionIndex,
                     MEFAttr<StringRef> dSummary, MEFAttr<bool> eIsAsync,
                     MEFListAttr fConstantResources, CPUDevice &cpuDevice) {
-  M_PROFILE_RANGE_TEXT("mgp_generic_execute", M_PROFILE_COLOR_TEAL,
-                       "(Summary: " + dSummary.get().str() + ")");
+  M_PROFILE_SPAN_TEXT("mgp_generic_execute", M_PROFILE_COLOR_TEAL,
+                      "(Summary: " + dSummary.get().str() + ")");
 
   M::MGP::KernelExecutionState &kernelExecutionState =
       ctx.getStateSlotPayload<M::MGP::KernelExecutionState>(
@@ -224,8 +227,8 @@ mgp_generic_execute(StateContext &ctx, RemainingArguments operands,
   // Async kernels always run out of line. Sync kernels run inline unless they
   // have task affinity and this is the wrong worker.
   if (eIsAsync.get() || !workQueue->shouldRunInlineForTask(taskId)) {
-    M_PROFILE_RANGE_TEXT("-> mgp_generic_execute (async)", M_PROFILE_COLOR_TEAL,
-                         "(Summary: " + dSummary.get().str() + ")");
+    M_PROFILE_SPAN_TEXT("-> mgp_generic_execute (async)", M_PROFILE_COLOR_TEAL,
+                        "(Summary: " + dSummary.get().str() + ")");
 
     // GraphRT expects allocated results; only needed here because the task
     // outlives this function.
@@ -238,15 +241,15 @@ mgp_generic_execute(StateContext &ctx, RemainingArguments operands,
          takenOperands = operands.takeAsVector(),
          constantResources = std::move(fConstantResources), kernelPtr, dSummary,
          deviceCtx = std::move(deviceCtx)]() mutable {
-          M_PROFILE_RANGE_TEXT("runKernelAndExtendLifetimes",
-                               M_PROFILE_COLOR_TEAL,
-                               "(Summary: " + dSummary.get().str() + ")");
+          M_PROFILE_SPAN_TEXT("runKernelAndExtendLifetimes",
+                              M_PROFILE_COLOR_TEAL,
+                              "(Summary: " + dSummary.get().str() + ")");
 
           // Results are published into `outResults` as the task's last action
           // so no downstream work starts before `kernelPtr` fully completes.
           llvm::SmallVector<AnyAsyncValueRef> localResults(outResults.size());
 
-          llvm::SmallVector<void *> kernelInputs =
+          llvm::SmallVector<void *, 16> kernelInputs =
               getKernelInputs(takenOperands, localResults, constantResources);
           MAYBE_LOG_ASYNC_KERNEL(*dSummary, takenOperands, localResults);
 
@@ -254,8 +257,8 @@ mgp_generic_execute(StateContext &ctx, RemainingArguments operands,
             (void)deviceCtx->bindToCurrentThread();
 
           {
-            M_PROFILE_RANGE_TEXT("Invoke Mojo function", M_PROFILE_COLOR_ORANGE,
-                                 "(Summary: " + dSummary.get().str() + ")");
+            M_PROFILE_SPAN_TEXT("Invoke Mojo function", M_PROFILE_COLOR_ORANGE,
+                                "(Summary: " + dSummary.get().str() + ")");
             kernelPtr(reinterpret_cast<void **>(kernelInputs.data()));
           }
 
@@ -283,19 +286,19 @@ mgp_generic_execute(StateContext &ctx, RemainingArguments operands,
     AsyncRT::WorkItem workItem(std::move(runKernelAndExtendLifetimes));
     workQueue->addTask(std::move(workItem), taskId);
   } else {
-    M_PROFILE_RANGE_TEXT("-> mgp_generic_execute (sync kernel)",
-                         M_PROFILE_COLOR_TEAL,
-                         "(Summary: " + dSummary.get().str() + ")");
+    M_PROFILE_SPAN_TEXT("-> mgp_generic_execute (sync kernel)",
+                        M_PROFILE_COLOR_TEAL,
+                        "(Summary: " + dSummary.get().str() + ")");
 
     if (deviceCtx.getPointer() != nullptr)
       (void)deviceCtx->bindToCurrentThread();
 
-    llvm::SmallVector<void *> kernelInputs =
+    llvm::SmallVector<void *, 16> kernelInputs =
         getKernelInputs(operands, outResults, fConstantResources);
     MAYBE_LOG_SYNC_KERNEL(*dSummary, operands, outResults.get());
     {
-      M_PROFILE_RANGE_TEXT("Invoke Mojo function", M_PROFILE_COLOR_ORANGE,
-                           "(Summary: " + dSummary.get().str() + ")");
+      M_PROFILE_SPAN_TEXT("Invoke Mojo function", M_PROFILE_COLOR_ORANGE,
+                          "(Summary: " + dSummary.get().str() + ")");
 
       kernelPtr(reinterpret_cast<void **>(kernelInputs.data()));
     }
@@ -485,196 +488,12 @@ static void mgp_device_graph_collective_execute(RemainingArguments operands,
 }
 
 //===----------------------------------------------------------------------===//
-// mgp.list.append
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_append(List &inputList, AnyAsyncValueRef element,
-                            Result<List> output) {
-  M_PROFILE_RANGE("mgp_list_append", M_PROFILE_COLOR_TEAL);
-
-  if (element.isType<Tensor>()) {
-    if (!inputList.getElements().empty() &&
-        inputList.getElements().front().getValue().getPointer()->getTypeID() !=
-            element.getPointer()->getTypeID()) {
-      std::move(output).setToError("Tensor must be from the same device");
-      return;
-    }
-  }
-
-  List newList = inputList.copy();
-  newList.getElements().push_back(element.copy());
-  std::move(output).emplace(std::move(newList));
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.concat
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_concat(List &lhs, List &rhs, Result<List> output) {
-  M_PROFILE_RANGE("mgp_list_concat", M_PROFILE_COLOR_TEAL);
-
-  List resultList = lhs.copy();
-  resultList.getElements().insert(resultList.getElements().end(),
-                                  rhs.getElements().begin(),
-                                  rhs.getElements().end());
-
-  std::move(output).emplace(std::move(resultList));
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.create
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_create(RemainingArguments operands,
-                            Result<List> outputList) {
-  M_PROFILE_RANGE("mgp_list_create", M_PROFILE_COLOR_TEAL);
-
-  std::move(outputList).emplace(List{operands.copyAsVector()});
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.get
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_get(List &inputList, Tensor &idxTensor,
-                         RemainingResults outputs, EncodedLocation loc) {
-  M_PROFILE_RANGE("mgp_list_get", M_PROFILE_COLOR_TEAL);
-
-  // We must unbox the index value from the tensor.
-  // TODO: Should be ssize_t.
-  idxTensor.getEltType()
-      .dispatch<void>(idxTensor.getBuffer())
-      .template when<DType::si32, DType::si64>([&](auto *idxDataPtr) {
-        auto idx = *idxDataPtr;
-
-        int64_t listSize = inputList.getElements().size();
-        if (idx < -listSize || listSize <= idx) {
-          return std::move(outputs).setAllToError(
-              Twine("index ") + Twine(idx) +
-                  " is out of bound for list of size " + Twine(listSize),
-              loc);
-        }
-
-        if (idx < 0)
-          idx += listSize;
-
-        // Elements have arbitrary types, so no typed `Result<...>`; sharing
-        // the `AsyncValueRef` also avoids deep-copying values like `Tensor`.
-        *outputs.begin() = inputList.getElements()[idx].getValue().copy();
-      });
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.insert
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_insert(List &inputList, AnyAsyncValueRef element,
-                            Tensor &idxTensor, Result<List> output) {
-  M_PROFILE_RANGE("mgp_list_insert", M_PROFILE_COLOR_TEAL);
-
-  // We must unbox the index value from the tensor.
-  // TODO: Should be ssize_t.
-  idxTensor.getEltType()
-      .dispatch<void>(idxTensor.getBuffer())
-      .template when<DType::si32, DType::si64>([&](auto *idxDataPtr) {
-        auto idx = *idxDataPtr;
-
-        int64_t listSize = inputList.getElements().size();
-        if (idx < -listSize || listSize < idx) {
-          return std::move(output).setToError(
-              Twine("index ") + Twine(idx) +
-              " is out of bound for list of size " + Twine(listSize));
-        }
-
-        if (idx < 0)
-          idx += listSize;
-
-        List newList = inputList.copy();
-        newList.getElements().insert(newList.getElements().begin() + idx,
-                                     element.copy());
-        std::move(output).emplace(std::move(newList));
-      });
-}
-
-//===----------------------------------------------------------------------===//
-// mgp.list.slice
-//===----------------------------------------------------------------------===//
-
-static void mgp_list_slice(List &inputList, Tensor &startTensor,
-                           Tensor &endTensor, Tensor &stepTensor,
-                           Result<List> output) {
-  M_PROFILE_RANGE("mgp_list_slice", M_PROFILE_COLOR_TEAL);
-
-  auto sliceFunctor = [&](auto start, auto end, auto step) {
-    List resultList;
-
-    auto &elems = inputList.getElements();
-
-    ssize_t length = elems.size();
-
-    if (step == 0) {
-      return std::move(output).setToError(
-          "The slice step argument must be a non-zero");
-    }
-
-    const bool stepIsPositive = step > 0;
-
-    if (start < 0) {
-      start += length;
-    }
-    if (end < 0) {
-      end += length;
-    }
-
-    if (stepIsPositive) {
-      start = std::clamp<decltype(start)>(start, 0, length - 1);
-      end = std::clamp<decltype(end)>(end, 0, length);
-    } else {
-      start = std::clamp<decltype(start)>(start, 0, length - 1);
-      end = std::clamp<decltype(end)>(end, -1, length);
-    }
-
-    if (stepIsPositive) {
-      for (ssize_t i = start; i < end && i < length && i >= 0; i += step) {
-        resultList.getElements().push_back(inputList.getElements()[i]);
-      }
-    } else {
-      for (ssize_t i = start; i > end; i += step) {
-        resultList.getElements().push_back(inputList.getElements()[i]);
-      }
-    }
-
-    std::move(output).emplace(std::move(resultList));
-  };
-
-  startTensor.getEltType()
-      .dispatch<void>(startTensor.getBuffer())
-      .template when<DType::si32, DType::si64>([&](auto *startDataPtr) {
-        auto start = *startDataPtr;
-
-        endTensor.getEltType()
-            .dispatch<void>(endTensor.getBuffer())
-            .template when<DType::si32, DType::si64>([&](auto *endDataPtr) {
-              auto end = *endDataPtr;
-
-              stepTensor.getEltType()
-                  .dispatch<void>(stepTensor.getBuffer())
-                  .template when<DType::si32, DType::si64>(
-                      [&](auto *stepDataPtr) {
-                        auto step = *stepDataPtr;
-                        sliceFunctor(start, end, step);
-                      });
-            });
-      });
-}
-
-//===----------------------------------------------------------------------===//
 // mgp.guard
 //===----------------------------------------------------------------------===//
 
 static void mgp_guard(Chain inChain, RemainingArguments inputs,
                       RemainingResults results) {
-  M_PROFILE_RANGE("mgp_guard", M_PROFILE_COLOR_TEAL);
+  M_PROFILE_TRACY_ZONE("mgp_guard", M_PROFILE_COLOR_TEAL);
 
   assert(inputs.size() == results.size());
 
@@ -692,7 +511,7 @@ static void mgp_guard(Chain inChain, RemainingArguments inputs,
 //===----------------------------------------------------------------------===//
 
 static void mgp_model() {
-  M_PROFILE_RANGE("mgp_model", M_PROFILE_COLOR_TEAL);
+  M_PROFILE_SPAN("mgp_model", M_PROFILE_COLOR_TEAL);
 
   ASSERT_STREAM(false, << "mgp.model should never be invoked");
 }
@@ -703,7 +522,7 @@ static void mgp_model() {
 
 // Runs once all operands are ready, keeping them alive until then.
 static void mgp_nop(RemainingArguments operands, Result<Chain> outChain) {
-  M_PROFILE_RANGE("mgp_nop", M_PROFILE_COLOR_TEAL);
+  M_PROFILE_TRACY_ZONE("mgp_nop", M_PROFILE_COLOR_TEAL);
 
   std::move(outChain).emplace();
 }
@@ -715,7 +534,7 @@ static void mgp_nop(RemainingArguments operands, Result<Chain> outChain) {
 void mgp_runtime_create(Chain inChain, StateContext &theContext,
                         Result<Chain> outChain, MEFAttr<uint64_t> aRuntimeSlot,
                         CPUDevice &cpuDevice) {
-  M_PROFILE_RANGE("mgp_runtime_create", M_PROFILE_COLOR_TEAL);
+  M_PROFILE_SPAN("mgp_runtime_create", M_PROFILE_COLOR_TEAL);
 
   // M::Context is not in the primitive invocation ABI; callers (engine, mt,
   // mo-opt) create it and it is retrieved here.
@@ -765,7 +584,7 @@ void mgp_runtime_create(Chain inChain, StateContext &theContext,
 static ErrorOr<M::Driver::DeviceContextRef>
 mgp_device_context_select_stream(M::Driver::DeviceContextRef &deviceContext,
                                  MEFAttr<uint64_t> streamId) {
-  M_PROFILE_RANGE("mgp_device_context_select_stream", M_PROFILE_COLOR_TEAL);
+  M_PROFILE_SPAN("mgp_device_context_select_stream", M_PROFILE_COLOR_TEAL);
   return deviceContext->selectStream(static_cast<unsigned>(*streamId));
 }
 
@@ -778,7 +597,7 @@ static void mgp_buffer_cache(Chain inChain, StateContext &theContext,
                              Result<Chain> outChain,
                              MEFAttr<uint64_t> bBufferSlot,
                              CPUDevice &cpuDevice) {
-  M_PROFILE_RANGE("mgp_buffer_cache", M_PROFILE_COLOR_TEAL);
+  M_PROFILE_SPAN("mgp_buffer_cache", M_PROFILE_COLOR_TEAL);
 
   auto &tensorStateSlot = theContext.emplaceStateSlot<TensorStateSlot>(
       static_cast<size_t>(*bBufferSlot));
@@ -804,13 +623,7 @@ void M::registerMGPPrimitives(PrimitiveRegistry &registry) {
   ADD_PRIMITIVE(registry, "mgp.generic.execute", mgp_generic_execute);
   ADD_PRIMITIVE(registry, "mgp.device_graph.collective.execute",
                 mgp_device_graph_collective_execute);
-  ADD_PRIMITIVE(registry, "mgp.list.append", mgp_list_append);
   ADD_PRIMITIVE(registry, "mgp.guard", mgp_guard);
-  ADD_PRIMITIVE(registry, "mgp.list.concat", mgp_list_concat);
-  ADD_PRIMITIVE(registry, "mgp.list.create", mgp_list_create);
-  ADD_PRIMITIVE(registry, "mgp.list.get", mgp_list_get);
-  ADD_PRIMITIVE(registry, "mgp.list.insert", mgp_list_insert);
-  ADD_PRIMITIVE(registry, "mgp.list.slice", mgp_list_slice);
   ADD_PRIMITIVE(registry, "mgp.model", mgp_model);
 
   ADD_PRIMITIVE(registry, "mgp.extend.lifetime", mgp_nop);

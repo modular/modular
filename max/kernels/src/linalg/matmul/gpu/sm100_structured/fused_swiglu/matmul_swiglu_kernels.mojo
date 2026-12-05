@@ -219,7 +219,7 @@ def load_AB[
     b_multicast_mask: UInt16,
     iter_idx: UInt32,
     elect_one_cta: Bool,
-    stage_in: UInt32 = UInt32.MAX,
+    stage_in: UInt32 = UInt32.max,
 ):
     """TMA producer phase that loads A and B tiles from GMEM into SMEM via multicast.
 
@@ -291,15 +291,15 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var stage = stage_in
     comptime if claim_stage:
         stage = load_mma_pipeline.producer_stage()
     else:
         debug_assert(
-            stage_in != UInt32.MAX,
+            stage_in != UInt32.max,
             "claim_stage=False needs the stage an earlier call claimed",
         )
     var tma_mbar = load_mma_pipeline.producer_mbar(stage)
@@ -496,15 +496,13 @@ def _swiglu_epilogue_gmem[
     tmem_offset: UInt32,
     mma_output_pipeline: ProducerConsumerPipeline[num_accum_stages],
     output_stage_index: UInt32,
-    c_gmem_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
+    c_gmem_ptr: MutPointer[Scalar[c_type], _],
     c_gmem_stride: UInt32,
     c_m_base: UInt32,
     c_h_base: UInt32,
     M_bound: UInt32,
     H_bound: UInt32,
-    bias_smem_ptr: MutPointer[
-        Scalar[c_type], MutAnyOrigin, address_space=.SHARED
-    ],
+    bias_smem_ptr: MutPointer[Scalar[c_type], _, address_space=.shared],
 ):
     """TMEM → FP32 SwiGLU → BF16 GMEM epilogue. No SMEM, no TMA."""
     comptime AB_swapped = config.AB_swapped
@@ -899,14 +897,12 @@ def _swiglu_epilogue_smem_tma[
     mma_output_pipeline: ProducerConsumerPipeline[num_accum_stages],
     output_stage_index: UInt32,
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
-    c_out_smem: MutPointer[Scalar[c_type], MutAnyOrigin, address_space=.SHARED],
+    c_out_smem: MutPointer[Scalar[c_type], _, address_space=.shared],
     c_m_base: UInt32,
     c_h_base: UInt32,
     M_bound: UInt32,
     H_bound: UInt32,
-    bias_smem_ptr: MutPointer[
-        Scalar[c_type], MutAnyOrigin, address_space=.SHARED
-    ],
+    bias_smem_ptr: MutPointer[Scalar[c_type], _, address_space=.shared],
 ):
     """TMEM → FP32 SwiGLU → half SMEM → TMA store epilogue."""
     comptime AB_swapped = config.AB_swapped
@@ -1491,7 +1487,7 @@ struct SwiGLUKernelConstants[
     comptime Bias1DTile = TileTensor[
         Self.c_type,
         type_of(Self.Bias1DTileLayout),
-        ImmutAnyOrigin,
+        ImmUntrackedOrigin,
         Engine=Self.BiasEngine,
     ]
 
@@ -1534,7 +1530,7 @@ def blackwell_swiglu_warp_specialized_kernel[
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
-    c_gmem_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
+    c_gmem_ptr: MutPointer[Scalar[c_type], MutUntrackedOrigin],
     c_gmem_stride: UInt32,
     bias_1d_tile: OptionalReg[
         SwiGLUKernelConstants[
@@ -1548,7 +1544,7 @@ def blackwell_swiglu_warp_specialized_kernel[
     ],
     cluster_dim: StaticTuple[Int32, 3],
     mnk: StaticTuple[UInt32, 3],
-    workspace: Span[UInt64, MutAnyOrigin],
+    workspace: Span[UInt64, MutUntrackedOrigin],
 ):
     """Fused GEMM+SwiGLU warp-specialized kernel for SM100.
 
@@ -1674,12 +1670,12 @@ def blackwell_swiglu_warp_specialized_kernel[
     # ===== Shared memory =====
     var smem_bytes = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
     ref smem = smem_bytes.unsafe_bitcast[SmemType]()[]
     var ptr_tmem_addr: MutPointer[
-        UInt32, origin_of(smem.tmem_addr), address_space=.SHARED
+        UInt32, origin_of(smem.tmem_addr), address_space=.shared
     ] = smem.tmem_addr.unsafe_ptr()
     var tmem_dealloc_mbar = smem.tmem_dealloc_mbar.unsafe_ptr()
     var c_out_smem = smem_bytes.unsafe_offset(c_out_smem_offset).unsafe_bitcast[
@@ -2035,11 +2031,11 @@ def blackwell_swiglu_warp_specialized_kernel[
                         bias_1d_tile.value()
                         .ptr.unsafe_offset(gmem_offset)
                         .unsafe_offset(lane_start)
-                    ).unsafe_address_space_cast[.GLOBAL]()
+                    ).unsafe_address_space_cast[.global]()
                     var bias_smem_base: MutPointer[
                         Scalar[c_type],
                         origin_of(smem.bias_smem),
-                        address_space=.SHARED,
+                        address_space=.shared,
                     ] = smem.bias_smem.unsafe_ptr()
                     var dst_ptr = bias_smem_base.unsafe_offset(
                         Int(stage) * bias_dim
@@ -2096,7 +2092,7 @@ def blackwell_swiglu_warp_specialized_kernel[
                 var bias_smem_base: MutPointer[
                     Scalar[c_type],
                     origin_of(smem.bias_smem),
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ] = smem.bias_smem.unsafe_ptr()
                 var bias_smem_ptr = bias_smem_base.unsafe_offset(
                     epi_stage * bias_dim
@@ -2119,7 +2115,7 @@ def blackwell_swiglu_warp_specialized_kernel[
                         c_h_base,
                         out_M,
                         out_H,
-                        bias_smem_ptr.as_unsafe_any_origin(),
+                        bias_smem_ptr,
                     )
                 else:
                     _swiglu_epilogue_smem_tma[
@@ -2136,12 +2132,12 @@ def blackwell_swiglu_warp_specialized_kernel[
                         mma_output_pipeline,
                         stage_idx,
                         c_tma_op,
-                        c_out_smem.as_unsafe_any_origin(),
+                        c_out_smem,
                         c_m_base,
                         c_h_base,
                         out_M,
                         out_H,
-                        bias_smem_ptr.as_unsafe_any_origin(),
+                        bias_smem_ptr,
                     )
                 _ = epi_load_pl.consumer_mbar(UInt32(epi_stage))[0].arrive()
                 epi_load_pl.consumer_step()
@@ -2183,7 +2179,7 @@ def blackwell_swiglu_warp_specialized_kernel[
                         c_h_base,
                         out_M,
                         out_H,
-                        bias_smem_ptr.as_unsafe_any_origin(),
+                        bias_smem_ptr,
                     )
                 else:
                     _swiglu_epilogue_smem_tma[
@@ -2200,12 +2196,12 @@ def blackwell_swiglu_warp_specialized_kernel[
                         mma_output_pipeline,
                         stage_idx,
                         c_tma_op,
-                        c_out_smem.as_unsafe_any_origin(),
+                        c_out_smem,
                         c_m_base,
                         c_h_base,
                         out_M,
                         out_H,
-                        bias_smem_ptr.as_unsafe_any_origin(),
+                        bias_smem_ptr,
                     )
                 mma_output_pipeline.consumer_step()
 

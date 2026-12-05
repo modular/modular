@@ -174,6 +174,7 @@ from ._label_scoring import BatchLabelScorer
 from .spec_decode_pipeline_model import (
     SpecDecodePipelineModel,
     _UnifiedSpecDecodeModelMixin,
+    extra_output_count,
 )
 from .structured_output_overlap import StructuredOutputOverlapState
 from .text_generation import (
@@ -732,6 +733,14 @@ class SpecDecodeState:
         buffer_device: Device = (
             CPU() if is_virtual_device_mode() else model.devices[0]
         )
+        # A target that keeps its token domain on the host takes its drafts
+        # and sampling parameters there.
+        token_buffer_device: Device = (
+            CPU()
+            if isinstance(model, SpecDecodePipelineModel)
+            and model.pairing.host_token_domain
+            else buffer_device
+        )
 
         if kv_manager is None:
             kv_manager = load_kv_manager(
@@ -771,29 +780,29 @@ class SpecDecodeState:
                     name=SPEC_DRAFT_TOKENS,
                     dtype=DType.int64,
                     max_shape=(total_max_batch, num_speculative_tokens),
-                    destinations=[buffer_device],
+                    destinations=[token_buffer_device],
                 )
             ]
         )
         persistent_temperature = Buffer(
             dtype=DType.float32,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_top_k = Buffer(
             dtype=DType.int64,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_top_p = Buffer(
             dtype=DType.float32,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_seed = Buffer(
             dtype=DType.uint64,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_draft_probs_full: Buffer | None = None
         draft_probs_full_zero_row: Buffer | None = None
@@ -877,7 +886,7 @@ class SpecDecodeState:
         persistent_in_thinking_phase = Buffer(
             dtype=DType.bool,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
 
         overlap_state: StructuredOutputOverlapState | None = None
@@ -2847,6 +2856,7 @@ class OverlapTextGenerationPipeline(
             max_cache_length_upper_bound=self._effective_max_cache_length,
             max_batch_size=max_capture_batch_size,
             num_speculative_tokens=num_speculative_tokens,
+            skip_output_count=extra_output_count(self._pipeline_config),
             widths_by_batch_size=self._spec_width_policy.widths_by_batch_size(
                 max_capture_batch_size
             ),

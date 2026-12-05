@@ -13,6 +13,10 @@
 
 # RUN: %parse-mojo-isolated -verify-diagnostics %s
 
+# Checks:
+# 1. Diagnose pattern shapes, bindings and exhaustiveness.
+# 2. Reject invalid consuming and compile-time matches.
+
 struct SomeLinearType(Movable):
     def __init__(out self):
         pass
@@ -44,6 +48,18 @@ def match_tuple_var_binding_requires_copy(
     # expected-error @+1 {{value of type 'SomeLinearType' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'}}
     case (var x, _):
         x^.consume()
+
+
+def make_linear_pair() -> Tuple[SomeLinearType, SomeLinearType]:
+    return SomeLinearType(), SomeLinearType()
+
+
+def match_mixed_ref_var_binding_requires_copy():
+    match make_linear_pair():
+    # A reference binding keeps the temporary tuple storage alive.
+    # expected-error @+1 {{value of type 'SomeLinearType' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'}}
+    case (var value, ref reference):
+        _ = reference
 
 
 def match_guarded_tuple_var_binding_requires_copy(
@@ -281,24 +297,24 @@ def match_empty_struct_pattern(s: String):
 def match_enum_pattern_diags(opt: Optional[Int], someEnum: Some[EnumLike]):
     # No-payload cases must be written without parentheses.
     match opt:
-    # expected-error @+1 {{enum case 'None' has no associated value}}
-    case Optional.None():
+    # expected-error @+1 {{enum case 'none' has no associated value}}
+    case Optional.none():
         pass
     case _:
         pass
 
     # Cannot destructure a case without a payload.
     match opt:
-    # expected-error @+1 {{enum case 'None' has no associated value}}
-    case Optional.None(value):
+    # expected-error @+1 {{enum case 'none' has no associated value}}
+    case Optional.none(value):
         pass
     case _:
         pass
 
     # Payload cases require a subpattern inside the parentheses.
     match opt:
-    # expected-error @+1 {{enum case 'Some' requires a payload pattern inside the parentheses}}
-    case Optional.Some():
+    # expected-error @+1 {{enum case 'some' requires a payload pattern inside the parentheses}}
+    case Optional.some():
         pass
     case _:
         pass
@@ -350,50 +366,103 @@ def match_errored_case_names(value: ErroredCaseNames):
         pass
 
 
-__enum Payloads:
-    case three(Int, String, Bool)
-    case pairi(Int, Int)
+__union Tok(ImplicitlyCopyable):
+    case eof()
     case word(String)
-    case none
-    case linear(SomeLinearType, SomeLinearType)
+    case span(Int, Int)
 
 
-def match_enum_payload_arity(v: Payloads):
-    # A case pattern takes one subpattern per payload element, as the case's
-    # constructor takes one argument per element.
-    match v:
-    # expected-error @+1 {{expected 2 subpatterns for enum case 'pairi', found 1}}
-    case .pairi(s):
+# A union case in a pattern takes its parentheses. The pattern still tests the
+# case, as the fix-it's spelling does, so the match below covers every case.
+def without_parens(t: Tok):
+    match t:
+    # expected-error @+1 {{pattern for union case 'eof' must have parentheses; add '()'}}
+    case .eof:
         pass
-    # expected-error @+1 {{expected 2 subpatterns for enum case 'pairi', found 1}}
-    case .pairi(_):
+    # expected-error @+1 {{pattern for union case 'word' must have parentheses; add '(_)' to match any payload}}
+    case .word:
         pass
-    # expected-error @+1 {{expected 2 subpatterns for enum case 'pairi', found 1}}
-    case .pairi((a, b)):
+    # expected-error @+1 {{pattern for union case 'span' must have parentheses; add '(_, _)' to match any payload}}
+    case Tok.span:
         pass
-    # expected-error @+1 {{expected 3 subpatterns for enum case 'three', found 4}}
-    case .three(a, b, c, d):
+
+
+# A union case has one subpattern per element of its payload.
+def subpattern_count(t: Tok):
+    match t:
+    # expected-error @+1 {{expected 0 subpatterns for union case 'eof', found 1}}
+    case .eof(x):
         pass
-    # expected-error @+1 {{expected 1 subpattern for enum case 'word', found 2}}
-    case .word(a, b):
+    # expected-error @+1 {{expected 1 subpattern for union case 'word', found 0}}
+    case .word():
         pass
-    # expected-error @+1 {{enum case 'none' has no associated value}}
-    case .none(x):
+    # expected-error @+1 {{expected 2 subpatterns for union case 'span', found 1}}
+    case .span(a):
         pass
-    # expected-error @+1 {{enum case 'pairi' requires a payload pattern inside the parentheses}}
-    case .pairi():
+    # expected-error @+1 {{expected 2 subpatterns for union case 'span', found 3}}
+    case .span(a, b, c):
         pass
     case _:
         pass
 
 
-def match_enum_consume_multi_element_payload(var v: Payloads):
-    # A consuming match copies the elements of a multi-element payload.
-    match v^:
-    # expected-error @+1 {{value of type 'SomeLinearType' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'}}
-    case .linear(var a, var b):
-        a^.consume()
-        b^.consume()
+def subpattern_forms(t: Tok):
+    match t:
+    # expected-error @+1 {{union case patterns do not support keyword arguments}}
+    case .word(w=_):
+        pass
+    # expected-error @+1 {{union case patterns do not support unpacked arguments}}
+    case .span(*rest):
+        pass
+    # expected-error @+1 {{'line' is not a case of 'Tok'}}
+    case .line():
+        pass
+    case _:
+        pass
+
+
+# A case name that differs from a case only in letter case gets a suggestion.
+def case_name_letter_case(t: Tok, c: OpenColor):
+    match t:
+    # expected-error @+1 {{'Word' is not a case of 'Tok'; did you mean 'word'?}}
+    case .Word(w):
+        pass
+    # expected-error @+1 {{'EOF' is not a case of 'Tok'; did you mean 'eof'?}}
+    case Tok.EOF():
+        pass
+    case _:
+        pass
+
+    match c:
+    # expected-error @+1 {{'RED' is not a case of 'OpenColor'; did you mean 'red'?}}
+    case .RED:
+        pass
+    # expected-error @+1 {{'Green' is not a case of 'OpenColor'; did you mean 'green'?}}
+    case OpenColor.Green:
+        pass
+    case _:
+        pass
+
+
+# An enum case of a hand-written `EnumLike` conformer has one subpattern per
+# element of its payload.
+def enum_subpattern_count(opt: Optional[Int]):
+    match opt:
+    # expected-error @+1 {{expected 1 subpattern for enum case 'some', found 2}}
+    case .some(a, b):
+        pass
+    case _:
+        pass
+
+
+def enum_subpattern_forms(opt: Optional[Int]):
+    match opt:
+    # expected-error @+1 {{enum case patterns do not support keyword arguments}}
+    case .some(w=_):
+        pass
+    # expected-error @+1 {{enum case patterns do not support unpacked arguments}}
+    case .some(*rest):
+        pass
     case _:
         pass
 
@@ -543,38 +612,38 @@ def match_exhaustivity_diags(flag: Bool, opt: Optional[Int], pair: BoolPair):
         pass
 
     # Various enum cases.
-    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'None'}}
-    case Optional.Some(_):
+    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'none'}}
+    case Optional.some(_):
         pass
 
-    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'Some'}}
-    case Optional.None:
+    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'some'}}
+    case Optional.none:
         pass
 
     # Duplicate Optional case while another constructor is still open.
     match opt:
-    case Optional.Some(_):
+    case Optional.some(_):
         pass
-    # expected-warning @+1 {{'Some' is already covered by a previous case}}
-    case Optional.Some(x):
+    # expected-warning @+1 {{'some' is already covered by a previous case}}
+    case Optional.some(x):
         _ = x
-    case Optional.None:
+    case Optional.none:
         pass
 
     # A payload refinement does not cover the whole enum case.
-    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'Some'}}
-    case Optional.Some(0):
+    match opt: # expected-warning {{'match' is not exhaustive; missing case for 'some'}}
+    case Optional.some(0):
         pass
-    case Optional.None:
+    case Optional.none:
         pass
 
-    # A later irrefutable payload pattern covers the rest of `Some`.
+    # A later irrefutable payload pattern covers the rest of `some`.
     match opt:
-    case Optional.Some(0):
+    case Optional.some(0):
         pass
-    case Optional.Some(_):
+    case Optional.some(_):
         pass
-    case Optional.None:
+    case Optional.none:
         pass
 
     # Products larger than kMaxProductCells (1024) cannot be tracked cell-by-cell
@@ -749,36 +818,36 @@ def comptime_match_unreachable_after_catchall[x: Int]():
 # MOCO-4946: execution crashed with match
 def match_enum_with_payload_not_cover(a: Optional[Int]):
     match a:
-    case .Some(0):
+    case .some(0):
         pass
-    case .Some(_):
+    case .some(_):
         pass
-    case .None:
+    case .none:
         pass
 
     match a:
-    case .Some(_):
+    case .some(_):
         pass
-    # expected-warning @+1 {{case is unreachable; 'Some' is already covered by a previous case}}
-    case .Some(0):
+    # expected-warning @+1 {{case is unreachable; 'some' is already covered by a previous case}}
+    case .some(0):
         pass
-    case .None:
+    case .none:
         pass
 
 def match_product_enum_payload_coverage(a: Tuple[Optional[Int], Bool]):
     match a:
-    case (.Some(_), True):
+    case (.some(_), True):
         pass
     # expected-warning @+1 {{case is unreachable; previous cases cover every value of the match subject}}
-    case (.Some(0), True):
+    case (.some(0), True):
         pass
     case _:
         pass
 
     match a:
-    case (.Some(0), True):
+    case (.some(0), True):
         pass
-    case (.Some(_), True):
+    case (.some(_), True):
         pass
     case _:
         pass
@@ -841,6 +910,23 @@ def match_list_requires_sized(value: Int):
         pass
 
 
+struct LengthOnly(Sized):
+    def __len__(self) -> Int:
+        return 1
+
+
+# Only a subpattern that inspects the element subscripts the subject.
+def match_list_element_requires_getitem(value: LengthOnly):
+    match value:
+    case [_]:
+        pass
+    # expected-error @+1 {{'LengthOnly' is not subscriptable}}
+    case [(a, b)]:
+        _ = a + b
+    case _:
+        pass
+
+
 def deprecated_dunder_match(value: Int):
     # expected-warning @+1 {{'__match' is deprecated; use 'match'}}
     __match value:
@@ -858,8 +944,8 @@ struct SourceRange:
         return True
 
 
-__enum Token:
-    case eof
+__union Token:
+    case eof()
     case source_range(SourceRange)
 
 
@@ -872,7 +958,7 @@ def print_token(tok: Token):
         # expected-error @+1 {{initializer-list patterns require field names}}
         case .source_range({x,y}):
             pass
-        case .eof:
+        case .eof():
             pass
 
 

@@ -55,13 +55,13 @@ def _kernel[
 ):
     comptime assert WARP_SIZE == 32, "This fixture covers NVIDIA fragments"
     var score_storage = stack_allocation[
-        dtype=.float32, address_space=.LOCAL, alignment=16
+        dtype=.float32, address_space=.local, alignment=16
     ](row_major[NUM_REGISTER_ELEMENTS + 2 * LOCAL_GUARD]())
     var accum_storage = stack_allocation[
-        dtype=.float32, address_space=.LOCAL, alignment=16
+        dtype=.float32, address_space=.local, alignment=16
     ](row_major[NUM_REGISTER_ELEMENTS + 2 * LOCAL_GUARD]())
     var scratch_storage = stack_allocation[
-        dtype=.float32, address_space=.SHARED, alignment=16
+        dtype=.float32, address_space=.shared, alignment=16
     ](row_major[64 + 2 * LOCAL_GUARD]())
     for i in range(NUM_REGISTER_ELEMENTS + 2 * LOCAL_GUARD):
         score_storage[i] = SENTINEL
@@ -69,13 +69,13 @@ def _kernel[
     for i in range(thread_idx.x, 64 + 2 * LOCAL_GUARD, NUM_THREADS):
         scratch_storage[i] = SENTINEL
     barrier()
-    var scores = TileTensor[address_space=.LOCAL, linear_idx_type=.int32](
+    var scores = TileTensor[address_space=.local, linear_idx_type=.int32](
         score_storage.ptr.unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
     )
-    var accum = TileTensor[address_space=.LOCAL, linear_idx_type=.int32](
+    var accum = TileTensor[address_space=.local, linear_idx_type=.int32](
         accum_storage.ptr.unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
     )
-    var scratch = TileTensor[address_space=.SHARED, linear_idx_type=.int32](
+    var scratch = TileTensor[address_space=.shared, linear_idx_type=.int32](
         scratch_storage.ptr.unsafe_offset(LOCAL_GUARD), row_major[4, 16]()
     )
     var rowmax = stack_allocation[dtype=.float32](row_major[2, 1]())
@@ -113,18 +113,18 @@ def _kernel[
             output[thread_idx.x, 12 + 2 * tile + element] = scores[
                 tile, element
             ]
-    comptime for guard in range(LOCAL_GUARD):
-        output[thread_idx.x, 20 + guard] = score_storage[guard]
-        output[thread_idx.x, 22 + guard] = score_storage[
-            LOCAL_GUARD + NUM_REGISTER_ELEMENTS + guard
+    comptime for guard_ in range(LOCAL_GUARD):
+        output[thread_idx.x, 20 + guard_] = score_storage[guard_]
+        output[thread_idx.x, 22 + guard_] = score_storage[
+            LOCAL_GUARD + NUM_REGISTER_ELEMENTS + guard_
         ]
-        output[thread_idx.x, 24 + guard] = accum_storage[guard]
-        output[thread_idx.x, 26 + guard] = accum_storage[
-            LOCAL_GUARD + NUM_REGISTER_ELEMENTS + guard
+        output[thread_idx.x, 24 + guard_] = accum_storage[guard_]
+        output[thread_idx.x, 26 + guard_] = accum_storage[
+            LOCAL_GUARD + NUM_REGISTER_ELEMENTS + guard_
         ]
-        output[thread_idx.x, 28 + guard] = scratch_storage[guard]
-        output[thread_idx.x, 30 + guard] = scratch_storage[
-            LOCAL_GUARD + 64 + guard
+        output[thread_idx.x, 28 + guard_] = scratch_storage[guard_]
+        output[thread_idx.x, 30 + guard_] = scratch_storage[
+            LOCAL_GUARD + 64 + guard_
         ]
 
 
@@ -145,10 +145,11 @@ def main() raises:
         )
         ctx.enqueue_copy(host, device)
         ctx.synchronize()
-        for guard in range(DRAM_GUARD):
-            assert_equal(host[guard], SENTINEL)
+        for guard_index in range(DRAM_GUARD):
+            assert_equal(host[guard_index], SENTINEL)
             assert_equal(
-                host[DRAM_GUARD + NUM_THREADS * NUM_FIELDS + guard], SENTINEL
+                host[DRAM_GUARD + NUM_THREADS * NUM_FIELDS + guard_index],
+                SENTINEL,
             )
         for thread in range(NUM_THREADS):
             var base = DRAM_GUARD + thread * NUM_FIELDS

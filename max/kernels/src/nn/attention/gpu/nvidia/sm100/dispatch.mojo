@@ -47,7 +47,7 @@ from nn.attention.gpu.nvidia.common import (
     q_tma_fused,
     q_tma_prefill,
 )
-from nn.attention.mha_mask import MHAMask, TileMaskStatus
+from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.mha_operand import MHAOperand
 from nn.attention.gpu.nvidia.mha_tile_scheduler import TransientScheduler
 from nn.attention.mha_utils import (
@@ -641,6 +641,7 @@ def mha_sm100_dispatch[
     var batch_size: UInt32 = UInt32(batch_size_arg)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def with_fa4_config[
         NumPartitionsType: OptionallyStaticInt,
         PartitionType: MHAPartitionScheme,
@@ -754,7 +755,7 @@ def mha_sm100_dispatch[
             UInt32(
                 fa4_config.num_kv_heads if fuse_gqa else fa4_config.num_q_heads
             ),
-            flip_prompt_idx=MaskType.get_type_name() == "CausalMask",
+            flip_prompt_idx=MaskType == CausalMask,
             pair_cta=fa4_config.pair_cta,
             splitk_partitions=UInt32(fa4_config.splitk_partitions),
         ]
@@ -1047,7 +1048,7 @@ def mha_sm100_dispatch[
                         with_valid_length[NullPointer[.uint32]]({})
 
                 # --- kv_input_row_offsets dispatch ---
-                if case .Some(kv_input_row_offsets) = kv_input_row_offsets:
+                if case .some(kv_input_row_offsets) = kv_input_row_offsets:
                     with_kv_offsets[NonNullPointer[.uint32]](
                         {kv_input_row_offsets.ptr}
                     )
@@ -1058,9 +1059,9 @@ def mha_sm100_dispatch[
             comptime if sink:
                 with_sink[NonNullPointer[KVType.dtype]](
                     {
-                        rebind[
-                            ImmPointer[Scalar[KVType.dtype], ImmutAnyOrigin]
-                        ](sink_weights.value().ptr)
+                        rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
+                            sink_weights.value().ptr
+                        )
                     }
                 )
             else:
@@ -1254,7 +1255,7 @@ def mha_sm100_dispatch[
                         with_valid_length[NullPointer[.uint32]]({})
 
                 # --- kv_input_row_offsets dispatch ---
-                if case .Some(kv_input_row_offsets) = kv_input_row_offsets:
+                if case .some(kv_input_row_offsets) = kv_input_row_offsets:
                     with_kv_offsets[NonNullPointer[.uint32]](
                         {kv_input_row_offsets.ptr}
                     )
@@ -1265,9 +1266,9 @@ def mha_sm100_dispatch[
             comptime if sink:
                 with_sink_q[NonNullPointer[KVType.dtype]](
                     {
-                        rebind[
-                            ImmPointer[Scalar[KVType.dtype], ImmutAnyOrigin]
-                        ](sink_weights.value().ptr)
+                        rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
+                            sink_weights.value().ptr
+                        )
                     }
                 )
             else:
@@ -1642,13 +1643,13 @@ def mha_sm100_dispatch[
             # prefill), the same groups fuse into the 1Q BM=128 tile, which
             # holds 14 (group 9) or 21 (group 6) positions: one CTA per KV head
             # rather than one per q-head on the unfused BM=32 tile. Split-K is
-            # sized as on the 1Q carve below. Only 16-bit Q/KV is validated on
-            # this tile.
+            # sized as on the 1Q carve below. Only 16-bit and e4m3 Q/KV are
+            # validated on this tile.
             comptime fa4_config_1q_fused = fa4_config_2q.with_bm(
                 128, fuse_nondividing=True
             )
             comptime if (
-                KVType.dtype.is_half_float()
+                (KVType.dtype.is_half_float() or KVType.dtype == .float8_e4m3fn)
                 and fa4_config_ws_fused.fuse_nondividing
                 and fa4_config_1q_fused.fuse_nondividing
                 and fa4_config_1q_fused.supported()

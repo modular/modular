@@ -40,8 +40,6 @@ MOTypeToKernelDeclOperand(Type type) {
     return KernelDeclTensorAdaptor{MOGG::IOSpec::MutableInputTensor};
   case MO::KernelOperandKind::Scalar:
     return KernelDeclScalarAdaptor{};
-  case MO::KernelOperandKind::Opaque:
-    return KernelDeclOpaqueAdaptor{iface.getKernelOperandOpaqueName()};
   }
   return std::nullopt;
 }
@@ -53,6 +51,14 @@ matchConvertedMOTypeToKernelDeclType(const KernelDeclOperandVariant &moType,
                                      bool allowMutToImmut) {
   if (moType == kernelType)
     return success();
+
+  if (const auto *unsupported =
+          std::get_if<KernelDeclUnsupportedAdaptor>(&kernelType)) {
+    if (unsupported->typeName)
+      return Error(llvm::formatv("unsupported kernel argument type '{}'",
+                                 unsupported->typeName.strref()));
+    return Error("unsupported kernel argument type");
+  }
 
   // Reading mutable storage as an immutable snapshot is sound (the converse
   // is not); see `allowMutToImmut`.
@@ -119,13 +125,13 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
   static const char *argumentKind = matchOperands ? "input" : "output";
 
   // Launch arguments (the `execute` device context, the `build_graph` graph
-  // builder) have no MO operand; skipping them by kind lets one mapping serve
-  // every function variant of a kernel.
-  auto skipLaunchArgument =
+  // builder) and workspace buffers have no MO operand; skipping them by kind
+  // lets one mapping serve every function variant of a kernel.
+  auto skipNonOperand =
       [](const llvm::SmallVector<KernelDeclOperandAdaptor> &operands,
          uint64_t &idx) -> std::optional<KernelDeclOperandAdaptor> {
     while (idx < operands.size()) {
-      if (!operands[idx].isLaunchArgument())
+      if (operands[idx].isOperand())
         return operands[idx];
       ++idx;
     }
@@ -158,7 +164,7 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
   }
 
   while (true) {
-    auto kernelType = skipLaunchArgument(kernelOperands, kernelIndex);
+    auto kernelType = skipNonOperand(kernelOperands, kernelIndex);
     if (!kernelType.has_value())
       break;
     if (kernelType->isVariadicTensorType())
@@ -194,11 +200,11 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
 
   // A `TensorTuple` may bind no operands; `ConformCallOperands` hands it an
   // empty tuple.
-  auto skipLaunchArgumentAndEmptyTensorTuple =
+  auto skipNonOperandAndEmptyTensorTuple =
       [&](uint64_t &idx) -> std::optional<KernelDeclOperandAdaptor> {
     while (true) {
       std::optional<KernelDeclOperandAdaptor> arg =
-          skipLaunchArgument(kernelOperands, idx);
+          skipNonOperand(kernelOperands, idx);
       if (!arg || variadicSize != 0 || !arg->isTraitTensorTupleType())
         return arg;
       ++idx;
@@ -212,7 +218,7 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
 
   while (true) {
     auto moType = skipChainType(values.getTypes(), moOpIndex);
-    auto kernelType = skipLaunchArgumentAndEmptyTensorTuple(kernelIndex);
+    auto kernelType = skipNonOperandAndEmptyTensorTuple(kernelIndex);
 
     if (!moType.has_value() || !kernelType.has_value())
       break;
@@ -252,7 +258,7 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
   }
 
   if (matchingVariadicTensor)
-    skipLaunchArgument(kernelOperands, ++kernelIndex);
+    skipNonOperand(kernelOperands, ++kernelIndex);
 
   bool moOpEnd = moOpIndex == values.size();
   bool kernelEnd = kernelIndex == kernelOperands.size();
@@ -281,8 +287,22 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
 
   auto moType = skipChainType(values.getTypes(), moOpIndex);
 
-  // A by-ref result of unrecognized type (KernelDeclUnsupported) is treated as
-  // absent. A by-value result has no entry in `values` to match.
+  // A kernel writes its results through its output arguments, so a function
+  // result of struct type has nowhere to go.
+  if (!resultLeavesByValue && adaptor.outputResult.has_value()) {
+    if (mlir::StringAttr typeName =
+            adaptor.outputResult->getUnsupportedTypeName()) {
+      blameArg(*adaptor.outputResult);
+      return Error(llvm::formatv(
+          "Op '{}': kernel returns unsupported type '{}'; a kernel must "
+          "write its results through output arguments",
+          opName, typeName.strref()));
+    }
+  }
+
+  // A by-ref result of another unrecognized type (e.g. the `None` of a
+  // raising function) is treated as absent. A by-value result has no entry in
+  // `values` to match.
   bool hasValidOutputResult =
       !resultLeavesByValue && adaptor.outputResult.has_value() &&
       !std::holds_alternative<KernelDeclUnsupportedAdaptor>(

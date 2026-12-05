@@ -126,7 +126,7 @@ def _run_paged_mha[
     garbage_tail: Float64,  # fill for the partial tail [total_keys, num_pages*128)
     pin_partitions: Optional[
         Int
-    ],  # None: heuristic; Some(n): pinned split count
+    ],  # none: heuristic; some(n): pinned split count
     ctx: DeviceContext,
 ) raises -> List[Float64]:
     """Run `flash_attention[ragged=True]` for ONE sequence (batch=1) and return
@@ -214,8 +214,8 @@ def _run_paged_mha[
         KVCacheStaticParams(num_heads=head_kv, head_size=head_dim),
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout

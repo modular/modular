@@ -50,6 +50,15 @@ def test_assert_raises_contains_field() raises:
         validate_username("")
 
 
+def test_assert_raises_error_type() raises:
+    """Test assert_raises[T]() matches the error type."""
+    with assert_raises[ValidationError]():
+        validate_username("")
+
+    with assert_raises[ConfigError]():
+        _ = load_config("missing")
+
+
 def test_assert_raises_config_error() raises:
     """Test assert_raises with ConfigError."""
     with assert_raises(contains="key not found"):

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Pipeline-side helpers for loading weights into experimental Modules.
+"""Pipeline-side helpers for loading weights into :mod:`max.nn` modules.
 
 The framework (``max.nn``) exposes auto-casting as an explicit
 ``auto_cast`` argument. Pipelines that want to defer the decision to a

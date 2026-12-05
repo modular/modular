@@ -79,12 +79,15 @@ generally compensated by the other benefits that PagedAttention unlocks.
 
 ### How have we implemented Paged Attention?
 
-The MAX Framework implementation of PagedAttention relies on our existing use
-of `mo.opaque` to represent the KVCache. We’ve added a new `PagedKVCache`
-abstraction which adheres to the same interfaces as our existing
-`ContiguousKVCache` and `ContinuousBatchingKVCache` implementations, which
-enables each KVCache implementation to leverage the same MHA and Matmul kernel
-implementations.
+The graph passes the paged KV cache to each kernel as plain tensors: the
+buffer of KVCache pages, a per-request page lookup table, per-request cache
+lengths, the batch's maximum prompt and cache lengths, and the page stride
+(`KVCacheInputsPerDevice` in `max/python/max/nn/kv_cache/input_types.py`).
+Each kernel builds a `PagedKVCacheCollection` from these tensors with
+`generic_get_paged_cache`, and reads a `PagedKVCache` for each layer from that
+collection. `PagedKVCache` adheres to the same `KVCacheT` interface as
+`ContinuousBatchingKVCache`, which enables each KVCache implementation to
+leverage the same MHA and Matmul kernel implementations.
 
 The `PagedKVCache` implementation includes a pointer to the buffer containing
 all KVCache pages, and a page table which is responsible for translating logical

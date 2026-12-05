@@ -21,9 +21,9 @@ Examples:
 ```mojo
 var a = Optional(1)
 var b = Optional[Int](None)
-if case .Some(value) = a:
+if case .some(value) = a:
     print(value)  # prints 1
-if case .Some(value) = b:  # b is empty, so no print
+if case .some(value) = b:  # b is empty, so no print
     print(value)
 var c = a.or_else(2)
 var d = b.or_else(2)
@@ -136,9 +136,9 @@ struct Optional[T: AnyType](
     ```mojo
     var a = Optional(1)
     var b = Optional[Int](None)
-    if case .Some(value) = a:
+    if case .some(value) = a:
         print(value)  # prints 1
-    if case .Some(value) = b:  # b is empty, so no print
+    if case .some(value) = b:  # b is empty, so no print
         print(value)
     var c = a.or_else(2)
     var d = b.or_else(2)
@@ -511,7 +511,6 @@ struct Optional[T: AnyType](
         """
         return not self
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         ref self,
@@ -632,7 +631,6 @@ struct Optional[T: AnyType](
     # Methods
     # ===-------------------------------------------------------------------===#
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def value(ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
         """Retrieve a reference to the value of the `Optional`.
@@ -678,7 +676,7 @@ struct Optional[T: AnyType](
     def _unsafe_element_ptr(
         ref self,
     ) -> Pointer[Self.T, origin_of(self._value)]:
-        """Returns a pointer to the element of the `Some` payload, without
+        """Returns a pointer to the element of the `some` payload, without
         checking that the `Optional` holds one."""
         return Pointer(to=self._value._unsafe_ptr[Tuple[Self.T]]()[][0])
 
@@ -686,7 +684,7 @@ struct Optional[T: AnyType](
     def _unsafe_take_element(
         deinit self, out value: Self.T
     ) where conforms_to(Self.T, Movable):
-        """Moves the element out of the `Some` payload, without checking that
+        """Moves the element out of the `some` payload, without checking that
         the `Optional` holds one."""
         value = self._unsafe_element_ptr().unsafe_take_pointee()
         forget_deinit(self._value^)
@@ -696,7 +694,7 @@ struct Optional[T: AnyType](
     # ===-------------------------------------------------------------------===#
 
     comptime _enum_case_names = ParameterList.of[
-        "None".value, "Some".value
+        "none".value, "some".value
     ].values
     comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
         Trait=AnyType, Tuple[], Tuple[Self.T]
@@ -704,29 +702,26 @@ struct Optional[T: AnyType](
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:
-        """Return 0 for `None` and 1 for `Some`."""
+        """Return 0 for `none` and 1 for `some`."""
         return 1 if self else 0
 
     @inline(.always)
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        """Return a reference to the `Some` payload.
+    ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]:
+        """Return a reference to the `some` payload.
 
-        Only valid when the discriminant is `1` (`Some`).
+        Only valid when the discriminant is `1` (`some`).
         """
-        # TODO: Return `Self._InteriorOrigin[origin_of(self)]` like `value()`
-        # once `EnumLike` payload accessors can vend interior origins.
-        comptime assert id != 0, "cannot get payload for None case"
+        comptime assert id != 0, "cannot get payload for the none case"
         return rebind[TypeList[Trait=AnyType, Self._enum_case_types]()[id]](
-            self._value._unsafe_ptr[Tuple[Self.T]]().unsafe_origin_cast[
-                origin_of(self)
-            ]()[]
+            self._value._unsafe_ptr[
+                Tuple[Self.T]
+            ]()._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
         )
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def unsafe_value(
         ref self,
@@ -959,12 +954,9 @@ struct Optional[T: AnyType](
             If `self` is an empty `Optional`, the returned `Optional` will be
             empty as well.
         """
-        if self:
-            # SAFETY: We just checked that `self` is populated.
-            # Perform an implicit copy
-            return self.unsafe_value()[].copy()
-        else:
-            return None
+        if case .some(ptr) = self:
+            return ptr[].copy()
+        return None
 
     @__allow_legacy_custom_self_type
     @inline(.nodebug)
@@ -1158,6 +1150,7 @@ trait _OptionalRegStorageTraits(TrivialRegisterPassable):
         ...
 
 
+@__transparent_wrapper
 struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
     TrivialRegisterPassable, _OptionalRegStorageTraits
 ):
@@ -1218,6 +1211,7 @@ comptime _CustomNicheStorageOf[
 of a conditional type."""
 
 
+@__transparent_wrapper
 struct _TupleBits[T: TrivialRegisterPassable](TrivialRegisterPassable):
     """The bits of a `Tuple[T]`, for a `TrivialRegisterPassable` struct, which
     cannot have a `Tuple` field."""
@@ -1275,10 +1269,7 @@ struct _NicheableOptionalRegStorage[
 
     @inline(.always)
     def __bool__(self) -> Bool:
-        return (
-            Tuple[Self.T].classify_niche(self._payload())
-            == NicheIndex.NotANiche
-        )
+        return Tuple[Self.T].classify_niche(self._payload()) == .not_a_niche
 
 
 comptime _OptionalRegStorageFor[
@@ -1325,9 +1316,9 @@ struct OptionalReg[T: TrivialRegisterPassable](
         comptime DevT = Self._DevicePayloadType
         comptime if conforms_to(Self.T, DevicePassable):
             var dev: OptionalReg[DevT]
-            if self:
+            if case .some(value) = self:
                 var payload = MaybeUninit[DevT]()
-                self.value()._to_device_type(
+                value._to_device_type(
                     encoder, payload.unsafe_ptr().unsafe_bitcast[NoneType]()
                 )
                 dev = OptionalReg[DevT](payload.unsafe_ptr()[])
@@ -1400,7 +1391,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
         Args:
             optional: The `Optional` to convert from.
         """
-        if case .Some(value) = optional:
+        if case .some(value) = optional:
             self = value
         else:
             self = {}
@@ -1475,7 +1466,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     # ===-------------------------------------------------------------------===#
 
     comptime _enum_case_names = ParameterList.of[
-        "None".value, "Some".value
+        "none".value, "some".value
     ].values
     comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
         Trait=AnyType, Tuple[], Tuple[Self.T]
@@ -1483,24 +1474,24 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:
-        """Return 0 for `None` and 1 for `Some`."""
+        """Return 0 for `none` and 1 for `some`."""
         return 1 if self else 0
 
     @inline(.always)
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        """Return a reference to the `Some` payload.
+    ](ref self) -> ref[origin_of(self)._get_owned_interior["value"]] TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]:
+        """Return a reference to the `some` payload.
 
-        Only valid when the discriminant is `1` (`Some`).
+        Only valid when the discriminant is `1` (`some`).
         """
-        comptime assert id != 0, "cannot get payload for None case"
+        comptime assert id != 0, "cannot get payload for the none case"
         return rebind[TypeList[Trait=AnyType, Self._enum_case_types]()[id]](
-            self._value._unsafe_payload_ptr[Self.T]().unsafe_origin_cast[
-                origin_of(self)
-            ]()[]
+            self._value._unsafe_payload_ptr[
+                Self.T
+            ]()._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
         )
 
     def or_else(var self, var default: Self.T) -> Self.T:
@@ -1513,8 +1504,8 @@ struct OptionalReg[T: TrivialRegisterPassable](
         Returns:
             The underlying value contained in the Optional or a default value.
         """
-        if self:
-            return self.value()
+        if case .some(value) = self:
+            return value
         return default
 
     @__allow_legacy_custom_self_type

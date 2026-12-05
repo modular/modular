@@ -156,7 +156,7 @@ def _verify[
     var vals_host = ctx.enqueue_create_host_buffer[dtype](check_rows * K)
     ctx.enqueue_copy(in_host, in_view)
     ctx.enqueue_copy(idx_host, idx_view)
-    if case .Some(vals_buf) = vals_buf:
+    if case .some(vals_buf) = vals_buf:
         var vals_view = vals_buf.create_sub_buffer[dtype](0, check_rows * K)
         ctx.enqueue_copy(vals_host, vals_view)
         ctx.synchronize()
@@ -271,7 +271,7 @@ def bench_bitonic(
     def launch(c: DeviceContext[]) raises {imm}:
         persistent_topk_block_split[ordered=False, deterministic=False](
             c,
-            rebind[ImmPointer[Float32, ImmutAnyOrigin]](in_buf.unsafe_ptr()),
+            rebind[ImmPointer[Float32, ImmAnyOrigin]](in_buf.unsafe_ptr()),
             rebind[MutPointer[Int32, MutAnyOrigin]](idxs_buf.unsafe_ptr()),
             N,
             K,

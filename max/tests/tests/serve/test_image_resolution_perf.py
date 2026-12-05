@@ -1137,10 +1137,97 @@ async def test_parse_counts_media_items_per_admitted_request(
         request, wrap_content=True, settings=Settings()
     )
 
+    expected = {(1, "image", "first"): 1, (1, "video", "first"): 1}
+    assert (
+        collections.Counter(
+            call.args
+            for call in recorder.media_items_per_request.call_args_list
+        )
+        == expected
+    )
+    assert (
+        collections.Counter(
+            call.args
+            for call in recorder.media_new_items_per_request.call_args_list
+        )
+        == expected
+    )
+    recorder.media_rejections.assert_not_called()
+
+
+def _image_part() -> dict[str, Any]:
+    return {"type": "image_url", "image_url": {"url": _data_uri(_png_bytes())}}
+
+
+def _video_part() -> dict[str, Any]:
+    return {
+        "type": "video_url",
+        "video_url": {"url": _video_data_uri(_mp4_bytes())},
+    }
+
+
+def _later_turn_request(
+    resent: list[dict[str, Any]], new: list[dict[str, Any]]
+) -> CreateChatCompletionRequest:
+    """Builds a later turn: history carrying ``resent``, then ``new``."""
+    return CreateChatCompletionRequest.model_validate(
+        {
+            "model": "test",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "a"}, *resent],
+                },
+                {"role": "assistant", "content": "seen"},
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "b"}, *new],
+                },
+            ],
+        }
+    )
+
+
+async def test_parse_counts_only_media_after_the_last_assistant_as_new(
+    monkeypatch,  # noqa: ANN001
+) -> None:
+    """History media is resent, not new, and both carry the later turn."""
+    recorder = _route_metrics(monkeypatch)
+
+    await openai_parse_chat_completion_request(
+        _later_turn_request(
+            resent=[_image_part(), _image_part(), _video_part()],
+            new=[_image_part(), _video_part()],
+        ),
+        wrap_content=True,
+        settings=Settings(),
+    )
+
     assert collections.Counter(
         call.args for call in recorder.media_items_per_request.call_args_list
-    ) == {(1, "image"): 1, (1, "video"): 1}
-    recorder.media_rejections.assert_not_called()
+    ) == {(3, "image", "later"): 1, (2, "video", "later"): 1}
+    assert collections.Counter(
+        call.args
+        for call in recorder.media_new_items_per_request.call_args_list
+    ) == {(1, "image", "later"): 1, (1, "video", "later"): 1}
+
+
+async def test_parse_samples_no_new_items_when_all_media_is_resent(
+    monkeypatch,  # noqa: ANN001
+) -> None:
+    """A follow-up question about earlier images adds nothing new."""
+    recorder = _route_metrics(monkeypatch)
+
+    await openai_parse_chat_completion_request(
+        _later_turn_request(resent=[_image_part(), _image_part()], new=[]),
+        wrap_content=True,
+        settings=Settings(),
+    )
+
+    recorder.media_items_per_request.assert_called_once_with(
+        2, "image", "later"
+    )
+    recorder.media_new_items_per_request.assert_not_called()
 
 
 async def test_parse_counts_an_over_count_request_as_a_rejection(
@@ -1163,7 +1250,9 @@ async def test_parse_counts_an_over_count_request_as_a_rejection(
         )
 
     recorder.media_rejections.assert_called_once_with("too_many_images")
-    recorder.media_items_per_request.assert_called_once_with(2, "image")
+    recorder.media_items_per_request.assert_called_once_with(
+        2, "image", "first"
+    )
 
 
 async def test_a_text_only_request_emits_nothing_from_the_media_family(
@@ -1185,6 +1274,7 @@ async def test_a_text_only_request_emits_nothing_from_the_media_family(
     )
 
     route.media_items_per_request.assert_not_called()
+    route.media_new_items_per_request.assert_not_called()
     route.media_rejections.assert_not_called()
     resolver.media_items.assert_not_called()
     resolver.media_resolve_time.assert_not_called()

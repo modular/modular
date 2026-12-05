@@ -122,7 +122,6 @@
           "items": [
             "develop/eager-execution",
             "develop/tensors",
-            "develop/distributed/tensors",
             "develop/dtypes",
             "develop/basic-ops",
             "develop/broadcasting",
@@ -131,6 +130,7 @@
           ]
         },
         "develop/serve-custom-model-architectures",
+        "develop/contrib-models",
         "develop/max-pipeline-bring-your-own-model",
         {
           "label": "Graphs",
@@ -153,6 +153,18 @@
             "develop/pipelines",
             "develop/supported-layers",
             "develop/quantize"
+          ]
+        },
+        {
+          "label": "Parallelism",
+          "type": "category",
+          "collapsed": true,
+          "items": [
+            "develop/distributed/index",
+            "develop/distributed/tensors",
+            "develop/distributed/shard-a-model",
+            "develop/distributed/resharding",
+            "develop/distributed/dispatch-internals"
           ]
         },
         {
@@ -417,6 +429,28 @@
             },
             {
               "type": "category",
+              "label": "ep",
+              "link": {
+                "type": "doc",
+                "id": "api/python/nn.ep"
+              },
+              "items": [
+                "__AUTOGEN:max.nn.ep__"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "kernels",
+              "link": {
+                "type": "doc",
+                "id": "api/python/nn.kernels"
+              },
+              "items": [
+                "__AUTOGEN:max.nn.kernels__"
+              ]
+            },
+            {
+              "type": "category",
               "label": "kv_cache",
               "link": {
                 "type": "doc",
@@ -489,11 +523,9 @@
                 "api/python/pipelines.architectures.eagle_llama3",
                 "api/python/pipelines.architectures.flint",
                 "api/python/pipelines.architectures.flux2",
-                "api/python/pipelines.architectures.gemma3",
                 "api/python/pipelines.architectures.gemma3multimodal",
                 "api/python/pipelines.architectures.gemma4",
                 "api/python/pipelines.architectures.gemma4_assistant",
-                "api/python/pipelines.architectures.glm5_1",
                 "api/python/pipelines.architectures.glm5_next",
                 "api/python/pipelines.architectures.gpt_oss",
                 "api/python/pipelines.architectures.granite",
@@ -501,6 +533,7 @@
                 "api/python/pipelines.architectures.idefics3",
                 "api/python/pipelines.architectures.ideogram4",
                 "api/python/pipelines.architectures.inkling",
+                "api/python/pipelines.architectures.inkling2",
                 "api/python/pipelines.architectures.internvl",
                 "api/python/pipelines.architectures.kimik2_5",
                 "api/python/pipelines.architectures.laguna",
@@ -531,14 +564,13 @@
                 "api/python/pipelines.architectures.pixtral",
                 "api/python/pipelines.architectures.qwen2",
                 "api/python/pipelines.architectures.qwen2_5vl",
-                "api/python/pipelines.architectures.qwen3",
                 "api/python/pipelines.architectures.qwen3_5",
                 "api/python/pipelines.architectures.qwen3_embedding",
                 "api/python/pipelines.architectures.qwen3vl_moe",
                 "api/python/pipelines.architectures.qwen_image",
                 "api/python/pipelines.architectures.qwen_image_edit",
+                "api/python/pipelines.architectures.ricursiveforcausallm",
                 "api/python/pipelines.architectures.step3p5",
-                "api/python/pipelines.architectures.unified_mtp_glm5_2",
                 "api/python/pipelines.architectures.wan"
               ]
             },
@@ -1059,17 +1091,6 @@
         },
         {
           "type": "category",
-          "label": "max.serve.media",
-          "link": {
-            "type": "doc",
-            "id": "api/python/serve.media"
-          },
-          "items": [
-            "__AUTOGEN:max.serve.media__"
-          ]
-        },
-        {
-          "type": "category",
           "label": "max.support",
           "link": {
             "type": "doc",
@@ -1107,17 +1128,6 @@
               },
               "items": [
                 "__AUTOGEN:max.tensor.compilation__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "executor",
-              "link": {
-                "type": "doc",
-                "id": "api/python/tensor.executor"
-              },
-              "items": [
-                "__AUTOGEN:max.tensor.executor__"
               ]
             },
             {
@@ -1193,7 +1203,10 @@
         "gpu/hardware-compatibility",
         "gpu/architecture",
         "gpu/fundamentals",
+        "gpu/memory",
+        "gpu/memory-management",
         "gpu/block-and-warp",
+        "gpu/tensor-cores",
         "gpu/debugging",
         {
           "label": "TileTensor",

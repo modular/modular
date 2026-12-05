@@ -172,7 +172,7 @@ LogicalResult CompiledLoadOp::lower(MGP::MOGraphLoweringState &loweringState) {
       // Module loads must be ordered by creation, so depend only on runtime
       // creation.
       /*inChain=*/
-      cast<TypedValue<MEF::ChainType>>(
+      cast<TypedValue<MLRT::MEF::ChainType>>(
           loweringState.getInitChain()
               .getDefiningOp()
               ->getOperand(0)
@@ -182,7 +182,7 @@ LogicalResult CompiledLoadOp::lower(MGP::MOGraphLoweringState &loweringState) {
       /*functionSymbols=*/getSymbols(),
       /*constantSymbols=*/{});
   SmallVector<Value> values = {outChain, loweringState.getInitChain()};
-  auto combined = GRT::ChainCreateOp::create(builder, getLoc(), values);
+  auto combined = MLRT::GRT::ChainCreateOp::create(builder, getLoc(), values);
   loweringState.setInitChain(combined);
   return success();
 }
@@ -266,7 +266,7 @@ RoutineOp::lowerToAsync(MGP::MOGraphLoweringState &loweringState) {
   auto inputs = getInputs();
   unsigned inputIdx = 0;
   for (Value buffer : st.getLoweredOperands()) {
-    if (isa<MEF::ChainType>(buffer.getType()))
+    if (isa<MLRT::MEF::ChainType>(buffer.getType()))
       continue;
     operands.push_back(buffer);
     bool isMutable = inputIdx < inputs.size() &&
@@ -336,21 +336,11 @@ RoutineOp::lowerToAsync(MGP::MOGraphLoweringState &loweringState) {
     }
   }
 
-  // Result 0 is the chain, then one dim per declared parameter, then a
-  // by-value `!mo.opaque` if there is one. Allocated inside the kernel, so it
-  // leaves as a region result rather than an output buffer.
+  // Result 0 is the chain, then one dim per declared parameter.
   ArrayRef<KGEN::ParamDeclAttr> decls = getOutputParamDecls();
   Type dimType = MOSH::ShapeAttr::getDimType(ctx);
-  SmallVector<Type> regionResultTypes{MEF::ChainType::get(ctx)};
+  SmallVector<Type> regionResultTypes{MLRT::MEF::ChainType::get(ctx)};
   regionResultTypes.append(decls.size(), dimType);
-
-  Value opaqueKernelResult;
-  for (Value output : getOutputs())
-    if (isa<MO::OpaqueType>(output.getType()))
-      opaqueKernelResult = output;
-  const unsigned opaqueResultIdx = regionResultTypes.size();
-  if (opaqueKernelResult)
-    regionResultTypes.push_back(opaqueKernelResult.getType());
 
   OpBuilder &builder = st.builder;
   auto region = MOGG::AsyncRoutineOp::create(
@@ -406,7 +396,6 @@ RoutineOp::lowerToAsync(MGP::MOGraphLoweringState &loweringState) {
     mapping.map(kernelBody.getArgument(i), stubArgs[i]);
   SmallVector<Attribute> blobs;
   Value shapeResult;
-  Value opaqueResult;
   for (Operation &calleeOp : kernelBody) {
     // The MEF alignment is only known here, so swap a `mogg.buffer.constant`
     // for the real `mgp.buffer.constant` in this region: resources reach the
@@ -428,12 +417,9 @@ RoutineOp::lowerToAsync(MGP::MOGraphLoweringState &loweringState) {
     }
     Operation *clone = builder.clone(calleeOp, mapping);
     // By type, so no unrelated result can stand in.
-    for (Value result : clone->getResults()) {
+    for (Value result : clone->getResults())
       if (isa<MOGG::ShapeFuncResultType>(result.getType()))
         shapeResult = result;
-      else if (isa<MO::OpaqueType>(result.getType()))
-        opaqueResult = result;
-    }
   }
   // Only the region carries the bytes out to the runtime; the stub reads them
   // as ordinary arguments, so its own array stays empty.
@@ -454,15 +440,6 @@ RoutineOp::lowerToAsync(MGP::MOGraphLoweringState &loweringState) {
           MOGG::AsyncPackOp::create(builder, loc, item.getResult()));
     }
   }
-  if (opaqueKernelResult) {
-    if (!opaqueResult) {
-      emitOpError("MOGGToMGP: mogg.routine returns an opaque but its body "
-                  "produces none");
-      return nullptr;
-    }
-    regionOutputs.push_back(
-        MOGG::AsyncPackOp::create(builder, loc, opaqueResult));
-  }
   MOGG::OutputOp::create(builder, loc, regionOutputs);
 
   // Register the outputs against the graph, guarded by the region's out chain.
@@ -480,12 +457,6 @@ RoutineOp::lowerToAsync(MGP::MOGraphLoweringState &loweringState) {
       return nullptr;
     }
   }
-
-  // No buffer storage for a by-value opaque, so `createOutputs` skips it: hand
-  // the region's result straight to whoever consumes the kernel's.
-  if (opaqueKernelResult)
-    loweringState.emplaceExecuteLoweredValue(
-        opaqueKernelResult, region->getResult(opaqueResultIdx));
 
   st.createOutputs(region->getResult(0), storage);
 

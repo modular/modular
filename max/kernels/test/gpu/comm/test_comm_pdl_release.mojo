@@ -59,7 +59,12 @@ from comm.scatter import scatter
 from comm.sync import enable_p2p, init_signal_buffer
 from layout import Coord, TileTensor, row_major
 from max.gpu import block_dim, block_idx, grid_dim, thread_idx
-from max.gpu.host import DeviceBuffer, DeviceContext, DeviceStream, HostBuffer
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    DeviceStream,
+    HostBuffer,
+)
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     _SUPPORT_PDL_LAUNCH,
@@ -102,28 +107,28 @@ comptime LAMPORT_LENGTH = 12288
 # use one.
 comptime NUM_OUTS = 2
 
-comptime InFlat = TileTensor[dtype, type_of(row_major(LENGTH)), ImmutAnyOrigin]
+comptime InFlat = TileTensor[dtype, type_of(row_major(LENGTH)), ImmAnyOrigin]
 comptime OutFlat = TileTensor[
     mut=True, dtype, type_of(row_major(LENGTH)), MutAnyOrigin
 ]
 # An odd element count is not 16-byte aligned, which steers the allgather onto
 # the non-TMA P2P kernel.
 comptime ODD = LENGTH - 1
-comptime InOdd = TileTensor[dtype, type_of(row_major(ODD)), ImmutAnyOrigin]
+comptime InOdd = TileTensor[dtype, type_of(row_major(ODD)), ImmAnyOrigin]
 comptime OutOdd = TileTensor[
     mut=True, dtype, type_of(row_major(ODD)), MutAnyOrigin
 ]
 comptime Row2D = type_of(row_major(Coord(Index(0, COLS))))
 comptime InSmall = TileTensor[
-    dtype, type_of(row_major(LAMPORT_LENGTH)), ImmutAnyOrigin
+    dtype, type_of(row_major(LAMPORT_LENGTH)), ImmAnyOrigin
 ]
 comptime OutSmall = TileTensor[
     mut=True, dtype, type_of(row_major(LAMPORT_LENGTH)), MutAnyOrigin
 ]
-comptime In2D = TileTensor[dtype, Row2D, ImmutAnyOrigin]
+comptime In2D = TileTensor[dtype, Row2D, ImmAnyOrigin]
 comptime Shard2D = TileTensor[mut=True, dtype, Row2D, MutAnyOrigin]
 comptime Gamma1D = TileTensor[
-    dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+    dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
 ]
 
 
@@ -175,6 +180,7 @@ def _flag_diff(
             )
 
 
+@__allow_legacy_any_origin_fields
 def _launch_collective[
     kind: Int, ngpus: Int, pdl_level: PDLLevel
 ](
@@ -187,7 +193,7 @@ def _launch_collective[
 ) raises:
     var in_flat = Array[InFlat, ngpus](
         fill_with=lambda (j: Int) -> InFlat: InFlat(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 ins[j].unsafe_ptr()
             ),
             row_major(LENGTH),
@@ -213,7 +219,7 @@ def _launch_collective[
         # call as above with a shorter length and it lands on Lamport.
         var small_in = Array[InSmall, ngpus](
             fill_with=lambda (j: Int) -> InSmall: InSmall(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
                 row_major(LAMPORT_LENGTH),
@@ -238,7 +244,7 @@ def _launch_collective[
     elif kind == KIND_ALLGATHER_P2P:
         var odd_in = Array[InOdd, ngpus](
             fill_with=lambda (j: Int) -> InOdd: InOdd(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
                 row_major(ODD),
@@ -259,7 +265,7 @@ def _launch_collective[
         comptime shard_rows = ROWS // ngpus
         var shards = Array[In2D, ngpus](
             fill_with=lambda (j: Int) -> In2D: In2D(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
                 row_major(Coord(Index(shard_rows, COLS))),
@@ -274,7 +280,7 @@ def _launch_collective[
             row_major(Coord(Index(ROWS, COLS))),
         )
         var gamma_view = Gamma1D(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 gammas[rank].unsafe_ptr()
             ),
             row_major(Coord(Index(COLS))),
@@ -311,7 +317,7 @@ def _launch_collective[
         comptime shard_rows = ROWS // ngpus
         var in_2d = Array[In2D, ngpus](
             fill_with=lambda (j: Int) -> In2D: In2D(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
                 row_major(Coord(Index(ROWS, COLS))),
@@ -333,7 +339,7 @@ def _launch_collective[
                 row_major(Coord(Index(shard_rows, COLS))),
             )
             var gamma_view = Gamma1D(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gammas[rank].unsafe_ptr()
                 ),
                 row_major(Coord(Index(COLS))),
@@ -421,7 +427,7 @@ def _probe[
     var hosts = List[HostBuffer[dtype]](capacity=ngpus)
     var hog_srcs = List[DeviceBuffer[.uint32]](capacity=ngpus)
     var hog_sinks = List[DeviceBuffer[.uint32]](capacity=ngpus)
-    var hog_streams = List[DeviceStream](capacity=ngpus)
+    var hog_streams = List[DeviceStream[]](capacity=ngpus)
 
     for i in range(ngpus):
         var c = ctxs[i]

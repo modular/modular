@@ -148,8 +148,8 @@ def assert_no_nan_inf[
 struct _KVCacheTestTensor[dtype: DType, rank: Int](Copyable):
     comptime tensor_type = TileTensor[
         Self.dtype,
-        RowMajorLayout[*DynamicCoord[.int64, Self.rank].element_types],
-        ImmutAnyOrigin,
+        RowMajorLayout[*DynamicCoord[.int64, Self.rank].Ts],
+        ImmAnyOrigin,
     ]
     comptime tile_tensor_type = Self.tensor_type
 
@@ -243,7 +243,7 @@ struct CacheLengthsTable(Copyable):
         self.max_seq_length_batch = max_seq_length_batch
         self.total_length = total_length
 
-        if case .Some(ctx) = ctx:
+        if case .some(ctx) = ctx:
             self.cache_lengths.copy_to_device(ctx)
             self.input_row_offsets.copy_to_device(ctx)
 
@@ -306,7 +306,7 @@ struct PagedLookupTable[page_size: Int](Copyable):
                 host_tensor[batch, block_idx] = UInt32(blocks[page_pos])
                 page_pos += 1
 
-        if case .Some(ctx) = ctx:
+        if case .some(ctx) = ctx:
             self.paged_lut.copy_to_device(ctx)
 
     @staticmethod

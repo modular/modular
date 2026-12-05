@@ -38,8 +38,11 @@
 #include "mlir/Pass/PassManager.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/TargetParser/Triple.h"
+#include <string>
 
 using namespace mlir;
 
@@ -63,6 +66,14 @@ bool isNVPTX(TargetInfoAttr target,
 /// Returns whether `target` is NVPTX Hopper (sm_90) or above.
 bool isHopperAndAbove(TargetInfoAttr target) {
   return isNVPTX(target, {"sm_90", "sm_100", "sm_101", "sm_103", "sm_120"});
+}
+
+/// Returns whether `target` converts fp8 with a native `cvt`. sm_120 reaches
+/// these types through software instead, so a cast lowered here on that
+/// architecture carries semantics the caller did not ask for. This is the same
+/// window the stdlib's `_nvptx_native_float8_cast` reports.
+bool hasNativeFloat8Cvt(TargetInfoAttr target) {
+  return isHopperAndAbove(target) && !isNVPTX(target, {"sm_120"});
 }
 
 LLVM::InlineAsmOp createInlineAsm(POPLoweringBuilder &builder, Location loc,
@@ -113,8 +124,9 @@ public:
   LogicalResult lower(POP::CastOp op, Value input,
                       POPLoweringBuilder &builder) const {
     TargetInfoAttr target = converter.getTarget();
-    // These conversions rely on NVPTX instructions available on Hopper+.
-    if (!target || !isHopperAndAbove(target))
+    // These conversions rely on NVPTX instructions available from Hopper up
+    // to, but not including, sm_120.
+    if (!target || !hasNativeFloat8Cvt(target))
       return failure();
 
     KGENDType fromDType = *op.getInput().getType().getResolvedDType();
@@ -159,7 +171,7 @@ private:
   convertF32ToF8OnNVPTX(POPLoweringBuilder &rewriter, POP::CastOp op,
                         Value value, APFloat::Semantics fromFloatSemantics,
                         APFloat::Semantics toFloatSemantics) const {
-    assert(isHopperAndAbove(converter.getTarget()) &&
+    assert(hasNativeFloat8Cvt(converter.getTarget()) &&
            "lowering of f32 to f8 is only supported on NVIDIA Hopper "
            "architectures or above");
     Location loc = op.getLoc();
@@ -169,34 +181,86 @@ private:
     Type f32Type = converter.convertType(rewriter.getF32Type());
     Type f8Type = converter.convertType(op.getType());
 
-    StringRef asmStr =
-        toFloatSemantics == llvm::APFloat::Semantics::S_Float8E4M3FN
-            ? "cvt.rn.satfinite.e4m3x2.f32"
-            : "cvt.rn.satfinite.e5m2x2.f32";
+    StringRef cvt = toFloatSemantics == llvm::APFloat::Semantics::S_Float8E4M3FN
+                        ? "cvt.rn.satfinite.e4m3x2.f32"
+                        : "cvt.rn.satfinite.e5m2x2.f32";
 
     assert(llvm::isPowerOf2_64(size) && "SIMD size must be a power of 2");
-    if (size > 1) {
-      Value res = LLVM::UndefOp::create(
-          rewriter, op.getLoc(),
-          VectorType::get(size / 2, rewriter.getIntegerType(16)));
-      for (uint64_t i = 0; i < size; i += 2) {
-        Value firstFp = extractElement(rewriter, loc, f32Type, value, i + 1);
-        Value secondFp = extractElement(rewriter, loc, f32Type, value, i);
-        Value converted =
-            createInlineAsm(rewriter, loc, asmStr.str() + " $0, $1, $2;",
-                            "=h,f,f", rewriter.getIntegerType(16),
-                            {firstFp, secondFp})
-                .getResult(0);
+    Type i16Type = rewriter.getIntegerType(16);
+    Type i32Type = rewriter.getIntegerType(32);
+    if (size >= 4) {
+      // Pack four values per 32-bit word with two `cvt`s and a `mov.b32`
+      // merge, unrolled into one inline asm for the whole vector. Merging the
+      // two 16-bit halves in the asm keeps ptxas from joining them into the
+      // store word with byte permutes, which compete with the converts for
+      // the ALU pipe.
+      const uint64_t words = size / 4;
+      // A single output must not be a struct: LLVM rejects a one-element
+      // struct return for inline asm.
+      Type asmType = words == 1 ? i32Type
+                                : LLVM::LLVMStructType::getLiteral(
+                                      rewriter.getContext(),
+                                      SmallVector<Type>(words, i32Type));
+
+      // Operands are the `words` outputs, then the `size` inputs. A `cvt`
+      // takes its high half first, so the low value is the second input.
+      std::string ptx = "{\n.reg .b16 ";
+      for (uint64_t w = 0; w < words; ++w)
+        ptx += llvm::formatv("{0}lo{1}, hi{1}", w ? ", " : "", w).str();
+      ptx += ";\n";
+      for (uint64_t w = 0; w < words; ++w) {
+        uint64_t in = words + 4 * w;
+        ptx += llvm::formatv("  {0} lo{1}, ${2}, ${3};\n", cvt, w, in + 1, in)
+                   .str();
+        ptx +=
+            llvm::formatv("  {0} hi{1}, ${2}, ${3};\n", cvt, w, in + 3, in + 2)
+                .str();
+        ptx += llvm::formatv("  mov.b32 ${0}, {{lo{1}, hi{1}};\n", w, w).str();
+      }
+      ptx += "}";
+
+      std::string constraints;
+      for (uint64_t w = 0; w < words; ++w)
+        constraints += llvm::formatv("{0}=r", w ? "," : "").str();
+      for (uint64_t i = 0; i < size; ++i)
+        constraints += ",f";
+
+      SmallVector<Value> operands;
+      operands.reserve(size);
+      for (uint64_t i = 0; i < size; ++i)
+        operands.push_back(extractElement(rewriter, loc, f32Type, value, i));
+      Value converted =
+          createInlineAsm(rewriter, loc, ptx, constraints, asmType, operands)
+              .getResult(0);
+
+      Value res = LLVM::UndefOp::create(rewriter, op.getLoc(),
+                                        VectorType::get(words, i32Type));
+      if (words == 1) {
         res = LLVM::InsertElementOp::create(
             rewriter, loc, res, converted,
-            createConstant<uint32_t>(rewriter, loc, i / 2));
+            createConstant<uint32_t>(rewriter, loc, 0));
+      } else {
+        for (uint64_t w = 0; w < words; ++w)
+          res = LLVM::InsertElementOp::create(
+              rewriter, loc, res,
+              LLVM::ExtractValueOp::create(rewriter, loc, converted,
+                                           static_cast<int64_t>(w)),
+              createConstant<uint32_t>(rewriter, loc, w));
       }
 
       rewriter.replaceOpWithNewOp<LLVM::BitcastOp>(op, f8Type, res);
+    } else if (size == 2) {
+      Value converted =
+          createInlineAsm(rewriter, loc, cvt.str() + " $0, $1, $2;", "=h,f,f",
+                          i16Type,
+                          {extractElement(rewriter, loc, f32Type, value, 1),
+                           extractElement(rewriter, loc, f32Type, value, 0)})
+              .getResult(0);
+      rewriter.replaceOpWithNewOp<LLVM::BitcastOp>(op, f8Type, converted);
     } else {
       Value converted =
-          createInlineAsm(rewriter, loc, asmStr.str() + " $0, $1, $2;",
-                          "=h,f,f", rewriter.getIntegerType(16),
+          createInlineAsm(rewriter, loc, cvt.str() + " $0, $1, $2;", "=h,f,f",
+                          i16Type,
                           {createConstant(rewriter, loc, APFloat(0.0f)), value})
               .getResult(0);
       rewriter.replaceOpWithNewOp<LLVM::TruncOp>(op, f8Type, converted);
@@ -210,7 +274,7 @@ private:
                                     POP::CastOp op, Value value,
                                     APFloat::Semantics fromFloatSemantics,
                                     APFloat::Semantics toFloatSemantics) const {
-    assert(isHopperAndAbove(converter.getTarget()) &&
+    assert(hasNativeFloat8Cvt(converter.getTarget()) &&
            "lowering of f8 to f16 or f32 is only supported on NVIDIA Hopper "
            "architectures or above");
     Location loc = op.getLoc();
@@ -384,7 +448,9 @@ public:
   }
 
   void addPostLowerToLLVMPasses(mlir::OpPassManager &pm) const override {
-    pm.addPass(mlir::createConvertNVVMToLLVMPass());
+    // The pass rewrites NVVM ops in place and touches no symbol, so it runs
+    // in parallel on every isolated top-level op, including globals.
+    pm.nestAny().addPass(mlir::createConvertNVVMToLLVMPass());
   }
 
   void markExportedKernel(mlir::Operation *func) const override {
@@ -417,8 +483,13 @@ public:
       TargetInfoAttr target,
       llvm::function_ref<void(KGENDType from, KGENDType to)> addConversion)
       const override {
-    // The fp8 conversions rely on NVPTX instructions available on Hopper+.
-    if (!isHopperAndAbove(target))
+    // The fp8 conversions rely on NVPTX instructions available from Hopper
+    // (sm_90) up to, but not including, sm_120, which reaches these types
+    // through software instead. The same window is what the stdlib's
+    // `_nvptx_native_float8_cast` reports, and a conversion declared here that
+    // the stdlib does not expect lowers to an instruction with other
+    // semantics.
+    if (!hasNativeFloat8Cvt(target))
       return;
     addConversion(KGENDType::f8e5m2, KGENDType::f16);
     addConversion(KGENDType::f8e4m3fn, KGENDType::f16);

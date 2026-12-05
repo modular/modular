@@ -49,9 +49,9 @@ comptime cblas_gemm_type = def(
     Int32,
     Int32,
     Float32,
-    ImmPointer[Float32, ImmutAnyOrigin],
+    ImmPointer[Float32, ImmAnyOrigin],
     Int32,
-    ImmPointer[Float32, ImmutAnyOrigin],
+    ImmPointer[Float32, ImmAnyOrigin],
     Int32,
     Float32,
     MutPointer[Float32, MutAnyOrigin],
@@ -205,9 +205,9 @@ def _cblas_f32[
         n,
         k,
         alpha,
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](a_ptr),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](a_ptr),
         lda,
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](b_ptr),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](b_ptr),
         ldb,
         beta,
         rebind[MutPointer[Float32, MutAnyOrigin]](c_ptr),
@@ -272,9 +272,9 @@ def apple_gemv[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     ctx: Optional[DeviceContext.CPU] = None,
@@ -476,8 +476,8 @@ def apple_matmul[
         alpha,
         beta,
         rebind[MutPointer[Float32, MutAnyOrigin]](c.ptr),
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](a.ptr),
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](b.ptr),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](a.ptr),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](b.ptr),
     )
 
     comptime if has_epilogue_fn or has_compute_fn:
@@ -741,7 +741,7 @@ def _apple_batched_matmul_impl[
         var b2 = b3[batch, :, :]
 
         var batch_coords = _start_indices_of_nth_element[
-            rank, type_of(c_shape).element_types, False, subvolume_rank=2
+            rank, type_of(c_shape).Ts, False, subvolume_rank=2
         ](batch, c_shape)
 
         @inline(.always)

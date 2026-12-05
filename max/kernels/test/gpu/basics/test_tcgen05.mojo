@@ -31,7 +31,7 @@ from std.testing import assert_true
 
 def alloc_test_fn[cta_group: Int32]():
     var ptr_tmem_addr = MutPointer[
-        UInt32, MutUntrackedOrigin, address_space=.SHARED
+        UInt32, MutUntrackedOrigin, address_space=.shared
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[cta_group](ptr_tmem_addr, num_cols)
@@ -56,7 +56,7 @@ def test_tcgen05_alloc() raises:
 
 def alloc_dealloc_test_fn():
     var ptr_tmem_addr = MutPointer[
-        UInt32, MutUntrackedOrigin, address_space=.SHARED
+        UInt32, MutUntrackedOrigin, address_space=.shared
     ].unsafe_dangling()
     var tmem_addr: UInt32 = 0
     var num_cols: UInt32 = 32
@@ -78,7 +78,7 @@ def test_tcgen05_dealloc() raises:
 
 def ld_test_fn[repeat: Int]():
     var ptr_tmem_addr = MutPointer[
-        UInt32, MutUntrackedOrigin, address_space=.SHARED
+        UInt32, MutUntrackedOrigin, address_space=.shared
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[1](ptr_tmem_addr, num_cols)
@@ -113,7 +113,7 @@ def test_tcgen05_ld() raises:
 
 def st_test_fn():
     var ptr_tmem_addr = MutPointer[
-        UInt32, MutUntrackedOrigin, address_space=.SHARED
+        UInt32, MutUntrackedOrigin, address_space=.shared
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[1](ptr_tmem_addr, num_cols)
@@ -140,7 +140,7 @@ def test_tcgen05_st() raises:
 
 def cp_test_fn():
     var ptr_tmem_addr = MutPointer[
-        UInt32, MutUntrackedOrigin, address_space=.SHARED
+        UInt32, MutUntrackedOrigin, address_space=.shared
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[1](ptr_tmem_addr, num_cols)
@@ -148,7 +148,7 @@ def cp_test_fn():
 
     var smem_tile = TileTensor(
         unsafe_stack_allocation[
-            32 * 32, Float32, address_space=.SHARED, alignment=128
+            32 * 32, Float32, address_space=.shared, alignment=128
         ](),
         row_major[32, 32](),
     )

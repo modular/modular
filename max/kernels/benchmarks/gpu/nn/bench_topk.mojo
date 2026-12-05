@@ -361,17 +361,17 @@ def bench_topk_stage2[
                 dtype, out_idx_type, sampling, largest
             ]
             dctx.enqueue_function[kernel](
-                Optional[ImmPointer[Int64, ImmutAnyOrigin]](),
+                Optional[ImmPointer[Int64, ImmAnyOrigin]](),
                 Int32(K),
                 Int32(num_blocks_per_input),
                 local_vals_buf,
                 local_idxs_buf,
                 out_vals_buf,
                 out_idxs_buf,
-                Optional[ImmPointer[Float32, ImmutAnyOrigin]](),
-                Optional[ImmPointer[Float32, ImmutAnyOrigin]](),
-                Optional[ImmPointer[Float32, ImmutAnyOrigin]](),
-                Optional[ImmPointer[UInt64, ImmutAnyOrigin]](),
+                Optional[ImmPointer[Float32, ImmAnyOrigin]](),
+                Optional[ImmPointer[Float32, ImmAnyOrigin]](),
+                Optional[ImmPointer[Float32, ImmAnyOrigin]](),
+                Optional[ImmPointer[UInt64, ImmAnyOrigin]](),
                 Optional[MutPointer[Int8, MutAnyOrigin]](),
                 grid_dim=batch_size,
                 block_dim=block_size,
@@ -1181,6 +1181,7 @@ def bench_dispatch[
     var iter0 = 0
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def do_bench(mut bb: Bencher) raises {mut iter0, imm}:
         @inline(.always)
         def launch(
@@ -1292,6 +1293,7 @@ def bench_gumbel_from_probs() raises:
                 )
 
                 @inline(.always)
+                @__allow_legacy_any_origin_fields
                 def bench_fn(mut bb: Bencher) raises {imm}:
                     @inline(.always)
                     def launch(dctx: DeviceContext[]) raises {imm}:
@@ -1345,9 +1347,7 @@ def bench_bitonic_topk(
         def launch(dctx: DeviceContext[]) raises {mut idxs_buf, imm}:
             persistent_topk_block(
                 dctx,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-                    scores_tt.ptr
-                ),
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](scores_tt.ptr),
                 rebind[MutPointer[Int32, MutAnyOrigin]](idxs_buf.unsafe_ptr()),
                 N,
                 K,

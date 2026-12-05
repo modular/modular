@@ -23,7 +23,9 @@ and the proposer embeds *that* through the target's token embedding rather than
 the block. Both are pinned here, on eager CPU tensors, with a stub target and
 drafter: the filler id never becomes an embedding row. The other half of that
 boundary -- the pack and unpack between the proposer's two block phases -- is
-pinned here too, on a two-rank mesh where the halves are told apart.
+pinned here too, on a two-rank mesh where the halves are told apart. So is the
+boundary's other exit: the head hands the engine int64 tokens even though the
+chain drafts in int32 for its own gather.
 """
 
 from __future__ import annotations
@@ -222,6 +224,38 @@ def test_forward_block_takes_the_first_half_as_anchors_and_the_second_as_rows(
         [[1.0] * HIDDEN] * (BATCH * DEPTH),
         [[2.0] * HIDDEN] * (BATCH * DEPTH),
     ]
+
+
+def test_the_head_leaves_the_block_as_int64_drafts() -> None:
+    """The head exports int64 tokens, whatever dtype the chain drafted in.
+
+    The chain's own tokens are int32 -- the Markov gather indexes with the
+    token it drafted -- but the engine's draft-token slot, and the overlap
+    feed that stages it, read int64. The head is where a block leaves the
+    drafter, so it is the one place the exported dtype is chosen: a narrower
+    exit fails the engine's boot rather than being widened at runtime.
+    """
+    # One rank's graph value: the whole block, flattened request-major.
+    drafts = np.arange(BATCH * DEPTH, dtype=np.int32)
+    proposer = DSparkMistralLarge4Proposer(
+        cast(Any, SimpleNamespace()),
+        cast(Any, SimpleNamespace(config=SimpleNamespace(mesh=_MESH))),
+        block_size=DEPTH,
+    )
+    with ensure_context():
+        # The logits half is unread: the block's tokens are the drafter's own.
+        head_tokens = proposer.head(
+            cast(Any, SimpleNamespace(num_draft_seqs=BATCH)),
+            ([], [_tensor(drafts)]),
+            cast(Any, None),
+            cast(Any, None),
+        )
+
+    assert head_tokens.dtype == DType.int64
+    assert list(head_tokens.shape) == [BATCH, DEPTH]
+    np.testing.assert_array_equal(
+        head_tokens.to_numpy(), drafts.reshape(BATCH, DEPTH)
+    )
 
 
 def test_forward_block_refuses_a_packed_block_of_the_wrong_length() -> None:

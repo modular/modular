@@ -505,7 +505,7 @@ struct _FusedResidualBlockKernel[
 
         var shared_mem = external_memory[
             Scalar[Self.dtype],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=align_of[SIMD[Self.dtype, Self.simd_width]](),
             name="intermediate_shared_memory",
         ]()
@@ -625,7 +625,7 @@ def _enqueue_rms_norm_fused_residual_gpu_block[
     launch_block_dim: Int,
     shared_mem_size: Int,
 ) raises:
-    ctx.enqueue_function(
+    ctx.enqueue_closure(
         _FusedResidualBlockKernel[
             simd_width=simd_width,
             max_warps_per_block=max_warps_per_block,

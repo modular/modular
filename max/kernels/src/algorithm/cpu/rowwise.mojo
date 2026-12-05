@@ -29,8 +29,9 @@ Tier mapping CPU ↔ GPU:
 - **Inner-axis pointwise split-axis** (normalize-shaped, one long row):
   the row splits across workers, one `sync_parallelize` per phase.
   Mirrors the GPU K+1-launch pointwise split-K tier.
-- **Non-inner-axis tiled** (`emit_tile_width > 1`, `supports_tiled`): one
-  worker per slice; tile the innermost-non-axis dim with
+- **Non-inner-axis tiled** (`emit_tile_width > 1`, `supports_tiled`):
+  workers take slices, or column blocks of them when there are fewer
+  slices than workers; tile the innermost-non-axis dim with
   `W = simd_width` independent accumulators. Mirrors the GPU tiled
   tier.
 - **Non-inner-axis cooperative** (`emit_tile_width == 1`, `!supports_tiled`):
@@ -42,12 +43,12 @@ owns each output, so the monoid state is already final after `reduce`.
 """
 
 from std.atomic import Atomic
-from std.math import align_down, align_up, ceildiv
+from std.math import align_down, align_up, ceildiv, gcd
 from std.memory import unsafe_memset_zero
 from std.memory.alloc import unsafe_alloc
 from std.sys import size_of
 
-from std.utils.coord import Coord, coord_to_index_list
+from std.utils.coord import Coord
 
 from algorithm.rowwise_types import (
     Context,
@@ -127,6 +128,9 @@ comptime _CPU_ILP_ACCUMULATORS = 4
 # tell when a width limit allows that widening.
 comptime CPU_WIDE_ACCUMULATOR_FACTOR = _CPU_ILP_ACCUMULATORS
 comptime _CPU_WIDE_ACC_MIN_ROW = 2048
+# Non-inner tiers: the fewest output columns a worker takes from a slice when
+# slices alone can't keep every worker busy.
+comptime _CPU_NONINNER_MIN_BLOCK_COLUMNS = 64
 
 
 # ===-----------------------------------------------------------------------===#
@@ -615,9 +619,10 @@ def launch[
 
     - **Inner axis** (`axis == rank - 1`) — one worker per row,
       vectorize within the row at `simd_width`. `emit_tile_width = 1`.
-    - **Non-inner axis** with `supports_tiled` — one worker per slice;
-      each walks the innermost-non-axis dim in `simd_width` tiles, with
-      a scalar tail for the remainder. `emit_tile_width = simd_width`.
+    - **Non-inner axis** with `supports_tiled` — workers take slices, or
+      column blocks of them when there are fewer slices than workers;
+      each walks its columns in `simd_width` tiles, with a scalar tail
+      for the remainder. `emit_tile_width = simd_width`.
     - **Non-inner axis** without `supports_tiled` — one worker per
       output, scalar reduce. `emit_tile_width = 1`.
 
@@ -658,9 +663,8 @@ def launch[
     comptime rank = shape.rank
     comptime effective_simd = simd_width
 
-    var shape_il = coord_to_index_list(shape)
-    var axis_size = shape_il[axis]
-    var total_size = shape_il.flattened_length()
+    var axis_size = Int(shape[axis])
+    var total_size = Int(shape.product())
     # `num_outputs` is the product of every dim other than `axis`, so it
     # stays well-defined when the reduce axis itself is empty
     # (`axis_size == 0`) — unlike `total_size // axis_size`, which is a
@@ -745,7 +749,7 @@ def launch[
                     }:
                         var row_idx, split_idx = divmod(w, num_splits)
                         var row_coords = _get_nd_indices_from_flat_index(
-                            row_idx, shape_il, axis
+                            row_idx, shape, axis
                         )
                         var ctx = Context[params_phased](
                             partials_base=phased_buf,
@@ -758,9 +762,7 @@ def launch[
                             is_last_block=False,
                             phase=Int32(phase),
                         )
-                        body[params_phased](
-                            Coord(row_coords.canonicalize()), ctx
-                        )
+                        body[params_phased](row_coords, ctx)
 
                     sync_parallelize(phase_worker, total_workers)
                 phased_buf.unsafe_free()
@@ -812,7 +814,7 @@ def launch[
             }:
                 var row_idx, split_idx = divmod(w, num_splits)
                 var row_coords = _get_nd_indices_from_flat_index(
-                    row_idx, shape_il, axis
+                    row_idx, shape, axis
                 )
                 var ctx = Context[params_splitk](
                     partials_base=partials_buf,
@@ -822,7 +824,7 @@ def launch[
                     row_idx=Int32(row_idx),
                     is_last_block=False,
                 )
-                body[params_splitk](Coord(row_coords.canonicalize()), ctx)
+                body[params_splitk](row_coords, ctx)
 
             sync_parallelize(split_worker, total_workers)
             partials_buf.unsafe_free()
@@ -848,9 +850,9 @@ def launch[
                     var ctx = Context[params].empty()
                     for flat_idx in range(start, end):
                         var row_coords = _get_nd_indices_from_flat_index(
-                            flat_idx, shape_il, axis
+                            flat_idx, shape, axis
                         )
-                        body[params](Coord(row_coords.canonicalize()), ctx)
+                        body[params](row_coords, ctx)
 
                 sync_parallelize(row_worker, actual_workers)
 
@@ -883,14 +885,31 @@ def launch[
             run_coop[params_scalar]()
     else:
         comptime inner_axis = rank - 1
-        var inner_dim = shape_il[inner_axis]
+        var inner_dim = Int(shape[inner_axis])
         # `num_outputs // inner_dim` rather than `total_size // (axis_size *
         # inner_dim)`: the latter is `0 // 0` when `axis_size == 0`.
         # `inner_dim` is one of the dims `num_outputs` multiplies over (it
         # isn't `axis` in this non-inner-axis branch), so `num_outputs > 0`
         # (checked above) guarantees `inner_dim > 0` here.
         var slice_size = num_outputs // inner_dim
-        var chunk = ceildiv(slice_size, num_workers)
+        comptime W = effective_simd
+        # Work items are column blocks of slices. With fewer slices than
+        # workers, as for a reduction over the outermost axis, each slice's
+        # innermost dim splits into blocks of a multiple of `W` columns.
+        var blocks_per_slice = 1
+        if slice_size < num_workers:
+            # `slice_size * blocks_per_slice` is then a multiple of the
+            # workers, so each one walks the same share of a slice.
+            blocks_per_slice = max(
+                1,
+                min(
+                    num_workers // gcd(num_workers, slice_size),
+                    inner_dim // _CPU_NONINNER_MIN_BLOCK_COLUMNS,
+                ),
+            )
+        var block_columns = align_up(ceildiv(inner_dim, blocks_per_slice), W)
+        blocks_per_slice = ceildiv(inner_dim, block_columns)
+        var chunk = ceildiv(slice_size * blocks_per_slice, num_workers)
 
         # NON-inner axis. Two sub-tiers, mirroring the GPU non-inner split:
         #
@@ -916,7 +935,6 @@ def launch[
             simd_width=1,
             target="cpu",
         )
-        comptime W = effective_simd
         comptime params_tiled = ContextParams(
             axis=axis,
             emit_tile_width=W,
@@ -927,33 +945,39 @@ def launch[
 
         @inline(.always)
         def slice_worker(w: Int) {var body, imm}:
-            var s_start = w * chunk
-            var s_end = min((w + 1) * chunk, slice_size)
-            if s_start >= s_end:
+            var item_start = w * chunk
+            var item_end = min((w + 1) * chunk, slice_size * blocks_per_slice)
+            if item_start >= item_end:
                 return
             var ctx_scalar = Context[params_scalar_strided].empty()
-            for s in range(s_start, s_end):
+            for item in range(item_start, item_end):
+                var s, block = divmod(item, blocks_per_slice)
                 # Compute the slice's coords ONCE, then mutate
                 # `coords[inner_axis]` per tile/column. Flat encoding matches
                 # the legacy outer-dim reducer: `flat = s * inner_dim` with
                 # skip_dim=axis decodes to `coords[axis] = 0`,
                 # `coords[inner_axis] = 0`, other dims from the slice.
-                var slice_coords = _get_nd_indices_from_flat_index(
-                    s * inner_dim, shape_il, axis
-                ).canonicalize()
-                var k = 0
+                var slice_coords = _get_nd_indices_from_flat_index[
+                    out_dtype=DType.int
+                ](s * inner_dim, shape, axis)
+                var k = block * block_columns
+                var k_end = min(k + block_columns, inner_dim)
                 comptime if supports_tiled and W > 1:
                     var ctx_tiled = Context[params_tiled].empty()
-                    var bulk = align_down(inner_dim, W)
+                    var bulk = k + align_down(k_end - k, W)
                     while k < bulk:
-                        slice_coords[inner_axis] = k
-                        body[params_tiled](Coord(slice_coords), ctx_tiled)
+                        slice_coords.replace_dynamic[inner_axis](
+                            Scalar[DType.int](k)
+                        )
+                        body[params_tiled](slice_coords, ctx_tiled)
                         k += W
                 # Scalar tail: the odd `inner_dim % W` remainder, or every
                 # column when the tiled tier is comptime-disabled.
-                while k < inner_dim:
-                    slice_coords[inner_axis] = k
-                    body[params_scalar_strided](Coord(slice_coords), ctx_scalar)
+                while k < k_end:
+                    slice_coords.replace_dynamic[inner_axis](
+                        Scalar[DType.int](k)
+                    )
+                    body[params_scalar_strided](slice_coords, ctx_scalar)
                     k += 1
 
         sync_parallelize(slice_worker, num_workers)

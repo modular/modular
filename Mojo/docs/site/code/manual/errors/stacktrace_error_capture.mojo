@@ -25,7 +25,7 @@ def main():
         print(e)
         print("-" * 20)
         var stack_trace = e.get_stack_trace()
-        if case .Some(trace) = stack_trace:
+        if case .some(trace) = stack_trace:
             print(trace)
         else:
             print("No stack trace available")

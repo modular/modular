@@ -95,8 +95,8 @@ def test_explicit_stride_and_offset() raises:
     var it = TileTensorIter[
         .int32,
         Layout[
-            shape_types=Coord[ComptimeInt[2], ComptimeInt[4]].element_types,
-            stride_types=Coord[ComptimeInt[12], ComptimeInt[1]].element_types,
+            shape_types=Coord[ComptimeInt[2], ComptimeInt[4]].Ts,
+            stride_types=Coord[ComptimeInt[12], ComptimeInt[1]].Ts,
         ],
         _,
     ](

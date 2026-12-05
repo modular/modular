@@ -77,7 +77,7 @@ comptime SCHED_MASK_MFMA = 3
 @inline(.always)
 def _zero_from[
     width: Int
-](reg: TileTensor[mut=True, _, _, _, address_space=.LOCAL, ...], n_valid: Int):
+](reg: TileTensor[mut=True, _, _, _, address_space=.local, ...], n_valid: Int):
     """Zeroes all but the first `n_valid` lanes of every `width`-wide vector."""
     var keep = iota[DType.int, width]().lt(Scalar[DType.int](n_valid))
     comptime for v in range(type_of(reg).static_shape[1] // width):
@@ -176,8 +176,8 @@ struct AMDMatmul[
         b_engine: TensorEngine,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     ):
         """TileTensor GEMM matching original kernel config exactly.
 
@@ -220,8 +220,8 @@ struct AMDMatmul[
         EpilogueFnType: ElementwiseEpilogueFn,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         epilogue_fn: EpilogueFnType,
     ):
         """Same as `run`, storing the output through `epilogue_fn`.
@@ -266,8 +266,8 @@ struct AMDMatmul[
         ComputeFnType: ElementwiseComputeFn,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         compute_fn: ComputeFnType,
     ):
         """Same as `run`, storing `compute_fn(idx, value)` into `c`.
@@ -304,8 +304,8 @@ struct AMDMatmul[
         b_engine: TensorEngine,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         tile_m: Int,
         tile_n: Int,
     ):
@@ -331,8 +331,8 @@ struct AMDMatmul[
         has_compute_fn: Bool,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         tile_m: Int,
         tile_n: Int,
         epilogue_fn: EpilogueFnType,
@@ -375,10 +375,10 @@ struct AMDMatmul[
         # === SMEM: row_major tiles for the full BK-wide block ===
         comptime k_tile_size = Self.MMA_K * Self.k_group_size
 
-        var a_smem = stack_allocation[Self.a_type, address_space=.SHARED](
+        var a_smem = stack_allocation[Self.a_type, address_space=.shared](
             row_major[BM, BK]()
         )
-        var b_smem = stack_allocation[Self.a_type, address_space=.SHARED](
+        var b_smem = stack_allocation[Self.a_type, address_space=.shared](
             row_major[BN, BK]()
         )
 
@@ -387,10 +387,10 @@ struct AMDMatmul[
         comptime load_thread_rows = num_threads // load_thread_cols
         comptime a_reg_elems = BM * BK // num_threads
         comptime b_reg_elems = BN * BK // num_threads
-        var a_load_reg = stack_allocation[Self.a_type, address_space=.LOCAL](
+        var a_load_reg = stack_allocation[Self.a_type, address_space=.local](
             row_major[1, a_reg_elems]()
         )
-        var b_load_reg = stack_allocation[Self.a_type, address_space=.LOCAL](
+        var b_load_reg = stack_allocation[Self.a_type, address_space=.local](
             row_major[1, b_reg_elems]()
         )
 
@@ -438,6 +438,7 @@ struct AMDMatmul[
         # past K in the last tile hold the next row's data, not zeros. They
         # must be zeroed in both operands before they reach the MMA.
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def load_tiles_from_dram[masked: Bool]() {mut k_counter, imm}:
             var a_block = a_blockrow.tile[BM, BK](0, k_counter)
             var b_block = b_blockrow.tile[BN, BK](0, k_counter)
@@ -580,7 +581,7 @@ struct AMDMatmul[
 
         comptime if Self.num_warps_k > 1:
             var reduction_smem = stack_allocation[
-                dtype=Self.accum_type, address_space=.SHARED
+                dtype=Self.accum_type, address_space=.shared
             ](row_major[1, BM * BN * (Self.num_warps_k // 2)]())
             warp_split_k_reduction[
                 BM, BN, num_threads // Self.num_warps_k, Self.num_warps_k

@@ -71,7 +71,7 @@ def block_reduce_sum_and_max[
         broadcast=True,
     ](
         StaticTuple[Scalar[dtype], 2](sum_val, max_val),
-        initial_vals=StaticTuple[Scalar[dtype], 2](0, Scalar[dtype].MIN_FINITE),
+        initial_vals=StaticTuple[Scalar[dtype], 2](0, Scalar[dtype].min_finite),
         warp_reduce_fn=_reduce_fn,
     )
     return (results[0], results[1])
@@ -232,7 +232,7 @@ def _rms_norm_fused_fp8_gpu[
         in_dtype, simd_width
     ]:
         var indices = _start_indices_of_nth_element[
-            rank, type_of(shape).element_types, use_32bit=False
+            rank, type_of(shape).Ts, use_32bit=False
         ](row * cols + col, shape)
         return input_fn[simd_width](_index_coord(indices))
 

@@ -965,7 +965,7 @@ def test_linear_idx_type_shared_address_space() raises:
         .float32,
         RowMajorLayout[ComptimeInt[4], ComptimeInt[4]],
         MutUntrackedOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
     comptime assert TensorType.linear_idx_type == .int32
 

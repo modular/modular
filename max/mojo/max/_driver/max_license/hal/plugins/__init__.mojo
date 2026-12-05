@@ -10,8 +10,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+from std.builtin.rebind import downcast
 from std.collections import OptionalReg
 from std.collections.string.string_span import get_static_string
+from std.reflection import reflect
 
 from std.ffi import (
     __fn_type_is_cabi,
@@ -38,14 +40,16 @@ from std.memory import (
 
 from ..status import (
     STATUS_SUCCESS,
+    STATUS_BAD_DRIVER,
+    STATUS_INCOMPATIBLE,
+    STATUS_INCOMPATIBLE_VERSION,
     STATUS_UNKNOWN_ERROR,
     STATUS_UNKNOWN_PROPERTY_NAME,
     STATUS_UNKNOWN_SYMBOL,
     HALError,
 )
 
-from .base import RawPluginBase
-from .dcc_graph_capture import RawPluginGraphCapture
+from .base import RawPluginBase, RawPluginCurrentContext, RawPluginHostFunc
 
 # ===-----------------------------------------------------------------------===#
 # Shared plugin structs across FFI
@@ -160,12 +164,43 @@ comptime M_DRIVER_INTERFACE_VERSION_PATCH: UInt32 = 0
 
 
 @fieldwise_init
-struct DriverVersion(TrivialRegisterPassable):
+struct DriverVersion(TrivialRegisterPassable, Writable):
     """Mirrors C `M_driver_version { uint32_t major, minor, patch; }`."""
 
     var major: UInt32
     var minor: UInt32
     var patch: UInt32
+
+    def accepts(self, plugin: Self) -> Bool:
+        """Reports whether a host at this version may use a plugin at `plugin`.
+
+        The rule is the one `M_driver_version` documents in
+        `SDK/include/HAL/M_driver_common.h`: equal major versions, and a plugin
+        minor version at least the host's.
+
+        Args:
+            plugin: The version the plugin implements.
+
+        Returns:
+            True if the plugin's version is compatible with this one.
+        """
+        return plugin.major == self.major and plugin.minor >= self.minor
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Writes the version as `major.minor.patch`.
+
+        Args:
+            writer: The writer to write to.
+        """
+        writer.write(self.major, ".", self.minor, ".", self.patch)
+
+
+comptime HOST_DRIVER_VERSION = DriverVersion(
+    major=M_DRIVER_INTERFACE_VERSION_MAJOR,
+    minor=M_DRIVER_INTERFACE_VERSION_MINOR,
+    patch=M_DRIVER_INTERFACE_VERSION_PATCH,
+)
+"""The driver interface version this build implements."""
 
 
 comptime DriverHandle = ExternalHandle[M_driver_driver]
@@ -243,14 +278,43 @@ trait HALPluginConstructable(Deinitable, TrivialRegisterPassable):
         comptime r = reflect[Self]
         comptime for i in range(r.field_count()):
             comptime field = r.field_at[i]
-            comptime if conforms_to(field.T, HALPluginConstructable):
-                var uninit = Pointer(to=r.field_ref[i](self)).unsafe_bitcast[
-                    MaybeUninit[field.T]
-                ]()
-                uninit[].write(field.T(handle, so_path))
+            # A field that doesn't load itself would keep the undef bits.
+            comptime assert conforms_to(field.T, HALPluginConstructable), (
+                "every field of a reflection-constructed HAL plugin struct"
+                " must conform to HALPluginConstructable; give the struct its"
+                " own __init__ otherwise"
+            )
+            var uninit = Pointer(to=r.field_ref[i](self)).unsafe_bitcast[
+                MaybeUninit[field.T]
+            ]()
+            uninit[].write(field.T(handle, so_path))
 
-                # TODO: ideally something like this would work, and be less gross:
-                # r.field_ref[i](self) = field.T(handle, so_path)
+            # TODO: ideally something like this would work, and be less gross:
+            # r.field_ref[i](self) = field.T(handle, so_path)
+
+
+trait HALSymbol:
+    """A field that binds one `M_driver_*` symbol of a plugin."""
+
+    comptime symbol: StaticString
+    """The symbol name, with its `M_driver_` prefix."""
+
+
+trait HALSymbolGroup(RawPluginComponent):
+    """Binds one capability group of `SDK/include/HAL/M_driver_hal_symbols.inc`.
+
+    Each `HALSymbol` field of the struct is one symbol of the group, and the
+    group's manifest entry lists exactly those symbols. A test holds the two to
+    each other.
+    """
+
+    comptime manifest_group: StaticString
+    """The group's name in the manifest."""
+
+    comptime manifest_required: Bool
+    """Whether the manifest marks the group required. A plugin loads only
+    with every required group; an optional group loads through
+    `load_optional`."""
 
 
 # Every plugin entry point is a `HALFunction` field, and each module that loads
@@ -293,6 +357,7 @@ struct HALFunction[
     Boolable,
     Copyable,
     HALPluginConstructable,
+    HALSymbol,
     Movable,
     TrivialRegisterPassable,
 ):
@@ -308,6 +373,8 @@ struct HALFunction[
                   than being part of the base capability set.
     """
 
+    comptime symbol = Self.name
+
     var _f: OptionalReg[Self.fn_type]
 
     def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
@@ -319,7 +386,7 @@ struct HALFunction[
         var symbol = _resolve_hal_symbol(
             lib, get_static_string[Self.name](), so_path, Self.required
         )
-        if case .Some(address) = symbol:
+        if case .some(address) = symbol:
             self._f = Pointer(to=address).unsafe_bitcast[Self.fn_type]()[]
         else:
             self._f = None
@@ -354,63 +421,196 @@ struct RawPlugin(Movable):
     var name: String
     var so_path: String
 
-    var base: RawPluginBase[]
-    var graph_capture: Optional[RawPluginGraphCapture]
-
-    @staticmethod
-    def _try_init_optional_component[
-        Component: RawPluginComponent
-    ](
-        mut handle: _DLHandle,
-        ref so_path: String,
-        out field: Optional[Component],
-    ) raises HALError:
-        try:
-            var component = Component(handle, so_path)
-            field = Optional(component)
-        except e:
-            if e.status == STATUS_UNKNOWN_SYMBOL:
-                field = Optional[Component]()
-            else:
-                raise e^
+    var base: RawPluginBase
+    var current_context: OptionalReg[RawPluginCurrentContext]
+    var host_func: OptionalReg[RawPluginHostFunc]
 
     def __init__(
-        out self, var lib: OwnedDLHandle, so_path: String
+        out self, var lib: OwnedDLHandle, *, name: String, so_path: String
     ) raises HALError:
         self._lib = lib^
-        self.name = so_path
+        self.name = name
         self.so_path = so_path
         var handle = self._lib.borrow()
 
+        comptime assert type_of(
+            self.base
+        ).manifest_required, "the plugin's base group must be required"
         self.base = type_of(self.base)(handle, so_path)
-        self.graph_capture = Self._try_init_optional_component[
-            RawPluginGraphCapture
-        ](handle, so_path)
+        self.current_context = load_optional[RawPluginCurrentContext](
+            handle, so_path
+        )
+        self.host_func = load_optional[RawPluginHostFunc](handle, so_path)
 
     def _create_init_driver(mut self) raises HALError -> DriverHandle:
-        var handle = MaybeUninit[DriverHandle]()
-        var version = DriverVersion(
-            major=M_DRIVER_INTERFACE_VERSION_MAJOR,
-            minor=M_DRIVER_INTERFACE_VERSION_MINOR,
-            patch=M_DRIVER_INTERFACE_VERSION_PATCH,
-        )
-
+        """Creates the plugin's driver, following the `M_driver_create`
+        contract in `SDK/include/HAL/M_driver_driver.h`.
+        """
+        var version = HOST_DRIVER_VERSION
+        var handle = MaybeUninit(OptionalReg[DriverHandle]())
         var status = self.base.create.get()(
-            ImmPointer(to=version),
-            OutParam[DriverHandle](to=handle),
+            MutPointer(to=version),
+            OutParam[OptionalReg[DriverHandle]](to=handle),
         )
-        if status != STATUS_SUCCESS:
+        var driver = handle.unsafe_assume_init()
+
+        if status == STATUS_INCOMPATIBLE_VERSION or (
+            status == STATUS_SUCCESS
+            and not HOST_DRIVER_VERSION.accepts(version)
+        ):
+            if case .some(d) = driver:
+                _ = self.base.destroy.get()(d)
+            # A plugin built before the header required the write-back refuses
+            # without one, which would otherwise read as the host's own
+            # version.
+            if (
+                status == STATUS_INCOMPATIBLE_VERSION
+                and version.major == HOST_DRIVER_VERSION.major
+                and version.minor == HOST_DRIVER_VERSION.minor
+                and version.patch == HOST_DRIVER_VERSION.patch
+            ):
+                raise HALError(
+                    STATUS_INCOMPATIBLE_VERSION,
+                    message=String(
+                        t"driver plugin '{self.so_path}' rejected this build's"
+                        t" driver interface {HOST_DRIVER_VERSION} without"
+                        t" reporting the version it implements"
+                    ),
+                )
             raise HALError(
-                status,
+                STATUS_INCOMPATIBLE_VERSION,
                 message=String(
-                    t"failed to initialise driver plugin from {self.so_path}"
+                    t"driver plugin '{self.so_path}' implements driver"
+                    t" interface {version}, which is incompatible with this"
+                    t" build's {HOST_DRIVER_VERSION}: the major versions must"
+                    t" match and the plugin's minor version must be at least"
+                    t" this build's"
                 ),
             )
 
-        var driver_handle = handle.unsafe_assume_init()
+        if status != STATUS_SUCCESS:
+            var detail = String("the plugin returned no handle to describe it")
+            if case .some(d) = driver:
+                detail = self.status_message(d, status).message
+                _ = self.base.destroy.get()(d)
+            raise HALError(
+                status,
+                message=String(
+                    t"driver plugin '{self.so_path}' failed to create its"
+                    t" driver: {detail}"
+                ),
+            )
 
-        return driver_handle
+        if case .some(d) = driver:
+            return d
+        raise HALError(
+            STATUS_BAD_DRIVER,
+            message=String(
+                t"driver plugin '{self.so_path}' reported success from"
+                t" M_driver_create without a driver"
+            ),
+        )
+
+    def status_message(self, driver: DriverHandle, status: Int64) -> HALError:
+        """Retrieves the plugin's message for `status` through `driver`.
+
+        `driver` may be a handle that a failed `M_driver_create` returned only
+        to describe its failure.
+        """
+        var buf = List[Int8](length=1024, fill=0)
+        var ret = self.base.status_message.get()(
+            driver,
+            status,
+            MutPointer(to=buf.unsafe_ptr()[]),
+            Int64(len(buf)),
+        )
+        if ret != STATUS_SUCCESS:
+            return HALError(
+                status, message="(problem retrieving status message)"
+            )
+        try:
+            return HALError(
+                status,
+                message=CStringSpan(
+                    unsafe_from_ptr=Pointer(to=buf[0]).unsafe_bitcast[c_char]()
+                ),
+            )
+        except:
+            return HALError(status, message="(failed to decode status message)")
 
 
 trait RawPluginComponent(Deinitable, HALPluginConstructable, Movable):
     pass
+
+
+def load_optional[
+    T: RawPluginComponent
+](lib: _DLHandle, so_path: StringSpan) raises HALError -> OptionalReg[T]:
+    """Resolves a capability group, or None when `lib` exports none of it.
+
+    Parameters:
+        T: The group.
+
+    Args:
+        lib: The plugin library.
+        so_path: The plugin's path, for error messages.
+
+    Returns:
+        The group, or None.
+
+    Raises:
+        If `lib` exports only part of the group, or loading fails for a
+        reason other than a missing symbol.
+    """
+    comptime if conforms_to(T, HALSymbolGroup):
+        comptime assert not downcast[T, HALSymbolGroup].manifest_required, (
+            "a required symbol group loads with the plugin, not through"
+            " load_optional"
+        )
+    try:
+        return T(lib, so_path)
+    except e:
+        if e.status != STATUS_UNKNOWN_SYMBOL:
+            raise e^
+    comptime if conforms_to(T, HALSymbolGroup):
+        _require_group_absent[downcast[T, HALSymbolGroup]](lib, so_path)
+    return None
+
+
+def _require_group_absent[
+    G: HALSymbolGroup
+](lib: _DLHandle, so_path: StringSpan) raises HALError:
+    """Raises if `lib` exports some symbols of `G`, after the caller found
+    that it does not export all of them.
+
+    A plugin exports all of an optional group or none of it, so part of one is
+    a plugin bug. Treating it as absent would hide the bug as a missing
+    capability.
+    """
+    var exported = String()
+    var missing = String()
+    comptime r = reflect[G]
+    comptime for i in range(r.field_count()):
+        comptime T = r.field_at[i].T
+        comptime assert conforms_to(
+            T, HALSymbol
+        ), "every field of a symbol group binds one symbol"
+        comptime name = downcast[T, HALSymbol].symbol
+        var found = lib.get_symbol[NoneType](
+            cstr_name=get_static_string[name]().as_c_string_span()
+        )
+        if found:
+            exported += ", " if exported else ""
+            exported += name
+        else:
+            missing += ", " if missing else ""
+            missing += name
+    if exported:
+        raise HALError(
+            STATUS_INCOMPATIBLE,
+            message=String(
+                t"plugin .so {so_path} exports {exported} of the"
+                t" '{G.manifest_group}' group but not {missing}; a plugin"
+                t" exports all of an optional group or none of it"
+            ),
+        )

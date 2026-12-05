@@ -1,9 +1,9 @@
 # Mach M3 media fixtures
 
 These three H.264 MP4 files are byte-identical copies of the fixtures in
-`mach/crates/vision-preprocess/testdata/`. Unlike the similarly named
-`mach/crates/multimodal/tests/testdata/m3_clip_headers/` files, these contain
-encoded frames, not just container headers. Copies keep the public fuzz
+`max/mach/crates/vision-preprocess/testdata/`. Unlike the similarly named
+`max/mach/crates/multimodal/tests/testdata/m3_clip_headers/` files, these
+contain encoded frames, not just container headers. Copies keep the public fuzz
 harness independent of the internal Mach build tree.
 
 The `mach_m3_video_stress` scenario samples at 4 FPS (M3 accepts 0.2–5 FPS),

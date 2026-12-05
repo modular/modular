@@ -290,6 +290,7 @@ HISTOGRAM_BUCKETS_BY_METRIC: dict[str, tuple[float, ...]] = {
     # Media items of one kind on a single request; the same ladder as batch
     # size, since both count per-request work items.
     "max.media.items_per_request": HISTOGRAM_BATCH_SIZE_BUCKETS,
+    "max.media.new_items_per_request": HISTOGRAM_BATCH_SIZE_BUCKETS,
     # Exact through 20 passes, where a cordon that costs a pass or two lives.
     "max.cache.connector_cordon_passes": HISTOGRAM_BATCH_SIZE_BUCKETS,
     "max.cache.connector_lookup_reasks_per_request": HISTOGRAM_RETRY_BUCKETS,
@@ -684,7 +685,7 @@ def configure_metrics(settings: Settings) -> None:
     if not egress_enabled:
         logger.info("OTLP metrics export disabled.")
     else:
-        logger.info("Metrics initialized.")
+        logger.debug("Metrics initialized.")
 
 
 def _string_attrs(pairs: Mapping[str, object]) -> list[dict[str, object]]:

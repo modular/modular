@@ -23,6 +23,10 @@ query bit for bit on every rank.
 The store-only form, `mla_store_ragged_paged`, which prefill context
 parallelism runs over a whole gathered chunk, must leave each rank the same
 image.
+
+Runs on SM100 and on gfx950: nothing in the fused rope/rmsnorm/quantize kernel
+or in this store path is vendor specific (the NVFP4 E2M1 convert exists on
+both).
 """
 
 from std.collections import Set

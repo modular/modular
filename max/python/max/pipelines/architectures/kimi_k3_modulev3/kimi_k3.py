@@ -51,6 +51,7 @@ class KimiK3Decoder(Module[[DecoderInputs], DecoderOutputs]):
     """
 
     graph_name: ClassVar[str] = "KimiK3Model"
+    consumes_vision: ClassVar[bool] = True
 
     def __init__(self, config: KimiK3Config) -> None:
         super().__init__()
@@ -84,6 +85,13 @@ class KimiK3Decoder(Module[[DecoderInputs], DecoderOutputs]):
                 quant_config=config.quant_config,
                 ep_config=config.ep_config,
                 max_tokens_per_expert=config.max_tokens_per_expert,
+                decode_context_parallel_degree=(
+                    config.decode_context_parallel_degree
+                ),
+                decode_context_parallel_interleave=(
+                    config.decode_context_parallel_interleave
+                ),
+                dcp_q_replicate=config.dcp_q_replicate,
             )
             if config.ep_config is not None:
                 expert_parallel_kimi_k3_model(model, mesh)
@@ -96,7 +104,7 @@ class KimiK3Decoder(Module[[DecoderInputs], DecoderOutputs]):
         self._reads_context_length = config.mla_latent_cache
 
     def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
-        """Runs the tower; it reads the exchange off the tail of its inputs."""
+        """Runs the tower over the batch."""
         assert inputs.batch_context_lengths is not None
         return self.model(
             inputs.tokens,
@@ -108,5 +116,13 @@ class KimiK3Decoder(Module[[DecoderInputs], DecoderOutputs]):
                 if self._reads_context_length
                 else ()
             ),
-            *(tree.leaves(inputs.ep) if inputs.ep is not None else ()),
+            ep=inputs.ep,
+            image_embeddings=(
+                inputs.vision.embeddings if inputs.vision is not None else None
+            ),
+            image_token_indices=(
+                inputs.vision.scatter_indices
+                if inputs.vision is not None
+                else None
+            ),
         )

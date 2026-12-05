@@ -143,11 +143,11 @@ def _prefill[
     cache_t: KVCacheT,
 ](
     cache: cache_t,
-    out_tt: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q_tt: TileTensor[.float8_e4m3fn, address_space=.GENERIC, ...],
-    indices_tt: TileTensor[.uint32, address_space=.GENERIC, ...],
-    topk_lengths_tt: TileTensor[.uint32, address_space=.GENERIC, ...],
-    attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    out_tt: TileTensor[mut=True, address_space=.generic, ...],
+    q_tt: TileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    indices_tt: TileTensor[.uint32, address_space=.generic, ...],
+    topk_lengths_tt: TileTensor[.uint32, address_space=.generic, ...],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     ctx: DeviceContext[],
 ) raises:
     # head<=64 runs the single-CTA tile, head=128 the 2-CTA tile; the same
@@ -483,8 +483,8 @@ def run_nvfp4_vs_fp8[
         kv_params_fp8,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime CollectionFP4 = PagedKVCacheCollection[
@@ -492,8 +492,8 @@ def run_nvfp4_vs_fp8[
         kv_params_fp4,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float8_e4m3fn,
         quantization_granularity_=QUANT_GRANULARITY,
@@ -548,9 +548,9 @@ def run_nvfp4_vs_fp8[
         topk_lengths_dev, row_major(total_q_tokens)
     )
 
-    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](None)
+    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
     if with_sink:
-        attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](
+        attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](
             sink_dev.unsafe_ptr()
             .unsafe_bitcast[Float32]()
             .as_unsafe_any_origin()
@@ -631,6 +631,7 @@ def run_nvfp4_vs_fp8[
 
     comptime if perf_iters > 0:
 
+        @__allow_legacy_any_origin_fields
         def _launch_fp8(ctx: DeviceContext[]) raises {imm}:
             _prefill[num_heads, row_depth, topk](
                 kv_fp8,
@@ -642,6 +643,7 @@ def run_nvfp4_vs_fp8[
                 ctx,
             )
 
+        @__allow_legacy_any_origin_fields
         def _launch_fp4(ctx: DeviceContext[]) raises {imm}:
             _prefill[num_heads, row_depth, 2 * topk](
                 kv_fp4,

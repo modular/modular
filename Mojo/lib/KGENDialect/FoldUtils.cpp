@@ -213,11 +213,17 @@ static Attribute normalizeIndexData(Attribute attr, int64_t indexBitWidth) {
         SmallVector<DTypeValue> values;
         for (const DTypeValue &value : simd.getValues()) {
           // Store at exactly `indexBitWidth`, so both sides of a comparison end
-          // up stored the same way.
+          // up stored the same way, then back at the internal storage width:
+          // uniquing ignores the width of index data, so a narrower key would
+          // stand in for the same value at the width consumers store it at.
           const APInt &data = value.getData();
-          values.emplace_back(isUnsigned ? data.zextOrTrunc(indexBitWidth)
-                                         : data.sextOrTrunc(indexBitWidth),
-                              dtype);
+          values.emplace_back(
+              isUnsigned
+                  ? data.zextOrTrunc(indexBitWidth)
+                        .zextOrTrunc(mlir::IndexType::kInternalStorageBitWidth)
+                  : data.sextOrTrunc(indexBitWidth)
+                        .sextOrTrunc(mlir::IndexType::kInternalStorageBitWidth),
+              dtype);
         }
         // Nothing below a SIMD constant needs normalizing.
         return {SIMDAttr::get(values, simd.getType()),

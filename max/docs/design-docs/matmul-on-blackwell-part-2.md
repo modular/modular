@@ -680,14 +680,14 @@ from layout.tma_async import SharedMemBarrier
 comptime a_size = BM * BK
 comptime b_size = BN * BK
 var a_smem = external_memory[
-    Scalar[a_type], address_space=.SHARED, alignment=128
+    Scalar[a_type], address_space=.shared, alignment=128
 ]()
 var b_smem = a_smem.unsafe_offset(a_size).unsafe_bitcast[Scalar[b_type]]()
 var tma_mbar = b_smem.unsafe_offset(b_size).unsafe_bitcast[SharedMemBarrier]()
 var mma_mbar = tma_mbar.unsafe_offset(1)
 var ptr_tmem_addr = mma_mbar.unsafe_offset(1).unsafe_bitcast[UInt32]()
-var a_smem_tile = TileTensor[address_space=.SHARED](a_smem, a_smem_layout)
-var b_smem_tile = TileTensor[address_space=.SHARED](b_smem, b_smem_layout)
+var a_smem_tile = TileTensor[address_space=.shared](a_smem, a_smem_layout)
+var b_smem_tile = TileTensor[address_space=.shared](b_smem, b_smem_layout)
 ```
 
 The setup code above grabs the base address from dynamic shared memory
@@ -877,8 +877,8 @@ comptime aLBO = 16
 comptime bLBO = 16
 
 # Reconstruct the shared views using the updated layouts.
-var a_smem_tile = TileTensor[address_space=.SHARED](a_smem, a_smem_layout)
-var b_smem_tile = TileTensor[address_space=.SHARED](b_smem, b_smem_layout)
+var a_smem_tile = TileTensor[address_space=.shared](a_smem, a_smem_layout)
+var b_smem_tile = TileTensor[address_space=.shared](b_smem, b_smem_layout)
 var adesc = MMASmemDescriptor.create[aSBO, aLBO, a_swizzle](a_smem_tile.ptr)
 var bdesc = MMASmemDescriptor.create[bSBO, bLBO, b_swizzle](b_smem_tile.ptr)
 
@@ -963,7 +963,7 @@ to TMA store.
 if elect_one_warp and thread_idx.x < BN // TMA_BN:
     # Make the packed shared-memory data visible to TMA.
     fence_async_view_proxy()
-    var c_tma_tile = TileTensor[address_space=.SHARED](
+    var c_tma_tile = TileTensor[address_space=.shared](
         c_smem.unsafe_offset(thread_idx.x * BM * TMA_BN),
         row_major[BM, TMA_BN](),
     )

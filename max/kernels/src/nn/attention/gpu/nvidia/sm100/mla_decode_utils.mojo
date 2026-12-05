@@ -19,6 +19,7 @@ across the BF16, native FP8, and per-token-scale decode backends.
 """
 
 from std.collections import OptionalReg
+from std.bit import pop_count
 from std.math import exp2, recip, align_up, log2, ceildiv
 from std.math.constants import log2e
 from std.sys import get_defined_int, size_of, align_of, _RegisterPackType
@@ -66,7 +67,7 @@ from nn.attention.gpu.nvidia.common import (
     NullPointer,
     OptionalPointer,
 )
-from nn.attention.mha_mask import MHAMask, MASK_VALUE
+from nn.attention.mha_mask import CausalMask, MHAMask, MASK_VALUE
 from nn.attention.mha_utils import null_pointer, unread_pointer
 from nn.attention.mha_operand import MHAOperand
 from nn.attention.gpu.mla_common import (
@@ -219,6 +220,33 @@ def _sparse_physical_sentinel_bits[
                 valid_bits |= UInt32(1) << UInt32(slot)
             slot += 1
         return valid_bits
+
+
+@inline(.always)
+def _sparse_row_length(
+    row: MutPointer[Int32, MutAnyOrigin], n: Int, lane: Int
+) -> Int:
+    """Returns the index of a packed row's first negative (`-1`) entry, or
+    `n` if none.
+
+    The row's valid entries come first, so validity is monotone and each
+    warp-wide round of 32 probes cuts the span to under one probe step: a
+    2176-slot row takes one load when full, three more rounds otherwise.
+    """
+    if n <= 0 or row[n - 1] >= 0:
+        return max(n, 0)
+    # The first `-1` lies in `[lo, hi]`.
+    var lo = 0
+    var hi = n - 1
+    while lo < hi:
+        var step = ceildiv(hi - lo, WARP_SIZE)
+        var q = lo + lane * step
+        # Probes below the first `-1` are valid, so they are the k lowest.
+        var k = Int(pop_count(vote[.uint32](q < hi and row[q] >= 0)))
+        hi = min(hi, lo + k * step)
+        if k > 0:
+            lo += (k - 1) * step + 1
+    return lo
 
 
 # ------------------------------------------------------------------------------
@@ -461,10 +489,6 @@ struct MLA_Decode_Pack[
     @staticmethod
     def get_type_name() -> String:
         return "Pack"
-
-    @staticmethod
-    def get_device_type_name() -> String:
-        return Self.get_type_name()
 
     @inline(.always)
     def __init__(
@@ -727,6 +751,12 @@ comptime _MLA_SMX_BOUND_SLACK = get_defined_int["MLA_SMX_BOUND_SLACK", 0]()
 comptime _MLA_SMX_NULL_MASK_FAST = get_defined_int[
     "MLA_SMX_NULL_MASK_FAST", 0
 ]()
+# 1 is a planted fault (`test_mla_decode_sparse_kv_bf16_sentinel_break` must
+# fail): a sparse decode stops bounding a row by its first `-1`, so it scores
+# the `-1` slots inside the row's causal read range.
+comptime _MLA_DECODE_SENTINEL_BREAK = get_defined_int[
+    "MLA_DECODE_SENTINEL_BREAK", 0
+]()
 # FA4's split loop: the walk becomes a prefix whose tiles are wholly inside the
 # bound (mask-free body, no per-tile test, the split point computed once before
 # the walk and uniform across the softmax's threads) followed by a masked tail.
@@ -861,7 +891,7 @@ def write_fp8_half_row_to_smem[
     in_dtype: DType,
     config: MLA_SM100_Decode_Config,
 ](
-    shared_mem: Pointer[Scalar[out_dtype], MutAnyOrigin, address_space=.SHARED],
+    shared_mem: Pointer[Scalar[out_dtype], MutAnyOrigin, address_space=.shared],
     local_mem: LocalTensor[in_dtype, row_major[local_tile_size](), _],
     col_start: Int,
     row_start: Int,
@@ -1919,7 +1949,7 @@ struct OffsetPosition[
         out self,
         k: Self.KVLUTType,
         valid_length: ImmPointer[
-            Scalar[Self.ValidLengthType.dtype], origin=ImmutAnyOrigin
+            Scalar[Self.ValidLengthType.dtype], origin=ImmAnyOrigin
         ],
         max_seq_len: Int,
         num_partitions: Int,
@@ -4246,7 +4276,7 @@ def write_bf16x2_row_to_smem_chunked[
     scale_needed: Bool = False,
 ](
     shared_mem: MutPointer[
-        Scalar[out_dtype], MutAnyOrigin, address_space=.SHARED
+        Scalar[out_dtype], MutAnyOrigin, address_space=.shared
     ],
     local_mem: LocalTensor[in_dtype, row_major[local_tile_size](), _],
     col_start: Int,
@@ -4334,7 +4364,7 @@ def write_fp8_row_to_smem_chunked[
     swizzle_kind: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_64B,
 ](
     shared_mem: MutPointer[
-        Scalar[out_dtype], MutAnyOrigin, address_space=.SHARED
+        Scalar[out_dtype], MutAnyOrigin, address_space=.shared
     ],
     local_mem: LocalTensor[in_dtype, row_major[local_tile_size](), _],
     col_start: Int,
@@ -4419,7 +4449,7 @@ def write_fp8_row_to_smem_chunked[
 def st_shared_v4_b32_at_fp8_elem_off[
     out_dtype: DType
 ](
-    dst_fp8: MutPointer[Scalar[out_dtype], MutAnyOrigin, address_space=.SHARED],
+    dst_fp8: MutPointer[Scalar[out_dtype], MutAnyOrigin, address_space=.shared],
     elem_off: Int,  # FP8 element offset
     packed: SIMD[.uint32, 4],
 ):
@@ -4444,7 +4474,7 @@ def st_shared_v4_b32_at_fp8_elem_off[
 def ld_shared_v4_u32[
     ordered: Bool = False
 ](
-    src_u8: MutPointer[UInt8, _, address_space=.SHARED],
+    src_u8: MutPointer[UInt8, _, address_space=.shared],
     byte_off: Int,
 ) -> SIMD[
     .uint32, 4
@@ -4520,7 +4550,7 @@ def cvt_fp8x16_from_u32x4_to_bf16x16_packed_2xu32x4[
 def st_shared_v4_b32_at_bf16_elem_off[
     out_dtype: DType
 ](
-    dst_bf16: MutPointer[Scalar[out_dtype], _, address_space=.SHARED],
+    dst_bf16: MutPointer[Scalar[out_dtype], _, address_space=.shared],
     elem_off: Int,  # bf16 element offset
     packed: SIMD[.uint32, 4],
 ):
@@ -4804,7 +4834,7 @@ struct MLA_SM100_Decode_Common[
         comptime kv_elements = Self.config.BN_QK * Self.config.input_q_depth
         comptime kv_tt_layout = tt_row_major[kv_elements]()
         var smem_tensor = TileTensor[
-            Self.kv_type, type_of(kv_tt_layout), address_space=.SHARED
+            Self.kv_type, type_of(kv_tt_layout), address_space=.shared
         ](smem, kv_tt_layout)
         tma.async_copy_3d(smem_tensor, mbar[], (col_start, 0, row_start))
 
@@ -4825,7 +4855,7 @@ struct MLA_SM100_Decode_Common[
         comptime q_elements = Self.config.BM * Self.config.input_q_depth
         comptime q_tt_layout = tt_row_major[q_elements]()
         var smem_tensor = TileTensor[
-            Self.q_type, type_of(q_tt_layout), address_space=.SHARED
+            Self.q_type, type_of(q_tt_layout), address_space=.shared
         ](smem, q_tt_layout)
 
         tma.async_copy(smem_tensor, mbar[], (col_start, row_start))
@@ -4905,8 +4935,8 @@ struct MLA_SM100_Decode_Common[
         # padding past the row's valid length (`SparseRowLayout`), below the
         # causal horizon. Slots from `main_slots_hi` on are the extra-KV
         # segment, which the row's length does not describe.
-        row_slot_limit: Int = Int.MAX,
-        main_slots_hi: Int = Int.MAX,
+        row_slot_limit: Int = Int.max,
+        main_slots_hi: Int = Int.max,
         # This lane's prefetched position; read only under `logical_ballot`.
         ballot_pos: Int32 = -1,
     ) -> Scalar[Self.AccumType]:
@@ -5006,7 +5036,7 @@ struct MLA_SM100_Decode_Common[
                 ), "ballot logical mask needs the half-row softmax, no fold"
                 if use_sparse_causal_logical:
                     var visible = ballot_pos >= 0 and ballot_pos <= Int32(
-                        min(causal_limit - 1, Int(Int32.MAX))
+                        min(causal_limit - 1, Int(Int32.max))
                     )
                     # Lane j voted for slot j of the warp's 2 * half_load;
                     # this thread's half_load start at `col0 & half_load`.
@@ -5047,7 +5077,7 @@ struct MLA_SM100_Decode_Common[
                     # required), and saturating the bound keeps a horizon wider
                     # than Int32 admitting every slot, as the Int compare did.
                     var causal_last = SIMD[.int32, logical_batch](
-                        Int32(min(causal_limit - 1, Int(Int32.MAX)))
+                        Int32(min(causal_limit - 1, Int(Int32.max)))
                     )
                     # -1 marks a padding slot, so the low bound rejects it.
                     comptime lowest_pos = SIMD[.int32, logical_batch](0)
@@ -5074,7 +5104,7 @@ struct MLA_SM100_Decode_Common[
         # A zero-filled gathered row is still a softmax slot. Exclude its
         # padding index without interpreting physical row IDs as positions.
         comptime if SparsePhysicalSentinels:
-            if case .Some(sentinel_ptr) = physical_sentinel_indices:
+            if case .some(sentinel_ptr) = physical_sentinel_indices:
                 var readable = max(
                     min(logical_indices_len - col_base, chunk), 0
                 )
@@ -5408,7 +5438,7 @@ struct MLA_SM100_Decode_Common[
         # yielding 0 for even iterations and WARPGROUP_SIZE for odd ones.
         comptime smem_1d_layout = tt_row_major[WARPGROUP_SIZE]()
         var li_Smem_Tensor = TileTensor[
-            Self.AccumType, type_of(smem_1d_layout), address_space=.SHARED
+            Self.AccumType, type_of(smem_1d_layout), address_space=.shared
         ](li_smem, smem_1d_layout)
 
         var corr_scale_tmem = tmem_addr + UInt32(Self.config.tmem_corr_scale)
@@ -5482,14 +5512,35 @@ struct MLA_SM100_Decode_Common[
         else:
             score_row = UInt32(decode_seq_idx[Self.config]())
 
-        var row_slot_limit: Int = Int.MAX
-        var main_slots_hi: Int = Int.MAX
+        var row_slot_limit: Int = Int.max
+        var main_slots_hi: Int = Int.max
         comptime if _op_sparse and CausalMask and not fold_q:
             row_slot_limit = sparse_row.row_limit(
                 cache_len + Int(score_row) + 1, selection_lag
             )
             comptime if _op_has_extra_kv:
                 main_slots_hi = gap_hi
+            # A row longer than its producer's top-k (a top-k extended by
+            # appended keys, padded to a wider stride) can hold `-1` below the
+            # causal horizon and the stated length. A `-1` gathers a zero row,
+            # which the slot-count mask would score as a key, so the row's
+            # length bounds it too; rows are packed (`SparseRowLayout`). A
+            # tile-skipping walk checks each gathered row instead.
+            comptime if (
+                not mask_physical_sentinels and _MLA_DECODE_SENTINEL_BREAK == 0
+            ):
+                if case .some(indices) = physical_sentinel_indices:
+                    row_slot_limit = min(
+                        row_slot_limit,
+                        _sparse_row_length(
+                            indices.unsafe_offset(
+                                offset_position.q_token_idx
+                                * logical_indices_stride
+                            ),
+                            logical_indices_len,
+                            lane_id & (WARP_SIZE - 1),
+                        ),
+                    )
 
         var mi: Scalar[Self.AccumType] = min_or_neg_inf[Self.AccumType]()
         var li: Scalar[Self.AccumType] = 0.0
@@ -5613,7 +5664,7 @@ struct MLA_SM100_Decode_Common[
                             + _MLA_SMX_BOUND_SLACK,
                             -1,
                         ),
-                        Int(Int32.MAX),
+                        Int(Int32.max),
                     )
                 )
         # Trap state: this lane's slot of the gathered row, kept one tile ahead
@@ -5626,7 +5677,7 @@ struct MLA_SM100_Decode_Common[
         var fast_idx_lane: Int32 = -1
         var fast_idx_lane_hi: Int32 = -1
         comptime if sentinel_check:
-            if case .Some(sentinel_ptr) = physical_sentinel_indices:
+            if case .some(sentinel_ptr) = physical_sentinel_indices:
                 if num_k_tiles > tiles_done:
                     var first_col_base = kv_start_row + col0
                     comptime if windowed:
@@ -5708,7 +5759,7 @@ struct MLA_SM100_Decode_Common[
 
                 # Each thread reads one full 32-element row (128 rows x 32 columns)
                 var s_row = stack_allocation[
-                    dtype=Self.AccumType, address_space=.LOCAL
+                    dtype=Self.AccumType, address_space=.local
                 ](row_major[half_load]())
                 # The S read and the mask run in windows of at most 32 columns
                 # (`softmax_warp`'s `load_mask_max_impl` batching): a 64-column
@@ -5771,7 +5822,7 @@ struct MLA_SM100_Decode_Common[
                 # Register-cached per-token scales for this tile.
                 # Declared outside the comptime if so it's in scope for Place 2.
                 var _sigma_kv_regs = stack_allocation[
-                    dtype=Self.AccumType, address_space=.LOCAL
+                    dtype=Self.AccumType, address_space=.local
                 ](row_major[half_load]())
                 comptime if has_per_token_scales:
                     # Compute the scale SMEM pointer for this pipeline stage.
@@ -5817,7 +5868,7 @@ struct MLA_SM100_Decode_Common[
                             <= smx_fast_lim
                         )
                     comptime if sentinel_check:
-                        if case .Some(sentinel_ptr) = physical_sentinel_indices:
+                        if case .some(sentinel_ptr) = physical_sentinel_indices:
                             # Same column and read bound as `apply_mask`'s
                             # `SparsePhysicalSentinels` block.
                             var fast_col_base = (
@@ -6054,7 +6105,7 @@ struct MLA_SM100_Decode_Common[
                 var max_buf = TileTensor[
                     Self.AccumType,
                     type_of(smem_1d_layout),
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ](max_smem.unsafe_offset(buf_offset), smem_1d_layout)
                 comptime if half_rows:
                     # Both threads of a row then hold its warp's max bit for bit.
@@ -6558,7 +6609,7 @@ struct MLA_SM100_Decode_Common[
 
                 # Load all data for this tile into a LocalTensor
                 var o_row_subtile = stack_allocation[
-                    dtype=Self.AccumType, address_space=.LOCAL
+                    dtype=Self.AccumType, address_space=.local
                 ](row_major[total_elems]())
                 var _o_ld_result = tcgen05_ld[
                     datapaths=32,
@@ -6678,7 +6729,7 @@ struct MLA_SM100_Decode_Common[
             min(logical_indices_len - col_base16, Self.config.BN_QK >> 2), 0
         )
         var pos: Int32 = -1
-        if case .Some(indices) = logical_indices:
+        if case .some(indices) = logical_indices:
             if tile < num_k_tiles and j < n_readable:
                 pos = indices[
                     q_token_idx * logical_indices_stride + col_base16 + j
@@ -6725,7 +6776,7 @@ struct MLA_SM100_Decode_Common[
             corr_done_bars.mbar_base[unsafe_offset=mma_round].wait(0)
             tcgen05_fence_after()
             var o_band = stack_allocation[
-                dtype=Self.AccumType, address_space=.LOCAL
+                dtype=Self.AccumType, address_space=.local
             ](row_major[band]())
             var _o_ld_result = tcgen05_ld[
                 datapaths=32,
@@ -6796,7 +6847,7 @@ struct MLA_SM100_Decode_Common[
             corr_done_bars.mbar_base[unsafe_offset=mma_round].wait(0)
             tcgen05_fence_after()
             var o_half = stack_allocation[
-                dtype=Self.AccumType, address_space=.LOCAL
+                dtype=Self.AccumType, address_space=.local
             ](row_major[half_band]())
             var _o_ld = tcgen05_ld_16x32bx2[half_band, imm=half_band](
                 o_tmem + quad_base + UInt32(mma_round * o_round_cols)
@@ -6883,7 +6934,7 @@ struct MLA_SM100_Decode_Common[
                 Self.config.cta_group == 1
                 and Self.config.num_q_heads == 128
                 and Self.config.BN_QK == 64
-                and Self.MaskType.get_type_name() == "CausalMask"
+                and Self.MaskType == CausalMask
             ), "the countdown form requires the clamped NV geometry"
         comptime iteration_dtype = DType.int32 if countdown else DType.int
         comptime IterationType = Scalar[iteration_dtype]
@@ -6994,7 +7045,7 @@ struct MLA_SM100_Decode_Common[
                         )
                         var o_row_subtile = stack_allocation[
                             dtype=Self.AccumType,
-                            address_space=.LOCAL,
+                            address_space=.local,
                         ](row_major[o_band]())
                         var _o_ld_corr = tcgen05_ld[
                             datapaths=32,
@@ -7102,7 +7153,7 @@ struct MLA_SM100_Decode_Common[
         comptime elements = Self.config.out_rows * columns
         var ptr = external_memory[
             Scalar[Self.output_dtype],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]()
@@ -7115,7 +7166,7 @@ struct MLA_SM100_Decode_Common[
             var tile = TileTensor[
                 Self.output_dtype,
                 type_of(layout),
-                address_space=.SHARED,
+                address_space=.shared,
             ](ptr, layout)
             var rows = rows_owned[Self.config](decode_head_tile[Self.config]())
             comptime for col in range(0, Self.config.padded_depth, columns):
@@ -7221,7 +7272,7 @@ struct MLA_SM100_Decode_Common[
                             var smem_tensor = TileTensor[
                                 Self.output_dtype,
                                 type_of(o_tt_layout),
-                                address_space=.SHARED,
+                                address_space=.shared,
                             ](q_stage_ptr, o_tt_layout)
                             if is_leader:
                                 fence_async_view_proxy()
@@ -7239,7 +7290,7 @@ struct MLA_SM100_Decode_Common[
                         var smem_tensor = TileTensor[
                             Self.output_dtype,
                             type_of(o_tt_layout),
-                            address_space=.SHARED,
+                            address_space=.shared,
                         ](stage_ptr, o_tt_layout)
                         if is_leader:
                             fence_async_view_proxy()

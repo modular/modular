@@ -1,0 +1,111 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+"""The HAL launch of external functions, shared by `DeviceContext` and
+`DeviceStream`.
+
+An external launch goes to the stream directly, never to the plugin's
+`enqueue`, so its dims are checked here.
+"""
+
+from std.collections.optional import OptionalReg
+from std.memory import ArcPointer
+from std.reflection import SourceLocation
+from std.sys import CompilationTarget
+
+from max._driver.max_license.device_context_dispatch.device_function import (
+    DeviceExternalFunction,
+)
+from max._driver.max_license.device_context_dispatch.device_context import (
+    use_legacy_backend,
+)
+from max._driver.max_license.hal import Stream
+from max.gpu.host._driver_common import _check_dim_in_range
+from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
+from max.gpu.host._legacy.dim import Dim
+from max.gpu.host._legacy.launch_attribute import LaunchAttribute
+from max.gpu.host.info import default_accelerator
+from max.gpu.host.launch_config import GridBlockExecutionConfig
+
+
+@inline(.always)
+def _check_grid_block_dims[
+    func_name: StringLiteral
+](grid_dim: Dim, block_dim: Dim, location: SourceLocation) raises:
+    _check_dim_in_range[func_name, "grid_dim"](grid_dim, location=location)
+    _check_dim_in_range[func_name, "block_dim"](block_dim, location=location)
+
+
+@inline(.always)
+def _hal_enqueue_external[
+    target: CompilationTarget,
+    //,
+    func_name: StringLiteral,
+    *Ts: AnyType,
+](
+    stream: ArcPointer[Stream[target]],
+    f: DeviceExternalFunction[target=target, ...],
+    *args: *Ts,
+    grid_dim: Dim,
+    block_dim: Dim,
+    cluster_dim: OptionalReg[Dim],
+    shared_mem_bytes: OptionalReg[Int],
+    var attributes: List[LaunchAttribute],
+    var constant_memory: List[ConstantMemoryMapping],
+    location: SourceLocation,
+) raises where not use_legacy_backend():
+    """Launches an external function with grid/block dims on `stream`.
+
+    An external launch goes to the stream directly, never to the plugin's
+    launcher, so its dims are always checked.
+    """
+    _check_grid_block_dims[func_name](grid_dim, block_dim, location)
+    f._call_with_pack(
+        stream,
+        *args,
+        grid_dim=grid_dim,
+        block_dim=block_dim,
+        cluster_dim=cluster_dim,
+        shared_mem_bytes=shared_mem_bytes,
+        attributes=attributes^,
+        constant_memory=constant_memory^,
+        location=location,
+    )
+
+
+@inline(.always)
+def _hal_enqueue_external[
+    target: CompilationTarget,
+    ExecutionConfigType: GridBlockExecutionConfig,
+    //,
+    func_name: StringLiteral,
+    *Ts: AnyType,
+](
+    stream: ArcPointer[Stream[target]],
+    execution_config: ExecutionConfigType,
+    f: DeviceExternalFunction[target=target, ...],
+    *args: *Ts,
+    location: SourceLocation,
+) raises where not use_legacy_backend():
+    """Launches an external function with an execution config on `stream`,
+    as the grid/block overload does."""
+    _check_grid_block_dims[func_name](
+        execution_config.get_grid_dim(),
+        execution_config.get_block_dim(),
+        location,
+    )
+    f._call_with_pack(
+        stream,
+        execution_config,
+        *args,
+        location=location,
+    )

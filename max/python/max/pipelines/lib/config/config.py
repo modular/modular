@@ -25,6 +25,7 @@ from max.driver import SymmetricPool, accelerator_api, load_devices
 from max.engine import InferenceSession
 from max.nn import Module as ModuleV3
 from max.nn.legacy.comm import MulticastPool
+from max.nn.quant_config import QuantConfig
 from max.pipelines.diffusion.config import resolve_denoising_cache
 from max.pipelines.kv_cache.config import KVCacheConfig, is_fp4_kv_cache_format
 from max.pipelines.lib._model_components import (
@@ -34,6 +35,7 @@ from max.pipelines.lib._model_components import (
 from max.pipelines.lib.arch_lookup import (
     SupportedArchitecture,
     find_architecture,
+    find_architecture_task,
     import_custom_architectures,
 )
 from max.pipelines.lib.graph_specs import GraphRole
@@ -819,6 +821,21 @@ def _is_nemotron_h_dspark_pair(models: Mapping[str, MAXModelConfig]) -> bool:
     )
 
 
+def _is_glm_without_nextn(models: Mapping[str, MAXModelConfig]) -> bool:
+    """Whether the target is a GLM-5.x checkpoint with no NextN layer.
+
+    GLM-5.2 and later bake a NextN MTP layer into the target checkpoint.
+    GLM-5.1 shares their architecture name but has no layer to draft with.
+    """
+    target = models["main"].huggingface_config
+    return (
+        models.get("draft") is None
+        and bool(target.architectures)
+        and target.architectures[0] == "GlmMoeDsaForCausalLM"
+        and not getattr(target, "num_nextn_predict_layers", 0)
+    )
+
+
 def _require_dspark(speculative: SpeculativeConfig, draft_arch: str) -> None:
     """Refuses a DSpark draft under any method but ``dspark``.
 
@@ -853,6 +870,8 @@ def _apply_speculative_target_architecture(
     if _is_nemotron_h_dspark_pair(models):
         # The unified model would also pair this draft under a DFlash method.
         _require_dspark(speculative, "Qwen3DSparkModel")
+    if _is_glm_without_nextn(models):
+        return None
     spec_arch = _select_spec_decode_architecture(
         speculative, models, prefer_module_v3=prefer_module_v3
     )
@@ -883,21 +902,6 @@ def _apply_speculative_target_architecture(
             target_archs[0] = (
                 "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration"
             )
-    if target_archs[0] == "GlmMoeDsaForCausalLM":
-        # GLM-5.2 bakes a NextN MTP layer into the target checkpoint, so
-        # there is no separate draft model. GLM-5.1 shares the arch name
-        # but has no MTP layer; only override when MTP weights exist.
-        has_mtp = (
-            getattr(
-                models["main"].huggingface_config,
-                "num_nextn_predict_layers",
-                0,
-            )
-            or 0
-        ) > 0
-        if models.get("draft") is None and has_mtp:
-            target_archs[0] = "UnifiedMTPGlmMoeDsaForCausalLM"
-
     # The legacy branches above rewrote the name in place; there is no
     # unified architecture to hand back.
     return None
@@ -1011,9 +1015,10 @@ class PipelineConfig(ConfigFileModel):
     """Configuration for a pipeline.
 
     Contains settings for model selection, batch sizing, sampling, profiling,
-    LoRA adapters, and speculative decoding. Once initialized, all fields are
-    resolved to their final values from CLI flags, config files, environment
-    variables, or internal defaults.
+    LoRA adapters, on-the-fly :class:`~max.nn.quant_config.QuantConfig`, and
+    speculative decoding. Once initialized, all fields are resolved to their
+    final values from CLI flags, config files, environment variables, or
+    internal defaults.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
@@ -1036,6 +1041,17 @@ class PipelineConfig(ConfigFileModel):
         ),
     )
     """Build the module and skip generation setup."""
+
+    artifact_export: bool = Field(
+        default=False,
+        description=(
+            "The pipeline is built for ``max export``'s pipeline artifact, "
+            "which ``max export`` sets. An architecture whose artifact graphs "
+            "take inputs MAX Serve's don't reads it when it initializes its "
+            "config; MAX Serve never sets it."
+        ),
+    )
+    """Whether the pipeline is built for a pipeline artifact."""
 
     tokenizer_impl: str | None = Field(
         default=None,
@@ -1239,6 +1255,17 @@ class PipelineConfig(ConfigFileModel):
         default=None, description="The LoRA config."
     )
     """The LoRA configuration."""
+
+    quant_config: QuantConfig | None = Field(
+        default=None,
+        description=(
+            "On-the-fly :class:`~max.nn.quant_config.QuantConfig`. When set "
+            "with ``source=QUANTIZE`` and ``targets``, the pipeline registry "
+            "wraps the factory so those linears quantize inside the compiled "
+            "graphs."
+        ),
+    )
+    """On-the-fly quantization config, or ``None`` when unused."""
 
     speculative: SpeculativeConfig | None = Field(
         default=None, description="The SpeculativeConfig."
@@ -1608,11 +1635,16 @@ class PipelineConfig(ConfigFileModel):
                 exc_info=True,
             )
             denoising_arch_name = None
-        resolved_task = (
-            args.task
-            if args.task != PipelineTask.UNDEFINED
-            else PipelineTask.TEXT_GENERATION
-        )
+        # An unset ``--task`` constrains lookups by the task the checkpoint's
+        # architecture actually serves, because a task-specific lookup rejects
+        # a declaration registered for another one. Text generation is the
+        # fallback for a name that registers no task yet.
+        resolved_task = args.task
+        if resolved_task == PipelineTask.UNDEFINED:
+            resolved_task = (
+                find_architecture_task(denoising_arch_name)
+                or PipelineTask.TEXT_GENERATION
+            )
         # Resolve the preference before the first lookup, so the denoising
         # arch, the arch below, and the registry all select the same variant.
         prefer_module_v3 = _resolve_prefer_module_v3(
@@ -1642,6 +1674,19 @@ class PipelineConfig(ConfigFileModel):
             ),
         )
         lora = args.lora.model_copy(deep=True) if args.lora else None
+        quant_config = None
+        if args.quantization_format is not None:
+            from max.pipelines.lib.quantization import on_the_fly_config
+
+            quant_config = on_the_fly_config(
+                args.quantization_format,
+                report_error=args.error_report_dir is not None,
+                targets=args.targets,
+                error_report_dir=args.error_report_dir,
+                verbose=args.verbose,
+                mse_sweep_scales=args.mse_sweep_scales,
+                source_format=args.source_format,
+            )
 
         _apply_speculative_draft_architecture(args.speculative, models)
         # Must precede the arch lookups so every consumer resolves the
@@ -1779,6 +1824,7 @@ class PipelineConfig(ConfigFileModel):
             runtime=runtime,
             profiling=_construct_from_user_fields(args.profiling),
             lora=lora,
+            quant_config=quant_config,
             speculative=speculative,
             task=args.task,
             debug_verify_replay=args.debug_verify_replay,

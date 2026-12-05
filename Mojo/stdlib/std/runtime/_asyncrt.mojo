@@ -98,7 +98,7 @@ def _async_and_then(hdl: AnyCoroutine, chain: MutPointer[_Chain, _]):
     )
 
 
-def _async_execute[type: AnyType](handle: AnyCoroutine, desired_worker_id: Int):
+def _async_execute[T: AnyType](handle: AnyCoroutine, desired_worker_id: Int):
     external_call["KGEN_CompilerRT_AsyncRT_Execute", NoneType](
         _coro_resume_fn, handle, desired_worker_id
     )
@@ -119,7 +119,7 @@ def _async_wait_timeout(chain: MutPointer[_Chain, _], timeout: Int) -> Bool:
 
 
 def create_task(
-    var handle: Coroutine[...], out task: Task[handle.type, handle.origins]
+    var handle: Coroutine[...], out task: Task[handle.T, handle.origins]
 ):
     """Run the coroutine as a task on the AsyncRT Runtime.
 
@@ -137,14 +137,14 @@ def create_task(
     _init_asyncrt_chain(_AsyncContext.get_chain(ctx))
     ctx[].callback = _AsyncContext.complete
     task = Task(handle^)
-    _async_execute[handle.type](task._handle._handle, desired_worker_id=-1)
+    _async_execute[handle.T](task._handle._handle, desired_worker_id=-1)
 
 
 def _create_task(
     var handle: Coroutine[...],
     *,
     desired_worker_id: Int,
-    out task: Task[handle.type, handle.origins],
+    out task: Task[handle.T, handle.origins],
 ):
     """Run the coroutine as a task on the AsyncRT Runtime with a worker affinity hint.
 
@@ -169,11 +169,11 @@ def _create_task(
     _init_asyncrt_chain(_AsyncContext.get_chain(ctx))
     ctx[].callback = _AsyncContext.complete
     task = Task(handle^)
-    _async_execute[handle.type](task._handle._handle, desired_worker_id)
+    _async_execute[handle.T](task._handle._handle, desired_worker_id)
 
 
 @inline(.always)
-def _run(var handle: Coroutine[...], out result: handle.type):
+def _run(var handle: Coroutine[...], out result: handle.T):
     """Executes a coroutine and waits for its completion.
     This function runs the given coroutine on the async runtime and blocks until
     it completes. The result of the coroutine is stored in the output parameter.
@@ -187,7 +187,7 @@ def _run(var handle: Coroutine[...], out result: handle.type):
     ctx[].callback = _AsyncContext.complete
     __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(result))
     handle._set_result_slot(Pointer(to=result))
-    _async_execute[handle.type](handle._handle, -1)
+    _async_execute[handle.T](handle._handle, -1)
     _async_wait(_AsyncContext.get_chain(ctx))
     _del_asyncrt_chain(_AsyncContext.get_chain(ctx))
     handle^._unsafe_force_deinit()
@@ -198,24 +198,24 @@ def _run(var handle: Coroutine[...], out result: handle.type):
 # ===-----------------------------------------------------------------------===#
 
 
-struct Task[type: Deinitable, origins: OriginSet](not Movable):
+struct Task[T: Deinitable, origins: OriginSet](not Movable):
     """Represents an asynchronous task that will produce a value of the specified type.
 
     A Task encapsulates a coroutine that is executing asynchronously and will eventually
     produce a result. Tasks can be awaited in async functions or waited on in synchronous code.
 
     Parameters:
-        type: The type of value that this task will produce when completed.
+        T: The type of value that this task will produce when completed.
         origins: The set of origins for the coroutine wrapped by this task.
     """
 
-    var _handle: Coroutine[Self.type, Self.origins]
+    var _handle: Coroutine[Self.T, Self.origins]
     """The underlying coroutine that executes the task."""
 
-    var _result: Self.type
+    var _result: Self.T
     """Storage for the result value produced by the task."""
 
-    def __init__(out self, var handle: Coroutine[Self.type, Self.origins]):
+    def __init__(out self, var handle: Coroutine[Self.T, Self.origins]):
         """Initialize a task with a coroutine.
 
         Takes ownership of the provided coroutine and sets up the task to receive
@@ -230,7 +230,7 @@ struct Task[type: Deinitable, origins: OriginSet](not Movable):
         )
         self._handle._set_result_slot(Pointer(to=self._result))
 
-    def get(self) -> ref[self._result] Self.type:
+    def get(self) -> ref[self._result] Self.T:
         """Get the task's result value. Calling this on an incomplete task is
         undefined behavior.
 
@@ -248,7 +248,7 @@ struct Task[type: Deinitable, origins: OriginSet](not Movable):
         self._handle^._unsafe_force_deinit()
 
     @inline(.always)
-    def __await__(self) -> ref[self.get()] Self.type:
+    def __await__(self) -> ref[self.get()] Self.T:
         """Suspend the current async function until the task completes and its
         result becomes available. This function must be force inlined into the
         calling async function.
@@ -272,7 +272,7 @@ struct Task[type: Deinitable, origins: OriginSet](not Movable):
         _suspend_async(await_body)
         return self.get()
 
-    def wait(self) -> ref[self.get()] Self.type:
+    def wait(self) -> ref[self.get()] Self.T:
         """Block the current thread until the future value becomes available.
 
         This method is used in synchronous code to wait for an asynchronous task
@@ -294,11 +294,8 @@ struct Task[type: Deinitable, origins: OriginSet](not Movable):
 
 
 def create_raising_task[
-    type: Movable, origins: OriginSet
-](
-    var handle: RaisingCoroutine[type, origins],
-    out task: RaisingTask[type, origins],
-):
+    T: Movable, origins: OriginSet
+](var handle: RaisingCoroutine[T, origins], out task: RaisingTask[T, origins],):
     """Run a raising coroutine as a task on the AsyncRT Runtime.
 
     Creates a task from a raising coroutine and schedules it for execution.
@@ -306,7 +303,7 @@ def create_raising_task[
     the coroutine.
 
     Parameters:
-        type: The result type, which must be `Movable` to extract the result.
+        T: The result type, which must be `Movable` to extract the result.
         origins: The origin set from the coroutine's captures.
 
     Args:
@@ -320,10 +317,10 @@ def create_raising_task[
     _init_asyncrt_chain(_AsyncContext.get_chain(ctx))
     ctx[].callback = _AsyncContext.complete
     task = RaisingTask(handle^)
-    _async_execute[type](task._handle._handle, desired_worker_id=-1)
+    _async_execute[T](task._handle._handle, desired_worker_id=-1)
 
 
-struct RaisingTask[type: Movable, origins: OriginSet](
+struct RaisingTask[T: Movable, origins: OriginSet](
     not Deinitable,
 ):
     """Represents an async task that may raise an error upon completion.
@@ -337,29 +334,27 @@ struct RaisingTask[type: Movable, origins: OriginSet](
     `wait()` to consume the task.
 
     Parameters:
-        type: The type of value produced on success.
+        T: The type of value produced on success.
         origins: The set of origins for the coroutine wrapped by this task.
     """
 
-    var _handle: RaisingCoroutine[Self.type, Self.origins]
+    var _handle: RaisingCoroutine[Self.T, Self.origins]
     """The underlying raising coroutine."""
 
-    var _result_alloc: ThinAllocation[Self.type]
+    var _result_alloc: ThinAllocation[Self.T]
     """Heap-allocated storage for the result value."""
 
     var _error_alloc: ThinAllocation[Error]
     """Heap-allocated storage for the error value."""
 
-    def __init__(
-        out self, var handle: RaisingCoroutine[Self.type, Self.origins]
-    ):
+    def __init__(out self, var handle: RaisingCoroutine[Self.T, Self.origins]):
         """Initialize a raising task with a raising coroutine.
 
         Args:
             handle: The raising coroutine to execute. Ownership is transferred.
         """
         self._handle = handle^
-        self._result_alloc = alloc(Layout[Self.type].single()).into_thin()
+        self._result_alloc = alloc(Layout[Self.T].single()).into_thin()
         self._error_alloc = alloc(Layout[Error].single()).into_thin()
         self._handle._set_result_slot(
             self._result_alloc.unsafe_ptr(), self._error_alloc.unsafe_ptr()
@@ -378,7 +373,7 @@ struct RaisingTask[type: Movable, origins: OriginSet](
             self._handle._handle
         )
 
-    def _into_result(deinit self, out result: Self.type) raises:
+    def _into_result(deinit self, out result: Self.T) raises:
         """Consumes the finished task, returning its result or raising its error.
 
         Tears down the coroutine and the async-runtime chain, releases the heap
@@ -409,7 +404,7 @@ struct RaisingTask[type: Movable, origins: OriginSet](
         dealloc(self._result_alloc^.unsafe_with_layout({length = 1}))
 
     @inline(.always)
-    def __await__(deinit self, out result: Self.type) raises:
+    def __await__(deinit self, out result: Self.T) raises:
         """Suspend the current async function until the task completes.
 
         Consumes the task. On success, moves the result out. On failure,
@@ -433,7 +428,7 @@ struct RaisingTask[type: Movable, origins: OriginSet](
         _suspend_async(await_body)
         result = self^._into_result()
 
-    def wait(deinit self, out result: Self.type) raises:
+    def wait(deinit self, out result: Self.T) raises:
         """Block until the task completes and return the result or raise.
 
         Consumes the task. On success, moves the result out. On failure,
@@ -479,12 +474,13 @@ struct TaskGroupContext(TrivialRegisterPassable):
     """Pointer to the TaskGroup that owns or is associated with this context."""
 
 
+@__transparent_wrapper
 struct _TaskGroupBox(Copyable, RegisterPassable):
     """This struct is a type-erased owning box for an opaque coroutine."""
 
     var handle: AnyCoroutine
 
-    def __init__[type: Deinitable](out self, var coro: Coroutine[type, ...]):
+    def __init__[T: Deinitable](out self, var coro: Coroutine[T, ...]):
         self.handle = coro^._take_handle()
 
     def __deinit__(deinit self):

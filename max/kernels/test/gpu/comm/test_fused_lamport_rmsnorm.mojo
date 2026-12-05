@@ -78,9 +78,9 @@ def _neg_zero_bits() -> Scalar[dtype]:
 def _run_rms_norm_unfused[
     epsilon: Float32
 ](
-    in_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    in_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     out_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    gamma_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    gamma_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     M: Int,
     K: Int,
     ctx: DeviceContext,
@@ -95,10 +95,12 @@ def _run_rms_norm_unfused[
     var gamma_view = TileTensor(gamma_ptr, row_major(Coord(Index(K))))
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def input_fn[width: Int](coords: Coord) {var in_view} -> SIMD[dtype, width]:
         return in_view.load[width=width](coords)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def output_fn[
         width: SIMDLength, alignment: Int
     ](coords: Coord, val: SIMD[dtype, width]) {var out_view} -> None:
@@ -216,11 +218,11 @@ def rmsnorm_test[
     # ---- TileTensor views over the input/output buffers for `allreduce`. ----
     var act_layout = row_major(act_size)
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(0)), ImmutAnyOrigin
+        dtype, type_of(row_major(0)), ImmAnyOrigin
     ]
     var in_tensors = Array[_, ngpus](
         fill_with=lambda (g: Int) -> InTensorType: InTensorType(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 act_in[g].unsafe_ptr()
             ),
             act_layout,
@@ -254,13 +256,13 @@ def rmsnorm_test[
 
     for g in range(ngpus):
         _run_rms_norm_unfused[EPS](
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 ar_out[g].unsafe_ptr()
             ),
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                 unfused_out[g].unsafe_ptr()
             ),
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 gamma[g].unsafe_ptr()
             ),
             M,
@@ -288,13 +290,13 @@ def rmsnorm_test[
             comptime for g in range(ngpus):
                 lamport_allreduce_rmsnorm[dtype, ngpus](
                     g,
-                    rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                         act_in[g].unsafe_ptr()
                     ),
                     rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                         fused_out[g].unsafe_ptr()
                     ),
-                    rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                         gamma[g].unsafe_ptr()
                     ),
                     rank_sigs_fused,
@@ -307,13 +309,13 @@ def rmsnorm_test[
         comptime for g in range(ngpus):
             lamport_allreduce_rmsnorm[dtype, ngpus](
                 g,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     act_in[g].unsafe_ptr()
                 ),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     fused_out[g].unsafe_ptr()
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma[g].unsafe_ptr()
                 ),
                 rank_sigs_fused,
@@ -439,7 +441,7 @@ def unsynced_skew_test[
         list_of_ctx[g].synchronize()
 
     # ---- Unfused reference, slice-by-slice WITH per-call sync. ----
-    comptime InType = TileTensor[dtype, type_of(row_major(0)), ImmutAnyOrigin]
+    comptime InType = TileTensor[dtype, type_of(row_major(0)), ImmAnyOrigin]
     comptime OutType = TileTensor[dtype, type_of(row_major(0)), MutAnyOrigin]
     var act_layout = row_major(slice_size)
 
@@ -447,7 +449,7 @@ def unsynced_skew_test[
         var base = it * slice_size
         var in_tensors = Array[_, ngpus](
             fill_with=lambda (g: Int) -> InType: InType(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     act_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
                 act_layout,
@@ -475,13 +477,13 @@ def unsynced_skew_test[
         # into the big buffer (no DeviceBuffer slice API needed).
         for g in range(ngpus):
             _run_rms_norm_unfused[EPS](
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ar_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     unfused_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma[g].unsafe_ptr()
                 ),
                 M,
@@ -497,13 +499,13 @@ def unsynced_skew_test[
         comptime for g in range(ngpus):
             lamport_allreduce_rmsnorm[dtype, ngpus](
                 g,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     act_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     fused_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma[g].unsafe_ptr()
                 ),
                 rank_sigs_fused,

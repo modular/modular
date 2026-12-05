@@ -21,12 +21,13 @@ and head, so its proposer lives here, beside the target it reads.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from max import functional as F
 from max.dtype import DType
 from max.graph import TensorValue
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative._tensor_compat import as_graph_values
 from max.pipelines.speculative.block_driver import (
@@ -96,7 +97,13 @@ class LagunaBlockTarget:
         offsets = Tensor.from_graph_value(batch.merged_offsets)
         caches = {
             FULL: list(batch.kv_collections),
-            SLIDING: list(batch.passthrough_kv[SLIDING]),
+            # The passthrough field's union is wider than the paged leaves
+            # the sliding cache stores; the cast names the leaf type the
+            # from_upstream call below reads.
+            SLIDING: cast(
+                "list[KVCacheInputsPerDevice[Any, Any]]",
+                batch.passthrough_kv[SLIDING],
+            ),
         }
         h, taps = self.target.run_layers(
             tokens,

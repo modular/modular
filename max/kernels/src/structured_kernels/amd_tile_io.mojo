@@ -133,7 +133,7 @@ def _load_to_lds[
 ](
     bc: AMDBufferResource,
     vector_offset: Int32,
-    shared_ptr: Pointer[Scalar[dtype], _, address_space=.SHARED],
+    shared_ptr: Pointer[Scalar[dtype], _, address_space=.shared],
     scalar_offset: Int32 = 0,
 ):
     """Loads one raw-buffer vector into LDS with TileIO's async-copy scope.
@@ -173,12 +173,12 @@ def _load_to_lds[
         CacheOperation.STREAMING,
     ), "_load_to_lds supports ALWAYS or STREAMING cache policy"
     var desc_ptr = MutPointer[
-        BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE
+        BFloat16, MutAnyOrigin, address_space=.buffer_resource
     ].unsafe_dangling()
     var ptr_to_ptr = Pointer(to=desc_ptr)
     var ptr_to_simd = Pointer(to=bc.desc)
     ptr_to_ptr[0] = ptr_to_simd.unsafe_bitcast[
-        MutPointer[BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE]
+        MutPointer[BFloat16, MutAnyOrigin, address_space=.buffer_resource]
     ]()[0]
     var desc_ptr_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
         _type=__mlir_type.`!llvm.ptr<8>`
@@ -226,8 +226,8 @@ def _global_load_to_lds[
     //,
     width: Int,
 ](
-    global_ptr: Pointer[Scalar[dtype], _, address_space=.GLOBAL],
-    shared_ptr: Pointer[Scalar[dtype], _, address_space=.SHARED],
+    global_ptr: Pointer[Scalar[dtype], _, address_space=.global],
+    shared_ptr: Pointer[Scalar[dtype], _, address_space=.shared],
 ):
     """Loads one global-memory vector into LDS with TileIO's async-copy scope.
 
@@ -323,7 +323,7 @@ struct _IndexedSubTileLayout[
     @staticmethod
     @inline(.always)
     def load_strip(
-        dst: TileTensor[Self.dtype, _, _, address_space=.SHARED, ...],
+        dst: TileTensor[Self.dtype, _, _, address_space=.shared, ...],
         strip: Int,
         src: Pointer[Scalar[Self.dtype], _],
     ):
@@ -338,14 +338,14 @@ struct _IndexedSubTileLayout[
         comptime assert type_of(dst).static_stride[0] == Self.cols
         var dst_ptr = dst.ptr.unsafe_offset(strip * Self.sub_rows * Self.cols)
         _global_load_to_lds[width=Self.chunk_width](
-            src.unsafe_address_space_cast[.GLOBAL](),
+            src.unsafe_address_space_cast[.global](),
             dst_ptr,
         )
 
     @staticmethod
     @inline(.always)
     def zero_strip(
-        dst: TileTensor[mut=True, Self.dtype, _, _, address_space=.SHARED, ...],
+        dst: TileTensor[mut=True, Self.dtype, _, _, address_space=.shared, ...],
         strip: Int,
     ):
         """Writes zeros where this lane's `load_strip` chunk would land.
@@ -375,7 +375,7 @@ struct _IndexedSubTileLayout[
 
 @inline(.always)
 def ds_read_tr16_b64_row(
-    tile: TileTensor[_, _, address_space=.SHARED, ...],
+    tile: TileTensor[_, _, address_space=.shared, ...],
 ) -> SIMD[tile.dtype, 4]:
     """4x16 transposed LDS read via rocdl.ds.read.tr16.b64.
 
@@ -420,7 +420,7 @@ def ds_read_tr16_b64_row(
 @inline(.always)
 def ds_read_tr16_b64_warp[
     mma_shape: Tuple[Int, Int, Int],
-](tile: TileTensor[_, _, address_space=.SHARED, ...],) -> SIMD[tile.dtype, 4]:
+](tile: TileTensor[_, _, address_space=.shared, ...],) -> SIMD[tile.dtype, 4]:
     """Warp-level transposed LDS read distributing across 16-lane rows.
 
     For 32x32x16 MMA: 2x2 row distribution over 8x32 tile.
@@ -498,7 +498,7 @@ struct TiledMmaLoader[
         simd_width: Int,
         imm_offset_bytes: Int = 0,
     ](
-        src: TileTensor[Self.in_type, _, address_space=.SHARED, ...],
+        src: TileTensor[Self.in_type, _, address_space=.shared, ...],
     ) -> Array[
         SIMD[Self.in_type, simd_width], num_mmas
     ]:
@@ -570,7 +570,7 @@ struct TiledMmaLoader[
     @staticmethod
     @inline(.always)
     def load_b_tr(
-        tile: TileTensor[Self.in_type, _, address_space=.SHARED, ...],
+        tile: TileTensor[Self.in_type, _, address_space=.shared, ...],
     ) -> SIMD[Self.in_type, 8]:
         """Transposed B operand load for double-rate MFMA shapes.
 
@@ -612,7 +612,7 @@ struct TiledMmaLoader[
         dt: Int,
     ](
         v_base: MutPointer[
-            Scalar[Self.in_type], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.in_type], MutAnyOrigin, address_space=.shared
         ],
         rel_key: Int,
         hw_key_shift: Int,
@@ -673,10 +673,11 @@ struct TiledMmaLoader[
         comptime simd_w = simd_width_of[Self.in_type]()
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _load_keys[key_base: Int]() {imm} -> SIMD[Self.in_type, 8]:
             var key = row_offset + key_base + rel_key + hw_key_shift
             var byte_offset = key * BK + d_in_blk + depth_base
-            comptime if case .Some(swizzle_fn) = Self.swizzle:
+            comptime if case .some(swizzle_fn) = Self.swizzle:
                 # Decompose byte_offset = vec_idx * simd_w + sub_vec,
                 # permute vec_idx, then reassemble.
                 var vec_idx = byte_offset // simd_w
@@ -704,7 +705,7 @@ struct TiledMmaLoader[
         dt: Int,
     ](
         v_base: MutPointer[
-            Scalar[Self.in_type], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.in_type], MutAnyOrigin, address_space=.shared
         ],
         key_group: Int,
         pair_idx: Int,
@@ -795,10 +796,11 @@ struct TiledMmaLoader[
         var depth_base = d_in_blk + is_odd * 8
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _load_keys[key_base: Int]() {imm} -> SIMD[Self.in_type, 8]:
             var key = row_offset + key_group * 32 + key_base + pair_idx
             var byte_offset = key * block_width + depth_base
-            comptime if case .Some(swizzle_fn) = Self.swizzle:
+            comptime if case .some(swizzle_fn) = Self.swizzle:
                 var vec_idx, sub_vec = udivmod(byte_offset, simd_w)
                 var swizzled_vec = swizzle_fn(vec_idx)
                 var addr = block_base.unsafe_offset(
@@ -821,7 +823,7 @@ struct TiledMmaLoader[
         k_tile_idx: Int,
         imm_offset_bytes: Int = 0,
     ](
-        src: TileTensor[Self.in_type, _, address_space=.SHARED, ...],
+        src: TileTensor[Self.in_type, _, address_space=.shared, ...],
     ) -> SIMD[
         Self.in_type, simd_width_of[Self.in_type]()
     ]:
@@ -865,11 +867,11 @@ struct TiledMmaLoader[
             ]().distribute_with_offset[thread_layout](lane_id())
             offset = sub_offset + Scalar[idx_type](dist_res[2])
 
-        comptime if case .Some(swizzle_fn) = Self.swizzle:
+        comptime if case .some(swizzle_fn) = Self.swizzle:
             offset = swizzle_fn(
                 offset // Scalar[idx_type](simd_width)
             ) * Scalar[idx_type](simd_width)
-        comptime if case .Some(swizzle2_fn) = Self.swizzle2:
+        comptime if case .some(swizzle2_fn) = Self.swizzle2:
             offset = swizzle2_fn(
                 offset // Scalar[idx_type](simd_width)
             ) * Scalar[idx_type](simd_width)
@@ -892,7 +894,7 @@ def _load_from_lds[
     imm_offset_bytes: Int = 0,
     typed_imm_offset_bytes: Int = 0,
 ](
-    shared_ptr: Pointer[Scalar[dtype], _, address_space=.SHARED],
+    shared_ptr: Pointer[Scalar[dtype], _, address_space=.shared],
 ) -> SIMD[
     dtype, width
 ]:
@@ -1095,7 +1097,7 @@ def _load_from_lds[
 @inline(.always)
 def ds_read_b128_imm_u32x4[
     offset_bytes: Int,
-](base_ptr: Pointer[BFloat16, _, address_space=.SHARED],) -> SIMD[.uint32, 4]:
+](base_ptr: Pointer[BFloat16, _, address_space=.shared],) -> SIMD[.uint32, 4]:
     """Issues `ds_read_b128` with a comptime immediate offset and returns the
     loaded 128 bits as `SIMD[.uint32, 4]`.
 
@@ -1246,7 +1248,7 @@ def load_lds_fragment[
                 var iter_base = m_idx * m_stride + k_idx * k_stride
                 var full_offset = iter_base + lane_offset
 
-                comptime if case .Some(swizzle_fn) = swizzle:
+                comptime if case .some(swizzle_fn) = swizzle:
                     full_offset = swizzle_fn(full_offset)
 
                 comptime frag_idx = m_idx * k_splits + k_idx
@@ -1263,7 +1265,7 @@ def load_lds_fragment[
             var iter_base = i * WARP_SIZE * lds_frag_width
             var full_offset = iter_base + lane_offset
 
-            comptime if case .Some(swizzle_fn) = swizzle:
+            comptime if case .some(swizzle_fn) = swizzle:
                 full_offset = swizzle_fn(full_offset)
 
             reg_ptr.unsafe_store(
@@ -1290,7 +1292,7 @@ def smem_subtile[
     dtype: DType,
     Engine: TensorEngine,
 ](
-    smem_storage: Engine.StorageType[dtype, MutAnyOrigin, .SHARED],
+    smem_storage: Engine.StorageType[dtype, MutAnyOrigin, .shared],
     tile_row: Int,
     tile_col: Int,
 ) -> TileTensor[
@@ -1298,7 +1300,7 @@ def smem_subtile[
     type_of(row_major[tile_rows, tile_cols]()),
     MutAnyOrigin,
     Engine=Engine.OffsetResultType[TypeList.of[Int]()],
-    address_space=.SHARED,
+    address_space=.shared,
 ]:
     """Creates a flat TileTensor sub-view of a blocked SMEM layout.
 
@@ -1371,7 +1373,7 @@ def smem_mma_subtile[
     dtype: DType,
     Engine: TensorEngine,
 ](
-    smem_storage: Engine.StorageType[dtype, MutAnyOrigin, .SHARED],
+    smem_storage: Engine.StorageType[dtype, MutAnyOrigin, .shared],
     bk_tile: Int,
     k_sub: Int,
     mma_idx: Int,
@@ -1380,7 +1382,7 @@ def smem_mma_subtile[
     type_of(row_major[mma_rows, mma_cols]()),
     MutAnyOrigin,
     Engine=Engine.OffsetResultType[TypeList.of[Int]()],
-    address_space=.SHARED,
+    address_space=.shared,
 ]:
     """Creates a flat TileTensor for an MMA-sized sub-tile in blocked SMEM.
 
@@ -1713,7 +1715,7 @@ struct TileLoaderLDS[
             k_offset: Column (K dim) offset within the block.
         """
         comptime SmemPtr = Pointer[
-            Scalar[Self.dtype], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.dtype], MutAnyOrigin, address_space=.shared
         ]
 
         comptime if not Self._needs_per_iter_swizzle:
@@ -1845,12 +1847,12 @@ def _buffer_resource_ptr[
             )
         )
     var desc_ptr = MutPointer[
-        BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE
+        BFloat16, MutAnyOrigin, address_space=.buffer_resource
     ].unsafe_dangling()
     var ptr_to_ptr = Pointer(to=desc_ptr)
     var ptr_to_simd = Pointer(to=bc.desc)
     ptr_to_ptr[0] = ptr_to_simd.unsafe_bitcast[
-        MutPointer[BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE]
+        MutPointer[BFloat16, MutAnyOrigin, address_space=.buffer_resource]
     ]()[0]
     return __mlir_op.`builtin.unrealized_conversion_cast`[
         _type=__mlir_type.`!llvm.ptr<8>`
@@ -1932,7 +1934,7 @@ struct SubTileLoaderLDS[
         desc_in_registers: Bool = False,
     ](
         self,
-        dst: TileTensor[Self.dtype, _, _, address_space=.SHARED, ...],
+        dst: TileTensor[Self.dtype, _, _, address_space=.shared, ...],
         src: TileTensor[Self.dtype, ...],
         scalar_offset: Int = 0,
         worker_base: Int = 0,
@@ -2043,9 +2045,9 @@ struct SubTileLoaderLDS[
                 worker_idx + (m_sub_tile + worker_base) * WARP_SIZE
             )
             var swizzled_worker_idx = worker_idx_with_offset
-            comptime if case .Some(swizzle_fn) = Self.swizzle:
+            comptime if case .some(swizzle_fn) = Self.swizzle:
                 swizzled_worker_idx = swizzle_fn(swizzled_worker_idx)
-            comptime if case .Some(swizzle2_fn) = Self.swizzle2:
+            comptime if case .some(swizzle2_fn) = Self.swizzle2:
                 swizzled_worker_idx = swizzle2_fn(swizzled_worker_idx)
             var src_dist = src_partitions.vectorize[1, load_width]().distribute[
                 thread_layout
@@ -2450,13 +2452,13 @@ struct SubTileLoaderLDS_st_8x32[
             ](v_smem_warp_ptr)
 
             var desc_ptr_ = MutPointer[
-                BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE
+                BFloat16, MutAnyOrigin, address_space=.buffer_resource
             ].unsafe_dangling()
             var ptr_to_ptr = Pointer(to=desc_ptr_)
             var ptr_to_simd = Pointer(to=self.bc.desc)
             ptr_to_ptr[0] = ptr_to_simd.unsafe_bitcast[
                 MutPointer[
-                    BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE
+                    BFloat16, MutAnyOrigin, address_space=.buffer_resource
                 ]
             ]()[0]
             var desc_ptr_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
@@ -2578,7 +2580,7 @@ struct RegTileLoader[
     @inline(.always)
     def load(
         self,
-        dst: TileTensor[mut=True, Self.dtype, _, _, address_space=.LOCAL, ...],
+        dst: TileTensor[mut=True, Self.dtype, _, _, address_space=.local, ...],
         src: TileTensor[Self.dtype, ...],
     ):
         """Loads DRAM tile data into a LOCAL register tile.
@@ -2679,7 +2681,7 @@ struct RegTileWriter[
     ](
         self,
         dst_warp_tile: TileTensor[Self.dtype, ...],
-        src_tile: TileTensor[_, _, _, address_space=.LOCAL, ...],
+        src_tile: TileTensor[_, _, _, address_space=.local, ...],
     ):
         """Write register tile data to a DRAM warp sub-tile.
 
@@ -2978,7 +2980,7 @@ def _buffer_load_impl[
     num_threads: Int = thread_layout.size(),
     warp_scope: Bool = False,
 ](
-    dst: TileTensor[mut=True, _, _, _, address_space=.LOCAL, ...],
+    dst: TileTensor[mut=True, _, _, _, address_space=.local, ...],
     src: TileTensor[dst.dtype, ...],
     bc: AMDBufferResource,
     base_ptr_as_int: Int,
@@ -3089,8 +3091,8 @@ struct RegTileWriterLDS[
     @staticmethod
     @inline(.always)
     def copy(
-        dst: TileTensor[mut=True, _, _, _, address_space=.SHARED, ...],
-        src: TileTensor[_, _, _, address_space=.LOCAL, ...],
+        dst: TileTensor[mut=True, _, _, _, address_space=.shared, ...],
+        src: TileTensor[_, _, _, address_space=.local, ...],
     ):
         """Copy register data to SMEM, distributed across threads.
 
@@ -3235,7 +3237,7 @@ struct RegTileWriterLDS[
         # range, so swz(base + delta) == swz(base) + delta.
         var blk, col_in_blk = divmod(base_vcol, UInt32(cols_per_blk))
         var local_idx = base_row * UInt32(cols_per_blk) + col_in_blk
-        comptime if case .Some(swizzle_fn) = Self.swizzle:
+        comptime if case .some(swizzle_fn) = Self.swizzle:
             local_idx = UInt32(swizzle_fn(Int(local_idx)))
 
         var base_offset = blk * UInt32(
@@ -3284,7 +3286,7 @@ comptime SMemTile[
     LayoutType: TensorLayout,
     origin: Origin[mut=mut],
     Engine: TensorEngine,
-] = TileTensor[dtype, LayoutType, origin, Engine=Engine, address_space=.SHARED]
+] = TileTensor[dtype, LayoutType, origin, Engine=Engine, address_space=.shared]
 """Shared memory tile. Alias for TileTensor in SHARED address space."""
 
 
@@ -3294,7 +3296,7 @@ comptime RegTile[
     dtype: DType,
     LayoutType: TensorLayout,
     origin: Origin[mut=mut],
-] = TileTensor[dtype, LayoutType, origin, address_space=.LOCAL]
+] = TileTensor[dtype, LayoutType, origin, address_space=.local]
 """Register tile. Alias for TileTensor in LOCAL address space."""
 
 
@@ -3318,7 +3320,7 @@ def reg_alloc[
     """Stack-allocate a register tile (LOCAL address space) with the given layout.
     """
     return tt_stack_allocation[
-        dtype, address_space=.LOCAL, alignment=alignment
+        dtype, address_space=.local, alignment=alignment
     ](layout)
 
 
@@ -3337,5 +3339,5 @@ def smem_alloc[
     """Stack-allocate a shared memory tile (SHARED address space) with the given layout.
     """
     return tt_stack_allocation[
-        dtype, address_space=.SHARED, alignment=alignment
+        dtype, address_space=.shared, alignment=alignment
     ](layout)

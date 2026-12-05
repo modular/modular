@@ -80,8 +80,8 @@ def _b_value(i: Int) -> Scalar[dtype]:
 def _gmem_layout[
     rows: Int, cols: Int, row_stride: Int
 ]() -> Layout[
-    shape_types=Coord[ComptimeInt[rows], ComptimeInt[cols]].element_types,
-    stride_types=Coord[ComptimeInt[row_stride], ComptimeInt[1]].element_types,
+    shape_types=Coord[ComptimeInt[rows], ComptimeInt[cols]].Ts,
+    stride_types=Coord[ComptimeInt[row_stride], ComptimeInt[1]].Ts,
 ]:
     return {
         Coord[ComptimeInt[rows], ComptimeInt[cols]](),
@@ -110,7 +110,7 @@ def _frag_coords[warp_tile_n: Int](thread: Int, reg: Int) -> Tuple[Int, Int]:
 
 def _dump(
     c: TileTensor[mut=True, accum_type, ...],
-    out_ptr: MutPointer[Scalar[accum_type], MutAnyOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], _],
 ):
     var base = (
         (block_idx.y * (N // BN) + block_idx.x) * num_threads + thread_idx.x
@@ -124,9 +124,9 @@ def global_pipeline_kernel[
     transpose_b: Bool,
     masked_a: Bool,
 ](
-    a_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    b_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    out_ptr: MutPointer[Scalar[accum_type], MutAnyOrigin],
+    a_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    b_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], MutUntrackedOrigin],
     M_arg: Int32,
 ):
     var M = Int(M_arg)
@@ -137,7 +137,7 @@ def global_pipeline_kernel[
 
     var a_smem = external_memory[
         Scalar[dtype],
-        address_space=AddressSpace.SHARED,
+        address_space=AddressSpace.shared,
         alignment=16,
     ]()
     var b_smem = a_smem.unsafe_offset(a_smem_size).unsafe_bitcast[
@@ -151,7 +151,7 @@ def global_pipeline_kernel[
     )
 
     var c = stack_allocation[
-        dtype=accum_type, address_space=AddressSpace.LOCAL
+        dtype=accum_type, address_space=AddressSpace.local
     ](row_major[num_m_mmas * num_n_mmas, frag[2]]()).fill(0)
 
     comptime a_smem_layout = row_major[BM, BK]()
@@ -160,14 +160,14 @@ def global_pipeline_kernel[
         dtype,
         type_of(a_smem_layout),
         _,
-        address_space=AddressSpace.SHARED,
+        address_space=AddressSpace.shared,
         circular=True,
     ](a_smem, a_smem_layout, bound=a_smem_size)
     var b_smem_iter = TileTensorIter[
         dtype,
         type_of(b_smem_layout),
         _,
-        address_space=AddressSpace.SHARED,
+        address_space=AddressSpace.shared,
         circular=True,
     ](b_smem, b_smem_layout, bound=b_smem_size)
 
@@ -206,8 +206,8 @@ comptime smem_depth = 128
 def _stage_tiles[
     rows: Int, cols: Int, row_stride: Int, threads: Int
 ](
-    smem: MutPointer[Scalar[dtype], _, address_space=AddressSpace.SHARED],
-    gmem: MutPointer[Scalar[dtype], MutAnyOrigin],
+    smem: MutPointer[Scalar[dtype], _, address_space=AddressSpace.shared],
+    gmem: MutPointer[Scalar[dtype], _],
     num_tiles: Int,
     tile_step: Int,
 ):
@@ -232,9 +232,9 @@ def _stage_tiles[
 
 
 def smem_pipeline_kernel(
-    a_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    b_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    out_ptr: MutPointer[Scalar[accum_type], MutAnyOrigin],
+    a_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    b_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], MutUntrackedOrigin],
 ):
     """QK-style: both operands already in shared memory, static trip count.
     A is `(BM, depth)` and B is `(BN, depth)`, both row-major in global
@@ -246,7 +246,7 @@ def smem_pipeline_kernel(
 
     var a_smem = external_memory[
         Scalar[dtype],
-        address_space=AddressSpace.SHARED,
+        address_space=AddressSpace.shared,
         alignment=16,
     ]()
     var b_smem = a_smem.unsafe_offset(a_smem_size).unsafe_bitcast[
@@ -256,19 +256,19 @@ def smem_pipeline_kernel(
     _stage_tiles[BN, BK, smem_depth, num_threads](b_smem, b_ptr, num_tiles, BK)
 
     var c = stack_allocation[
-        dtype=accum_type, address_space=AddressSpace.LOCAL
+        dtype=accum_type, address_space=AddressSpace.local
     ](row_major[num_m_mmas * num_n_mmas, frag[2]]()).fill(0)
 
     comptime a_layout = row_major[BM, BK]()
     comptime b_layout = row_major[BN, BK]()
     var a_iter = TileTensorIter[
-        dtype, type_of(a_layout), _, address_space=AddressSpace.SHARED
+        dtype, type_of(a_layout), _, address_space=AddressSpace.shared
     ](a_smem, a_layout, bound=a_smem_size)
     var b_iter = TileTensorIter[
         dtype,
         type_of(b_layout),
         _,
-        address_space=AddressSpace.SHARED,
+        address_space=AddressSpace.shared,
         circular=True,
     ](b_smem, b_layout, bound=b_smem_size)
     multistage_mma[
@@ -299,8 +299,8 @@ def _p_value(thread: Int, i: Int, j: Int) -> Scalar[accum_type]:
 
 
 def local_a_kernel(
-    b_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    out_ptr: MutPointer[Scalar[accum_type], MutAnyOrigin],
+    b_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], MutUntrackedOrigin],
 ):
     """PV-style: A operand is an fp32 register tile, B comes from shared.
     B is `(BN, BN)` row-major in global memory.
@@ -311,7 +311,7 @@ def local_a_kernel(
 
     var a_smem = external_memory[
         Scalar[dtype],
-        address_space=AddressSpace.SHARED,
+        address_space=AddressSpace.shared,
         alignment=16,
     ]()
     var b_smem = a_smem.unsafe_offset(a_smem_size).unsafe_bitcast[
@@ -320,14 +320,14 @@ def local_a_kernel(
     _stage_tiles[BK, BN, BN, local_threads](b_smem, b_ptr, BN // BK, BK * BN)
 
     var p = stack_allocation[
-        dtype=accum_type, address_space=AddressSpace.LOCAL
+        dtype=accum_type, address_space=AddressSpace.local
     ](row_major[p_rows, frag[2]]())
     comptime for i in range(p_rows):
         comptime for j in range(frag[2]):
             p[i, j] = _p_value(Int(thread_idx.x), i, j)
 
     var c = stack_allocation[
-        dtype=accum_type, address_space=AddressSpace.LOCAL
+        dtype=accum_type, address_space=AddressSpace.local
     ](row_major[p_rows, frag[2]]()).fill(0)
 
     comptime p_layout = row_major[p_tile_rows, frag[2]]()
@@ -337,20 +337,20 @@ def local_a_kernel(
         accum_type,
         type_of(p_layout),
         _,
-        address_space=AddressSpace.LOCAL,
+        address_space=AddressSpace.local,
     ](p, p_layout, bound=p_rows * frag[2])
     var b_iter = TileTensorIter[
         dtype,
         type_of(b_layout),
         _,
-        address_space=AddressSpace.SHARED,
+        address_space=AddressSpace.shared,
         circular=True,
     ](b_smem, b_layout, bound=b_smem_size)
     var a_smem_iter = TileTensorIter[
         dtype,
         type_of(a_smem_layout),
         _,
-        address_space=AddressSpace.SHARED,
+        address_space=AddressSpace.shared,
         circular=True,
     ](a_smem, a_smem_layout, bound=a_smem_size)
     multistage_mma[

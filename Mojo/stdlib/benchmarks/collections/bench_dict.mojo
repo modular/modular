@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections.dict import DictEntry
-from std.hash import Hasher
+from std.hash import Hasher, DefaultHashBuilder, HasherBuilder
 from std.random.random import random_si64, seed
 from std.sys import size_of
 
@@ -282,15 +282,13 @@ def bench_dict_eq[size: Int](mut b: Bencher) raises:
 # ===-----------------------------------------------------------------------===#
 
 
-def total_bytes_used[
-    H: Hasher & Defaultable & Deinitable
-](items: Dict[Int, Int, H]) -> Int:
+def total_bytes_used[H: HasherBuilder](items: Dict[Int, Int, H]) -> Int:
     # The SIMD group width used internally by Dict's SwissTable.
     comptime _BENCH_GROUP_WIDTH: Int = 16
     # ctrl bytes: capacity + GROUP_WIDTH for SIMD mirroring
     var ctrl_bytes = (items._reserved() + _BENCH_GROUP_WIDTH) * size_of[UInt8]()
     # slot storage: one DictEntry per capacity slot
-    var slot_bytes = items._reserved() * size_of[DictEntry[Int, Int, H]]()
+    var slot_bytes = items._reserved() * size_of[DictEntry[Int, Int]]()
     # struct overhead (includes _order List inline storage)
     var struct_bytes = size_of[Dict[Int, Int, H]]()
     return ctrl_bytes + slot_bytes + struct_bytes

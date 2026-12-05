@@ -300,6 +300,11 @@ struct InfixInfo {
 /// no terminators.
 ParseResult ExprParser::parseExpression(ExprNode *&result, Precedence minPrec,
                                         ArrayRef<Token::Kind> terminators) {
+  llvm::SaveAndRestore depth(shared.exprNestingDepth,
+                             shared.exprNestingDepth + 1);
+  if (shared.checkExprTooDeep(getToken().getLoc()))
+    return failure();
+
   // Parse any prefix expression like -1.
   if (parsePrimaryExpr(result))
     return failure();
@@ -1407,6 +1412,7 @@ ParseResult ExprParser::parseSubscriptSuffix(ExprNode *&result,
 
 /// function_type ::= ["__async"] "def" [parameter_list] argument_list [effects]
 ///                   [origin_set] ["->" result_type] [constraint_clauses]
+///                   ["__accesses" "(" access_specifier_list ")"]
 ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
   SMLoc baseLoc = getToken().getLoc();
   ParsedParamList paramList;
@@ -1454,11 +1460,16 @@ ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
     return failure();
   }
 
+  if (fnSignature.parseAccessesIfPresent(*this))
+    return failure();
+
   result = create<FunctionTypeNode>(
       baseLoc, internElements<ParsedArgument>(paramList.params),
       internElements<ParsedArgument>(fnSignature.parsedArgs),
       internElements<ParsedArgument>(fnSignature.resultArg)[0],
       fnSignature.effects, fnSignature.isThin, fnSignature.thrownTypeExpr,
+      fnSignature.nestedOriginAccess,
+      internElements<ParsedOriginAccess>(fnSignature.refinedAccesses),
       originExpr, internElements<ParsedConstraint>(paramList.bodyConstraints),
       endLoc);
   return success();

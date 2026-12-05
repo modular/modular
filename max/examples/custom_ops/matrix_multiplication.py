@@ -22,6 +22,19 @@ from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph, TensorType, ops
 from numpy.typing import NDArray
 
+# The tensor_core kernel needs an NVIDIA GPU from Ampere (sm_80) on, or one of
+# these AMD CDNA GPUs, the same list as `_is_amd_cdna()` in `std.sys.info`.
+# RDNA GPUs and Apple GPUs can't compile it.
+AMD_CDNA_ARCHITECTURES = {"gfx90a", "gfx942", "gfx950", "gfx1250"}
+
+
+def supports_tensor_cores(device: Device) -> bool:
+    if device.api == "cuda":
+        return device.architecture_version.major >= 8
+    if device.api == "hip":
+        return device.architecture_name.split(":")[0] in AMD_CDNA_ARCHITECTURES
+    return False
+
 
 def matrix_multiplication(
     a: NDArray[np.float32],
@@ -110,8 +123,6 @@ if __name__ == "__main__":
 
     # Independent fp64 reference; the fp32 cast is the best-achievable result.
     expected = (a.astype(np.float64) @ b.astype(np.float64)).astype(np.float32)
-
-    expected = a @ b
 
     # First, perform the matrix multiplication in NumPy.
     print("A:")
@@ -208,8 +219,7 @@ if __name__ == "__main__":
         )
         print()
 
-        # Note: Apple silicon GPUs do not yet support Tensor Core operations.
-        if device.api != "metal":
+        if supports_tensor_cores(device):
             tensor_core_result = matrix_multiplication(
                 a, b, "tensor_core", session, device
             )
@@ -220,6 +230,13 @@ if __name__ == "__main__":
             print(tensor_core_result.to_numpy())
             np.testing.assert_allclose(
                 tensor_core_result.to_numpy(), expected, rtol=1e-3, atol=1e-4
+            )
+            print()
+        else:
+            print(
+                "Skipping the Tensor Core kernel: it needs an NVIDIA Ampere or"
+                " later GPU or an AMD CDNA GPU, not"
+                f" {device.architecture_name}."
             )
             print()
         # Full tiles exercise rectangular layouts without relying on tail handling.
@@ -234,7 +251,7 @@ if __name__ == "__main__":
             "block_tiled",
             "block_tiled_vectorized",
         ]
-        if device.api != "metal":
+        if supports_tensor_cores(device):
             algorithms.append("tensor_core")
         for algorithm in algorithms:
             result = matrix_multiplication(

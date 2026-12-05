@@ -33,7 +33,7 @@ def parallelism_level(ctx: Optional[DeviceContext.CPU]) -> Int:
     """
     from max.gpu.host import DeviceAttribute
 
-    if case .Some(ctx) = ctx:
+    if case .some(ctx) = ctx:
         try:
             return ctx.device().get_attribute(DeviceAttribute.PARALLELISM_LEVEL)
         except:

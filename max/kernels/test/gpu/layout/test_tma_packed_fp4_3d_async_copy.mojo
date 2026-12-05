@@ -73,13 +73,13 @@ def packed_fp4_load_3d_kernel[
     `[b * rows_roundup, (b + 1) * rows_roundup)`.
     """
     var smem_tile = stack_allocation[
-        dtype=DType.uint8, address_space=.SHARED, alignment=1024
+        dtype=DType.uint8, address_space=.shared, alignment=1024
     ](row_major[tile_rows, FP4_BOX_SMEM_BYTES]())
 
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 

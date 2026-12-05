@@ -20,6 +20,7 @@ Replay inputs
    :template: autosummary/class.rst
 
    ConvReplayInputs
+   ReplicaAcceptInputs
 
 Window planning
 ---------------
@@ -31,6 +32,7 @@ Window planning
 
    accepted_lengths
    accepted_row_plan
+   replica_accept_inputs
    ring_accepted_lengths
    window_row_plan
 

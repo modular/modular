@@ -426,18 +426,18 @@ def select_mla_prefill_config[
 @inline(.always)
 def split_smem[
     first_size: Int, second_size: Int, first_dtype: DType, second_dtype: DType
-](tensor: TileTensor[address_space=.SHARED, ...]) -> Tuple[
+](tensor: TileTensor[address_space=.shared, ...]) -> Tuple[
     TileTensor[
         first_dtype,
         type_of(tt_row_major[first_size]()),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ],
     TileTensor[
         second_dtype,
         type_of(tt_row_major[second_size]()),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ],
 ]:
     """Split a shared memory tensor into two TileTensors at the boundary
@@ -447,7 +447,7 @@ def split_smem[
     InternalLayout equivalents of swizzled layouts.
     """
     comptime SmemPtr[dt: DType] = MutPointer[
-        Scalar[dt], MutAnyOrigin, address_space=.SHARED
+        Scalar[dt], MutAnyOrigin, address_space=.shared
     ]
     var ptr = rebind[SmemPtr[first_dtype]](tensor.ptr)
     comptime first_layout = tt_row_major[first_size]()
@@ -457,13 +457,13 @@ def split_smem[
             first_dtype,
             type_of(first_layout),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ](ptr, first_layout),
         TileTensor[
             second_dtype,
             type_of(second_layout),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ](
             rebind[SmemPtr[second_dtype]](ptr.unsafe_offset(first_size)),
             second_layout,
@@ -696,9 +696,9 @@ def cvt_block_fp8_to_bf16_with_scale[
     swizzle_fp8: Swizzle,
     swizzle_bf16: Swizzle,
 ](
-    input: TileTensor[input_type, _, address_space=.SHARED, ...],
+    input: TileTensor[input_type, _, address_space=.shared, ...],
     mut output: TileTensor[
-        mut=True, output_dtype, _, address_space=.SHARED, ...
+        mut=True, output_dtype, _, address_space=.shared, ...
     ],
     k_rope_lut: KRopeType,
     seq_info: SeqInfo,

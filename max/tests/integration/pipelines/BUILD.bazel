@@ -180,10 +180,12 @@ modular_py_test(
     size = "large",
     srcs = ["test_auto_model.py"],
     ignore_extra_deps = [
-        # Resolve SmolLM, its EAGLE draft and MPNet by name at runtime.
+        # Resolve SmolLM, its EAGLE draft, and MPNet with its ModuleV3
+        # variant by name at runtime.
         "//max/python/max/pipelines/architectures/eagle_llama3",
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/mpnet",
+        "//max/python/max/pipelines/architectures/mpnet_modulev3",
         # Renders the chat template.
         requirement("jinja2"),
     ],
@@ -198,6 +200,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/architectures/mpnet",
+        "//max/python/max/pipelines/architectures/mpnet_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
         requirement("jinja2"),
@@ -455,7 +458,7 @@ modular_py_test(
     ignore_extra_deps = [
         # Resolves Gemma 3 by name at runtime.
         "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma3multimodal_modulev3",
+        "//max/python/max/pipelines/architectures/gemma3_modulev3",
     ],
     tags = [
         "gpu",
@@ -467,8 +470,8 @@ modular_py_test(
     deps = [
         ":auto_model_vision_checks",
         "//max/python/max/pipelines",
+        "//max/python/max/pipelines/architectures/gemma3_modulev3",
         "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma3multimodal_modulev3",
         requirement("pillow"),
     ],
 )
@@ -490,7 +493,7 @@ modular_py_test(
     ignore_extra_deps = [
         # Resolves Gemma 3 by name at runtime.
         "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma3multimodal_modulev3",
+        "//max/python/max/pipelines/architectures/gemma3_modulev3",
     ],
     tags = [
         "gpu",
@@ -502,8 +505,8 @@ modular_py_test(
     deps = [
         ":auto_model_vision_checks",
         "//max/python/max/pipelines",
+        "//max/python/max/pipelines/architectures/gemma3_modulev3",
         "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma3multimodal_modulev3",
     ],
 )
 
@@ -548,8 +551,8 @@ modular_py_test(
         "//max/python/max/graph",
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/gemma3_modulev3",
         "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma3multimodal_modulev3",
         "//max/python/max/pipelines/architectures/internvl",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
@@ -715,8 +718,8 @@ modular_py_test(
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/gemma3_modulev3",
         "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma3multimodal_modulev3",
         "//max/python/max/pipelines/architectures/internvl",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",

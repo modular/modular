@@ -497,7 +497,7 @@ struct MlaPrefillV2[config: MlaConfigV2]:
                     MutPointer[
                         Scalar[Self.config.dtype],
                         MutAnyOrigin,
-                        address_space=.SHARED,
+                        address_space=.shared,
                     ]
                 ](q_slot.tile[1, Self.D_QK](r, 0).ptr)
             )
@@ -1776,7 +1776,7 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         o_engine: TensorEngine,
         ragged: Bool = False,
     ](
-        q: TileTensor[q_dtype, q_layout, ImmutAnyOrigin, Engine=q_engine],
+        q: TileTensor[q_dtype, q_layout, ImmAnyOrigin, Engine=q_engine],
         k_nope_op: k_nope_t,
         k_rope_op: k_rope_t,
         v_op: v_t,
@@ -1785,11 +1785,11 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         scale: Float32,
         num_keys_dev: Int32,
         start_pos_dev: Int32,
-        work_indptr_ptr: ImmPointer[Int32, ImmutAnyOrigin] = ImmPointer[
-            Int32, ImmutAnyOrigin
+        work_indptr_ptr: ImmPointer[Int32, ImmAnyOrigin] = ImmPointer[
+            Int32, ImmAnyOrigin
         ].unsafe_dangling(),
-        work_info_ptr: ImmPointer[Int32, ImmutAnyOrigin] = ImmPointer[
-            Int32, ImmutAnyOrigin
+        work_info_ptr: ImmPointer[Int32, ImmAnyOrigin] = ImmPointer[
+            Int32, ImmAnyOrigin
         ].unsafe_dangling(),
         num_works_dev: Int32 = 0,
     ):
@@ -1870,7 +1870,7 @@ struct MlaPrefillV2[config: MlaConfigV2]:
 
         var q_typed = rebind[
             TileTensor[
-                Self.config.dtype, q_layout, ImmutAnyOrigin, Engine=q_engine
+                Self.config.dtype, q_layout, ImmAnyOrigin, Engine=q_engine
             ]
         ](q)
 
@@ -1931,6 +1931,7 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         # drive this SAME body; they differ only in how (head_idx,
         # block_tile_idx, batch_idx) are sourced (block_idx vs WorkInfo).
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _run_one_work(
             head_idx: Int,
             block_tile_idx: Int,
@@ -2127,14 +2128,14 @@ struct MlaPrefillV2[config: MlaConfigV2]:
         qkv_dtype: DType,
         output_dtype: DType,
     ](
-        q_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+        q_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
         k_nope_op: k_nope_t,
         k_rope_op: k_rope_t,
         v_op: v_t,
         output_ptr: MutPointer[Scalar[output_dtype], MutAnyOrigin],
         mask_functor: mask_t,
         scale: Float32,
-        input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
+        input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
     ):
         """Ragged-batch GPU kernel entry. Per-sequence setup mirrors
         `MlaPrefillV2Core.ragged_kernel` (self-attention; `num_keys =
@@ -2238,14 +2239,14 @@ def mla_prefill_v2_ragged[
         DeviceContext[].target.default_compile_options()
     ),
 ](
-    q_ptr: ImmPointer[Scalar[qkv_dtype], ImmutAnyOrigin],
+    q_ptr: ImmPointer[Scalar[qkv_dtype], ImmAnyOrigin],
     k_nope: k_nope_t,
     k_rope: k_rope_t,
     v: v_t,
     output_ptr: MutPointer[Scalar[output_dtype], MutAnyOrigin],
     mask_functor: mask_t,
     scale: Float32,
-    input_row_offsets_ptr: ImmPointer[UInt32, ImmutAnyOrigin],
+    input_row_offsets_ptr: ImmPointer[UInt32, ImmAnyOrigin],
     max_prompt_len: Int,
     batch_size: Int,
     ctx: DeviceContext,

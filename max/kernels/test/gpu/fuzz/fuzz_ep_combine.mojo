@@ -108,8 +108,10 @@ def si_dist_name(d: Int) -> String:
     return "valid"
 
 
-def corrupt_src_info_kernel(
-    src_info: MutPointer[Int32, MutAnyOrigin],
+def corrupt_src_info_kernel[
+    src_info_origin: MutOrigin
+](
+    src_info: MutPointer[Int32, src_info_origin],
     n_rows_dev: Int32,
     bad_src_idx: Int32,
     bad_topk_idx: Int32,
@@ -158,7 +160,7 @@ def bad_indices(dist: Int) raises -> Tuple[Int32, Int32]:
     if dist == SI_SENTINEL:
         return (Int32(-1), Int32(-1))
     if dist == SI_INTMAX:
-        return (Int32.MAX, Int32(0))
+        return (Int32.max, Int32(0))
     # SI_VALID: caller skips corruption.
     return (Int32(0), Int32(0))
 
@@ -184,7 +186,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         max_recv_num_tokens * msg_bytes
     )
     var dispatch_recv_count = ctx.enqueue_create_buffer[.uint64](n_experts)
-    ctx.enqueue_memset(dispatch_recv_count, UInt64.MAX_FINITE)
+    ctx.enqueue_memset(dispatch_recv_count, UInt64.max_finite)
 
     var combine_send = ctx.enqueue_create_buffer[.uint8](
         max_recv_num_tokens * combine_msg_bytes
@@ -195,7 +197,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         n_tokens_per_rank * top_k * combine_msg_bytes
     )
     var combine_recv_count = ctx.enqueue_create_buffer[.uint64](n_experts)
-    ctx.enqueue_memset(combine_recv_count, UInt64.MAX_FINITE)
+    ctx.enqueue_memset(combine_recv_count, UInt64.max_finite)
 
     var atomic_counters = ctx.enqueue_create_buffer[.int32](
         EPLocalSyncCounters[n_experts].total_size()
@@ -275,17 +277,27 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
 
     var format_handler = token_fmt_type(out_t)
 
-    var recv_bufs: Array[_, n_ranks] = [
-        dispatch_recv.unsafe_ptr().as_unsafe_any_origin(),
+    var recv_bufs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks] = [
+        dispatch_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
     ]
-    var recv_count_bufs: Array[_, n_ranks] = [
-        dispatch_recv_count.unsafe_ptr().as_unsafe_any_origin(),
+    var recv_count_bufs: Array[
+        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+    ] = [
+        dispatch_recv_count.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ](),
     ]
-    var combine_recv_bufs: Array[_, n_ranks] = [
-        combine_recv.unsafe_ptr().as_unsafe_any_origin(),
+    var combine_recv_bufs: Array[
+        MutPointer[UInt8, MutUntrackedOrigin], n_ranks
+    ] = [
+        combine_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
     ]
-    var combine_recv_count_bufs: Array[_, n_ranks] = [
-        combine_recv_count.unsafe_ptr().as_unsafe_any_origin(),
+    var combine_recv_count_bufs: Array[
+        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+    ] = [
+        combine_recv_count.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ](),
     ]
 
     var counters = EPLocalSyncCounters[n_experts](atomic_counters.unsafe_ptr())
@@ -345,7 +357,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         block_dim=hw_info.max_thread_block_size,
     )
     ctx.enqueue_function[dispatch_wait](
-        token_fmt_type(out_t),
+        format_handler,
         row_offsets_t,
         expert_ids_t,
         src_info_t,
@@ -362,7 +374,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     # ----- stamp the fuzzed src_info distribution (the stale-row condition) ---
     if spec.dist != SI_VALID:
         var pair = bad_indices(spec.dist)
-        ctx.enqueue_function[corrupt_src_info_kernel](
+        ctx.enqueue_function[corrupt_src_info_kernel[origin_of(src_info_dev)]](
             src_info_dev.unsafe_ptr(),
             Int32(max_recv_num_tokens),
             pair[0],

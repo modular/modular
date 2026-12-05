@@ -95,7 +95,7 @@ def _fill_inputs[dtype: DType](mut host: DeviceBuffer[dtype]) raises:
         h[length - 4] = inf[dtype]()
         h[length - 3] = -inf[dtype]()
         h[length - 2] = nan[dtype]()
-        h[length - 1] = Scalar[dtype].MAX_FINITE
+        h[length - 1] = Scalar[dtype].max_finite
 
 
 # (x, lgamma(x)) next to negative integers and at half-integers.

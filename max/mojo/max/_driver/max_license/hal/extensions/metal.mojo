@@ -13,40 +13,52 @@
 from std.collections import OptionalReg
 from std.ffi import _DLHandle
 
-from ..plugins import RawPluginComponent
+from ..plugins import load_optional
 from ..status import HALError
 from .completion_flag import (
     FlagCondition,
     FlagConditionSet,
     RawPluginCompletionFlag,
     RawPluginCompletionFlagReset,
-    load_optional,
 )
-from .traits import HALExtensions, SupportsCompletionFlagResetV1
+from .trace_capture import RawPluginTraceCapture
+from .traits import (
+    HALExtensions,
+    SupportsCompletionFlagResetV1,
+    SupportsHostPointerV1,
+    SupportsTraceCaptureV1,
+)
 
 
-struct MetalExtensionFunctions(RawPluginComponent):
-    pass
-
-
-struct MetalHALExtensions(HALExtensions, SupportsCompletionFlagResetV1):
+struct MetalHALExtensions(
+    HALExtensions,
+    SupportsCompletionFlagResetV1,
+    SupportsHostPointerV1,
+    SupportsTraceCaptureV1,
+):
     """`HALExtensions` implementation for Apple Metal backends."""
 
     comptime FlagGroup = RawPluginCompletionFlag
     comptime ResetGroup = RawPluginCompletionFlagReset
     # An `MTLSharedEvent` wait only compares greater-or-equal.
     comptime FlagConditions = FlagConditionSet(FlagCondition.geq)
+    comptime TraceCaptureGroup = RawPluginTraceCapture
     var _flag: OptionalReg[RawPluginCompletionFlag]
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
+    var _capture: OptionalReg[RawPluginTraceCapture]
 
     def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
         self._flag = load_optional[RawPluginCompletionFlag](lib, so_path)
         self._flag_reset = load_optional[RawPluginCompletionFlagReset](
             lib, so_path
         )
+        self._capture = load_optional[RawPluginTraceCapture](lib, so_path)
 
     def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
         return self._flag
 
     def completion_flag_reset(self) -> OptionalReg[Self.ResetGroup]:
         return self._flag_reset
+
+    def trace_capture_group(self) -> OptionalReg[Self.TraceCaptureGroup]:
+        return self._capture

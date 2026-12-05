@@ -13,7 +13,7 @@
 """Real by-value GPU launch test for `Coord`'s `DevicePassable` conformance.
 
 `test_device_passable.mojo` covers `Coord`'s host-side encoding (bytes into a
-host buffer via `DefaultDeviceTypeEncoder`). This test closes the remaining gap
+host buffer via the default encoder). This test closes the remaining gap
 by launching a kernel that receives a `Coord` and reads it back on the device,
 so the host->device transfer is exercised end to end.
 
@@ -47,10 +47,6 @@ struct CoordBox(DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable):
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return String("CoordBox")
 
 
 # Launched single-threaded (grid=1/block=1), so the kernel writes
@@ -98,7 +94,7 @@ def _check_bare_coord_arg(c: Coord, expected: List[Int]) raises:
     with DeviceContext() as ctx:
         var out_dev = ctx.enqueue_create_buffer[.int64](rank + 1)
         out_dev.enqueue_fill(-1)
-        ctx.enqueue_function[_read_back_coord_kernel[type_of(c).element_types]](
+        ctx.enqueue_function[_read_back_coord_kernel[type_of(c).Ts]](
             c, Int64(_TAG), out_dev.unsafe_ptr(), grid_dim=1, block_dim=1
         )
         var out_host = ctx.enqueue_create_host_buffer[.int64](rank + 1)
@@ -139,7 +135,7 @@ def test_captured_dynamic_coord() raises:
                 dst[unsafe_offset=i] = Int64(Int(c[i].value()))
             dst[unsafe_offset=rank] = tag
 
-        ctx.enqueue_function(kernel, grid_dim=1, block_dim=1)
+        ctx.enqueue_closure(kernel, grid_dim=1, block_dim=1)
         var out_host = ctx.enqueue_create_host_buffer[.int64](rank + 1)
         ctx.enqueue_copy(out_host, out_dev)
         ctx.synchronize()

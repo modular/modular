@@ -32,7 +32,7 @@ def producer_consumer_kernel[NUM_THREADS: Int]():
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -72,13 +72,13 @@ def producer_consumer_pipeline_kernel[Q_SIZE: Int](num_iters: Int):
     var producer_mbar = unsafe_stack_allocation[
         Q_SIZE,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     var consumer_mbar = unsafe_stack_allocation[
         Q_SIZE,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -160,7 +160,7 @@ def cpaysnc_producer_consumer_pipeline_kernel[
         size_per_stage * num_stages,
         DType.float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     # Initialize smem buffer
@@ -176,13 +176,13 @@ def cpaysnc_producer_consumer_pipeline_kernel[
     var produced_mbar = unsafe_stack_allocation[
         num_stages,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     var consumed_mbar = unsafe_stack_allocation[
         num_stages,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -201,7 +201,7 @@ def cpaysnc_producer_consumer_pipeline_kernel[
             async_copy[16](
                 src.unsafe_ptr()
                 .unsafe_offset(offset)
-                .unsafe_address_space_cast[.GLOBAL](),
+                .unsafe_address_space_cast[.global](),
                 smem.unsafe_offset(offset),
             )
             async_copy_arrive(produced_mbar[i].unsafe_ptr())

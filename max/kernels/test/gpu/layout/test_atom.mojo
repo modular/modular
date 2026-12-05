@@ -59,7 +59,7 @@ struct Cvt[src_dt: DType, dst_dt: DType, width: Int](CastAtom):
     `v_cvt_pk_bf16_f32` at width 2, a scalar conversion at width 1."""
 
     comptime shape_values = ParameterList.of[Self.width]().values
-    comptime Completion = Synchronous
+    comptime AsyncEngine = Synchronous
     comptime src_dtype = Self.src_dt
     comptime dst_dtype = Self.dst_dt
     comptime SrcEngine = Regs
@@ -104,7 +104,7 @@ struct Fma[dt: DType, width: Int](MmaAtom):
     adjacent B elements, added into `width` adjacent accumulators."""
 
     comptime shape_values = ParameterList.of[1, Self.width, 1]().values
-    comptime Completion = Synchronous
+    comptime AsyncEngine = Synchronous
     comptime a_dtype = Self.dt
     comptime b_dtype = Self.dt
     comptime c_dtype = Self.dt
@@ -161,13 +161,13 @@ def run[
 
 
 def load_store_kernel(output: Out):
-    var a = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
-    var r = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
+    var a = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
+    var r = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     for i in range(4):
         TileTensor(a)[0, i] = Float32(i + 1)
     _ = TileTensor(r).fill(0.0)
 
-    var regs = OwnedGPUTensor[.float32, .LOCAL](row_major[1, 4]())
+    var regs = OwnedGPUTensor[.float32, .local](row_major[1, 4]())
     PointerLoad[DType.float32, 4]()(TileTensor(regs), TileTensor(a))
     PointerStore[DType.float32, 4]()(TileTensor(r), TileTensor(regs))
     for i in range(4):
@@ -182,8 +182,8 @@ def test_load_and_store_atoms() raises:
 
 
 def cast_kernel(output: Out):
-    var a = OwnedGPUTensor[.float32, .SHARED](row_major[1, 2]())
-    var h = OwnedGPUTensor[.bfloat16, .SHARED](row_major[1, 2]())
+    var a = OwnedGPUTensor[.float32, .shared](row_major[1, 2]())
+    var h = OwnedGPUTensor[.bfloat16, .shared](row_major[1, 2]())
     TileTensor(a)[0, 0] = 3.0
     TileTensor(a)[0, 1] = 5.0
 
@@ -201,9 +201,9 @@ def test_cast_atom() raises:
 
 def mma_kernel(output: Out):
     # A is padded to 16 bytes so B and C stay aligned for 4-wide loads.
-    var a = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
-    var b = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
-    var c = OwnedGPUTensor[.float32, .SHARED](row_major[1, 4]())
+    var a = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
+    var b = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
+    var c = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     TileTensor(a)[0, 0] = 2.0
     for j in range(4):
         TileTensor(b)[0, j] = Float32(j)

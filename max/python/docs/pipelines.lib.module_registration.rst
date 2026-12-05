@@ -82,6 +82,7 @@ Graph input types
 
    decoder_input_types
    decoder_vision_input_types
+   token_position_type
 
 Workspace and state binding
 ---------------------------

@@ -75,7 +75,7 @@ def _manual_copy[
 ](
     dram_src_ptr: ImmPointer[Scalar[dtype], ...],
     dram_dst_ptr: MutPointer[Scalar[dtype], ...],
-    smem_ptr: MutPointer[Scalar[dtype], address_space=.SHARED, ...],
+    smem_ptr: MutPointer[Scalar[dtype], address_space=.shared, ...],
 ):
     """Copies one leg manually using the benchmark's per-thread layout."""
     comptime rows_per_thread = M // thread_rows
@@ -112,12 +112,12 @@ def _tile_io_copy[
     tile_io_dram_to_sram: Bool,
     tile_io_sram_to_dram: Bool,
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
 ):
     comptime thread_layout = row_major(Idx[thread_rows], Idx[thread_cols])
 
-    var smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[M, N]()
     ).vectorize[1, simd_size]()
 

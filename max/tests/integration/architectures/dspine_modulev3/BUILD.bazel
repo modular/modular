@@ -1,0 +1,502 @@
+load("//bazel:api.bzl", "modular_py_library", "modular_py_test", "requirement")
+load(
+    "//max/python/max/pipelines/architectures:all_arches.bzl",
+    "ALL_ARCHITECTURES",
+)
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+# The seeded fixture and the captured oracle goldens the parity tests
+# compare against; the goldens are data files under testdata.
+modular_py_library(
+    name = "fixture",
+    testonly = True,
+    srcs = ["fixture.py"],
+    data = ["//max/tests/integration/architectures/dspine_modulev3/testdata"],
+    imports = ["."],
+    deps = [
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_dspine_config",
+    size = "small",
+    srcs = ["test_dspine_config.py"],
+    data = ["//max/tests/integration/architectures/dspine_modulev3/testdata"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/dspine_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        requirement("transformers"),
+    ],
+)
+
+# Generates the KV layout golden the engine's layout test pins; its
+# `TEST_UNDECLARED_OUTPUTS_DIR` copy is the golden file, which the test also
+# reads back so a stale checked-in copy fails here. The golden lives in the
+# `testdata` package beside this one, which the OSS tree builds too: it has
+# no `max/mach/`, and the engine's Rust test reads the same copy from there.
+modular_py_test(
+    name = "test_dspine_kv_layout_export",
+    size = "small",
+    srcs = ["test_dspine_kv_layout_export.py"],
+    data = [
+        "//max/tests/integration/architectures/dspine_modulev3/testdata:dspine_tiny_tp1_kv_layout.json",
+    ],
+    deps = [
+        ":fixture",
+        "//max/python/max/_artifact:export",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
+    ],
+)
+
+modular_py_library(
+    name = "module_fixture",
+    testonly = True,
+    srcs = ["module_fixture.py"],
+    imports = ["."],
+    deps = [
+        ":fixture",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/dspine_modulev3",
+        requirement("torch"),
+    ],
+)
+
+modular_py_library(
+    name = "block_proposal_fixtures",
+    testonly = True,
+    srcs = ["block_proposal_fixtures.py"],
+    data = ["//max/tests/integration/architectures/dspine_modulev3/testdata"],
+    # `block_pair_fixtures` depends on this target, so the helper's
+    # function-level import cannot be a dep edge.
+    ignore_unresolved_imports = ["block_pair_fixtures"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/pipelines/architectures/dspine_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/dspine_modulev3:fixture",
+        "//max/tests/integration/architectures/dspine_modulev3:module_fixture",
+        requirement("numpy"),
+        requirement("pytest"),
+        requirement("torch"),
+    ],
+)
+
+_FORWARD_DEPS = [
+    ":fixture",
+    ":module_fixture",
+    "//max/python/max:tensor",
+    "//max/python/max:tree",
+    "//max/python/max/_interpreter_ops",
+    "//max/python/max/driver",
+    "//max/python/max/dtype",
+    "//max/python/max/engine",
+    "//max/python/max/graph",
+    "//max/python/max/nn",
+    "//max/python/max/pipelines/architectures/dspine_modulev3",
+    "//max/tests/integration/test_common:simple_kv_cache",
+    requirement("numpy"),
+    requirement("torch"),
+]
+
+modular_py_test(
+    name = "test_bridge_ops",
+    size = "large",
+    srcs = ["test_dspine_forward.py"],
+    args = [
+        "-k",
+        "'test_write_matches_reference or test_delta_is_visible or test_fused_write_cpu_arm'",
+    ],
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    deps = _FORWARD_DEPS,
+)
+
+# The fused write kernels are GPU-only; the CPU target above covers the
+# staged arm and the CPU fallback of the fused one.
+modular_py_test(
+    name = "test_bridge_ops_gpu",
+    size = "large",
+    srcs = ["test_dspine_forward.py"],
+    args = [
+        "-k",
+        "'fused_write_is_bit_identical_on_gpu'",
+    ],
+    exec_properties = {
+        "test.resources:gpu-memory": "8",
+    },
+    # The exact-equality golden against the staged write is a B200 bit
+    # comparison; no MI355 run exists (the L15 precedent).
+    gpu_constraints = ["//:b200_gpu"],
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "no-sandbox",
+    ],
+    deps = _FORWARD_DEPS,
+)
+
+modular_py_test(
+    name = "test_dspine_forward",
+    size = "large",
+    srcs = ["test_dspine_forward.py"],
+    args = [
+        "-k",
+        "'test_forward_block'",
+    ],
+    exec_properties = {
+        "test.resources:gpu-memory": "8",
+    },
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "no-sandbox",
+    ],
+    deps = _FORWARD_DEPS,
+)
+
+modular_py_test(
+    name = "test_dspine_topk",
+    size = "large",
+    srcs = ["test_dspine_topk.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "8",
+    },
+    # The ordered-tie and bit-identity goldens are B200 bits; no MI355 run
+    # exists (the L15 precedent).
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "no-sandbox",
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/dspine_modulev3",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_dspine_refine",
+    size = "large",
+    srcs = ["test_dspine_refine.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "8",
+    },
+    # The exact-equality golden against the staged matmul is a B200 bit
+    # comparison; no MI355 run exists (the L15 precedent).
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "no-sandbox",
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/dspine_modulev3",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+# The proposer file hosts the folded selection and head cases; the CPU
+# target excludes the one GPU staging case, which its own target runs.
+modular_py_test(
+    name = "test_dspine_proposer",
+    # The folded selection and head cases each compile a CPU graph, so
+    # the merged target carries their large size.
+    size = "large",
+    srcs = ["test_dspine_proposer.py"],
+    args = [
+        "-k",
+        "'not stages_at_one_gpu'",
+    ],
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    deps = [
+        ":block_proposal_fixtures",
+        ":fixture",
+        ":module_fixture",
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines",
+        "//max/python/max/pipelines/architectures/dflash2_qwen3_5_modulev3",
+        "//max/python/max/pipelines/architectures/dspine_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        requirement("torch"),
+        requirement("transformers"),
+    ],
+)
+
+modular_py_test(
+    name = "test_dspine_proposer_gpu",
+    size = "large",
+    srcs = ["test_dspine_proposer.py"],
+    args = [
+        "-k",
+        "'stages_at_one_gpu'",
+    ],
+    exec_properties = {
+        "test.resources:gpu-memory": "8",
+    },
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "no-sandbox",
+    ],
+    deps = [
+        ":block_proposal_fixtures",
+        ":fixture",
+        ":module_fixture",
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines",
+        "//max/python/max/pipelines/architectures/dflash2_qwen3_5_modulev3",
+        "//max/python/max/pipelines/architectures/dspine_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        requirement("torch"),
+        requirement("transformers"),
+    ],
+)
+
+modular_py_test(
+    name = "test_dspine_module",
+    size = "small",
+    srcs = ["test_dspine_module.py"],
+    data = ["//max/tests/integration/architectures/dspine_modulev3/testdata"],
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    deps = [
+        ":block_proposal_fixtures",
+        ":module_fixture",
+        "//max/python/max:tensor",
+        "//max/python/max/_artifact:export",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/dspine_modulev3",
+        "//max/python/max/pipelines/lib",
+        requirement("numpy"),
+        requirement("safetensors"),
+        requirement("torch"),
+        requirement("transformers"),
+    ],
+)
+
+modular_py_test(
+    name = "test_dspine_checkpoint_binding",
+    size = "small",
+    srcs = ["test_dspine_checkpoint_binding.py"],
+    data = ["//max/tests/integration/architectures/dspine_modulev3/testdata"],
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    deps = [
+        ":block_proposal_fixtures",
+        ":fixture",
+        ":module_fixture",
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/dspine_modulev3",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
+        requirement("numpy"),
+        requirement("safetensors"),
+        requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_arch_registration",
+    size = "small",
+    srcs = ["test_arch_registration.py"],
+    data = [
+        "//max/tests/integration/architectures/dflash2_qwen3_5:testdata/zlab_dflash2_config.json",
+        "//max/tests/integration/architectures/dspine_modulev3/testdata",
+    ],
+    ignore_extra_deps = ALL_ARCHITECTURES,
+    deps = [
+        # The registry imports each architecture's module and adapter by name.
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        requirement("transformers"),
+    ] + ALL_ARCHITECTURES,
+)
+
+_FUSED_GRAPH_DEPS = [
+    ":block_proposal_fixtures",
+    ":fixture",
+    ":module_fixture",
+    "//max/python/max:_core",
+    "//max/python/max:tensor",
+    "//max/python/max/_interpreter_ops",
+    "//max/python/max/driver",
+    "//max/python/max/dtype",
+    "//max/python/max/engine",
+    "//max/python/max/graph",
+    "//max/python/max/mlir",
+    "//max/python/max/nn",
+    "//max/python/max/pipelines/architectures/dspine_modulev3",
+    "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+    "//max/python/max/pipelines/lib",
+    "//max/python/max/pipelines/speculative",
+    "//max/tests/integration/architectures/dflash2_beam_modulev3:beam_dflash2_fixtures",
+    "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
+    requirement("numpy"),
+    requirement("safetensors"),
+    requirement("torch"),
+]
+
+_GPU_FUSED_FILTER = "'" + " or ".join(
+    [
+        "test_sampled_proposals_follow_the_emitted_sender",
+        "test_the_pairing_compiles_on_gpu",
+        "test_load_model_builds_the_fused_pair",
+    ],
+) + "'"
+
+modular_py_test(
+    name = "test_dspine_fused_graph_cpu",
+    size = "medium",
+    srcs = ["test_dspine_fused_graph.py"],
+    args = [
+        "-k",
+        "test_narrow_proposals_keep_full_block_writes",
+    ],
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    deps = _FUSED_GRAPH_DEPS,
+)
+
+modular_py_test(
+    name = "test_dspine_sampled_proposals_gpu",
+    size = "large",
+    srcs = ["test_dspine_fused_graph.py"],
+    args = [
+        "-k",
+        _GPU_FUSED_FILTER,
+    ],
+    exec_properties = {
+        "test.resources:gpu-memory": "8",
+    },
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = _FUSED_GRAPH_DEPS,
+)
+
+modular_py_test(
+    name = "test_dspine_spec_parity",
+    size = "large",
+    srcs = ["test_dspine_spec_parity.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "8",
+    },
+    # Not on MI355: the tiny pair's 2-head verify window fails the AMD
+    # fold gate's row conditions (mha.mojo) and the prefill-path fallback
+    # is untested at tiny head counts; the same window runs green on b200.
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//:mi355_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    # The interpreter imports these ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = [
+        ":block_proposal_fixtures",
+        ":fixture",
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
+        "//max/tests/integration/test_common:simple_kv_cache",
+        requirement("numpy"),
+        requirement("safetensors"),
+    ],
+)

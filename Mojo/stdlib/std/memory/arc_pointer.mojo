@@ -487,7 +487,7 @@ struct ArcPointer[T: Movable](
             TypeNames[Self.T](),
         ).fields(Repr(self[]))
 
-    comptime _KgenNichedFieldName = "_inner".value
+    comptime _kgen_niched_field_name = "_inner".value
 
 
 struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
@@ -561,14 +561,14 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
         Args:
             copy: The existing `WeakPointer` to share an allocation with.
         """
-        if case .Some(inner) = copy._inner:
+        if case .some(inner) = copy._inner:
             inner[].add_weak()
         self._inner = copy._inner
 
     @inline(.never)
     def __deinit__(deinit self):
         """Decrement the weak count and free the allocation if last."""
-        if case .Some(inner) = self._inner:
+        if case .some(inner) = self._inner:
             if inner[].drop_weak():
                 dealloc(
                     ThinAllocation(unsafe_owned_ptr=inner).unsafe_with_layout(
@@ -583,7 +583,7 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
             An `ArcPointer` sharing the allocation, or `None` if the
             payload has already been destroyed (strong count reached 0).
         """
-        if case .Some(inner) = self._inner:
+        if case .some(inner) = self._inner:
             if inner[].try_add_strong():
                 return {ArcPointer[Self.T](_inner=inner)}
         return Optional[ArcPointer[Self.T]]()
@@ -594,7 +594,7 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
         Returns:
             The current number of strong references to the allocation.
         """
-        if case .Some(inner) = self._inner:
+        if case .some(inner) = self._inner:
             return inner[].strong_count()
         else:
             return 0
@@ -608,7 +608,7 @@ struct WeakPointer[T: Movable](ImplicitlyCopyable, RegisterPassable):
             The approximate number of outstanding `WeakPointer`s.
         """
 
-        __guard case .Some(inner) = self._inner else:
+        guard case .some(inner) = self._inner else:
             return 0
         var w = inner[].weak_count_with_implicit()
         if inner[].strong_count() == 0:

@@ -10,15 +10,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""One-launch epilogues of a DSA lightning indexer with SSMax.
+"""One-launch epilogues of a DSA lightning indexer.
 
 `indexer_q_ssmax_rope_quantize` replaces the query chain an SSMax indexer runs
 after its query projection (SSMax scaling, interleaved RoPE over the leading
-columns of each head, per-head FP8 quantization with an E8M0 scale), and
+columns of each head, per-head FP8 quantization with an E8M0 scale),
+`indexer_q_rope_quantize` replaces that chain for an indexer without SSMax
+(its scales widened to float32), `indexer_q_rope_weights_quantize` replaces it
+for an indexer that rotates the trailing columns or rotates in float32 and
+folds each head's scale into its scoring weight, and
 `indexer_k_quantize_store` replaces the whole key chain from the raw key
 projection on (a biased LayerNorm, interleaved RoPE over the leading columns,
-per-key FP8 quantization with an E8M0 scale, then the paged-cache stores of
-the key and its scale).
+per-key FP8 quantization with an E8M0 scale, then the paged-cache stores of the
+key and its scale).
 
 Each step rounds where the graph-op chain it replaces rounds, so the outputs
 are bit-identical to that chain: SSMax's factor is rounded to BF16 after the
@@ -29,12 +33,10 @@ as `quantize_dynamic_scaled_fp8` does. Each row is computed on its own, so a
 row's result does not depend on how many rows the launch holds.
 
 The key's LayerNorm statistics are the bar's sharpest edge.
-`mo.reduce.layer_norm` dispatches to the extensibility kernel
-`builtin_kernels.reductions.LayerNorm`, which runs
-`builtin_kernels.rowwise_normalization.layer_norm`; there
-`rowwise.pick_simd_width[Welford[float32, 1], target, 96, ...]` picks the width.
+`mo.composite.reduce.layer_norm` becomes a generated rowwise kernel that folds
+the row with `Welford`, at the width `rowwise.pick_simd_width` picks for it.
 The module's `keep_dtype=False` casts the key to float32 before the op, so that
-pick is 4 -- float32's natural width, which the 96-byte budget leaves alone --
+pick is 4 -- float32's natural width, which the per-thread budget leaves alone --
 and 128 channels sit under the warp tier's ceiling, so every row takes one warp.
 The reduction is Welford's online state: one four-wide fold per lane, a
 sequential combine of the four lanes, then the warp's distance-halving
@@ -190,16 +192,96 @@ def _e8m0_scale(
     return (scale, recip)
 
 
+@inline(.always)
+def _indexer_q_head[
+    num_heads: Int,
+    copies: Int,
+    rope_dim: Int,
+    rope_tail: Bool,
+    ssmax: Bool,
+    freq_dtype: DType,
+](
+    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
+    q: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    positions: ImmPointer[UInt32, ImmUntrackedOrigin],
+    ssmax_s: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    ssmax_b: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    freqs_cis: ImmPointer[Scalar[freq_dtype], ImmUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    num_offsets: Int,
+    q_row_stride: Int,
+    freqs_row_stride: Int,
+    row: Int,
+    head: Int,
+    col: Int,
+) -> Scalar[.float8_e8m0fnu]:
+    """Scales, rotates and quantizes one head of one live row, and returns
+    its E8M0 scale.
+
+    The head lands at `head + k * num_heads` for each of the `copies`, so a
+    scorer with more heads than the query reads the repeated heads it would
+    otherwise get from a concatenation. The rotation runs in `freq_dtype`
+    and rounds to BF16, as `_rope` does.
+    """
+    comptime rope_start = INDEX_HEAD_DIM - rope_dim if rope_tail else 0
+    # Only the row stride is taken: a head's 128 channels are contiguous,
+    # as the projection's output is.
+    var src = q.unsafe_offset(row * q_row_stride + head * INDEX_HEAD_DIM)
+    # The projection's zero bias is folded away in the graph, negative
+    # zeros included, so it is not applied here. Each SSMax factor step
+    # rounds to BF16 as the graph's chain rounds it.
+    var v = src.unsafe_load[width=_LANE_WIDTH](col)
+    comptime if ssmax:
+        var log_pos = log(
+            positions[unsafe_offset=row].cast[.float32]() + Float32(1)
+        ).cast[.bfloat16]()
+        var factor = (
+            log_pos * ssmax_s[unsafe_offset=head] + ssmax_b[unsafe_offset=head]
+        )
+        v = v * factor
+
+    comptime if rope_dim > 0:
+        var rotated: Bool
+        comptime if rope_tail:
+            rotated = col >= rope_start
+        else:
+            rotated = col < rope_dim
+        if rotated:
+            var batch = _batch_of(row_offsets, num_offsets, row)
+            var pos = Int(start_pos[unsafe_offset=batch]) + (
+                row - Int(row_offsets[unsafe_offset=batch])
+            )
+            var freq = freqs_cis.unsafe_offset(
+                pos * freqs_row_stride
+            ).unsafe_load[width=_LANE_WIDTH](col - rope_start)
+            v = _rope(v, freq)
+
+    var values = v.cast[.float32]()
+    var scale, recip = _e8m0_scale(values)
+    var quantized = fp8_quantize[.float8_e4m3fn](values, recip)
+    comptime for k in range(copies):
+        var unit_offset = row * num_heads * copies + k * num_heads + head
+        q_out.unsafe_offset(unit_offset * INDEX_HEAD_DIM).unsafe_store(
+            col, quantized
+        )
+    return scale
+
+
 @__llvm_metadata(
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_BLOCK_THREADS))
 )
-@__name(t"indexer_q_ssmax_rope_fp8_r{rope_dim}_h{num_heads}")
+@__name(
+    t"indexer_q_{'ssmax_' if ssmax else ''}rope_fp8_r{rope_dim}_h{num_heads}{'_f32_scales' if scale_dtype == DType.float32 else ''}"
+)
 def _indexer_q_kernel[
     num_heads: Int,
     rope_dim: Int,
+    ssmax: Bool,
+    scale_dtype: DType,
 ](
     q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    scale_out: MutPointer[Scalar[.float8_e8m0fnu], MutUntrackedOrigin],
+    scale_out: MutPointer[Scalar[scale_dtype], MutUntrackedOrigin],
     q: ImmPointer[BFloat16, ImmUntrackedOrigin],
     positions: ImmPointer[UInt32, ImmUntrackedOrigin],
     ssmax_s: ImmPointer[BFloat16, ImmUntrackedOrigin],
@@ -228,40 +310,33 @@ def _indexer_q_kernel[
             row_offsets[unsafe_offset=num_offsets - 1]
         ):
             return
-        # Only the row stride is taken: a head's 128 channels are contiguous,
-        # as the projection's output is.
-        var src = q.unsafe_offset(row * q_row_stride + head * INDEX_HEAD_DIM)
-        # The projection's zero bias is folded away in the graph, negative
-        # zeros included, so it is not applied here. Each SSMax factor step
-        # rounds to BF16 as the graph's chain rounds it.
-        var v = src.unsafe_load[width=_LANE_WIDTH](col)
-        var log_pos = log(
-            positions[unsafe_offset=row].cast[.float32]() + Float32(1)
-        ).cast[.bfloat16]()
-        var factor = (
-            log_pos * ssmax_s[unsafe_offset=head] + ssmax_b[unsafe_offset=head]
-        )
-        v = v * factor
-
-        comptime if rope_dim > 0:
-            if col < rope_dim:
-                var batch = _batch_of(row_offsets, num_offsets, row)
-                var pos = Int(start_pos[unsafe_offset=batch]) + (
-                    row - Int(row_offsets[unsafe_offset=batch])
-                )
-                var freq = freqs_cis.unsafe_offset(
-                    pos * freqs_row_stride
-                ).unsafe_load[width=_LANE_WIDTH](col)
-                v = _rope(v, freq)
-
-        var values = v.cast[.float32]()
-        var scale, recip = _e8m0_scale(values)
-        var unit_offset = row * num_heads + head
-        q_out.unsafe_offset(unit_offset * INDEX_HEAD_DIM).unsafe_store(
-            col, fp8_quantize[.float8_e4m3fn](values, recip)
+        var scale = _indexer_q_head[
+            num_heads,
+            1,
+            rope_dim,
+            rope_tail=False,
+            ssmax=ssmax,
+            freq_dtype=.bfloat16,
+        ](
+            q_out,
+            q,
+            positions,
+            ssmax_s,
+            ssmax_b,
+            freqs_cis,
+            row_offsets,
+            start_pos,
+            num_offsets,
+            q_row_stride,
+            freqs_row_stride,
+            row,
+            head,
+            col,
         )
         if lane_id() == 0:
-            scale_out[unsafe_offset=unit_offset] = scale
+            scale_out[unsafe_offset=row * num_heads + head] = scale.cast[
+                scale_dtype
+            ]()
 
 
 def indexer_q_ssmax_rope_quantize[
@@ -309,6 +384,99 @@ def indexer_q_ssmax_rope_quantize[
         start_pos: `[batch]` cached tokens per request, the RoPE start.
         ctx: The device context.
     """
+    _launch_indexer_q[rope_dim, ssmax=True](
+        q_out,
+        scale_out,
+        q,
+        positions,
+        ssmax_s,
+        ssmax_b,
+        freqs_cis,
+        input_row_offsets,
+        start_pos,
+        ctx,
+    )
+
+
+def indexer_q_rope_quantize[
+    rope_dim: Int,
+](
+    q_out: TileTensor[mut=True, .float8_e4m3fn, ...],
+    scale_out: TileTensor[mut=True, .float32, ...],
+    q: TileTensor[.bfloat16, ...],
+    freqs_cis: TileTensor[.bfloat16, ...],
+    input_row_offsets: TileTensor[.uint32, ...],
+    start_pos: TileTensor[.uint32, ...],
+    ctx: DeviceContext,
+) raises:
+    """Rotates and FP8-quantizes an indexer query in one launch, without SSMax.
+
+    `indexer_q_ssmax_rope_quantize`'s chain for an indexer that scales no
+    query: rotates the leading `rope_dim` columns of each head by the
+    interleaved RoPE at the row's cache position and quantizes the head to FP8,
+    writing its E8M0 scale widened to float32, the dtype the head weights read.
+
+    Parameters:
+        rope_dim: Leading columns of each head the RoPE rotates; 0 rotates
+            none.
+
+    Args:
+        q_out: `[rows, heads, 128]` FP8 query.
+        scale_out: `[rows, heads]` power-of-two float32 scale of each head.
+        q: `[rows, heads, 128]` BF16 query projection, rows contiguous.
+        freqs_cis: `[positions, rope_dim]` interleaved RoPE table, rows
+            contiguous.
+        input_row_offsets: `[batch + 1]` ragged row offsets.
+        start_pos: `[batch]` cached tokens per request, the RoPE start.
+        ctx: The device context.
+
+    Raises:
+        Error: If `input_row_offsets` is empty, if `q_out` is not a contiguous
+            `[rows, heads, 128]` tensor or `scale_out` a contiguous
+            `[rows, heads]` one, if `start_pos` has fewer entries than
+            requests, or if the launch fails.
+    """
+    # The kernel reads no SSMax operand when ssmax is off, so tensors of the
+    # right dtype stand in for them.
+    var freqs = freqs_cis.as_imm()
+    var starts = start_pos.as_imm()
+    _launch_indexer_q[rope_dim, ssmax=False](
+        q_out,
+        scale_out,
+        q,
+        starts,
+        freqs,
+        freqs,
+        freqs,
+        input_row_offsets,
+        starts,
+        ctx,
+    )
+
+
+def _launch_indexer_q[
+    scale_dtype: DType,
+    //,
+    rope_dim: Int,
+    ssmax: Bool,
+](
+    q_out: TileTensor[mut=True, .float8_e4m3fn, ...],
+    scale_out: TileTensor[mut=True, scale_dtype, ...],
+    q: TileTensor[.bfloat16, ...],
+    positions: TileTensor[.uint32, ...],
+    ssmax_s: TileTensor[.bfloat16, ...],
+    ssmax_b: TileTensor[.bfloat16, ...],
+    freqs_cis: TileTensor[.bfloat16, ...],
+    input_row_offsets: TileTensor[.uint32, ...],
+    start_pos: TileTensor[.uint32, ...],
+    ctx: DeviceContext,
+) raises:
+    # The kernel's symbol tells float32 scales from E8M0 ones and no other
+    # dtype, so another scale dtype would share the E8M0 kernel's symbol.
+    comptime assert scale_dtype in (
+        DType.float8_e8m0fnu,
+        DType.float32,
+    ), "scale_out must be float8_e8m0fnu or float32"
     comptime assert q.flat_rank == 3, "q must be [rows, heads, head_dim]"
     comptime num_heads = Int(q.static_shape[1])
     comptime assert (
@@ -349,7 +517,7 @@ def indexer_q_ssmax_rope_quantize[
         )
     if num_rows == 0:
         return
-    comptime kernel = _indexer_q_kernel[num_heads, rope_dim]
+    comptime kernel = _indexer_q_kernel[num_heads, rope_dim, ssmax, scale_dtype]
     ctx.enqueue_function[kernel](
         q_out.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
         scale_out.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
@@ -363,6 +531,220 @@ def indexer_q_ssmax_rope_quantize[
         Int32(input_row_offsets.dim[0]()),
         Int32(num_rows),
         Int32(q.dynamic_stride(0)),
+        Int32(freqs_cis.dynamic_stride(0)),
+        grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
+        block_dim=_BLOCK_THREADS,
+        attributes=pdl_launch_attributes(PDLLevel.ON),
+    )
+
+
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_BLOCK_THREADS))
+)
+@__name(
+    t"indexer_q_rope_fp8_weights_r{rope_dim}{'_tail' if rope_tail else ''}_h{num_heads}x{copies}_{freq_dtype}"
+)
+def _indexer_q_weights_kernel[
+    num_heads: Int,
+    copies: Int,
+    rope_dim: Int,
+    rope_tail: Bool,
+    freq_dtype: DType,
+](
+    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
+    weights_out: MutPointer[Float32, MutUntrackedOrigin],
+    q: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    head_weights: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    freqs_cis: ImmPointer[Scalar[freq_dtype], ImmUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    weight_scale: Float32,
+    num_offsets_arg: Int32,
+    num_rows_arg: Int32,
+    q_row_stride_arg: Int32,
+    weights_row_stride_arg: Int32,
+    freqs_row_stride_arg: Int32,
+):
+    var num_offsets = Int(num_offsets_arg)
+    var num_rows = Int(num_rows_arg)
+    var unit = block_idx.x * _WARPS_PER_BLOCK + warp_id()
+    var row = unit // num_heads
+    var head = unit % num_heads
+    var col = lane_id() * _LANE_WIDTH
+    with PDL():
+        if row >= num_rows or row >= Int(
+            row_offsets[unsafe_offset=num_offsets - 1]
+        ):
+            return
+        var scale = _indexer_q_head[
+            num_heads,
+            copies,
+            rope_dim,
+            rope_tail=rope_tail,
+            ssmax=False,
+            freq_dtype=freq_dtype,
+        ](
+            q_out,
+            q,
+            row_offsets,
+            q,
+            q,
+            freqs_cis,
+            row_offsets,
+            start_pos,
+            num_offsets,
+            Int(q_row_stride_arg),
+            Int(freqs_row_stride_arg),
+            row,
+            head,
+            col,
+        )
+        # One lane per copy writes its weight, rounding as the graph does:
+        # the weight is widened and scaled in float32, then takes the head's
+        # scale. A copy's weight is zero, positive, as the graph folds it.
+        var copy = lane_id()
+        if copy < copies:
+            var weight = Float32(0)
+            if copy == 0:
+                weight = (
+                    head_weights[
+                        unsafe_offset=row * Int(weights_row_stride_arg) + head
+                    ].cast[.float32]()
+                    * weight_scale
+                    * scale.cast[.float32]()
+                )
+            weights_out[
+                unsafe_offset=(row * copies + copy) * num_heads + head
+            ] = weight
+
+
+def indexer_q_rope_weights_quantize[
+    freq_dtype: DType,
+    //,
+    rope_dim: Int,
+    rope_tail: Bool,
+](
+    q_out: TileTensor[mut=True, .float8_e4m3fn, ...],
+    weights_out: TileTensor[mut=True, .float32, ...],
+    q: TileTensor[.bfloat16, ...],
+    head_weights: TileTensor[.bfloat16, ...],
+    weight_scale: Float32,
+    freqs_cis: TileTensor[freq_dtype, ...],
+    input_row_offsets: TileTensor[.uint32, ...],
+    start_pos: TileTensor[.uint32, ...],
+    ctx: DeviceContext,
+) raises:
+    """Rotates and FP8-quantizes an indexer query and folds each head's scale
+    into its scoring weight, in one launch.
+
+    Per row and head, rotates `rope_dim` columns of the head (the leading
+    ones, or the trailing ones with `rope_tail`) by the interleaved RoPE at
+    the row's cache position, in `freq_dtype` and rounded to BF16, then
+    quantizes the head to FP8 with one E8M0 scale `s`. The weight written is
+    `float32(head_weights[row, head]) * weight_scale * s`.
+
+    `q_out` may hold a whole multiple of the query's heads: copy `k` of head
+    `h` lands at head `h + k * heads`, with the same bytes, and its weight is
+    zero. That is the layout of a scorer
+    with more heads than the query, whose extra heads add nothing to the
+    weighted sum. Rows past the last ragged offset are skipped.
+
+    Parameters:
+        freq_dtype: The RoPE table's dtype, bfloat16 or float32, which is
+            also the dtype the rotation runs in (inferred).
+        rope_dim: Columns of each head the RoPE rotates; 0 rotates none.
+        rope_tail: Whether the rotated columns are the trailing ones.
+
+    Args:
+        q_out: `[rows, heads * copies, 128]` FP8 query, contiguous.
+        weights_out: `[rows, heads * copies]` float32 scoring weights,
+            contiguous.
+        q: `[rows, heads, 128]` BF16 query projection; only the row stride
+            may differ from a packed tensor.
+        head_weights: `[rows, heads]` BF16 head weights; only the row stride
+            may differ from a packed tensor.
+        weight_scale: The factor every head weight takes before its scale.
+        freqs_cis: `[positions, rope_dim]` interleaved RoPE table, rows
+            contiguous.
+        input_row_offsets: `[batch + 1]` ragged row offsets.
+        start_pos: `[batch]` cached tokens per request, the RoPE start.
+        ctx: The device context.
+
+    Raises:
+        Error: If `input_row_offsets` is empty, if an output is not
+            contiguous or `head_weights` has a column stride other than one,
+            if `start_pos` has fewer entries than requests, or if the launch
+            fails.
+    """
+    comptime assert freq_dtype in (
+        DType.bfloat16,
+        DType.float32,
+    ), "the RoPE table must be bfloat16 or float32"
+    comptime assert q.flat_rank == 3, "q must be [rows, heads, head_dim]"
+    comptime assert q_out.flat_rank == 3, "q_out must be [rows, heads, 128]"
+    comptime assert weights_out.flat_rank == 2
+    comptime assert head_weights.flat_rank == 2
+    comptime assert freqs_cis.flat_rank == 2
+    comptime num_heads = Int(q.static_shape[1])
+    comptime out_heads = Int(q_out.static_shape[1])
+    comptime assert (
+        out_heads % num_heads == 0
+    ), "q_out must hold a whole multiple of the query's heads"
+    comptime assert (
+        Int(q.static_shape[2]) == INDEX_HEAD_DIM
+    ), "an index head is 128 channels"
+    comptime assert Int(head_weights.static_shape[1]) == num_heads
+    comptime assert Int(weights_out.static_shape[1]) == out_heads
+    comptime assert rope_dim % _LANE_WIDTH == 0 and rope_dim <= INDEX_HEAD_DIM
+    comptime assert out_heads // num_heads <= WARP_SIZE
+    var num_rows = Int(q.dim[0]())
+    var num_offsets = Int(input_row_offsets.dim[0]())
+    if num_offsets < 1:
+        raise Error("input_row_offsets must hold at least one offset")
+    if (
+        Int(q_out.dim[2]()) != INDEX_HEAD_DIM
+        or Int(q_out.dynamic_stride(2)) != 1
+        or Int(q_out.dynamic_stride(1)) != INDEX_HEAD_DIM
+        or Int(q_out.dynamic_stride(0)) != out_heads * INDEX_HEAD_DIM
+    ):
+        raise Error("q_out must be a contiguous [rows, heads, 128] tensor")
+    if (
+        Int(weights_out.dynamic_stride(1)) != 1
+        or Int(weights_out.dynamic_stride(0)) != out_heads
+    ):
+        raise Error("weights_out must be a contiguous [rows, heads] tensor")
+    if (
+        Int(q.dynamic_stride(2)) != 1
+        or Int(q.dynamic_stride(1)) != INDEX_HEAD_DIM
+        or Int(head_weights.dynamic_stride(1)) != 1
+    ):
+        raise Error("q and head_weights may differ from packed in row stride")
+    if Int(start_pos.dim[0]()) < num_offsets - 1:
+        raise Error(
+            "start_pos holds ",
+            Int(start_pos.dim[0]()),
+            " entries for ",
+            num_offsets - 1,
+            " requests",
+        )
+    if num_rows == 0:
+        return
+    comptime kernel = _indexer_q_weights_kernel[
+        num_heads, out_heads // num_heads, rope_dim, rope_tail, freq_dtype
+    ]
+    ctx.enqueue_function[kernel](
+        q_out.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+        weights_out.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+        q.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        head_weights.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        freqs_cis.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        input_row_offsets.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        start_pos.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        weight_scale,
+        Int32(num_offsets),
+        Int32(num_rows),
+        Int32(q.dynamic_stride(0)),
+        Int32(head_weights.dynamic_stride(0)),
         Int32(freqs_cis.dynamic_stride(0)),
         grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
         block_dim=_BLOCK_THREADS,

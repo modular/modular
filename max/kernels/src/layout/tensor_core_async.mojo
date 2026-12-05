@@ -206,7 +206,7 @@ def warpgroup_fence[
 ](
     accum: TileTensor[
         accum_type,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
@@ -854,7 +854,7 @@ def _convert_cfrags_to_tuple[
 ](
     c_frags: TileTensor[
         c_type,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
@@ -878,7 +878,7 @@ def _convert_cfrags_to_simd[
     c_frags: TileTensor[
         mut=True,
         c_type,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
@@ -939,15 +939,15 @@ struct TensorCoreAsync[
         num_k_iters: Optional[Int] = None,
     ](
         a_smem_tile: TileTensor[
-            mut=True, Self.a_type, address_space=.SHARED, ...
+            mut=True, Self.a_type, address_space=.shared, ...
         ],
         b_smem_tile: TileTensor[
-            mut=True, Self.b_type, address_space=.SHARED, ...
+            mut=True, Self.b_type, address_space=.shared, ...
         ],
         c_reg_tile: TileTensor[
             mut=True,
             Self.c_type,
-            address_space=.LOCAL,
+            address_space=.local,
             Engine=DefaultEngine[element_width=1],
             ...,
         ],
@@ -1115,14 +1115,14 @@ struct TensorCoreAsync[
     @staticmethod
     @inline(.always)
     def wgmma(
-        a_frag_tile: TileTensor[Self.a_type, address_space=.LOCAL, ...],
+        a_frag_tile: TileTensor[Self.a_type, address_space=.local, ...],
         b_smem_tile: TileTensor[
-            mut=True, Self.b_type, address_space=.SHARED, ...
+            mut=True, Self.b_type, address_space=.shared, ...
         ],
         c_reg_tile: TileTensor[
             mut=True,
             Self.c_type,
-            address_space=.LOCAL,
+            address_space=.local,
             Engine=DefaultEngine[element_width=1],
             ...,
         ],

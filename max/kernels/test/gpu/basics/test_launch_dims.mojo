@@ -82,13 +82,13 @@ def noop():
 
 
 def test_dims_out_of_range(ctx: DeviceContext) raises:
-    with assert_raises(contains="grid_dim.x must be in [1, Int32.MAX]"):
+    with assert_raises(contains="grid_dim.x must be in [1, Int32.max]"):
         ctx.enqueue_function[noop](grid_dim=(0, 1, 1), block_dim=(1, 1, 1))
-    # Drivers take launch dims as 32-bit values, so one past `Int32.MAX`
+    # Drivers take launch dims as 32-bit values, so one past `Int32.max`
     # would launch with a truncated dim if it were not rejected.
-    with assert_raises(contains="block_dim.y must be in [1, Int32.MAX]"):
+    with assert_raises(contains="block_dim.y must be in [1, Int32.max]"):
         ctx.enqueue_function[noop](
-            grid_dim=(1, 1, 1), block_dim=(1, Int(Int32.MAX) + 1, 1)
+            grid_dim=(1, 1, 1), block_dim=(1, Int(Int32.max) + 1, 1)
         )
 
 

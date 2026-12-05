@@ -60,7 +60,6 @@ from layout.tile_io import (
 from layout.tensor_core import TensorCore, get_fragment_size, get_mma_shape
 
 from std.utils import StaticTuple
-from std.utils.index import Index
 from std.utils.numerics import get_accum_type
 
 from ...utils import (
@@ -85,14 +84,14 @@ def _tile_is_masked[L: TensorLayout, rows: Int, cols: Int]() -> Bool:
 
 @inline(.always)
 def _pack_c_frags_as_a_frags(
-    dst: TileTensor[mut=True, address_space=.LOCAL, ...], src: TileTensor
+    dst: TileTensor[mut=True, address_space=.local, ...], src: TileTensor
 ):
     """Packs the `(2 * num_m_mmas, c_frag_size)` fp32 output fragments of a
     16x8 mma into the `(num_m_mmas, 2 * c_frag_size)` half-precision A
     fragments of a 16x16 mma, so an accumulator tile feeds the next mma as
     its A operand.
     """
-    comptime assert src.address_space == .LOCAL, "src must be in registers"
+    comptime assert src.address_space == .local, "src must be in registers"
     comptime assert dst.dtype.is_half_float() and src.dtype == .float32
     comptime assert dst.rank == dst.flat_rank == 2
     comptime assert src.rank == src.flat_rank == 2
@@ -123,9 +122,9 @@ def warp_split_k_reduction[
 ](
     warp_k_part_id: Int,
     c_reg_tile: TileTensor[
-        mut=True, c_type, c_layout, address_space=.LOCAL, ...
+        mut=True, c_type, c_layout, address_space=.local, ...
     ],
-    smem: MutPointer[Scalar[c_type], _, address_space=.SHARED],
+    smem: MutPointer[Scalar[c_type], _, address_space=.shared],
 ) where (c_reg_tile.rank == 2) & (c_reg_tile.flat_rank == 2):
     comptime assert c_reg_tile.rank == c_reg_tile.flat_rank == 2
     comptime assert c_reg_tile.element_size == 1
@@ -187,14 +186,14 @@ def warp_split_k_reduction[
 ](
     warp_k_part_id: Int,
     c_reg_tile: TileTensor[
-        mut=True, c_type, c_layout, address_space=.LOCAL, ...
+        mut=True, c_type, c_layout, address_space=.local, ...
     ],
 ) where (c_reg_tile.rank == 2) & (c_reg_tile.flat_rank == 2):
     comptime c_frag_size = c_layout.static_shape[1]
 
     var smem = external_memory[
         Scalar[c_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[SIMD[c_type, c_frag_size]](),
     ]()
 
@@ -246,22 +245,23 @@ def multistage_mma[
     b_next_smem_layout: TensorLayout = b_smem_layout,
     next_op_b_iter_masked: Bool = False,
     k_group_size: Int = 1,
+    next_op_b_origin: ImmOrigin = ImmUntrackedOrigin,
 ](
-    c: TileTensor[mut=True, c_type, c_layout, address_space=.LOCAL, ...],
+    c: TileTensor[mut=True, c_type, c_layout, address_space=.local, ...],
     a_iter_arg: TileTensorIter[_, a_layout, ...],
     b_iter_arg: TileTensorIter[b_type, b_layout, ...],
     a_smem_iter_arg: TileTensorIter[
         mut=True,
         a_type,
         a_smem_layout,
-        address_space=.SHARED,
+        address_space=.shared,
         ...,
     ],
     mut b_smem_iter: TileTensorIter[
         mut=True,
         b_type,
         b_smem_layout,
-        address_space=.SHARED,
+        address_space=.shared,
         ...,
     ],
     num_iters: Int,
@@ -272,10 +272,10 @@ def multistage_mma[
         TileTensorIter[
             b_type,
             b_next_gmem_layout,
-            ImmutAnyOrigin,
+            next_op_b_origin,
             masked=next_op_b_iter_masked,
         ]
-    ] = None,
+    ] = {},
 ):
     """Software-pipelined block MMA over `TileTensorIter` operands.
 
@@ -334,7 +334,7 @@ def multistage_mma[
     def _copy_tile_to_sram[
         thread_layout: Layout, swizzle: Bool, masked: Bool
     ](
-        dst: TileTensor[mut=True, address_space=.SHARED, ...],
+        dst: TileTensor[mut=True, address_space=.shared, ...],
         src: TileTensor,
         num_valid_rows: Int,
     ):
@@ -352,7 +352,7 @@ def multistage_mma[
     def _b_valid_rows(
         iter_valid_rows: Int, rows_are_per_tile: Bool, k_tile: Int
     ) {imm num_b_rows} -> Int:
-        if case .Some(rows) = num_b_rows:
+        if case .some(rows) = num_b_rows:
             return rows if rows_are_per_tile else max(0, rows - k_tile * BK)
         return iter_valid_rows
 
@@ -365,7 +365,7 @@ def multistage_mma[
         )
         comptime for stage in range(num_pipeline_stages - 1):
             if stage < prefetch_iters:
-                comptime if a_iter.address_space == .GENERIC:
+                comptime if a_iter.address_space == .generic:
                     var a_smem_tile = a_smem_iter.next_unsafe(stage)[]
                     _copy_tile_to_sram[
                         async_copy_a_layout, swizzle_a, a_masked
@@ -373,7 +373,7 @@ def multistage_mma[
 
                     a_iter._incr()
 
-                comptime if b_iter.address_space == .GENERIC:
+                comptime if b_iter.address_space == .generic:
                     var b_smem_tile = b_smem_iter.next_unsafe(stage)[]
                     _copy_tile_to_sram[
                         async_copy_b_layout, swizzle_b, b_masked
@@ -413,10 +413,10 @@ def multistage_mma[
 
     comptime num_reg_tiles = 2 * k_group_size
     # Register tiles: `num_reg_tiles` stacked (num_*_mmas, frag_size) tiles.
-    var a_reg_native = stack_allocation[dtype=a_type, address_space=.LOCAL](
+    var a_reg_native = stack_allocation[dtype=a_type, address_space=.local](
         row_major[2 * k_group_size * num_m_mmas, a_frag_size]()
     )
-    var b_reg_native = stack_allocation[dtype=b_type, address_space=.LOCAL](
+    var b_reg_native = stack_allocation[dtype=b_type, address_space=.local](
         row_major[2 * k_group_size * num_n_mmas, b_frag_size]()
     )
 
@@ -438,7 +438,7 @@ def multistage_mma[
 
     @inline(.always)
     def _load_b_frags(
-        warp_tile: TileTensor[address_space=.SHARED, ...],
+        warp_tile: TileTensor[address_space=.shared, ...],
         reg_idx: Int,
         k_mma_idx: Int,
         warp_x: Int,
@@ -456,7 +456,7 @@ def multistage_mma[
     comptime for i in range(k_group_size):
         var a_reg = a_reg_native.tile[num_m_mmas, a_frag_size](i, 0)
 
-        comptime if a_iter.address_space == .LOCAL:
+        comptime if a_iter.address_space == .local:
             # Assume input is the 16x8 output of 16x8x16 or 16x8x8 mma.
             _pack_c_frags_as_a_frags(a_reg, a_iter[])
             a_iter._incr()
@@ -483,7 +483,7 @@ def multistage_mma[
 
     comptime if static_num_iters >= 0:
         comptime assert (
-            a_iter.address_space == .SHARED or a_iter.address_space == .LOCAL
+            a_iter.address_space == .shared or a_iter.address_space == .local
         ), (
             "Using input in registers or shared memory requires static"
             " iteration bound.\n"
@@ -508,7 +508,7 @@ def multistage_mma[
 
                         # Prefetch one k tile (if valid) from global memory to current
                         # shared memory buffer.
-                        comptime if b_iter.address_space == .GENERIC:
+                        comptime if b_iter.address_space == .generic:
                             comptime if prefetch_tile_id < static_num_iters:
                                 var b_smem_prefetch_tile = (
                                     b_smem_iter.next_unsafe(
@@ -537,7 +537,7 @@ def multistage_mma[
                             )
                             barrier()
 
-                        comptime if a_iter.address_space == .SHARED:
+                        comptime if a_iter.address_space == .shared:
                             a_smem_iter._incr()
                         b_smem_iter._incr()
 
@@ -555,7 +555,7 @@ def multistage_mma[
                     comptime if (
                         not crosses_tile or k_tile_id + 1 < static_num_iters
                     ):
-                        comptime if a_iter.address_space == .SHARED:
+                        comptime if a_iter.address_space == .shared:
                             mma_op.load_a[swizzle_a_pattern](
                                 a_warp_tile,
                                 a_reg_native.tile[num_m_mmas, a_frag_size](
@@ -610,7 +610,7 @@ def multistage_mma[
                     # Prefetch one k tile (if valid) from global memory to current
                     # shared memory buffer.
                     if prefetch_tile_id < num_iters:
-                        comptime if a_iter.address_space == .GENERIC:
+                        comptime if a_iter.address_space == .generic:
                             var a_smem_prefetch_tile = a_smem_iter.next_unsafe(
                                 num_pipeline_stages - 1
                             )[]
@@ -624,7 +624,7 @@ def multistage_mma[
 
                             a_iter._incr()
 
-                        comptime if b_iter.address_space == .GENERIC:
+                        comptime if b_iter.address_space == .generic:
                             var b_smem_prefetch_tile = b_smem_iter.next_unsafe(
                                 num_pipeline_stages - 1
                             )[]
@@ -657,7 +657,7 @@ def multistage_mma[
                                     _static_tile_layout[b_next_smem_layout]()
                                 ),
                                 b_next_smem_tile.origin,
-                                address_space=.SHARED,
+                                address_space=.shared,
                             ](
                                 ptr=b_next_smem_tile.ptr,
                                 layout=_static_tile_layout[
@@ -770,14 +770,14 @@ def multistage_gemm_kernel[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -832,14 +832,14 @@ def multistage_gemm_kernel_epilogue_fn[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -924,14 +924,14 @@ def multistage_gemm_kernel_compute_fn[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -1016,14 +1016,14 @@ def _multistage_gemm_kernel_impl[
     a_tt: TileTensor[
         a_type,
         ALT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_engine,
         linear_idx_type=a_linear_idx_type,
     ],
     b_tt: TileTensor[
         b_type,
         BLT,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=b_engine,
         linear_idx_type=b_linear_idx_type,
     ],
@@ -1082,9 +1082,9 @@ def _multistage_gemm_kernel_impl[
     # NOTE: the condition ( not (N // BN & 1)) is for a temporary solution
     # for solving mismatches in some shapes
     var block_idx_swizzle = block_swizzle(
-        Index[dtype=DType.uint32](block_idx.x, block_idx.y),
-        Index[dtype=DType.uint32](grid_dim.x, grid_dim.y),
-    ) if swizzle_block else Index[dtype=DType.uint32](block_idx.x, block_idx.y)
+        (UInt32(block_idx.x), UInt32(block_idx.y)),
+        (UInt32(grid_dim.x), UInt32(grid_dim.y)),
+    ) if swizzle_block else (UInt32(block_idx.x), UInt32(block_idx.y))
     var block_m = Int(block_idx_swizzle[1])
     var block_n = Int(block_idx_swizzle[0])
 
@@ -1096,7 +1096,7 @@ def _multistage_gemm_kernel_impl[
     comptime alignment = align_of[SIMD[a_type, simd_size]]()
     var a_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime a_smem_size: Int = num_pipeline_stages * BM * BK
@@ -1105,7 +1105,7 @@ def _multistage_gemm_kernel_impl[
         a_type,
         type_of(a_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](
         a_smem.unsafe_offset(Int(warp_k_part_id) * a_smem_size),
@@ -1125,7 +1125,7 @@ def _multistage_gemm_kernel_impl[
         b_type,
         type_of(b_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](
         b_smem.unsafe_offset(Int(warp_k_part_id) * b_smem_size),
@@ -1192,7 +1192,7 @@ def _multistage_gemm_kernel_impl[
     comptime accum_type = get_accum_type[a_type]()
     comptime frag_size = get_fragment_size[mma_shape]()
     comptime c_frag_size = frag_size[2]
-    var c_reg_tile = stack_allocation[dtype=accum_type, address_space=.LOCAL](
+    var c_reg_tile = stack_allocation[dtype=accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, c_frag_size]()
     ).fill(0)
 
@@ -1256,6 +1256,7 @@ def _multistage_gemm_kernel_impl[
     # Stores `vec` at `(m, n)` through the output closure. `alignment` is in
     # bytes.
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def store_output[
         dtype: DType, width: SIMDLength, //, alignment: Int
     ](m: Int, n: Int, vec: SIMD[dtype, width]) {imm}:
@@ -1268,6 +1269,7 @@ def _multistage_gemm_kernel_impl[
             epilogue_fn[dtype, width, alignment=alignment]((m, n), vec)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def store_c_frags[in_range: Bool]() {imm}:
         """Writes the warp's accumulator fragments to C at their true
         `(row, col)`.
@@ -1456,12 +1458,8 @@ def multistage_gemm_split_k_kernel[
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
 ](
     c: TileTensor[c_type, CLT, MutAnyOrigin, linear_idx_type=c_linear_idx_type],
-    a: TileTensor[
-        a_type, ALT, ImmutAnyOrigin, linear_idx_type=a_linear_idx_type
-    ],
-    b: TileTensor[
-        b_type, BLT, ImmutAnyOrigin, linear_idx_type=b_linear_idx_type
-    ],
+    a: TileTensor[a_type, ALT, ImmAnyOrigin, linear_idx_type=a_linear_idx_type],
+    b: TileTensor[b_type, BLT, ImmAnyOrigin, linear_idx_type=b_linear_idx_type],
     work_space: TileTensor[
         work_space_type,
         WLT,

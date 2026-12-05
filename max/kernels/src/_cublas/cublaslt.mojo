@@ -752,17 +752,17 @@ comptime cublasLtMatmulPreference_t = Optional[
 def cublasLtMatmul(
     light_handle: cublasLtHandle_t,
     compute_desc: cublasLtMatmulDesc_t,
-    alpha: OpaquePointer[ImmutAnyOrigin],
-    _a: OpaquePointer[ImmutAnyOrigin],
+    alpha: OpaquePointer[ImmAnyOrigin],
+    _a: OpaquePointer[ImmAnyOrigin],
     _adesc: cublasLtMatrixLayout_t,
-    _b: Optional[Pointer[NoneType, ImmutAnyOrigin]],
+    _b: Optional[Pointer[NoneType, ImmAnyOrigin]],
     _bdesc: cublasLtMatrixLayout_t,
-    beta: OpaquePointer[ImmutAnyOrigin],
-    _c: Optional[Pointer[NoneType, ImmutAnyOrigin]],
+    beta: OpaquePointer[ImmAnyOrigin],
+    _c: Optional[Pointer[NoneType, ImmAnyOrigin]],
     _cdesc: cublasLtMatrixLayout_t,
     _d: Optional[Pointer[NoneType, MutAnyOrigin]],
     _ddesc: cublasLtMatrixLayout_t,
-    algo: ImmPointer[MatmulAlgorithm, ImmutAnyOrigin],
+    algo: ImmPointer[MatmulAlgorithm, ImmAnyOrigin],
     workspace: OpaquePointer[MutAnyOrigin],
     workspace_size_in_bytes: Int,
     stream: _CUstream_st,
@@ -822,7 +822,7 @@ def cublasLtMatmul(
 def cublasLtMatmulDescSetAttribute(
     matmul_desc: cublasLtMatmulDesc_t,
     attr: cublasLtMatmulDescAttributes_t,
-    buf: OpaquePointer[ImmutAnyOrigin],
+    buf: OpaquePointer[ImmAnyOrigin],
     size_in_bytes: Int,
 ) raises -> Result:
     """Set matmul operation descriptor attribute.
@@ -841,7 +841,7 @@ def cublasLtMatmulDescSetAttribute(
         def(
             cublasLtMatmulDesc_t,
             cublasLtMatmulDescAttributes_t,
-            OpaquePointer[ImmutAnyOrigin],
+            OpaquePointer[ImmAnyOrigin],
             Int,
         ) thin -> Result,
     ]()(matmul_desc, attr, buf, size_in_bytes)
@@ -850,7 +850,7 @@ def cublasLtMatmulDescSetAttribute(
 def cublasLtMatmulPreferenceSetAttribute(
     pref: cublasLtMatmulPreference_t,
     attr: Preference,
-    buf: OpaquePointer[ImmutAnyOrigin],
+    buf: OpaquePointer[ImmAnyOrigin],
     size_in_bytes: Int,
 ) raises -> Result:
     """Set matmul heuristic search preference descriptor attribute.
@@ -869,7 +869,7 @@ def cublasLtMatmulPreferenceSetAttribute(
         def(
             cublasLtMatmulPreference_t,
             Preference,
-            OpaquePointer[ImmutAnyOrigin],
+            OpaquePointer[ImmAnyOrigin],
             Int,
         ) thin -> Result,
     ]()(pref, attr, buf, size_in_bytes)
@@ -1477,11 +1477,11 @@ struct cublasLtMatmulHeuristicResult_t(Defaultable, TrivialRegisterPassable):
 def cublasLtMatrixTransform(
     light_handle: cublasLtHandle_t,
     transform_desc: cublasLtMatrixTransformDesc_t,
-    alpha: OpaquePointer[ImmutAnyOrigin],
-    _a: OpaquePointer[ImmutAnyOrigin],
+    alpha: OpaquePointer[ImmAnyOrigin],
+    _a: OpaquePointer[ImmAnyOrigin],
     _adesc: cublasLtMatrixLayout_t,
-    beta: OpaquePointer[ImmutAnyOrigin],
-    _b: OpaquePointer[ImmutAnyOrigin],
+    beta: OpaquePointer[ImmAnyOrigin],
+    _b: OpaquePointer[ImmAnyOrigin],
     _bdesc: cublasLtMatrixLayout_t,
     _c: OpaquePointer[MutAnyOrigin],
     _cdesc: cublasLtMatrixLayout_t,
@@ -1505,11 +1505,11 @@ def cublasLtMatrixTransform(
         def(
             type_of(light_handle),
             cublasLtMatrixTransformDesc_t,
-            OpaquePointer[ImmutAnyOrigin],
-            OpaquePointer[ImmutAnyOrigin],
+            OpaquePointer[ImmAnyOrigin],
+            OpaquePointer[ImmAnyOrigin],
             cublasLtMatrixLayout_t,
-            OpaquePointer[ImmutAnyOrigin],
-            OpaquePointer[ImmutAnyOrigin],
+            OpaquePointer[ImmAnyOrigin],
+            OpaquePointer[ImmAnyOrigin],
             cublasLtMatrixLayout_t,
             OpaquePointer[MutAnyOrigin],
             cublasLtMatrixLayout_t,

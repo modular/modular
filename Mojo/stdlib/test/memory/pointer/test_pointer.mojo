@@ -231,11 +231,19 @@ def test_pointer_to() raises:
 
 def test_pointer_to_infers_address_space() raises:
     var local = 1
-    var shared = Pointer(to=local).unsafe_address_space_cast[.SHARED]()
+    var shared = Pointer(to=local).unsafe_address_space_cast[.shared]()
     var ptr = Pointer(to=shared[])
-    comptime assert type_of(ptr).address_space == .SHARED
+    comptime assert type_of(ptr).address_space == .shared
     assert_equal(Int(ptr), Int(shared))
     _ = local
+
+
+def test_pointer_to_address_space_var() raises:
+    @__address_space(.shared)
+    var x = Array[Int, 1](uninitialized=True)
+    var ptr = Pointer(to=x)
+    comptime assert type_of(ptr).address_space == .shared
+    assert_equal(Int(ptr), Int(x.unsafe_ptr()))
 
 
 def test_explicit_copy_of_pointer_address() raises:
@@ -308,7 +316,7 @@ def test_unsafepointer_address_space() raises:
     assert_equal(Int(p1), Int(a1.unsafe_ptr()))
 
     var a2 = alloc[Int]({length = 1}).into_managed()
-    var p2 = a2.unsafe_ptr().unsafe_address_space_cast[.GENERIC]()
+    var p2 = a2.unsafe_ptr().unsafe_address_space_cast[.generic]()
     assert_equal(Int(p2), Int(a2.unsafe_ptr()))
 
 
@@ -352,8 +360,9 @@ def test_unsafepointer_alloc_origin() raises:
 
     var obj_1 = ObservableDel(Pointer(to=did_del_1))
 
-    # Object has not been deleted, because MutAnyOrigin is keeping it alive.
+    # The pointee access keeps all mutable origins alive through this point.
     assert_false(did_del_1)
+    ptr_1[unsafe_offset=0] = 0
 
     dealloc(
         Allocation(
@@ -362,7 +371,7 @@ def test_unsafepointer_alloc_origin() raises:
         )
     )
 
-    # Now that `ptr` is out of scope, `obj_1` was destroyed as well.
+    # The origin cast and deallocation do not access the original origin.
     assert_true(did_del_1)
 
     # ----------------------------------------
@@ -549,7 +558,7 @@ def test_unsafe_methods_on_safe_pointer() raises:
     ptr.unsafe_store(4, SIMD[.int32, 4](10, 11, 12, 13))
     assert_equal(ptr.unsafe_load[width=4](4), SIMD[.int32, 4](10, 11, 12, 13))
 
-    assert_equal(Int(ptr.unsafe_address_space_cast[.GENERIC]()), Int(ptr))
+    assert_equal(Int(ptr.unsafe_address_space_cast[.generic]()), Int(ptr))
     assert_equal(Int(ptr.unsafe_as_noalias()), Int(ptr))
 
 
@@ -715,7 +724,7 @@ def test_unsafe_from_address_pointer_width() raises:
     comptime AMD_TARGET = get_gpu_target["mi355x"]()
 
     comptime GenericPtr = Pointer[Int, MutUntrackedOrigin]
-    comptime SharedPtr = Pointer[Int, MutUntrackedOrigin, address_space=.SHARED]
+    comptime SharedPtr = Pointer[Int, MutUntrackedOrigin, address_space=.shared]
 
     assert_equal(
         bit_width_of[GenericPtr, target=AMD_TARGET](),
@@ -738,7 +747,7 @@ def test_write_repr_to() raises:
         Pointer(to=x),
         contains=(
             "Pointer[mut=True, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.GENERIC](0x"
+            " address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -746,15 +755,15 @@ def test_write_repr_to() raises:
         Pointer(to=x).as_imm(),
         contains=(
             "Pointer[mut=False, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.GENERIC](0x"
+            " address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
     check_write_to(
-        Pointer(to=x).unsafe_address_space_cast[.SHARED](),
+        Pointer(to=x).unsafe_address_space_cast[.shared](),
         contains=(
             "Pointer[mut=True, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.SHARED](0x"
+            " address_space=AddressSpace.shared](0x"
         ),
         is_repr=True,
     )
@@ -763,7 +772,7 @@ def test_write_repr_to() raises:
     check_write_to(
         Pointer(to=s),
         contains=(
-            "Pointer[mut=True, String, address_space=AddressSpace.GENERIC](0x"
+            "Pointer[mut=True, String, address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -859,11 +868,11 @@ def test_alloc_free_many_zst() raises:
         size_of[ZST]() == 0
     ), "Please find a ZST to use for this test."
 
-    var layout = std.memory.alloc.Layout[ZST](length=Int.MAX)
+    var layout = std.memory.alloc.Layout[ZST](length=Int.max)
     var ptr = alloc(layout).unsafe_leak()
 
     assert_equal(0, len(ptr[]))  # dereference the pointer
-    assert_equal(0, len(ptr.unsafe_offset(Int.MAX)[]))
+    assert_equal(0, len(ptr.unsafe_offset(Int.max)[]))
 
     std.memory.alloc.dealloc(
         std.memory.alloc.ThinAllocation(

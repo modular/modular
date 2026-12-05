@@ -6,9 +6,10 @@
 max.experimental
 ================
 
-Experimental integrations. Tensors, ops, sharding and modules moved out of
-this package: use :mod:`max.tensor`, :mod:`max.functional`,
-:mod:`max.tensor.sharding` and :mod:`max.nn`.
+Experimental APIs, such as the PyTorch integration in
+:mod:`max.experimental.torch`. For tensors, use :mod:`max.tensor`; for ops,
+:mod:`max.functional`; for sharding, :mod:`max.tensor.sharding`; and for
+modules, :mod:`max.nn`.
 
 .. caution::
 

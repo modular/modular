@@ -117,7 +117,7 @@ struct OwnedTensor[
     from layout.owned_tensor import OwnedGPUTensor
 
     def kernel():
-        var owned = OwnedGPUTensor[.float32, .SHARED](row_major[4, 8]())
+        var owned = OwnedGPUTensor[.float32, .shared](row_major[4, 8]())
         var tile = TileTensor(owned)
         tile[1, 2] = 7.0
     ```
@@ -184,7 +184,7 @@ struct OwnedTensor[
         from layout.owned_tensor import OwnedGPUTensor
 
         def kernel():
-            var owned = OwnedGPUTensor[.float32, .SHARED](row_major[4, 8]())
+            var owned = OwnedGPUTensor[.float32, .shared](row_major[4, 8]())
             var row = owned[1:2, :]
             row[0, 3] = 7.0
         ```
@@ -480,7 +480,7 @@ comptime OwnedGPUTensor[
 Parameters:
     dtype: The element data type of the tensor.
     address_space: The address space the storage resides in, such as
-        `AddressSpace.SHARED` or `AddressSpace.LOCAL`.
+        `AddressSpace.shared` or `AddressSpace.local`.
     LayoutType: The layout of the tensor.
     alignment: The alignment of the storage, in bytes, such as the width of
         the vector accesses that read it.

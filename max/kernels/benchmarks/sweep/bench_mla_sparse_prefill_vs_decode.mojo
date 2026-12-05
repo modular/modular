@@ -388,11 +388,11 @@ def _decode[
     heads: Int,
     skip: Bool,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[q_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[q_dtype, address_space=.generic, ...],
     cache: cache_t,
-    row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    scalars: TileTensor[.int64, address_space=.GENERIC, ...],
+    row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    scalars: TileTensor[.int64, address_space=.generic, ...],
     indices: MutPointer[Int32, MutAnyOrigin],
     indices_stride: Int,
     num_partitions: Int,
@@ -431,7 +431,7 @@ def run_decode_arms[
     ctx: DeviceContext[],
     mut h: SweepHarness,
     kv_cache: cache_t,
-    q_tt: TileTensor[q_dtype, address_space=.GENERIC, ...],
+    q_tt: TileTensor[q_dtype, address_space=.generic, ...],
     indices: MutPointer[Int32, MutAnyOrigin],
     indices_stride: Int,
     cell: Cell,
@@ -455,6 +455,7 @@ def run_decode_arms[
         var scalars_tt = args.gpu_tile_tensor()
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def decode_launch(launch_ctx: DeviceContext[]) raises {mut out_tt, imm}:
             _decode[heads, False](
                 out_tt,
@@ -469,6 +470,7 @@ def run_decode_arms[
             )
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def skip_launch(launch_ctx: DeviceContext[]) raises {mut out_tt, imm}:
             _decode[heads, True](
                 out_tt,
@@ -545,8 +547,8 @@ def run_dense[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime blocks_layout = Collection.blocks_tt_layout
@@ -596,6 +598,7 @@ def run_dense[
     comptime config = _prefill_config[heads, TOP_K]()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def reference_launch(launch_ctx: DeviceContext[]) raises {mut ref_tt, imm}:
         comptime if cache == CACHE_FP8:
             mla_prefill_sparse_qkv_fp8[
@@ -680,8 +683,8 @@ def run_nvfp4[
         packed_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=fp8,
         quantization_granularity_=QUANT_GRANULARITY,
@@ -694,8 +697,8 @@ def run_nvfp4[
         mirror_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var lut = table.copy_lut(ctx, 0, cell.batch_size, cell.pages)
@@ -739,6 +742,7 @@ def run_nvfp4[
         ),
     ).as_unsafe_any_origin()
 
+    @__allow_legacy_any_origin_fields
     def packed_cache(
         max_context: Int,
     ) raises {imm} -> PackedCollection.CacheType:
@@ -808,6 +812,7 @@ def run_nvfp4[
     comptime convert_config = _prefill_config[heads, 2 * TOP_K]()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def reference_launch(launch_ctx: DeviceContext[]) raises {mut ref_tt, imm}:
         mla_prefill_sparse_qkv_fp8[
             config=gather_config,
@@ -827,6 +832,7 @@ def run_nvfp4[
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def prefill_launch(launch_ctx: DeviceContext[]) raises {mut out_tt, imm}:
         mla_prefill_sparse_qkv_fp8[
             config=gather_config,
@@ -864,6 +870,7 @@ def run_nvfp4[
         for np in opts.nps:
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def convert_launch(
                 launch_ctx: DeviceContext[],
             ) raises {mut out_tt, imm}:

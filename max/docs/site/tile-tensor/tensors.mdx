@@ -429,7 +429,7 @@ from layout import stack_allocation, row_major
 
 comptime tile_layout = row_major[block_size, block_size]()
 var shared_tile = stack_allocation[
-    dtype, address_space=.SHARED
+    dtype, address_space=.shared
 ](tile_layout)
 ```
 
@@ -1028,7 +1028,7 @@ def tile_copier_example() raises:
         comptime tile_layout = row_major[block_size, block_size]()
         var shared_tile = stack_allocation[
             dtype,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=align_of[SIMD[dtype, simd_width]](),
         ](tile_layout)
         comptime assert shared_tile.flat_rank == 2

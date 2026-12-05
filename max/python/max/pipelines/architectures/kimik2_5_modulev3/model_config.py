@@ -32,6 +32,7 @@ from max.pipelines.lib import (
     PipelineConfig,
 )
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
+from max.pipelines.lib.data_parallel import check_data_parallel_experts
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
@@ -613,7 +614,8 @@ class KimiK2_5Config(
 
         Raises:
             NotImplementedError: If data parallelism runs over fewer
-                replicas than devices.
+                replicas than devices, or with the allreduce expert
+                exchange.
         """
         n_devices = len(runtime.mesh.devices)
         if 1 < runtime.data_parallel_degree != n_devices:
@@ -622,6 +624,7 @@ class KimiK2_5Config(
                 f"equal the device count ({n_devices}); dp x tp meshes are "
                 "not supported yet."
             )
+        check_data_parallel_experts(runtime.data_parallel_degree, runtime.ep)
         llm = self.llm_config
         return replace(
             self,

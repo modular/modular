@@ -191,15 +191,17 @@ public:
     if (!isTypeValid)
       return llvm::createStringError("not a pointer, reference or array type");
 
-    uint32_t childBitfieldBitSize = 0;
-    uint32_t childBitfieldBitOffset = 0;
-    bool childIsBaseClass = false;
-    bool childIsDerefOfParent = false;
-
-    return GetChildCompilerTypeAtIndex(
-        type, exe_ctx, 0, false, true, false, deref_name, deref_byte_size,
-        deref_byte_offset, childBitfieldBitSize, childBitfieldBitOffset,
-        childIsBaseClass, childIsDerefOfParent, valobj, language_flags);
+    llvm::Expected<lldb_private::ChildTypeInfo> child =
+        GetChildAtIndex(type, exe_ctx, 0, /*transparentPointers=*/false,
+                        /*omitEmptyBaseClasses=*/true,
+                        /*ignoreArrayBounds=*/false, valobj);
+    if (!child)
+      return child.takeError();
+    deref_name = child->name;
+    deref_byte_size = child->byte_size;
+    deref_byte_offset = child->byte_offset;
+    language_flags = child->language_flags;
+    return child->type;
   }
 
   const llvm::fltSemantics &
@@ -266,6 +268,9 @@ public:
   llvm::Expected<uint64_t>
   GetBitSize(lldb::opaque_compiler_type_t type,
              lldb_private::ExecutionContextScope *exeScope) override;
+
+  std::optional<uint64_t>
+  GetByteStride(lldb::opaque_compiler_type_t type) override;
 
   std::optional<size_t>
   GetTypeBitAlign(lldb::opaque_compiler_type_t type,
@@ -570,7 +575,7 @@ public:
                  const lldb_private::ExecutionContext *exeCtx) override;
 
   // Note on `POP::UnionType` support: `GetNumChildren` and
-  // `GetChildCompilerTypeAtIndex` enumerate one child per union arm at
+  // `GetChildAtIndex` enumerate one child per union arm at
   // offset 0 so the Variant formatter can drill into the active payload.
   // Other TypeSystem dispatches (`IsAggregateType`, `GetFormat`,
   // `GetByteSize`, …) intentionally don't special-case unions today — if
@@ -615,14 +620,10 @@ public:
     return {};
   }
 
-  llvm::Expected<lldb_private::CompilerType> GetChildCompilerTypeAtIndex(
+  llvm::Expected<lldb_private::ChildTypeInfo> GetChildAtIndex(
       lldb::opaque_compiler_type_t type, lldb_private::ExecutionContext *exeCtx,
       size_t idx, bool transparentPointers, bool omitEmptyBaseClasses,
-      bool ignoreArrayBounds, std::string &childName, uint32_t &childByteSize,
-      int32_t &childByteOffset, uint32_t &childBitfieldBitSize,
-      uint32_t &childBitfieldBitOffset, bool &childIsBaseClass,
-      bool &childIsDerefOfParent, lldb_private::ValueObject *valobj,
-      uint64_t &languageFlags) override;
+      bool ignoreArrayBounds, lldb_private::ValueObject *valobj) override;
 
   llvm::Expected<uint32_t>
   GetIndexOfChildWithName(lldb::opaque_compiler_type_t type, StringRef name,

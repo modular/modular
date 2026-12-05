@@ -47,14 +47,14 @@ comptime _ARegTile[dtype: DType, num_frags: Int, frag_size: Int] = TileTensor[
     dtype,
     type_of(row_major[num_frags, frag_size]()),
     MutUntrackedOrigin,
-    address_space=.LOCAL,
+    address_space=.local,
 ]
 
 
 @inline(.always)
 def _load_a_reg_tile[
     dtype: DType, BM: Int, BK: Int, wgmma_shape: DynamicCoord[.int, 3]
-](smem_tile: TileTensor[dtype, address_space=.SHARED, ...]) -> _ARegTile[
+](smem_tile: TileTensor[dtype, address_space=.shared, ...]) -> _ARegTile[
     dtype,
     (BM // wgmma_shape[0]) * (BK // wgmma_shape[2]),
     wgmma_shape[0] * wgmma_shape[2] // 128,
@@ -73,7 +73,7 @@ def _load_a_reg_tile[
     comptime num_k_mmas = BK // WGMMA_K
     comptime frag_size = WGMMA_M * WGMMA_K // 128
 
-    var ret = stack_allocation[dtype=dtype, address_space=.LOCAL, alignment=16](
+    var ret = stack_allocation[dtype=dtype, address_space=.local, alignment=16](
         row_major[num_m_mmas * num_k_mmas, frag_size]()
     )
 
@@ -111,10 +111,11 @@ def tma_wgmma_kernel[
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     a_smem: Bool = True,
+    c_origin: MutOrigin,
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    c: TileTensor[c_type, CLayout, MutAnyOrigin],
+    c: TileTensor[c_type, CLayout, c_origin],
     num_iters_dev: Int32,
 ):
     comptime BM = block_tile_shape[0]
@@ -178,7 +179,7 @@ def _tma_wgmma_body[
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    c: TileTensor[c_type, CLayout, MutAnyOrigin],
+    c: TileTensor[mut=True, c_type, CLayout, _],
     num_iters_dev: Int32,
 ):
     comptime assert c.rank == c.flat_rank == 2
@@ -196,21 +197,21 @@ def _tma_wgmma_body[
     comptime assert type_of(a_smem_layout).all_dims_known
     comptime assert BSmemLayout.all_dims_known
 
-    var a_smem_tile = TileTensor[address_space=.SHARED](
+    var a_smem_tile = TileTensor[address_space=.shared](
         unsafe_stack_allocation[
             BM * BK,
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ](),
         a_smem_layout,
     )
 
-    var b_smem_tile = TileTensor[address_space=.SHARED](
+    var b_smem_tile = TileTensor[address_space=.shared](
         unsafe_stack_allocation[
             BN * BK,
             Scalar[b_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ](),
         b_smem_layout,
@@ -229,7 +230,7 @@ def _tma_wgmma_body[
 
     comptime c_frag_size = wgmma_shape[0] * wgmma_shape[1] // 128
     var c_reg_tile = stack_allocation[
-        dtype=accum_type, address_space=.LOCAL, alignment=16
+        dtype=accum_type, address_space=.local, alignment=16
     ](row_major[num_m_mmas * num_n_mmas, c_frag_size]())
 
     _ = c_reg_tile.fill(0.0)
@@ -241,7 +242,7 @@ def _tma_wgmma_body[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     if thread_idx.x == 0:
@@ -307,7 +308,7 @@ def _tma_wgmma_body[
             # for this warp.
             var c_frag = c_reg_tile.tile[1, c_frag_size](mma_id, 0)
             var c_output_frag = stack_allocation[
-                dtype=c_type, address_space=.LOCAL, alignment=16
+                dtype=c_type, address_space=.local, alignment=16
             ](row_major[1, c_frag_size]())
 
             # Scalar views avoid requiring wider SIMD alignment on C registers.
@@ -385,6 +386,7 @@ def test_tma_wgmma[
         swizzle_mode=b_swizzle,
     ](ctx, b.device_tensor())
 
+    var c_tt = c.device_tensor()
     comptime kernel = tma_wgmma_kernel[
         type_of(row_major[M, N]()),
         a_type,
@@ -400,12 +402,13 @@ def test_tma_wgmma[
         a_swizzle=a_swizzle,
         b_swizzle=b_swizzle,
         a_smem=a_smem,
+        c_origin=c_tt.origin,
     ]
 
     ctx.enqueue_function[kernel](
         a_tma_op,
         b_tma_op,
-        c.device_tensor().as_unsafe_any_origin(),
+        c_tt,
         Int32(K // BK),
         grid_dim=(N // BN, M // BM),
         block_dim=(128),

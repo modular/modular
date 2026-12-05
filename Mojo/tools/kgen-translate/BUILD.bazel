@@ -44,6 +44,12 @@ driver_option_tablegen(
 modular_cc_binary(
     name = "kgen-translate",
     srcs = glob(["*.cpp"]),
+    # OptTable.inc includes these through DRIVER_OPTIONS_PATH.
+    additional_compiler_inputs = [
+        "KGENTranslateDocOptions.inc",
+        "KGENTranslateLLVMIROptions.inc",
+        "KGENTranslateOptions.inc",
+    ],
     data = [
         "//Mojo:CompilerRT",
     ],
@@ -51,6 +57,7 @@ modular_cc_binary(
         "@llvm-project//llvm:LLVM",
         "//AsyncRT:RuntimeGlobals",
         "//MLRT:Driver/Compilation",
+        "//Mojo:KGENPassCLOptions",
         "//Support:Globals",
         "//bazel/internal:MLIR",
     ],

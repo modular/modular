@@ -40,7 +40,7 @@ def test_pad_constant_gpu[
     input_shape: Coord,
     paddings: TileTensor[
         .int,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
@@ -144,7 +144,7 @@ def test_pad_reflect_gpu[
     input_shape: Coord,
     paddings: TileTensor[
         .int,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
@@ -244,7 +244,7 @@ def test_pad_repeat_gpu[
     input_shape: Coord,
     paddings: TileTensor[
         .int,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],

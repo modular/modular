@@ -499,14 +499,14 @@ def test_full_range_integers() raises:
     # Generate multiple samples and verify we don't always get min
     var got_non_zero = False
     for _ in range(100):
-        if random_ui64(0, UInt64.MAX) != 0:
+        if random_ui64(0, UInt64.max) != 0:
             got_non_zero = True
             break
     assert_true(got_non_zero, "Full-range UInt64 should not always return 0")
 
     var got_non_min = False
     for _ in range(100):
-        if random_si64(Int64.MIN, Int64.MAX) != Int64.MIN:
+        if random_si64(Int64.min, Int64.max) != Int64.min:
             got_non_min = True
             break
     assert_true(got_non_min, "Full-range Int64 should not always return MIN")

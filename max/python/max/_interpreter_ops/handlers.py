@@ -1017,7 +1017,8 @@ def _handle_transpose(
             second is the permutation tensor (int64 on CPU).
 
     Returns:
-        List containing the transposed tensor buffer.
+        List containing the transposed tensor buffer. An identity
+        permutation returns the input buffer itself.
     """
     target_device = _get_target_device(op)
 
@@ -1025,6 +1026,10 @@ def _handle_transpose(
     assert isinstance(inputs[1], Buffer)
 
     perm = [int(p) for p in inputs[1].to_numpy()]
+    # The model takes the permutation as a runtime input, so the compiler
+    # cannot fold an identity permutation and the model would copy.
+    if all(index == axis for index, axis in enumerate(perm)):
+        return [inputs[0]]
     return [data_movement_gc.transpose(inputs[0], perm, target_device)]
 
 
@@ -1299,9 +1304,9 @@ _register_reduce_axis_handlers()
 # Layer norm operations
 
 
-@register_op_handler(mo.ReduceLayerNormOp)
+@register_op_handler(mo.CompositeReduceLayerNormOp)
 def _handle_layer_norm(
-    op: mo.ReduceLayerNormOp, inputs: Sequence[Buffer | None]
+    op: mo.CompositeReduceLayerNormOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
     """Routes eager layer_norm through a GC model.
 
@@ -2786,6 +2791,71 @@ def _handle_distributed_reducescatter_sum(
                 result_type.device_ref
             ).to_device()
             output_buffers.append(Buffer.from_numpy(chunk).to(device))
+
+    # Trailing None for the output chain.
+    output_buffers.append(None)
+    return output_buffers
+
+
+@register_op_handler(mo.DistributedAllToAllOp)
+def _handle_distributed_all_to_all(
+    op: mo.DistributedAllToAllOp,
+    inputs: Sequence[Buffer | None],
+) -> Sequence[Buffer | None]:
+    """Handle mo.distributed.all_to_all by exchanging one chunk per peer.
+
+    Operands (flat): N input tensors, N signal buffers, 1 input chain.
+    Results: N output tensors, 1 output chain.
+
+    Each input splits into ``group_size`` equal chunks along ``split_axis``.
+    Output ``d`` concatenates, along ``concat_axis`` and in source rank
+    order, chunk ``r`` of every input in its group, where ``r`` is ``d``'s
+    rank within the group.
+
+    The interpreter executes sequentially on the host, so signal buffers
+    and chains are unused.
+
+    Args:
+        op: The all-to-all operation.
+        inputs: Flat operand buffers from the interpreter dispatcher.
+
+    Returns:
+        N output buffers followed by None for the chain.
+    """
+    num_inputs = len(op.inputs)
+    bufs: list[Buffer] = []
+    for i in range(num_inputs):
+        b = inputs[i]
+        assert isinstance(b, Buffer), f"all_to_all input {i} is not a Buffer"
+        bufs.append(b)
+
+    # The exchange only moves values, so it moves their bits: an unsigned
+    # integer view of the same width holds any dtype, FP8 included.
+    bits = {1: DType.uint8, 2: DType.uint16, 4: DType.uint32, 8: DType.uint64}[
+        bufs[0].dtype.size_in_bytes
+    ]
+    group_size = op.group_size
+    chunks = [
+        np.split(
+            buf.to(CPU()).view(bits).to_numpy(), group_size, axis=op.split_axis
+        )
+        for buf in bufs
+    ]
+
+    output_buffers: list[Buffer | None] = []
+    for idx, result in enumerate(list(op.results)[:-1]):
+        group_start = idx - idx % group_size
+        received = [
+            chunks[source][idx - group_start]
+            for source in range(group_start, group_start + group_size)
+        ]
+        result_type: mo.TensorType = result.type  # type: ignore[assignment]
+        device = graph.DeviceRef.from_mlir(result_type.device_ref).to_device()
+        output_buffers.append(
+            Buffer.from_numpy(np.concatenate(received, axis=op.concat_axis))
+            .view(bufs[idx].dtype)
+            .to(device)
+        )
 
     # Trailing None for the output chain.
     output_buffers.append(None)
