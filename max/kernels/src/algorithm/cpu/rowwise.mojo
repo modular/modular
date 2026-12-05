@@ -44,8 +44,7 @@ owns each output, so the monoid state is already final after `reduce`.
 
 from std.atomic import Atomic
 from std.math import align_down, align_up, ceildiv, gcd
-from std.memory import unsafe_memset_zero
-from std.memory.alloc import unsafe_alloc
+from std.memory import Allocation, Layout, dealloc, unsafe_memset_zero
 from std.sys import size_of
 
 from std.utils.coord import Coord
@@ -64,6 +63,12 @@ from max.algorithm.backend.cpu.parallelize import (
 )
 from algorithm.reduce_op import ReduceOp, Reducer
 from max.algorithm.reduction import _get_nd_indices_from_flat_index
+
+# Each split-K slot holds one monoid state, so aligning the scratch to the slot
+# size aligns every state it holds.
+comptime _SplitkScratch = Layout[
+    UInt8, alignment=.of_bytes[_SPLITK_STATE_BYTES]()
+]
 
 
 # Gating constants for the CPU axis-split tier. Enable only when the
@@ -730,14 +735,16 @@ def launch[
                 var total_workers = num_outputs * num_splits
                 # No memset: slot [row, reduce, split] is written in its
                 # reduce's partial phase before any combine reads it.
-                var phased_buf = rebind[MutPointer[UInt8, MutUntrackedOrigin]](
-                    unsafe_alloc[UInt8](
-                        num_outputs
-                        * (num_phases - 1)
-                        * num_splits
-                        * _SPLITK_STATE_BYTES
-                    )
+                var phased_layout = _SplitkScratch(
+                    length=num_outputs
+                    * (num_phases - 1)
+                    * num_splits
+                    * _SPLITK_STATE_BYTES
                 )
+                # SAFETY: `Context` holds untracked pointers. The `dealloc`
+                # after the phase loop frees this buffer once every worker
+                # has joined.
+                var phased_buf = alloc(phased_layout).unsafe_leak()
 
                 for phase in range(num_phases):
 
@@ -765,7 +772,13 @@ def launch[
                         body[params_phased](row_coords, ctx)
 
                     sync_parallelize(phase_worker, total_workers)
-                phased_buf.unsafe_free()
+                # SAFETY: `phased_buf` came from `alloc(phased_layout)`, and
+                # every worker that used it has joined.
+                dealloc(
+                    Allocation(
+                        unsafe_owned_ptr=phased_buf, layout=phased_layout
+                    )
+                )
                 return
 
         if (
@@ -793,13 +806,14 @@ def launch[
             # Heap scratch: per-row counter + per-(row,split) partial
             # slot. Both freed at the end of the function.
             var partials_size = num_outputs * num_splits * _SPLITK_STATE_BYTES
-            var partials_buf = rebind[MutPointer[UInt8, MutUntrackedOrigin]](
-                unsafe_alloc[UInt8](partials_size)
-            )
+            var partials_layout = _SplitkScratch(length=partials_size)
+            # SAFETY: `Context` holds untracked pointers. The `dealloc`s after
+            # `sync_parallelize` free both buffers once every worker has
+            # joined.
+            var partials_buf = alloc(partials_layout).unsafe_leak()
             unsafe_memset_zero(partials_buf, partials_size)
-            var counters_buf = rebind[MutPointer[Int32, MutUntrackedOrigin]](
-                unsafe_alloc[Int32](num_outputs)
-            )
+            var counters_layout = Layout[Int32](length=num_outputs)
+            var counters_buf = alloc(counters_layout).unsafe_leak()
             unsafe_memset_zero(counters_buf, num_outputs)
 
             @inline(.always)
@@ -827,8 +841,18 @@ def launch[
                 body[params_splitk](row_coords, ctx)
 
             sync_parallelize(split_worker, total_workers)
-            partials_buf.unsafe_free()
-            counters_buf.unsafe_free()
+            # SAFETY: Each buffer came from `alloc` with the layout it is
+            # rebuilt with, and every worker that used them has joined.
+            dealloc(
+                Allocation(
+                    unsafe_owned_ptr=partials_buf, layout=partials_layout
+                )
+            )
+            dealloc(
+                Allocation(
+                    unsafe_owned_ptr=counters_buf, layout=counters_layout
+                )
+            )
         else:
             # ---- cooperative tier (one worker per row) ----
             # Clamp worker count to `num_outputs` to avoid paying
