@@ -112,6 +112,7 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     "Glm5NextForConditionalGeneration_ModuleV3": ".glm5_next.spec_adapters",
     "GlmMoeDsaForCausalLM": ".glm5_1_modulev3.spec_adapters",
     "GraniteForCausalLM": ".llama3.spec_adapters",
+    "GraniteForCausalLM_ModuleV3": ".llama3_modulev3.spec_adapters",
     "HYV4ForCausalLM": ".hy_v4.spec_adapters",
     "HYV4ForCausalLM_ModuleV3": ".hy_v4.spec_adapters",
     "HYV4VLForConditionalGeneration_ModuleV3": ".hy_v4.vl_spec_adapters",
@@ -135,6 +136,7 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     ),
     "LagunaForCausalLM_ModuleV3": ".laguna_modulev3.spec_adapters",
     "LlamaForCausalLM": ".llama3.spec_adapters",
+    "LlamaForCausalLM_ModuleV3": ".llama3_modulev3.spec_adapters",
     "MiMoV2ForCausalLM": ".mimo_v2_modulev3.spec_adapters",
     "MistralLarge4ForConditionalGeneration_ModuleV3": (
         ".mistral_large4_modulev3.spec_adapters"

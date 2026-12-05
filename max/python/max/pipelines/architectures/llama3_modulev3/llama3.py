@@ -60,6 +60,10 @@ class Llama3TextModel(
 
     Decoder-only Transformer with SwiGLU MLP, rotary embeddings,
     and grouped-query attention.
+
+    Raises:
+        ValueError: If it returns selected layers and ``target_layer_ids``
+            is empty or names a layer it doesn't have.
     """
 
     def __init__(self, config: Llama3Config) -> None:
@@ -167,6 +171,16 @@ class Llama3TextModel(
         self.kv_params = config.kv_params
         self.return_logits = config.return_logits
         self.return_hidden_states = config.return_hidden_states
+        self.target_layer_ids = tuple(config.target_layer_ids or ())
+        depth = config.num_hidden_layers
+        if self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS and (
+            not self.target_layer_ids
+            or not set(self.target_layer_ids) <= set(range(depth))
+        ):
+            raise ValueError(
+                "Llama 3 returns selected layers only for target_layer_ids in"
+                f" [0, {depth}); got {list(self.target_layer_ids)}."
+            )
         self.embedding_multiplier = config.embedding_multiplier
         self.logits_scaling = config.logits_scaling
 
@@ -190,6 +204,13 @@ class Llama3TextModel(
         if self.embedding_multiplier != 1.0:
             h = h * float(self.embedding_multiplier)
 
+        capture = (
+            set(self.target_layer_ids)
+            if self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
+            else set()
+        )
+        captures: list[Tensor] = []
+
         # Run through transformer layers.
         for idx, layer in enumerate(self.layers):
             layer_idx_tensor = F.constant(idx, DType.uint32, device=h.device)
@@ -199,6 +220,8 @@ class Llama3TextModel(
                 kv_collection,
                 input_row_offsets=input_row_offsets,
             )
+            if idx in capture:
+                captures.append(h)
 
         # Compute logits based on return mode.
         last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
@@ -243,6 +266,12 @@ class Llama3TextModel(
             hidden_states = last_h
         elif self.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED:
             hidden_states = self.norm(h)
+        elif self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS:
+            hidden_states = (
+                captures[0]
+                if len(captures) == 1
+                else F.concat(captures, axis=-1)
+            )
 
         return ModuleV3Outputs(
             next_token_logits=last_logits,
