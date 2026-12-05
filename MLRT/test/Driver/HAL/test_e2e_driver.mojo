@@ -110,7 +110,7 @@ def do_execute[
     comptime block_dim = UInt32(256)
     comptime grid_dim = UInt32(length // Int(block_dim))
 
-    queue[].execute(
+    queue[].execute_raw_grid_block(
         func,
         grid=(grid_dim, UInt32(1), UInt32(1)),
         block=(block_dim, UInt32(1), UInt32(1)),

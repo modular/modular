@@ -1009,7 +1009,7 @@ struct DeviceExternalFunction[
         # dropping it faults the launch.
         var attr_ptr = _launch_attributes_ptr(attributes)
 
-        stream[].execute(
+        stream[].execute_raw_grid_block(
             self._impl._inner[]._func_handle,
             grid=(
                 UInt32(grid_dim.x()),

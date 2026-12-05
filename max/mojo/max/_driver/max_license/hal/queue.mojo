@@ -364,7 +364,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         )
 
     # TODO: revisit all of these when we get to queue dependency ordering
-    def execute[
+    def execute_raw_grid_block[
         args_origin: ImmOrigin, //
     ](
         self,
