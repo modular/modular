@@ -368,7 +368,7 @@ struct RawPluginBase(HALSymbolGroup):
             config: InternalHandle[
                 M_driver_queue_execute_config[attr_origin], config_origin
             ],
-            args: Pointer[OpaquePointer[MutUntrackedOrigin], args_origin],
+            args: Pointer[MutOpaquePointer[_], args_origin],
             arg_sizes: Pointer[UInt64, arg_sizes_origin],
             num_args: UInt32,
         ) thin abi("C") -> PluginResultCode,
