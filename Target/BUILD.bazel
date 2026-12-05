@@ -105,6 +105,96 @@ modular_cc_test(
     ],
 )
 
+# Several test targets load each kernel, and a source file may belong to only
+# one rule (`bazel/internal/find_duplicate_srcs.py`), so they share a filegroup.
+filegroup(
+    name = "vec_add_ptx",
+    testonly = True,
+    srcs = ["test/kernels/vec_add.ptx"],
+)
+
+filegroup(
+    name = "vec_add_metal",
+    testonly = True,
+    srcs = ["test/kernels/vec_add.metal"],
+)
+
+# The code bundle each plugin's conformance run loads, read by `TestKernel` in
+# test/Fixture.h.
+_CUDA_TEST_KERNEL_ENV = {
+    "MODULAR_DRIVER_TEST_KERNEL": "$(rootpath :vec_add_ptx)",
+    "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE": "ptx",
+    "MODULAR_DRIVER_TEST_KERNEL_FUNCTION": "vec_add",
+}
+
+_HIP_TEST_KERNEL_ENV = {
+    "MODULAR_DRIVER_TEST_KERNEL": "$(rootpath :vec_add_hsaco)",
+    "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE": "hsaco",
+    "MODULAR_DRIVER_TEST_KERNEL_FUNCTION": "vec_add",
+}
+
+_METAL_TEST_KERNEL_ENV = {
+    "MODULAR_DRIVER_TEST_KERNEL": "$(rootpath :vec_add_metal)",
+    "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE": "msl",
+    "MODULAR_DRIVER_TEST_KERNEL_FUNCTION": "vec_add_msl",
+}
+
+# HIP's test kernel as one offload bundle holding a code object for each AMD
+# GPU the tests run on, keyed by the subarch LLVM spells in the triple. It is
+# built with the in-tree LLVM, so the build needs no ROCm toolchain. On an AMD
+# GPU outside this list, every code-loading case fails.
+# TODO(DRIV-792): to test a new AMD GPU, add its `gfx` name and LLVM subarch
+# here. Remove the list when the test builds its kernel for the device it runs
+# on.
+_HSACO_ARCHS = {
+    "gfx90a": "9.0a",
+    "gfx942": "9.42",
+    "gfx950": "9.50",
+}
+
+_HSACO_CODE_OBJECTS = [
+    ("$(location @llvm-project//llvm:llc) -mtriple=amdgpu{sub}-amd-amdhsa " +
+     "-filetype=obj $< -o $$T/{arch}.o && " +
+     "$(location @llvm-project//lld:ld.lld) -shared $$T/{arch}.o " +
+     "-o $$T/{arch}.co").format(
+        arch = arch,
+        sub = sub,
+    )
+    for arch, sub in _HSACO_ARCHS.items()
+]
+
+# The bundler shells out to `llvm-objcopy`.
+_HSACO_BUNDLE = (
+    "PATH=$$(dirname $(location @llvm-project//llvm:llvm-objcopy)):$$PATH " +
+    "$(location @llvm-project//clang:clang-offload-bundler) -type=o " +
+    "-targets=host-x86_64-unknown-linux-gnu," +
+    ",".join(["hipv4-amdgcn-amd-amdhsa--" + arch for arch in _HSACO_ARCHS]) +
+    " -input=/dev/null " +
+    " ".join(["-input=$$T/" + arch + ".co" for arch in _HSACO_ARCHS]) +
+    " -output=$@"
+)
+
+genrule(
+    name = "vec_add_hsaco",
+    testonly = True,
+    srcs = ["test/kernels/vec_add.amdgcn.ll"],
+    outs = ["vec_add.hsaco"],
+    # The per-arch objects go next to the output rather than in a host temp
+    # directory, so the action writes only inside its own output tree.
+    cmd = " && ".join(
+        [
+            "T=$(@D)/vec_add_hsaco.objs",
+            "mkdir -p $$T",
+        ] + _HSACO_CODE_OBJECTS + [_HSACO_BUNDLE],
+    ),
+    tools = [
+        "@llvm-project//clang:clang-offload-bundler",
+        "@llvm-project//lld:ld.lld",
+        "@llvm-project//llvm:llc",
+        "@llvm-project//llvm:llvm-objcopy",
+    ],
+)
+
 modular_cc_test(
     name = "CUDAPluginTest",
     size = "large",
@@ -113,8 +203,11 @@ modular_cc_test(
         "test/CUDAPluginTest.cpp",
         "test/Fixture.h",
     ],
-    data = [":CUDAPlugin.so"],
-    env = {
+    data = [
+        ":CUDAPlugin.so",
+        ":vec_add_ptx",
+    ],
+    env = _CUDA_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :CUDAPlugin.so)",
     },
     gpu_constraints = ["//:nvidia_gpu"],
@@ -135,8 +228,11 @@ modular_cc_test(
     name = "CUDAPeerCopyTest",
     size = "large",
     srcs = ["test/Fixture.h"],
-    data = [":CUDAPlugin.so"],
-    env = {
+    data = [
+        ":CUDAPlugin.so",
+        ":vec_add_ptx",
+    ],
+    env = _CUDA_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :CUDAPlugin.so)",
         # Otherwise each context-level case sets up a context on every GPU on
         # the node, which is much slower. Two GPUs cover the peer-copy cases.
@@ -216,8 +312,11 @@ modular_cc_test(
         "test/Fixture.h",
         "test/HIPPluginTest.cpp",
     ],
-    data = [":HIPPlugin.so"],
-    env = {
+    data = [
+        ":HIPPlugin.so",
+        ":vec_add_hsaco",
+    ],
+    env = _HIP_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :HIPPlugin.so)",
     },
     gpu_constraints = ["//:amd_gpu"],
@@ -239,8 +338,11 @@ modular_cc_test(
     name = "HIPPeerCopyTest",
     size = "small",
     srcs = ["test/Fixture.h"],
-    data = [":HIPPlugin.so"],
-    env = {
+    data = [
+        ":HIPPlugin.so",
+        ":vec_add_hsaco",
+    ],
+    env = _HIP_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :HIPPlugin.so)",
     },
     gpu_constraints = [
@@ -292,8 +394,11 @@ modular_cc_test(
         "test/Fixture.h",
         "test/MetalPluginTest.cpp",
     ],
-    data = [":MetalPlugin.so"],
-    env = {
+    data = [
+        ":MetalPlugin.so",
+        ":vec_add_metal",
+    ],
+    env = _METAL_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :MetalPlugin.so)",
     },
     gpu_constraints = ["//:apple_gpu"],
@@ -320,8 +425,11 @@ modular_cc_test(
         "test/Fixture.h",
         "test/MetalPluginTest.cpp",
     ],
-    data = [":MetalPlugin.so"],
-    env = {
+    data = [
+        ":MetalPlugin.so",
+        ":vec_add_metal",
+    ],
+    env = _METAL_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :MetalPlugin.so)",
         "MTL_CAPTURE_ENABLED": "1",
     },
@@ -378,6 +486,10 @@ _CPU_PLUGIN_TEST_ENV = {
             "test/CPUPluginTest.cpp",
             "test/Fixture.h",
         ],
+        # TODO(DRIV-851): the CPU plugin cannot load code yet, because GraphRT
+        # links CPU kernels outside the driver. Run the code-loading cases when
+        # it loads `"object"` bundles.
+        args = ["--gtest_filter=-DriverPluginBundleTest.*"],
         data = [":CPUPlugin.so"],
         env = env,
         visibility = ["//visibility:private"],

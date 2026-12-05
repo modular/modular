@@ -19,6 +19,7 @@
 #include <future>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "llvm/ADT/ScopeExit.h"
@@ -948,6 +949,139 @@ TEST_F(DriverPluginContextTest, HostReachableAgreesWithHostAddress) {
     auto freeDevice =
         llvm::scope_exit([&] { memory_free_sync(context, device); });
     check(device, std::nullopt);
+  }
+}
+
+// Code loading. Every plugin loads code, so its conformance run names a kernel
+// the plugin loads; see `TestKernel`.
+struct DriverPluginBundleTest : DriverPluginContextTest {
+  void SetUp() override {
+    DriverPluginContextTest::SetUp();
+    if (this->HasFatalFailure() || this->IsSkipped())
+      return;
+    std::string error;
+    kernel = TestKernel::get(error);
+    ASSERT_NE(kernel, nullptr) << error;
+  }
+
+  M_driver_status_t loadBundle(M_driver_context_t context,
+                               M_driver_runtime_bundle_t *bundle) {
+    M_driver_static_bundle staticBundle = kernel->staticBundle();
+    M_driver_bundle_compilation_options opts{"", 0, -1};
+    return bundle_load(context, &staticBundle, &opts, bundle);
+  }
+
+  M_driver_status_t loadFunction(M_driver_context_t context,
+                                 M_driver_runtime_bundle_t bundle,
+                                 M_driver_function_t *function) {
+    return function_load(context, bundle, kernel->function.c_str(),
+                         kernel->function.size(), function);
+  }
+
+  const TestKernel *kernel = nullptr;
+};
+
+TEST_F(DriverPluginBundleTest, BundleLoadUnload) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    ASSERT_NE(bundle, nullptr);
+    EXPECT_SUCCESS(bundle_unload(context, bundle));
+  }
+}
+
+TEST_F(DriverPluginBundleTest, FunctionLoadUnload) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    auto unloadBundle = llvm::scope_exit(
+        [&] { EXPECT_SUCCESS(bundle_unload(context, bundle)); });
+    M_driver_function_t function = nullptr;
+    ASSERT_SUCCESS(loadFunction(context, bundle, &function));
+    ASSERT_NE(function, nullptr);
+    EXPECT_SUCCESS(function_unload(context, function));
+  }
+}
+
+// Two loads of one bundle are independent: either copy unloads first, and the
+// other keeps loading functions.
+TEST_F(DriverPluginBundleTest, BundleLoadedTwiceUnloadsInEitherOrder) {
+  for (M_driver_context_t context : contexts) {
+    for (bool firstLoadedGoesFirst : {true, false}) {
+      M_driver_runtime_bundle_t bundles[2] = {nullptr, nullptr};
+      M_driver_function_t functions[2] = {nullptr, nullptr};
+      auto unloadRest = llvm::scope_exit([&] {
+        for (int i = 0; i < 2; i++) {
+          if (functions[i] != nullptr)
+            EXPECT_SUCCESS(function_unload(context, functions[i]));
+          if (bundles[i] != nullptr)
+            EXPECT_SUCCESS(bundle_unload(context, bundles[i]));
+        }
+      });
+      for (int i = 0; i < 2; i++) {
+        ASSERT_SUCCESS(loadBundle(context, &bundles[i]));
+        ASSERT_SUCCESS(loadFunction(context, bundles[i], &functions[i]));
+      }
+      EXPECT_NE(bundles[0], bundles[1]);
+      EXPECT_NE(functions[0], functions[1]);
+
+      int gone = firstLoadedGoesFirst ? 0 : 1;
+      int kept = 1 - gone;
+      EXPECT_SUCCESS(
+          function_unload(context, std::exchange(functions[gone], nullptr)));
+      EXPECT_SUCCESS(
+          bundle_unload(context, std::exchange(bundles[gone], nullptr)));
+      M_driver_function_t reloaded = nullptr;
+      EXPECT_SUCCESS(loadFunction(context, bundles[kept], &reloaded));
+      if (reloaded != nullptr)
+        EXPECT_SUCCESS(function_unload(context, reloaded));
+    }
+  }
+}
+
+TEST_F(DriverPluginBundleTest, FunctionLoadMissingName) {
+  const std::string missing = "modular_conformance_missing_function";
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    M_driver_function_t function = nullptr;
+    EXPECT_NE(function_load(context, bundle, missing.c_str(), missing.size(),
+                            &function),
+              M_DRIVER_STATUS_SUCCESS);
+    EXPECT_EQ(function, nullptr);
+    if (function != nullptr)
+      EXPECT_SUCCESS(function_unload(context, function));
+    EXPECT_SUCCESS(bundle_unload(context, bundle));
+  }
+}
+
+TEST_F(DriverPluginBundleTest, BundleNullArgs) {
+  M_driver_bundle_compilation_options opts{"", 0, -1};
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    EXPECT_EQ(bundle_load(context, nullptr, &opts, &bundle),
+              M_DRIVER_STATUS_BAD_BUNDLE);
+    EXPECT_EQ(bundle, nullptr);
+    M_driver_static_bundle staticBundle = kernel->staticBundle();
+    EXPECT_EQ(bundle_load(context, &staticBundle, &opts, nullptr),
+              M_DRIVER_STATUS_INVALID_ARG);
+    EXPECT_EQ(bundle_unload(context, nullptr), M_DRIVER_STATUS_BAD_BUNDLE);
+  }
+}
+
+TEST_F(DriverPluginBundleTest, FunctionNullArgs) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_function_t function = nullptr;
+    EXPECT_EQ(function_load(context, nullptr, kernel->function.c_str(),
+                            kernel->function.size(), &function),
+              M_DRIVER_STATUS_BAD_BUNDLE);
+    EXPECT_EQ(function, nullptr);
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    EXPECT_EQ(loadFunction(context, bundle, nullptr),
+              M_DRIVER_STATUS_INVALID_ARG);
+    EXPECT_EQ(function_unload(context, nullptr), M_DRIVER_STATUS_BAD_FUNCTION);
+    EXPECT_SUCCESS(bundle_unload(context, bundle));
   }
 }
 

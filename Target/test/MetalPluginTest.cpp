@@ -45,28 +45,6 @@ M_driver_slice M_driver_slice_from(std::string &s) {
   return M_driver_slice{s.data(), s.size()};
 }
 
-static std::string vecAddMsl = R"MSL(
-#include <metal_stdlib>
-using namespace metal;
-
-struct FloatBufPtr      { device float*       ptr; };
-struct ConstFloatBufPtr { device const float* ptr; };
-
-kernel void vec_add_msl(
-    device FloatBufPtr&       out_ref [[buffer(0)]],
-    device ConstFloatBufPtr&  in0_ref [[buffer(1)]],
-    device ConstFloatBufPtr&  in1_ref [[buffer(2)]],
-    constant uint&            length  [[buffer(3)]],
-    uint tid [[thread_position_in_grid]])
-{
-    device float*       output = out_ref.ptr;
-    device const float* input0 = in0_ref.ptr;
-    device const float* input1 = in1_ref.ptr;
-    if (tid < length)
-        output[tid] = input0[tid] + input1[tid];
-}
-)MSL";
-
 // Duration-controlled marker store. The loop-carried fma chain cannot be
 // strength-reduced away, so `iters` really controls wall time; each thread
 // then stores `marker`, which the host observes through the UMA pointer.
@@ -153,24 +131,6 @@ TEST_F(DriverPluginQueueTest, ReportsNativeHandle) {
     ASSERT_SUCCESS(
         queue_property(queue, M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE, &handle));
     EXPECT_NE(handle, 0u);
-  }
-}
-
-TEST_F(DriverPluginContextTest, FunctionLoad) {
-  for (M_driver_context_t context : contexts) {
-    M_driver_runtime_bundle_t library;
-    std::string fileType("msl");
-    M_driver_static_bundle staticBundle{.mapped_data =
-                                            M_driver_slice_from(vecAddMsl),
-                                        .file_type = fileType.c_str(),
-                                        .file_type_len = fileType.size()};
-    M_driver_bundle_compilation_options opts{"", 0, -1};
-    ASSERT_SUCCESS(bundle_load(context, &staticBundle, &opts, &library));
-    std::string funcName("vec_add_msl");
-    M_driver_function_t function;
-    ASSERT_SUCCESS(function_load(context, library, funcName.c_str(),
-                                 funcName.size(), &function));
-    ASSERT_SUCCESS(function_unload(context, function));
   }
 }
 
@@ -343,26 +303,17 @@ struct DriverMetalPluginFunctionTest : DriverPluginQueueTest {
       return;
 
     for (size_t i = 0; i < contexts.size(); i++) {
-      M_driver_context_t context = contexts[i];
-      M_driver_runtime_bundle_t library;
-      std::string fileType("msl");
-      M_driver_static_bundle staticBundle{.mapped_data =
-                                              M_driver_slice_from(vecAddMsl),
-                                          .file_type = fileType.c_str(),
-                                          .file_type_len = fileType.size()};
-      M_driver_bundle_compilation_options opts{"", 0, -1};
-      ASSERT_SUCCESS(bundle_load(context, &staticBundle, &opts, &library));
+      M_driver_runtime_bundle_t library = nullptr;
+      M_driver_function_t function = nullptr;
+      ASSERT_NO_FATAL_FAILURE(loadTestKernel(contexts[i], &library, &function));
       libraries.push_back(library);
-      std::string funcName("vec_add_msl");
-      M_driver_function_t function;
-      ASSERT_SUCCESS(function_load(context, library, funcName.c_str(),
-                                   funcName.size(), &function));
       functions.push_back(function);
     }
   }
 
   void TearDown() override {
-    for (size_t i = 0; i < contexts.size(); i++) {
+    // `SetUp` may have stopped before loading into every context.
+    for (size_t i = 0; i < functions.size(); i++) {
       M_driver_context_t context = contexts[i];
       M_driver_function_t function = functions[i];
       M_driver_runtime_bundle_t library = libraries[i];
