@@ -14,7 +14,6 @@
 
 from max.gpu.host import DeviceContext
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 
 from std.testing import assert_equal
 
@@ -113,13 +112,9 @@ def test_sparse_selection_rows_resolve_value_rows(ctx: DeviceContext) raises:
     comptime NUM_BATCHES = 2
     comptime INVALID_BLOCK = 512
 
-    var h_row_off = unsafe_alloc[UInt32](NUM_BATCHES + 1)
-    h_row_off[0] = 0
-    h_row_off[1] = 2
-    h_row_off[2] = 3
+    var h_row_off: List[UInt32] = [0, 2, 3]
 
-    var h_lut = unsafe_alloc[UInt32](NUM_BATCHES * LUT_COLS)
-    var blocks: List[UInt32] = [
+    var h_lut: List[UInt32] = [
         10,
         5,
         INVALID_BLOCK,
@@ -129,14 +124,9 @@ def test_sparse_selection_rows_resolve_value_rows(ctx: DeviceContext) raises:
         INVALID_BLOCK,
         INVALID_BLOCK,
     ]
-    for i in range(NUM_BATCHES * LUT_COLS):
-        h_lut[i] = blocks[i]
 
     # Rows 0 and 1 belong to batch entry 0, row 2 to entry 1.
-    var positions: List[Int32] = [0, 129, -1, 256, 200, 5]
-    var h_pos = unsafe_alloc[Int32](ROWS * TOP_K)
-    for i in range(ROWS * TOP_K):
-        h_pos[i] = positions[i]
+    var h_pos: List[Int32] = [0, 129, -1, 256, 200, 5]
 
     var expected: List[Int32] = [
         10 * PAGE_SIZE + 0,
@@ -146,7 +136,7 @@ def test_sparse_selection_rows_resolve_value_rows(ctx: DeviceContext) raises:
         20 * PAGE_SIZE + 72,
         3 * PAGE_SIZE + 5,
     ]
-    var h_out = unsafe_alloc[Int32](ROWS * TOP_K)
+    var h_out = List(length=ROWS * TOP_K, fill=Int32(0))
 
     var d_pos = ctx.enqueue_create_buffer[.int32](ROWS * TOP_K)
     var d_row_off = ctx.enqueue_create_buffer[.uint32](NUM_BATCHES + 1)
@@ -183,10 +173,10 @@ def test_sparse_selection_rows_resolve_value_rows(ctx: DeviceContext) raises:
     for i in range(ROWS * TOP_K):
         assert_equal(Int(h_out[i]), Int(expected[i]), "selection row mismatch")
 
-    h_row_off.unsafe_free()
-    h_lut.unsafe_free()
-    h_pos.unsafe_free()
-    h_out.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = h_row_off^
+    _ = h_lut^
+    _ = h_pos^
 
 
 def test_sparse_selection_rows_resolve_scale_rows(ctx: DeviceContext) raises:
@@ -204,15 +194,10 @@ def test_sparse_selection_rows_resolve_scale_rows(ctx: DeviceContext) raises:
     comptime INVALID_SCALE_BLOCK = 64
     comptime SCALE_ROWS_PER_BLOCK = 384
 
-    var h_row_off = unsafe_alloc[UInt32](NUM_BATCHES + 1)
-    h_row_off[0] = 0
-    h_row_off[1] = 2
-    h_row_off[2] = 3
+    var h_row_off: List[UInt32] = [0, 2, 3]
 
     # Value and scale block ids of each batch entry's logical pages.
-    var h_lut = unsafe_alloc[UInt32](NUM_BATCHES * LUT_COLS)
-    var h_scales_lut = unsafe_alloc[UInt32](NUM_BATCHES * LUT_COLS)
-    var value_blocks: List[UInt32] = [
+    var h_lut: List[UInt32] = [
         10,
         5,
         INVALID_BLOCK,
@@ -222,7 +207,7 @@ def test_sparse_selection_rows_resolve_scale_rows(ctx: DeviceContext) raises:
         INVALID_BLOCK,
         INVALID_BLOCK,
     ]
-    var scale_blocks: List[UInt32] = [
+    var h_scales_lut: List[UInt32] = [
         7,
         2,
         INVALID_SCALE_BLOCK,
@@ -232,15 +217,9 @@ def test_sparse_selection_rows_resolve_scale_rows(ctx: DeviceContext) raises:
         INVALID_SCALE_BLOCK,
         INVALID_SCALE_BLOCK,
     ]
-    for i in range(NUM_BATCHES * LUT_COLS):
-        h_lut[i] = value_blocks[i]
-        h_scales_lut[i] = scale_blocks[i]
 
     # Rows 0 and 1 belong to batch entry 0, row 2 to entry 1.
-    var positions: List[Int32] = [0, 129, -1, 256, 200, 5]
-    var h_pos = unsafe_alloc[Int32](ROWS * TOP_K)
-    for i in range(ROWS * TOP_K):
-        h_pos[i] = positions[i]
+    var h_pos: List[Int32] = [0, 129, -1, 256, 200, 5]
 
     var expected: List[Int32] = [
         10 * PAGE_SIZE + 0,
@@ -256,7 +235,7 @@ def test_sparse_selection_rows_resolve_scale_rows(ctx: DeviceContext) raises:
         9 * SCALE_ROWS_PER_BLOCK + 72,
         4 * SCALE_ROWS_PER_BLOCK + 5,
     ]
-    var h_out = unsafe_alloc[Int32](ROWS * 2 * TOP_K)
+    var h_out = List(length=ROWS * 2 * TOP_K, fill=Int32(0))
 
     var d_pos = ctx.enqueue_create_buffer[.int32](ROWS * TOP_K)
     var d_row_off = ctx.enqueue_create_buffer[.uint32](NUM_BATCHES + 1)
@@ -302,11 +281,10 @@ def test_sparse_selection_rows_resolve_scale_rows(ctx: DeviceContext) raises:
     for i in range(ROWS * 2 * TOP_K):
         assert_equal(Int(h_out[i]), Int(expected[i]), "selection row mismatch")
 
-    h_row_off.unsafe_free()
-    h_lut.unsafe_free()
-    h_scales_lut.unsafe_free()
-    h_pos.unsafe_free()
-    h_out.unsafe_free()
+    _ = h_row_off^
+    _ = h_lut^
+    _ = h_scales_lut^
+    _ = h_pos^
 
 
 def main() raises:
@@ -321,34 +299,27 @@ def main() raises:
     comptime LOG_S1 = 1
 
     # Sparse rows 0..3 → batch 0; row 4 → batch 1 (indices_stride=1 ⇒ tid i → row i).
-    var h_row_off = unsafe_alloc[UInt32](NUM_BATCHES + 1)
-    h_row_off[0] = 0
-    h_row_off[1] = 4
-    h_row_off[2] = 5
+    var h_row_off: List[UInt32] = [0, 4, 5]
 
-    var h_lut = unsafe_alloc[UInt32](LUT_ROWS * LUT_COLS)
-    h_lut[0 * LUT_COLS + 0] = 10
-    h_lut[0 * LUT_COLS + 1] = 5
-    h_lut[0 * LUT_COLS + 2] = INVALID_BLOCK
-    h_lut[0 * LUT_COLS + 3] = INVALID_BLOCK
-    h_lut[1 * LUT_COLS + 0] = 3
-    h_lut[1 * LUT_COLS + 1] = 20
-    h_lut[1 * LUT_COLS + 2] = INVALID_BLOCK
-    h_lut[1 * LUT_COLS + 3] = INVALID_BLOCK
+    var h_lut: List[UInt32] = [
+        10,
+        5,
+        INVALID_BLOCK,
+        INVALID_BLOCK,
+        3,
+        20,
+        INVALID_BLOCK,
+        INVALID_BLOCK,
+    ]
 
-    var h_log = unsafe_alloc[Int32](NUM_IDX)
-    h_log[0] = 0
-    h_log[1] = 129
-    h_log[2] = -1
-    h_log[3] = 256
-    h_log[4] = 200
+    var h_log: List[Int32] = [0, 129, -1, 256, 200]
 
-    var h_expected = unsafe_alloc[Int32](NUM_IDX)
+    var h_expected = List(length=NUM_IDX, fill=Int32(0))
     _reference_row_offsets_remap(
-        h_log,
-        h_row_off,
-        h_lut,
-        h_expected,
+        h_log.unsafe_ptr(),
+        h_row_off.unsafe_ptr(),
+        h_lut.unsafe_ptr(),
+        h_expected.unsafe_ptr(),
         NUM_IDX,
         LUT_COLS,
         LUT_ROWS,
@@ -366,7 +337,7 @@ def main() raises:
     assert_equal(Int(h_expected[3]), -1)
     assert_equal(Int(h_expected[4]), 20 * PAGE_SIZE + 72)
 
-    var h_out = unsafe_alloc[Int32](NUM_IDX)
+    var h_out = List(length=NUM_IDX, fill=Int32(0))
 
     with DeviceContext() as ctx:
         var d_log = ctx.enqueue_create_buffer[.int32](NUM_IDX)
@@ -414,8 +385,6 @@ def main() raises:
     for i in range(NUM_IDX):
         assert_equal(Int(h_out[i]), Int(h_expected[i]), "gpu remap mismatch")
 
-    h_row_off.unsafe_free()
-    h_log.unsafe_free()
-    h_lut.unsafe_free()
-    h_expected.unsafe_free()
-    h_out.unsafe_free()
+    _ = h_row_off^
+    _ = h_log^
+    _ = h_lut^

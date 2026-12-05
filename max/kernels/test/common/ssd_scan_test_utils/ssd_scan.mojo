@@ -194,8 +194,8 @@ def run_ssd_gpu[
     his_h: ImmPointer[Scalar[.bool], _],
     us_h: ImmPointer[Scalar[.bool], _],
     slot_h: ImmPointer[UInt32, _],
-    y_out: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    pool: MutPointer[Scalar[state_dtype], MutUntrackedOrigin],
+    y_out: MutPointer[Scalar[dtype], _],
+    pool: MutPointer[Scalar[state_dtype], _],
     num_draft_tokens: Int = 0,
 ) raises:
     """Runs a GPU scan, optionally checking a paired implementation first.

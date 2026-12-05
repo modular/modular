@@ -24,7 +24,6 @@ from layout import (
 )
 from layout.tensor_engine import TensorEngine
 from std.memory import alloc, bitcast
-from std.memory.alloc import unsafe_alloc
 from std.random import rand
 from nn.activations import silu
 from state_space.row_rule import commit_len, is_prefill_row
@@ -957,23 +956,24 @@ def test_nvidia_f32_silu_bit_exact() raises:
     f32 `exp` overflows near 88.72, so -89 is past that threshold.
     """
     comptime n = 16
-    var vals_h = unsafe_alloc[Scalar[.float32]](n)
-    vals_h.unsafe_store(0, Scalar[.float32](-80))
-    vals_h.unsafe_store(1, Scalar[.float32](-40))
-    vals_h.unsafe_store(2, Scalar[.float32](0))
-    vals_h.unsafe_store(3, Scalar[.float32](80))
-    vals_h.unsafe_store(4, Scalar[.float32](79.5))
-    vals_h.unsafe_store(5, Scalar[.float32](-79.5))
-    vals_h.unsafe_store(6, Scalar[.float32](1))
-    vals_h.unsafe_store(7, Scalar[.float32](-1))
-    vals_h.unsafe_store(8, Scalar[.float32](-88))
-    vals_h.unsafe_store(9, Scalar[.float32](-89))
-    vals_h.unsafe_store(10, Scalar[.float32](-100))
-    vals_h.unsafe_store(11, Scalar[.float32](50))
-    vals_h.unsafe_store(12, bitcast[.float32](UInt32(0x7FC00000)))
-    vals_h.unsafe_store(13, bitcast[.float32](UInt32(0x7F800000)))
-    vals_h.unsafe_store(14, bitcast[.float32](UInt32(0xFF800000)))
-    vals_h.unsafe_store(15, Scalar[.float32](-1e20))
+    var vals_h: List[Float32] = [
+        -80.0,
+        -40.0,
+        0.0,
+        80.0,
+        79.5,
+        -79.5,
+        1.0,
+        -1.0,
+        -88.0,
+        -89.0,
+        -100.0,
+        50.0,
+        bitcast[.float32](UInt32(0x7FC00000)),
+        bitcast[.float32](UInt32(0x7F800000)),
+        bitcast[.float32](UInt32(0xFF800000)),
+        -1e20,
+    ]
 
     with DeviceContext() as ctx:
         var vals_d = ctx.enqueue_create_buffer[.float32](n)
@@ -991,16 +991,16 @@ def test_nvidia_f32_silu_bit_exact() raises:
                 vals_tt.Engine,
             ]
         ](vals_tt, got_tt, ref_tt, grid_dim=4, block_dim=1)
-        var got_h = unsafe_alloc[Scalar[.float32]](n)
-        var ref_h = unsafe_alloc[Scalar[.float32]](n)
+        var got_h = List(length=n, fill=Scalar[.float32](0))
+        var ref_h = List(length=n, fill=Scalar[.float32](0))
         ctx.enqueue_copy(got_h, got_d)
         ctx.enqueue_copy(ref_h, ref_d)
         ctx.synchronize()
 
         for i in range(n):
-            var v = vals_h.unsafe_load(i)
-            var got = got_h.unsafe_load(i)
-            var exact = ref_h.unsafe_load(i)
+            var v = vals_h[i]
+            var got = got_h[i]
+            var exact = ref_h[i]
             if isnan(v):
                 assert_true(isnan(got) and isnan(exact))
             elif isinf(v) and v > 0:
@@ -1017,9 +1017,6 @@ def test_nvidia_f32_silu_bit_exact() raises:
             else:
                 assert_true(not isnan(got) and not isinf(got))
                 assert_true(not isnan(exact) and not isinf(exact))
-        got_h.unsafe_free()
-        ref_h.unsafe_free()
-    vals_h.unsafe_free()
 
 
 def run_varlen_causal_conv1d_fwd_gpu_row_rule[

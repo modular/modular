@@ -30,7 +30,6 @@ packed kernel must match the other kernel's.
 
 from std.math import ceildiv, exp2, sqrt
 from std.math.constants import log2e
-from std.memory.alloc import unsafe_alloc
 from std.utils.numerics import min_or_neg_inf
 
 from max.gpu import *
@@ -160,9 +159,7 @@ def run_cell(cell: Cell, ctx: DeviceContext, seed: Int) raises -> Bool:
         num_heads=KV_NUM_HEADS, head_size=QK_DEPTH, is_mla=True
     )
     var block_elems = total_pages * PAGE_SIZE * QK_DEPTH
-    var lut_host = unsafe_alloc[UInt32](batch * max_pages)
-    for i in range(batch * max_pages):
-        lut_host[i] = UInt32(0)
+    var lut_host = List(length=batch * max_pages, fill=UInt32(0))
     for b in range(batch):
         var kv_len = cell.ctxs[b] + cell.lens[b]
         var np = ceildiv(kv_len, PAGE_SIZE)
@@ -174,7 +171,7 @@ def run_cell(cell: Cell, ctx: DeviceContext, seed: Int) raises -> Bool:
                 page_start[b] + (p * mult + 1) % np
             )
 
-    var blocks_host = unsafe_alloc[Scalar[.bfloat16]](block_elems)
+    var blocks_host = List(length=block_elems, fill=Scalar[.bfloat16](0))
     for b in range(batch):
         var kv_len = cell.ctxs[b] + cell.lens[b]
         for t in range(kv_len):
@@ -187,16 +184,20 @@ def run_cell(cell: Cell, ctx: DeviceContext, seed: Int) raises -> Bool:
                 ]()
 
     var q_elems = total_q * HEADS * QK_DEPTH
-    var q_host = unsafe_alloc[Scalar[.bfloat16]](q_elems)
-    for i in range(q_elems):
-        q_host[i] = hashed(seed, 1, i, 1.5).cast[.bfloat16]()
+    var q_host = List(
+        length=q_elems,
+        fill_with=lambda (i: Int) -> Scalar[.bfloat16]: hashed(
+            seed, 1, i, 1.5
+        ).cast[.bfloat16](),
+    )
 
-    var sink_host = unsafe_alloc[Float32](HEADS)
-    for h in range(HEADS):
-        sink_host[h] = hashed(seed, 3, h, 1.5)
+    var sink_host = List(
+        length=HEADS,
+        fill_with=lambda (h: Int) -> Float32: hashed(seed, 3, h, 1.5),
+    )
 
     var total_idx = total_q * WINDOW
-    var idx_host = unsafe_alloc[UInt32](total_idx)
+    var idx_host = List(length=total_idx, fill=UInt32(0))
     for b in range(batch):
         for s in range(cell.lens[b]):
             var row = q_start[b] + s
@@ -210,11 +211,8 @@ def run_cell(cell: Cell, ctx: DeviceContext, seed: Int) raises -> Bool:
                     idx_host[row * WINDOW + i] = UInt32(
                         block * PAGE_SIZE + p % PAGE_SIZE
                     )
-    var topk_len_host = unsafe_alloc[UInt32](total_q)
-    for i in range(total_q):
-        topk_len_host[i] = UInt32(WINDOW)
-    var offsets_host = unsafe_alloc[UInt32](batch + 1)
-    offsets_host[0] = UInt32(0)
+    var topk_len_host = List(length=total_q, fill=UInt32(WINDOW))
+    var offsets_host = List(length=batch + 1, fill=UInt32(0))
     for b in range(batch):
         offsets_host[b + 1] = UInt32(q_start[b] + cell.lens[b])
 
@@ -234,7 +232,7 @@ def run_cell(cell: Cell, ctx: DeviceContext, seed: Int) raises -> Bool:
     ctx.enqueue_copy(lut_d, lut_host)
     ctx.enqueue_copy(sink_d, sink_host)
     ctx.enqueue_copy(offsets_d, offsets_host)
-    var cl_host = unsafe_alloc[UInt32](batch)
+    var cl_host = List(length=batch, fill=UInt32(0))
     for b in range(batch):
         # The cache length before the step, as the graph passes it: the
         # packed kernel reads a token's position from it.
@@ -400,13 +398,13 @@ def run_cell(cell: Cell, ctx: DeviceContext, seed: Int) raises -> Bool:
                     ref_vals.append(acc / li)
 
     var out_len = total_q * HEADS * V_DEPTH
-    var out_host = unsafe_alloc[Scalar[.bfloat16]](out_len)
-    var incumbent_host = unsafe_alloc[Scalar[.bfloat16]](out_len)
+    var out_host = List(length=out_len, fill=Scalar[.bfloat16](0))
+    var incumbent_host = List(length=out_len, fill=Scalar[.bfloat16](0))
 
     # The outputs are small (a mean over hundreds of keys), so a lone dropped
     # or extra key moves a row by a few percent while staying under `ATOL`:
     # every sampled row is also gated on its relative L2 error.
-    def compare(arm_name: StringLiteral) raises {imm} -> Bool:
+    def compare(arm_name: StringLiteral) raises {mut out_host, imm} -> Bool:
         ctx.enqueue_copy(out_host, out_d)
         ctx.synchronize()
         var max_err = Float64(0)
@@ -508,16 +506,11 @@ def run_cell(cell: Cell, ctx: DeviceContext, seed: Int) raises -> Bool:
     )
     all_ok = vs_ok and all_ok
 
-    blocks_host.unsafe_free()
-    q_host.unsafe_free()
-    out_host.unsafe_free()
-    incumbent_host.unsafe_free()
-    idx_host.unsafe_free()
-    lut_host.unsafe_free()
-    topk_len_host.unsafe_free()
-    sink_host.unsafe_free()
-    offsets_host.unsafe_free()
-    cl_host.unsafe_free()
+    # Keep these buffers alive until the async work above completes.
+    _ = idx_host^
+    _ = topk_len_host^
+    _ = offsets_host^
+    _ = cl_host^
     _ = blocks_d^
     _ = q_d^
     _ = out_d^

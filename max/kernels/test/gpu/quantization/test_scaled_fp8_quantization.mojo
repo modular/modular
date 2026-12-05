@@ -25,7 +25,6 @@ from linalg.fp8_quantization import (
     quantize_static_scaled_fp8,
     quantize_tensor_dynamic_scaled_fp8,
 )
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal, assert_true
 
 from std.utils.numerics import (
@@ -44,8 +43,8 @@ def test_static_scaled_fp8_quant[
     var shape = row_major(Int64(m), Int64(n))
     var total_size = m * n
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](total_size)
-    var out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
+    var in_host_ptr = List(length=total_size, fill=Scalar[in_dtype](0))
+    var out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
 
     var in_host = TileTensor(in_host_ptr, shape)
     var out_host = TileTensor(out_host_ptr, shape)
@@ -54,7 +53,6 @@ def test_static_scaled_fp8_quant[
     var out_device = ctx.enqueue_create_buffer[out_dtype](total_size)
 
     random(in_host)
-    _ = out_host.fill(0)
 
     ctx.enqueue_copy(in_device, in_host_ptr)
     ctx.enqueue_copy(out_device, out_host_ptr)
@@ -86,9 +84,6 @@ def test_static_scaled_fp8_quant[
                 out_host[i, j][0].cast[.float64](),
             )
 
-    in_host_ptr.unsafe_free()
-    out_host_ptr.unsafe_free()
-
 
 def test_dynamic_scaled_fp8_quant[
     out_dtype: DType,
@@ -107,9 +102,9 @@ def test_dynamic_scaled_fp8_quant[
     var total_size = Int(m) * Int(n)
     var scales_size = num_groups * Int(m)
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](total_size)
-    var out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
+    var in_host_ptr = List(length=total_size, fill=Scalar[in_dtype](0))
+    var out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var scales_host_ptr = List(length=scales_size, fill=Scalar[scales_dtype](0))
 
     var in_host = TileTensor(in_host_ptr, shape)
     var out_host = TileTensor(out_host_ptr, shape)
@@ -195,10 +190,6 @@ def test_dynamic_scaled_fp8_quant[
                 msg="At [" + String(i) + ", " + String(j) + "]",
             )
 
-    in_host_ptr.unsafe_free()
-    out_host_ptr.unsafe_free()
-    scales_host_ptr.unsafe_free()
-
 
 def test_dynamic_fp8_quant[
     out_dtype: DType,
@@ -216,9 +207,9 @@ def test_dynamic_fp8_quant[
     var total_size = Int(m) * Int(n)
     var scales_size = (Int(n) // group_size) * Int(m)
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](total_size)
-    var out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
+    var in_host_ptr = List(length=total_size, fill=Scalar[in_dtype](0))
+    var out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var scales_host_ptr = List(length=scales_size, fill=Scalar[scales_dtype](0))
 
     var in_host = TileTensor(in_host_ptr, shape)
     var out_host = TileTensor(out_host_ptr, shape)
@@ -305,10 +296,6 @@ def test_dynamic_fp8_quant[
                     + "]",
                 )
 
-    in_host_ptr.unsafe_free()
-    out_host_ptr.unsafe_free()
-    scales_host_ptr.unsafe_free()
-
 
 def test_dynamic_fp8_quant_amax_floor[
     out_dtype: DType,
@@ -337,11 +324,13 @@ def test_dynamic_fp8_quant_amax_floor[
     var scales_size = (Int(n) // group_size) * Int(m)
     var num_groups = Int(n) // group_size
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](total_size)
-    var out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var base_out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
-    var base_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
+    var in_host_ptr = List(length=total_size, fill=Scalar[in_dtype](0))
+    var out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var base_out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var scales_host_ptr = List(length=scales_size, fill=Scalar[scales_dtype](0))
+    var base_scales_host_ptr = List(
+        length=scales_size, fill=Scalar[scales_dtype](0)
+    )
 
     for i in range(Int(m)):
         for g in range(num_groups):
@@ -464,12 +453,6 @@ def test_dynamic_fp8_quant_amax_floor[
                         base_out_host[i, col].cast[.float32](),
                     )
 
-    in_host_ptr.unsafe_free()
-    out_host_ptr.unsafe_free()
-    base_out_host_ptr.unsafe_free()
-    scales_host_ptr.unsafe_free()
-    base_scales_host_ptr.unsafe_free()
-
 
 def test_dynamic_fp8_quant_pow2_scales[
     in_dtype: DType,
@@ -485,11 +468,13 @@ def test_dynamic_fp8_quant_pow2_scales[
     var total_size = Int(m) * Int(n)
     var scales_size = (Int(n) // group_size) * Int(m)
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](total_size)
-    var out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var e8_out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var scales_host_ptr = unsafe_alloc[Float32](scales_size)
-    var e8_scales_host_ptr = unsafe_alloc[Scalar[.float8_e8m0fnu]](scales_size)
+    var in_host_ptr = List(length=total_size, fill=Scalar[in_dtype](0))
+    var out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var e8_out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var scales_host_ptr = List(length=scales_size, fill=Float32(0))
+    var e8_scales_host_ptr = List(
+        length=scales_size, fill=Scalar[.float8_e8m0fnu](0)
+    )
     for i in range(total_size):
         # Groups of very different magnitudes, signs mixed.
         var magnitude = Float32(1 << ((i // group_size) % 12)) * 1e-3
@@ -555,11 +540,8 @@ def test_dynamic_fp8_quant_pow2_scales[
             e8_out_host_ptr[i].cast[.float32](),
         )
 
-    in_host_ptr.unsafe_free()
-    out_host_ptr.unsafe_free()
-    e8_out_host_ptr.unsafe_free()
-    scales_host_ptr.unsafe_free()
-    e8_scales_host_ptr.unsafe_free()
+    # Keep `in_host_ptr` alive until its async copy completes.
+    _ = in_host_ptr^
 
 
 def test_batched_dynamic_fp8_quant[
@@ -579,9 +561,9 @@ def test_batched_dynamic_fp8_quant[
     var total_size = Int(bs) * Int(m) * Int(k)
     var scales_size = Int(bs) * (Int(k) // group_size) * Int(m)
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](total_size)
-    var out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
+    var in_host_ptr = List(length=total_size, fill=Scalar[in_dtype](0))
+    var out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var scales_host_ptr = List(length=scales_size, fill=Scalar[scales_dtype](0))
 
     var in_host = TileTensor(in_host_ptr, shape)
     var out_host = TileTensor(out_host_ptr, shape)
@@ -668,10 +650,6 @@ def test_batched_dynamic_fp8_quant[
                         + "]",
                     )
 
-    in_host_ptr.unsafe_free()
-    out_host_ptr.unsafe_free()
-    scales_host_ptr.unsafe_free()
-
 
 def test_dynamic_fp8_quant_row_bounded[
     out_dtype: DType,
@@ -699,25 +677,22 @@ def test_dynamic_fp8_quant_row_bounded[
     var total_size = rows * cols
     var scales_size = num_groups * rows
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](total_size)
-    var ref_out_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var ref_scales_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
-    var got_out_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var got_scales_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
-    var zero_out_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var zero_scales_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
+    var in_host_ptr = List(length=total_size, fill=Scalar[in_dtype](0))
+    var ref_out_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var ref_scales_ptr = List(length=scales_size, fill=Scalar[scales_dtype](0))
+    var got_out_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var got_scales_ptr = List(length=scales_size, fill=Scalar[scales_dtype](0))
+    # `random` never returns exactly zero across a whole group, so a zeroed
+    # buffer is a poison the unbounded launch would visibly overwrite. The
+    # negative control below asserts that before trusting the skip.
+    var zero_out_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
+    var zero_scales_ptr = List(length=scales_size, fill=Scalar[scales_dtype](0))
 
     var in_host = TileTensor(in_host_ptr, shape)
     var ref_out = TileTensor(ref_out_ptr, shape)
     var ref_scales = TileTensor(ref_scales_ptr, scales_shape)
     var got_out = TileTensor(got_out_ptr, shape)
     var got_scales = TileTensor(got_scales_ptr, scales_shape)
-
-    # `random` never returns exactly zero across a whole group, so a zeroed
-    # buffer is a poison the unbounded launch would visibly overwrite. The
-    # negative control below asserts that before trusting the skip.
-    _ = TileTensor(zero_out_ptr, shape).fill(0)
-    _ = TileTensor(zero_scales_ptr, scales_shape).fill(0)
 
     var in_device = ctx.enqueue_create_buffer[in_dtype](total_size)
     var out_device = ctx.enqueue_create_buffer[out_dtype](total_size)
@@ -727,11 +702,12 @@ def test_dynamic_fp8_quant_row_bounded[
     random(in_host, -1.0, 1.0)
     ctx.enqueue_copy(in_device, in_host_ptr)
 
-    var offsets_host_ptr = unsafe_alloc[UInt32](4)
-    offsets_host_ptr.unsafe_store(UInt32(0))
-    offsets_host_ptr.unsafe_offset(1).unsafe_store(UInt32(live_rows // 3))
-    offsets_host_ptr.unsafe_offset(2).unsafe_store(UInt32(live_rows // 2))
-    offsets_host_ptr.unsafe_offset(3).unsafe_store(UInt32(live_rows))
+    var offsets_host_ptr: List[UInt32] = [
+        UInt32(0),
+        UInt32(live_rows // 3),
+        UInt32(live_rows // 2),
+        UInt32(live_rows),
+    ]
     ctx.enqueue_copy(offsets_device, offsets_host_ptr)
 
     var in_tensor = TileTensor(in_device, shape)
@@ -828,14 +804,10 @@ def test_dynamic_fp8_quant_row_bounded[
         msg="unbounded run left the skipped rows zero, so the skip is untested",
     )
 
-    in_host_ptr.unsafe_free()
-    ref_out_ptr.unsafe_free()
-    ref_scales_ptr.unsafe_free()
-    got_out_ptr.unsafe_free()
-    got_scales_ptr.unsafe_free()
-    zero_out_ptr.unsafe_free()
-    zero_scales_ptr.unsafe_free()
-    offsets_host_ptr.unsafe_free()
+    _ = in_host_ptr^
+    _ = zero_out_ptr^
+    _ = zero_scales_ptr^
+    _ = offsets_host_ptr^
 
 
 def test_dynamic_fp8_quant_near_zero[
@@ -861,15 +833,12 @@ def test_dynamic_fp8_quant_near_zero[
     var total_size = Int(m) * Int(n)
     var scales_size = (Int(n) // group_size) * Int(m)
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](total_size)
-    var out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
+    var in_host_ptr = List(length=total_size, fill=Scalar[in_dtype](1e-38))
+    var out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
 
     # Fill the whole input with a near-zero magnitude (~1e-38) and a zero lane
     # at the start of each group — so every group's max-abs is a tiny denormal
     # and each group has an exactly-zero element (the 0*Inf lane).
-    for i in range(total_size):
-        in_host_ptr[i] = Scalar[in_dtype](1e-38)
     for i in range(Int(m)):
         for g in range(Int(n) // group_size):
             in_host_ptr[i * Int(n) + g * group_size] = Scalar[in_dtype](0)
@@ -923,9 +892,7 @@ def test_dynamic_fp8_quant_near_zero[
     assert_equal(n_nonfinite, 0)
     assert_equal(n_nonzero, 0)
 
-    in_host_ptr.unsafe_free()
-    out_host_ptr.unsafe_free()
-    scales_host_ptr.unsafe_free()
+    _ = in_host_ptr^
 
 
 def test_dynamic_tensor_fp8_quant_near_zero[
@@ -951,15 +918,12 @@ def test_dynamic_tensor_fp8_quant_near_zero[
     var total_size = Int(m) * Int(n)
     var scales_size = (Int(n) // group_size) * Int(m)
 
-    var in_host_ptr = unsafe_alloc[Scalar[in_dtype]](total_size)
-    var out_host_ptr = unsafe_alloc[Scalar[out_dtype]](total_size)
-    var scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_size)
+    var in_host_ptr = List(length=total_size, fill=Scalar[in_dtype](1e-38))
+    var out_host_ptr = List(length=total_size, fill=Scalar[out_dtype](0))
 
     # Every group's max-abs is a tiny f32 denormal (~1e-38) with an exactly-zero
     # lane at each group start (the 0*Inf lane). With num_rows > 1 the per-tensor
     # path reduces all group maxes to one tensor-wide denormal scale.
-    for i in range(total_size):
-        in_host_ptr[i] = Scalar[in_dtype](1e-38)
     for i in range(Int(m)):
         for g in range(Int(n) // group_size):
             in_host_ptr[i * Int(n) + g * group_size] = Scalar[in_dtype](0)
@@ -1013,9 +977,7 @@ def test_dynamic_tensor_fp8_quant_near_zero[
     assert_equal(n_nonfinite, 0)
     assert_equal(n_nonzero, 0)
 
-    in_host_ptr.unsafe_free()
-    out_host_ptr.unsafe_free()
-    scales_host_ptr.unsafe_free()
+    _ = in_host_ptr^
 
 
 def main() raises:

@@ -59,7 +59,6 @@ sentinel LUT column.
 
 from std.math import align_up, ceildiv
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, seed
 from std.sys import get_defined_int
 from std.testing import assert_almost_equal
@@ -126,15 +125,15 @@ def test_gather_zeros_out_of_range_rows(ctx: DeviceContext) raises:
     var block_elems = paged_block_elems(total_pages, PAGE_SIZE, CACHE_DEPTH)
     var lut_size = batch_size * max_pages_per_batch
 
-    var blocks_host = unsafe_alloc[Scalar[.bfloat16]](block_elems)
-    var cache_lengths_host = unsafe_alloc[UInt32](batch_size)
-    var lookup_table_host = unsafe_alloc[UInt32](lut_size)
+    var blocks_host = List(length=block_elems, fill=Scalar[.bfloat16](0))
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(cache_length))
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
 
     # Real pages [0, num_pages): random content + zero-filled page-alignment
     # tail, exactly as the sibling plan+gather test uses. This helper only
     # touches those pages; the extra null page past them is filled next.
     fill_paged_blocks_uniform[.bfloat16](
-        blocks_host, batch_size, num_keys, PAGE_SIZE
+        blocks_host.unsafe_ptr(), batch_size, num_keys, PAGE_SIZE
     )
     var pstride = page_stride(PAGE_SIZE, CACHE_DEPTH)
     var tstride = token_stride(CACHE_DEPTH)
@@ -142,11 +141,14 @@ def test_gather_zeros_out_of_range_rows(ctx: DeviceContext) raises:
     for z in range(PAGE_SIZE * tstride):
         blocks_host[null_base + z] = NULL_PAGE_VALUE
 
-    cache_lengths_host[0] = UInt32(cache_length)
     # Every spare LUT column is repointed at the null page instead of the
     # helper's usual zero.
     fill_uniform_lookup_table(
-        lookup_table_host, batch_size, num_keys, PAGE_SIZE, max_pages_per_batch
+        lookup_table_host.unsafe_ptr(),
+        batch_size,
+        num_keys,
+        PAGE_SIZE,
+        max_pages_per_batch,
     )
     for p in range(num_pages, max_pages_per_batch):
         lookup_table_host[p] = UInt32(null_page)
@@ -209,9 +211,7 @@ def test_gather_zeros_out_of_range_rows(ctx: DeviceContext) raises:
     # Step 2: plan. Gives the real total (`buffer_row_offsets`'s last
     # entry / `buffer_lengths[0]`) that the guard must key on.
     # ------------------------------------------------------------------
-    var input_row_offsets_host = unsafe_alloc[UInt32](batch_size + 1)
-    input_row_offsets_host[0] = UInt32(0)
-    input_row_offsets_host[1] = UInt32(seq_len)
+    var input_row_offsets_host: List[UInt32] = [UInt32(0), UInt32(seq_len)]
     var input_row_offsets_device = ctx.enqueue_create_buffer[.uint32](
         batch_size + 1
     )
@@ -256,7 +256,7 @@ def test_gather_zeros_out_of_range_rows(ctx: DeviceContext) raises:
     )
     ctx.synchronize()
 
-    var buffer_lengths_host = unsafe_alloc[Int32](MAX_CHUNKS)
+    var buffer_lengths_host = List(length=MAX_CHUNKS, fill=Int32(0))
     ctx.enqueue_copy(buffer_lengths_host, buffer_lengths_device)
     ctx.synchronize()
 
@@ -288,8 +288,10 @@ def test_gather_zeros_out_of_range_rows(ctx: DeviceContext) raises:
     var buffer_row_offsets_1d_tt = buffer_row_offsets_tt[0, :]
     var cache_offsets_1d_tt = cache_offsets_tt[0, :]
 
-    var weight_host = unsafe_alloc[Scalar[.bfloat16]](OUT_DIM * LATENT_DIM)
-    randn[.bfloat16](weight_host, OUT_DIM * LATENT_DIM)
+    var weight_host = List(
+        length=OUT_DIM * LATENT_DIM, fill=Scalar[.bfloat16](0)
+    )
+    randn(weight_host)
     var weight_device = ctx.enqueue_create_buffer[.bfloat16](
         OUT_DIM * LATENT_DIM
     )
@@ -303,11 +305,10 @@ def test_gather_zeros_out_of_range_rows(ctx: DeviceContext) raises:
     )
     # Sentinel distinct from zero and the null page's value: proves the
     # zero asserted below came from an active write, not luck.
-    var sentinel_host = unsafe_alloc[Scalar[.bfloat16]](
-        inflated_length * LATENT_DIM
+    var sentinel_host = List(
+        length=inflated_length * LATENT_DIM,
+        fill=Scalar[.bfloat16](PRE_FILL_SENTINEL),
     )
-    for i in range(inflated_length * LATENT_DIM):
-        sentinel_host[i] = PRE_FILL_SENTINEL
     ctx.enqueue_copy(k_latent_device, sentinel_host)
     ctx.synchronize()
 
@@ -335,8 +336,8 @@ def test_gather_zeros_out_of_range_rows(ctx: DeviceContext) raises:
     )
     ctx.synchronize()
 
-    var k_latent_host = unsafe_alloc[Scalar[.bfloat16]](
-        inflated_length * LATENT_DIM
+    var k_latent_host = List(
+        length=inflated_length * LATENT_DIM, fill=Scalar[.bfloat16](0)
     )
     ctx.enqueue_copy(k_latent_host, k_latent_device)
     ctx.synchronize()
@@ -379,14 +380,12 @@ def test_gather_zeros_out_of_range_rows(ctx: DeviceContext) raises:
 
     print("  RESULT: PASS")
 
-    blocks_host.unsafe_free()
-    cache_lengths_host.unsafe_free()
-    lookup_table_host.unsafe_free()
-    input_row_offsets_host.unsafe_free()
-    buffer_lengths_host.unsafe_free()
-    weight_host.unsafe_free()
-    sentinel_host.unsafe_free()
-    k_latent_host.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = cache_lengths_host^
+    _ = lookup_table_host^
+    _ = input_row_offsets_host^
+    _ = weight_host^
+    _ = sentinel_host^
 
     _ = blocks_device
     _ = cache_lengths_device
