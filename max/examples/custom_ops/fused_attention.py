@@ -75,12 +75,26 @@ def main() -> None:
     model = session.init(compiled)
 
     np.random.seed(123)
-    Q = Buffer.from_numpy(np.random.randn(N, D).astype("f")).to(device)
-    K = Buffer.from_numpy(np.random.randn(N, D).astype("f")).to(device)
-    V = Buffer.from_numpy(np.random.randn(N, D).astype("f")).to(device)
+    query = np.random.randn(N, D).astype("f")
+    key = np.random.randn(N, D).astype("f")
+    value = np.random.randn(N, D).astype("f")
+    Q = Buffer.from_numpy(query).to(device)
+    K = Buffer.from_numpy(key).to(device)
+    V = Buffer.from_numpy(value).to(device)
 
     output = model.execute(Q, K, V)
-    print(output)
+    result = output[0].to(CPU()).to_numpy()
+
+    # Check the result against attention computed in NumPy.
+    scores = query @ key.T
+    weights = np.exp(scores - scores.max(axis=1, keepdims=True))
+    weights /= weights.sum(axis=1, keepdims=True)
+    expected = weights @ value
+    # The GPU kernel multiplies float32 on tensor cores, which round the
+    # inputs to TF32, so allow about 1e-2 of error.
+    np.testing.assert_allclose(result, expected, atol=1e-2)
+    print(result)
+    print("Fused attention matches the NumPy reference.")
 
 
 if __name__ == "__main__":
