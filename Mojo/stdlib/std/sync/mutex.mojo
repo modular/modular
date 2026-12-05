@@ -18,7 +18,7 @@ and `LockGuard`, the scoped handle that `Mutex.lock()` returns.
 Examples:
 
 ```mojo
-from std.thread.sync import Mutex
+from std.sync import Mutex
 
 var counter = Mutex[Int](0)
 counter.lock()[] += 1
