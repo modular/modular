@@ -952,15 +952,8 @@ struct RawDriver(Movable):
             queue,
             func,
             Pointer(to=config),
-            # TODO(MSTDL-1904): Do backends really need these to be mutable? I
-            #   hope none are mutating kernel arguments. For each backend, none
-            #   specifically say they mutate these, and the API docs frequently
-            #   imply they simply copy these values, but the C function
-            #   signatures also don't specifically *promise* they're `const`.
-            args.addrs.unsafe_mut_cast[True]().unsafe_bitcast[
-                OpaquePointer[MutUntrackedOrigin]
-            ](),
-            args.sizes.unsafe_mut_cast[True](),
+            args.addrs,
+            args.sizes,
             args.num_args,
         )
         if status != STATUS_SUCCESS:

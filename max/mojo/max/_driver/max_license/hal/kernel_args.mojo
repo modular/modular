@@ -381,7 +381,7 @@ struct DenseArgPacker(HalArgPacker):
 @fieldwise_init
 struct UntypedKernelArgsSpan[
     args_origin: ImmOrigin,
-    addrs_origin: MutOrigin,
+    addrs_origin: ImmOrigin,
     sizes_origin: ImmOrigin,
 ](TrivialRegisterPassable):
     """A view of the packed argument slots of a launch, as the plugin's

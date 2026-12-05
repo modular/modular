@@ -360,15 +360,16 @@ struct RawPluginBase(HALSymbolGroup):
         def[
             attr_origin: MutOrigin,
             config_origin: MutOrigin,
-            args_origin: MutOrigin,
-            arg_sizes_origin: MutOrigin,
+            args_origin: ImmOrigin,
+            addrs_origin: ImmOrigin,
+            arg_sizes_origin: ImmOrigin,
         ](
             queue: QueueHandle,
             function: FunctionHandle,
             config: InternalHandle[
                 M_driver_queue_execute_config[attr_origin], config_origin
             ],
-            args: Pointer[MutOpaquePointer[_], args_origin],
+            args: Pointer[ImmOpaquePointer[addrs_origin], args_origin],
             arg_sizes: Pointer[UInt64, arg_sizes_origin],
             num_args: UInt32,
         ) thin abi("C") -> PluginResultCode,
