@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 from std.memory import MaybeUninit
 
-from ..plugin import RawDriver
+from ..plugin import RawDriver, raise_on_error
 from ..plugins import (
     ContextHandle,
     DeviceHandle,
@@ -23,10 +23,7 @@ from ..plugins import (
     PluginResultCode,
     QueueHandle,
 )
-from ..status import (
-    STATUS_SUCCESS,
-    HALError,
-)
+from ..status import HALError
 
 
 __enum FlagCondition(Equatable, ImplicitlyCopyable):
@@ -158,16 +155,6 @@ trait CompletionFlagV1(TrivialRegisterPassable):
         ...
 
 
-def _raise_on_error(
-    driver: RawDriver, status: PluginResultCode, what: StaticString
-) raises HALError:
-    if status != STATUS_SUCCESS:
-        var err = driver.get_status_message(status)
-        raise HALError(
-            err.status, message=String(t"failed to {what}: {err.message}")
-        )
-
-
 struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
     """Core entry points of `M_driver_flag.h`, shared by CUDA, HIP and Metal."""
 
@@ -222,7 +209,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
         self, driver: RawDriver, context: ContextHandle
     ) raises HALError -> FlagHandle:
         var flag = MaybeUninit[FlagHandle]()
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_create.get()(context, OutParam[FlagHandle](to=flag)),
             "create completion flag",
@@ -232,7 +219,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
     def destroy(
         self, driver: RawDriver, context: ContextHandle, flag: FlagHandle
     ) raises HALError:
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_destroy.get()(context, flag),
             "destroy completion flag",
@@ -241,7 +228,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
     def signal(
         self, driver: RawDriver, flag: FlagHandle, value: UInt64
     ) raises HALError:
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_signal.get()(flag, value),
             "signal completion flag",
@@ -251,7 +238,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
         self, driver: RawDriver, flag: FlagHandle
     ) raises HALError -> UInt64:
         var value = MaybeUninit[UInt64]()
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_load.get()(flag, OutParam[UInt64](to=value)),
             "load completion flag",
@@ -262,7 +249,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
         self, driver: RawDriver, device: DeviceHandle
     ) raises HALError -> FlagConditionSet:
         var mask = MaybeUninit[UInt32]()
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_conditions.get()(device, OutParam[UInt32](to=mask)),
             "query completion flag conditions",
@@ -277,7 +264,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
         value: UInt64,
         cond: FlagCondition,
     ) raises HALError:
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.queue_wait_flag.get()(queue, flag, value, cond.bit()),
             "wait on completion flag",
@@ -337,7 +324,7 @@ struct RawPluginCompletionFlagReset(CompletionFlagResetV1, HALSymbolGroup):
     ]
 
     def reset(self, driver: RawDriver, flag: FlagHandle) raises HALError:
-        _raise_on_error(
+        raise_on_error(
             driver, self.flag_reset.get()(flag), "reset completion flag"
         )
 
@@ -360,7 +347,7 @@ struct RawPluginCompletionFlagAddress(CompletionFlagAddressV1, HALSymbolGroup):
         self, driver: RawDriver, flag: FlagHandle
     ) raises HALError -> UInt64:
         var address = MaybeUninit[UInt64]()
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_device_address.get()(flag, OutParam[UInt64](to=address)),
             "get completion flag address",

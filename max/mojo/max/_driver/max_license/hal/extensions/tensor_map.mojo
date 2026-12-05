@@ -14,14 +14,14 @@
 
 from std.memory import MutOpaquePointer
 
-from ..plugin import RawDriver
+from ..plugin import RawDriver, raise_on_error
 from ..plugins import (
     ContextHandle,
     HALFunction,
     HALSymbolGroup,
     PluginResultCode,
 )
-from ..status import STATUS_SUCCESS, HALError
+from ..status import HALError
 
 
 trait TensorMapV1(TrivialRegisterPassable):
@@ -155,29 +155,25 @@ struct RawPluginTensorMap(HALSymbolGroup, TensorMapV1):
         l2_promotion: Int32,
         oob_fill: Int32,
     ) raises HALError:
-        var status = self.tensor_map_encode_tiled.get()(
-            context,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            box_dim,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
+        raise_on_error(
+            driver,
+            self.tensor_map_encode_tiled.get()(
+                context,
+                tensor_map,
+                data_type,
+                rank,
+                global_device_address,
+                global_dim,
+                global_strides,
+                box_dim,
+                element_strides,
+                interleave,
+                swizzle,
+                l2_promotion,
+                oob_fill,
+            ),
+            "encode tiled tensor map",
         )
-        if status != STATUS_SUCCESS:
-            var err = driver.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(
-                    t"failed to encode tiled tensor map: {err.message}"
-                ),
-            )
 
     def encode_im2col(
         self,
@@ -199,29 +195,25 @@ struct RawPluginTensorMap(HALSymbolGroup, TensorMapV1):
         l2_promotion: Int32,
         oob_fill: Int32,
     ) raises HALError:
-        var status = self.tensor_map_encode_im2col.get()(
-            context,
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            pixel_box_lower_corner,
-            pixel_box_upper_corner,
-            channels_per_pixel,
-            pixels_per_column,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
+        raise_on_error(
+            driver,
+            self.tensor_map_encode_im2col.get()(
+                context,
+                tensor_map,
+                data_type,
+                rank,
+                global_device_address,
+                global_dim,
+                global_strides,
+                pixel_box_lower_corner,
+                pixel_box_upper_corner,
+                channels_per_pixel,
+                pixels_per_column,
+                element_strides,
+                interleave,
+                swizzle,
+                l2_promotion,
+                oob_fill,
+            ),
+            "encode im2col tensor map",
         )
-        if status != STATUS_SUCCESS:
-            var err = driver.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(
-                    t"failed to encode im2col tensor map: {err.message}"
-                ),
-            )

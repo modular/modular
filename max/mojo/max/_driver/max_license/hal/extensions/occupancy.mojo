@@ -14,7 +14,7 @@
 
 from std.memory import MaybeUninit
 
-from ..plugin import RawDriver
+from ..plugin import RawDriver, raise_on_error
 from ..plugins import (
     ContextHandle,
     FunctionHandle,
@@ -23,7 +23,7 @@ from ..plugins import (
     OutParam,
     PluginResultCode,
 )
-from ..status import STATUS_SUCCESS, HALError
+from ..status import HALError
 
 
 trait OccupancyV1(TrivialRegisterPassable):
@@ -70,19 +70,15 @@ struct RawPluginOccupancy(HALSymbolGroup, OccupancyV1):
         dynamic_shared_memory_bytes: UInt64,
     ) raises HALError -> Int32:
         var num_blocks = MaybeUninit[Int32]()
-        var status = self.function_occupancy_max_active_blocks.get()(
-            context,
-            function,
-            block_size,
-            dynamic_shared_memory_bytes,
-            OutParam[Int32](to=num_blocks),
+        raise_on_error(
+            driver,
+            self.function_occupancy_max_active_blocks.get()(
+                context,
+                function,
+                block_size,
+                dynamic_shared_memory_bytes,
+                OutParam[Int32](to=num_blocks),
+            ),
+            "query function occupancy",
         )
-        if status != STATUS_SUCCESS:
-            var err = driver.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(
-                    t"failed to query function occupancy: {err.message}"
-                ),
-            )
         return num_blocks.unsafe_assume_init()

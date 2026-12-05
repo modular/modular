@@ -47,6 +47,26 @@ from .plugin_spec import DriverPluginEntry
 from .kernel_args import UntypedKernelArgsSpan
 
 
+def raise_on_error(
+    driver: RawDriver, status: PluginResultCode, what: StaticString
+) raises HALError:
+    """Raises the driver's message for `status` unless it is a success.
+
+    Args:
+        driver: The driver that returned `status`.
+        status: The status of a plugin call.
+        what: The action that failed, to complete "failed to ...".
+
+    Raises:
+        If `status` is not `STATUS_SUCCESS`.
+    """
+    if status != STATUS_SUCCESS:
+        var err = driver.get_status_message(status)
+        raise HALError(
+            err.status, message=String(t"failed to {what}: {err.message}")
+        )
+
+
 @fieldwise_init
 struct RawDriver(Movable):
     var _raw: RawPlugin
