@@ -65,8 +65,8 @@ def _hal_enqueue_external[
 ) raises where not use_legacy_backend():
     """Launches an external function with grid/block dims on `stream`.
 
-    An external launch goes to the stream directly, never to the plugin's
-    launcher, so its dims are always checked.
+    An external launch goes to the stream directly, never to the MAX plugin's
+    `enqueue`, so its dims are always checked.
     """
     _check_grid_block_dims[func_name](grid_dim, block_dim, location)
     f._call_with_pack(

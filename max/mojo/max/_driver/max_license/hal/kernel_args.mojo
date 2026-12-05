@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Kernel arguments for a typed `Queue.execute`.
 
-Defines the device memory handles a launch takes, the packed arguments a
-plugin's launcher reads, and the plugin hook that packs them.
+Defines the device memory handles a launch takes, the packed arguments the
+MAX plugin's `enqueue` reads, and the `ArgPacker` traits that pack them.
 """
 
 from std.builtin.device_passable import (
@@ -34,7 +34,6 @@ from max.gpu.host._launch_args import (
     check_encodable_argument,
 )
 
-from ._plugin._trait import HalArgPacker, HalKernelArgs
 from .context import Context
 from .plugin import M_driver_memory_view
 from .status import HALError
@@ -149,6 +148,104 @@ struct KernelArgSlotKind(Equatable, TrivialRegisterPassable):
     comptime DEVICE_ADDRESS = Self(_value=1)
     """The slot points at the 64-bit device address of memory the kernel
     reads through."""
+
+
+trait HalArgPacker:
+    """Packs a launch's arguments into the slots the plugin's runtime reads.
+
+    The default suits devices whose runtime takes an array of argument
+    addresses; a plugin with its own argument ABI overrides it.
+    """
+
+    comptime Packed[
+        target: CompilationTarget,
+        Wrapper: DeviceFunctionWrapper,
+        declared_arg_types: TypeList[Trait=AnyType, ...],
+        Ts: TypeList[Trait=AnyType, ...],
+        HostArgs: TypeList[Trait=RegisterPassable, ...],
+    ]: HalKernelArgs
+    """The packed arguments of a launch on `target`'s device of a kernel
+    compiled behind `Wrapper`, declaring `declared_arg_types`, with arguments
+    of types `Ts` followed by host-layout arguments of types `HostArgs`."""
+
+    @staticmethod
+    def pack[
+        target: CompilationTarget,
+        Ts: TypeList[Trait=AnyType, ...],
+        HostArgs: TypeList[Trait=RegisterPassable, ...],
+        //,
+        Wrapper: DeviceFunctionWrapper,
+        declared_arg_types: TypeList[Trait=AnyType, ...],
+    ](
+        context: Context[target],
+        *args: *Ts,
+        host_args: Tuple[*HostArgs] = (),
+    ) raises HALError -> Self.Packed[
+        target, Wrapper, declared_arg_types, Ts, HostArgs
+    ]:
+        """Packs `args` for a launch on `context`'s device.
+
+        Parameters:
+            target: The device the launch runs on.
+            Ts: The argument types.
+            HostArgs: The types of the host-layout arguments.
+            Wrapper: The wrapper the kernel was compiled behind.
+            declared_arg_types: The kernel's declared argument types.
+
+        Args:
+            context: The context of the queue the launch runs on.
+            args: The arguments.
+            host_args: Arguments that follow `args`, passed with their host
+                layout, such as a capturing closure.
+
+        Returns:
+            The packed arguments.
+
+        Raises:
+            If a handle's device address can't be resolved.
+        """
+        ...
+
+
+trait HalKernelArgs(Deinitable, Movable):
+    """The packed arguments of one launch, as the plugin's runtime reads them.
+
+    Holds the bytes its slots point at, so it must outlive the enqueue that
+    reads them. The core packs the arguments with the MAX plugin's `ArgPacker`
+    and hands them to its `enqueue`, or to the queue's raw `execute`.
+    """
+
+    comptime max_slots: Int
+    """The capacity of the slot arrays `slots` and `slot_kinds` return."""
+
+    def num_slots(self) -> Int:
+        """Returns the number of slots the launch reads."""
+        ...
+
+    def slots[
+        origin: ImmOrigin
+    ](ref[origin] self, out result: DenseArgs[origin, Self.max_slots]):
+        """Returns the address and size of each slot.
+
+        Parameters:
+            origin: The origin of `self`, which the slot addresses point into.
+
+        Returns:
+            The first `num_slots()` addresses and sizes, in the order the
+            kernel reads them.
+        """
+        ...
+
+    def slot_kinds(self) -> Array[KernelArgSlotKind, Self.max_slots]:
+        """Returns how the launch reads each slot.
+
+        Returns:
+            The kind of each of the first `num_slots()` slots; by default
+            every slot is a `VALUE`.
+        """
+        return Array[KernelArgSlotKind, Self.max_slots](
+            fill=KernelArgSlotKind.VALUE
+        )
 
 
 struct DenseKernelArgs[

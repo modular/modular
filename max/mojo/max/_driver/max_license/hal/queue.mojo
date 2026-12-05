@@ -252,9 +252,10 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         """Packs `args` with the plugin's `ArgPacker` and launches `func` as
         `execution_config` describes.
 
-        Every typed launch ends here: `execute`, and the DeviceContext and
-        plugin launches that reach the plugin's launcher, so the launch-support
-        checks and the packed bytes' lifetime live in one place.
+        Every typed launch ends here, from `execute` and from the
+        `DeviceContext` and plugin launches that reach the MAX plugin's
+        `enqueue`, so the launch-support checks and the packed bytes' lifetime
+        live in one place.
 
         Parameters:
             ExecutionConfigType: The type of `execution_config`.
@@ -274,8 +275,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 dimension.
 
         Raises:
-            If an argument can't be packed, or the plugin's launcher refuses
-            the config or fails to launch.
+            If an argument can't be packed, or the MAX plugin's `enqueue`
+            refuses the config or fails to launch.
         """
         comptime if conforms_to(ExecutionConfigType, GridBlockExecutionConfig):
             check_config_fields_launchable[ExecutionConfigType, api_name]()
@@ -307,8 +308,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             execution_config=execution_config,
             attributes=Span(attributes),
         )
-        # The launcher may only have queued the launch; keep the packed
-        # bytes alive until it returns.
+        # `enqueue` may only have queued the launch; keep the packed bytes
+        # alive until it returns.
         _ = packed^
 
     @inline(.always)

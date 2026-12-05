@@ -85,10 +85,10 @@ struct Driver(Deinitable, Movable):
     def device_count(self) -> Int64:
         return self._device_count
 
-    # TODO(Sawyer: Static Device Info, DRIV-4): Does not handle multiple
-    # accelerator architectures yet: every device is typed by
-    # `default_accelerator()`, whatever its ID. This should pull from the
-    # machine topology and use the device ID.
+    # TODO(Sawyer: Static Device Info, DRIV-4): The caller's `target` types
+    # the device, `default_accelerator()` unless it names one, whatever the
+    # device's ID. This should pull from the machine topology and use the
+    # device ID.
     def get_device[
         id: Int64, target: CompilationTarget = default_accelerator()
     ](self) raises HALError -> Device[target]:
@@ -99,11 +99,12 @@ struct Driver(Deinitable, Movable):
         static_id: Int64, target: CompilationTarget = default_accelerator()
     ](self, dynamic_id: Int64) raises HALError -> Device[target]:
         """
-        Allows type-erased contexts to retrieve devices by a dynamic ID by assuming
-        their architecture is equal to (or dynamically compatible with) the ID in `static_id`.
+        Allows type-erased contexts to retrieve devices by a dynamic ID, typed
+        by `target`, which is assumed to match the device's architecture.
 
         Parameters:
-            static_id: The ID to assume for the device at compile time.
+            static_id: A compile-time device ID, checked only to be
+                non-negative.
             target: The compilation target to assume for the device.
 
         Arguments:

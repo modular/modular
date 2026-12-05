@@ -661,9 +661,10 @@ struct DeviceFunction[
         var attributes: List[LaunchAttribute] = [],
         location: Optional[SourceLocation] = None,
     ) raises where not use_legacy_backend():
-        # Every launch, from a DeviceContext or a DeviceStream, ends up here
-        # and goes to the stream's queue, where the packer and launcher of the
-        # context's own target take it.
+        # Every launch of a compiled function, from a DeviceContext or a
+        # DeviceStream, ends up here and goes to the stream's queue, where the
+        # `ArgPacker` and `enqueue` of the context's own target take it.
+        # External functions and plugin-only launch APIs skip it.
         _check_exec_config_launch_support[ExecutionConfigType, Self.target]()
         self._check_pdl_wait(Span(attributes))
         comptime if conforms_to(

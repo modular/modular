@@ -52,7 +52,11 @@ from max.gpu.sync.sync import (
     _BarrierPluginHookFnType,
     _SyncwarpPluginHookFnType,
 )
-from max._driver.max_license.hal.kernel_args import DenseArgPacker
+from max._driver.max_license.hal.kernel_args import (
+    DenseArgPacker,
+    HalArgPacker,
+    HalKernelArgs,
+)
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.status import STATUS_INVALID_ARG, HALError
@@ -63,10 +67,6 @@ from max._driver.max_license.hal.extensions.cpu import CPUHALExtensions
 from max._driver.max_license.hal.extensions.traits import (
     DefaultHALExtensions,
     HALExtensions,
-)
-from max._driver.max_license.hal._plugin._trait import (
-    HalArgPacker,
-    HalKernelArgs,
 )
 
 
@@ -196,7 +196,7 @@ trait MaxPluginHooks:
         """
         comptime assert conforms_to(
             ExecutionConfigType, GridBlockExecutionConfig
-        ), "the active HAL plugin's launcher only takes grid/block configs"
+        ), "the default `enqueue` only takes grid/block configs"
         _check_dims_in_range(execution_config.get_grid_dim(), "grid_dim")
         _check_dims_in_range(execution_config.get_block_dim(), "block_dim")
         var slots = args.slots()
@@ -705,7 +705,7 @@ struct DefaultMaxPlugin(MaxPlugin):
     """Provides the default MAX plugin behavior."""
 
     comptime name: __mlir_type.`!kgen.string` = _get_kgen_string["default"]()
-    # No plugin claims the host CPU, so the default names its HAL hooks.
+    # No plugin claims the host CPU, so the default names its hooks.
     comptime HookFor[target: CompilationTarget] = (
         _CPUMaxPluginHooks if target.is_cpu() else DefaultMaxPluginHooks
     )
