@@ -288,6 +288,31 @@ TEST_F(MEFCacheKeyTest, DifferentModulesProduceDifferentKeys) {
   EXPECT_NE(keyA.takeValue(), keyB.takeValue());
 }
 
+TEST_F(MEFCacheKeyTest, EntryPointNamesChangeKey) {
+  auto hasher = tryBuild();
+  if (!hasher)
+    GTEST_SKIP() << "kernel packages unavailable; skip";
+
+  auto graph = [&](llvm::StringRef name) {
+    return parse(("module {\n  mo.graph @" + name +
+                  "(%a: !mo.tensor<[1], f32>) -> !mo.tensor<[1], f32> {\n"
+                  "    mo.output %a : !mo.tensor<[1], f32>\n  }\n}\n")
+                     .str());
+  };
+  auto a = graph("first");
+  auto b = graph("second");
+  auto again = graph("first");
+  ASSERT_TRUE(a && b && again);
+  auto keyA = hasher->keyForModule(*a);
+  auto keyB = hasher->keyForModule(*b);
+  auto keyAgain = hasher->keyForModule(*again);
+  ASSERT_FALSE(keyA.isError());
+  ASSERT_FALSE(keyB.isError());
+  ASSERT_FALSE(keyAgain.isError());
+  EXPECT_NE(*keyA, *keyB);
+  EXPECT_EQ(*keyA, *keyAgain);
+}
+
 TEST_F(MEFCacheKeyTest, HasherStateIsImmutable) {
   // Computing a different key in between mustn't disturb the BLAKE3 state.
   auto hasher = tryBuild();
