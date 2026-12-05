@@ -5003,11 +5003,10 @@ AnyValue ChainedCmpOpNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
 
   RValue lastCmpExpr =
       emitter.emitRValue({cmpe0e1RV, exprs[1]}, EC_BoolCondition);
-  RValue e1RV = emitter.emitRValue({e1Rep, exprs[1]}, EC_OperatorOperandValue);
-  if (!lastCmpExpr || !e1RV)
+  if (!lastCmpExpr)
     return {};
   return emitter.emitResult(
-      emitNextCmp(emitter, 1, lastCmpExpr, e1RV, false, dest), this, dest);
+      emitNextCmp(emitter, 1, lastCmpExpr, e1Rep, false, dest), this, dest);
 }
 
 AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {

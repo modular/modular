@@ -516,6 +516,22 @@ def chained_cmp(a: Int, b: Int, c: Int, d: Int, e: Int):
     res = a < b < c and d < e
 
 
+struct ExplicitlyCopyable(Copyable):
+    var value: Int
+
+    def __lt__(self, other: Self) -> Bool:
+        return self.value < other.value
+
+
+# A chained comparison should not require the first middle operand to be
+# ImplicitlyCopyable.
+# https://github.com/modular/modular/issues/7667
+def chained_cmp_borrowed_middle_operand(
+    a: ExplicitlyCopyable, b: ExplicitlyCopyable, c: ExplicitlyCopyable
+) -> Bool:
+    return a < b < c
+
+
 # Test chained comparison op in parameter domain for issue
 # https://github.com/modularml/modular/issues/22050
 # CHECK: lit.alias.decl *"chainedCmpAlias1{{.*}}": !Bool ={{.*}}{:scalar<bool> false}
