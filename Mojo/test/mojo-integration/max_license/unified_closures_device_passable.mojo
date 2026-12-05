@@ -14,6 +14,7 @@
 # RUN: %mojo %s 2 1234 5678
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import Allocation, Layout, dealloc
 from max.gpu.host import DefaultDeviceTypeEncoder, default_accelerator
 from std.reflection import reflect
 from std.testing import assert_equal
@@ -129,7 +130,8 @@ def verify_device_passable_interface[
     # Exercise host __call__ separately; device invocation is not supported yet.
     assert_equal(closure(4), 108)
 
-    var encoded = alloc[DeviceClosureType]({length = 1}).unsafe_leak()
+    var encoded_layout = Layout[DeviceClosureType].single()
+    var encoded = alloc(encoded_layout).unsafe_leak()
     var encoder = DefaultDeviceTypeEncoder[_test_target]()
     closure._to_device_type(encoder, encoded.unsafe_bitcast[NoneType]())
 
@@ -148,7 +150,7 @@ def verify_device_passable_interface[
         rebind[SIMD[.uint8, 4]](nested_device_type.field_ref[1](nested_value)),
         expected_nested_capture3,
     )
-    encoded.unsafe_free()
+    dealloc(Allocation(unsafe_owned_ptr=encoded, layout=encoded_layout))
 
 
 def createDevicePassableClosures(

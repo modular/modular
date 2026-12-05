@@ -20,7 +20,6 @@ handling paths.
 
 from std.sys.info import CompilationTarget
 from std.os import getenv
-from std.memory import alloc
 from max._driver import Driver, copy, fill, set_memory
 from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.context import Context
@@ -417,27 +416,22 @@ def test_unified_copy_device_to_device_on_queue() raises:
     var queue = ctx[].create_queue()
 
     comptime n = 64
-    var src = alloc[UInt8]({length = n}).unsafe_leak()
-    var dst = alloc[UInt8]({length = n}).unsafe_leak()
-    for i in range(n):
-        src[unsafe_offset=i] = UInt8(i)
-        dst[unsafe_offset=i] = UInt8(0)
+    var src = List(length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(i))
+    var dst = List(length=n, fill=UInt8(0))
 
     var a_dev = ctx[].alloc_sync(UInt64(n))
     var b_dev = ctx[].alloc_sync(UInt64(n))
 
     # Stage host bytes into a_dev with the low-level host transfer, copy them
     # device-to-device with the unified copy, then read them back.
-    queue[].copy_to_device(a_dev.view(), src)
+    queue[].copy_to_device(a_dev.view(), src.unsafe_ptr())
     queue[].copy(dst=b_dev, src=a_dev)
-    queue[].copy_from_device(dst, b_dev.view())
+    queue[].copy_from_device(dst.unsafe_ptr(), b_dev.view())
     queue[].synchronize()
 
     for i in range(n):
-        assert_equal(dst[unsafe_offset=i], src[unsafe_offset=i])
+        assert_equal(dst[i], src[i])
 
-    src.unsafe_free()
-    dst.unsafe_free()
     ctx[].free_sync(a_dev^)
     ctx[].free_sync(b_dev^)
 
@@ -450,26 +444,21 @@ def test_unified_copy_sync_free_function() raises:
     var queue = ctx[].create_queue()
 
     comptime n = 32
-    var src = alloc[UInt8]({length = n}).unsafe_leak()
-    var dst = alloc[UInt8]({length = n}).unsafe_leak()
-    for i in range(n):
-        src[unsafe_offset=i] = UInt8(i * 2)
-        dst[unsafe_offset=i] = UInt8(0)
+    var src = List(length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(i * 2))
+    var dst = List(length=n, fill=UInt8(0))
 
     var a_dev = ctx[].alloc_sync(UInt64(n))
     var b_dev = ctx[].alloc_sync(UInt64(n))
 
-    queue[].copy_to_device(a_dev.view(), src)
+    queue[].copy_to_device(a_dev.view(), src.unsafe_ptr())
     queue[].synchronize()
     copy(dst=b_dev, src=a_dev)  # device -> device, synchronous
-    queue[].copy_from_device(dst, b_dev.view())
+    queue[].copy_from_device(dst.unsafe_ptr(), b_dev.view())
     queue[].synchronize()
 
     for i in range(n):
-        assert_equal(dst[unsafe_offset=i], src[unsafe_offset=i])
+        assert_equal(dst[i], src[i])
 
-    src.unsafe_free()
-    dst.unsafe_free()
     ctx[].free_sync(a_dev^)
     ctx[].free_sync(b_dev^)
 
@@ -482,22 +471,21 @@ def test_sync_set_memory_and_fill_free_functions() raises:
     var queue = ctx[].create_queue()
 
     comptime n = 32
-    var out = alloc[UInt8]({length = n}).unsafe_leak()
+    var out = List(length=n, fill=UInt8(0))
     var dev = ctx[].alloc_sync(UInt64(n))
 
     set_memory(dst=dev, value=UInt8(0x11))
-    queue[].copy_from_device(out, dev.view())
+    queue[].copy_from_device(out.unsafe_ptr(), dev.view())
     queue[].synchronize()
     for i in range(n):
-        assert_equal(out[unsafe_offset=i], UInt8(0x11))
+        assert_equal(out[i], UInt8(0x11))
 
     fill(dst=dev, value=UInt64(0x22222222), value_size=UInt64(4))
-    queue[].copy_from_device(out, dev.view())
+    queue[].copy_from_device(out.unsafe_ptr(), dev.view())
     queue[].synchronize()
     for i in range(n):
-        assert_equal(out[unsafe_offset=i], UInt8(0x22))
+        assert_equal(out[i], UInt8(0x22))
 
-    out.unsafe_free()
     ctx[].free_sync(dev^)
 
 
@@ -509,25 +497,20 @@ def test_unified_copy_on_stream() raises:
     var stream = ctx[].create_stream()
 
     comptime n = 48
-    var src = alloc[UInt8]({length = n}).unsafe_leak()
-    var dst = alloc[UInt8]({length = n}).unsafe_leak()
-    for i in range(n):
-        src[unsafe_offset=i] = UInt8(255 - i)
-        dst[unsafe_offset=i] = UInt8(0)
+    var src = List(length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(255 - i))
+    var dst = List(length=n, fill=UInt8(0))
 
     var a_dev = ctx[].alloc_sync(UInt64(n))
     var b_dev = ctx[].alloc_sync(UInt64(n))
 
-    stream[].copy_to_device(a_dev.view(), src)
+    stream[].copy_to_device(a_dev.view(), src.unsafe_ptr())
     stream[].copy(dst=b_dev, src=a_dev)  # device -> device
-    stream[].copy_from_device(dst, b_dev.view())
+    stream[].copy_from_device(dst.unsafe_ptr(), b_dev.view())
     stream[].synchronize()
 
     for i in range(n):
-        assert_equal(dst[unsafe_offset=i], src[unsafe_offset=i])
+        assert_equal(dst[i], src[i])
 
-    src.unsafe_free()
-    dst.unsafe_free()
     ctx[].free_sync(a_dev^)
     ctx[].free_sync(b_dev^)
 
@@ -560,26 +543,26 @@ def test_unified_copy_front_fill() raises:
     comptime small_n = 16
     var small = ctx[].alloc_sync(UInt64(small_n))
     var big = ctx[].alloc_sync(UInt64(big_n))
-    var host = alloc[UInt8]({length = small_n}).unsafe_leak()
-    var out = alloc[UInt8]({length = big_n}).unsafe_leak()
-    for i in range(small_n):
-        host[unsafe_offset=i] = UInt8(i + 1)
+    var host = List(
+        length=small_n, fill_with=lambda (i: Int) -> UInt8: UInt8(i + 1)
+    )
+    var out = List(length=big_n, fill=UInt8(0))
 
     # Fill `big` with 0xBB, stage the 16-byte payload into `small`, copy
     # `small` into the front of `big`, and read it back: front = payload,
     # tail = 0xBB (untouched).
     queue[].set_memory(big.view(), UInt8(0xBB))
-    queue[].copy_to_device(small.view(), host)
+    queue[].copy_to_device(small.view(), host.unsafe_ptr())
     queue[].copy(dst=big, src=small)
-    queue[].copy_from_device(out, big.view())
+    queue[].copy_from_device(out.unsafe_ptr(), big.view())
     queue[].synchronize()
     for i in range(small_n):
-        assert_equal(out[unsafe_offset=i], UInt8(i + 1))
+        assert_equal(out[i], UInt8(i + 1))
     for i in range(small_n, big_n):
-        assert_equal(out[unsafe_offset=i], UInt8(0xBB))
+        assert_equal(out[i], UInt8(0xBB))
 
-    host.unsafe_free()
-    out.unsafe_free()
+    # Keep the host list alive until its async copy completes.
+    _ = host^
     ctx[].free_sync(big^)
     ctx[].free_sync(small^)
 
@@ -676,11 +659,10 @@ def test_unified_copy_inter_device_on_queue() raises:
     var queue1 = ctx1[].create_queue()
 
     comptime n = 64
-    var host_src = alloc[UInt8]({length = n}).unsafe_leak()
-    var host_out = alloc[UInt8]({length = n}).unsafe_leak()
-    for i in range(n):
-        host_src[unsafe_offset=i] = UInt8(i + 1)
-        host_out[unsafe_offset=i] = UInt8(0)
+    var host_src = List(
+        length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(i + 1)
+    )
+    var host_out = List(length=n, fill=UInt8(0))
 
     var src = ctx0[].alloc_sync(UInt64(n))  # device 0
     var dst = ctx1[].alloc_sync(UInt64(n))  # device 1
@@ -688,17 +670,17 @@ def test_unified_copy_inter_device_on_queue() raises:
     # Stage the payload onto device 0 and synchronize (the peer copy does not
     # order against the producer queue), peer-copy it to device 1 on device
     # 1's queue, then read it back.
-    queue0[].copy_to_device(src.view(), host_src)
+    queue0[].copy_to_device(src.view(), host_src.unsafe_ptr())
     queue0[].synchronize()
     queue1[].copy(dst=dst, src=src)  # device 0 -> device 1
-    queue1[].copy_from_device(host_out, dst.view())
+    queue1[].copy_from_device(host_out.unsafe_ptr(), dst.view())
     queue1[].synchronize()
 
     for i in range(n):
-        assert_equal(host_out[unsafe_offset=i], UInt8(i + 1))
+        assert_equal(host_out[i], UInt8(i + 1))
 
-    host_src.unsafe_free()
-    host_out.unsafe_free()
+    # Keep the host list alive until its async copy completes.
+    _ = host_src^
     ctx0[].free_sync(src^)
     ctx1[].free_sync(dst^)
 
@@ -719,28 +701,27 @@ def test_unified_copy_inter_device_free_function() raises:
     var queue1 = ctx1[].create_queue()
 
     comptime n = 40
-    var host_src = alloc[UInt8]({length = n}).unsafe_leak()
-    var host_out = alloc[UInt8]({length = n}).unsafe_leak()
-    for i in range(n):
-        host_src[unsafe_offset=i] = UInt8(i * 3)
-        host_out[unsafe_offset=i] = UInt8(0)
+    var host_src = List(
+        length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(i * 3)
+    )
+    var host_out = List(length=n, fill=UInt8(0))
 
     var src = ctx0[].alloc_sync(UInt64(n))  # device 0
     var dst = ctx1[].alloc_sync(UInt64(n))  # device 1
 
-    queue0[].copy_to_device(src.view(), host_src)
+    queue0[].copy_to_device(src.view(), host_src.unsafe_ptr())
     queue0[].synchronize()
     # Synchronous peer copy; its queue is derived from `dst`'s context, so it
     # runs on device 1.
     copy(dst=dst, src=src)
-    queue1[].copy_from_device(host_out, dst.view())
+    queue1[].copy_from_device(host_out.unsafe_ptr(), dst.view())
     queue1[].synchronize()
 
     for i in range(n):
-        assert_equal(host_out[unsafe_offset=i], UInt8(i * 3))
+        assert_equal(host_out[i], UInt8(i * 3))
 
-    host_src.unsafe_free()
-    host_out.unsafe_free()
+    # Keep the host list alive until its async copy completes.
+    _ = host_src^
     ctx0[].free_sync(src^)
     ctx1[].free_sync(dst^)
 
