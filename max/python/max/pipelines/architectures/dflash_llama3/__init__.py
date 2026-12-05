@@ -21,10 +21,13 @@ iteration.
 
 from .arch import dflash_llama_arch
 from .dflash_llama3 import DFlashLlama3
-from .model import DFlashLlama3ArchConfig
+from .model import DFlashLlama3ArchConfig, DFlashLlama3Config
+from .model_config import DFlashLlama3TransformerConfig
 
 __all__ = [
     "DFlashLlama3",
     "DFlashLlama3ArchConfig",
+    "DFlashLlama3Config",
+    "DFlashLlama3TransformerConfig",
     "dflash_llama_arch",
 ]

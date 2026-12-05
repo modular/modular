@@ -19,10 +19,10 @@ from max.pipelines.context import TextContext
 from max.pipelines.lib import SupportedArchitecture, TextTokenizer, WeightRule
 from max.pipelines.modeling.types import PipelineTask
 
-from ..speculators_common.draft_config import (
+from .model import DSparkDraftArchConfig
+from .model_config import (
     speculators_dspark_width,
 )
-from .model import DSparkDraftArchConfig
 
 
 def dspark_draft_weight_rules(

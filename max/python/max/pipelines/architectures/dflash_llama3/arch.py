@@ -21,7 +21,7 @@ from max.pipelines.lib import (
 from max.pipelines.modeling.types import PipelineTask
 from max.pipelines.speculative._dflash import dflash_draft_width
 
-from ..llama3 import weight_adapters
+from . import weight_adapters
 from .model import DFlashLlama3ArchConfig
 
 # The DFlash draft checkpoint's architecture. It has no pipeline model: its

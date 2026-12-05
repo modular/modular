@@ -12,21 +12,30 @@
 # ===----------------------------------------------------------------------=== #
 """The ``MuseSparkDSparkModel`` draft architecture."""
 
-from dataclasses import replace
+from max.graph.weights import WeightsFormat
+from max.pipelines.context import TextContext
+from max.pipelines.lib import SupportedArchitecture, TextTokenizer
+from max.pipelines.modeling.types import PipelineTask
 
-from max.pipelines.lib import SupportedArchitecture
-
-from ..dspark_draft.arch import dspark_speculators_draft_arch
+from ..speculators_common.draft_config import speculators_dspark_width
 from .model_config import MuseSparkDSparkDraftArchConfig
 from .weight_adapters import muse_spark_dspark_weight_rules
 
 # The drafter is only served as a --draft-model beside a Muse Spark target.
-muse_spark_dspark_draft_arch: SupportedArchitecture = replace(
-    dspark_speculators_draft_arch,
+muse_spark_dspark_draft_arch = SupportedArchitecture(
     name="MuseSparkDSparkModel",
     example_repo_ids=["Inferact/Muse-Spark-Open-DSpark"],
-    config=MuseSparkDSparkDraftArchConfig,
+    default_encoding="bfloat16",
+    supported_encodings={"bfloat16"},
+    pipeline_model=None,
+    context_type=TextContext,
+    tokenizer=TextTokenizer,
+    default_weights_format=WeightsFormat.safetensors,
     # The pairing places it on the target's mesh.
     multi_gpu_supported=True,
+    task=PipelineTask.TEXT_GENERATION,
+    config=MuseSparkDSparkDraftArchConfig,
+    checkpoint_draft_width=speculators_dspark_width,
     weight_rules=muse_spark_dspark_weight_rules,
+    use_weight_rules=True,
 )

@@ -31,15 +31,15 @@ from max.pipelines.speculative._dflash import (
     parse_dflash_draft_hf_config,
 )
 
-from ..llama3.model_config import Llama3Config
 from .dflash_llama3 import DFlashLlama3
+from .model_config import DFlashLlama3TransformerConfig
 
 
 @dataclass(frozen=True)
 class DFlashLlama3Config:
     """The draft's Llama 3 config and the DFlash fields its checkpoint names."""
 
-    llama: Llama3Config
+    llama: DFlashLlama3TransformerConfig
     dflash: DflashDraftHFConfig
 
     @property
@@ -63,7 +63,7 @@ class DFlashLlama3Config:
         return self.dflash.target_layer_ids
 
 
-class DFlashLlama3ArchConfig(Llama3Config):
+class DFlashLlama3ArchConfig(DFlashLlama3TransformerConfig):
     """The DFlash draft's Llama 3 config, which builds the draft's module."""
 
     @classmethod
@@ -97,7 +97,7 @@ class DFlashLlama3ArchConfig(Llama3Config):
             hf_config=hf_config,
             model_config=draft_model,
         )
-        llama = Llama3Config.initialize_from_config(
+        llama = DFlashLlama3TransformerConfig.initialize_from_config(
             pipeline_config,
             hf_config,
             draft_model,

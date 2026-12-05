@@ -42,10 +42,12 @@ from max.nn.legacy.embedding import Embedding
 from max.pipelines.architectures.dspark_draft.dspark_speculators_draft import (
     DSparkSpeculatorsDraft,
 )
-from max.pipelines.architectures.speculators_common import (
+from max.pipelines.architectures.dspark_draft.model_config import (
+    DSparkSpeculatorsDraftConfig,
+)
+from max.pipelines.architectures.dspark_draft.weight_adapters import (
     SKIPPED_DRAFT_KEYS,
     SKIPPED_DRAFT_PREFIXES,
-    DSparkSpeculatorsDraftConfig,
     validate_draft_checkpoint_weights,
 )
 from safetensors import safe_open
