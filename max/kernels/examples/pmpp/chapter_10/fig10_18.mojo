@@ -14,7 +14,6 @@
 from max.gpu import block_idx, thread_idx, block_dim, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.primitives.id import (
     lane_id,
@@ -115,16 +114,13 @@ def main() raises:
     comptime N = 65536  # Large array
 
     # Host memory allocation
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](1)
-    var h_ref = unsafe_alloc[Float32](1)
+    var h_input = List(length=N, fill=Float32(0))
+    var h_output = List(length=1, fill=Float32(0))
+    var h_ref = List(length=1, fill=Float32(0))
 
     # Initialize input with random values
     for i in range(N):
         h_input[i] = random_float64().cast[.float32]()
-
-    # Initialize output to zero
-    h_output[0] = 0.0
 
     # Calculate number of blocks
     var blocks = ceildiv(N, BLOCK_DIM * 2)
@@ -161,7 +157,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_sum(h_input, h_ref, N)
+    cpu_sum(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var diff = abs(h_ref[0] - h_output[0])
@@ -180,8 +176,3 @@ def main() raises:
         )
     else:
         print("SUCCESS: CPU=", h_ref[0], ", GPU=", h_output[0], "match!")
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()

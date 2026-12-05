@@ -18,7 +18,6 @@ from std.math import ceildiv
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
 
 # Scoring constants
 comptime MATCH = 1
@@ -319,23 +318,24 @@ def main() raises:
     print("Tile width (threads per block):", tile_width)
 
     # Allocate host memory
-    var h_rea = unsafe_alloc[UInt8](L_seq)
-    var h_ref = unsafe_alloc[UInt8](L_seq)
-    var h_sw_gpu = unsafe_alloc[Int32](L * L)
-    var h_sw_cpu = unsafe_alloc[Int32](L * L)
+    var h_rea = List(length=L_seq, fill=UInt8(0))
+    var h_ref = List(length=L_seq, fill=UInt8(0))
+    var h_sw_gpu = List(length=L * L, fill=Int32(0))
+    var h_sw_cpu = List(length=L * L, fill=Int32(0))
 
     # Generate random DNA sequences
     var seed = UInt32(42)  # Fixed seed for reproducibility
-    seed = generate_random_sequence(h_rea, L_seq, seed)
-    _ = generate_random_sequence(h_ref, L_seq, seed)
+    seed = generate_random_sequence(h_rea.unsafe_ptr(), L_seq, seed)
+    _ = generate_random_sequence(h_ref.unsafe_ptr(), L_seq, seed)
 
-    print("Query sequence (first 40):", print_sequence(h_rea, L_seq, 40))
-    print("Reference sequence (first 40):", print_sequence(h_ref, L_seq, 40))
-
-    # Initialize scoring matrices
-    for i in range(L * L):
-        h_sw_gpu[i] = 0
-        h_sw_cpu[i] = 0
+    print(
+        "Query sequence (first 40):",
+        print_sequence(h_rea.unsafe_ptr(), L_seq, 40),
+    )
+    print(
+        "Reference sequence (first 40):",
+        print_sequence(h_ref.unsafe_ptr(), L_seq, 40),
+    )
 
     # GPU computation
     with DeviceContext() as ctx:
@@ -387,16 +387,18 @@ def main() raises:
 
     # Print GPU result (partial)
     if L <= 21:
-        print_matrix(h_sw_gpu, L, L, "GPU Smith-Waterman result")
+        print_matrix(h_sw_gpu.unsafe_ptr(), L, L, "GPU Smith-Waterman result")
 
     # Run CPU reference
     print("\nRunning CPU Smith-Waterman reference...")
-    cpu_smith_waterman(h_sw_cpu, h_rea, h_ref, L)
+    cpu_smith_waterman(
+        h_sw_cpu.unsafe_ptr(), h_rea.unsafe_ptr(), h_ref.unsafe_ptr(), L
+    )
     print("CPU Smith-Waterman completed")
 
     # Print CPU result (partial)
     if L <= 21:
-        print_matrix(h_sw_cpu, L, L, "CPU Smith-Waterman result")
+        print_matrix(h_sw_cpu.unsafe_ptr(), L, L, "CPU Smith-Waterman result")
 
     # Verify results
     var errors = 0
@@ -439,9 +441,3 @@ def main() raises:
         )
     else:
         print("\n✗ ERROR: Found", errors, "mismatches between GPU and CPU")
-
-    # Cleanup
-    h_rea.unsafe_free()
-    h_ref.unsafe_free()
-    h_sw_gpu.unsafe_free()
-    h_sw_cpu.unsafe_free()

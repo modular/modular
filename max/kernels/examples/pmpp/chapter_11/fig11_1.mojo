@@ -11,8 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory.alloc import unsafe_alloc
-
 
 # ========================== CPU CODE ==========================
 def sequential_scan(
@@ -38,18 +36,17 @@ def main() raises:
     comptime N = 16
 
     # Allocate host memory
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](N)
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
 
     # Initialize input with simple values
     print("Input: ", end="")
     for i in range(N):
-        h_input[i] = 1.0
         print(h_input[i], " ", end="")
     print()
 
     # Run sequential scan
-    sequential_scan(h_input, h_output, N)
+    sequential_scan(h_input.unsafe_ptr(), h_output.unsafe_ptr(), N)
 
     # Print results
     print("Output (inclusive scan): ", end="")
@@ -76,7 +73,3 @@ def main() raises:
         print("SUCCESS: All values match!")
     else:
         print("FAILED: Found errors")
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()

@@ -29,7 +29,6 @@ complex indexing that implicitly performs the im2col transformation.
 from max.gpu import block_idx, thread_idx, block_dim, grid_dim
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
 
 from conv_utils import idx_x, idx_y, conv_cpu, init_data, verify_results
 from std.math import ceildiv
@@ -185,19 +184,14 @@ def main() raises:
     var size_Y = N * M * H_out * W_out
 
     # Allocate host memory
-    var h_X = unsafe_alloc[Float32](size_X)
-    var h_F = unsafe_alloc[Float32](size_F)
-    var h_Y_cpu = unsafe_alloc[Float32](size_Y)
-    var h_Y_gpu = unsafe_alloc[Float32](size_Y)
+    var h_X = List(length=size_X, fill=Float32(0))
+    var h_F = List(length=size_F, fill=Float32(0))
+    var h_Y_cpu = List(length=size_Y, fill=Float32(0))
+    var h_Y_gpu = List(length=size_Y, fill=Float32(0))
 
     # Initialize data
-    init_data(h_X, size_X)
-    init_data(h_F, size_F)
-
-    # Initialize output
-    for i in range(size_Y):
-        h_Y_cpu[i] = 0.0
-        h_Y_gpu[i] = 0.0
+    init_data(h_X.unsafe_ptr(), size_X)
+    init_data(h_F.unsafe_ptr(), size_F)
 
     # Create device context
     var ctx = DeviceContext()
@@ -241,15 +235,21 @@ def main() raises:
     ctx.synchronize()
 
     # CPU verification
-    conv_cpu(N, M, C, H, W, K, h_X, h_F, h_Y_cpu)
+    conv_cpu(
+        N,
+        M,
+        C,
+        H,
+        W,
+        K,
+        h_X.unsafe_ptr(),
+        h_F.unsafe_ptr(),
+        h_Y_cpu.unsafe_ptr(),
+    )
 
-    if verify_results(h_Y_cpu, h_Y_gpu, N, M, H_out, W_out):
+    if verify_results(
+        h_Y_cpu.unsafe_ptr(), h_Y_gpu.unsafe_ptr(), N, M, H_out, W_out
+    ):
         print("Figure 19.11 Kernel Passed!")
     else:
         print("Figure 19.11 Kernel Failed!")
-
-    # Cleanup
-    h_X.unsafe_free()
-    h_F.unsafe_free()
-    h_Y_cpu.unsafe_free()
-    h_Y_gpu.unsafe_free()

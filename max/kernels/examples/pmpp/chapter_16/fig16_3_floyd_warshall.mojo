@@ -15,7 +15,6 @@
 # All-pairs shortest path algorithm using dynamic programming
 
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 comptime INF = Float32.max
 
@@ -102,10 +101,10 @@ def test_floyd_warshall() raises:
     print("Testing Floyd-Warshall algorithm (CPU version)...")
 
     var V = 4  # Number of vertices
-    var dist = unsafe_alloc[Float32](V * V)
+    var dist = List(length=V * V, fill=Float32(0))
 
     # Initialize nearest neighbors to actual distance, all others = infinity
-    initialize_dist(dist, V)
+    initialize_dist(dist.unsafe_ptr(), V)
 
     # Example graph from typical Floyd-Warshall examples:
     # Set distances for edges
@@ -119,7 +118,7 @@ def test_floyd_warshall() raises:
         dist[i * V + i] = 0.0
 
     # Run Floyd-Warshall
-    floyd_warshall_cpu(dist, V)
+    floyd_warshall_cpu(dist.unsafe_ptr(), V)
 
     # Print results
     print("\nShortest distances between all pairs:")
@@ -134,7 +133,7 @@ def test_floyd_warshall() raises:
         print(row_str)
 
     # Verify expected results
-    var expected = unsafe_alloc[Float32](V * V)
+    var expected = List(length=V * V, fill=Float32(0))
     # Expected shortest paths for the example graph
     expected[0 * V + 0] = 0.0  # 0 to 0
     expected[0 * V + 1] = 5.0  # 0 to 1 (direct)
@@ -153,15 +152,12 @@ def test_floyd_warshall() raises:
     expected[3 * V + 2] = INF  # 3 to 2 (no path)
     expected[3 * V + 3] = 0.0  # 3 to 3
 
-    var passed = verify_results(dist, expected, V)
+    var passed = verify_results(dist.unsafe_ptr(), expected.unsafe_ptr(), V)
 
     if passed:
         print("\n✓ All tests passed!")
     else:
         raise Error("Tests failed!")
-
-    dist.unsafe_free()
-    expected.unsafe_free()
 
 
 def main() raises:
