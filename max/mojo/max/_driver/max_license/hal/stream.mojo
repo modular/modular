@@ -285,7 +285,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         )
         self._chain_signal()
 
-    def execute[
+    def execute_grid_block[
         args_origin: ImmOrigin,
         ExecutionConfigType: GridBlockExecutionConfig,
         //,
@@ -301,7 +301,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""
         self._chain_wait()
-        self._queue[].execute(
+        self._queue[].execute_grid_block(
             func,
             execution_config,
             args,

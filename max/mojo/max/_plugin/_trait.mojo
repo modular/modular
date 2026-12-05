@@ -203,7 +203,7 @@ trait MaxPluginHooks:
                 .unsafe_mut_cast[True]()
                 .unsafe_origin_cast[MutUntrackedOrigin]()
             )
-        queue.execute(
+        queue.execute_grid_block(
             func,
             execution_config,
             args=slots.addrs.unsafe_ptr(),

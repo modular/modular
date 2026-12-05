@@ -1063,7 +1063,7 @@ struct DeviceExternalFunction[
         comptime for i in range(num_args):
             _populate_arg_sizes[i]()
 
-        stream[].execute(
+        stream[].execute_grid_block(
             self._impl._inner[]._func_handle,
             execution_config,
             args=dense_args.addrs.unsafe_ptr(),

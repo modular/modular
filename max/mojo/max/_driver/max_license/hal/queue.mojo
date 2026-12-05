@@ -395,7 +395,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             num_attributes=num_attributes,
         )
 
-    def execute[
+    def execute_grid_block[
         args_origin: ImmOrigin,
         ExecutionConfigType: GridBlockExecutionConfig,
         //,
