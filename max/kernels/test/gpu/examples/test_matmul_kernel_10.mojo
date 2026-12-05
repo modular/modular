@@ -22,7 +22,6 @@ from std.benchmark import (
     BenchMetric,
     ThroughputMeasure,
 )
-from std.memory.alloc import unsafe_alloc
 from layout import (
     Coord,
     TileTensor,
@@ -351,22 +350,14 @@ def bench_matmuls(mut m: Bench, ctx: DeviceContext[]) raises:
 
     comptime assert K10_TN % 4 == 0, "TN must be a multiple of 4"
 
-    var a_host = unsafe_alloc[Float32](M * K)
-    var b_host = unsafe_alloc[Float32](K * N)
-    var c_host = unsafe_alloc[Float32](M * N)
-    var c_host_naive = unsafe_alloc[Float32](M * N)
-
-    for i in range(M * K):
-        a_host[i] = Float32(i)
-
-    for i in range(K * N):
-        b_host[i] = Float32(i + 1)
-
-    for i in range(M * N):
-        c_host[i] = 0
-
-    for i in range(M * N):
-        c_host_naive[i] = 0
+    var a_host = List(
+        length=M * K, fill_with=lambda (i: Int) -> Float32: Float32(i)
+    )
+    var b_host = List(
+        length=K * N, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
+    )
+    var c_host = List(length=M * N, fill=Float32(0))
+    var c_host_naive = List(length=M * N, fill=Float32(0))
 
     var a_device = ctx.enqueue_create_buffer[.float32](M * K)
     var b_device = ctx.enqueue_create_buffer[.float32](K * N)
@@ -474,6 +465,9 @@ def bench_matmuls(mut m: Bench, ctx: DeviceContext[]) raises:
 
     ctx.enqueue_copy(c_host_naive, c_device)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host^
+    _ = b_host^
 
     for i in range(M * N):
         if (

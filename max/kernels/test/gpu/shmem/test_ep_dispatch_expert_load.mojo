@@ -26,7 +26,6 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from layout import TileTensor, Idx
 from layout.layout import row_major
 from std.memory import Pointer
-from std.memory.alloc import unsafe_alloc
 from shmem import *
 from shmem.ep_comm import (
     EP_NO_INPUT_SCALES,
@@ -68,10 +67,12 @@ def legalize_topk_ids[
 
 def fill_topk_ids[
     n_experts: Int, top_k: Int, n_tokens_per_rank: Int
-](topk_ids: Pointer[mut=True, Int32, _], rank: Int, step: Int, n_ranks: Int):
+](topk_ids: MutSpan[Int32, _], rank: Int, step: Int, n_ranks: Int):
     seed(rank + step * n_ranks)
-    randint(topk_ids, n_tokens_per_rank * top_k, 0, n_experts - 1)
-    legalize_topk_ids[n_experts, top_k](topk_ids, n_tokens_per_rank)
+    randint(topk_ids, 0, n_experts - 1)
+    legalize_topk_ids[n_experts, top_k](
+        topk_ids.unsafe_ptr(), n_tokens_per_rank
+    )
 
 
 def test_expert_load[
@@ -129,16 +130,14 @@ def test_expert_load[
     ctx.enqueue_memset(atomic_counter, Int32(0))
     ctx.enqueue_memset(tally_buf, tally_start)
 
-    var host_topk_ids = unsafe_alloc[Int32](n_tokens_per_rank * top_k)
-    var all_ranks_topk_ids = unsafe_alloc[Int32](
-        n_tokens_per_rank * n_ranks * top_k
+    var host_topk_ids = List(length=n_tokens_per_rank * top_k, fill=Int32(0))
+    var all_ranks_topk_ids = List(
+        length=n_tokens_per_rank * n_ranks * top_k, fill=Int32(0)
     )
-    var host_layer_idx = unsafe_alloc[Int32](1)
-    var host_tally = unsafe_alloc[UInt64](n_layers * n_local_experts)
-    var host_row_offsets = unsafe_alloc[UInt32](n_local_experts + 1)
-    var expected = unsafe_alloc[UInt64](n_layers * n_local_experts)
-    for j in range(n_layers * n_local_experts):
-        expected[unsafe_offset=j] = tally_start
+    var host_layer_idx = List(length=1, fill=Int32(0))
+    var host_tally = List(length=n_layers * n_local_experts, fill=UInt64(0))
+    var host_row_offsets = List(length=n_local_experts + 1, fill=UInt32(0))
+    var expected = List(length=n_layers * n_local_experts, fill=tally_start)
 
     var device_topk_buf = ctx.enqueue_create_buffer[.int32](
         n_tokens_per_rank * top_k
@@ -234,7 +233,7 @@ def test_expert_load[
         fill_topk_ids[n_experts, top_k, n_tokens_per_rank](
             host_topk_ids, my_rank, step, n_ranks
         )
-        host_layer_idx[unsafe_offset=0] = Int32(layer)
+        host_layer_idx[0] = Int32(layer)
         ctx.enqueue_copy(device_topk_buf, host_topk_ids)
         ctx.enqueue_copy(layer_idx_buf, host_layer_idx)
 
@@ -272,10 +271,9 @@ def test_expert_load[
         ctx.synchronize()
 
         for rank in range(n_ranks):
+            var start = rank * n_tokens_per_rank * top_k
             fill_topk_ids[n_experts, top_k, n_tokens_per_rank](
-                all_ranks_topk_ids.unsafe_offset(
-                    rank * n_tokens_per_rank * top_k
-                ),
+                all_ranks_topk_ids[start : start + n_tokens_per_rank * top_k],
                 rank,
                 step,
                 n_ranks,
@@ -284,26 +282,21 @@ def test_expert_load[
         for e in range(n_local_experts):
             var step_count = 0
             for t in range(n_tokens_per_rank * n_ranks * top_k):
-                if Int(all_ranks_topk_ids[unsafe_offset=t]) == first_expert + e:
+                if Int(all_ranks_topk_ids[t]) == first_expert + e:
                     step_count += 1
-            expected[unsafe_offset=layer * n_local_experts + e] += UInt64(
-                step_count
-            )
+            expected[layer * n_local_experts + e] += UInt64(step_count)
             # BF16 adds no grouped-matmul padding, so the offsets carry the
             # same per-expert counts the tally received.
             assert_equal(
                 step_count,
-                Int(
-                    host_row_offsets[unsafe_offset=e + 1]
-                    - host_row_offsets[unsafe_offset=e]
-                ),
+                Int(host_row_offsets[e + 1] - host_row_offsets[e]),
                 String("row offsets, step ", step, " expert ", e),
             )
 
         for j in range(n_layers * n_local_experts):
             assert_equal(
-                host_tally[unsafe_offset=j],
-                expected[unsafe_offset=j],
+                host_tally[j],
+                expected[j],
                 String(
                     "tally, step ",
                     step,

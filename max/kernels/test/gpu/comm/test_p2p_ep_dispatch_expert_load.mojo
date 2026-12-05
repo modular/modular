@@ -36,13 +36,12 @@ from shmem.ep_comm import (
     ExpertLoadTally,
     TokenFormat,
 )
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal, assert_true
 
 
 def legalize_topk_ids[
     n_experts: Int, top_k: Int
-](topk_ids: MutPointer[Int32, MutUntrackedOrigin], n_tokens: Int):
+](topk_ids: MutPointer[Int32, _], n_tokens: Int):
     for tok_id in range(n_tokens):
         var topk_ids_for_token = topk_ids.unsafe_offset(tok_id * top_k)
 
@@ -234,27 +233,29 @@ def test_expert_load[
         ctx.enqueue_memset(input_bufs[i], Scalar[input_type](0))
         ctx.enqueue_memset(tally_bufs[i], tally_start)
 
-    var send_ptrs = unsafe_alloc[UInt64](n_ranks)
-    var recv_ptrs = unsafe_alloc[UInt64](n_ranks)
-    var recv_count_ptrs = unsafe_alloc[UInt64](n_ranks)
+    var send_ptrs = List(length=n_ranks, fill=UInt64(0))
+    var recv_ptrs = List(length=n_ranks, fill=UInt64(0))
+    var recv_count_ptrs = List(length=n_ranks, fill=UInt64(0))
     for i in range(n_ranks):
         send_ptrs[i] = UInt64(Int(send_bufs[i].unsafe_ptr()))
         recv_ptrs[i] = UInt64(Int(recv_bufs[i].unsafe_ptr()))
         recv_count_ptrs[i] = UInt64(Int(recv_count_bufs[i].unsafe_ptr()))
 
     var ptrs_layout = row_major[n_ranks]()
-    var send_ptrs_tensor = TileTensor(ptr=send_ptrs.as_unsafe_any_origin(), layout=ptrs_layout)
-    var recv_ptrs_tensor = TileTensor(ptr=recv_ptrs.as_unsafe_any_origin(), layout=ptrs_layout)
-    var recv_count_ptrs_tensor = TileTensor(ptr=recv_count_ptrs.as_unsafe_any_origin(), layout=ptrs_layout)
+    var send_ptrs_tensor = TileTensor(send_ptrs, ptrs_layout)
+    var recv_ptrs_tensor = TileTensor(recv_ptrs, ptrs_layout)
+    var recv_count_ptrs_tensor = TileTensor(recv_count_ptrs, ptrs_layout)
     # fmt: on
 
-    var all_topk_ids = unsafe_alloc[Int32](n_ranks * n_tokens_per_rank * top_k)
-    var host_layer_idx = unsafe_alloc[Int32](1)
-    var host_tally = unsafe_alloc[UInt64](n_layers * n_local_experts)
-    var host_row_offsets = unsafe_alloc[UInt32](n_local_experts + 1)
-    var expected = unsafe_alloc[UInt64](n_ranks * n_layers * n_local_experts)
-    for j in range(n_ranks * n_layers * n_local_experts):
-        expected[j] = tally_start
+    var all_topk_ids = List(
+        length=n_ranks * n_tokens_per_rank * top_k, fill=Int32(0)
+    )
+    var host_layer_idx = List(length=1, fill=Int32(0))
+    var host_tally = List(length=n_layers * n_local_experts, fill=UInt64(0))
+    var host_row_offsets = List(length=n_local_experts + 1, fill=UInt32(0))
+    var expected = List(
+        length=n_ranks * n_layers * n_local_experts, fill=tally_start
+    )
 
     @inline(.always)
     @__allow_legacy_any_origin_fields
@@ -366,12 +367,13 @@ def test_expert_load[
         var layer = step % n_layers
         host_layer_idx[0] = Int32(layer)
         for dev_idx in range(n_ranks):
-            var topk = all_topk_ids.unsafe_offset(
-                dev_idx * n_tokens_per_rank * top_k
-            )
+            var start = dev_idx * n_tokens_per_rank * top_k
+            var topk = all_topk_ids[start : start + n_tokens_per_rank * top_k]
             seed(dev_idx + step * n_ranks)
-            randint(topk, n_tokens_per_rank * top_k, 0, n_experts - 1)
-            legalize_topk_ids[n_experts, top_k](topk, n_tokens_per_rank)
+            randint(topk, 0, n_experts - 1)
+            legalize_topk_ids[n_experts, top_k](
+                topk.unsafe_ptr(), n_tokens_per_rank
+            )
             list_of_ctx[dev_idx].enqueue_copy(topk_bufs[dev_idx], topk)
             list_of_ctx[dev_idx].enqueue_copy(
                 layer_idx_bufs[dev_idx], host_layer_idx

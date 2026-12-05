@@ -63,7 +63,6 @@ from internal_utils import human_readable_size
 from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.memory import bitcast
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
 
@@ -131,8 +130,11 @@ def lamport_allreduce_test[
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host_buffers = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var host_buffers = List(
+        length=ngpus,
+        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
+            length=length, fill=Scalar[dtype](0)
+        ),
     )
 
     # Signal buffers: Signal header + scratch for the Lamport region
@@ -152,8 +154,7 @@ def lamport_allreduce_test[
         in_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
         out_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
 
-        var host_buffer = unsafe_alloc[Scalar[dtype]](length)
-        host_buffers.append(host_buffer)
+        ref host_buffer = host_buffers[i]
 
         # Rank i seeds value (i + 1). When seed_neg_zero, every other lane is
         # -0.0 -- which IEEE adds as +0.0, so the sum is unchanged, but the
@@ -296,9 +297,6 @@ def lamport_allreduce_test[
                     )
                     raise e^
 
-    for i in range(ngpus):
-        host_buffers[i].unsafe_free()
-
 
 def lamport_mixed_size_test[
     dtype: DType,
@@ -335,8 +333,11 @@ def lamport_mixed_size_test[
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var host = List(
+        length=ngpus,
+        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
+            length=max_length, fill=Scalar[dtype](0)
+        ),
     )
 
     var scratch_bytes = 3 * ngpus * Lamport.MAX_SMALL_MESSAGE_BYTES
@@ -345,7 +346,6 @@ def lamport_mixed_size_test[
     for i in range(ngpus):
         in_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](max_length))
         out_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](max_length))
-        host.append(unsafe_alloc[Scalar[dtype]](max_length))
         signal_buffers.append(
             list_of_ctx[i].create_buffer_sync[.uint8](
                 size_of[Signal]() + scratch_bytes
@@ -500,9 +500,6 @@ def lamport_mixed_size_test[
                         raise e^
             call_idx += 1
 
-    for i in range(ngpus):
-        host[i].unsafe_free()
-
 
 def _lamport_random_call[
     dtype: DType,
@@ -525,22 +522,24 @@ def _lamport_random_call[
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var host = List(
+        length=ngpus,
+        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
+            length=length, fill=Scalar[dtype](0)
+        ),
     )
     for i in range(ngpus):
         in_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
         out_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
-        var h = unsafe_alloc[Scalar[dtype]](length)
+        ref h = host[i]
         for j in range(length):
             comptime if dtype == .float32:
                 h[j] = random_float64(min=-1.0, max=1.0).cast[dtype]()
             else:
                 h[j] = Scalar[dtype](Int(random_si64(-64, 64)))
-        host.append(h)
         list_of_ctx[i].enqueue_copy(in_dev[i], h)
 
-    var expected = unsafe_alloc[Scalar[dtype]](length)
+    var expected = List(length=length, fill=Scalar[dtype](0))
     for j in range(length):
         expected[j] = (
             host[0][j].cast[DType.float32]() + host[1][j].cast[DType.float32]()
@@ -593,10 +592,6 @@ def _lamport_random_call[
                     t" {i} index {j} got {host[i][j]} expected {expected[j]}"
                 )
                 raise e^
-
-    for i in range(ngpus):
-        host[i].unsafe_free()
-    expected.unsafe_free()
 
 
 def lamport_mixed_dtype_test[
@@ -672,27 +667,29 @@ def _lamport_rmsnorm_random_call[
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var gamma_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var host = List(
+        length=ngpus,
+        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
+            length=length, fill=Scalar[dtype](0)
+        ),
     )
-    var gamma = unsafe_alloc[Scalar[dtype]](cols)
+    var gamma = List(length=cols, fill=Scalar[dtype](0))
     for j in range(cols):
         gamma[j] = random_float64(min=0.5, max=1.5).cast[dtype]()
     for i in range(ngpus):
         in_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
         out_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
         gamma_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](cols))
-        var h = unsafe_alloc[Scalar[dtype]](length)
+        ref h = host[i]
         for j in range(length):
             comptime if dtype == .float32:
                 h[j] = random_float64(min=-1.0, max=1.0).cast[dtype]()
             else:
                 h[j] = Scalar[dtype](Int(random_si64(-64, 64)))
-        host.append(h)
         list_of_ctx[i].enqueue_copy(in_dev[i], h)
         list_of_ctx[i].enqueue_copy(gamma_dev[i], gamma)
 
-    var expected = unsafe_alloc[Float64](length)
+    var expected = List(length=length, fill=Float64(0))
     for r in range(rows):
         var sumsq = Float64(0)
         for c in range(cols):
@@ -747,10 +744,8 @@ def _lamport_rmsnorm_random_call[
                 )
                 raise Error("fused Lamport RMSNorm output mismatch")
 
-    for i in range(ngpus):
-        host[i].unsafe_free()
-    gamma.unsafe_free()
-    expected.unsafe_free()
+    # Keep `gamma` alive until its async copy completes.
+    _ = gamma^
 
 
 def lamport_rmsnorm_mixed_dtype_test[
@@ -827,8 +822,11 @@ def lamport_coexist_test[
     var sout_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var lin_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var lout_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var shost = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var shost = List(
+        length=ngpus,
+        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
+            length=small_len, fill=Scalar[dtype](0)
+        ),
     )
 
     # Buffer = sizeof(Signal) (counters + embedded Lamport region) + the 2-stage
@@ -836,16 +834,13 @@ def lamport_coexist_test[
     var scratch_bytes = ngpus * large_len * size_of[dtype]()
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var lfill = unsafe_alloc[Scalar[dtype]](large_len)
-    for j in range(large_len):
-        lfill[j] = Scalar[dtype](1)
+    var lfill = List(length=large_len, fill=Scalar[dtype](1))
 
     for i in range(ngpus):
         sin_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](small_len))
         sout_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](small_len))
         lin_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](large_len))
         lout_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](large_len))
-        shost.append(unsafe_alloc[Scalar[dtype]](small_len))
         signal_buffers.append(
             list_of_ctx[i].create_buffer_sync[.uint8](
                 size_of[Signal]() + scratch_bytes
@@ -988,9 +983,7 @@ def lamport_coexist_test[
                     raise e^
         call_idx += 1
 
-    for i in range(ngpus):
-        shost[i].unsafe_free()
-    lfill.unsafe_free()
+    _ = lfill^
 
 
 def lamport_unsynced_skew_test[
@@ -1022,8 +1015,11 @@ def lamport_unsynced_skew_test[
     var total = NUM_UNSYNCED_ITERS * length
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var host = List(
+        length=ngpus,
+        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
+            length=total, fill=Scalar[dtype](0)
+        ),
     )
 
     var scratch_bytes = 3 * ngpus * Lamport.MAX_SMALL_MESSAGE_BYTES
@@ -1037,12 +1033,11 @@ def lamport_unsynced_skew_test[
         # (i+1) + (it % 5): varies across calls so a stale read of another
         # generation's slice is a detectable wrong sum, and < 256 so the integer
         # sum is exact in bf16.
-        var h = unsafe_alloc[Scalar[dtype]](total)
+        ref h = host[i]
         for it in range(NUM_UNSYNCED_ITERS):
             var v = Scalar[dtype](Scalar[dtype](i + 1) + Scalar[dtype](it % 5))
             for j in range(length):
                 h[it * length + j] = v
-        host.append(h)
         list_of_ctx[i].enqueue_copy(in_dev[i], h)
 
         signal_buffers.append(
@@ -1152,9 +1147,6 @@ def lamport_unsynced_skew_test[
                     )
                     raise e^
 
-    for i in range(ngpus):
-        host[i].unsafe_free()
-
 
 def lamport_wrap_test[
     dtype: DType,
@@ -1179,8 +1171,11 @@ def lamport_wrap_test[
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var host = List(
+        length=ngpus,
+        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
+            length=length, fill=Scalar[dtype](0)
+        ),
     )
 
     var scratch_bytes = 3 * ngpus * Lamport.MAX_SMALL_MESSAGE_BYTES
@@ -1189,7 +1184,6 @@ def lamport_wrap_test[
     for i in range(ngpus):
         in_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
         out_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
-        host.append(unsafe_alloc[Scalar[dtype]](length))
         signal_buffers.append(
             list_of_ctx[i].create_buffer_sync[.uint8](
                 size_of[Signal]() + scratch_bytes
@@ -1310,9 +1304,6 @@ def lamport_wrap_test[
                         t" wrapped and reused a generation)"
                     )
                     raise e^
-
-    for i in range(ngpus):
-        host[i].unsafe_free()
 
 
 def _case_str[

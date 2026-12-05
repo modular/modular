@@ -18,7 +18,6 @@ from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.memory import unsafe_memset_zero
-from std.memory.alloc import unsafe_alloc
 from layout import TileTensor, row_major
 
 comptime TILE_SZ_A = 128
@@ -109,25 +108,11 @@ def run_matmul(ctx: DeviceContext) raises:
     comptime n = 512
     comptime k = 512
 
-    var a_host_ptr = unsafe_alloc[Int](m * k)
-    var b_host_ptr = unsafe_alloc[Int](k * n)
-    var c_host_ptr = unsafe_alloc[Int](m * n)
+    var a_host_ptr = List(length=m * k, fill=1)
+    var b_host_ptr = List(length=k * n, fill=1)
+    var c_host_ptr = List(length=m * n, fill=0)
 
-    var a_host = TileTensor(a_host_ptr, row_major[m, k]())
-    var b_host = TileTensor(b_host_ptr, row_major[k, n]())
     var c_host = TileTensor(c_host_ptr, row_major[m, n]())
-
-    for i in range(m):
-        for j in range(k):
-            a_host[i, j] = 1
-
-    for i in range(k):
-        for j in range(n):
-            b_host[i, j] = 1
-
-    for i in range(m):
-        for j in range(n):
-            c_host[i, j] = 0
 
     var a_device = ctx.enqueue_create_buffer[.int](m * k)
     var b_device = ctx.enqueue_create_buffer[.int](k * n)
@@ -151,6 +136,9 @@ def run_matmul(ctx: DeviceContext) raises:
 
     ctx.enqueue_copy(c_host_ptr, c_device)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host_ptr^
+    _ = b_host_ptr^
 
     for i in range(10):
         for j in range(10):

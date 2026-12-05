@@ -13,7 +13,6 @@
 # RUN: %mojo %s
 from max.gpu import block_dim, block_idx, global_idx
 from std.memory import Pointer, alloc
-from std.memory.alloc import unsafe_alloc
 from std.ffi import c_size_t
 from shmem import *
 from std.testing import assert_equal
@@ -87,8 +86,8 @@ def test_shmem_put[use_nbi: Bool](ctx: SHMEMContext) raises:
         block_dim=threads_per_block,
     )
 
-    var host = unsafe_alloc[Float32](num_elems)
-    recv_data.enqueue_copy_to(host)
+    var host = List(length=num_elems, fill=Float32(0))
+    recv_data.enqueue_copy_to(host.unsafe_ptr())
 
     # The completion of the non-blocking version of `shmem_put` is
     # guaranteed by the `nvshmem_barrier_all_on_stream` call.

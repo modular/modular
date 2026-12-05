@@ -64,7 +64,7 @@ from max.gpu.host.info import _is_sm10x_gpu, MI355X
 
 def legalize_topk_ids[
     n_experts: Int, top_k: Int
-](topk_ids: MutPointer[Int32, MutUntrackedOrigin], n_tokens: Int):
+](topk_ids: MutPointer[Int32, _], n_tokens: Int):
     for tok_id in range(n_tokens):
         var topk_ids_for_token = topk_ids.unsafe_offset(tok_id * top_k)
 
@@ -137,7 +137,7 @@ trait DispatchTestT(Deinitable):
         dev_idx: Int,
         slot_idx: Int,
         token_idx: Int,
-        src_row: MutPointer[BFloat16, MutUntrackedOrigin],
+        src_row: ImmPointer[BFloat16, _],
     ) raises -> None:
         """Checks the outputs a format keeps per received row, against the
         source row. Most formats keep none."""
@@ -774,7 +774,7 @@ struct NVFP4DispatchTest[
         dev_idx: Int,
         slot_idx: Int,
         token_idx: Int,
-        src_row: MutPointer[BFloat16, MutUntrackedOrigin],
+        src_row: ImmPointer[BFloat16, _],
     ) raises -> None:
         comptime if Self.dyn_global_scales:
             var row_max = Float32(0.0)
@@ -1082,8 +1082,19 @@ def test_dispatch_common[
     var recv_count_bufs_list = List[DeviceBuffer[.uint64]](capacity=n_ranks)
     var atomic_counters_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
 
-    var host_topk_ids_list = Array[MutPointer[Int32, MutUntrackedOrigin], n_ranks](uninitialized=True)
-    var host_input_tokens_list = Array[MutPointer[Scalar[input_type], MutUntrackedOrigin], n_ranks](uninitialized=True)
+    var host_topk_ids_list = List(
+        length=n_ranks,
+        fill_with=lambda (_i: Int) -> List[Int32]: List(
+            length=n_slots * n_tokens_per_rank * top_k, fill=Int32(0)
+        ),
+    )
+    var host_input_tokens_list = List(
+        length=n_ranks,
+        fill_with=lambda (_i: Int) -> List[Scalar[input_type]]: List(
+            length=n_slots * n_tokens_per_rank * hidden_size,
+            fill=Scalar[input_type](0),
+        ),
+    )
 
     var device_topk_bufs_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
     var device_input_bufs_list = List[DeviceBuffer[input_type]](capacity=n_ranks)
@@ -1102,9 +1113,6 @@ def test_dispatch_common[
         ))
         ctx.enqueue_memset(atomic_counters_list[i], Int32(0))
         ctx.enqueue_memset(recv_count_bufs_list[i], UInt64.max_finite)
-
-        host_topk_ids_list[i] = unsafe_alloc[Int32](n_slots * n_tokens_per_rank * top_k)
-        host_input_tokens_list[i] = unsafe_alloc[Scalar[input_type]](n_slots * n_tokens_per_rank * hidden_size)
 
         device_topk_bufs_list.append(ctx.enqueue_create_buffer[.int32](n_slots * n_tokens_per_rank * top_k))
         device_input_bufs_list.append(ctx.enqueue_create_buffer[input_type](n_slots * n_tokens_per_rank * hidden_size))
@@ -1127,19 +1135,15 @@ def test_dispatch_common[
         var ctx = list_of_ctx[dev_idx]
         # Initialize the topk ids and input tokens using fixed seed,
         seed(dev_idx)
-        randint(
-            host_topk_ids_list[dev_idx],
-            n_slots * n_tokens_per_rank * top_k,
-            0,
-            n_experts - 1,
-        )
+        randint(host_topk_ids_list[dev_idx], 0, n_experts - 1)
 
         # The topk ids for a token is the expert id it needs to be sent to.
         # Since a token won't be sent to the same expert multiple times, we
         # need to legalize the topk ids to make sure they are unique for
         # each token.
         legalize_topk_ids[n_experts, top_k](
-            host_topk_ids_list[dev_idx], n_slots * n_tokens_per_rank
+            host_topk_ids_list[dev_idx].unsafe_ptr(),
+            n_slots * n_tokens_per_rank,
         )
 
         comptime if skewed:
@@ -1162,10 +1166,7 @@ def test_dispatch_common[
                         r * n_local_experts + hot + 3 * (k // n_ranks)
                     )
 
-        randn(
-            host_input_tokens_list[dev_idx],
-            n_slots * n_tokens_per_rank * hidden_size,
-        )
+        randn(host_input_tokens_list[dev_idx])
 
         comptime if varied_token_scales:
             # Powers of two from 2^-16 to 2^16 scale BF16 exactly.
@@ -1175,8 +1176,10 @@ def test_dispatch_common[
                 ).cast[.bfloat16]()
                 if t % 17 == 0:
                     factor = 0
-                var row = host_input_tokens_list[dev_idx].unsafe_offset(
-                    t * hidden_size
+                var row = (
+                    host_input_tokens_list[dev_idx]
+                    .unsafe_ptr()
+                    .unsafe_offset(t * hidden_size)
                 )
                 for i in range(hidden_size):
                     row[i] *= factor
@@ -1189,9 +1192,9 @@ def test_dispatch_common[
         )
 
     # fmt: off
-    var send_ptrs_inputs = unsafe_alloc[UInt64](n_slots * n_ranks)
-    var recv_ptrs_inputs = unsafe_alloc[UInt64](n_slots * n_ranks)
-    var recv_count_ptrs_inputs = unsafe_alloc[UInt64](n_slots * n_ranks)
+    var send_ptrs_inputs = List(length=n_slots * n_ranks, fill=UInt64(0))
+    var recv_ptrs_inputs = List(length=n_slots * n_ranks, fill=UInt64(0))
+    var recv_count_ptrs_inputs = List(length=n_slots * n_ranks, fill=UInt64(0))
 
     for slot_idx in range(n_slots):
         for dev_idx in range(n_ranks):
@@ -1208,15 +1211,15 @@ def test_dispatch_common[
 
     @inline(.always)
     def get_send_ptrs_tensor(slot_idx: Int, out result: TileTensor[.uint64, type_of(ptrs_layout), ImmAnyOrigin]) raises {imm}:
-        return type_of(result)(ptr=send_ptrs_inputs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=ptrs_layout)
+        return type_of(result)(ptr=send_ptrs_inputs.unsafe_ptr().unsafe_offset(slot_idx * n_ranks), layout=ptrs_layout)
 
     @inline(.always)
     def get_recv_ptrs_tensor(slot_idx: Int, out result: TileTensor[.uint64, type_of(ptrs_layout), ImmAnyOrigin]) raises {imm}:
-        return type_of(result)( ptr=recv_ptrs_inputs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=ptrs_layout)
+        return type_of(result)( ptr=recv_ptrs_inputs.unsafe_ptr().unsafe_offset(slot_idx * n_ranks), layout=ptrs_layout)
 
     @inline(.always)
     def get_recv_count_ptrs_tensor(slot_idx: Int, out result: TileTensor[.uint64, type_of(ptrs_layout), ImmAnyOrigin]) raises {imm}:
-        return type_of(result)(ptr=recv_count_ptrs_inputs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=ptrs_layout)
+        return type_of(result)(ptr=recv_count_ptrs_inputs.unsafe_ptr().unsafe_offset(slot_idx * n_ranks), layout=ptrs_layout)
 
     @inline(.always)
     def get_atomic_counters_tensor( dev_idx: Int, slot_idx: Int, out result: TileTensor[.int32, type_of(counters_layout), MutAnyOrigin]) raises {mut atomic_counters_list, imm}:
@@ -1499,18 +1502,18 @@ def test_dispatch_common[
         var ctx = list_of_ctx[dev_idx]
 
         # Allocate host buffers for copying device outputs
-        var host_output = unsafe_alloc[Scalar[input_type]](
-            n_slots * max_recv_num_tokens * hidden_size
+        var host_row_offsets = List(
+            length=n_slots * (n_local_experts + 1), fill=UInt32(0)
         )
-        var host_row_offsets = unsafe_alloc[UInt32](
-            n_slots * (n_local_experts + 1)
+        var host_expert_ids = List(
+            length=n_slots * n_local_experts, fill=Int32(0)
         )
-        var host_expert_ids = unsafe_alloc[Int32](n_slots * n_local_experts)
-        var host_src_token_info = unsafe_alloc[Int32](
-            n_slots * max_recv_num_tokens * 2
+        var host_src_token_info = List(
+            length=n_slots * max_recv_num_tokens * 2, fill=Int32(0)
         )
-        var host_atomic_counter = unsafe_alloc[Int32](
-            n_slots * EPLocalSyncCounters[n_experts].total_size()
+        var host_atomic_counter = List(
+            length=n_slots * EPLocalSyncCounters[n_experts].total_size(),
+            fill=Int32(0),
         )
 
         # Copy device outputs to host
@@ -1527,14 +1530,16 @@ def test_dispatch_common[
         # Check results for each slot
         for slot_idx in range(n_slots):
             # Get pointers to this slot's data
-            var slot_expert_ids = host_expert_ids.unsafe_offset(
+            var slot_expert_ids = host_expert_ids.unsafe_ptr().unsafe_offset(
                 slot_idx * n_local_experts
             )
-            var slot_src_token_info = host_src_token_info.unsafe_offset(
-                slot_idx * max_recv_num_tokens * 2
+            var slot_src_token_info = (
+                host_src_token_info.unsafe_ptr().unsafe_offset(
+                    slot_idx * max_recv_num_tokens * 2
+                )
             )
             var slot_dispatch_wait_counter = EPLocalSyncCounters[n_experts](
-                host_atomic_counter.unsafe_offset(
+                host_atomic_counter.unsafe_ptr().unsafe_offset(
                     slot_idx * EPLocalSyncCounters[n_experts].total_size()
                 )
             ).get_dispatch_wait_ptr()
@@ -1547,8 +1552,10 @@ def test_dispatch_common[
 
             # Count expected tokens from all ranks for this slot
             for rank in range(n_ranks):
-                var rank_topk_ids = host_topk_ids_list[rank].unsafe_offset(
-                    slot_idx * n_tokens_per_rank * top_k
+                var rank_topk_ids = (
+                    host_topk_ids_list[rank]
+                    .unsafe_ptr()
+                    .unsafe_offset(slot_idx * n_tokens_per_rank * top_k)
                 )
                 for tok_idx in range(n_tokens_per_rank * top_k):
                     if (
@@ -1587,9 +1594,11 @@ def test_dispatch_common[
                         ]
 
                         # Get the remote rank's topk_ids for this slot
-                        var remote_rank_topk_ids = host_topk_ids_list[
-                            remote_rank
-                        ].unsafe_offset(slot_idx * n_tokens_per_rank * top_k)
+                        var remote_rank_topk_ids = (
+                            host_topk_ids_list[remote_rank]
+                            .unsafe_ptr()
+                            .unsafe_offset(slot_idx * n_tokens_per_rank * top_k)
+                        )
 
                         # Check if curr_expert is in remote rank's topk_ids
                         assert_equal(
@@ -1606,10 +1615,12 @@ def test_dispatch_common[
                         )
 
                         # Get the remote rank's input tokens for this slot
-                        var remote_rank_input_tokens = host_input_tokens_list[
-                            remote_rank
-                        ].unsafe_offset(
-                            slot_idx * n_tokens_per_rank * hidden_size
+                        var remote_rank_input_tokens = (
+                            host_input_tokens_list[remote_rank]
+                            .unsafe_ptr()
+                            .unsafe_offset(
+                                slot_idx * n_tokens_per_rank * hidden_size
+                            )
                         )
                         dispatch_test.check_output_row(
                             dev_idx,
@@ -1646,20 +1657,12 @@ def test_dispatch_common[
                 + String(slot_idx),
             )
 
-        # Free host buffers
-        host_output.unsafe_free()
-        host_row_offsets.unsafe_free()
-        host_expert_ids.unsafe_free()
-        host_src_token_info.unsafe_free()
-        host_atomic_counter.unsafe_free()
+        # slot_dispatch_wait_counter holds an untracked pointer into it.
+        _ = host_atomic_counter^
 
     dispatch_test.save_outputs_to_host(list_of_ctx)
     sync_parallelize(verify_results, n_ranks)
     print("All results verified successfully!")
-
-    for dev_idx in range(n_ranks):
-        host_topk_ids_list[dev_idx].unsafe_free()
-        host_input_tokens_list[dev_idx].unsafe_free()
 
 
 def test_dispatch_bf16[

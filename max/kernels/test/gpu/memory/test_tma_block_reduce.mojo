@@ -36,7 +36,6 @@ from max.gpu.sync import (
     mbarrier_init,
     mbarrier_try_wait_parity_shared,
 )
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_almost_equal
 
 from std.utils.index import IndexList
@@ -188,9 +187,9 @@ def test_tma_block_reduce[
     comptime max_warps_per_block = ctx.default_device_info.max_thread_block_size // warp_size
     comptime accum_type = get_accum_type[dtype]()
 
-    var h_data = unsafe_alloc[Scalar[dtype]](n)
+    var h_data = List(length=n, fill=Scalar[dtype](0))
     var expected_sum = Scalar[accum_type](0)
-    rand[dtype](h_data, n)
+    rand(h_data)
     for i in range(n):
         expected_sum += h_data[i].cast[accum_type]()
 
@@ -203,7 +202,7 @@ def test_tma_block_reduce[
         warp_size * max_warps_per_block,
     )
 
-    var result_host = unsafe_alloc[Scalar[accum_type]](grid_dim)
+    var result_host = List(length=grid_dim, fill=Scalar[accum_type](0))
     var d_out = ctx.enqueue_create_buffer[accum_type](grid_dim)
     ctx.enqueue_memset(d_out, 0)
 
@@ -299,8 +298,8 @@ def test_tma_block_reduce[
         atol=1e-2,
     )
 
-    h_data.unsafe_free()
-    result_host.unsafe_free()
+    # Keep `h_data` alive until its async copy completes.
+    _ = h_data^
     _ = d_data
     _ = d_out
 
