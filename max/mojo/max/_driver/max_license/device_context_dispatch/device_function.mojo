@@ -50,6 +50,7 @@ from max._driver.max_license.hal import (
     Stream,
 )
 from max._driver.max_license.hal.extensions.traits import SupportsOccupancyV1
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
 )
@@ -1021,9 +1022,11 @@ struct DeviceExternalFunction[
                 UInt32(block_dim.y()),
                 UInt32(block_dim.z()),
             ),
-            args=dense_args.addrs.unsafe_ptr(),
-            arg_sizes=dense_args.sizes.unsafe_ptr(),
-            num_args=UInt32(num_args),
+            args=UntypedKernelArgsSpan(
+                dense_args.addrs.unsafe_ptr(),
+                dense_args.sizes.unsafe_ptr(),
+                UInt32(num_args),
+            ),
             shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
             attributes=attr_ptr,
             num_attributes=UInt32(len(attributes)),

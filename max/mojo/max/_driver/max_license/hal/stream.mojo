@@ -17,6 +17,7 @@ from max._plugin import MaxPluginForTarget
 from std.collections import OptionalReg
 from .buffer import Buffer, BufferView
 from .context import Context
+from .kernel_args import UntypedKernelArgsSpan
 from .queue import Queue
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable
 from .extensions.completion_flag import FlagCondition
@@ -256,16 +257,12 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         )
         self._chain_signal()
 
-    def execute_raw_grid_block[
-        args_origin: ImmOrigin, //
-    ](
+    def execute_raw_grid_block(
         mut self,
         func: FunctionHandle,
         grid: Tuple[UInt32, UInt32, UInt32],
         block: Tuple[UInt32, UInt32, UInt32],
-        args: ImmPointer[ImmOpaquePointer[args_origin], _],
-        arg_sizes: ImmPointer[UInt64, _],
-        num_args: UInt32,
+        args: UntypedKernelArgsSpan,
         shared_mem_bytes: UInt32 = 0,
         attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
         num_attributes: UInt32 = 0,
@@ -277,8 +274,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             grid,
             block,
             args,
-            arg_sizes,
-            num_args,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes,
             num_attributes=num_attributes,

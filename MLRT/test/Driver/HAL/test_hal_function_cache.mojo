@@ -19,6 +19,7 @@ from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.device import (
     Device,
 )
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max.gpu import global_idx
 from std.memory import (
     ArcPointer,
@@ -125,9 +126,9 @@ def test_compile_function_inline_launches[
         func,
         grid=(UInt32(1), UInt32(1), UInt32(1)),
         block=(UInt32(n), UInt32(1), UInt32(1)),
-        args=args,
-        arg_sizes=rebind[Pointer[UInt64, MutAnyOrigin]](arg_sizes),
-        num_args=UInt32(2),
+        args=UntypedKernelArgsSpan(
+            args, rebind[Pointer[UInt64, MutAnyOrigin]](arg_sizes), UInt32(2)
+        ),
     )
     queue[].synchronize()
 

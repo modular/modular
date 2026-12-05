@@ -17,6 +17,7 @@ from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.device import (
     Device,
 )
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.plugin import MemoryHandle
 from max.gpu import global_idx
@@ -114,9 +115,9 @@ def do_execute[
         func,
         grid=(grid_dim, UInt32(1), UInt32(1)),
         block=(block_dim, UInt32(1), UInt32(1)),
-        args=args,
-        arg_sizes=rebind[Pointer[UInt64, MutAnyOrigin]](arg_sizes),
-        num_args=UInt32(4),
+        args=UntypedKernelArgsSpan(
+            args, rebind[Pointer[UInt64, MutAnyOrigin]](arg_sizes), UInt32(4)
+        ),
     )
 
     # Copy results back.
