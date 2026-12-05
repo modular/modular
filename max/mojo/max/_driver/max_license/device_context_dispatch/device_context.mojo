@@ -912,6 +912,25 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         return self._impl
 
     @doc_hidden
+    def _hal_stream(
+        ref self,
+    ) -> ref[self] ArcPointer[
+        Stream[Self.target]
+    ] where not use_legacy_backend():
+        """Returns the HAL stream this context copies and launches on.
+
+        Unlike `unwrap_hal()`, this returns a reference, so it copies no
+        `ArcPointer`.
+
+        Constraints:
+            The build must use the HAL backend.
+
+        Returns:
+            A reference to the context's HAL stream.
+        """
+        return self._impl._stream
+
+    @doc_hidden
     def _handle_ptr(self) -> _DeviceContextPtr[mut=True]:
         """Returns the backend's native context handle.
 

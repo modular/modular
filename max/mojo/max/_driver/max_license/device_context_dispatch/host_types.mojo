@@ -159,7 +159,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         comptime if use_legacy_backend():
             self._impl = Self._Legacy(ctx._impl)
         else:
-            self._impl = Self._HAL(ctx, ctx._impl._stream)
+            self._impl = Self._HAL(ctx, ctx._hal_stream())
 
     def __init__(out self, *, var _impl: Self._Impl):
         """Wraps an already-constructed backend stream.
@@ -194,6 +194,25 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             not use_legacy_backend()
         ), "unwrap_hal is only available in a HAL DeviceContext build"
         return self._impl
+
+    @doc_hidden
+    def _hal_stream(
+        ref self,
+    ) -> ref[self] ArcPointer[
+        Stream[Self.target]
+    ] where not use_legacy_backend():
+        """Returns the HAL stream this stream wraps.
+
+        Unlike `unwrap_hal()`, this returns a reference, so it copies no
+        `ArcPointer`.
+
+        Constraints:
+            The build must use the HAL backend.
+
+        Returns:
+            A reference to the HAL stream.
+        """
+        return self._impl._stream
 
     def _native_stream[
         origin: Origin, //
@@ -692,7 +711,7 @@ struct DeviceEvent(ImplicitlyCopyable):
             self._impl = Self._Legacy(ctx._impl)
             return
 
-        var hal_event = ctx._impl._stream[].record_event[
+        var hal_event = ctx._hal_stream()[].record_event[
             EVENT_FLAG_CPU_VISIBLE
         ]()
         self._impl = Self._HAL(

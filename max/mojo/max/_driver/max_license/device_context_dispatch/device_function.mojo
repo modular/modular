@@ -359,7 +359,7 @@ struct DeviceFunction[
             )
         else:
             self._call_with_pack_checked_hal(
-                ctx._impl._stream,
+                ctx._hal_stream(),
                 *args,
                 host_args=host_args,
                 grid_dim=grid_dim,
@@ -423,7 +423,7 @@ struct DeviceFunction[
             )
         else:
             self._call_with_pack_checked_hal(
-                stream._impl._stream,
+                stream._hal_stream(),
                 *args,
                 host_args=host_args,
                 grid_dim=grid_dim,
