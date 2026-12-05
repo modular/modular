@@ -213,7 +213,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         self._chain_signal()
 
     @inline(.always)
-    def execute[
+    def compile_and_execute[
         declared_arg_types: TypeList[Trait=AnyType, ...],
         ExecutionConfigType: ExecutionConfig,
         //,
@@ -249,7 +249,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             launch fails.
         """
         self._chain_wait()
-        self._queue[].execute[kernel](
+        self._queue[].compile_and_execute[kernel](
             *args,
             execution_config=execution_config,
             location=location.or_else(call_location()),

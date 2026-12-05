@@ -312,7 +312,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         _ = packed^
 
     @inline(.always)
-    def execute[
+    def compile_and_execute[
         declared_arg_types: TypeList[Trait=AnyType, ...],
         ExecutionConfigType: ExecutionConfig,
         //,

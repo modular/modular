@@ -47,7 +47,7 @@ def launch[target: CompilationTarget](queue: Queue[target]) raises:
     # The AMD launcher reads only grid/block fields, so it would drop the
     # attributes.
     # CHECK: this target does not support launch attributes
-    queue.execute[scale](
+    queue.compile_and_execute[scale](
         Float32(1),
         MutPointer[Float32, MutUntrackedOrigin](unsafe_from_address=8),
         execution_config=AttributeConfig(),

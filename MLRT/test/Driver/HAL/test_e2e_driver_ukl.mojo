@@ -351,7 +351,7 @@ def test_axpy_on_stream[target: CompilationTarget](ctx: Context[target]) raises:
     # The upper half of `out` from the upper half of `x`.
     var x_upper = x.view(byte_offset=half_bytes, byte_size=half_bytes)
     var out_upper = out.view(byte_offset=half_bytes, byte_size=half_bytes)
-    stream[].execute[axpy[dtype, half]](
+    stream[].compile_and_execute[axpy[dtype, half]](
         Float32(2),
         x_upper,
         x_upper,

@@ -118,7 +118,7 @@ def launch[
     """Launches `kernel` over `items` work items with the config the device
     takes. The queue's context compiles and loads `kernel` on first use and
     keeps it loaded; a failure names the caller's line."""
-    queue.execute[kernel](
+    queue.compile_and_execute[kernel](
         *args,
         execution_config=launch_config[target](items),
         location=call_location(),
