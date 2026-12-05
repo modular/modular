@@ -417,6 +417,8 @@ struct StmtParser : public ParserBase {
   ParseResult parseTryStmt(size_t curIndent);
   ParseResult parseWithStmt(size_t curIndent);
   ParseResult parseSingleWithStmt(size_t curIndent, SMLoc smLoc, Location loc);
+  TryOp emitErrorForwardingHandlers(TryOp tryOp, RaiseContext &tryContext,
+                                    SMLoc sourceLoc);
   ParseResult
   handleRaisingFinallyRegion(TryOp tryOp, SMLoc loc,
                              function_ref<ParseResult()> populateFinallyBody);
@@ -3717,6 +3719,75 @@ ParseResult StmtParser::parseComptimeFor(size_t curIndent, SMLoc forLoc,
   return success();
 }
 
+/// Finish a try with synthetic handlers that forward errors without merging
+/// their types. For example, given distinct error types E0 and E1:
+///
+/// ```
+/// try:
+///     try:
+///         if failed:
+///             raise E0()
+///         raise E1()
+///     finally:
+///         cleanup()
+/// except E0:
+///     recover_e0()
+/// except E1:
+///     recover_e1()
+/// ```
+///
+/// The inner try gets one synthetic handler for each error slot. Its E0
+/// handler forwards E0 and its E1 handler forwards E1, with cleanup running
+/// before either error reaches the outer try. A single catch-all handler
+/// would require a common type and could erase the distinction the outer
+/// handlers rely on. The same forwarding is used for the synthetic try
+/// around a raising finally clause.
+///
+/// If the body cannot raise, its synthetic handler is unreachable. It must
+/// not introduce a default Error that the surrounding context would then
+/// have to handle or convert.
+TryOp StmtParser::emitErrorForwardingHandlers(TryOp tryOp,
+                                              RaiseContext &tryContext,
+                                              SMLoc sourceLoc) {
+  auto emitter = getEmitter();
+  auto slots = tryContext.selectForwardingHandlers(emitter);
+  Location loc = tryOp.getLoc();
+
+  // The number of forwarding handlers is only known after emitting the body.
+  // Keep the original operation when its single handler region is enough.
+  if (slots.size() > 1) {
+    builder.setInsertionPoint(tryOp);
+    auto replacement = TryOp::create(builder, loc, TypeRange{}, StringAttr{},
+                                     tryOp.getSuppressWarnings(), slots.size());
+    replacement.getTryRegion().takeBody(tryOp.getTryRegion());
+    replacement.getElseRegion().takeBody(tryOp.getElseRegion());
+    replacement.getFinallyRegion().takeBody(tryOp.getFinallyRegion());
+    tryOp.erase();
+    tryOp = replacement;
+  }
+
+  if (slots.empty()) {
+    builder.createBlock(&tryOp.getExceptRegion());
+    UnreachableOp::create(builder, loc);
+  } else {
+    auto &outerContext = *getRaiseContext();
+    for (auto [index, slot] : llvm::enumerate(slots)) {
+      builder.createBlock(&tryOp.getExceptRegion(index));
+      auto handlerEmitter = getEmitter();
+      MLValue outerSlot = outerContext.getOrCreateErrorSlot(
+          handlerEmitter, slot.getRValueType(), loc);
+      SyntheticNode source(sourceLoc);
+      ExprDest dest(outerSlot, EC_RaiseValue);
+      (void)handlerEmitter.emitResult(MRValue(slot), &source, dest);
+      auto raiseOp = RaiseOp::create(builder, loc);
+      outerContext.recordRaiseSite(outerSlot, raiseOp, tryOp, sourceLoc);
+      TryYieldOp::create(builder, loc);
+    }
+  }
+  builder.setInsertionPointAfter(tryOp);
+  return tryOp;
+}
+
 /// The finally block executes whenever control flow leaves any of the other
 /// regions of a `try`, whether through a yield, return, or raise. Its overall
 /// control flow effect takes precedence over how control flow left the other
@@ -3759,6 +3830,7 @@ ParseResult StmtParser::handleRaisingFinallyRegion(
   if (tryOp.hasTrivialFinally())
     return success();
 
+  // Without an outer error slot, there is no pending error to clobber.
   auto emitter = getEmitter();
   RaiseContext *raiseContext = emitter.getRaiseContext();
   if (!raiseContext)
@@ -3766,15 +3838,19 @@ ParseResult StmtParser::handleRaisingFinallyRegion(
   MLValue errSlot = raiseContext->getErrorSlot();
   if (!errSlot)
     return populateFinallyBody();
+
+  // Isolate errors from the finally body until one actually escapes it.
   auto nestedTry =
       TryOp::create(builder, tryOp.getLoc(), /*suppressWarnings=*/true);
 
-  // Stub out the else and finally regions of this try.
+  // The wrapper has no cleanup or success-only work of its own.
   builder.createBlock(&nestedTry.getElseRegion());
   TryYieldOp::create(builder, tryOp.getLoc());
   builder.createBlock(&nestedTry.getFinallyRegion());
   TryYieldOp::create(builder, tryOp.getLoc());
 
+  // Give the finally body its own error storage, then restore the enclosing
+  // context so the synthetic handlers can forward errors to it.
   Block *tryBlock = builder.createBlock(&nestedTry.getTryRegion());
   RaiseContext nestedRaiseContext(nestedTry);
   {
@@ -3785,33 +3861,10 @@ ParseResult StmtParser::handleRaisingFinallyRegion(
   builder.setInsertionPointToEnd(tryBlock);
   TryYieldOp::create(builder, tryOp.getLoc());
 
-  {
-    auto nestedEmitter = getEmitter();
-    nestedRaiseContext.finalizeErrorSlots(nestedEmitter);
-  }
-
-  // Move the error into the overall error slot.
-  builder.createBlock(&nestedTry.getExceptRegion());
-
-  // If no errors got emitted, then the catch block is unreachable.
-  MLValue nestedErrSlot = nestedRaiseContext.getErrorSlot();
-  if (!nestedErrSlot) {
-    UnreachableOp::create(builder, tryOp.getLoc());
-  } else {
-    auto errDecl = cast<VarDeclOp>(nestedErrSlot.getDefiningOp());
-    auto outerEmitter = getEmitter();
-    MLValue outerErrSlot = raiseContext->getOrCreateErrorSlot(
-        outerEmitter, nestedErrSlot.getRValueType(), tryOp.getLoc());
-    ExprDest moveDest(outerErrSlot, EC_RaiseValue);
-    SyntheticNode synthNode(loc);
-    getEmitter().emitResult(MRValue(errDecl), &synthNode, moveDest);
-    auto raiseOp = RaiseOp::create(builder, tryOp.getLoc());
-    raiseContext->recordRaiseSite(outerErrSlot, raiseOp,
-                                  /*sourceOperation=*/nestedTry, loc);
-    TryYieldOp::create(builder, tryOp.getLoc());
-  }
-
-  builder.setInsertionPointAfter(nestedTry);
+  // Forward each error type separately to the enclosing context. A raise
+  // from finally supersedes the pending exit; normal completion leaves it
+  // intact.
+  emitErrorForwardingHandlers(nestedTry, nestedRaiseContext, loc);
   return success();
 }
 
@@ -3910,28 +3963,7 @@ ParseResult StmtParser::parseTryStmt(size_t curIndent) {
     SMLoc finallyLoc;
     if (!consumeIf(Token::kw_finally, &finallyLoc))
       return emitTokenError("expected 'except' or 'finally' block");
-    // In a raising context, the default except block forwards the error.  If
-    // the try/finally is in a non-throwing context, we will not have anything
-    // that raises in the body.
-    if (getRaiseContext()) {
-      auto emitter = getEmitter();
-      MLValue errorSlot = tryContext.finalizeErrorSlots(
-          emitter, /*requiredErrorType=*/{}, /*isSlotRequired=*/true);
-      VarDeclOp errDecl = cast<VarDeclOp>(errorSlot.getDefiningOp());
-      builder.createBlock(&tryOp.getExceptRegion());
-      MLValue errSlot = emitter.getRaiseContext()->getOrCreateErrorSlot(
-          emitter, ASTType(errDecl.getType().getElementType()), loc);
-      ExprDest dest(errSlot, EC_RaiseValue);
-      SyntheticNode node(smLoc);
-      getEmitter().emitResult(MRValue(errDecl), &node, dest);
-      auto raiseOp = LIT::RaiseOp::create(builder, loc);
-      emitter.getRaiseContext()->recordRaiseSite(
-          errSlot, raiseOp, /*sourceOperation=*/tryOp, finallyLoc);
-      TryYieldOp::create(builder, loc);
-    } else {
-      builder.createBlock(&tryOp.getExceptRegion());
-      UnreachableOp::create(builder, loc);
-    }
+    tryOp = emitErrorForwardingHandlers(tryOp, tryContext, finallyLoc);
 
     // Stub the else region.
     builder.createBlock(&tryOp.getElseRegion());

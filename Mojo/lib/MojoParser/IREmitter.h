@@ -89,6 +89,10 @@ struct RaiseContext {
   /// Routes all pending raises to the catch-all handler.
   void selectCatchAllHandler(size_t handlerIndex);
 
+  /// Routes pending raises to one forwarding handler per error slot, without
+  /// introducing conversions. Returns the slots in handler order.
+  SmallVector<MLValue> selectForwardingHandlers(IREmitter &emitter);
+
   /// Returns the distinct error types that no handler has consumed.
   SmallVector<ASTType> getPendingErrorTypes() const;
 

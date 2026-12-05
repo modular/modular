@@ -2206,7 +2206,13 @@ void RaiseContext::recordRaiseSite(MLValue errorSlot, LIT::RaiseOp terminator,
   if (isEagerlyEmitted())
     return;
   assert(errorSlot && terminator && "raise site must be fully specified");
-  raiseSites.push_back({errorSlot, terminator, sourceOperation, sourceLoc});
+  // A call can rebind the slot to the callee's spelling of the error type.
+  // Record the storage, not that region-local view: handlers need a value
+  // that dominates the whole try, and equivalent views share one handler.
+  MLValue storage(RebindOp::strip(errorSlot));
+  assert(llvm::is_contained(errorSlots, storage) &&
+         "raise site must refer to storage owned by its context");
+  raiseSites.push_back({storage, terminator, sourceOperation, sourceLoc});
 }
 
 /// Stores `handlerIndex` on each raise site routed to that handler.
@@ -2466,6 +2472,28 @@ void RaiseContext::selectCatchAllHandler(size_t handlerIndex) {
   selectHandler(raiseSites, handlerIndex);
   raiseSites.clear();
   errorSlots.clear();
+}
+
+/// Routes each error to a handler that can forward it without changing type.
+SmallVector<MLValue>
+RaiseContext::selectForwardingHandlers(IREmitter &emitter) {
+  assert(!isEagerlyEmitted() && "expected a try body with deferred raises");
+  llvm::SmallDenseMap<Value, size_t, 4> handlers;
+  SmallVector<MLValue> slots;
+  for (const RaiseSite &site : raiseSites) {
+    auto [handler, inserted] =
+        handlers.try_emplace(site.errorSlot, slots.size());
+    if (inserted)
+      slots.push_back(site.errorSlot);
+    // The first handler is the default target for a raise.
+    if (handler->second != 0)
+      selectHandler(site, handler->second);
+  }
+  for (MLValue slot : slots)
+    verifyExceptTypeLifetimeValidity(emitter, slot);
+  raiseSites.clear();
+  errorSlots.clear();
+  return slots;
 }
 
 void RaiseContext::forgetRaiseSitesIn(Region &region) {

@@ -93,8 +93,7 @@ def tryFinally():
             # CHECK-NEXT: lit.try.yield
             pass
         # CHECK-NEXT: except
-        # CHECK-NEXT: lit.call {{.*}}Error::@"__init__{{.*}}"{{.*}}(%__try_error___0, %__try_error__){{.*}}*, "move"
-        # CHECK-NEXT: lit.raise
+        # CHECK-NEXT: hlcf.unreachable
         finally:
             pass
     except:
@@ -367,6 +366,63 @@ def multiple_typed_handlers(first: Bool):
         # CHECK: } except {
         # CHECK: lit.ownership.use %error_0 : !lit.ref<!SecondError
         _ = error
+
+
+# CHECK-LABEL: lit.fn @"typed_try_finally(
+def typed_try_finally(first: Bool):
+    try:
+        try:
+            if first:
+                # CHECK: lit.call {{.*}}raise_first_error
+                # CHECK: lit.raise
+                raise_first_error()
+            else:
+                # CHECK: lit.call {{.*}}raise_second_error
+                # CHECK: lit.raise handler 1
+                raise_second_error()
+        # CHECK: } except {
+        # CHECK: lit.raise handler 0
+        # CHECK: } except {
+        # CHECK: lit.raise handler 1
+        finally:
+            pass
+    except FirstError as error:
+        # CHECK: lit.ownership.use %error : !lit.ref<!FirstError
+        _ = error
+    except SecondError as error:
+        # CHECK: lit.ownership.use %error_0 : !lit.ref<!SecondError
+        _ = error
+
+
+trait HasErrorType:
+    comptime ErrorType: AnyType
+
+
+struct WithErrorType(HasErrorType):
+    comptime ErrorType = Error
+
+
+def raise_associated_error[T: HasErrorType]() raises T.ErrorType:
+    pass
+
+
+def raise_plain_error() raises:
+    pass
+
+
+# Both calls share an error slot, but the second call needs a branch-local
+# rebind. The forwarding handler must use the slot that dominates the try.
+# CHECK-LABEL: lit.fn @"finally_with_rebound_error_slot
+def finally_with_rebound_error_slot(first: Bool) raises:
+    try:
+        if first:
+            raise_associated_error[WithErrorType]()
+        else:
+            # CHECK: kgen.rebind
+            # CHECK: lit.call {{.*}}raise_plain_error
+            raise_plain_error()
+    finally:
+        pass
 
 
 # CHECK-LABEL: lit.fn @"typed_handler_with_catch_all
