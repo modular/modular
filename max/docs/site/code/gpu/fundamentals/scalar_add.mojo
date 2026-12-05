@@ -22,7 +22,9 @@ comptime num_elements = 20
 
 
 def scalar_add(
-    vector: Pointer[Float32, MutAnyOrigin], size: Int32, scalar: Float32
+    vector: MutPointer[Float32, MutUntrackedOrigin],
+    size: Int32,
+    scalar: Float32,
 ):
     """
     Kernel function to add a scalar to all elements of a vector.

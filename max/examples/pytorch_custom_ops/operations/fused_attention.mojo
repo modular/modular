@@ -55,7 +55,15 @@ leading to the final output.
 from max.gpu.host import DeviceContext
 from max.gpu import block_idx
 from max.gpu.sync import barrier
-from layout import TensorLayout, TileTensor, coord, row_major, stack_allocation
+from layout import (
+    ImmTileTensor,
+    MutTileTensor,
+    TensorLayout,
+    TileTensor,
+    coord,
+    row_major,
+    stack_allocation,
+)
 from layout.math import max, sum
 from layout.tensor_core import TensorCore
 
@@ -131,19 +139,17 @@ def fused_attention[
     # Query tensor
     var Q = TileTensor(
         ptr=query.to_tile_tensor[dtype]().ptr, layout=query.layout()
-    ).as_unsafe_any_origin()
+    )
     # Key tensor
-    var K = TileTensor(
-        ptr=key.to_tile_tensor[dtype]().ptr, layout=key.layout()
-    ).as_unsafe_any_origin()
+    var K = TileTensor(ptr=key.to_tile_tensor[dtype]().ptr, layout=key.layout())
     # Value tensor
     var V = TileTensor(
         ptr=value.to_tile_tensor[dtype]().ptr, layout=value.layout()
-    ).as_unsafe_any_origin()
+    )
     # Attention output tensor
     var O = TileTensor(
         ptr=output.to_tile_tensor[dtype]().ptr, layout=output.layout()
-    ).as_unsafe_any_origin()
+    )
 
     comptime if ctx.target.is_cpu():
         print("Running on CPU")
@@ -347,10 +353,10 @@ def fused_attention_kernel[
     BN: Int,
     BD: Int,
 ](
-    Q: TileTensor[q_dtype, q_layout, ImmAnyOrigin],
-    K: TileTensor[k_dtype, k_layout, ImmAnyOrigin],
-    V: TileTensor[v_dtype, v_layout, ImmAnyOrigin],
-    O: TileTensor[o_dtype, o_layout, MutAnyOrigin],
+    Q: ImmTileTensor[q_dtype, q_layout, ImmUntrackedOrigin],
+    K: ImmTileTensor[k_dtype, k_layout, ImmUntrackedOrigin],
+    V: ImmTileTensor[v_dtype, v_layout, ImmUntrackedOrigin],
+    O: MutTileTensor[o_dtype, o_layout, MutUntrackedOrigin],
 ):
     comptime N = Q.static_shape[0]
     comptime D = Q.static_shape[1]
@@ -426,9 +432,9 @@ def fused_attention_gpu[
         BD,
     ]
     ctx.enqueue_function[kernel_func](
-        Q,
-        K,
-        V,
+        Q.as_imm(),
+        K.as_imm(),
+        V.as_imm(),
         O,
         grid_dim=(Int(Q.dim[1]()) // BD, Int(Q.dim[0]()) // BN),
         block_dim=(32),

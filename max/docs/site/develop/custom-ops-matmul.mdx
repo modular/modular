@@ -386,9 +386,9 @@ def naive_matrix_multiplication[
     BM: Int,
     BN: Int,
 ](
-    a: TileTensor[dtype, a_layout, MutAnyOrigin],
-    b: TileTensor[dtype, b_layout, MutAnyOrigin],
-    c: TileTensor[mut=True, dtype, c_layout, MutAnyOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
 ):
     comptime assert a.flat_rank == 2, "a must be rank 2"
     comptime assert b.flat_rank == 2, "b must be rank 2"
@@ -839,7 +839,14 @@ of how this kernel uses the
 from std.math.uutils import udivmod
 from max.gpu import block_idx, warp_id
 from max.gpu.sync import barrier
-from layout import TensorLayout, TileTensor, coord, row_major, stack_allocation
+from layout import (
+    ImmTileTensor,
+    MutTileTensor,
+    TensorLayout,
+    coord,
+    row_major,
+    stack_allocation,
+)
 from layout.tile_io import copy_dram_to_sram
 from layout.tensor_core import TensorCore
 
@@ -858,9 +865,9 @@ def tensor_core_matrix_multiplication[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: TileTensor[dtype, layout_a, MutAnyOrigin],
-    B: TileTensor[dtype, layout_b, MutAnyOrigin],
-    C: TileTensor[mut=True, dtype, layout_c, MutAnyOrigin],
+    A: ImmTileTensor[dtype, layout_a, ImmUntrackedOrigin],
+    B: ImmTileTensor[dtype, layout_b, ImmUntrackedOrigin],
+    C: MutTileTensor[dtype, layout_c, MutUntrackedOrigin],
 ):
     comptime M = C.static_shape[0]
     comptime N = C.static_shape[1]

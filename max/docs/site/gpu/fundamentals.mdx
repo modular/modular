@@ -123,7 +123,9 @@ comptime num_elements = 20
 
 
 def scalar_add(
-    vector: Pointer[Float32, MutAnyOrigin], size: Int32, scalar: Float32
+    vector: MutPointer[Float32, MutUntrackedOrigin],
+    size: Int32,
+    scalar: Float32,
 ):
     """
     Kernel function to add a scalar to all elements of a vector.
@@ -164,9 +166,7 @@ def main() raises:
         var ctx = DeviceContext()
 
         # Create a buffer in host (CPU) memory to store our input data
-        var host_buffer = ctx.enqueue_create_host_buffer[.float32](
-            num_elements
-        )
+        var host_buffer = ctx.enqueue_create_host_buffer[.float32](num_elements)
 
         # Wait for buffer creation to complete.
         ctx.synchronize()
@@ -176,9 +176,7 @@ def main() raises:
         print("Original host buffer:", host_buffer)
 
         # Create a buffer in device (GPU) memory to store data for computation.
-        var device_buffer = ctx.enqueue_create_buffer[.float32](
-            num_elements
-        )
+        var device_buffer = ctx.enqueue_create_buffer[.float32](num_elements)
 
         # Copy data from host memory to device memory for GPU processing.
         ctx.enqueue_copy(src_buf=host_buffer, dst_buf=device_buffer)
@@ -471,7 +469,9 @@ process out-of-bounds elements:
 ```mojo
 from max.gpu import global_idx
 
-def process_vector(vector: Pointer[Float32, MutAnyOrigin], size: Int32):
+def process_vector(
+    vector: MutPointer[Float32, MutUntrackedOrigin], size: Int32
+):
     if global_idx.x < Int(size):
         # Process vector[global_idx.x] in some way
 ```
