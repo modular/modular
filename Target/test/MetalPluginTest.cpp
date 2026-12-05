@@ -1166,27 +1166,41 @@ TEST_F(DriverMetalPluginEventTest, RecordAfterForeignWorkIsNotEarly) {
     auto *native = reinterpret_cast<MTL::CommandQueue *>(handle);
     NS::SharedPtr<MTL::SharedEvent> gate =
         NS::TransferPtr(native->device()->newSharedEvent());
+    NS::SharedPtr<MTL::SharedEvent> parked =
+        NS::TransferPtr(native->device()->newSharedEvent());
     ASSERT_TRUE(gate);
+    ASSERT_TRUE(parked);
     // A still-gated queue would hang queue_destroy.
     auto openGate = llvm::scope_exit([&] { gate->setSignaledValue(1); });
     MTL::CommandBuffer *foreign = native->commandBuffer();
     ASSERT_NE(foreign, nullptr);
+    foreign->encodeSignalEvent(parked.get(), 1);
     foreign->encodeWait(gate.get(), 1);
     foreign->commit();
+    // queueB's GPU timeline is now held at the gate.
+    ASSERT_TRUE(parked->waitUntilSignaledValue(1, /*milliseconds=*/10000));
 
-    M_driver_event_t eventB, probeA;
+    M_driver_event_t eventB, reachedA, probeA;
     ASSERT_SUCCESS(event_create(context, M_DRIVER_EVENT_FLAG_NONE, &eventB));
     auto deferB = llvm::scope_exit([&] { event_destroy(context, eventB); });
+    ASSERT_SUCCESS(
+        event_create(context, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &reachedA));
+    auto deferReached =
+        llvm::scope_exit([&] { event_destroy(context, reachedA); });
     ASSERT_SUCCESS(
         event_create(context, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &probeA));
     auto deferA = llvm::scope_exit([&] { event_destroy(context, probeA); });
 
     ASSERT_SUCCESS(queue_record_event(queueB, eventB));
+    ASSERT_SUCCESS(queue_record_event(queueA, reachedA));
     ASSERT_SUCCESS(queue_wait_for_events(queueA, &eventB, 1));
     ASSERT_SUCCESS(queue_record_event(queueA, probeA));
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    EXPECT_FALSE(eventReady(context, probeA));
+    // queueA has run up to its wait and the GPU cannot pass the gate, so
+    // `probeA` completes only if the plugin marked `eventB` complete early.
+    ASSERT_TRUE(completesWithin(context, reachedA))
+        << "queueA did not reach its wait";
+    EXPECT_TRUE(stillPendingAfter(context, probeA));
     gate->setSignaledValue(1);
     ASSERT_SUCCESS(event_synchronize(context, probeA));
     EXPECT_TRUE(eventReady(context, probeA));

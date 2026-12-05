@@ -18,7 +18,6 @@
 #include <cstring>
 #include <future>
 #include <optional>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1368,11 +1367,6 @@ TEST_F(DriverPluginTest, CompletionFlagExports) {
     EXPECT_TRUE(flags.hasCore());
 }
 
-namespace {
-// Long enough for a queue that ignored its wait to have run what follows.
-constexpr std::chrono::milliseconds kBlockedWindow{50};
-} // namespace
-
 struct DriverPluginFlagTest : DriverPluginQueueTest {
   void SetUp() override {
     DriverPluginQueueTest::SetUp();
@@ -1383,23 +1377,34 @@ struct DriverPluginFlagTest : DriverPluginQueueTest {
       GTEST_SKIP() << "plugin does not export completion flags";
   }
 
-  // Expects work queued behind a pending wait on `flag` to run only once
-  // `flag` is signaled to `value`. A CPU-visible event stands in for the work.
-  void expectGatedUntilSignal(M_driver_flag_t flag, uint64_t value) {
+  // Queues a GEQ wait on `flag` for `value` and expects work behind it to run
+  // only once `flag` is signaled to `value`. CPU-visible events stand in for
+  // the work: `reached` before the wait and `gated` after it. Once `reached`
+  // completes the queue has run up to the wait, so `gated` completing before
+  // the signal means the wait did not hold.
+  void expectWaitGatesUntilSignal(M_driver_flag_t flag, uint64_t value) {
+    M_driver_event_t reached = nullptr, gated = nullptr;
+    ASSERT_SUCCESS(
+        event_create(contexts[0], M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &reached));
+    ASSERT_SUCCESS(
+        event_create(contexts[0], M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &gated));
+    auto destroyEvents = llvm::scope_exit([&] {
+      EXPECT_SUCCESS(event_destroy(contexts[0], gated));
+      EXPECT_SUCCESS(event_destroy(contexts[0], reached));
+    });
+    ASSERT_SUCCESS(queue_record_event(queues[0], reached));
+    ASSERT_SUCCESS(
+        flags.wait(queues[0], flag, value, M_DRIVER_FLAG_CONDITION_GEQ));
     // Unblock the queue on an early ASSERT so the test fails instead of hangs.
     auto release = llvm::scope_exit([&] { (void)flags.signal(flag, value); });
-    M_driver_event_t event = nullptr;
-    ASSERT_SUCCESS(
-        event_create(contexts[0], M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &event));
-    ASSERT_SUCCESS(queue_record_event(queues[0], event));
-    std::this_thread::sleep_for(kBlockedWindow);
-    bool ready = true;
-    ASSERT_SUCCESS(is_event_ready(contexts[0], event, &ready));
-    EXPECT_FALSE(ready);
+    ASSERT_SUCCESS(queue_record_event(queues[0], gated));
+    ASSERT_TRUE(completesWithin(contexts[0], reached))
+        << "the queue did not reach the wait";
+    EXPECT_TRUE(stillPendingAfter(contexts[0], gated));
     ASSERT_SUCCESS(flags.signal(flag, value));
-    ASSERT_SUCCESS(event_synchronize(contexts[0], event));
+    ASSERT_TRUE(completesWithin(contexts[0], gated))
+        << "the signal did not release the wait";
     ASSERT_SUCCESS(queue_synchronize(queues[0]));
-    EXPECT_SUCCESS(event_destroy(contexts[0], event));
   }
 
   FlagApi flags;
@@ -1430,8 +1435,7 @@ TEST_F(DriverPluginFlagTest, FlagWaitPassesWhenSatisfied) {
 TEST_F(DriverPluginFlagTest, FlagWaitBlocksUntilSignal) {
   M_driver_flag_t flag = nullptr;
   ASSERT_SUCCESS(flags.create(contexts[0], &flag));
-  ASSERT_SUCCESS(flags.wait(queues[0], flag, 7, M_DRIVER_FLAG_CONDITION_GEQ));
-  expectGatedUntilSignal(flag, 7);
+  expectWaitGatesUntilSignal(flag, 7);
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
 }
 
@@ -1492,8 +1496,7 @@ TEST_F(DriverPluginFlagTest, FlagResetRestartsValues) {
 
   // A wait queued after the reset gates on the new values, which may start
   // below the old ones.
-  ASSERT_SUCCESS(flags.wait(queues[0], flag, 5, M_DRIVER_FLAG_CONDITION_GEQ));
-  expectGatedUntilSignal(flag, 5);
+  expectWaitGatesUntilSignal(flag, 5);
   ASSERT_SUCCESS(flags.load(flag, &value));
   EXPECT_EQ(value, 5u);
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));

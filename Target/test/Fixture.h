@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <fstream>
@@ -27,6 +28,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using std::cerr;
@@ -356,6 +358,42 @@ struct DriverPluginContextTest : DriverPluginDeviceTest {
       }
     }
     DriverPluginTest::TearDown();
+  }
+
+  // Whether `event` is still pending after `window`. No test can show that
+  // work behind a wait never runs, only that it has not run yet. So a case
+  // first shows its queue reached the wait, then gives the work behind it
+  // `window` to complete: a wait that does not hold lets it complete, and a
+  // correct plugin passes at any window.
+  bool stillPendingAfter(
+      M_driver_context_t context, M_driver_event_t event,
+      std::chrono::milliseconds window = std::chrono::milliseconds(50)) {
+    std::this_thread::sleep_for(window);
+    bool ready = true;
+    EXPECT_SUCCESS(is_event_ready(context, event, &ready));
+    return !ready;
+  }
+
+  // Whether `event` completes within `timeout`. A wait case polls instead of
+  // calling `event_synchronize`, so a queue stuck at a wait fails the case
+  // instead of hanging the suite.
+  bool completesWithin(
+      M_driver_context_t context, M_driver_event_t event,
+      std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+      bool ready = false;
+      M_driver_status_t readyStatus = is_event_ready(context, event, &ready);
+      if (readyStatus != M_DRIVER_STATUS_SUCCESS) {
+        EXPECT_SUCCESS(readyStatus);
+        return false;
+      }
+      if (ready)
+        return true;
+      if (std::chrono::steady_clock::now() >= deadline)
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
   }
 
   // Loads the configured test kernel's bundle, and its function, into
