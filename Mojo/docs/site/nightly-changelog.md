@@ -320,134 +320,40 @@ This version is still a work in progress.
       raise ParseError(position=5)
   ```
 
-- The following types now use `snake_case` member names. The uppercase names
-  remain as deprecated aliases:
+- Standard library names now follow the naming conventions in the [stdlib
+  style guide][naming-conventions]. Most old names remain as deprecated
+  aliases, so the compiler warns and names the replacement. The renames you're
+  most likely to hit are:
 
-  - `Ordering`: `not_atomic`, `unordered`, `relaxed`, `acquire`, `release`,
-    `acquire_release`, and `sequential`.
-  - `FastMathFlag`: `none`, `nnan`, `ninf`, `nsz`, `arcp`, `contract`,
-    `afn`, `reassoc`, and `fast`. Match patterns, `String()`, and `repr()`
-    use the new names too, so a pattern such as `case .CONTRACT:` must
-    become `case .contract:`.
-  - `Level` in `std.logger`: `notset`, `trace`, `debug`, `info`, `warning`,
-    `error`, and `critical`.
-  - `TestResult` in `std.testing.suite`: `pass`, `fail`, and `skip`.
-  - `Mode` in `std.benchmark`: `benchmark` and `test`.
-  - `BenchMetric` in `std.benchmark`: `defaults`.
-  - `BenchConfig` in `std.benchmark`: `verbose_timing_labels`.
-  - `BlockingSpinLock` in `std.utils`: `unlocked`.
-  - `PrefetchLocality`, `PrefetchRW`, and `PrefetchCache` in `std.sys`:
-    `none`, `low`, `medium`, `high`, `read`, `write`, `instruction`, and
-    `data`.
-  - `AddressSpace`: `generic`, `global`, `shared`, `constant`, `local`,
-    `shared_cluster`, and `buffer_resource`. Although `global` is a
-    keyword, you can write `AddressSpace.global` and `.global` without
-    backticks. Match patterns, `String()`, and `repr()` use the new names
-    too, so a pattern such as `case .SHARED:` must become `case .shared:`.
-  - `SIMD`: `max`, `min`, `max_finite`, and `min_finite`. Every scalar alias
-    has them too, as in `Int.max` and `Float32.max_finite`.
-  - `Bool`: `max` and `min`.
-  - `String`: `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`,
-    `digits`, `hex_digits`, `oct_digits`, `punctuation`, and `printable`.
-  - `ErrNo` in `std.ffi`: `success`. The error members keep their C
-    `errno.h` names, such as `ENOENT`.
+  - `Optional` cases: `.Some` and `.None` are now `.some` and `.none`. This is
+    a breaking change with no deprecated alias. Constructing an `Optional`
+    doesn't change. The error for an old name carries a fix-it.
+  - Numeric limits: `Int.MAX`, `UInt8.MIN`, and `Float32.MAX_FINITE` are now
+    `Int.max`, `UInt8.min`, and `Float32.max_finite`, on `SIMD` and every
+    scalar alias.
+  - `TypeList` and `ParameterList` generators: `TypeList.of[...]` is now
+    `TypeList.Of[...]`, and the other generators on both types change the
+    same way, such as `Tabulate` and `Splat`. Reflection does too:
+    `reflect[T].field["x"]` is now `reflect[T].Field["x"]`.
+  - `AddressSpace` cases, such as `AddressSpace.shared` (was `SHARED`), and
+    `Ordering` members, such as `Ordering.sequential` (was `SEQUENTIAL`).
+  - `std.traits` predicates: `IsTriviallyCopyable[T]` is now
+    `is_trivially_copyable[T]`, and likewise for `is_trivially_movable` and
+    `is_trivially_deinitable`.
 
-- The following value parameters now use `snake_case` names, as the stdlib
-  style guide requires for value and origin parameters. A caller that passes
-  one of them by keyword must use the new name:
+  A `match` pattern must use the new case name, as in `case .shared:`, because
+  patterns don't accept the deprecated aliases. A parameter passed by keyword
+  must also use its new name, as in `rebind[DestType=Int](x)`, because renamed
+  parameters have no deprecated alias.
 
-  - `TypeList.reduce` and `TypeList.reduce_idx`: `initial` and `reducer`
-    (were `BaseVal` and `Reducer`).
-  - `TypeList.filter_idx`: `predicate` (was `Predicate`).
-  - `TypeList.map_to_values`: `mapper` (was `Mapper`).
-  - `ParameterList.tabulate`: `mapper` (was `Mapper`).
-  - `ParameterList.reduce`: `initial` and `reducer` (were `BaseVal` and
-    `Reducer`).
-  - `exp_approx_f32()`: `width` (was `W`).
-  - `assert_equal()` for lists of `StringSpan`: `lhs_origin` and
-    `rhs_origin` (were `O1` and `O2`).
-
-- These module-level type aliases now use `PascalCase` names, like other
-  type aliases. The old names remain as deprecated aliases:
-
-  - `std.hash`: `default_hasher` is now `DefaultHasher`, and
-    `default_comp_time_hasher` is now `DefaultComptimeHasher`.
-  - `std.python.bindings`: `MOJO_PYTHON_TYPE_OBJECTS` is now
-    `MojoPythonTypeObjects`.
+  [naming-conventions]: https://github.com/modular/modular/blob/main/Mojo/docs/contributing/stdlib/stdlib-code-style.md#identifier-naming-conventions
 
 - `Dict` and `Set` now take a `HasherBuilder` parameter instead of a `Hasher`.
   `HasherBuilder` is a new trait used to build `Hashers` from some
   initialization state. The default for `Dict` and `Set` is
-  `DefaultHashBuilder[default_hasher]`, which is zero sized and zero initializes
+  `DefaultHashBuilder[DefaultHasher]`, which is zero sized and zero initializes
   the hasher. This change will allow randomly seeding the hasher state in the
   future to avoid DoS attacks.
-
-- The following module-level `comptime` values now use `snake_case` names. The
-  old names remain as deprecated aliases:
-
-  - `std.traits`: `is_trivially_deinitable`, `is_trivially_movable`, and
-    `is_trivially_copyable`.
-  - `std.sys.compile`: `optimization_level`, `debug_level`, and
-    `sanitize_address`.
-  - `std.sys.defines`: `mojo_version`.
-  - `std.logger.logger`: `default_level`.
-  - `std.pathlib`: `dir_separator`.
-  - `std.ffi`: `default_rtld`.
-
-- The following `comptime` type generators now use `PascalCase` names, as the
-  stdlib style guide requires for a generator that produces a type. The
-  snake_case names remain as deprecated aliases:
-
-  - `TypeList`: `Of`, `Tabulate`, `Splat`, `Map`, `FilterIdx`, `MapToValues`,
-    and `Slice`.
-  - `ParameterList`: `EmptyOf`, `Of`, `Tabulate`, `Splat`, and `MapToType`.
-  - `Reflected`: `Field` and `FieldAt`, as in `reflect[T].Field["x"]`.
-  - `TypeDict`: `Get`.
-
-- The `Optional` and `OptionalReg` cases are now `some` and `none`, following
-  the snake_case naming of other stdlib members. This is a breaking change:
-  patterns that spell `.Some` or `.None` no longer compile. Update each
-  pattern to the lowercase name:
-
-  ```mojo
-  # Before
-  if case .Some(x) = opt:
-      print(x)
-  match opt:
-      case .Some(x):
-          print(x)
-      case .None:
-          print("empty")
-
-  # After
-  if case .some(x) = opt:
-      print(x)
-  match opt:
-      case .some(x):
-          print(x)
-      case .none:
-          print("empty")
-  ```
-
-  The qualified forms change the same way: `case Optional.Some(x):` becomes
-  `case Optional.some(x):`. Constructing an `Optional` doesn't change:
-  `Optional(x)`, `x`, and `None` still work.
-
-  The error for an old spelling names the new one and carries a fix-it, so an
-  editor can update each pattern for you:
-
-  ```text
-  error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
-  ```
-
-  To update a whole project at once, rewrite the old names on lines that
-  contain `case`. The `case` filter leaves other `.None` attributes alone,
-  such as `None` on a Python module:
-
-  ```sh
-  find . -name '*.mojo' -exec perl -pi -e \
-    'if (/\bcase\b/) { s/\.Some\b/.some/g; s/\.None\b/.none/g }' {} +
-  ```
 
 - An optional mutable pointer now implicitly converts to an optional
   immutable pointer, as `Pointer` does.
@@ -675,11 +581,6 @@ This version is still a work in progress.
     applies when you store the result in a variable and compare it later.
   - `if s.find(x):` is now `True` only when `x` is found. Before, it was
     `True` when `x` was missing and `False` when `x` was at offset 0.
-
-- Type parameters in the standard library now use `PascalCase` names, such
-  as `T`, `Ts`, and `ReturnType`. Code that passes one by keyword must use
-  the new name, for example `rebind[DestType=Int](x)` instead of
-  `rebind[dest_type=Int](x)`.
 
 ### Interior origins
 
