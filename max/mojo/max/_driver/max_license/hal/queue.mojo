@@ -311,23 +311,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         # bytes alive until it returns.
         _ = packed^
 
-    @doc_hidden
-    def execute[
-        declared_arg_types: TypeList[Trait=AnyType, ...],
-        ExecutionConfigType: ExecutionConfig,
-        //,
-        kernel: def(*args: *declared_arg_types) thin raises -> None,
-        *Ts: AnyType,
-    ](
-        self,
-        *args: *Ts,
-        function: FunctionHandle,
-        execution_config: ExecutionConfigType,
-        location: Optional[SourceLocation] = None,
-    ) raises HALError:
-        # Only a raising kernel lands here; the overload above takes the rest.
-        comptime assert False, "a kernel launched by `execute` can't raise"
-
     @inline(.always)
     def execute[
         declared_arg_types: TypeList[Trait=AnyType, ...],
@@ -379,22 +362,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             execution_config=execution_config,
             location=loc,
         )
-
-    @doc_hidden
-    def execute[
-        declared_arg_types: TypeList[Trait=AnyType, ...],
-        ExecutionConfigType: ExecutionConfig,
-        //,
-        kernel: def(*args: *declared_arg_types) thin raises -> None,
-        *Ts: AnyType,
-    ](
-        self,
-        *args: *Ts,
-        execution_config: ExecutionConfigType,
-        location: Optional[SourceLocation] = None,
-    ) raises HALError:
-        # Only a raising kernel lands here; the overload above takes the rest.
-        comptime assert False, "a kernel launched by `execute` can't raise"
 
     # TODO: revisit all of these when we get to queue dependency ordering
     def execute[

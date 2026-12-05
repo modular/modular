@@ -212,23 +212,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         )
         self._chain_signal()
 
-    @doc_hidden
-    def execute[
-        declared_arg_types: TypeList[Trait=AnyType, ...],
-        ExecutionConfigType: ExecutionConfig,
-        //,
-        kernel: def(*args: *declared_arg_types) thin raises -> None,
-        *Ts: AnyType,
-    ](
-        mut self,
-        *args: *Ts,
-        function: FunctionHandle,
-        execution_config: ExecutionConfigType,
-        location: Optional[SourceLocation] = None,
-    ) raises HALError:
-        # Only a raising kernel lands here; the overload above takes the rest.
-        comptime assert False, "a kernel launched by `execute` can't raise"
-
     @inline(.always)
     def execute[
         declared_arg_types: TypeList[Trait=AnyType, ...],
@@ -272,22 +255,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             location=location.or_else(call_location()),
         )
         self._chain_signal()
-
-    @doc_hidden
-    def execute[
-        declared_arg_types: TypeList[Trait=AnyType, ...],
-        ExecutionConfigType: ExecutionConfig,
-        //,
-        kernel: def(*args: *declared_arg_types) thin raises -> None,
-        *Ts: AnyType,
-    ](
-        mut self,
-        *args: *Ts,
-        execution_config: ExecutionConfigType,
-        location: Optional[SourceLocation] = None,
-    ) raises HALError:
-        # Only a raising kernel lands here; the overload above takes the rest.
-        comptime assert False, "a kernel launched by `execute` can't raise"
 
     def execute[
         args_origin: ImmOrigin, //
