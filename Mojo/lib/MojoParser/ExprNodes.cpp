@@ -4497,6 +4497,12 @@ AnyValue UnaryOpNode::emitTransfer(AnyValue argValue, ExprDest &dest,
   // can launder into an RValue.
   Value value = argValue.getMValueReference();
 
+  // If the memory type isn't mutable, then we can't transfer out of it.
+  if (value && !cast<RefType>(value.getType()).isMutableKnown(true)) {
+    emitter.emitError(loc, "cannot transfer out of immutable reference");
+    return {};
+  }
+
   // Origin checking needs to understand this value or field.
   Value trackableValue;
   if (value)
@@ -4504,12 +4510,6 @@ AnyValue UnaryOpNode::emitTransfer(AnyValue argValue, ExprDest &dest,
   if (!trackableValue) {
     emitter.emitError(loc,
                       "expression does not designate a value with an origin");
-    return {};
-  }
-
-  // If the memory type isn't mutable, then we can't transfer out of it.
-  if (!cast<RefType>(value.getType()).isMutableKnown(true)) {
-    emitter.emitError(loc, "cannot transfer out of immutable reference");
     return {};
   }
 

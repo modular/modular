@@ -916,8 +916,12 @@ def transfer_diags[param: String](borrowed_arg: CopyAndInitMemType, obj: SomeNon
   _ = param^
 
   # DLValue.
-  # expected-error @+1 {{expression does not designate a value with an origin}}
+  # expected-error @+1 {{cannot transfer out of immutable reference}}
   _ = vararg[1]^
+
+def transfer_mutable_varargs(mut *args: String):
+  # expected-error @+1 {{expression does not designate a value with an origin}}
+  _ = args[1]^
 
 struct HoldsMem(Movable):
   var field: CopyAndInitMemType
