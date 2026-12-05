@@ -54,7 +54,7 @@ from .execution_config import (
     ConstantMemoryMappingExecutionConfig,
     check_config_fields_launchable,
 )
-from .kernel_args import _is_kernel_arg
+from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
 
 @fieldwise_init
@@ -389,9 +389,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             func,
             grid,
             block,
-            args,
-            arg_sizes,
-            num_args,
+            UntypedKernelArgsSpan(args, arg_sizes, num_args),
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes,
             num_attributes=num_attributes,
@@ -502,9 +500,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 func,
                 grid,
                 block,
-                args,
-                arg_sizes,
-                num_args,
+                UntypedKernelArgsSpan(args, arg_sizes, num_args),
                 shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
                 attributes=OptionalReg(
                     all_attributes.unsafe_ptr()
@@ -522,9 +518,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             func,
             grid,
             block,
-            args,
-            arg_sizes,
-            num_args,
+            UntypedKernelArgsSpan(args, arg_sizes, num_args),
             shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
             attributes=attributes,
             num_attributes=num_attributes,

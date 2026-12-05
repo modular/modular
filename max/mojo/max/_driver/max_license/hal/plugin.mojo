@@ -44,6 +44,7 @@ from .status import (
 
 from .plugins import *
 from .plugin_spec import DriverPluginEntry
+from .kernel_args import UntypedKernelArgsSpan
 
 
 @fieldwise_init
@@ -922,17 +923,13 @@ struct RawDriver(Movable):
                 message=String(t"failed to unload function: {err.message}"),
             )
 
-    def execute_function[
-        args_origin: ImmOrigin, //
-    ](
+    def execute_function(
         self,
         queue: QueueHandle,
         func: FunctionHandle,
         grid: Tuple[UInt32, UInt32, UInt32],
         block: Tuple[UInt32, UInt32, UInt32],
-        args: Pointer[mut=True, OpaquePointer[args_origin], _],
-        arg_sizes: ImmPointer[UInt64, _],
-        num_args: UInt32,
+        args: UntypedKernelArgsSpan,
         shared_mem_bytes: UInt32 = 0,
         attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
         num_attributes: UInt32 = 0,
@@ -960,11 +957,11 @@ struct RawDriver(Movable):
             #   specifically say they mutate these, and the API docs frequently
             #   imply they simply copy these values, but the C function
             #   signatures also don't specifically *promise* they're `const`.
-            args.unsafe_mut_cast[True]().unsafe_bitcast[
+            args.addrs.unsafe_mut_cast[True]().unsafe_bitcast[
                 OpaquePointer[MutUntrackedOrigin]
             ](),
-            arg_sizes.unsafe_mut_cast[True](),
-            num_args,
+            args.sizes.unsafe_mut_cast[True](),
+            args.num_args,
         )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)

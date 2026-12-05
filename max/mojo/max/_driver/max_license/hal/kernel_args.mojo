@@ -371,3 +371,35 @@ struct DenseArgPacker(HalArgPacker):
         return DenseKernelArgs[target, declared_arg_types, Ts, HostArgs](
             context, *args, host_args=host_args
         )
+
+
+# ===-------------------------------------------------------------------===#
+# Untyped kernel args span
+# ===-------------------------------------------------------------------===#
+
+
+@fieldwise_init
+struct UntypedKernelArgsSpan[
+    args_origin: ImmOrigin,
+    addrs_origin: MutOrigin,
+    sizes_origin: ImmOrigin,
+](TrivialRegisterPassable):
+    """A view of the packed argument slots of a launch, as the plugin's
+    `execute` entry point takes them.
+
+    Slot `i` of `addrs` points at the bytes of the `i`-th argument, and slot
+    `i` of `sizes` is that argument's size in bytes. The span doesn't own
+    either array.
+
+    Parameters:
+        args_origin: The origin the argument address pointers borrow from.
+        addrs_origin: The origin of the array of argument addresses.
+        sizes_origin: The origin of the array of argument sizes.
+    """
+
+    var addrs: Pointer[OpaquePointer[Self.args_origin], Self.addrs_origin]
+    """The address of each argument's bytes."""
+    var sizes: ImmPointer[UInt64, Self.sizes_origin]
+    """The size in bytes of each argument."""
+    var num_args: UInt32
+    """The number of arguments, the length of `addrs` and `sizes`."""
