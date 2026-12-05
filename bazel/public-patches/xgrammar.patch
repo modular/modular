@@ -15745,3 +15745,29 @@ diff --git a/cpp/regex_converter.h b/cpp/regex_converter.h
  }  // namespace xgrammar
  
  #endif  // XGRAMMAR_REGEX_CONVERTER_H_
+diff --git a/cpp/json_schema_converter_ext.cc b/cpp/json_schema_converter_ext.cc
+--- a/cpp/json_schema_converter_ext.cc
++++ b/cpp/json_schema_converter_ext.cc
+@@ -59,12 +59,17 @@ const KeyAlphabet& KeyAlphabetFor(JSONFormat format) {
+       {{'"', '"'}, {'<', '<'}, {'>', '>'}, {0xff5c, 0xff5c}, {0x00, 0x1f}, {0x7f, 0x9f}},
+       true,
+       ""};
+-  // MiniMax-M3's key is the tag name itself: no tag delimiter, and no name
+-  // starting as its invoke head after the "<", which shares the member tags'
+-  // namespace and which the reader takes for the next call. Its readers keep
+-  // a trailing space.
++  // MiniMax-M3's key is the tag name itself: no angle bracket, no leading
++  // "/" (a closing tag), and no name starting as its invoke head after the
++  // "<", which shares the member tags' namespace and which the reader takes
++  // for the next call. A "/" past the first character is the template's to
++  // write (`<km/h>`) and every M3 reader's (vLLM, SGLang, ours) to take back:
++  // each reads a name up to the ">". Its readers keep a trailing space.
+   static const KeyAlphabet kM3Tag = {
+-      {{'/', '/'}, {'<', '<'}, {'>', '>'}, {0x00, 0x1f}, {0x7f, 0x9f}}, false, "invoke name=\""};
++      {{'<', '<'}, {'>', '>'}, {0x00, 0x1f}, {0x7f, 0x9f}},
++      false,
++      "invoke name=\"",
++      {{'/', '/'}}};
+   switch (format) {
+     case JSONFormat::kQwenXML:
+     case JSONFormat::kGlmXML:

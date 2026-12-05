@@ -4248,16 +4248,18 @@ def test_m3_root_min_properties_keeps_undeclared_keys(
 def test_m3_any_key_object_takes_any_tag_name(paired: bool | None) -> None:
     # MiniMax-M3 spells a key as its member tag, so an object of undeclared
     # keys takes any name its template writes, not only identifiers
-    # (AGENT-921). A tag delimiter or leading whitespace stays refused.
+    # (AGENT-921), a "/" past the first character included (`km/h`). An angle
+    # bracket, a leading "/" (a closing tag) or leading whitespace stays
+    # refused.
     compiled = _compile_m3_xml_policy({"type": "object"}, paired)
 
     def member(key: str) -> str:
         return f"{_M3_PREFIX}<{key}>x{_M3_PREFIX}</{key}>"
 
-    for key in ("備考", "Offset (°C)", "メール通知", "some_key"):
+    for key in ("備考", "Offset (°C)", "メール通知", "some_key", "a/b", "km/h"):
         assert _accepts(compiled, member(key)), key
     # A tag that starts as the invoke head reads as the next call.
-    for key in ("a/b", " lead", "\u3000", "", 'invoke name="f"'):
+    for key in ("/b", " lead", "\u3000", "", 'invoke name="f"'):
         assert not _accepts(compiled, member(key)), key
     # False-schema properties stay out of the variable keys.
     forbidding = _compile_m3_xml_policy(
@@ -4474,9 +4476,9 @@ def test_m3_property_names_key_takes_any_tag_name(paired: bool | None) -> None:
     def member(key: str) -> str:
         return f"{_M3_PREFIX}<{key}>x{_M3_PREFIX}</{key}>"
 
-    for key in ("備考", "Offset (°C)"):
+    for key in ("備考", "Offset (°C)", "a/b"):
         assert _accepts(compiled, member(key)), key
-    for key in ("a/b", " lead", ""):
+    for key in ("/b", " lead", ""):
         assert not _accepts(compiled, member(key)), key
 
 
