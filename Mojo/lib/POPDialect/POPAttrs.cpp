@@ -469,8 +469,9 @@ floatLiteralConvertGetBitstring(const IPRational &input,
 
   // To support subnormal numbers (IE numbers with minimum exponent that have an
   // implicit leading 0 instead of implicit leading 1), we need to support lower
-  // exponents during calculation.
-  IPInt minCalculationExponent = minExponent - mantissaLength;
+  // exponents during calculation. Values above half the smallest subnormal
+  // round up to it, so go one binade below its exponent.
+  IPInt minCalculationExponent = minExponent - mantissaLength - 1;
 
   if (input.getNumerator() == 0)
     return APInt(totalLength, 0);
