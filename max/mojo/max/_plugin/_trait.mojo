@@ -136,8 +136,13 @@ trait MaxPluginHooks:
     # Kernel Launch Hooks
     # ===-------------------------------------------------------------------===#
 
-    comptime ExecutionConfigType: ExecutionConfig = CPUExecutionConfiguration
-    """The type of execution configuration a launch on this target takes."""
+    comptime ExecutionConfigType: ExecutionConfig
+    """The type of execution configuration a launch on this target takes.
+
+    Every plugin names one: a default would give an accelerator the CPU's
+    thread-mask config, and generic launch code would then fail to compile
+    far from the missing member.
+    """
 
     comptime ArgPacker: HalArgPacker = DenseArgPacker
     """Packs a launch's arguments into the slots the plugin's runtime reads,
@@ -709,9 +714,13 @@ struct DefaultMaxPlugin(MaxPlugin):
 struct DefaultMaxPluginHooks(MaxPluginHooks):
     comptime warp_size = _accelerator_warp_size()
 
+    comptime ExecutionConfigType = CPUExecutionConfiguration
+
 
 struct _CPUMaxPluginHooks(MaxPluginHooks):
     comptime warp_size = _accelerator_warp_size()
+
+    comptime ExecutionConfigType = CPUExecutionConfiguration
 
     comptime extensions: HALExtensions = CPUHALExtensions
 

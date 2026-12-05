@@ -63,6 +63,7 @@ struct PayloadMaxPlugin(MaxPlugin):
 
 struct PayloadMaxPluginHooks(MaxPluginHooks):
     comptime warp_size = 32
+    comptime ExecutionConfigType = DefaultMaxPluginHooks.ExecutionConfigType
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _marker_barrier
 
 
