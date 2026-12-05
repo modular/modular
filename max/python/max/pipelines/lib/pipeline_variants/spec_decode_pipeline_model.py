@@ -2132,6 +2132,14 @@ class SpecDecodePipelineModel(
         )
         target_builder = _module_builder(pairing.target)
         target, target_config = target_builder.build_module(target_context)
+        # A draft without a registration shows its module API only once
+        # built.
+        if isinstance(draft, ModuleV3) != isinstance(target, ModuleV3):
+            raise ValueError(
+                f"The {pairing.draft.name} draft and the"
+                f" {pairing.target.name} target build modules of different"
+                " APIs, which one fused graph can't hold."
+            )
         # The planner sized the cache from this config before finalizing.
         config.target = target_config
         constant_provider = getattr(type(target), "constant_inputs", None)

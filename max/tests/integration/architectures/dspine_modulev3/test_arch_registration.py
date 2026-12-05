@@ -759,7 +759,8 @@ def test_module_builder_requires_a_draft_registration(
 ) -> None:
     with pytest.raises(
         ValueError,
-        match=r"DFlashDraftModel is not registered for method 'dspine'",
+        match=r"DFlashDraftModel_ModuleV3 is registered for 'dflash',"
+        r" but you requested 'dspine'",
     ):
         _pipeline_with_width(pipeline_args, None)
 

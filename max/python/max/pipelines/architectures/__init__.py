@@ -123,6 +123,11 @@ def register_all_models() -> None:
         ),
         _LazyArch("DFlashDraftModel", ".dflash_llama3", "dflash_llama_arch"),
         _LazyArch(
+            "DFlashDraftModel_ModuleV3",
+            ".dflash_llama3",
+            "dflash_llama_modulev3_arch",
+        ),
+        _LazyArch(
             "DFlash2BeamDraftModel",
             ".dflash2_beam_modulev3",
             "dflash2_beam_modulev3_draft_arch",
@@ -180,6 +185,11 @@ def register_all_models() -> None:
         ),
         _LazyArch(
             "DSparkDraftModel", ".dspark_draft", "dspark_speculators_draft_arch"
+        ),
+        _LazyArch(
+            "DSparkDraftModel_ModuleV3",
+            ".dspark_draft",
+            "dspark_speculators_draft_modulev3_arch",
         ),
         _LazyArch(
             "DiffusionGemmaForBlockDiffusion",
