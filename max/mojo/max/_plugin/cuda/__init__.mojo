@@ -124,37 +124,46 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
 
     @inline(.always)
     @staticmethod
+    def _normalize_config[
+        ExecutionConfigType: ExecutionConfig,
+        o: ImmOrigin,
+        //,
+    ](
+        config: ExecutionConfigType,
+        attributes: Span[LaunchAttribute, o],
+    ) raises HALError -> Self.ExecutionConfigType:
+        """Converts a grid/block config to this target's config type."""
+        comptime assert conforms_to(
+            ExecutionConfigType, GridBlockExecutionConfig
+        ), "this target only launches grid/block configs"
+        return _to_gpu_execution_config[
+            has_cluster_dim=_supports_cluster_launch[Self.hooks_target](),
+            has_launch_attributes=True,
+            has_constant_memory=True,
+        ](config, attributes=Optional(attributes))
+
+    @staticmethod
     def enqueue[
         target: CompilationTarget,
-        ExecutionConfigType: ExecutionConfig,
         Args: HalKernelArgs,
-        o: ImmOrigin,
         //,
     ](
         queue: Queue[target],
         func: FunctionHandle,
         args: Args,
-        execution_config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
+        execution_config: Self.ExecutionConfigType,
     ) raises HALError:
         """Launches `func` as a grid/block kernel.
 
         A launch whose grid or block has a component outside
-        `[1, Int32.max]` raises, and any other kind of config fails to
-        compile.
+        `[1, Int32.max]` raises.
         """
-        comptime assert conforms_to(
-            ExecutionConfigType, GridBlockExecutionConfig
-        ), "this `enqueue` only takes grid/block configs"
         _check_dims_in_range(execution_config.get_grid_dim(), "grid_dim")
         _check_dims_in_range(execution_config.get_block_dim(), "block_dim")
-        var gpu_config = _to_gpu_execution_config(
-            execution_config, attributes=Optional(attributes)
-        )
         var slots = args.slots()
         queue.execute_grid_block(
             func,
-            gpu_config,
+            execution_config,
             args=UntypedKernelArgsSpan(
                 slots.addrs.unsafe_ptr(),
                 slots.sizes.unsafe_ptr(),

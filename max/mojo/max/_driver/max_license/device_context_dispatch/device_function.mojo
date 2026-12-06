@@ -1022,7 +1022,9 @@ struct DeviceExternalFunction[
 
         var dense_args = DenseArgs(*args)
 
-        var gpu_config = _to_gpu_execution_config(execution_config)
+        var gpu_config = _to_gpu_execution_config[has_launch_attributes=True](
+            execution_config
+        )
 
         stream[].execute_grid_block(
             self._impl._inner[]._func_handle,

@@ -36,7 +36,6 @@ from max.gpu.host import (
     DeviceFunction,
     Dim,
     ExecutionConfig,
-    GridBlockExecutionConfig,
     GridBlockLaunchConfig,
     LaunchAttribute,
 )
@@ -56,10 +55,6 @@ from max._driver.max_license.hal.kernel_args import (
     DenseArgPacker,
     HalArgPacker,
     HalKernelArgs,
-    UntypedKernelArgsSpan,
-)
-from max._driver.max_license.hal.execution_config.gpu_execution_config import (
-    _to_gpu_execution_config,
 )
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
@@ -140,7 +135,7 @@ trait MaxPluginHooks:
     # Kernel Launch Hooks
     # ===-------------------------------------------------------------------===#
 
-    comptime ExecutionConfigType: ExecutionConfig
+    comptime ExecutionConfigType: ExecutionConfig & Deinitable
     """The type of execution configuration a launch on this target takes.
 
     Every plugin names one: a default would give an accelerator the CPU's
@@ -153,27 +148,51 @@ trait MaxPluginHooks:
     before `enqueue` launches them."""
 
     @staticmethod
+    def _normalize_config[
+        ExecutionConfigType: ExecutionConfig,
+        o: ImmOrigin,
+        //,
+    ](
+        config: ExecutionConfigType,
+        attributes: Span[LaunchAttribute, o],
+    ) raises HALError -> Self.ExecutionConfigType:
+        """Converts the config of a launch to this target's config type.
+
+        Parameters:
+            ExecutionConfigType: The type of the config the caller passed.
+            o: The origin of `attributes`.
+
+        Args:
+            config: The config the caller passed.
+            attributes: Launch attributes to apply.
+
+        Returns:
+            The same launch, as this target's config type.
+
+        Raises:
+            If the target can't launch `config` or `attributes`.
+        """
+        comptime assert False, (
+            "this plugin's `MaxPluginHooks` doesn't implement"
+            " `_normalize_config`"
+        )
+
+    @staticmethod
     def enqueue[
         target: CompilationTarget,
-        ExecutionConfigType: ExecutionConfig,
         Args: HalKernelArgs,
-        o: ImmOrigin,
         //,
     ](
         queue: Queue[target],
         func: FunctionHandle,
         args: Args,
-        execution_config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
+        execution_config: Self.ExecutionConfigType,
     ) raises HALError:
         """Launches `func` on `queue` with the packed `args` as
-        `execution_config` describes, applying the caller's launch
-        `attributes`, such as a cluster dimension or programmatic dependent
-        launch.
+        `execution_config` describes.
 
         A plugin that launches typed kernels implements this for its own
-        launch ABI. It launches the configs it supports and rejects any other
-        config. It also decides which grid and block dimensions are valid. The
+        launch ABI, and decides which grid and block dimensions are valid. The
         default fails to compile, so a plugin that doesn't launch typed
         kernels needs no implementation.
 
@@ -181,16 +200,13 @@ trait MaxPluginHooks:
 
         Parameters:
             target: The queue's target.
-            ExecutionConfigType: The type of the execution configuration.
             Args: The packed arguments, from the plugin's `ArgPacker`.
-            o: The origin of `attributes`.
 
         Args:
             queue: The queue to launch on.
             func: The loaded function.
             args: The packed arguments.
             execution_config: How to launch it.
-            attributes: Launch attributes to apply.
 
         Raises:
             If a grid or block dimension is out of range, or the launch

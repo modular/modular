@@ -294,16 +294,13 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 LaunchAttributeHolderExecutionConfig,
             ), "this target does not support launch attributes"
 
+        var config = Self.MaxPlugin._normalize_config(
+            execution_config, Span(attributes)
+        )
         var packed = Self.MaxPlugin.ArgPacker.pack[Wrapper, declared_arg_types](
             self._context[], *args, host_args=host_args
         )
-        Self.MaxPlugin.enqueue(
-            self,
-            func,
-            packed,
-            execution_config=execution_config,
-            attributes=Span(attributes),
-        )
+        Self.MaxPlugin.enqueue(self, func, packed, config)
         # `enqueue` may only have queued the launch; keep the packed bytes
         # alive until it returns.
         _ = packed^
@@ -395,7 +392,11 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
     def execute_grid_block(
         self,
         func: FunctionHandle,
-        execution_config: GPUExecutionConfiguration[has_launch_attributes=True],
+        execution_config: GPUExecutionConfiguration[
+            has_cluster_dim=_,
+            has_launch_attributes=_,
+            has_constant_memory=_,
+        ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:
         """
@@ -406,11 +407,28 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         """
         var grid_dim = execution_config.get_grid_dim()
         var block_dim = execution_config.get_block_dim()
+
         var attribute_span = Optional[
             ImmSpan[LaunchAttribute, origin_of(execution_config)]
         ]()
-        if execution_config.attributes:
-            attribute_span = Optional(execution_config.get_launch_attributes())
+        comptime if execution_config.has_launch_attributes:
+            if execution_config.attributes:
+                attribute_span = Optional(
+                    execution_config.get_launch_attributes()
+                )
+        comptime if execution_config.has_cluster_dim:
+            var cluster_dim = execution_config.get_cluster_dim()
+            debug_assert(
+                cluster_dim.x() == 1
+                and cluster_dim.y() == 1
+                and cluster_dim.z() == 1,
+                "a cluster dimension must be a launch attribute",
+            )
+        comptime if execution_config.has_constant_memory:
+            debug_assert(
+                len(execution_config.constant_memory) == 0,
+                "constant memory mappings don't reach the launch",
+            )
 
         var gpu_config = M_driver_queue_execute_config_gpu(
             grid=Tuple(

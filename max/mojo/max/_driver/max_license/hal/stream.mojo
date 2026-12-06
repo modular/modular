@@ -285,7 +285,11 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     def execute_grid_block(
         mut self,
         func: FunctionHandle,
-        execution_config: GPUExecutionConfiguration[has_launch_attributes=True],
+        execution_config: GPUExecutionConfiguration[
+            has_cluster_dim=_,
+            has_launch_attributes=_,
+            has_constant_memory=_,
+        ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""

@@ -27,7 +27,7 @@ from max.gpu.host.nvidia.launch_config import (
     _CLUSTER_DIM_ATTRIBUTE_ERROR,
     _holds_cluster_dim_attribute,
 )
-from ..status import STATUS_INVALID_ARG, HALError
+from ..status import STATUS_INVALID_ARG, STATUS_UNSUPPORTED, HALError
 from . import ConstantMemoryMappingExecutionConfig
 
 
@@ -332,12 +332,20 @@ def _to_gpu_execution_config[
     ExecutionConfigType: GridBlockExecutionConfig,
     attributes_origin: ImmOrigin,
     //,
+    *,
+    has_cluster_dim: Bool = False,
+    has_launch_attributes: Bool = False,
+    has_constant_memory: Bool = False,
 ](
     execution_config: ExecutionConfigType,
     attributes: Optional[
         ImmSpan[LaunchAttribute, attributes_origin]
     ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
-) raises HALError -> GPUExecutionConfiguration[has_launch_attributes=True]:
+) raises HALError -> GPUExecutionConfiguration[
+    has_cluster_dim=has_cluster_dim,
+    has_launch_attributes=has_launch_attributes,
+    has_constant_memory=has_constant_memory,
+]:
     """Converts a generic execution config to a concrete GPU config.
 
     The result holds all the launch attributes of the launch: the caller's,
@@ -352,7 +360,8 @@ def _to_gpu_execution_config[
         `execution_config`, and the caller's attributes followed by its own.
 
     Raises:
-        If the config holds a cluster dimension launch attribute.
+        If the config holds a cluster dimension launch attribute, or the
+        launch has attributes and the result can't hold them.
     """
     var grid_dim = execution_config.get_grid_dim()
     var block_dim = execution_config.get_block_dim()
@@ -419,9 +428,22 @@ def _to_gpu_execution_config[
         all_attributes.extend(caller_attributes)
     all_attributes.extend(config_attributes^)
 
-    return GPUExecutionConfiguration[has_launch_attributes=True](
+    comptime if not has_launch_attributes:
+        if all_attributes:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message="this target doesn't take launch attributes",
+            )
+
+    var result = GPUExecutionConfiguration[
+        has_cluster_dim=has_cluster_dim,
+        has_launch_attributes=has_launch_attributes,
+        has_constant_memory=has_constant_memory,
+    ](
         grid_dim=grid_dim,
         block_dim=block_dim,
         shared_mem_bytes=near_compute_scratchpad_usage,
-        attributes=all_attributes^,
     )
+    comptime if has_launch_attributes:
+        result.attributes = all_attributes^
+    return result^
