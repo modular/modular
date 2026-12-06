@@ -165,6 +165,21 @@ match marker:   # A mutable Point
         x += 1      # Updates the copy only
 ```
 
+A `*name` binding is the subject's slice, `subject[start:end]`. For a `List`,
+that's a `Span` over the subject's elements, so it writes through to a mutable
+subject, and `var` copies the `Span`, not the elements. Use `List(rest)` for an
+independent copy:
+
+```mojo
+match readings:   # A mutable List[Int]
+    case [_, *rest]:
+        rest[0] = 0             # Updates readings[1]
+        var tail = List(rest)
+        tail[0] = 99            # Updates the copy only
+    case _:
+        pass
+```
+
 Use `as` to bind the whole value a pattern matched:
 
 ```mojo
