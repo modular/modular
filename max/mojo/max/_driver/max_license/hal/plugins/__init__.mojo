@@ -93,6 +93,31 @@ struct M_driver_queue_execute_config_gpu[attr_origin: ImmOrigin](
     var attributes: OptionalReg[Pointer[LaunchAttribute, Self.attr_origin]]
     var num_attributes: UInt32
 
+    def __init__(
+        out self,
+        *,
+        grid: Tuple[UInt32, UInt32, UInt32],
+        block: Tuple[UInt32, UInt32, UInt32],
+        shared_mem_bytes: UInt32,
+        attributes: Optional[ImmSpan[LaunchAttribute, Self.attr_origin]],
+    ):
+        """Creates a config from grid and block extents and a span of attributes.
+
+        Args:
+            grid: The grid extents.
+            block: The block extents.
+            shared_mem_bytes: The dynamic shared memory size, in bytes.
+            attributes: The launch attributes, which the config only borrows.
+        """
+        self.grid = M_driver_dim(x=grid[0], y=grid[1], z=grid[2])
+        self.block = M_driver_dim(x=block[0], y=block[1], z=block[2])
+        self.shared_mem_bytes = shared_mem_bytes
+        self.attributes = None
+        self.num_attributes = 0
+        if case .some(span) = attributes:
+            self.attributes = span.unsafe_ptr()
+            self.num_attributes = UInt32(len(span))
+
 
 @fieldwise_init
 struct M_driver_queue_execute_mode(TrivialRegisterPassable):

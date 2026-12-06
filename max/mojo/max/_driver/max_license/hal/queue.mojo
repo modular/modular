@@ -19,6 +19,7 @@ from .plugin import (
     FunctionHandle,
     ContextHandle,
 )
+from .plugins import M_driver_queue_execute_config_gpu
 from max._plugin import MaxPluginForTarget
 from .buffer import Buffer, BufferView
 from .context import Context
@@ -387,11 +388,13 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         self._raw[].execute_function(
             self._handle,
             func,
-            grid,
-            block,
+            M_driver_queue_execute_config_gpu(
+                grid=grid,
+                block=block,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes,
+            ),
             args,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes,
         )
 
     def execute_grid_block[
@@ -503,15 +506,13 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 final_origin
             ]()
 
-        self._raw[].execute_function(
-            self._handle,
-            func,
-            grid,
-            block,
-            args,
+        var gpu_config = M_driver_queue_execute_config_gpu(
+            grid=grid,
+            block=block,
             shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
             attributes=final_attributes_span,
         )
+        self._raw[].execute_function(self._handle, func, gpu_config, args)
 
     # Direction-specific transports. Callable directly for fine-grained
     # control, and the raw-host path (a bare pointer, not a `Buffer`) that

@@ -950,38 +950,14 @@ struct RawDriver(Movable):
         self,
         queue: QueueHandle,
         func: FunctionHandle,
-        grid: Tuple[UInt32, UInt32, UInt32],
-        block: Tuple[UInt32, UInt32, UInt32],
+        gpu_config: M_driver_queue_execute_config_gpu[attributes_origin],
         args: UntypedKernelArgsSpan,
-        shared_mem_bytes: UInt32 = 0,
-        attributes: Optional[
-            ImmSpan[LaunchAttribute, attributes_origin]
-        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
-        var attribute_ptr = attributes.map(
-            lambda (
-                span: ImmSpan[LaunchAttribute, attributes_origin]
-            ) -> Pointer[LaunchAttribute, attributes_origin]: span.unsafe_ptr()
-        )
-        var num_attributes = attributes.map(
-            lambda (
-                span: ImmSpan[LaunchAttribute, attributes_origin]
-            ) -> Int: len(span)
-        ).or_else(0)
-
         var config = M_driver_queue_execute_config(
             mode=M_driver_queue_execute_mode.GPU,
             config=UnsafeUnion[
                 M_driver_queue_execute_config_gpu[attributes_origin]
-            ](
-                M_driver_queue_execute_config_gpu(
-                    grid=M_driver_dim(x=grid[0], y=grid[1], z=grid[2]),
-                    block=M_driver_dim(x=block[0], y=block[1], z=block[2]),
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attribute_ptr,
-                    num_attributes=UInt32(num_attributes),
-                )
-            ),
+            ](gpu_config),
         )
         var status = self._raw.base.queue_execute.get()(
             queue,
