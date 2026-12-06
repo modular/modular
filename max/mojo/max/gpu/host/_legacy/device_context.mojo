@@ -2718,15 +2718,7 @@ struct LegacyDeviceFunction[
     ) raises:
         self._check_pdl_wait(attributes)
         comptime num_args = Ts.length
-        var dense_args = DenseArgs[args.origin, num_args]()
-
-        comptime for i in range(num_args):
-            dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
-                NoneType
-            ]()
-
-        comptime for i in range(num_args):
-            dense_args.sizes.unsafe_get(i) = UInt64(size_of[Ts[i]]())
+        var dense_args = DenseArgs(*args)
 
         if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))

@@ -976,20 +976,7 @@ struct DeviceExternalFunction[
                 " `constant_memory` mappings."
             )
 
-        comptime num_args = Ts.length
-        var dense_args = DenseArgs[args.origin, num_args]()
-
-        comptime for i in range(num_args):
-            dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
-                NoneType
-            ]()
-
-        @__allow_legacy_any_origin_fields
-        def _populate_arg_sizes[i: Int]() {mut dense_args}:
-            dense_args.sizes.unsafe_get(i) = UInt64(size_of[Ts[i]]())
-
-        comptime for i in range(num_args):
-            _populate_arg_sizes[i]()
+        var dense_args = DenseArgs(*args)
 
         # Kernels that use `with PDL()` emit `griddepcontrol` instructions
         # and require the launch to be configured with the matching attribute;
@@ -1009,7 +996,7 @@ struct DeviceExternalFunction[
             args=UntypedKernelArgsSpan(
                 dense_args.addrs.unsafe_ptr(),
                 dense_args.sizes.unsafe_ptr(),
-                UInt32(num_args),
+                UInt32(Ts.length),
             ),
             shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
             attributes=Optional(Span(attributes).as_imm()),
@@ -1029,20 +1016,7 @@ struct DeviceExternalFunction[
     ) raises where not use_legacy_backend():
         _check_exec_config_launch_support[ExecutionConfigType, Self.target]()
 
-        comptime num_args = Ts.length
-        var dense_args = DenseArgs[args.origin, num_args]()
-
-        comptime for i in range(num_args):
-            dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
-                NoneType
-            ]()
-
-        @__allow_legacy_any_origin_fields
-        def _populate_arg_sizes[i: Int]() {mut dense_args}:
-            dense_args.sizes.unsafe_get(i) = UInt64(size_of[Ts[i]]())
-
-        comptime for i in range(num_args):
-            _populate_arg_sizes[i]()
+        var dense_args = DenseArgs(*args)
 
         stream[].execute_grid_block(
             self._impl._inner[]._func_handle,
@@ -1050,6 +1024,6 @@ struct DeviceExternalFunction[
             args=UntypedKernelArgsSpan(
                 dense_args.addrs.unsafe_ptr(),
                 dense_args.sizes.unsafe_ptr(),
-                UInt32(num_args),
+                UInt32(Ts.length),
             ),
         )

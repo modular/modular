@@ -47,6 +47,28 @@ struct DenseArgs[addrs_origin: Origin, length: Int]:
         )
         self.sizes = Array[UInt64, Self.length](fill=0)
 
+    # TODO: Should this be restricted to TrivialRegisterPassable?
+    @inline(.always)
+    def __init__[
+        *Ts: AnyType
+    ](*args: *Ts, out self: DenseArgs[args.origin, Ts.length]):
+        """Initializes the slots from a variadic pack of launch arguments.
+
+        Parameters:
+            Ts: The types of the launch arguments.
+
+        Args:
+            args: The launch arguments.
+        """
+        self = DenseArgs[args.origin, Ts.length]()
+
+        comptime for i in range(Ts.length):
+            self.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
+                NoneType
+            ]()
+
+            self.sizes.unsafe_get(i) = UInt64(size_of[Ts[i]]())
+
 
 trait DeviceFunctionWrapper:
     """Selects the function that `DeviceFunction` compiles for a user kernel.
