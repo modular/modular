@@ -26,7 +26,6 @@ from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
 from .status import (
-    STATUS_INVALID_ARG,
     STATUS_SUCCESS,
     HALError,
 )
@@ -42,19 +41,15 @@ from max.gpu.host import (
     ClusterExecutionConfig,
     ExecutionConfig,
     GridBlockExecutionConfig,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
 )
 from max.gpu.host import LaunchAttribute
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
-from max.gpu.host.nvidia.launch_config import (
-    _CLUSTER_DIM_ATTRIBUTE_ERROR,
-    _holds_cluster_dim_attribute,
-)
 from max.gpu.host._launch_args import DeviceFunctionWrapper
 from .execution_config import (
     ConstantMemoryMappingExecutionConfig,
     check_config_fields_launchable,
 )
+from .execution_config.gpu_execution_config import _to_gpu_execution_config
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
 
@@ -416,101 +411,26 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        var grid_dim = execution_config.get_grid_dim()
-        var block_dim = execution_config.get_block_dim()
-
-        debug_assert(
-            grid_dim.x() > 0 and grid_dim.y() > 0 and grid_dim.z() > 0,
-            "grid dimensions must be positive",
-        )
-        debug_assert(
-            block_dim.x() > 0 and block_dim.y() > 0 and block_dim.z() > 0,
-            "block dimensions must be positive",
-        )
-        debug_assert(
-            grid_dim.x() <= 0xFFFFFFFF
-            and grid_dim.y() <= 0xFFFFFFFF
-            and grid_dim.z() <= 0xFFFFFFFF,
-            "grid dimensions must fit in 32 bits",
-        )
-        debug_assert(
-            block_dim.x() <= 0xFFFFFFFF
-            and block_dim.y() <= 0xFFFFFFFF
-            and block_dim.z() <= 0xFFFFFFFF,
-            "block dimensions must fit in 32 bits",
-        )
-
-        var grid = Tuple(
-            UInt32(grid_dim.x()), UInt32(grid_dim.y()), UInt32(grid_dim.z())
-        )
-        var block = Tuple(
-            UInt32(block_dim.x()), UInt32(block_dim.y()), UInt32(block_dim.z())
-        )
-
-        var near_compute_scratchpad_usage: Int = 0
-        comptime if conforms_to(
-            ExecutionConfigType,
-            NearComputeGeneralPurposeScratchpadExecutionConfig,
-        ):
-            near_compute_scratchpad_usage = (
-                execution_config.get_near_compute_scratchpad_usage()
-            )
-
-        debug_assert(
-            near_compute_scratchpad_usage <= 0xFFFFFFFF,
-            "near compute scratchpad usage must fit in 32 bits",
-        )
-
-        # Attributes the config carries are appended to the caller's. A
-        # 1x1x1 cluster, the vendor configurations' default, emits no
-        # attribute so that targets without cluster launch accept it.
-        var config_attributes = List[LaunchAttribute]()
-        comptime if conforms_to(
-            ExecutionConfigType, LaunchAttributeHolderExecutionConfig
-        ):
-            if _holds_cluster_dim_attribute(
-                execution_config.get_launch_attributes()
-            ):
-                raise HALError(
-                    STATUS_INVALID_ARG,
-                    message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
-                )
-            config_attributes.extend(execution_config.get_launch_attributes())
-        comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
-            var cluster_dim = execution_config.get_cluster_dim()
-            if (
-                cluster_dim.x() != 1
-                or cluster_dim.y() != 1
-                or cluster_dim.z() != 1
-            ):
-                config_attributes.append(
-                    LaunchAttribute.from_cluster_dim(cluster_dim)
-                )
-
-        comptime final_origin = origin_of(attributes.T.origin, all_attributes)
-        var all_attributes = List[LaunchAttribute]()
-        var final_attributes_span: Optional[
-            ImmSpan[LaunchAttribute, final_origin]
-        ] = None
-        if config_attributes:
-            if case .some(caller_attributes) = attributes:
-                all_attributes.extend(caller_attributes)
-            all_attributes.extend(config_attributes^)
-            final_attributes_span = Optional(
-                Span(all_attributes)
-                .as_imm()
-                ._as_origin_superset[final_origin]()
-            )
-        elif case .some(attributes_span) = attributes:
-            final_attributes_span = attributes_span._as_origin_superset[
-                final_origin
-            ]()
+        var config = _to_gpu_execution_config(execution_config, attributes)
+        var grid_dim = config.get_grid_dim()
+        var block_dim = config.get_block_dim()
+        var attribute_span = Optional[
+            ImmSpan[LaunchAttribute, origin_of(config)]
+        ]()
+        if config.attributes:
+            attribute_span = Optional(config.get_launch_attributes())
 
         var gpu_config = M_driver_queue_execute_config_gpu(
-            grid=grid,
-            block=block,
-            shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
-            attributes=final_attributes_span,
+            grid=Tuple(
+                UInt32(grid_dim.x()), UInt32(grid_dim.y()), UInt32(grid_dim.z())
+            ),
+            block=Tuple(
+                UInt32(block_dim.x()),
+                UInt32(block_dim.y()),
+                UInt32(block_dim.z()),
+            ),
+            shared_mem_bytes=UInt32(config.get_near_compute_scratchpad_usage()),
+            attributes=attribute_span,
         )
         self._raw[].execute_function(self._handle, func, gpu_config, args)
 

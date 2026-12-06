@@ -23,6 +23,11 @@ from max.gpu.host import (
     NearComputeGeneralPurposeScratchpadExecutionConfig,
 )
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
+from max.gpu.host.nvidia.launch_config import (
+    _CLUSTER_DIM_ATTRIBUTE_ERROR,
+    _holds_cluster_dim_attribute,
+)
+from ..status import STATUS_INVALID_ARG, HALError
 from . import ConstantMemoryMappingExecutionConfig
 
 
@@ -316,3 +321,105 @@ struct GPUExecutionConfiguration[
             mappings: The constant memory mappings to apply.
         """
         self.constant_memory = mappings^
+
+
+# ===-----------------------------------------------------------------------===#
+# Conversion
+# ===-----------------------------------------------------------------------===#
+
+
+def _to_gpu_execution_config[
+    ExecutionConfigType: GridBlockExecutionConfig,
+    attributes_origin: ImmOrigin,
+    //,
+](
+    execution_config: ExecutionConfigType,
+    attributes: Optional[ImmSpan[LaunchAttribute, attributes_origin]],
+) raises HALError -> GPUExecutionConfiguration[has_launch_attributes=True]:
+    """Converts a generic execution config to a concrete GPU config.
+
+    The result holds all the launch attributes of the launch: the caller's,
+    followed by those the config carries.
+
+    Args:
+        execution_config: The config to convert.
+        attributes: The caller's launch attributes, which come first.
+
+    Returns:
+        A config with the dimensions and scratchpad usage of
+        `execution_config`, and the caller's attributes followed by its own.
+
+    Raises:
+        If the config holds a cluster dimension launch attribute.
+    """
+    var grid_dim = execution_config.get_grid_dim()
+    var block_dim = execution_config.get_block_dim()
+
+    debug_assert(
+        grid_dim.x() > 0 and grid_dim.y() > 0 and grid_dim.z() > 0,
+        "grid dimensions must be positive",
+    )
+    debug_assert(
+        block_dim.x() > 0 and block_dim.y() > 0 and block_dim.z() > 0,
+        "block dimensions must be positive",
+    )
+    debug_assert(
+        grid_dim.x() <= 0xFFFFFFFF
+        and grid_dim.y() <= 0xFFFFFFFF
+        and grid_dim.z() <= 0xFFFFFFFF,
+        "grid dimensions must fit in 32 bits",
+    )
+    debug_assert(
+        block_dim.x() <= 0xFFFFFFFF
+        and block_dim.y() <= 0xFFFFFFFF
+        and block_dim.z() <= 0xFFFFFFFF,
+        "block dimensions must fit in 32 bits",
+    )
+
+    var near_compute_scratchpad_usage: Int = 0
+    comptime if conforms_to(
+        ExecutionConfigType,
+        NearComputeGeneralPurposeScratchpadExecutionConfig,
+    ):
+        near_compute_scratchpad_usage = (
+            execution_config.get_near_compute_scratchpad_usage()
+        )
+
+    debug_assert(
+        near_compute_scratchpad_usage <= 0xFFFFFFFF,
+        "near compute scratchpad usage must fit in 32 bits",
+    )
+
+    # Attributes the config carries are appended to the caller's. A
+    # 1x1x1 cluster, the vendor configurations' default, emits no
+    # attribute so that targets without cluster launch accept it.
+    var config_attributes = List[LaunchAttribute]()
+    comptime if conforms_to(
+        ExecutionConfigType, LaunchAttributeHolderExecutionConfig
+    ):
+        if _holds_cluster_dim_attribute(
+            execution_config.get_launch_attributes()
+        ):
+            raise HALError(
+                STATUS_INVALID_ARG,
+                message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+            )
+        config_attributes.extend(execution_config.get_launch_attributes())
+    comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
+        var cluster_dim = execution_config.get_cluster_dim()
+        if cluster_dim.x() != 1 or cluster_dim.y() != 1 or cluster_dim.z() != 1:
+            config_attributes.append(
+                LaunchAttribute.from_cluster_dim(cluster_dim)
+            )
+
+    var all_attributes = List[LaunchAttribute]()
+    if case .some(caller_attributes) = attributes:
+        all_attributes.extend(caller_attributes)
+    all_attributes.extend(config_attributes^)
+
+    return GPUExecutionConfiguration[has_launch_attributes=True](
+        grid_dim=grid_dim,
+        block_dim=block_dim,
+        shared_mem_bytes=near_compute_scratchpad_usage,
+        attributes=all_attributes^,
+    )
