@@ -18,7 +18,8 @@ import asyncio
 import dataclasses
 import random
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import Any, Generic, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import msgspec
@@ -73,6 +74,39 @@ from tests.benchmark.benchmark_fakes import (
     sent_json,
 )
 
+_Snapshot = TypeVar("_Snapshot")
+
+
+class _SnapshottingDriver(FakeDriver, Generic[_Snapshot]):
+    """Driver that records ``snapshot(request)`` for each request it sends.
+
+    The session reuses one ``RequestFuncInput``, so ``snapshot`` must copy any
+    field that later turns mutate; a stored reference would alias that
+    instance.
+    """
+
+    def __init__(
+        self, snapshot: Callable[[RequestFuncInput], _Snapshot]
+    ) -> None:
+        super().__init__()
+        self._snapshot = snapshot
+        self.sent: list[_Snapshot] = []
+
+    async def request(
+        self, request_func_input: BaseRequestFuncInput
+    ) -> RequestFuncOutput:
+        assert isinstance(request_func_input, RequestFuncInput)
+        self.sent.append(self._snapshot(request_func_input))
+        return RequestFuncOutput(
+            success=True, latency=0.1, ttft=0.05, generated_text="ok"
+        )
+
+
+def _response_format_and_ignore_eos(
+    request_func_input: RequestFuncInput,
+) -> tuple[ResponseFormat | None, bool]:
+    return (request_func_input.response_format, request_func_input.ignore_eos)
+
 
 def _make_4turn_session(
     prefix_turns: int = 0,
@@ -118,27 +152,10 @@ def test_chat_session_driver_constrains_only_the_marked_turns() -> None:
     """A per-turn constraint applies to its own turn and no other.
 
     The marked turn sits between two unmarked ones, so a leak in either
-    direction fails. The driver snapshots rather than records: the session
-    reuses one ``RequestFuncInput``, so a stored reference would alias a
-    single mutating instance.
+    direction fails.
     """
     response_format: ResponseFormat = {"type": "json_object"}
-    sent: list[tuple[ResponseFormat | None, bool]] = []
-
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(
-                (
-                    request_func_input.response_format,
-                    request_func_input.ignore_eos,
-                )
-            )
-            return RequestFuncOutput(
-                success=True, latency=0.1, ttft=0.05, generated_text="ok"
-            )
+    driver = _SnapshottingDriver(_response_format_and_ignore_eos)
 
     async def run_test() -> None:
         messages = [
@@ -157,7 +174,7 @@ def test_chat_session_driver_constrains_only_the_marked_turns() -> None:
         await chat_session_driver(
             model_id="test-model",
             api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
+            request_driver=driver,
             request_counter=RequestCounter(
                 max_requests=10, total_sent_requests=0
             ),
@@ -168,7 +185,7 @@ def test_chat_session_driver_constrains_only_the_marked_turns() -> None:
 
     asyncio.run(run_test())
 
-    assert sent == [
+    assert driver.sent == [
         (None, True),
         (response_format, False),
         (None, True),
@@ -179,22 +196,7 @@ def test_moved_first_turn_constraint_is_sent_on_the_first_sent_turn() -> None:
     """A replayed prefix never sends `response_format`, so a moved constraint
     must sit on the first turn past the prefix, and only there."""
     response_format: ResponseFormat = {"type": "json_object"}
-    sent: list[tuple[ResponseFormat | None, bool]] = []
-
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(
-                (
-                    request_func_input.response_format,
-                    request_func_input.ignore_eos,
-                )
-            )
-            return RequestFuncOutput(
-                success=True, latency=0.1, ttft=0.05, generated_text="ok"
-            )
+    driver = _SnapshottingDriver(_response_format_and_ignore_eos)
 
     session = make_session(0, num_user_turns=4)
     session.messages[0].response_format = response_format
@@ -206,7 +208,7 @@ def test_moved_first_turn_constraint_is_sent_on_the_first_sent_turn() -> None:
         chat_session_driver(
             model_id="test-model",
             api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
+            request_driver=driver,
             request_counter=RequestCounter(
                 max_requests=10, total_sent_requests=0
             ),
@@ -216,7 +218,7 @@ def test_moved_first_turn_constraint_is_sent_on_the_first_sent_turn() -> None:
         )
     )
 
-    assert sent == [(response_format, False), (None, True)]
+    assert driver.sent == [(response_format, False), (None, True)]
 
 
 def _replayed_history(
@@ -515,25 +517,14 @@ def test_chat_session_driver_tags_every_turn_with_its_adapter() -> None:
 
 
 def test_chat_session_driver_disable_ignore_eos_covers_every_turn() -> None:
-    """With the flag, no turn ignores EOS. The session reuses one
-    ``RequestFuncInput``, so each value is snapshotted when sent."""
-    sent: list[bool] = []
-
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(request_func_input.ignore_eos)
-            return RequestFuncOutput(
-                success=True, latency=0.1, ttft=0.05, generated_text="ok"
-            )
+    """With the flag, no turn ignores EOS."""
+    driver = _SnapshottingDriver(lambda request: request.ignore_eos)
 
     async def run_test() -> None:
         await chat_session_driver(
             model_id="test-model",
             api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
+            request_driver=driver,
             request_counter=RequestCounter(
                 max_requests=10, total_sent_requests=0
             ),
@@ -545,7 +536,7 @@ def test_chat_session_driver_disable_ignore_eos_covers_every_turn() -> None:
 
     asyncio.run(run_test())
 
-    assert sent == [False, False, False, False]
+    assert driver.sent == [False, False, False, False]
 
 
 @pytest.mark.parametrize(
@@ -881,21 +872,15 @@ def test_chat_session_driver_marks_a_history_that_carries_an_image() -> None:
         "type": "image_url",
         "image_url": {"url": "data:image/jpeg;base64,AAA"},
     }
-    sent: list[bool] = []
-
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(request_func_input.prompt_carries_image)
-            return RequestFuncOutput(success=True)
+    driver = _SnapshottingDriver(
+        lambda request_func_input: request_func_input.prompt_carries_image
+    )
 
     async def run_test() -> None:
         await chat_session_driver(
             model_id="test-model",
             api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
+            request_driver=driver,
             request_counter=RequestCounter(max_requests=10),
             chat_session=ChatSession(
                 id=0,
@@ -924,7 +909,7 @@ def test_chat_session_driver_marks_a_history_that_carries_an_image() -> None:
         )
 
     asyncio.run(run_test())
-    assert sent == [False, True, True]
+    assert driver.sent == [False, True, True]
 
 
 @pytest.mark.parametrize(
@@ -1566,19 +1551,9 @@ def test_chat_session_driver_sends_each_turns_own_tools() -> None:
     the tool-free turns after it. Tools leave ``ignore_eos`` as drawn.
     """
     tools = [{"type": "function", "function": {"name": "read_file"}}]
-    sent: list[tuple[list[dict[str, object]] | None, bool]] = []
-
-    class SnapshottingDriver(FakeDriver):
-        async def request(
-            self, request_func_input: BaseRequestFuncInput
-        ) -> RequestFuncOutput:
-            assert isinstance(request_func_input, RequestFuncInput)
-            sent.append(
-                (request_func_input.tools, request_func_input.ignore_eos)
-            )
-            return RequestFuncOutput(
-                success=True, latency=0.1, ttft=0.05, generated_text="ok"
-            )
+    driver = _SnapshottingDriver(
+        lambda request: (request.tools, request.ignore_eos)
+    )
 
     async def run_test() -> None:
         messages = [
@@ -1594,7 +1569,7 @@ def test_chat_session_driver_sends_each_turns_own_tools() -> None:
         await chat_session_driver(
             model_id="test-model",
             api_url="http://localhost:8000/v1/chat/completions",
-            request_driver=SnapshottingDriver(),
+            request_driver=driver,
             request_counter=RequestCounter(
                 max_requests=10, total_sent_requests=0
             ),
@@ -1605,7 +1580,7 @@ def test_chat_session_driver_sends_each_turns_own_tools() -> None:
 
     asyncio.run(run_test())
 
-    assert sent == [(None, True), (tools, True), (None, True)]
+    assert driver.sent == [(None, True), (tools, True), (None, True)]
 
 
 def _chat_input(tools: list[dict[str, object]] | None) -> RequestFuncInput:
