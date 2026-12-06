@@ -32,6 +32,19 @@ def _smem_ptr[
     return {unsafe_from_address = _BASE_ADDRESS}
 
 
+def test_smem_tile_array_2d_slice_keeps_swizzle_and_alignment() raises:
+    comptime Array = SMemTileArray2D[.bfloat16, 64, 64, 4, 64, 256]
+    var array = Array(_smem_ptr[.bfloat16]())
+    # The declared type fails to compile if `slice` drops either parameter.
+    var sliced: SMemTileArray2D[.bfloat16, 64, 64, 2, 64, 256] = array.slice[2](
+        1
+    )
+    assert_equal(
+        Int(sliced.ptr),
+        _BASE_ADDRESS + Array.tile_size * size_of[DType.bfloat16](),
+    )
+
+
 def test_smem_tile_array_2d_spaces_tiles_by_dims() raises:
     # `internal_k_major` covers only 8 of the 12 rows, but tiles must still
     # be `dim0 * dim1` elements apart.

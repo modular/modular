@@ -830,7 +830,12 @@ struct SMemTileArray2D[
         self,
         start: Int,
         out result: SMemTileArray2D[
-            Self.dtype, Self.dim0, Self.dim1, length, Self.alignment
+            Self.dtype,
+            Self.dim0,
+            Self.dim1,
+            length,
+            Self.swizzle_bytes,
+            Self.alignment,
         ],
     ):
         """Get a slice of the array.
