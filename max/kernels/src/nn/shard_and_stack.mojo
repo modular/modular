@@ -207,8 +207,12 @@ def _shard_and_stack_multi_device[
                     )
 
                     # H2D copy: source is host pointer, dest is device buffer
-                    var src_ptr = input_tensor.ptr.unsafe_offset(src_offset)
-                    var dst_ptr = output_tensor.ptr.unsafe_offset(dst_offset)
+                    var src_ptr = input_tensor.unsafe_ptr().unsafe_offset(
+                        src_offset
+                    )
+                    var dst_ptr = output_tensor.unsafe_ptr().unsafe_offset(
+                        dst_offset
+                    )
 
                     gpu_ctx.enqueue_copy(
                         DeviceBuffer(
@@ -256,14 +260,16 @@ def _shard_and_stack_multi_device[
                             dest=slot_ptr.unsafe_offset(
                                 outer_idx * segment_elements
                             ),
-                            src=input_tensor.ptr.unsafe_offset(src_offset),
+                            src=input_tensor.unsafe_ptr().unsafe_offset(
+                                src_offset
+                            ),
                             count=segment_elements,
                         )
 
                     # H2D copy of the input's whole output region, which is
                     # contiguous: source is the staging slot, dest is the
                     # device buffer.
-                    var dst_ptr = output_tensor.ptr.unsafe_offset(
+                    var dst_ptr = output_tensor.unsafe_ptr().unsafe_offset(
                         input_idx * output_elements_per_input
                     )
                     gpu_ctx.enqueue_copy(
@@ -349,8 +355,12 @@ def _shard_and_stack_single_device[
                 )
 
                 # Copy contiguous segment
-                var src_ptr = input_tensor.ptr.unsafe_offset(src_offset)
-                var dst_ptr = output_tensor.ptr.unsafe_offset(dst_offset)
+                var src_ptr = input_tensor.unsafe_ptr().unsafe_offset(
+                    src_offset
+                )
+                var dst_ptr = output_tensor.unsafe_ptr().unsafe_offset(
+                    dst_offset
+                )
 
                 unsafe_memcpy(dest=dst_ptr, src=src_ptr, count=segment_elements)
 

@@ -602,8 +602,8 @@ def _transpose_2d_serial_tiled[
             n,
             M,
             N,
-            output.ptr.unsafe_offset(offset),
-            input.ptr.unsafe_offset(offset),
+            output.unsafe_ptr().unsafe_offset(offset),
+            input.unsafe_ptr().unsafe_offset(offset),
         )
 
     comptime tile_size = simd_width if simd_width <= 16 else 1
@@ -690,8 +690,8 @@ def _transpose_2d_parallel_tiled[
                     n,
                     M,
                     N,
-                    output.ptr.unsafe_offset(offset),
-                    input.ptr.unsafe_offset(offset),
+                    output.unsafe_ptr().unsafe_offset(offset),
+                    input.unsafe_ptr().unsafe_offset(offset),
                 )
 
     sync_parallelize(_parallel_tile, num_tasks, ctx)
@@ -859,8 +859,8 @@ def transpose_4d_swap_middle[
     var M = simplified_input_shape[simplified_rank - 3]
     var N = simplified_input_shape[simplified_rank - 2]
     var K = simplified_input_shape[simplified_rank - 1]
-    var src_ptr = input.ptr
-    var dst_ptr = output.ptr
+    var src_ptr = input.unsafe_ptr()
+    var dst_ptr = output.unsafe_ptr()
     _transpose_4d_swap_middle_helper(dst_ptr, src_ptr, L, M, N, K, ctx)
 
 
@@ -900,8 +900,8 @@ def transpose_3d_swap_outer[
     var M = simplified_input_shape[simplified_rank - 3]
     var N = simplified_input_shape[simplified_rank - 2]
     var K = simplified_input_shape[simplified_rank - 1]
-    var src_ptr = input.ptr
-    var dst_ptr = output.ptr
+    var src_ptr = input.unsafe_ptr()
+    var dst_ptr = output.unsafe_ptr()
     _transpose_4d_swap_middle_helper(dst_ptr, src_ptr, 1, M, N, K)
 
 
@@ -973,8 +973,8 @@ def transpose_trivial_memcpy[
         input: The input buffer.
         ctx: The context to execute the work on.
     """
-    var src_ptr = input.ptr
-    var dst_ptr = output.ptr
+    var src_ptr = input.unsafe_ptr()
+    var dst_ptr = output.unsafe_ptr()
 
     comptime KB = 1024
     comptime min_work_per_task = 1 * KB
@@ -1210,10 +1210,10 @@ def transpose_strided[
     # NOTE: Synchronous, so the stack allocated strides are safe to use.
     _copy_with_strides(
         init_axis,
-        output.ptr,
+        output.unsafe_ptr(),
         output_shape,
         output_bytecount,
-        input.ptr,
+        input.unsafe_ptr(),
         permuted_strides_arr.unsafe_ptr(),
         output_strides_arr.unsafe_ptr(),
         0,  # input_offset

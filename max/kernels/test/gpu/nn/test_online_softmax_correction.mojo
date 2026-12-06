@@ -59,11 +59,11 @@ def _kernel[
         dtype=.float32, address_space=.local, alignment=16
     ](row_major[storage_size]()).fill(SENTINEL)
     var previous = TileTensor[address_space=.local, linear_idx_type=.int32](
-        previous_storage.ptr.unsafe_offset(GUARD),
+        previous_storage.unsafe_ptr().unsafe_offset(GUARD),
         MixedLayout(Coord(Idx[N]), Coord(Idx[STRIDE])),
     )
     var next_max = TileTensor[address_space=.local, linear_idx_type=.int32](
-        next_storage.ptr.unsafe_offset(GUARD),
+        next_storage.unsafe_ptr().unsafe_offset(GUARD),
         MixedLayout(Coord(Idx[N]), Coord(Idx[STRIDE])),
     )
     comptime for row in range(N):

@@ -179,7 +179,7 @@ def immut_tile_tensor_1d[
     Returns:
         An immutable, untracked-origin 1-D view over the elements.
     """
-    return immut_tile_tensor_1d(tensor.ptr, tensor.num_elements())
+    return immut_tile_tensor_1d(tensor.unsafe_ptr(), tensor.num_elements())
 
 
 struct Pack[
@@ -1098,7 +1098,9 @@ def output_reg_to_smem_st_matrix[
                     st_matrix_args
                 )
             )
-            var offset = accum_smem_tile.ptr.unsafe_offset(accum_smem_idx)
+            var offset = accum_smem_tile.unsafe_ptr().unsafe_offset(
+                accum_smem_idx
+            )
             var output_frag = output_reg_tile.load[
                 width=8, alignment=align_of[accum_type]()
             ](Coord(Idx[m_mma], Idx[i * 8])).cast[output_type]()

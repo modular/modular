@@ -1951,7 +1951,7 @@ def group_norm_reshape[
     # storage: the group dim strides by one, the row dim by a whole group.
     comptime Shape2D = DynamicCoord[.int64, 2]
     result = {
-        buf.ptr,
+        buf.unsafe_ptr(),
         Layout(
             Shape2D(Int64(prod_all_but_group_dim), Int64(group_size)),
             Shape2D(Int64(group_size), Int64(1)),

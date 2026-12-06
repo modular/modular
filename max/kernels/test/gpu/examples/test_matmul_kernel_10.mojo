@@ -124,13 +124,15 @@ def sgemm_warp_tiling_kernel[
     )
 
     # Move blocktile to beginning of A's row and B's column.
-    var aa_ptr = mat_a.ptr.unsafe_offset(c_row * BM * K)
-    var bb_ptr = mat_b.ptr.unsafe_offset(c_col * BN)
+    var aa_ptr = mat_a.unsafe_ptr().unsafe_offset(c_row * BM * K)
+    var bb_ptr = mat_b.unsafe_ptr().unsafe_offset(c_col * BN)
     # Move C_ptr to warp's output tile
     var M_offset_warp = c_row * BM + warp_row * WM
     var N_offset_warp = c_col * BN + warp_col * WN
-    var cc_ptr = mat_c.ptr.unsafe_offset(M_offset_warp * N).unsafe_offset(
-        N_offset_warp
+    var cc_ptr = (
+        mat_c.unsafe_ptr()
+        .unsafe_offset(M_offset_warp * N)
+        .unsafe_offset(N_offset_warp)
     )
 
     # Calculate the indices that this thread will load into SMEM.

@@ -355,7 +355,7 @@ def launch_sort_fused_window(
         stats,
         topk,
         TOPK,
-        window=window.as_unsafe_any_origin().ptr,
+        window=window.as_unsafe_any_origin().unsafe_ptr(),
     )
 
 

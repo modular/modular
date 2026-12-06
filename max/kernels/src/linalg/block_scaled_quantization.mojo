@@ -455,7 +455,7 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
             var pf_row = row + UInt32(grid_dim.x)
             if thread_idx.x == 0 and block_idx.y == 0 and pf_row < num_rows:
                 cp_async_bulk_prefetch(
-                    input.ptr.unsafe_offset(
+                    input.unsafe_ptr().unsafe_offset(
                         Int(pf_row) * Int(input_layout.static_shape[1])
                     ),
                     Int32(input_layout.static_shape[1] * size_of[in_dtype]()),
@@ -2414,7 +2414,7 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
         for k_tile in range(
             Int(warp_id()), num_k_tiles, num_threads // WARP_SIZE
         ):
-            var line_ptr = scales_tensor.ptr.unsafe_offset(
+            var line_ptr = scales_tensor.unsafe_ptr().unsafe_offset(
                 (tile * num_k_tiles + k_tile) * SF_TILE_BYTES
                 + line * SF_ROW_BYTES
             )
@@ -2523,13 +2523,13 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
                     quantized_sf = input_sf
                     quantized = True
                 if data >= 0 and col_is_valid:
-                    output_tensor.ptr.unsafe_offset(
+                    output_tensor.unsafe_ptr().unsafe_offset(
                         data + data_col
                     ).unsafe_store[alignment=CHUNK // 2](
                         rebind[SIMD[output_dtype, CHUNK // 2]](output_vector)
                     )
                     if lead:
-                        scales_tensor.ptr.unsafe_offset(
+                        scales_tensor.unsafe_ptr().unsafe_offset(
                             Int(dest_scale[k]) + scale_col
                         ).unsafe_store[alignment=SF_ATOM_K](
                             bitcast[scales_dtype, SF_ATOM_K](factors)
@@ -5651,7 +5651,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
             else:
                 _ = Atomic[UInt32, scope="workgroup"].fetch_add[
                     ordering=.relaxed
-                ](result.ptr.unsafe_offset(q), cnt)
+                ](result.unsafe_ptr().unsafe_offset(q), cnt)
         barrier()
         comptime if warp_aligned:
             if wid == 0:
@@ -5676,7 +5676,10 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
                     if keys[l] != _MOE_SORT_INVALID_KEY:
                         _ = Atomic[UInt32, scope="workgroup"].fetch_add[
                             ordering=.relaxed
-                        ](hist.ptr.unsafe_offset(Int(keys[l]) >> 16), UInt32(1))
+                        ](
+                            hist.unsafe_ptr().unsafe_offset(Int(keys[l]) >> 16),
+                            UInt32(1),
+                        )
             barrier()
             comptime if warp_aligned:
                 var local_max = UInt32(0)

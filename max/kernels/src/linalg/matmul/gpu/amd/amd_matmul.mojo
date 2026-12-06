@@ -503,15 +503,15 @@ struct AMDMatmul[
                     # Offset is in blocked-product element order, not row-major.
                     comptime k = entry.op.subtile
                     var a_blk = TileTensor(
-                        a_smem.ptr.unsafe_offset(a_warp_k_off).unsafe_offset(
-                            k * BM * k_tile_size
-                        ),
+                        a_smem.unsafe_ptr()
+                        .unsafe_offset(a_warp_k_off)
+                        .unsafe_offset(k * BM * k_tile_size),
                         row_major[BM, k_tile_size](),
                     )
                     var b_blk = TileTensor(
-                        b_smem.ptr.unsafe_offset(b_warp_k_off).unsafe_offset(
-                            k * BN * k_tile_size
-                        ),
+                        b_smem.unsafe_ptr()
+                        .unsafe_offset(b_warp_k_off)
+                        .unsafe_offset(k * BN * k_tile_size),
                         row_major[BN, k_tile_size](),
                     )
                     mma_op.load_frag[k](
@@ -585,7 +585,7 @@ struct AMDMatmul[
             ](row_major[1, BM * BN * (Self.num_warps_k // 2)]())
             warp_split_k_reduction[
                 BM, BN, num_threads // Self.num_warps_k, Self.num_warps_k
-            ](warp_k, c_reg, reduction_smem.ptr)
+            ](warp_k, c_reg, reduction_smem.unsafe_ptr())
 
             if warp_k != 0:
                 return

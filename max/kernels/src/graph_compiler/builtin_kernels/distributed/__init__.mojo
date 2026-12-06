@@ -283,7 +283,8 @@ struct DistributedAllReduceSum:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -530,7 +531,8 @@ struct DistributedReduceScatterSum:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -673,9 +675,11 @@ struct DistributedAllToAll:
         comptime for i in range(num_devices):
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
             comptime assert conforms_to(type_of(outputs[i]), TileTensorable)
-            in_ptrs[i] = rebind[InPtr](inputs[i].to_tile_tensor[dtype]().ptr)
+            in_ptrs[i] = rebind[InPtr](
+                inputs[i].to_tile_tensor[dtype]().unsafe_ptr()
+            )
             out_ptrs[i] = rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
-                outputs[i].to_tile_tensor[dtype]().ptr
+                outputs[i].to_tile_tensor[dtype]().unsafe_ptr()
             )
             var in_shape = inputs[i].shape()
             var out_shape = outputs[i].shape()
@@ -712,7 +716,8 @@ struct DistributedAllToAll:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -819,7 +824,7 @@ struct DistributedAllGather:
         comptime InputTensorType = type_of(
             TileTensor(
                 rebind[ImmPointer[Scalar[dtype], ImmUntrackedOrigin]](
-                    inputs[0].to_tile_tensor[dtype]().ptr
+                    inputs[0].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 row_major(Int(inputs[0].shape().product())),
             )
@@ -827,7 +832,7 @@ struct DistributedAllGather:
         comptime OutputTensorType = type_of(
             TileTensor(
                 rebind[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-                    outputs[0].to_tile_tensor[dtype]().ptr
+                    outputs[0].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 row_major(Int(outputs[0].shape().product())),
             )
@@ -848,7 +853,8 @@ struct DistributedAllGather:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -857,7 +863,7 @@ struct DistributedAllGather:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
             in_tensors[i] = TileTensor(
                 rebind[ImmPointer[Scalar[dtype], ImmUntrackedOrigin]](
-                    inputs[i].to_tile_tensor[dtype]().ptr
+                    inputs[i].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 row_major(Int(inputs[i].shape().product())),
             )
@@ -865,7 +871,7 @@ struct DistributedAllGather:
             comptime assert conforms_to(type_of(outputs[i]), TileTensorable)
             out_tensors[i] = TileTensor(
                 rebind[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-                    outputs[i].to_tile_tensor[dtype]().ptr
+                    outputs[i].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 row_major(Int(outputs[i].shape().product())),
             )
@@ -1037,7 +1043,8 @@ struct DistributedBroadcast:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -1055,7 +1062,7 @@ struct DistributedBroadcast:
         }:
             comptime assert conforms_to(type_of(outputs[index]), TileTensorable)
             var out_buf = TileTensor(
-                ptr=outputs[index].to_tile_tensor[dtype]().ptr,
+                ptr=outputs[index].to_tile_tensor[dtype]().unsafe_ptr(),
                 layout=in_buf.layout,
             )
             broadcast[num_devices](
@@ -1143,7 +1150,8 @@ struct DistributedScatter:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -1264,7 +1272,8 @@ struct DistributedAllReduceAddRMSNormQuantFP8:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -1321,7 +1330,7 @@ struct DistributedAllReduceAddRMSNormQuantFP8:
             # represent instead of manually loading the values in the
             # kernel code.
             var scale_ub = (
-                scales_ub[index].to_tile_tensor[DType.float32]().ptr[]
+                scales_ub[index].to_tile_tensor[DType.float32]().unsafe_ptr()[]
             )
 
             allreduce_residual_rmsnorm[
@@ -1457,7 +1466,8 @@ struct DistributedAllReduceRMSNorm:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -1614,13 +1624,13 @@ struct DistributedAllReduceRMSNorm:
                         ]
                     ](
                         rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
-                            normed_buf.ptr
+                            normed_buf.unsafe_ptr()
                         ),
                         rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-                            sum_buf.ptr
+                            sum_buf.unsafe_ptr()
                         ),
                         rebind[ImmPointer[Scalar[gamma_dtype], ImmAnyOrigin]](
-                            gamma_tensor.ptr
+                            gamma_tensor.unsafe_ptr()
                         ),
                         Int32(rows),
                         Int32(cols),
@@ -1777,7 +1787,8 @@ struct DistributedAllReduceRMSNormExitConcat:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -1975,7 +1986,8 @@ struct DistributedReduceScatterRMSNorm:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -2016,7 +2028,7 @@ struct DistributedReduceScatterRMSNorm:
             # The op's variadic groups match in size whether or not the
             # residual is read, so this is always a real tensor.
             world_res_ptrs[i] = rebind[ResPtrType](
-                residuals[i].to_tile_tensor[dtype]().as_imm().ptr
+                residuals[i].to_tile_tensor[dtype]().as_imm().unsafe_ptr()
             )
 
         @inline(.always)
@@ -2101,8 +2113,10 @@ struct DistributedReduceScatterRMSNorm:
                         reducescatter_quant[
                             dtype, num_devices, quant_bits, has_residual
                         ](
-                            in_tensors[index].ptr.as_unsafe_any_origin(),
-                            sum_buf.ptr.as_unsafe_any_origin(),
+                            in_tensors[index]
+                            .unsafe_ptr()
+                            .as_unsafe_any_origin(),
+                            sum_buf.unsafe_ptr().as_unsafe_any_origin(),
                             world_res_ptrs[index],
                             in_tensors[index].num_elements() // rs_cols,
                             rs_cols,
@@ -2307,7 +2321,8 @@ struct DistributedAllGatherRMSNorm:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -2386,7 +2401,7 @@ struct DistributedAllGatherRMSNorm:
         comptime OutViewType = type_of(
             TileTensor(
                 rebind[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-                    outputs_residual[0].to_tile_tensor[dtype]().ptr
+                    outputs_residual[0].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 row_major(world_cols, world_cols),
             )
@@ -2400,7 +2415,7 @@ struct DistributedAllGatherRMSNorm:
                 type_of(outputs_residual[d]), TileTensorable
             )
             var d_base = rebind[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-                outputs_residual[d].to_tile_tensor[dtype]().ptr
+                outputs_residual[d].to_tile_tensor[dtype]().unsafe_ptr()
             )
             var row_off = 0
             comptime for i in range(group_size):
@@ -2620,7 +2635,8 @@ struct DistributedAllGatherGatedResidualRMSNorm:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -2809,7 +2825,8 @@ struct DistributedAllGatherRMSNormQuantMXFP8:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -2837,7 +2854,7 @@ struct DistributedAllGatherRMSNormQuantMXFP8:
         comptime OutViewType = type_of(
             TileTensor(
                 rebind[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-                    outputs_residual[0].to_tile_tensor[dtype]().ptr
+                    outputs_residual[0].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 row_major(world_cols, world_cols),
             )
@@ -2851,7 +2868,7 @@ struct DistributedAllGatherRMSNormQuantMXFP8:
                 type_of(outputs_residual[d]), TileTensorable
             )
             var d_base = rebind[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-                outputs_residual[d].to_tile_tensor[dtype]().ptr
+                outputs_residual[d].to_tile_tensor[dtype]().unsafe_ptr()
             )
             var row_off = 0
             comptime for i in range(group_size):
@@ -3035,13 +3052,13 @@ struct DistributedAllGatherRMSNormQuantMXFP8:
                 ]
                 comptime QuantViewType = type_of(
                     TileTensor(
-                        rebind[QuantPtrType](quant_buf.ptr),
+                        rebind[QuantPtrType](quant_buf.unsafe_ptr()),
                         row_major(cols_rt, cols_rt),
                     )
                 )
                 comptime ScaleViewType = type_of(
                     TileTensor(
-                        rebind[ScalePtrType](scale_buf.ptr),
+                        rebind[ScalePtrType](scale_buf.unsafe_ptr()),
                         row_major(cols_rt, scale_cols),
                     )
                 )
@@ -3067,10 +3084,14 @@ struct DistributedAllGatherRMSNormQuantMXFP8:
                         type_of(outputs_scale[d]), TileTensorable
                     )
                     var q_base = rebind[QuantPtrType](
-                        outputs_quant[d].to_tile_tensor[quant_dtype]().ptr
+                        outputs_quant[d]
+                        .to_tile_tensor[quant_dtype]()
+                        .unsafe_ptr()
                     )
                     var s_base = rebind[ScalePtrType](
-                        outputs_scale[d].to_tile_tensor[scales_dtype]().ptr
+                        outputs_scale[d]
+                        .to_tile_tensor[scales_dtype]()
+                        .unsafe_ptr()
                     )
                     var row_off = 0
                     comptime for i in range(group_size):
@@ -3095,14 +3116,14 @@ struct DistributedAllGatherRMSNormQuantMXFP8:
 
                 var my_rows = Int(in_tensors[index].num_elements()) // cols_rt
                 var my_in = TileTensor(
-                    in_tensors[index].ptr, row_major(my_rows, cols_rt)
+                    in_tensors[index].unsafe_ptr(), row_major(my_rows, cols_rt)
                 )
                 var my_sum = TileTensor(
-                    sum_buf.ptr.unsafe_offset(my_row_off * cols_rt),
+                    sum_buf.unsafe_ptr().unsafe_offset(my_row_off * cols_rt),
                     row_major(my_rows, cols_rt),
                 )
                 var my_normed = TileTensor(
-                    normed_buf.ptr.unsafe_offset(my_row_off * cols_rt),
+                    normed_buf.unsafe_ptr().unsafe_offset(my_row_off * cols_rt),
                     row_major(my_rows, cols_rt),
                 )
 
@@ -3349,7 +3370,8 @@ struct DistributedAllGatherRMSNormQuantMXFP6:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -3377,7 +3399,7 @@ struct DistributedAllGatherRMSNormQuantMXFP6:
         comptime OutViewType = type_of(
             TileTensor(
                 rebind[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-                    outputs_residual[0].to_tile_tensor[dtype]().ptr
+                    outputs_residual[0].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 row_major(world_cols, world_cols),
             )
@@ -3391,7 +3413,7 @@ struct DistributedAllGatherRMSNormQuantMXFP6:
                 type_of(outputs_residual[d]), TileTensorable
             )
             var d_base = rebind[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-                outputs_residual[d].to_tile_tensor[dtype]().ptr
+                outputs_residual[d].to_tile_tensor[dtype]().unsafe_ptr()
             )
             var row_off = 0
             comptime for i in range(group_size):
@@ -3810,7 +3832,8 @@ struct LamportAllreduceRMSNorm:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -3843,13 +3866,13 @@ struct LamportAllreduceRMSNorm:
             )
 
         var src = rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-            act.to_tile_tensor[dtype]().ptr
+            act.to_tile_tensor[dtype]().unsafe_ptr()
         )
         var dst = rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
-            output.to_tile_tensor[dtype]().ptr
+            output.to_tile_tensor[dtype]().unsafe_ptr()
         )
         var gm = rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-            gamma.to_tile_tensor[dtype]().ptr
+            gamma.to_tile_tensor[dtype]().unsafe_ptr()
         )
 
         lamport_allreduce_rmsnorm[dtype, ngpus](

@@ -519,15 +519,23 @@ def _launch_indexer_q[
         return
     comptime kernel = _indexer_q_kernel[num_heads, rope_dim, ssmax, scale_dtype]
     ctx.enqueue_function[kernel](
-        q_out.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-        scale_out.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-        q.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        positions.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        ssmax_s.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        ssmax_b.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        freqs_cis.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        input_row_offsets.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        start_pos.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        q_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        scale_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        q.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        positions.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        ssmax_s.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        ssmax_b.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        freqs_cis.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        input_row_offsets.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        start_pos.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
         Int32(input_row_offsets.dim[0]()),
         Int32(num_rows),
         Int32(q.dynamic_stride(0)),
@@ -733,13 +741,21 @@ def indexer_q_rope_weights_quantize[
         num_heads, out_heads // num_heads, rope_dim, rope_tail, freq_dtype
     ]
     ctx.enqueue_function[kernel](
-        q_out.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-        weights_out.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-        q.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        head_weights.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        freqs_cis.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        input_row_offsets.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        start_pos.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        q_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        weights_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        q.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        head_weights.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        freqs_cis.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        input_row_offsets.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        start_pos.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
         weight_scale,
         Int32(num_offsets),
         Int32(num_rows),
@@ -983,12 +999,18 @@ def indexer_k_quantize_store[
     ]
     ctx.enqueue_function[kernel](
         k_cache,
-        k.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        gamma.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        beta.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        freqs_cis.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        input_row_offsets.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        start_pos.ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        k.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        gamma.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        beta.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        freqs_cis.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        input_row_offsets.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        start_pos.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
         epsilon,
         Int32(num_offsets),
         Int32(num_rows),

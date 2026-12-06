@@ -628,7 +628,7 @@ def _mha_sm90_sink_dispatch[
 ) raises:
     comptime if sink:
         comptime SinkType = NonNullPointer[KVLUTType.dtype]
-        var sink_ptr: SinkType = {sink_weights.value().ptr}
+        var sink_ptr: SinkType = {sink_weights.value().unsafe_ptr()}
         _mha_sm90_kv_input_row_offset_dispatch[
             q_tile_shape,
             q_desc_shape,
@@ -758,7 +758,9 @@ def _mha_sm90_kv_input_row_offset_dispatch[
     comptime KVRowOffsetsNonNull = NonNullPointer[.uint32]
     comptime KVRowOffsetsNull = NullPointer[.uint32]
     if case .some(kv_input_row_offsets) = kv_input_row_offsets:
-        var kv_row_offsets: KVRowOffsetsNonNull = {kv_input_row_offsets.ptr}
+        var kv_row_offsets: KVRowOffsetsNonNull = {
+            kv_input_row_offsets.unsafe_ptr()
+        }
         _mha_sm90_valid_length_dispatch[
             q_tile_shape,
             q_desc_shape,
@@ -1600,7 +1602,7 @@ def _mha_sm90[
                         MutAnyOrigin,
                         address_space=.local,
                     ]
-                ](p_reg_tile.ptr.unsafe_origin_cast[MutAnyOrigin]()),
+                ](p_reg_tile.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()),
                 _PVecTTLayout(),
             }
 
@@ -1615,7 +1617,11 @@ def _mha_sm90[
                         MutAnyOrigin,
                         address_space=.local,
                     ]
-                ](output_reg_buffer.ptr.unsafe_origin_cast[MutAnyOrigin]()),
+                ](
+                    output_reg_buffer.unsafe_ptr().unsafe_origin_cast[
+                        MutAnyOrigin
+                    ]()
+                ),
                 _OVecTTLayout(),
             }
 

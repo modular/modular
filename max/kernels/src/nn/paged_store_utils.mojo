@@ -41,7 +41,8 @@ def raw_pointer[
         The tensor's base address, without its origin or address space.
     """
     return (
-        t.ptr.unsafe_mut_cast[True]()
+        t.unsafe_ptr()
+        .unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )
@@ -90,7 +91,7 @@ def row_stride[
     var stride = Int(t.dynamic_stride(0))
     if Int(t.dynamic_stride(1)) != 1:
         raise Error(String(name, " rows must be contiguous"))
-    if (stride * size) % alignment or Int(t.ptr) % alignment:
+    if (stride * size) % alignment or Int(t.unsafe_ptr()) % alignment:
         raise Error(
             String(name, " rows must start at ", alignment, "-byte boundaries")
         )

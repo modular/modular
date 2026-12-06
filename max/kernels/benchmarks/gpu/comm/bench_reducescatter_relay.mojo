@@ -325,12 +325,12 @@ def main() raises:
         var peer_numels = StaticTuple[Int32, GROUP](Int32(part))
         for i in range(GROUP):
             my_in_ptrs[i] = rebind[SrcPtrType](
-                in_tile(group_base + i, GROUP * part).ptr
+                in_tile(group_base + i, GROUP * part).unsafe_ptr()
             )
             peer_in_ptrs[i] = rebind[SrcPtrType](
-                in_tile(peer_base + i, GROUP * part).ptr
+                in_tile(peer_base + i, GROUP * part).unsafe_ptr()
             )
-            peer_out_ptrs[i] = out_tile(peer_base + i, part).ptr
+            peer_out_ptrs[i] = out_tile(peer_base + i, part).unsafe_ptr()
             peer_starts[i] = Int32(i * part)
             peer_res_ptrs[i] = res_ptrs[peer_base + i]
 
@@ -341,7 +341,7 @@ def main() raises:
         )
 
         _reducescatter_p2p_relay[has_residual=HAS_RESIDUAL](
-            out_tile(rank, part).ptr,
+            out_tile(rank, part).unsafe_ptr(),
             my_in_ptrs,
             peer_out_ptrs,
             peer_in_ptrs,

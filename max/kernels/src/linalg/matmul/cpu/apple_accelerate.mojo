@@ -475,9 +475,9 @@ def apple_matmul[
         ldc,
         alpha,
         beta,
-        rebind[MutPointer[Float32, MutAnyOrigin]](c.ptr),
-        rebind[ImmPointer[Float32, ImmAnyOrigin]](a.ptr),
-        rebind[ImmPointer[Float32, ImmAnyOrigin]](b.ptr),
+        rebind[MutPointer[Float32, MutAnyOrigin]](c.unsafe_ptr()),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](a.unsafe_ptr()),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](b.unsafe_ptr()),
     )
 
     comptime if has_epilogue_fn or has_compute_fn:

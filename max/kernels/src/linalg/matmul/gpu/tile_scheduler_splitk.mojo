@@ -870,7 +870,9 @@ struct SplitKTileScheduler[
                             + warp_group_thread_idx
                         )
                         _ = Atomic.fetch_add(
-                            work_space_tile_reshaped.ptr.unsafe_offset(offset),
+                            work_space_tile_reshaped.unsafe_ptr().unsafe_offset(
+                                offset
+                            ),
                             c_reg_tile.load[width=1]((mma_id, i)),
                         )
                     else:

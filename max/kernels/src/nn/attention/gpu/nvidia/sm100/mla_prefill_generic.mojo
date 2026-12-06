@@ -1517,7 +1517,7 @@ __extension SM100MLA:
                 `pipeline_v.get_v(e)`'s fixed-size auto-expect).
                 """
                 return rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                    pair.smem.ptr
+                    pair.smem.unsafe_ptr()
                 )
 
             comptime produce_k_split_paged_type = type_of(paged_rows)
@@ -1577,7 +1577,7 @@ __extension SM100MLA:
                 paged.tma_copy_k[needs_partial=partial](
                     k_nope_tma_op,
                     rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                        k_nope_smem_local.ptr
+                        k_nope_smem_local.unsafe_ptr()
                     ),
                     mbar[],
                     kv_head_idx=kv_head_idx,
@@ -1588,7 +1588,7 @@ __extension SM100MLA:
                     rope_paged,
                     kv_row_local,
                     rebind[SharedMemPointer[Scalar[KRopeType.dtype]]](
-                        k_rope_smem_local.ptr
+                        k_rope_smem_local.unsafe_ptr()
                     ),
                     mbar,
                     rope_nvp,
@@ -2689,7 +2689,7 @@ def mla_sm100_prefill_generic[
     ]
 
     var ragged_tma_store = RaggedStoreType.create(
-        ctx, output.ptr, rows=num_rows_q
+        ctx, output.unsafe_ptr(), rows=num_rows_q
     )
 
     var q_tma_op = q_tma_prefill[
@@ -2699,7 +2699,7 @@ def mla_sm100_prefill_generic[
         q_num_heads=fa4_config.num_q_heads,
     ](
         ctx,
-        q.ptr,
+        q.unsafe_ptr(),
         num_rows_q,
     )
 

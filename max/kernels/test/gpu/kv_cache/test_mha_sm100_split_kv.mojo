@@ -373,12 +373,12 @@ def _run_case[
         ctx,
     )
 
-    var kd = k_dense.host_tensor().ptr
-    var vd = v_dense.host_tensor().ptr
-    var qh = q.host_tensor().ptr
-    var qph = q_pad.host_tensor().fill(0).ptr
-    var nb = native_blocks.host_tensor().fill(0).ptr
-    var pb = padded_blocks.host_tensor().fill(0).ptr
+    var kd = k_dense.host_tensor().unsafe_ptr()
+    var vd = v_dense.host_tensor().unsafe_ptr()
+    var qh = q.host_tensor().unsafe_ptr()
+    var qph = q_pad.host_tensor().fill(0).unsafe_ptr()
+    var nb = native_blocks.host_tensor().fill(0).unsafe_ptr()
+    var pb = padded_blocks.host_tensor().fill(0).unsafe_ptr()
     for i in range(rows * num_q_heads):
         for d in range(k_dim):
             # Q in [-3, 3) gives the softmax some peaks to resolve.
@@ -517,14 +517,14 @@ def _run_case[
     )
     comptime ref_kernel = reference_kernel[num_q_heads, num_kv_heads]
     ctx.enqueue_function[ref_kernel](
-        q.device_tensor().ptr,
-        k_dense.device_tensor().ptr,
-        v_dense.device_tensor().ptr,
-        out_ref.device_tensor().ptr,
-        table.input_row_offsets.device_tile_tensor().ptr,
+        q.device_tensor().unsafe_ptr(),
+        k_dense.device_tensor().unsafe_ptr(),
+        v_dense.device_tensor().unsafe_ptr(),
+        out_ref.device_tensor().unsafe_ptr(),
+        table.input_row_offsets.device_tile_tensor().unsafe_ptr(),
         key_offsets,
-        table.cache_lengths.device_tile_tensor().ptr,
-        sinks.device_tensor().ptr,
+        table.cache_lengths.device_tile_tensor().unsafe_ptr(),
+        sinks.device_tensor().unsafe_ptr(),
         UInt32(rows),
         scale,
         grid_dim=ceildiv(rows * num_q_heads, ref_block),
@@ -535,12 +535,12 @@ def _run_case[
     out_pad.to_host()
     out_ref.to_host()
 
-    var want = out_ref.host_tensor().ptr
+    var want = out_ref.host_tensor().unsafe_ptr()
     var native_err = _errors(
-        out.host_tensor().ptr, v_dim, want, rows * num_q_heads
+        out.host_tensor().unsafe_ptr(), v_dim, want, rows * num_q_heads
     )
     var padded_err = _errors(
-        out_pad.host_tensor().ptr, padded_dim, want, rows * num_q_heads
+        out_pad.host_tensor().unsafe_ptr(), padded_dim, want, rows * num_q_heads
     )
     print(
         t"kv_heads={num_kv_heads} prompts={prompt_lens} caches={cache_lens}"
@@ -572,7 +572,7 @@ def _run_case[
     )
     _ = key_offsets^
     _ = sinks^
-    var got = out.host_tensor().ptr
+    var got = out.host_tensor().unsafe_ptr()
     var result = List[Scalar[dtype]](capacity=rows * num_q_heads * v_dim)
     for i in range(rows * num_q_heads * v_dim):
         result.append(got[unsafe_offset=i])

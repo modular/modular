@@ -508,7 +508,7 @@ def _softmax_cpu[
         for i in range(start_offset, end_offset):
             var buffer_offset = i * inner_dim
             var output_buffer_view = TileTensor(
-                output.ptr.unsafe_offset(buffer_offset),
+                output.unsafe_ptr().unsafe_offset(buffer_offset),
                 row_major(inner_dim),
             )
             var indices = _get_nd_indices_from_flat_index(i, shape, rank - 1)

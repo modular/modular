@@ -136,7 +136,7 @@ struct Fp8WeightLoader[
         """
         return Self(
             TileTensor(
-                weight.ptr.unsafe_origin_cast[ImmUntrackedOrigin](),
+                weight.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
                 weight.layout,
             )
         )

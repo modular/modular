@@ -244,7 +244,7 @@ def bench_reducescatter_2d[
                 var input = cb_inputs[ctx_idx].offset_ptr(cache_iter)
                 reducescatter_quant[dtype, ngpus, quant_bits](
                     input.as_unsafe_any_origin().as_imm(),
-                    out_bufs[ctx_idx].ptr.as_unsafe_any_origin(),
+                    out_bufs[ctx_idx].unsafe_ptr().as_unsafe_any_origin(),
                     input.as_unsafe_any_origin().as_imm(),
                     M,
                     D,

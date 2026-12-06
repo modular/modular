@@ -68,8 +68,8 @@ struct Mxf353Scale[factor: Int]:
         comptime assert type_of(x).dtype == dtype
         comptime assert type_of(x).rank == type_of(output).rank
         var out_tile = output.to_tile_tensor[dtype]()
-        var out_ptr = out_tile.ptr
-        var x_ptr = x.to_tile_tensor[dtype]().as_imm().ptr
+        var out_ptr = out_tile.unsafe_ptr()
+        var x_ptr = x.to_tile_tensor[dtype]().as_imm().unsafe_ptr()
         for i in range(out_tile.num_elements()):
             out_ptr[unsafe_offset=i] = x_ptr[unsafe_offset=i] * Scalar[dtype](
                 Self.factor

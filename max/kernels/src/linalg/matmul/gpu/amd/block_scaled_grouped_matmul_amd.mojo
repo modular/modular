@@ -369,18 +369,20 @@ struct PreShuffledBGroupedGEMM[
                 " a mismatch means fuse_swiglu_mxfp8 did not reach this"
                 " kernel and it would overrun c"
             )
-            var c_ptr = c_tensor.ptr.unsafe_offset(Int(a_start_row) * Int(C_N))
+            var c_ptr = c_tensor.unsafe_ptr().unsafe_offset(
+                Int(a_start_row) * Int(C_N)
+            )
             comptime A_K_BYTES = a_tensor.static_shape[1]
-            var a_ptr = a_tensor.ptr.unsafe_offset(
+            var a_ptr = a_tensor.unsafe_ptr().unsafe_offset(
                 Int(a_start_row) * Int(A_K_BYTES)
             )
-            var b_pre_ptr = b_pre_tensor.ptr.unsafe_offset(
+            var b_pre_ptr = b_pre_tensor.unsafe_ptr().unsafe_offset(
                 Int(expert_id) * Int(N) * Int(K_BYTES)
             )
-            var sfa_ptr = sfa_tensor.ptr.unsafe_offset(
+            var sfa_ptr = sfa_tensor.unsafe_ptr().unsafe_offset(
                 sfa_start_row * Int(K_SCALES)
             )
-            var sfb_ptr = sfb_tensor.ptr.unsafe_offset(
+            var sfb_ptr = sfb_tensor.unsafe_ptr().unsafe_offset(
                 Int(expert_id) * Int(N) * Int(K_SCALES)
             )
 
@@ -580,18 +582,20 @@ struct PreShuffledBGroupedGEMM[
         var sfa_padded_M = align_up(Int(M), 32)
 
         comptime C_N = N // 2 if fuse_swiglu_mxfp8 else N
-        var c_ptr = c_tensor.ptr.unsafe_offset(Int(a_start_row) * Int(C_N))
+        var c_ptr = c_tensor.unsafe_ptr().unsafe_offset(
+            Int(a_start_row) * Int(C_N)
+        )
         comptime A_K_BYTES = a_tensor.static_shape[1]
-        var a_ptr = a_tensor.ptr.unsafe_offset(
+        var a_ptr = a_tensor.unsafe_ptr().unsafe_offset(
             Int(a_start_row) * Int(A_K_BYTES)
         )
-        var b_pre_ptr = b_pre_tensor.ptr.unsafe_offset(
+        var b_pre_ptr = b_pre_tensor.unsafe_ptr().unsafe_offset(
             Int(expert_id) * Int(N) * Int(K_BYTES)
         )
-        var sfa_ptr = sfa_tensor.ptr.unsafe_offset(
+        var sfa_ptr = sfa_tensor.unsafe_ptr().unsafe_offset(
             sfa_start_row * Int(K_SCALES)
         )
-        var sfb_ptr = sfb_tensor.ptr.unsafe_offset(
+        var sfb_ptr = sfb_tensor.unsafe_ptr().unsafe_offset(
             Int(expert_id) * Int(N) * Int(K_SCALES)
         )
 
@@ -987,14 +991,18 @@ def block_scaled_grouped_matmul_amd_kernel[
     # 64-bit offsets, as in `grouped_matmul.mojo`. B counts packed bytes, so it
     # passes Int32 once the expert stack exceeds 2 GiB (Kimi K3 gate/up at 4
     # devices); A and C scale with token rows.
-    var c_ptr = c_tensor.ptr.unsafe_offset(Int(a_start_row) * Int(N))
+    var c_ptr = c_tensor.unsafe_ptr().unsafe_offset(Int(a_start_row) * Int(N))
     comptime A_K_BYTES = a_tensor.static_shape[1]
-    var a_ptr = a_tensor.ptr.unsafe_offset(Int(a_start_row) * Int(A_K_BYTES))
-    var b_ptr = b_tensor.ptr.unsafe_offset(
+    var a_ptr = a_tensor.unsafe_ptr().unsafe_offset(
+        Int(a_start_row) * Int(A_K_BYTES)
+    )
+    var b_ptr = b_tensor.unsafe_ptr().unsafe_offset(
         Int(expert_id) * Int(N) * Int(K_BYTES)
     )
-    var sfa_ptr = sfa_tensor.ptr.unsafe_offset(Int(a_start_row) * Int(K_SCALES))
-    var sfb_ptr = sfb_tensor.ptr.unsafe_offset(
+    var sfa_ptr = sfa_tensor.unsafe_ptr().unsafe_offset(
+        Int(a_start_row) * Int(K_SCALES)
+    )
+    var sfb_ptr = sfb_tensor.unsafe_ptr().unsafe_offset(
         Int(expert_id) * Int(N) * Int(K_SCALES)
     )
 
@@ -1205,11 +1213,11 @@ def _launch_block_scaled_grouped[
     )
 
     var b_2d = TileTensor(
-        b.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
+        b.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin](),
         row_major[num_experts * N, K_BYTES](),
     )
     var sfb_2d = TileTensor(
-        b_scales.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
+        b_scales.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin](),
         row_major[num_experts_sf * N_sf, K_SCALES](),
     )
 

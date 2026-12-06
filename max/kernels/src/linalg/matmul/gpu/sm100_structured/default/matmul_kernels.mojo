@@ -1622,10 +1622,16 @@ struct BlackwellMatmulSM100Kernel[
                     # Advance the handle through the engine (not raw pointer
                     # arithmetic) so the offset is correct under any engine,
                     # then take the resulting scalar pointer.
-                    var src_ptr = TileTensor(
-                        bias_1d_tile._offset_storage(gmem_offset + lane_start),
-                        bias_1d_tile.layout,
-                    ).ptr.unsafe_address_space_cast[.global]()
+                    var src_ptr = (
+                        TileTensor(
+                            bias_1d_tile._offset_storage(
+                                gmem_offset + lane_start
+                            ),
+                            bias_1d_tile.layout,
+                        )
+                        .unsafe_ptr()
+                        .unsafe_address_space_cast[.global]()
+                    )
                     var dst_ptr = smem_tile._storage.unsafe_offset(lane_start)
                     comptime for chunk in range(num_copies):
                         async_copy[
@@ -2823,7 +2829,7 @@ struct BlackwellMatmulSM100Kernel[
                                             Scalar[Self.config.accum_type],
                                             MutAnyOrigin,
                                         ]
-                                    ](reduction_tensor.ptr),
+                                    ](reduction_tensor.unsafe_ptr()),
                                     tile_counters,
                                     c_ptr,
                                     Int(c_row_stride),

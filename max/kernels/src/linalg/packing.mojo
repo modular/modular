@@ -222,7 +222,7 @@ struct PackMatrixRows[
                     # Not skipping col bound, need to do a partial fill of
                     #  the transpose buffer row.
                     row_data = partial_simd_load[Self.simd_size](
-                        self.original_matrix.ptr.unsafe_offset(
+                        self.original_matrix.unsafe_ptr().unsafe_offset(
                             self.original_matrix.layout(row_global_index)
                         ),
                         0,  # no left bound.
@@ -451,7 +451,7 @@ struct PackMatrixCols[
                 # Starting point within bound but cannot load a whole
                 #  vector. Do a partial load.
                 data = partial_simd_load[Self.simd_size](
-                    self.original_matrix.ptr.unsafe_offset(
+                    self.original_matrix.unsafe_ptr().unsafe_offset(
                         self.original_matrix.layout(global_idx)
                     ),
                     0,
@@ -485,7 +485,7 @@ struct PackMatrixCols[
             prefetch[
                 PrefetchOptions().for_read().high_locality().to_data_cache()
             ](
-                self.original_matrix.ptr.unsafe_offset(
+                self.original_matrix.unsafe_ptr().unsafe_offset(
                     self.original_matrix.layout(
                         Coord(global_row_idx, global_col_idx)
                     )
@@ -694,9 +694,9 @@ def pack_b[
     var src_tt = src.reshape(src.layout)
     var dst_tt = dst.reshape(dst.layout)
     unsafe_memset_zero(
-        dst_tt.ptr, dst_tt.num_elements()
+        dst_tt.unsafe_ptr(), dst_tt.num_elements()
     )  # zero the padding to be safe
-    var dst_flat_ptr = dst_tt.ptr
+    var dst_flat_ptr = dst_tt.unsafe_ptr()
     var dst_offset: Int = 0
 
     comptime use_vnni = use_vnni_fn[a_type, b_type, c_type]()
@@ -816,7 +816,11 @@ def _pack_b_ndbuffer_impl[
     # Matrix by vector pattern -> use gemv
     if dim1 == 1:
         # For gemv no packing is necessary
-        unsafe_memcpy(dest=output_buffer.ptr, src=b_input.ptr, count=dim0)
+        unsafe_memcpy(
+            dest=output_buffer.unsafe_ptr(),
+            src=b_input.unsafe_ptr(),
+            count=dim0,
+        )
 
     else:
         var n = dim0 if transposed else dim1
@@ -833,7 +837,9 @@ def _pack_b_ndbuffer_impl[
 
             else:
                 unsafe_memcpy(
-                    dest=output_buffer.ptr, src=b_input.ptr, count=n * k
+                    dest=output_buffer.unsafe_ptr(),
+                    src=b_input.unsafe_ptr(),
+                    count=n * k,
                 )
             return
 
@@ -1161,7 +1167,7 @@ struct BTileGenerator[
                 #   2. the n dimension of each thread's tile is guaranteed to be an
                 #       exact multiple of the inner size
                 #   3. each tile has dims [tile_n/inner, tile_k, inner]
-                self.b.ptr.unsafe_offset(
+                self.b.unsafe_ptr().unsafe_offset(
                     tile_k_idx * tile_k * n_padded + global_offset.N * tile_k2
                 ),
                 row_major(

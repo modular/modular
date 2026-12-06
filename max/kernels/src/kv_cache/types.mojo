@@ -496,7 +496,7 @@ def _as_cache_tt[
         strides[i] = rebind[strides.Ts[i]](stride)
 
     return _make_cache_tt[tt.dtype, ResultLayout, rank, Engine=Engine](
-        tt.ptr, shape, strides
+        tt.unsafe_ptr(), shape, strides
     )
 
 
@@ -2569,7 +2569,7 @@ struct ContinuousBatchingKVCache[
             swizzle_mode,
             fold_chunks=fold_chunks,
             row_major=row_major,
-        ](ctx, self.blocks.ptr, Int(rows))
+        ](ctx, self.blocks.unsafe_ptr(), Int(rows))
 
     @inline(.always)
     def create_gather4_tma_tile[
@@ -2632,7 +2632,7 @@ struct ContinuousBatchingKVCache[
             l2_promotion=l2_promotion,
         ](
             ctx,
-            self.blocks.ptr.unsafe_bitcast[Scalar[tma_dtype]](),
+            self.blocks.unsafe_ptr().unsafe_bitcast[Scalar[tma_dtype]](),
             self.num_kv_rows(),
         )
 
@@ -2786,7 +2786,7 @@ struct ContinuousBatchingKVCache[
         self,
     ) -> MutPointer[Scalar[Self.dtype], MutAnyOrigin]:
         """Returns the base pointer to the blocks tensor."""
-        return self.blocks.ptr.as_unsafe_any_origin()
+        return self.blocks.unsafe_ptr().as_unsafe_any_origin()
 
 
 struct PagedKVCache[
@@ -3535,7 +3535,7 @@ struct PagedKVCache[
             swizzle_mode,
             fold_chunks=fold_chunks,
             row_major=row_major,
-        ](ctx, self.blocks.ptr, rows)
+        ](ctx, self.blocks.unsafe_ptr(), rows)
 
     @inline(.always)
     def create_paged_tma_tile[
@@ -3740,7 +3740,7 @@ struct PagedKVCache[
             l2_promotion=l2_promotion,
         ](
             ctx,
-            self.blocks.ptr.unsafe_bitcast[Scalar[tma_dtype]](),
+            self.blocks.unsafe_ptr().unsafe_bitcast[Scalar[tma_dtype]](),
             self.num_kv_rows(),
         )
 
@@ -3787,9 +3787,11 @@ struct PagedKVCache[
         )
         # Offset past the FP8 content to reach the BF16 rope data,
         # then reinterpret the pointer as BF16.
-        var rope_ptr = self.blocks.ptr.unsafe_offset(
-            padded_depth
-        ).unsafe_bitcast[BFloat16]()
+        var rope_ptr = (
+            self.blocks.unsafe_ptr()
+            .unsafe_offset(padded_depth)
+            .unsafe_bitcast[BFloat16]()
+        )
         comptime smem_dim = coord[BN, 1, BK]
         comptime gmem_dim = coord[-1, Self.kv_params.num_heads, bf16_row_stride]
         tma = create_split_tma[smem_dim, gmem_dim, swizzle_mode](
@@ -3827,9 +3829,11 @@ struct PagedKVCache[
         reinterprets as BF16, and creates a gather4 TMA descriptor whose row
         stride is the full row width in BF16 elements.
         """
-        var rope_ptr = self.blocks.ptr.unsafe_offset(
-            padded_depth
-        ).unsafe_bitcast[BFloat16]()
+        var rope_ptr = (
+            self.blocks.unsafe_ptr()
+            .unsafe_offset(padded_depth)
+            .unsafe_bitcast[BFloat16]()
+        )
         return create_tma_tile_gather4[
             .bfloat16,
             tile_height=tile_height,
@@ -4192,7 +4196,7 @@ struct PagedKVCache[
         assert self.scales is not None, "Quantization scale factors not set."
         var scales_block = self.scales.value()
 
-        var scales_ptr = scales_block.ptr.unsafe_offset(
+        var scales_ptr = scales_block.unsafe_ptr().unsafe_offset(
             Int(scales_block.layout(full_scale_block_idx))
         )
         return scales_ptr.as_unsafe_any_origin()
@@ -4205,7 +4209,7 @@ struct PagedKVCache[
         dangling pointer if scales are not set."""
 
         comptime if Self.quantization_enabled:
-            return self.scales.value().ptr.as_unsafe_any_origin()
+            return self.scales.value().unsafe_ptr().as_unsafe_any_origin()
         # SAFETY: Only reached when quantization is disabled; callers guard
         # scales access behind comptime `quantization_enabled` checks.
         return MutPointer[
@@ -4217,7 +4221,7 @@ struct PagedKVCache[
         self,
     ) -> MutPointer[Scalar[Self.dtype], MutAnyOrigin]:
         """Returns the base pointer to the blocks tensor."""
-        return self.blocks.ptr.as_unsafe_any_origin()
+        return self.blocks.unsafe_ptr().as_unsafe_any_origin()
 
 
 trait KVCollectionT(ImplicitlyCopyable):
@@ -4394,7 +4398,7 @@ struct ContinuousBatchingKVCacheCollection[
                 4,
                 Engine=Self.CacheType.blocks_engine,
             ](
-                self.blocks.ptr.unsafe_offset(offset),
+                self.blocks.unsafe_ptr().unsafe_offset(offset),
                 self.kv_cache_dynamic_shape,
                 self.kv_cache_dynamic_strides,
             ),
@@ -4760,7 +4764,7 @@ struct PagedKVCacheCollection[
                     4,
                     Engine=Self.CacheType.scales_engine,
                 ](
-                    scales.ptr.unsafe_offset(scale_offset),
+                    scales.unsafe_ptr().unsafe_offset(scale_offset),
                     self.kv_cache_scales_dynamic_shape,
                     self.kv_cache_scales_dynamic_strides,
                 )
@@ -4773,7 +4777,7 @@ struct PagedKVCacheCollection[
                 4,
                 Engine=Self.CacheType.blocks_engine,
             ](
-                self.blocks.ptr.unsafe_offset(blocks_offset),
+                self.blocks.unsafe_ptr().unsafe_offset(blocks_offset),
                 self.kv_cache_dynamic_shape,
                 self.kv_cache_dynamic_strides,
             ),

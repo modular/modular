@@ -738,10 +738,10 @@ def _cublas_matmul[
                 .unsafe_bitcast[NoneType]()
                 .as_imm()
                 .as_unsafe_any_origin(),
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _convert_to_cublas_datatype[b_type](),
                 b_lead,
-                _ffi_void_ptr(a.ptr),
+                _ffi_void_ptr(a.unsafe_ptr()),
                 _convert_to_cublas_datatype[a_type](),
                 a_lead,
                 Pointer(to=beta)
@@ -784,10 +784,10 @@ def _cublas_matmul[
             .unsafe_bitcast[NoneType]()
             .as_imm()
             .as_unsafe_any_origin(),
-            _ffi_void_ptr(a.ptr),
+            _ffi_void_ptr(a.unsafe_ptr()),
             _convert_to_cublas_datatype[a_type](),
             Int32(M),
-            _ffi_void_ptr(b.ptr),
+            _ffi_void_ptr(b.unsafe_ptr()),
             _convert_to_cublas_datatype[b_type](),
             Int32(N) if transpose_b else Int32(K),
             Pointer(to=beta)
@@ -892,10 +892,10 @@ def _rocblas_matmul[
                 Int32(M),
                 Int32(K),
                 Pointer(to=alpha).unsafe_bitcast[NoneType](),
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _rocblas.DataType(b_type),
                 b_lead,
-                _ffi_void_ptr(a.ptr),
+                _ffi_void_ptr(a.unsafe_ptr()),
                 _rocblas.DataType(a_type),
                 a_lead,
                 Pointer(to=beta).unsafe_bitcast[NoneType](),
@@ -921,10 +921,10 @@ def _rocblas_matmul[
             Int32(N),
             Int32(K),
             Pointer(to=alpha).unsafe_bitcast[NoneType](),
-            _ffi_void_ptr(a.ptr),
+            _ffi_void_ptr(a.unsafe_ptr()),
             _rocblas.DataType(a_type),
             Int32(M),
-            _ffi_void_ptr(b.ptr),
+            _ffi_void_ptr(b.unsafe_ptr()),
             _rocblas.DataType(b_type),
             Int32(N) if transpose_b else Int32(K),
             Pointer(to=beta).unsafe_bitcast[NoneType](),
@@ -1150,8 +1150,8 @@ def _cublasLt_matmul[
                 == NVFP4_SF_DTYPE else cublasLtMatmulMatrixScale_t.MATRIX_SCALE_VEC32_UE8M0
             )
 
-            var sfa_ptr = a_scale_tensor.ptr.unsafe_bitcast[NoneType]()
-            var sfb_ptr = b_scale_tensor.ptr.unsafe_bitcast[NoneType]()
+            var sfa_ptr = a_scale_tensor.unsafe_ptr().unsafe_bitcast[NoneType]()
+            var sfb_ptr = b_scale_tensor.unsafe_ptr().unsafe_bitcast[NoneType]()
 
             # cuBLASLt is column-major, so a row-major D swaps which operand
             # each scale factor belongs to. The two tiles have independent
@@ -1342,9 +1342,9 @@ def _cublasLt_matmul[
                 .unsafe_bitcast[NoneType]()
                 .as_imm()
                 .as_unsafe_any_origin(),
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _adesc,  # _adesc
-                _ffi_void_ptr(a.ptr).as_imm(),  # _b
+                _ffi_void_ptr(a.unsafe_ptr()).as_imm(),  # _b
                 _bdesc,  # _bdesc
                 Pointer(to=beta)
                 .unsafe_bitcast[NoneType]()
@@ -1374,9 +1374,9 @@ def _cublasLt_matmul[
                 .unsafe_bitcast[NoneType]()
                 .as_imm()
                 .as_unsafe_any_origin(),  # alpha
-                _ffi_void_ptr(a.ptr),  # _a
+                _ffi_void_ptr(a.unsafe_ptr()),  # _a
                 _adesc,  # _adesc
-                _ffi_void_ptr(b.ptr).as_imm(),  # _b
+                _ffi_void_ptr(b.unsafe_ptr()).as_imm(),  # _b
                 _bdesc,  # _bdesc
                 Pointer(to=beta)
                 .unsafe_bitcast[NoneType]()
@@ -1583,8 +1583,8 @@ def _hipblasLt_matmul[
             )
         )
 
-        var sfa_ptr = a_scale_tensor.ptr.unsafe_bitcast[NoneType]()
-        var sfb_ptr = b_scale_tensor.ptr.unsafe_bitcast[NoneType]()
+        var sfa_ptr = a_scale_tensor.unsafe_ptr().unsafe_bitcast[NoneType]()
+        var sfb_ptr = b_scale_tensor.unsafe_ptr().unsafe_bitcast[NoneType]()
 
         # hipBLASLt is column-major, so a row-major D swaps which operand each
         # scale factor belongs to. The two tiles have independent origins, so
@@ -1704,9 +1704,9 @@ def _hipblasLt_matmul[
                 handle,
                 operationDesc,
                 Pointer(to=alpha).unsafe_bitcast[NoneType](),
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _adesc,
-                _ffi_void_ptr(a.ptr),
+                _ffi_void_ptr(a.unsafe_ptr()),
                 _bdesc,
                 Pointer(to=beta).unsafe_bitcast[NoneType](),
                 d_void,
@@ -1725,9 +1725,9 @@ def _hipblasLt_matmul[
                 handle,
                 operationDesc,
                 Pointer(to=alpha).unsafe_bitcast[NoneType](),
-                _ffi_void_ptr(a.ptr),
+                _ffi_void_ptr(a.unsafe_ptr()),
                 _adesc,
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _bdesc,
                 Pointer(to=beta).unsafe_bitcast[NoneType](),
                 d_void,

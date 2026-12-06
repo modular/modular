@@ -311,8 +311,8 @@ def _row_scan_body[
     var wide_ok = (
         (row * axis_len) % items == 0
         and begin % items == 0
-        and Int(input.ptr) % wide_align == 0
-        and Int(output.ptr) % wide_align == 0
+        and Int(input.unsafe_ptr()) % wide_align == 0
+        and Int(output.unsafe_ptr()) % wide_align == 0
     )
     @__address_space(.shared)
     var tile_total_storage = Array[Scalar[accum_type], 1](uninitialized=True)
@@ -518,8 +518,8 @@ def _row_chain_body[
     var wide_ok = (
         (row * axis_len) % items == 0
         and begin % items == 0
-        and Int(input.ptr) % wide_align == 0
-        and Int(output.ptr) % wide_align == 0
+        and Int(input.unsafe_ptr()) % wide_align == 0
+        and Int(output.unsafe_ptr()) % wide_align == 0
     )
     @__address_space(.shared)
     var carry_box_storage = Array[Scalar[accum_type], 1](uninitialized=True)
@@ -556,7 +556,7 @@ def _row_chain_body[
     # prefix of every other thread, plus its own fold. It adds its chunk's
     # byte to the row's mask, which is what a later chunk polls; `need` is the
     # mask of the chunks before this one, in scan order.
-    var mask_ptr = masks.ptr.unsafe_offset(row)
+    var mask_ptr = masks.unsafe_ptr().unsafe_offset(row)
     if tid == threads - 1:
         totals[row, chunk] = offset + thread_sum
         _ = Atomic[UInt64].fetch_add[ordering=.release](

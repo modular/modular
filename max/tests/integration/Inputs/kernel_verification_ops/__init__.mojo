@@ -328,7 +328,7 @@ struct MutableInputTensorKernel:
     @staticmethod
     def execute(in_place_tensor: Some[MutableInput & Tensor]) raises:
         comptime assert conforms_to(type_of(in_place_tensor), TileTensorable)
-        in_place_tensor.to_tile_tensor().ptr.unsafe_store(0, 0)
+        in_place_tensor.to_tile_tensor().unsafe_ptr().unsafe_store(0, 0)
 
 
 @extensibility.register("op_with_int_parameter")
@@ -494,9 +494,9 @@ struct ExternalCubinVecAdd:
         # Execute the external cubin kernel
         gpu_ctx.enqueue_function(
             external_func,
-            lhs.to_tile_tensor[dtype]().ptr,
-            rhs.to_tile_tensor[dtype]().ptr,
-            output.to_tile_tensor[dtype]().ptr,
+            lhs.to_tile_tensor[dtype]().unsafe_ptr(),
+            rhs.to_tile_tensor[dtype]().unsafe_ptr(),
+            output.to_tile_tensor[dtype]().unsafe_ptr(),
             length,
             grid_dim=(grid_dim,),
             block_dim=(block_dim,),
@@ -555,7 +555,7 @@ struct FillFromHostScalar:
         comptime assert type_of(h).dtype == dtype
         comptime assert type_of(h).rank == 1
         var value = h.to_tile_tensor[dtype]().as_imm().load[width=1](Coord(0))
-        var ptr = output.to_tile_tensor[dtype]().ptr
+        var ptr = output.to_tile_tensor[dtype]().unsafe_ptr()
         var length = Int32(Int(output.shape().product()))
 
         def fill_kernel() {var}:

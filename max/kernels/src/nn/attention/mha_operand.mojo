@@ -1938,7 +1938,7 @@ struct TileTensorMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> ImmPointer[Scalar[Self.dtype], ImmAnyOrigin]:
-        var ret_ptr = self.buffer.ptr.unsafe_offset(
+        var ret_ptr = self.buffer.unsafe_ptr().unsafe_offset(
             self.buffer.layout[
                 linear_idx_type=type_of(self.buffer).linear_idx_type
             ](
@@ -1995,7 +1995,7 @@ struct TileTensorMHAOperand[
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> ImmPointer[Scalar[Self.scale_dtype], ImmAnyOrigin]:
-        var ret_ptr = self.scale_buffer.ptr.unsafe_offset(
+        var ret_ptr = self.scale_buffer.unsafe_ptr().unsafe_offset(
             self.scale_buffer.layout[
                 linear_idx_type=type_of(self.scale_buffer).linear_idx_type
             ](
@@ -2091,7 +2091,7 @@ struct TileTensorMHAOperand[
             row_major=row_major,
         ](
             ctx,
-            self.buffer.ptr.as_imm().as_unsafe_any_origin(),
+            self.buffer.unsafe_ptr().as_imm().as_unsafe_any_origin(),
             rows,
             Int(self.buffer.dim[2]()),
         )
@@ -2125,7 +2125,7 @@ struct TileTensorMHAOperand[
         """
         tma = create_flat_kv_tma_tile[BN=BN, BK=BK, swizzle_mode=swizzle_mode](
             ctx,
-            self.buffer.ptr.as_imm().as_unsafe_any_origin(),
+            self.buffer.unsafe_ptr().as_imm().as_unsafe_any_origin(),
             Int(self.buffer.dim[0]()) * Int(self.buffer.dim[1]()),
             Int(self.buffer.dim[2]()),
             depth,
@@ -2245,7 +2245,11 @@ struct TileTensorMHAOperand[
             tile_stride=tile_stride,
             swizzle_mode=swizzle_mode,
             l2_promotion=l2_promotion,
-        ](ctx, self.buffer.ptr.unsafe_bitcast[Scalar[tma_dtype]](), rows)
+        ](
+            ctx,
+            self.buffer.unsafe_ptr().unsafe_bitcast[Scalar[tma_dtype]](),
+            rows,
+        )
 
     @inline(.always)
     def create_rope_gather4_tma_tile[
@@ -2437,7 +2441,7 @@ struct RaggedMHAOperand[
         var global_token_idx = Int(
             self.cache_row_offsets[Int(batch_idx)] + start_tok_idx
         )
-        var ret_ptr = self.buffer.ptr.unsafe_offset(
+        var ret_ptr = self.buffer.unsafe_ptr().unsafe_offset(
             self.buffer.layout[
                 linear_idx_type=type_of(self.buffer).linear_idx_type
             ](
@@ -2579,7 +2583,7 @@ struct RaggedMHAOperand[
             row_major=row_major,
         ](
             ctx,
-            self.buffer.ptr.as_imm().as_unsafe_any_origin(),
+            self.buffer.unsafe_ptr().as_imm().as_unsafe_any_origin(),
             rows,
             Int(self.buffer.dim[1]()),
         )
@@ -2613,7 +2617,7 @@ struct RaggedMHAOperand[
         """
         tma = create_flat_kv_tma_tile[BN=BN, BK=BK, swizzle_mode=swizzle_mode](
             ctx,
-            self.buffer.ptr.as_imm().as_unsafe_any_origin(),
+            self.buffer.unsafe_ptr().as_imm().as_unsafe_any_origin(),
             Int(self.buffer.dim[0]()),
             Int(self.buffer.dim[1]()),
             depth,
@@ -2702,7 +2706,7 @@ struct RaggedMHAOperand[
         )
         return create_flat_scale_tma_tile[
             Self.dtype, flat_scale_window[Self.dtype, TILE]()
-        ](ctx, self.buffer.ptr, total_elements)
+        ](ctx, self.buffer.unsafe_ptr(), total_elements)
 
     @inline(.always)
     def create_rope_tma_tile[
@@ -2757,7 +2761,11 @@ struct RaggedMHAOperand[
             tile_stride=tile_stride,
             swizzle_mode=swizzle_mode,
             l2_promotion=l2_promotion,
-        ](ctx, self.buffer.ptr.unsafe_bitcast[Scalar[tma_dtype]](), rows)
+        ](
+            ctx,
+            self.buffer.unsafe_ptr().unsafe_bitcast[Scalar[tma_dtype]](),
+            rows,
+        )
 
     @inline(.always)
     def create_rope_gather4_tma_tile[

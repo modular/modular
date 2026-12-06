@@ -359,11 +359,15 @@ def blockwise_scaled_fp8_matmul_amd_tile[
                 if kb == NUM_SLABS - 1:
                     comptime n_oob = k_tile_size - c_valid
                     var a_tail = TileTensor(
-                        a_smem.ptr.unsafe_offset(kt_partial * BM * k_tile_size),
+                        a_smem.unsafe_ptr().unsafe_offset(
+                            kt_partial * BM * k_tile_size
+                        ),
                         row_major[BM, k_tile_size](),
                     )
                     var b_tail = TileTensor(
-                        b_smem.ptr.unsafe_offset(kt_partial * BN * k_tile_size),
+                        b_smem.unsafe_ptr().unsafe_offset(
+                            kt_partial * BN * k_tile_size
+                        ),
                         row_major[BN, k_tile_size](),
                     )
                     var tid = Int(warp_id()) * WARP_SIZE + Int(lane_id())
@@ -381,11 +385,11 @@ def blockwise_scaled_fp8_matmul_amd_tile[
 
         comptime for k in range(num_k_tiles):
             var a_blk = TileTensor(
-                a_smem.ptr.unsafe_offset(k * BM * k_tile_size),
+                a_smem.unsafe_ptr().unsafe_offset(k * BM * k_tile_size),
                 row_major[BM, k_tile_size](),
             )
             var b_blk = TileTensor(
-                b_smem.ptr.unsafe_offset(k * BN * k_tile_size),
+                b_smem.unsafe_ptr().unsafe_offset(k * BN * k_tile_size),
                 row_major[BN, k_tile_size](),
             )
             mma_op.load_frag[k](
@@ -996,11 +1000,11 @@ def blockwise_scaled_fp8_matmul_amd[
         ):
             blockwise_scaled_fp8_matmul_amd_large[N, K](
                 ctx,
-                Int(c.ptr),
-                Int(a.ptr),
-                Int(a_scales.ptr),
-                Int(b.ptr),
-                Int(b_scales.ptr),
+                Int(c.unsafe_ptr()),
+                Int(a.unsafe_ptr()),
+                Int(a_scales.unsafe_ptr()),
+                Int(b.unsafe_ptr()),
+                Int(b_scales.unsafe_ptr()),
                 M,
                 Int(a_scales.dynamic_stride(0)),
             )

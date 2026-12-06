@@ -514,7 +514,7 @@ def dispatch_qslice_conv3d_sm100[
             output_type, C_out, ComputeFnType, output_simd_width
         ]
         ctx.enqueue_function[output_kernel](
-            output.ptr,
+            output.unsafe_ptr(),
             accum_fp32_ptr,
             Int32(batch),
             Int32(D_out),
@@ -533,7 +533,7 @@ def dispatch_qslice_conv3d_sm100[
             output_type, output_simd_width
         ]
         ctx.enqueue_function[output_kernel](
-            output.ptr,
+            output.unsafe_ptr(),
             accum_fp32_ptr,
             Int32(output_elems),
             execution_config=GridBlockAttributeLaunchConfig(

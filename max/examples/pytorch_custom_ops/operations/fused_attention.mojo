@@ -139,17 +139,19 @@ def fused_attention[
     # its pointer and layout rather than keeping the argument's own engine.
     # Query tensor
     var Q = TileTensor(
-        ptr=query.to_tile_tensor[dtype]().ptr, layout=query.layout()
+        ptr=query.to_tile_tensor[dtype]().unsafe_ptr(), layout=query.layout()
     )
     # Key tensor
-    var K = TileTensor(ptr=key.to_tile_tensor[dtype]().ptr, layout=key.layout())
+    var K = TileTensor(
+        ptr=key.to_tile_tensor[dtype]().unsafe_ptr(), layout=key.layout()
+    )
     # Value tensor
     var V = TileTensor(
-        ptr=value.to_tile_tensor[dtype]().ptr, layout=value.layout()
+        ptr=value.to_tile_tensor[dtype]().unsafe_ptr(), layout=value.layout()
     )
     # Attention output tensor
     var O = TileTensor(
-        ptr=output.to_tile_tensor[dtype]().ptr, layout=output.layout()
+        ptr=output.to_tile_tensor[dtype]().unsafe_ptr(), layout=output.layout()
     )
 
     comptime if ctx.target.is_cpu():

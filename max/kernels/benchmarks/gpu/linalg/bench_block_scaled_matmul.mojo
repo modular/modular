@@ -1388,8 +1388,8 @@ def bench_mxfp4_amd[
                 DType.float32, BLOCK_SIZE
             ]
             ctx.enqueue_function[verify_kernel](
-                c_tt0.ptr,
-                c_ref_tt.ptr,
+                c_tt0.unsafe_ptr(),
+                c_ref_tt.unsafe_ptr(),
                 Int32(c_size),
                 atol,
                 rtol,

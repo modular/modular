@@ -157,8 +157,12 @@ def padded_copy_kernel[
             var output_offset = Int(output_tensor.layout(coord))
             var input_offset = row * _row_length
 
-            var output_ptr = output_tensor.ptr.unsafe_offset(output_offset)
-            var input_ptr = input_tensor.ptr.unsafe_offset(input_offset)
+            var output_ptr = output_tensor.unsafe_ptr().unsafe_offset(
+                output_offset
+            )
+            var input_ptr = input_tensor.unsafe_ptr().unsafe_offset(
+                input_offset
+            )
 
             _vectorized_copy_row[dtype, simd_width](
                 input_ptr,

@@ -879,7 +879,8 @@ struct RandomNormal:
             variance,
             seed_value.to_tile_tensor[.uint64]()
             .as_imm()
-            .ptr.unsafe_origin_cast[ImmAnyOrigin](),
+            .unsafe_ptr()
+            .unsafe_origin_cast[ImmAnyOrigin](),
             ctx,
             output_fn,
         )
@@ -968,7 +969,8 @@ struct RandomUniform:
             upper_bound,
             seed_value.to_tile_tensor[.uint64]()
             .as_imm()
-            .ptr.unsafe_origin_cast[ImmAnyOrigin](),
+            .unsafe_ptr()
+            .unsafe_origin_cast[ImmAnyOrigin](),
             ctx,
             output_fn,
         )
@@ -1129,8 +1131,8 @@ struct Fold:
         # `output_size`/`kernel_size` are indexed directly as flat pointers
         # rather than as tensors; a non-pointer storage policy aborts here at
         # run time.
-        var output_size_ptr = output_size.to_tile_tensor().ptr
-        var kernel_size_ptr = kernel_size.to_tile_tensor().ptr
+        var output_size_ptr = output_size.to_tile_tensor().unsafe_ptr()
+        var kernel_size_ptr = kernel_size.to_tile_tensor().unsafe_ptr()
         var output_size_tuple = (
             Int(output_size_ptr[0]),
             Int(output_size_ptr[1]),
@@ -2464,7 +2466,7 @@ struct Struct_moe_create_indices_with_scales_offset:
             context,
             scales_offset_p=scales_offset.to_tile_tensor[.uint32]()
             .as_unsafe_any_origin()
-            .ptr,
+            .unsafe_ptr(),
         )
 
 
@@ -2529,14 +2531,21 @@ struct Struct_moe_create_indices_with_slots:
             restore_token_order.to_tile_tensor[.int32](),
             expert_ids.to_tile_tensor[.int32](),
             expert_usage_stats.to_tile_tensor[.uint32](),
-            scales_offset.to_tile_tensor[.uint32]().as_unsafe_any_origin().ptr,
-            slot_token.to_tile_tensor[.int32]().as_unsafe_any_origin().ptr,
-            slot_weight.to_tile_tensor[.float32]().as_unsafe_any_origin().ptr,
-            scale_slot_tile.as_unsafe_any_origin().ptr,
+            scales_offset.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            slot_token.to_tile_tensor[.int32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            slot_weight.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            scale_slot_tile.as_unsafe_any_origin().unsafe_ptr(),
             Int(scale_slot_tile.dim[0]()),
             topk_ids.to_tile_tensor[.int32, mut=False](),
             slot_weights.to_tile_tensor[.float32, mut=False]()
-            .ptr.unsafe_mut_cast[True]()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .unsafe_origin_cast[MutAnyOrigin](),
             expert_offset,
             local_experts,
@@ -2592,29 +2601,30 @@ struct Struct_moe_create_indices_packed:
         moe_indices_packed[top_k, local_experts](
             PackedIndicesArgs(
                 routing.to_tile_tensor[.float32]()
-                .ptr.unsafe_mut_cast[False]()
+                .unsafe_ptr()
+                .unsafe_mut_cast[False]()
                 .unsafe_origin_cast[ImmUntrackedOrigin](),
-                token_expert_order.to_tile_tensor[
-                    .uint32
-                ]().ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-                expert_start_indices.to_tile_tensor[
-                    .uint32
-                ]().ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-                restore_token_order.to_tile_tensor[
-                    .uint32
-                ]().ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-                expert_ids.to_tile_tensor[.int32]().ptr.unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
-                expert_usage_stats.to_tile_tensor[
-                    .uint32
-                ]().ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-                scales_offset.to_tile_tensor[.uint32]().ptr.unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
-                weights.to_tile_tensor[.float32]().ptr.unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
+                token_expert_order.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                expert_start_indices.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                restore_token_order.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                expert_ids.to_tile_tensor[.int32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                expert_usage_stats.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                scales_offset.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                weights.to_tile_tensor[.float32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
                 Int64(routing.shape()[0].value()),
                 Int64(expert_offset),
             ),
@@ -2675,13 +2685,13 @@ struct Struct_moe_routed_experts_tp:
             )
         routed_experts_tp[num_experts, top_k, hidden, inter](
             context,
-            Int(y.to_tile_tensor[.bfloat16]().ptr),
-            Int(x.to_tile_tensor[.bfloat16, mut=False]().ptr),
-            Int(topk_ids.to_tile_tensor[.int32, mut=False]().ptr),
+            Int(y.to_tile_tensor[.bfloat16]().unsafe_ptr()),
+            Int(x.to_tile_tensor[.bfloat16, mut=False]().unsafe_ptr()),
+            Int(topk_ids.to_tile_tensor[.int32, mut=False]().unsafe_ptr()),
             tokens,
-            Int(w_gate_up.to_tile_tensor[.bfloat16, mut=False]().ptr),
-            Int(w_down.to_tile_tensor[.bfloat16, mut=False]().ptr),
-            Int(workspace.to_tile_tensor[.uint8]().ptr),
+            Int(w_gate_up.to_tile_tensor[.bfloat16, mut=False]().unsafe_ptr()),
+            Int(w_down.to_tile_tensor[.bfloat16, mut=False]().unsafe_ptr()),
+            Int(workspace.to_tile_tensor[.uint8]().unsafe_ptr()),
             max_tokens,
             swiglu_limit,
         )
@@ -2896,7 +2906,9 @@ struct Struct_moe_single_group_router_packed:
             expert_bias.to_tile_tensor().as_imm(),
             routed_scaling_factor,
             context,
-            packed.to_tile_tensor[scores_type]().as_unsafe_any_origin().ptr,
+            packed.to_tile_tensor[scores_type]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
         )
 
 
@@ -3077,9 +3089,9 @@ struct Struct_moe_sigmoid_gemv_group_limited_router_packed:
             expert_bias.to_tile_tensor[mut=False](),
             routed_scaling_factor,
             context,
-            packed.to_tile_tensor[weight_type]().ptr.unsafe_origin_cast[
-                MutUntrackedOrigin
-            ](),
+            packed.to_tile_tensor[weight_type]()
+            .unsafe_ptr()
+            .unsafe_origin_cast[MutUntrackedOrigin](),
         )
 
 
@@ -4205,9 +4217,9 @@ struct Struct_min_p_sampling:
             min_p_sampling_cpu(
                 min_ps.to_tile_tensor[dtype](),
                 TileTensor(
-                    ptr=input_tile.ptr.unsafe_mut_cast[
-                        True
-                    ]().unsafe_origin_cast[MutUntrackedOrigin](),
+                    ptr=input_tile.unsafe_ptr()
+                    .unsafe_mut_cast[True]()
+                    .unsafe_origin_cast[MutUntrackedOrigin](),
                     layout=input_tile.layout,
                 ),
                 out_token_ids.to_tile_tensor(),
@@ -7658,8 +7670,11 @@ struct TopkRowIds:
             ctx,
             logits.to_tile_tensor[DType.float32]()
             .as_unsafe_any_origin()
-            .ptr.as_imm(),
-            indices.to_tile_tensor[DType.int64]().as_unsafe_any_origin().ptr,
+            .unsafe_ptr()
+            .as_imm(),
+            indices.to_tile_tensor[DType.int64]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
             rows,
             n,
             k,
@@ -7724,11 +7739,15 @@ struct BatchedDotFp32:
             ctx,
             a.to_tile_tensor[DType.float32]()
             .as_unsafe_any_origin()
-            .ptr.as_imm(),
+            .unsafe_ptr()
+            .as_imm(),
             b.to_tile_tensor[DType.float32]()
             .as_unsafe_any_origin()
-            .ptr.as_imm(),
-            c.to_tile_tensor[DType.float32]().as_unsafe_any_origin().ptr,
+            .unsafe_ptr()
+            .as_imm(),
+            c.to_tile_tensor[DType.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
             batch,
             m,
             n,

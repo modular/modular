@@ -182,7 +182,7 @@ def grouped_matmul_sm90[
     # (its extent is never read), as the SM100 kernel does.
     comptime epilogue_owns_stores = has_epilogue_fn
     var c_desc_scratch = Optional[DeviceBuffer[c_type]](None)
-    var c_desc_ptr = c.ptr.as_unsafe_any_origin()
+    var c_desc_ptr = c.unsafe_ptr().as_unsafe_any_origin()
     comptime if epilogue_owns_stores:
         var scratch = ctx.enqueue_create_buffer[c_type](1)
         c_desc_ptr = scratch.unsafe_ptr().as_unsafe_any_origin()

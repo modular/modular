@@ -1081,7 +1081,7 @@ def output_reg_to_smem[
             warp_group_thread_idx,
             local_warp_group_idx,
             _LocalTT[accum_type, reg_layout](
-                output_reg_tile.ptr.unsafe_origin_cast[MutAnyOrigin](),
+                output_reg_tile.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
                 reg_layout,
             ),
             accum_smem_tile,

@@ -1012,7 +1012,7 @@ def _topp_minp_sampling_gpu[
         # for testing and debugging purposes
         ctx.enqueue_copy(
             # TODO: properly propagate mutability to input_logits
-            input_logits.ptr.unsafe_mut_cast[True](),
+            input_logits.unsafe_ptr().unsafe_mut_cast[True](),
             probs_buf.unsafe_ptr(),
             input_size,
         )

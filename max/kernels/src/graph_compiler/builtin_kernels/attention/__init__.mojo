@@ -1361,7 +1361,7 @@ def _split_record_pointer(
     record: TileTensor[mut=False, DType.uint32, address_space=.generic, ...],
 ) -> ImmPointer[UInt32, ImmAnyOrigin]:
     """Returns the host pointer the split ops read the record through."""
-    return record.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin]()
+    return record.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin]()
 
 
 @inline(.always)
@@ -5532,9 +5532,11 @@ def _mha_ragged_mixed_step_split[
         comptime for view_idx in range(2):
             comptime in_tail = view_idx == 1
             var view = split.tail if in_tail else split.head
-            var row_offsets = input_row_offsets.ptr.unsafe_mut_cast[
-                True
-            ]().unsafe_origin_cast[MutAnyOrigin]()
+            var row_offsets = (
+                input_row_offsets.unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutAnyOrigin]()
+            )
             var rebased: Optional[DeviceBuffer[.uint32]] = None
             comptime if in_tail:
                 var rebased_buf = rebase_row_offsets[with_cache_offsets=False](
@@ -5555,14 +5557,16 @@ def _mha_ragged_mixed_step_split[
                 view.lengths_slot,
             )
             var q_view = TileTensor(
-                q.ptr.unsafe_offset(view.first_token * q_row_width),
+                q.unsafe_ptr().unsafe_offset(view.first_token * q_row_width),
                 tt_row_major(view.tokens, Idx[num_heads], Idx[q_depth]),
             ).as_imm()
             var offsets_view = TileTensor(
                 row_offsets, tt_row_major(view.rows + 1)
             ).as_imm()
             var output_view = TileTensor(
-                output.ptr.unsafe_offset(view.first_token * out_row_width),
+                output.unsafe_ptr().unsafe_offset(
+                    view.first_token * out_row_width
+                ),
                 tt_row_major(view.tokens, Idx[num_heads], Idx[out_depth]),
             )
             var decode_metadata: MHADecodeDispatchMetadata
@@ -5923,7 +5927,8 @@ trait _MLADecodeRaggedPagedScaledOp:
         var q_scale_ptr = (
             q_scales.to_tile_tensor[.float32]()
             .as_imm()
-            .ptr.unsafe_mut_cast[True]()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .unsafe_origin_cast[MutAnyOrigin]()
         )
 
@@ -6596,9 +6601,11 @@ def _sparse_indices_ptr[
         or Int(sparse_indices.dim[1]()) != indices_stride
     ):
         raise Error("sparse_indices must be [query tokens, indices_stride]")
-    return sparse_indices.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-        MutAnyOrigin
-    ]()
+    return (
+        sparse_indices.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
 
 
 @inline(.always)
@@ -6959,10 +6966,10 @@ trait _MLADecodeGraphPagedFP8SparseOp:
                 )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
         # Rows the indexer computed for their own token are packed to a
         # closed-form length (`SparseRowLayout`), which the mask applies
@@ -6972,10 +6979,11 @@ trait _MLADecodeGraphPagedFP8SparseOp:
         # `selection_lag` bounds, and the fold does not launch.
         var logical_indices_ptr = OptionalReg[MutPointer[Int32, MutAnyOrigin]]()
         comptime if index_share:
-            if max_prompt_length.to_tile_tensor[.uint32]().ptr[0] > 1:
+            if max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0] > 1:
                 logical_indices_ptr = (
                     sparse_indices.to_tile_tensor[.int32]()
-                    .ptr.unsafe_mut_cast[True]()
+                    .unsafe_ptr()
+                    .unsafe_mut_cast[True]()
                     .unsafe_origin_cast[MutAnyOrigin]()
                 )
 
@@ -7522,10 +7530,10 @@ trait _MLADecodeGraphBF16PagedSparseOp:
                 )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
 
         comptime mla_page_size = type_of(kv_blocks)._shape_types[3].static_value
@@ -7772,10 +7780,10 @@ trait _MLADecodeGraphBF16PagedSparseNVFP4Op:
         var num_tokens = Int(q.shape()[0].value())
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -8954,14 +8962,16 @@ trait _MLAPrefillGraphDecodePagedFP8SparseOp:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(max_prompt_length.to_tile_tensor[.uint32]().ptr[0]),
+                Int(
+                    max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0]
+                ),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -9885,14 +9895,16 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(max_prompt_length.to_tile_tensor[.uint32]().ptr[0]),
+                Int(
+                    max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0]
+                ),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -10207,14 +10219,16 @@ trait _MLAPrefillGraphDecodePagedSparseNVFP4Op:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(max_prompt_length.to_tile_tensor[.uint32]().ptr[0]),
+                Int(
+                    max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0]
+                ),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
-            topk_lengths.to_tile_tensor[.int32]().ptr
+            topk_lengths.to_tile_tensor[.int32]().unsafe_ptr()
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
-            attn_sink.to_tile_tensor[.float32]().ptr
+            attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](

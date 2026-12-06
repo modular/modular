@@ -2177,7 +2177,8 @@ def mla_prefill_sparse_qkv_fp8[
             output,
             q,
             kv_cache,
-            indices.ptr.unsafe_mut_cast[True]()
+            indices.unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .unsafe_bitcast[Int32]()
             .as_unsafe_any_origin(),
             Int(indices_stride),

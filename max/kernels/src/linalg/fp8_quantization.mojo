@@ -1027,7 +1027,7 @@ struct _QuantizeFp8GroupedMxKernel[
     def __call__(self):
         var passes_per_warp = self.passes_per_warp
         var input_fn = self.input_fn
-        var output = TileTensor(self.output.ptr, self.output.layout)
+        var output = TileTensor(self.output.unsafe_ptr(), self.output.layout)
         var amax_floor = self.amax_floor
         comptime fp8_max = Scalar[Self.out_type].max_finite
         comptime accum_type = get_accum_type[Self.in_type]()
@@ -1045,7 +1045,7 @@ struct _QuantizeFp8GroupedMxKernel[
         var sub = lane - seg * lanes
         var first = Int(block_idx.y) * passes_per_warp
         # Each scale fills one SF-atom column: 4 contiguous e8m0 bytes.
-        var words = self.scales_mx.ptr.unsafe_bitcast[UInt32]()
+        var words = self.scales_mx.unsafe_ptr().unsafe_bitcast[UInt32]()
 
         with PDL():
             # Under PDL this grid may start before its predecessor has

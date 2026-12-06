@@ -300,7 +300,9 @@ def run_memcpy[
         @inline(.always)
         def kernel_launch(ctx: DeviceContext[]) raises {imm}:
             # Exactly the call `scatter_elements` makes internally.
-            ctx.enqueue_copy(out_tt.ptr, in_tt.ptr, out_tt.num_elements())
+            ctx.enqueue_copy(
+                out_tt.unsafe_ptr(), in_tt.unsafe_ptr(), out_tt.num_elements()
+            )
 
         bencher_iter_custom(b, kernel_launch, ctx)
 

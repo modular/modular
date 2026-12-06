@@ -209,7 +209,7 @@ def indexer_k_norm_rope_store[
     debug_assert(slots.num_elements() >= count)
     debug_assert(
         weight.num_elements() >= INDEX_KEY_CHANNELS
-        and Int(weight.ptr) % 16 == 0
+        and Int(weight.unsafe_ptr()) % 16 == 0
     )
     debug_assert(page_size > 0)
     debug_assert(Int(cache.dim[1]()) >= page_size * record_bytes)
@@ -275,7 +275,8 @@ def index_key_layer_pages[
     if layer < 0 or layer >= Int(blocks.dim[2]()):
         raise Error("index-key layer out of range")
     var base = (
-        blocks.ptr.unsafe_mut_cast[True]()
+        blocks.unsafe_ptr()
+        .unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )

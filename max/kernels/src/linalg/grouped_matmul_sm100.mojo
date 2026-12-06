@@ -338,11 +338,15 @@ def load_AB[
     var b_smem_tile = b_smem_tiles[stage]
 
     var a_smem_slice = type_of(a_smem_tile)(
-        a_smem_tile.ptr.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
+        a_smem_tile.unsafe_ptr().unsafe_offset(
+            peer_cta_coord[2] * a_tma_load_size
+        ),
         a_smem_tile.layout,
     )
     var b_smem_slice = type_of(b_smem_tile)(
-        b_smem_tile.ptr.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
+        b_smem_tile.unsafe_ptr().unsafe_offset(
+            peer_cta_coord[1] * b_tma_load_size
+        ),
         b_smem_tile.layout,
     )
 
@@ -2225,12 +2229,12 @@ def grouped_matmul_sm100_persistent[
         pdl_level=pdl_level,
         warp_scan=warp_scan,
     ](
-        c.ptr.as_unsafe_any_origin(),
-        b.ptr.as_unsafe_any_origin(),  # weights (a after swapAB)
-        expert_ids.ptr.as_unsafe_any_origin(),
-        a.ptr.as_unsafe_any_origin(),  # activations (b after swapAB)
-        a_offsets.ptr.as_unsafe_any_origin(),
-        expert_usage_stats.ptr.as_unsafe_any_origin(),
+        c.unsafe_ptr().as_unsafe_any_origin(),
+        b.unsafe_ptr().as_unsafe_any_origin(),  # weights (a after swapAB)
+        expert_ids.unsafe_ptr().as_unsafe_any_origin(),
+        a.unsafe_ptr().as_unsafe_any_origin(),  # activations (b after swapAB)
+        a_offsets.unsafe_ptr().as_unsafe_any_origin(),
+        expert_usage_stats.unsafe_ptr().as_unsafe_any_origin(),
         Int(c.dim[0]()),
         # Activation descriptor row extent (`b_desc_rows`): the activation's own
         # row count. Equals `c.dim[0]` for a normal grouped matmul; the LoRA-B

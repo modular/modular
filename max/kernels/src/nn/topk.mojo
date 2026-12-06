@@ -2330,7 +2330,7 @@ def _topk_gpu[
     # Handle optional k parameter
     var k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
     if case .some(k) = k:
-        k_ptr = rebind[ImmPointer[Int64, ImmAnyOrigin]](k.ptr)
+        k_ptr = rebind[ImmPointer[Int64, ImmAnyOrigin]](k.unsafe_ptr())
 
     # Enqueue the first kernel (stage 1). Past the register heap, stage 1
     # extracts its k by re-scanning the row per element, and the per-thread
@@ -2400,22 +2400,28 @@ def _topk_gpu[
     # Handle optional temperature parameter
     var temp_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
     if case .some(temperature) = temperature:
-        temp_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](temperature.ptr)
+        temp_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](
+            temperature.unsafe_ptr()
+        )
 
     # Handle optional top_p parameter
     var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
     if case .some(top_p) = top_p:
-        top_p_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](top_p.ptr)
+        top_p_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](
+            top_p.unsafe_ptr()
+        )
 
     # Handle optional min_p parameter
     var min_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
     if case .some(min_p) = min_p:
-        min_p_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](min_p.ptr)
+        min_p_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](
+            min_p.unsafe_ptr()
+        )
 
     # Handle optional seed parameter
     var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
     if case .some(seed) = seed:
-        seed_ptr = seed.ptr
+        seed_ptr = seed.unsafe_ptr()
 
     # The stage-2 launch's function ceiling (`MAX_DYNAMIC_SHARED_SIZE_BYTES`)
     # is the device budget `topk_gpu` sizes the request against, not the
@@ -2695,7 +2701,9 @@ def topk_gpu[
             ):
                 var warp_k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
                 if case .some(k) = k:
-                    warp_k_ptr = rebind[ImmPointer[Int64, ImmAnyOrigin]](k.ptr)
+                    warp_k_ptr = rebind[ImmPointer[Int64, ImmAnyOrigin]](
+                        k.unsafe_ptr()
+                    )
 
                 comptime warp_kernel = _topk_warp[dtype, out_idx_type, largest]
                 ctx.enqueue_function[warp_kernel](
@@ -3531,10 +3539,10 @@ def gumbel_sampling_fused_gpu[
 
         var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
         if case .some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
+            temperature_ptr = temperature.unsafe_ptr()
         var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
         if case .some(seed) = seed:
-            seed_ptr = seed.ptr
+            seed_ptr = seed.unsafe_ptr()
 
         # The kernel reads the proposal row at a `vocab` stride, so `sub` must
         # be one contiguous [batch, vocab] block. The graph op only ever hands
@@ -3549,13 +3557,15 @@ def gumbel_sampling_fused_gpu[
                 raise Error("sub is required when subtract is set")
             if Int(sub.num_elements()) < batch_size * Int(input.dim(1)):
                 raise Error("sub must be a contiguous [batch, vocab] tensor")
-            sub_ptr = sub.ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin]()
+            sub_ptr = (
+                sub.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin]()
+            )
             if case .some(fb) = fallback:
                 if Int(fb.num_elements()) != batch_size:
                     raise Error("fallback must carry one entry per row")
-                fallback_ptr = fb.ptr.as_imm().unsafe_origin_cast[
-                    ImmAnyOrigin
-                ]()
+                fallback_ptr = (
+                    fb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin]()
+                )
 
         comptime split_capable = (
             ctx.target.is_amd_gpu()
@@ -3702,10 +3712,10 @@ def gumbel_sampling_gpu[
 
         var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
         if case .some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
+            temperature_ptr = temperature.unsafe_ptr()
         var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
         if case .some(seed) = seed:
-            seed_ptr = seed.ptr
+            seed_ptr = seed.unsafe_ptr()
 
         ctx.enqueue_function[gumbel_kernel](
             noised_input,

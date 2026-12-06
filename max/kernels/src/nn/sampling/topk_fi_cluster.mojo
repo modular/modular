@@ -456,7 +456,7 @@ def TopKTopPMaskedProbsClusterKernel[
     if k == 1:
         var best = _block_reduce_topk[ascending=True](
             _argmax_block_partial[dtype, vec_size, 1](
-                logits_row.ptr.as_unsafe_any_origin(),
+                logits_row.unsafe_ptr().as_unsafe_any_origin(),
                 vec_begin * vec_size,
                 (vec_end - vec_begin) * vec_size,
                 False,
@@ -718,15 +718,15 @@ def topk_topp_masked_probs_cluster[
 
         var top_k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
         if case .some(top_k_arr) = top_k_arr:
-            top_k_ptr = top_k_arr.ptr
+            top_k_ptr = top_k_arr.unsafe_ptr()
 
         var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
         if case .some(top_p_arr) = top_p_arr:
-            top_p_ptr = top_p_arr.ptr
+            top_p_ptr = top_p_arr.unsafe_ptr()
 
         var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
         if case .some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
+            temperature_ptr = temperature.unsafe_ptr()
 
         # A row takes the narrowest cluster whose slice fits the staging
         # budget: one CTA for small vocabularies (staged, no cluster
@@ -1599,29 +1599,29 @@ def topk_topp_sampling_from_prob_cluster[
             ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]
         ] = None
         if case .some(indices) = indices:
-            indices_ptr = indices.ptr
+            indices_ptr = indices.unsafe_ptr()
 
         var top_k_ptr: Optional[
             ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]
         ] = None
         if case .some(top_k_arr) = top_k_arr:
-            top_k_ptr = top_k_arr.ptr
+            top_k_ptr = top_k_arr.unsafe_ptr()
 
         var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
         if case .some(top_p_arr) = top_p_arr:
-            top_p_ptr = top_p_arr.ptr
+            top_p_ptr = top_p_arr.unsafe_ptr()
 
         var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
         if case .some(rng_seed) = rng_seed:
-            seed_ptr = rng_seed.ptr
+            seed_ptr = rng_seed.unsafe_ptr()
 
         var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
         if case .some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
+            temperature_ptr = temperature.unsafe_ptr()
 
         var min_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
         if case .some(min_p) = min_p:
-            min_p_ptr = min_p.ptr
+            min_p_ptr = min_p.unsafe_ptr()
 
         var dist_ptr: Optional[
             MutPointer[Scalar[dist_dtype], MutAnyOrigin]
@@ -1633,7 +1633,7 @@ def topk_topp_sampling_from_prob_cluster[
             var dist_shape = dist.layout.shape_coord()
             if Int(dist_shape[0]) != batch_size or Int(dist_shape[1]) != d:
                 raise Error("out_dist shape must match probs shape")
-            dist_ptr = dist.ptr
+            dist_ptr = dist.unsafe_ptr()
 
         # A speculative-decoding step that skips its drafter samples zero
         # draft rows, and a zero grid is rejected by `enqueue_function`.

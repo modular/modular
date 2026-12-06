@@ -446,12 +446,14 @@ def main() raises:
         # Pre-build the SwiGLU output carrier for the fused dispatch.
         # Bypassing `grouped_matmul_swiglu_nvfp4_dispatch` keeps the per-iter
         # dummy-buffer alloc + SF memset out of the timed region.
-        var c_packed_ptr = rebind[MutPointer[UInt8, MutAnyOrigin]](o_tt.ptr)
+        var c_packed_ptr = rebind[MutPointer[UInt8, MutAnyOrigin]](
+            o_tt.unsafe_ptr()
+        )
         var c_swiglu_scales_ptr = rebind[
             MutPointer[Scalar[NVFP4_SF_DTYPE], MutAnyOrigin]
-        ](s_tt.ptr)
+        ](s_tt.unsafe_ptr())
         var c_input_scales_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](
-            input_scales_tt.ptr
+            input_scales_tt.unsafe_ptr()
         )
         var swiglu_out = RealSwiGLUOutput[
             packed_H,  # c_packed row stride in bytes

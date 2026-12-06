@@ -1341,7 +1341,7 @@ struct MLAPrefillSparse[
         comptime num_cgs_per_atom = (Self.V_BMN_PER_ATOM // Self.v_gather_box)
         # Each warp owns 4 contiguous rows within every 16-row stripe.
         # Within a col-group: 4-row stride = 4 * gather_box = 256.
-        var v_smem_base = smem_tensor.ptr.unsafe_offset(
+        var v_smem_base = smem_tensor.unsafe_ptr().unsafe_offset(
             warp_idx * UInt32(4 * Self.v_gather_box)
         )
 
@@ -1678,7 +1678,8 @@ def mla_prefill_sparse[
             output,
             q,
             kv_cache,
-            indices.ptr.unsafe_mut_cast[True]()
+            indices.unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .unsafe_bitcast[Int32]()
             .as_unsafe_any_origin(),
             Int(indices_stride),

@@ -2029,7 +2029,8 @@ def blackwell_swiglu_warp_specialized_kernel[
                     )
                     var src_ptr = (
                         bias_1d_tile.value()
-                        .ptr.unsafe_offset(gmem_offset)
+                        .unsafe_ptr()
+                        .unsafe_offset(gmem_offset)
                         .unsafe_offset(lane_start)
                     ).unsafe_address_space_cast[.global]()
                     var bias_smem_base: MutPointer[

@@ -938,7 +938,7 @@ struct MatrixMultiplication[algorithm: StaticString]:
             gpu_ctx.enqueue_memset(
                 DeviceBuffer[output.dtype](
                     gpu_ctx,
-                    out_tt.ptr,
+                    out_tt.unsafe_ptr(),
                     M * N,
                     owning=False,
                 ),

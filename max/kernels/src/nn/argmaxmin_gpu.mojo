@@ -544,11 +544,15 @@ def argmax_with_bias_gpu[
             ceildiv(ceildiv(num_elements, num_splits), simd_width) * simd_width
         )
 
-        var logits_ptr = logits.ptr.unsafe_offset(position * num_elements)
+        var logits_ptr = logits.unsafe_ptr().unsafe_offset(
+            position * num_elements
+        )
         var aligned = (
             num_elements % simd_width == 0
             and Int(logits_ptr) % align_of[SIMD[dtype, simd_width]]() == 0
-            and Int(bias.ptr) % align_of[SIMD[bias_dtype, simd_width]]() == 0
+            and Int(bias.unsafe_ptr())
+            % align_of[SIMD[bias_dtype, simd_width]]()
+            == 0
         )
 
         comptime warp_size = ctx.default_device_info.warp_size

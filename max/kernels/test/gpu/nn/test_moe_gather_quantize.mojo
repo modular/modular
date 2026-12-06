@@ -1428,7 +1428,7 @@ def run_cast_window_case[
         stats_tt,
         topk_tt,
         topk,
-        window=fused_window_tt.as_unsafe_any_origin().ptr,
+        window=fused_window_tt.as_unsafe_any_origin().unsafe_ptr(),
     )
     # The arm that serves the shapes the one-launch kernel does not.
     moe_cast_window_bf16[

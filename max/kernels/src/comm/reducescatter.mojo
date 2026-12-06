@@ -1027,13 +1027,13 @@ def _reducescatter_p2p[
 
         comptime for i in range(group_size):
             in_ptrs[i] = rebind[SrcPtrType](
-                list_of_in_bufs[group_start + i].ptr
+                list_of_in_bufs[group_start + i].unsafe_ptr()
             )
             peer_in_ptrs[i] = rebind[SrcPtrType](
-                list_of_in_bufs[peer_start + i].ptr
+                list_of_in_bufs[peer_start + i].unsafe_ptr()
             )
             peer_out_ptrs[i] = rebind[OutPtrType](
-                output_buffers[peer_start + i].ptr
+                output_buffers[peer_start + i].unsafe_ptr()
             )
 
             var peer_numel = output_buffers[peer_start + i].num_elements()
@@ -1069,7 +1069,7 @@ def _reducescatter_p2p[
                     peer_res_ptrs[i] = residuals.value()[peer_start + i]
 
             return _reducescatter_p2p_relay[has_residual=has_residual](
-                rebind[OutPtrType](output_buffer.ptr),
+                rebind[OutPtrType](output_buffer.unsafe_ptr()),
                 in_ptrs,
                 peer_out_ptrs,
                 peer_in_ptrs,
@@ -1095,7 +1095,7 @@ def _reducescatter_p2p[
     var res_base = config_for_grid.rank_start(loc_rank)
     var res_ptr_local = residuals.value()[my_rank] if has_residual else rebind[
         ImmPointer[Scalar[dtype], ImmAnyOrigin]
-    ](list_of_in_bufs[0].ptr)
+    ](list_of_in_bufs[0].unsafe_ptr())
 
     def default_output_lambda[
         _dtype: DType,

@@ -967,7 +967,7 @@ def _use_sm100(
         return False
     if x_ld % 8 != 0 or bc_ld % 8 != 0:
         return False
-    if (x_addr | b_addr | c_addr | Int(y.ptr)) % 16 != 0:
+    if (x_addr | b_addr | c_addr | Int(y.unsafe_ptr())) % 16 != 0:
         return False
     return ctx.device().get_name() == "NVIDIA B200"
 
@@ -1309,7 +1309,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
             ngroups,
             head_dim,
             DSTATE,
-            Int(y.ptr),
+            Int(y.unsafe_ptr()),
             x_addr,
             x_ld,
             b_addr,
@@ -1356,11 +1356,11 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
             c_addr,
             x_ld,
             bc_ld,
-            Int(D.ptr) if Int(D.dim[0]()) > 0 else 0,
+            Int(D.unsafe_ptr()) if Int(D.dim[0]()) > 0 else 0,
             slab_base + slab_delta,
             slab_base + slab_cs,
             entry_addr,
-            Int(y.ptr),
+            Int(y.unsafe_ptr()),
             slab_base + slab_info,
         )
         _ = slab_d^
@@ -1408,11 +1408,11 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
                     c_addr,
                     x_ld,
                     bc_ld,
-                    Int(D.ptr) if Int(D.dim[0]()) > 0 else 0,
+                    Int(D.unsafe_ptr()) if Int(D.dim[0]()) > 0 else 0,
                     slab_base + slab_delta,
                     slab_base + slab_cs,
                     slab_base + slab_entry,
-                    Int(y.ptr),
+                    Int(y.unsafe_ptr()),
                     slab_base + slab_info,
                 )
                 _ = slab_d^

@@ -781,7 +781,7 @@ struct KVBuffer[
         var src_offset = Int(0)
         comptime if Self.uniform_dma_offset:
             src_offset = _uniform_dma_offset(
-                loader.bc.get_base_ptr(), Int(gmem_warp_tile.ptr)
+                loader.bc.get_base_ptr(), Int(gmem_warp_tile.unsafe_ptr())
             )
         loader.load[
             hoist_scalar_offset=Self.uniform_dma_offset,
@@ -1040,7 +1040,7 @@ struct KVBuffer[
 
             var v_base = self.smem_tile.tile[Self.BN, Self.bk_smem](
                 0, buffer * Self._blocks_per_stage
-            ).ptr
+            ).unsafe_ptr()
 
             var lid = lane_id()
             var key_group = Int(ufloordiv(lid, 16))
@@ -1085,7 +1085,7 @@ struct KVBuffer[
             # coords once and iterate (bk_tile, dt).
             var v_base = self.smem_tile.tile[Self.BN, Self.BK](
                 0, buffer * Self._blocks_per_stage
-            ).ptr
+            ).unsafe_ptr()
 
             # Per-lane address components (computed once, reused across
             # all bk_tile iterations by `KVMmaOp.load_v_fp8_strip`).
@@ -1111,7 +1111,7 @@ struct KVBuffer[
     def load_from_shared[bk_tile: Int](self, buffer: Int):
         var smem_base = self.smem_tile.tile[Self.BN, Self.BK](
             0, buffer * Self._blocks_per_stage
-        ).ptr
+        ).unsafe_ptr()
 
         comptime if Self.transpose:
             # K (transpose) path: delegate to KVMmaOp.load_prefill.

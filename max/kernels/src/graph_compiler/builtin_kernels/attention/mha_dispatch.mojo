@@ -42,7 +42,7 @@ def _unmarshal_mha_decode_dispatch_metadata(
     comptime assert mha_decode_dispatch_metadata.rank == 1
     # The metadata is read through its flat pointer; a non-pointer storage
     # policy aborts here at run time.
-    var metadata_ptr = mha_decode_dispatch_metadata.ptr
+    var metadata_ptr = mha_decode_dispatch_metadata.unsafe_ptr()
     return MHADecodeDispatchMetadata(
         Int(metadata_ptr[0]),
         Int(metadata_ptr[1]),

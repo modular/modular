@@ -295,7 +295,7 @@ def dispatch_rdna_conv2d[
 
         comptime if filter_is_fcrs:
             ctx.enqueue_function[_transpose_fcrs_to_nk[filter_type]](
-                filter.ptr,
+                filter.unsafe_ptr(),
                 filter_nk_ptr,
                 Int32(filter.dim[0]()),
                 Int32(filter.dim[1]()),
@@ -308,7 +308,7 @@ def dispatch_rdna_conv2d[
             )
         else:
             ctx.enqueue_function[_transpose_rscf_to_nk[filter_type]](
-                filter.ptr,
+                filter.unsafe_ptr(),
                 filter_nk_ptr,
                 Int32(filter.dim[0]()),
                 Int32(filter.dim[1]()),
@@ -356,7 +356,7 @@ def dispatch_rdna_conv2d[
 
             ctx.enqueue_function[conv_kernel](
                 out_tt,
-                input.ptr,
+                input.unsafe_ptr(),
                 filter_nk_tt,
                 Int32(M),
                 Int32(N),
@@ -394,7 +394,7 @@ def dispatch_rdna_conv2d[
             var im2col_grid = ceildiv(im2col_size, im2col_block)
             ctx.enqueue_function[_im2col_nhwc_kernel[input_type]](
                 im2col_ptr,
-                input.ptr,
+                input.unsafe_ptr(),
                 Int32(batch),
                 Int32(in_h),
                 Int32(in_w),

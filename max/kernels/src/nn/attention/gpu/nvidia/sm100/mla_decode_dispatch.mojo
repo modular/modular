@@ -3115,7 +3115,7 @@ def _mla_decode_sm100_dispatch_impl[
         # Get input_row_offsets pointer for combine kernel's ragged output writes.
         var input_row_offsets_ptr = rebind[
             MutPointer[UInt32, origin=MutAnyOrigin]
-        ](valid_length.ptr)
+        ](valid_length.unsafe_ptr())
 
         @__allow_legacy_any_origin_fields
         def _launch_split_k_path() raises {imm}:
@@ -3790,7 +3790,7 @@ def mla_decode_sm100_sink_split_k[
         swizzle_mode=mla_config.kv_tma_swizzle_mode,
     ](ctx)
     var o_ptr = rebind[MutPointer[Scalar[output_type], origin=MutAnyOrigin]](
-        output.ptr
+        output.unsafe_ptr()
     )
     var num_rows_o = num_matrix_view_rows_decode(output)
     var o_tma_op = tma_tile_o[
@@ -3806,7 +3806,7 @@ def mla_decode_sm100_sink_split_k[
     # =========================================================================
     comptime if sparse:
         var q_ptr = rebind[MutPointer[Scalar[q_type], origin=MutAnyOrigin]](
-            q.ptr
+            q.unsafe_ptr()
         )
 
         comptime assert (
@@ -4042,7 +4042,7 @@ def mla_decode_sm100_sink_split_k[
         # Q_nope TMA: FP8 content, SWIZZLE_64B, BM x padded_depth (512)
         var q_ptr_fp8_content = rebind[
             MutPointer[Float8_e4m3fn, origin=MutAnyOrigin]
-        ](q.ptr)
+        ](q.unsafe_ptr())
         var q_nope_tma = tma_tile_qo[
             swizzle_mode=mla_config.content_swizzle_mode,  # SWIZZLE_64B
             BM=mla_config.BM,
@@ -4053,7 +4053,7 @@ def mla_decode_sm100_sink_split_k[
         # Q_rope TMA: BF16 rope, SWIZZLE_128B, BM x rope_depth (64)
         # Rope starts at byte offset padded_depth (512) from Q row start.
         var q_ptr_bf16_rope = rebind[MutPointer[BFloat16, origin=MutAnyOrigin]](
-            q.ptr.unsafe_offset(mla_config.padded_depth)
+            q.unsafe_ptr().unsafe_offset(mla_config.padded_depth)
         )
         var q_rope_tma = tma_tile_qo[
             swizzle_mode=mla_config.rope_swizzle_mode,  # SWIZZLE_128B
@@ -4163,7 +4163,7 @@ def mla_decode_sm100_sink_split_k[
     elif _native_fp8:
         var q_ptr_fp8 = rebind[
             MutPointer[Scalar[k_t.dtype], origin=MutAnyOrigin]
-        ](q.ptr)
+        ](q.unsafe_ptr())
         var q_tma_fp8 = tma_tile_qo[
             swizzle_mode=mla_config.kv_tma_swizzle_mode,  # SWIZZLE_64B
             BM=mla_config.BM,
@@ -4406,7 +4406,7 @@ def mla_decode_sm100_sink_split_k[
     else:
         # BF16 / old FP8 converter path: Q is BF16, create BF16 Q TMA.
         var q_ptr = rebind[MutPointer[Scalar[q_type], origin=MutAnyOrigin]](
-            q.ptr
+            q.unsafe_ptr()
         )
         var q_tma_op = tma_tile_qo[
             swizzle_mode=mla_config.swizzle_mode,

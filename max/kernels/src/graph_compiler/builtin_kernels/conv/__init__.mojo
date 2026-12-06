@@ -288,7 +288,7 @@ struct PadConstant:
         # `paddings` stays a raw pointer: the pad kernels index it directly
         # rather than as a tensor. Under a storage policy that cannot produce a
         # flat pointer this aborts at run time rather than compile time.
-        var paddings_ptr = padding.to_tile_tensor().ptr
+        var paddings_ptr = padding.to_tile_tensor().unsafe_ptr()
 
         comptime if ctx.target.is_cpu():
             pad_constant(
@@ -299,9 +299,9 @@ struct PadConstant:
             )
         elif ctx.target.is_gpu():
             pad_constant_gpu(
-                output_tile.ptr,
+                output_tile.unsafe_ptr(),
                 output_tile.layout.shape_coord(),
-                input_tile.ptr,
+                input_tile.unsafe_ptr(),
                 input_tile.layout.shape_coord(),
                 paddings_ptr,
                 rebind[Scalar[out_dtype]](constant),
@@ -355,15 +355,15 @@ struct PadRepeat:
         var output_tile = output.to_tile_tensor()
         var input_tile = input.to_tile_tensor[dtype]()
         # See the note in `mo.pad.constant` on the raw `paddings` pointer.
-        var paddings_ptr = padding.to_tile_tensor().ptr
+        var paddings_ptr = padding.to_tile_tensor().unsafe_ptr()
 
         comptime if ctx.target.is_cpu():
             pad_repeat(output_tile, input_tile, paddings_ptr)
         elif ctx.target.is_gpu():
             pad_repeat_gpu(
-                output_tile.ptr,
+                output_tile.unsafe_ptr(),
                 output_tile.layout.shape_coord(),
-                input_tile.ptr,
+                input_tile.unsafe_ptr(),
                 input_tile.layout.shape_coord(),
                 paddings_ptr,
                 ctx,
@@ -406,15 +406,15 @@ struct PadReflect:
         var output_tile = output.to_tile_tensor()
         var input_tile = input.to_tile_tensor[dtype]()
         # See the note in `mo.pad.constant` on the raw `paddings` pointer.
-        var paddings_ptr = padding.to_tile_tensor().ptr
+        var paddings_ptr = padding.to_tile_tensor().unsafe_ptr()
 
         comptime if ctx.target.is_cpu():
             pad_reflect(output_tile, input_tile, paddings_ptr)
         elif ctx.target.is_gpu():
             pad_reflect_gpu(
-                output_tile.ptr,
+                output_tile.unsafe_ptr(),
                 output_tile.layout.shape_coord(),
-                input_tile.ptr,
+                input_tile.unsafe_ptr(),
                 input_tile.layout.shape_coord(),
                 paddings_ptr,
                 ctx,
@@ -692,7 +692,9 @@ def _conv_gpu[
     var attrs = _ConvAttrs[input.rank - 2](strides, dilation, paddings)
 
     # `conv_gpu` takes its input as mutable but only reads it.
-    var input_mut = TileTensor(input.ptr.unsafe_mut_cast[True](), input.layout)
+    var input_mut = TileTensor(
+        input.unsafe_ptr().unsafe_mut_cast[True](), input.layout
+    )
     conv_gpu[
         input.dtype,
         filter.dtype,
@@ -901,9 +903,11 @@ struct Conv2dResidualAdd:
 
             comptime if has_bias:
                 var c_idx = Int(coords[coords.rank - 1])
-                var bias_vec = bias_tt.ptr.unsafe_offset(c_idx).unsafe_load[
-                    width=_width
-                ]()
+                var bias_vec = (
+                    bias_tt.unsafe_ptr()
+                    .unsafe_offset(c_idx)
+                    .unsafe_load[width=_width]()
+                )
                 result = val + bias_vec.cast[_dtype]()
 
             out_view.store[
@@ -921,7 +925,7 @@ struct Conv2dResidualAdd:
         # `conv_gpu` takes its input as mutable but only reads it.
         var input_imm = input.to_tile_tensor[dtype]()
         var input_tt = TileTensor(
-            input_imm.ptr.unsafe_mut_cast[True](), input_imm.layout
+            input_imm.unsafe_ptr().unsafe_mut_cast[True](), input_imm.layout
         )
         var filter_tt = filter.to_tile_tensor()
 
@@ -957,7 +961,8 @@ struct Conv2dResidualAdd:
             1,  # num_groups
             ctx,
             source.to_tile_tensor[dtype]()
-            .ptr.unsafe_mut_cast[True]()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .as_unsafe_any_origin(),
             Float32(1.0),  # beta
             output_fn,

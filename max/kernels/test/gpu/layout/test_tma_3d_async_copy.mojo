@@ -204,7 +204,7 @@ def test_tma_3d_load_row_major[
     )
     var desc_flat = desc_tile.coalesce()
 
-    var dest_ptr = dst_host.ptr
+    var dest_ptr = dst_host.unsafe_ptr()
     for dest_tile_z in range(src_dim0 // cta_tile_dim0):
         for dest_tile_y in range(src_dim1 // cta_tile_dim1):
             for dest_tile_x in range(src_dim2 // cta_tile_dim2):

@@ -229,8 +229,8 @@ struct AppleM5Fp4MatMul[
         comptime assert c.flat_rank == 2, "C must be 2D"
         comptime assert a.flat_rank == 2, "A must be 2D"
 
-        var c_ptr = c.ptr
-        var a_ptr = a.ptr
+        var c_ptr = c.unsafe_ptr()
+        var a_ptr = a.unsafe_ptr()
         var m = Int(c.dim[0]())
         var n = Int(c.dim[1]())
         var k = Int(a.dim[1]())

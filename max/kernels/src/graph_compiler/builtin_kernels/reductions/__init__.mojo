@@ -947,10 +947,16 @@ struct TopKPerRow:
                 ctx,
                 input.to_tile_tensor[dtype]()
                 .as_unsafe_any_origin()
-                .ptr.as_imm(),
-                k.to_tile_tensor[.int64]().as_unsafe_any_origin().ptr.as_imm(),
-                values.to_tile_tensor().as_unsafe_any_origin().ptr,
-                indices.to_tile_tensor[.int64]().as_unsafe_any_origin().ptr,
+                .unsafe_ptr()
+                .as_imm(),
+                k.to_tile_tensor[.int64]()
+                .as_unsafe_any_origin()
+                .unsafe_ptr()
+                .as_imm(),
+                values.to_tile_tensor().as_unsafe_any_origin().unsafe_ptr(),
+                indices.to_tile_tensor[.int64]()
+                .as_unsafe_any_origin()
+                .unsafe_ptr(),
                 Int(input.shape()[0].value()),
                 Int(input.shape()[1].value()),
                 max_k,

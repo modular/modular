@@ -849,37 +849,38 @@ def ihc_fused[
         "hyper_connection.ihc.pre_fused", task_id=Int(context.device().id)
     ):
         context.enqueue_function[kernel](
-            new_streams.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-                MutUntrackedOrigin
-            ](),
-            normed.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-                MutUntrackedOrigin
-            ](),
-            gates.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-                MutUntrackedOrigin
-            ](),
-            streams.ptr.unsafe_mut_cast[False]().unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ](),
-            y.ptr.unsafe_mut_cast[False]().unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ](),
-            prev_gates.ptr.unsafe_offset(IHC_FUSED_HC)
+            new_streams.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutUntrackedOrigin](),
+            normed.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutUntrackedOrigin](),
+            gates.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutUntrackedOrigin](),
+            streams.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            y.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            prev_gates.unsafe_ptr()
+            .unsafe_offset(IHC_FUSED_HC)
             .unsafe_mut_cast[False]()
             .unsafe_origin_cast[ImmUntrackedOrigin](),
             Int32(prev_gates.dim(1)),
-            weight.ptr.unsafe_mut_cast[False]().unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ](),
-            base.ptr.unsafe_mut_cast[False]().unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ](),
-            scale.ptr.unsafe_mut_cast[False]().unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ](),
-            gamma.ptr.unsafe_mut_cast[False]().unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ](),
+            weight.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            base.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            scale.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            gamma.unsafe_ptr()
+            .unsafe_mut_cast[False]()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
             Int32(rows),
             hc_magnitude,
             hc_eps,

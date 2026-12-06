@@ -325,12 +325,12 @@ def _do_pad[
         output_shape.replace_dynamic[axis](Int(output.dim[axis]()))
 
     return pad_impl_fn(
-        output.ptr,
-        input.ptr,
+        output.unsafe_ptr(),
+        input.unsafe_ptr(),
         paddings,
         output_shape,
-        output_strides_buf.ptr,
-        input_strides_buf.ptr,
+        output_strides_buf.unsafe_ptr(),
+        input_strides_buf.unsafe_ptr(),
     )
 
 

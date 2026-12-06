@@ -1345,11 +1345,15 @@ def _launch_split_allreduce_rmsnorm[
     else:
         ctx.enqueue_function(
             norm_kernel,
-            rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](output_2d.ptr),
-            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                residual_output.ptr
+            rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](
+                output_2d.unsafe_ptr()
             ),
-            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](gamma.ptr),
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                residual_output.unsafe_ptr()
+            ),
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                gamma.unsafe_ptr()
+            ),
             Int32(rows),
             Int32(cols),
             epsilon,
@@ -1564,9 +1568,11 @@ def _dispatch_fused_kernel[
                 my_rank,
                 src_ptrs[my_rank],
                 rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](
-                    output_2d.ptr
+                    output_2d.unsafe_ptr()
                 ),
-                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](gamma.ptr),
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                    gamma.unsafe_ptr()
+                ),
                 rank_sigs,
                 rows,
                 cols,
@@ -1962,7 +1968,7 @@ def allreduce_rmsnorm[
     var src_ptrs = Array[_, ngpus](
         fill_with=lambda (i: Int) -> PtrType: rebind[
             ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
-        ](input_buffers[i].ptr)
+        ](input_buffers[i].unsafe_ptr())
     )
 
     # Create internal 2D/1D TileTensor views for _dispatch_fused_kernel.
@@ -2212,7 +2218,7 @@ def allreduce_residual_rmsnorm[
     var src_ptrs = Array[_, ngpus](
         fill_with=lambda (i: Int) -> PtrType: rebind[
             ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
-        ](input_buffers[i].ptr)
+        ](input_buffers[i].unsafe_ptr())
     )
 
     # Create internal 2D/1D TileTensor views for _dispatch_fused_kernel.

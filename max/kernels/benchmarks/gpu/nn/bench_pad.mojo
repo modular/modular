@@ -56,7 +56,7 @@ def bench_pad_gpu[
                 output_shape,
                 in_device.unsafe_ptr(),
                 shape,
-                paddings.ptr,
+                paddings.unsafe_ptr(),
                 constant,
                 ctx,
             )

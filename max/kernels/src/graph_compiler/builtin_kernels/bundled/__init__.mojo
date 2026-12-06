@@ -866,7 +866,8 @@ struct BundledAllReduceAddRMSNormQuantFP8:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -892,7 +893,7 @@ struct BundledAllReduceAddRMSNormQuantFP8:
             gamma.to_tile_tensor[dtype](),
             epsilon,
             weight_offset.cast[dtype](),
-            scale_ub.to_tile_tensor[DType.float32]().ptr[],
+            scale_ub.to_tile_tensor[DType.float32]().unsafe_ptr()[],
             out_scale.to_tile_tensor[scales_type](),
             rank_sigs,
             ctx,

@@ -1233,7 +1233,9 @@ struct Struct_grouped_matmul_block_scaled:
                 # storage policy aborts here at run time.
                 a_row_scales=RealRowScales(
                     rebind[Pointer[BFloat16, ImmAnyOrigin]](
-                        a_row_scales.to_tile_tensor().as_unsafe_any_origin().ptr
+                        a_row_scales.to_tile_tensor()
+                        .as_unsafe_any_origin()
+                        .unsafe_ptr()
                     )
                 ),
             )
@@ -1399,7 +1401,9 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
                 # storage policy aborts here at run time.
                 RealRowScales(
                     rebind[Pointer[BFloat16, ImmAnyOrigin]](
-                        a_row_scales.to_tile_tensor().as_unsafe_any_origin().ptr
+                        a_row_scales.to_tile_tensor()
+                        .as_unsafe_any_origin()
+                        .unsafe_ptr()
                     )
                 ),
             )
@@ -1940,7 +1944,8 @@ struct Struct_grouped_matmul_block_scaled_amd_swiglu_quant[
             -1 if decode_grid_m_cap == 0 else Int(decode_grid_m_cap),
             Int(decode_grid_m_rows),
             c_scales.to_tile_tensor[.float8_e8m0fnu]()
-            .ptr.unsafe_bitcast[UInt8]()
+            .unsafe_ptr()
+            .unsafe_bitcast[UInt8]()
             .unsafe_origin_cast[MutAnyOrigin](),
             Self.scales_max_padded_m,
         )
@@ -3681,7 +3686,7 @@ struct Struct_smallm_streaming_matmul:
                 unsafe_from_address=Int(
                     b_shuffled.to_tile_tensor[.bfloat16]()
                     .as_unsafe_any_origin()
-                    .ptr
+                    .unsafe_ptr()
                 )
             )
             var c_tt = TileTensor(
@@ -3696,7 +3701,7 @@ struct Struct_smallm_streaming_matmul:
                 unsafe_from_address=Int(
                     a_scratch.to_tile_tensor[.bfloat16]()
                     .as_unsafe_any_origin()
-                    .ptr
+                    .unsafe_ptr()
                 )
             )
             smallm_streaming_matmul[k_static=K](

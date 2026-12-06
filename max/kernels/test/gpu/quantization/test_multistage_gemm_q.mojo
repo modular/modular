@@ -124,7 +124,7 @@ def create_ref_b[
         row_major[N // 64, K * 64 // pack_factor]()
     )
 
-    var b_scales_ptr = b_packed.ptr.unsafe_offset(N * K // 2)
+    var b_scales_ptr = b_packed.unsafe_ptr().unsafe_offset(N * K // 2)
     var scales = TileTensor(
         b_scales_ptr.unsafe_bitcast[Scalar[scales_type]](),
         row_major[K // group_size, N](),

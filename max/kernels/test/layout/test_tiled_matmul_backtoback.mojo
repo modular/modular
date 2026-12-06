@@ -259,15 +259,15 @@ def matmul[
     comptime WNr = W * Nr
     comptime Stride = stride[elt](WNr)
 
-    var pc = C.ptr
-    var pa = A.ptr
+    var pc = C.unsafe_ptr()
+    var pa = A.unsafe_ptr()
     # TODO: nontemporal prefetches on the microkernel slices of `B`
     #       as the slice does not get reused at the L2 or L3 level.
     # TODO: prefetches on `A`, to hide latency, as we stream it through
     #       the L1, suffering L2->register latency for each load.
     # NOTE: Read comments within the loop from the inside out.
     for _ in range(M // Mc):
-        var pb = B.ptr
+        var pb = B.unsafe_ptr()
         var pak = pa
         for _ in range(N // Nc):
             var pck = pc
@@ -580,7 +580,7 @@ def vectorize_tile_tensor[
         expanded.shape,
         expanded.stride_a,
         expanded.stride_b,
-    ](a.ptr, b.ptr, f)
+    ](a.unsafe_ptr(), b.unsafe_ptr(), f)
 
 
 def copy_to[
@@ -734,8 +734,8 @@ def matmulb2b[
     comptime Stride = stride[elt](WNr)
     comptime Kc = Nc
 
-    var pa = A.ptr
-    var pd = D.ptr
+    var pa = A.unsafe_ptr()
+    var pd = D.unsafe_ptr()
     # Should we support heap-allocating and passing it in?
     var AB = unsafe_stack_allocation[Mc * Nc, elt, alignment=64]()
     # TODO: prefetches, as described in nest
@@ -743,8 +743,8 @@ def matmulb2b[
     #       I.e., read following a post-order depth first traversal of the
     #       loop tree.
     for _ in range(M // Mc):  # mc
-        var pb = B.ptr
-        var pc = C.ptr
+        var pb = B.unsafe_ptr()
+        var pc = C.unsafe_ptr()
         var pak = pa
         var pdk = pd
         for lc in range(L // Nc):  # lc, reduction for (AB)*C
@@ -1151,9 +1151,9 @@ def bench_b2b[
     comptime layout_A_size: Int = layout_A.size()
     comptime layout_B_size: Int = layout_B.size()
     comptime layout_C_size: Int = layout_C.size()
-    rand(Atile.ptr, layout_A_size)
-    rand(Btile.ptr, layout_B_size)
-    rand(Ctile.ptr, layout_C_size)
+    rand(Atile.unsafe_ptr(), layout_A_size)
+    rand(Btile.unsafe_ptr(), layout_B_size)
+    rand(Ctile.unsafe_ptr(), layout_C_size)
     copy_to(Ctileb2b, Ctile)
     copy_to(Arm64, Atile)
     copy_to(Brm64, Btile)

@@ -475,13 +475,13 @@ def load_AB_SFA[
             var sfa_smem_tile = sfa_smem_tiles[offset]
 
             var a_smem_slice = type_of(a_smem_tile)(
-                a_smem_tile.ptr.unsafe_offset(
+                a_smem_tile.unsafe_ptr().unsafe_offset(
                     peer_cta_coord[2] * a_tma_load_size
                 ),
                 a_smem_tile.layout,
             )
             var b_smem_slice = type_of(b_smem_tile)(
-                b_smem_tile.ptr.unsafe_offset(
+                b_smem_tile.unsafe_ptr().unsafe_offset(
                     peer_cta_coord[1] * b_tma_load_size
                 ),
                 b_smem_tile.layout,
@@ -688,7 +688,7 @@ def _prefetch_weight_tiles_sbn[
             comptime if not AB_swapped:
                 var b_smem_tile = b_smem_tiles[offset]
                 var b_smem_slice = type_of(b_smem_tile)(
-                    b_smem_tile.ptr.unsafe_offset(
+                    b_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[1] * b_tma_load_size
                     ),
                     b_smem_tile.layout,
@@ -706,7 +706,7 @@ def _prefetch_weight_tiles_sbn[
             else:
                 var a_smem_tile = a_smem_tiles[offset]
                 var a_smem_slice = type_of(a_smem_tile)(
-                    a_smem_tile.ptr.unsafe_offset(
+                    a_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[2] * a_tma_load_size
                     ),
                     a_smem_tile.layout,
@@ -814,7 +814,7 @@ def _complete_activation_tiles_sbn[
             comptime if not AB_swapped:
                 var a_smem_tile = a_smem_tiles[offset]
                 var a_smem_slice = type_of(a_smem_tile)(
-                    a_smem_tile.ptr.unsafe_offset(
+                    a_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[2] * a_tma_load_size
                     ),
                     a_smem_tile.layout,
@@ -844,7 +844,7 @@ def _complete_activation_tiles_sbn[
             else:
                 var b_smem_tile = b_smem_tiles[offset]
                 var b_smem_slice = type_of(b_smem_tile)(
-                    b_smem_tile.ptr.unsafe_offset(
+                    b_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[1] * b_tma_load_size
                     ),
                     b_smem_tile.layout,
@@ -2520,7 +2520,7 @@ def _create_tma_and_launch[
 
     # SFB global pointer and strides for cp.async path.
     # 5D layout: (batch, n_groups, k_tiles, SF_ATOM_M[0], SF_ATOM_M[1]*SF_ATOM_K)
-    var sfb_ptr = sfb_5d_tensor.ptr
+    var sfb_ptr = sfb_5d_tensor.unsafe_ptr()
     var _sfb_k_tiles = Int(sfb_5d_tensor.dim[2]())
     var _sfb_n_stride_val = Int(sfb_5d_tensor.dynamic_stride(1))
     var _sfb_batch_stride_val = Int(sfb_5d_tensor.dynamic_stride(0))

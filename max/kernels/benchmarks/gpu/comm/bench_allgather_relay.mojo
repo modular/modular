@@ -273,7 +273,7 @@ def main() raises:
         )
         var my_out_ptrs = Array[_, GROUP](
             fill_with=lambda (i: Int) -> OutPtrType: rebind[OutPtrType](
-                out_tile(rank, i, length).ptr
+                out_tile(rank, i, length).unsafe_ptr()
             )
         )
         var my_lengths = Array[_, GROUP](fill=Int32(length))
@@ -288,7 +288,7 @@ def main() raises:
         # layout.
         var peer_out_ptrs = Array[_, GROUP * GROUP](
             fill_with=lambda (i: Int) -> OutPtrType: rebind[OutPtrType](
-                out_tile(peer_base + i // GROUP, i % GROUP, length).ptr
+                out_tile(peer_base + i // GROUP, i % GROUP, length).unsafe_ptr()
             )
         )
 

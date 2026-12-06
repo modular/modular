@@ -1875,9 +1875,11 @@ struct TileWriter[
                             + p3_vec_chunkM_idx
                         ) * UInt32(p3_simd_size)
                         (
-                            p3_unswiz.ptr.unsafe_offset(
+                            p3_unswiz.unsafe_ptr()
+                            .unsafe_offset(
                                 p3_n_idx * UInt32(Self.stage_contiguous_size)
-                            ).unsafe_offset(p3_local_col)
+                            )
+                            .unsafe_offset(p3_local_col)
                         ).unsafe_store[alignment=p3_smem_alignment](p3_val_vec)
 
                     WarpGroupBarrier[Self.num_output_warps * WARP_SIZE].sync()
@@ -2038,7 +2040,7 @@ struct TileWriter[
                                     cp_async_bulk_global_shared_cta(
                                         p3_dst_ptr,
                                         (
-                                            p3_unswiz.ptr.unsafe_offset(
+                                            p3_unswiz.unsafe_ptr().unsafe_offset(
                                                 UInt32(p3_tid)
                                                 * UInt32(
                                                     Self.stage_contiguous_size

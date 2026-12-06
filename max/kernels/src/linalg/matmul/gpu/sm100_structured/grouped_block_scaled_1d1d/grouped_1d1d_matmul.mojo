@@ -558,7 +558,9 @@ def grouped_matmul_block_scaled[
             Int32(num_active_experts),
             UInt32(K),
             # AB_swapped: SFB data comes from a_scales.
-            rebind[ImmPointer[Scalar[sfa_dtype], ImmAnyOrigin]](a_scales.ptr),
+            rebind[ImmPointer[Scalar[sfa_dtype], ImmAnyOrigin]](
+                a_scales.unsafe_ptr()
+            ),
             Int32(Int(a_scales.dim[1]()) * _sfb_K_TILE_ELEMS),
             Int32(Int(a_scales.dim[1]())),
             swiglu_out,
@@ -634,7 +636,9 @@ def grouped_matmul_block_scaled[
             Int32(num_active_experts),
             UInt32(K),
             # Non-swapped: SFB data comes from _b_scales.
-            rebind[ImmPointer[Scalar[sfb_dtype], ImmAnyOrigin]](_b_scales.ptr),
+            rebind[ImmPointer[Scalar[sfb_dtype], ImmAnyOrigin]](
+                _b_scales.unsafe_ptr()
+            ),
             Int32(Int(_b_scales.dim[2]()) * _sfb_K_TILE_ELEMS),
             Int32(Int(_b_scales.dim[2]())),
             swiglu_out,

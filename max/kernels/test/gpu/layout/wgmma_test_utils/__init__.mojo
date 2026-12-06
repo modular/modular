@@ -46,7 +46,7 @@ def _lhs_descriptor[
         swizzle_mode=swizzle_mode,
     ]()
     return WGMMADescriptor.create[sbo_lbo[0], sbo_lbo[1], swizzle_mode](
-        tensor.ptr
+        tensor.unsafe_ptr()
     )
 
 
@@ -73,5 +73,5 @@ def _rhs_descriptor[
         dtype, CanonicalLayout, is_k_major=transposed, swizzle_mode=swizzle_mode
     ]()
     return WGMMADescriptor.create[sbo_lbo[0], sbo_lbo[1], swizzle_mode](
-        tensor.ptr
+        tensor.unsafe_ptr()
     )

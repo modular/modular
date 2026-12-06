@@ -1529,7 +1529,7 @@ struct BF16TokenFormat[
         # The field is raw-pointer addressed, so the owning handle stops here.
         self.output_tokens = {
             MutPointer[BFloat16, MutUntrackedOrigin](
-                unsafe_from_address=Int(output_tokens.ptr)
+                unsafe_from_address=Int(output_tokens.unsafe_ptr())
             ),
             output_tokens.layout,
         }
@@ -1711,13 +1711,13 @@ struct BlockwiseFP8TokenFormat[
     ):
         self.output_tokens = {
             MutPointer[Scalar[Self.fp8_dtype], MutUntrackedOrigin](
-                unsafe_from_address=Int(output_tokens.ptr)
+                unsafe_from_address=Int(output_tokens.unsafe_ptr())
             ),
             output_tokens.layout,
         }
         self.output_scales = {
             MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin](
-                unsafe_from_address=Int(output_scales.ptr)
+                unsafe_from_address=Int(output_scales.unsafe_ptr())
             ),
             output_scales.layout,
         }
@@ -2194,13 +2194,13 @@ struct NVBlockScaledTokenFormat[
         """
         self.output_tokens = {
             MutPointer[Scalar[Self.quant_dtype], MutUntrackedOrigin](
-                unsafe_from_address=Int(output_tokens.ptr)
+                unsafe_from_address=Int(output_tokens.unsafe_ptr())
             ),
             output_tokens.layout,
         }
         self.output_scales_offset = {
             MutPointer[UInt32, MutUntrackedOrigin](
-                unsafe_from_address=Int(output_scales_offset.ptr)
+                unsafe_from_address=Int(output_scales_offset.unsafe_ptr())
             ),
             output_scales_offset.layout,
         }
@@ -3192,13 +3192,13 @@ struct MXTokenFormat[
     ):
         self.output_tokens = {
             MutPointer[Scalar[Self.quant_dtype], MutUntrackedOrigin](
-                unsafe_from_address=Int(output_tokens.ptr)
+                unsafe_from_address=Int(output_tokens.unsafe_ptr())
             ),
             output_tokens.layout,
         }
         self.output_scales = {
             MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin](
-                unsafe_from_address=Int(output_scales.ptr)
+                unsafe_from_address=Int(output_scales.unsafe_ptr())
             ),
             output_scales.layout,
         }
@@ -5315,7 +5315,7 @@ struct EPDispatchKernel[
         # Some token format handlers may require padding the expert offsets to
         # satisfy the grouped matmul alignment requirement.
         comptime n_groups = Self.n_local_experts + shared_expert_offset
-        format_handler.pad_expert_offsets[n_groups](row_offsets.ptr)
+        format_handler.pad_expert_offsets[n_groups](row_offsets.unsafe_ptr())
 
         # Write out data needed for other SMs to copy the tokens to the output
         # tensor.

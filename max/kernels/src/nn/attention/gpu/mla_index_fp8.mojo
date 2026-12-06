@@ -1609,16 +1609,16 @@ def _mxfp4_index_k_cache[
     )
     # The cache stores its 1D and 2D tensors on the default engine.
     var lengths = TileTensor(
-        cache_lengths.ptr.unsafe_address_space_cast[
-            .generic
-        ]().as_unsafe_any_origin(),
+        cache_lengths.unsafe_ptr()
+        .unsafe_address_space_cast[.generic]()
+        .as_unsafe_any_origin(),
         InternalLayout(Coord(Int64(cache_lengths.dim[0]())), Coord(Idx[1])),
     )
     var lut_cols = Int64(lookup_table.dim[1]())
     var lut = TileTensor(
-        lookup_table.ptr.unsafe_address_space_cast[
-            .generic
-        ]().as_unsafe_any_origin(),
+        lookup_table.unsafe_ptr()
+        .unsafe_address_space_cast[.generic]()
+        .as_unsafe_any_origin(),
         InternalLayout(
             Coord(Int64(lookup_table.dim[0]()), lut_cols),
             Coord(lut_cols, Idx[1]),
@@ -1672,7 +1672,8 @@ def mxfp4_index_k_cache[
         cache_lengths.is_row_major and lookup_table.is_row_major
     ), "cache lengths and the lookup table must be row-major"
     return _mxfp4_index_k_cache[page_size](
-        cache.ptr.unsafe_mut_cast[True]()
+        cache.unsafe_ptr()
+        .unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
         .unsafe_address_space_cast[.generic](),
         Int64(cache.dim[0]()),

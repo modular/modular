@@ -171,7 +171,10 @@ def to_numpy[
 
     if _is_row_major_contiguous(tensor):
         return copy_to_numpy_tensor(
-            Span[Scalar[dtype], origin](unsafe_ptr=tensor.ptr, length=n), shape
+            Span[Scalar[dtype], origin](
+                unsafe_ptr=tensor.unsafe_ptr(), length=n
+            ),
+            shape,
         )
 
     # Gather into a contiguous buffer in C order, following the strides, then

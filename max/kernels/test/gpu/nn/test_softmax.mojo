@@ -688,7 +688,13 @@ def _online_softmax_scratch_kernel[
             use_exp2=True,
             frag_rows=frag_rows,
             frag_cols=frag_cols,
-        ](accum_fragment, scores_fragment, scratch, rowmax.ptr, rowsum.ptr)
+        ](
+            accum_fragment,
+            scores_fragment,
+            scratch,
+            rowmax.unsafe_ptr(),
+            rowsum.unsafe_ptr(),
+        )
     comptime for row in range(frag_rows):
         output[thread_idx.x, 4 * row] = rowmax[0, row]
         output[thread_idx.x, 4 * row + 1] = rowsum[0, row]

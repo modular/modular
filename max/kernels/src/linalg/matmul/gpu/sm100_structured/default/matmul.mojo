@@ -383,11 +383,11 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
     var epi_load_tma_cols: Int
     comptime if config.use_tma_epilogue_load and not epilogue_is_1d:
         var epi_tt = epilogue_tensor.value()
-        epi_load_tma_ptr = rebind[MutPtr](epi_tt.ptr)
+        epi_load_tma_ptr = rebind[MutPtr](epi_tt.unsafe_ptr())
         epi_load_tma_rows = Int(epi_tt.dim(0))
         epi_load_tma_cols = Int(epi_tt.dim(1))
     else:
-        epi_load_tma_ptr = rebind[MutPtr](c_device.ptr)
+        epi_load_tma_ptr = rebind[MutPtr](c_device.unsafe_ptr())
         epi_load_tma_rows = epi_load_tma_tile_rows
         epi_load_tma_cols = epi_load_tma_tile_cols
 
@@ -407,9 +407,9 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
     comptime ImmutPtr = ImmPointer[Scalar[c_type], ImmUntrackedOrigin]
     var bias_1d_ptr: ImmutPtr
     comptime if epilogue_is_1d:
-        bias_1d_ptr = rebind[ImmutPtr](epilogue_tensor.value().ptr)
+        bias_1d_ptr = rebind[ImmutPtr](epilogue_tensor.value().unsafe_ptr())
     else:
-        bias_1d_ptr = rebind[ImmutPtr](c_device.ptr)
+        bias_1d_ptr = rebind[ImmutPtr](c_device.unsafe_ptr())
     var bias_1d_tile = KernelType.Bias1DTile(
         bias_1d_ptr,
         KernelType.Bias1DTileLayout,
@@ -1459,7 +1459,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_split_k[
         a_tma_op,
         b_tma_op,
         c_tma_op,
-        rebind[MutPointer[Scalar[c_type], MutAnyOrigin]](c_device.ptr),
+        rebind[MutPointer[Scalar[c_type], MutAnyOrigin]](c_device.unsafe_ptr()),
         UInt32(c_row_stride),
         Int32(counter_slot),
         reduction_tensor,

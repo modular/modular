@@ -578,7 +578,8 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             v_gmem_tile,
             w_id,
             l_id,
-            scalar_offset=Int(v_gmem_tile.ptr) - v_loader.bc.get_base_ptr(),
+            scalar_offset=Int(v_gmem_tile.unsafe_ptr())
+            - v_loader.bc.get_base_ptr(),
         )
 
     # ---- Q load + scale (d_qk wide) -----------------------------------
@@ -819,7 +820,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             Self._ATT_BF16_FULL_LAYOUT_T,
             MutUntrackedOrigin,
         ](
-            att_block.ptr.unsafe_bitcast[Scalar[Self.config.dtype]](),
+            att_block.unsafe_ptr().unsafe_bitcast[Scalar[Self.config.dtype]](),
             Self._MmaOp.ATT_BF16_FULL_LAYOUT,
         )
         Self._att_bf16_full(p_view, att_block)
@@ -853,7 +854,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             comptime k_in_base = k_local % 16
             comptime d_within_4 = (k_in_base // 4) * 8 + (k_in_base % 4)
             var output_col = i * 32 + d_within_4 + d_extra
-            var v_fp32 = Float32(o_reg_t.ptr[k_local])
+            var v_fp32 = Float32(o_reg_t.unsafe_ptr()[k_local])
             if q_in_bounds:
                 comptime if output_dtype == .float32:
                     epilogue_writer.store(
@@ -974,7 +975,8 @@ struct _MlaKDmaPair[
         # (the comptime branch picks the per-call recompute), so DCE
         # eliminates the store.
         self.src_base_offset = (
-            Int(self.k_full_gmem_tile.ptr) - self.k_loader.bc.get_base_ptr()
+            Int(self.k_full_gmem_tile.unsafe_ptr())
+            - self.k_loader.bc.get_base_ptr()
         )
 
     @inline(.always)
@@ -1035,7 +1037,10 @@ struct _MlaKDmaPair[
                 ](row_strip, 0),
                 k_nope_src,
                 scalar_offset=self.src_base_offset
-                + (Int(k_nope_src.ptr) - Int(self.k_full_gmem_tile.ptr)),
+                + (
+                    Int(k_nope_src.unsafe_ptr())
+                    - Int(self.k_full_gmem_tile.unsafe_ptr())
+                ),
             )
         else:
             self.k_loader.load(
@@ -1043,7 +1048,7 @@ struct _MlaKDmaPair[
                     _rows_per_warp, _K_SUB_COLS
                 ](row_strip, 0),
                 k_nope_src,
-                scalar_offset=Int(k_nope_src.ptr)
+                scalar_offset=Int(k_nope_src.unsafe_ptr())
                 - self.k_loader.bc.get_base_ptr(),
             )
 
@@ -1116,7 +1121,10 @@ struct _MlaKDmaPair[
                 ).tile[_rows_per_warp, _K_SUB_COLS](row_strip, 0),
                 k_rope_src,
                 scalar_offset=self.src_base_offset
-                + (Int(k_rope_src.ptr) - Int(self.k_full_gmem_tile.ptr)),
+                + (
+                    Int(k_rope_src.unsafe_ptr())
+                    - Int(self.k_full_gmem_tile.unsafe_ptr())
+                ),
             )
         else:
             self.k_loader.load(
@@ -1124,7 +1132,7 @@ struct _MlaKDmaPair[
                     dst_subblock_id, 0
                 ).tile[_rows_per_warp, _K_SUB_COLS](row_strip, 0),
                 k_rope_src,
-                scalar_offset=Int(k_rope_src.ptr)
+                scalar_offset=Int(k_rope_src.unsafe_ptr())
                 - self.k_loader.bc.get_base_ptr(),
             )
 

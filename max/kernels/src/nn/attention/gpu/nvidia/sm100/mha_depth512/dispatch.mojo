@@ -391,7 +391,7 @@ def mha_sm100_depth512_dispatch[
             # --- kv_input_row_offsets dispatch ---
             if case .some(kv_input_row_offsets) = kv_input_row_offsets:
                 with_kv_offsets[NonNullPointer[.uint32]](
-                    {kv_input_row_offsets.ptr}
+                    {kv_input_row_offsets.unsafe_ptr()}
                 )
             else:
                 with_kv_offsets[NullPointer[.uint32]]({})
@@ -401,7 +401,7 @@ def mha_sm100_depth512_dispatch[
             with_sink[NonNullPointer[KVType.dtype]](
                 {
                     rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
-                        sink_weights.value().ptr
+                        sink_weights.value().unsafe_ptr()
                     )
                 }
             )
@@ -522,7 +522,7 @@ def mha_sm100_depth512_dispatch[
             # --- kv_input_row_offsets dispatch ---
             if case .some(kv_input_row_offsets) = kv_input_row_offsets:
                 with_kv_offsets_q[NonNullPointer[.uint32]](
-                    {kv_input_row_offsets.ptr}
+                    {kv_input_row_offsets.unsafe_ptr()}
                 )
             else:
                 with_kv_offsets_q[NullPointer[.uint32]]({})
@@ -532,7 +532,7 @@ def mha_sm100_depth512_dispatch[
             with_sink_q[NonNullPointer[KVType.dtype]](
                 {
                     rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
-                        sink_weights.value().ptr
+                        sink_weights.value().unsafe_ptr()
                     )
                 }
             )

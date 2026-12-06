@@ -1294,8 +1294,8 @@ def scatter_nd_generator[
 
         comptime if context.target.is_cpu():
             unsafe_memcpy(
-                dest=output_flat.ptr,
-                src=data_flat.ptr,
+                dest=output_flat.unsafe_ptr(),
+                src=data_flat.unsafe_ptr(),
                 count=output_flat.num_elements(),
             )
 
@@ -1304,7 +1304,7 @@ def scatter_nd_generator[
             return
 
         var updates_flat = TileTensor(
-            updates.ptr, row_major(updates.num_elements())
+            updates.unsafe_ptr(), row_major(updates.num_elements())
         )
 
         var data_shape = DynamicCoord[.int64, data.rank]()
@@ -1412,7 +1412,9 @@ def scatter_nd_generator[
             comptime if case .some(atomic_update) = atomic_update_fn:
                 for i in range(count_copy):
                     atomic_update(
-                        output_flat.ptr.unsafe_offset(output_offset + i),
+                        output_flat.unsafe_ptr().unsafe_offset(
+                            output_offset + i
+                        ),
                         updates_flat.load((updates_offset + i,)),
                     )
 
@@ -1508,7 +1510,7 @@ def scatter_nd_generator[
             comptime if case .some(atomic_update) = atomic_update_fn:
                 comptime for lane in range(simd_width):
                     atomic_update(
-                        output_flat.ptr.unsafe_offset(
+                        output_flat.unsafe_ptr().unsafe_offset(
                             output_base + elem + lane
                         ),
                         update_vec[lane],
@@ -1551,8 +1553,8 @@ def scatter_nd_generator[
 
             var vector_safe = (
                 slice_elems % pack == 0
-                and Int(output.ptr) % vector_alignment == 0
-                and Int(updates.ptr) % vector_alignment == 0
+                and Int(output.unsafe_ptr()) % vector_alignment == 0
+                and Int(updates.unsafe_ptr()) % vector_alignment == 0
             )
             for dim in range(last_shape_of_indices):
                 vector_safe = vector_safe and (
@@ -1824,11 +1826,15 @@ def scatter_elements[
     var axis = _axis if _axis >= 0 else _axis + rank
 
     comptime if ctx.target.is_gpu():
-        ctx.enqueue_copy(output.ptr, input.as_imm().ptr, output.num_elements())
+        ctx.enqueue_copy(
+            output.unsafe_ptr(),
+            input.as_imm().unsafe_ptr(),
+            output.num_elements(),
+        )
     else:
         unsafe_parallel_memcpy(
-            dest=output.ptr,
-            src=input.as_imm().ptr,
+            dest=output.unsafe_ptr(),
+            src=input.as_imm().unsafe_ptr(),
             count=output.num_elements(),
         )
 
@@ -1860,7 +1866,9 @@ def scatter_elements[
                 output_offset += Int(output.dynamic_stride(i)) * _coord_get(
                     output_coords, i
                 )
-            atomic_update(output.ptr.unsafe_offset(output_offset), update_val)
+            atomic_update(
+                output.unsafe_ptr().unsafe_offset(output_offset), update_val
+            )
         else:
             output.store[width=1](output_coords, update_val)
 

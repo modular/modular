@@ -225,7 +225,7 @@ def _reshape_tile_tensor_with_batch_to_3d(
                 )
 
     return type_of(result)(
-        tensor.ptr,
+        tensor.unsafe_ptr(),
         Layout[out_shape_types, out_stride_types](
             Coord[*out_shape_types](shape^), Coord[*out_stride_types](strides^)
         ),

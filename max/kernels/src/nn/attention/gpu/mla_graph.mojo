@@ -610,7 +610,7 @@ struct SM100MLAGraph(MLAGraphKernels):
                 attn_sink_opt,
                 scale,
                 Optional[ImmPointer[UInt32, ImmAnyOrigin]](
-                    input_row_offsets.ptr.as_unsafe_any_origin()
+                    input_row_offsets.unsafe_ptr().as_unsafe_any_origin()
                 ),
                 Int(input_row_offsets.dim(0)) - 1,
                 ctx,
@@ -1822,7 +1822,7 @@ def mla_prefill_branch_fp8[
 
     # In-place update of the rope part of the `q` tensor
     var q_rope_mut = TileTensor(
-        q_rope.ptr.unsafe_mut_cast[True](),
+        q_rope.unsafe_ptr().unsafe_mut_cast[True](),
         q_rope.layout,
     )
 
@@ -2549,7 +2549,7 @@ def _amd_sparse_mla_bf16_rows[
     for token0 in range(0, seq_len, max_launch_tokens):
         var tokens = min(max_launch_tokens, seq_len - token0)
         var q_rows = TileTensor(
-            q.ptr.unsafe_offset(token0 * q_row_stride),
+            q.unsafe_ptr().unsafe_offset(token0 * q_row_stride),
             Layout(
                 (tokens, Idx[1], Idx[num_heads], Idx[k_cache_dim]),
                 (
@@ -2561,7 +2561,7 @@ def _amd_sparse_mla_bf16_rows[
             ),
         )
         var output_rows = TileTensor(
-            output.ptr.unsafe_offset(token0 * output_row_stride),
+            output.unsafe_ptr().unsafe_offset(token0 * output_row_stride),
             Layout(
                 (tokens, Idx[1], Idx[num_heads], Idx[kv_latent_dim]),
                 (
@@ -4655,7 +4655,7 @@ def mla_prefill_branch_bf16[
 
     # In-place update of the rope part of the `q` tensor
     var q_rope_mut = TileTensor(
-        q_rope.ptr.unsafe_mut_cast[True](),
+        q_rope.unsafe_ptr().unsafe_mut_cast[True](),
         q_rope.layout,
     )
 
@@ -5393,7 +5393,7 @@ def mla_decode_branch_bf16[
     )
     var raw_output_ptr = raw_output_buf.unsafe_ptr()
     comptime if latent_output:
-        raw_output_ptr = rebind[type_of(raw_output_ptr)](output.ptr)
+        raw_output_ptr = rebind[type_of(raw_output_ptr)](output.unsafe_ptr())
     var raw_output = TileTensor(
         raw_output_ptr,
         row_major(seq_len, Idx[num_heads], Idx[kv_latent_dim]),
@@ -5444,7 +5444,11 @@ def mla_decode_branch_bf16[
             comptime if not sparse_fp8_cache:
                 q_attn_ptr = rebind[
                     MutPointer[Scalar[q_attn_dtype], MutAnyOrigin]
-                ](mla_decode_input.ptr.unsafe_origin_cast[MutAnyOrigin]())
+                ](
+                    mla_decode_input.unsafe_ptr().unsafe_origin_cast[
+                        MutAnyOrigin
+                    ]()
+                )
             var q_attn_tt = TileTensor(
                 q_attn_ptr,
                 row_major(seq_len, Idx[num_heads], Idx[k_cache_dim]),
@@ -5776,7 +5780,7 @@ def _mla_split_token_rows(
     comptime depth = t.static_shape[2]
     comptime row_width = num_heads * depth
     return {
-        ptr = t.ptr.unsafe_offset(first_token * row_width),
+        ptr = t.unsafe_ptr().unsafe_offset(first_token * row_width),
         layout = row_major(tokens, Idx[num_heads], Idx[depth]),
     }
 
@@ -5789,7 +5793,7 @@ def _mla_split_scalar_args(
     """Returns a width-3 view of the dispatch values starting at
     `element_offset`."""
     return {
-        ptr = scalar_args_buf.ptr.unsafe_offset(element_offset),
+        ptr = scalar_args_buf.unsafe_ptr().unsafe_offset(element_offset),
         layout = row_major((Idx[3],)),
     }
 
@@ -5823,17 +5827,19 @@ def _mla_split_dispatch_args(
     if view.is_decode():
         var decode_args = _mla_split_scalar_args(scalar_args_buf, 3)
         return (
-            decode_args.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-                MutAnyOrigin
-            ](),
+            decode_args.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutAnyOrigin](),
             None,
         )
     var triple = ctx.enqueue_create_buffer[.int64](3)
     var triple_ptr = triple.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
     var batch_args = _mla_split_scalar_args(scalar_args_buf, 0)
-    var batch_args_ptr = batch_args.ptr.unsafe_mut_cast[
-        True
-    ]().unsafe_origin_cast[MutAnyOrigin]()
+    var batch_args_ptr = (
+        batch_args.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
     ctx.enqueue_function[_mla_split_dispatch_triple_kernel](
         triple_ptr,
         batch_args_ptr,
@@ -5897,9 +5903,11 @@ def _mla_split_row_offsets(
 ]:
     """Returns the view's row-offset pointer, rebased, and the buffer to keep
     alive; the buffer is None when the view starts at row 0."""
-    var row_offsets = input_row_offsets.ptr.unsafe_mut_cast[
-        True
-    ]().unsafe_origin_cast[MutAnyOrigin]()
+    var row_offsets = (
+        input_row_offsets.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
     var rebased: Optional[DeviceBuffer[.uint32]] = None
     if view.first_row != 0:
         var rebased_buf = rebase_row_offsets[with_cache_offsets=False](
@@ -6029,9 +6037,9 @@ def _mla_split_topk_lengths[
                 rebind[MutPointer[Int32, MutAnyOrigin]](
                     as_optional_reg(topk_lengths).value()
                 ),
-                input_row_offsets.ptr.unsafe_mut_cast[
-                    True
-                ]().unsafe_origin_cast[MutAnyOrigin](),
+                input_row_offsets.unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutAnyOrigin](),
                 Int32(first_row),
                 Int32(rows),
                 execution_config=GridBlockLaunchConfig(
@@ -6147,10 +6155,12 @@ def _mla_split_view[
     # The whole-batch plan describes rows this view does not hold, so a view
     # that takes the prefill branch plans its own rows.
     var plan: Optional[_MLASplitPrefillPlan] = None
-    var plan_row_offsets = buffer_row_offsets.ptr.unsafe_mut_cast[
-        True
-    ]().unsafe_origin_cast[MutAnyOrigin]()
-    var plan_cache_offsets = cache_offsets.ptr.unsafe_origin_cast[
+    var plan_row_offsets = (
+        buffer_row_offsets.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
+    var plan_cache_offsets = cache_offsets.unsafe_ptr().unsafe_origin_cast[
         ImmAnyOrigin
     ]()
     var plan_rows = batch + 1

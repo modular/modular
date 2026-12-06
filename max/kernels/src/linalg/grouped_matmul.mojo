@@ -354,9 +354,11 @@ def grouped_matmul_amd_kernel_launcher[
     # (Kimi K3 gate/up at 8 devices), and the wrapped pointer reads out of
     # bounds without erroring. A and C scale with token rows and fit today,
     # but a large `max_batch_input_tokens` would wrap them too.
-    var a_ptr = a_tensor.ptr.unsafe_offset(Int(a_start_row) * Int(K))
-    var b_ptr = b_tensor.ptr.unsafe_offset(Int(expert_id) * Int(N) * Int(K))
-    var c_ptr = c_tensor.ptr.unsafe_offset(Int(a_start_row) * Int(N))
+    var a_ptr = a_tensor.unsafe_ptr().unsafe_offset(Int(a_start_row) * Int(K))
+    var b_ptr = b_tensor.unsafe_ptr().unsafe_offset(
+        Int(expert_id) * Int(N) * Int(K)
+    )
+    var c_ptr = c_tensor.unsafe_ptr().unsafe_offset(Int(a_start_row) * Int(N))
 
     comptime has_any_epilogue = has_epilogue_fn or has_compute_fn
 
@@ -910,7 +912,7 @@ def grouped_matmul[
             var host_buf = ctx.enqueue_create_host_buffer[.uint32](2)
             var dev_buf = DeviceBuffer[.uint32](
                 ctx,
-                expert_usage_stats.ptr.as_unsafe_any_origin(),
+                expert_usage_stats.unsafe_ptr().as_unsafe_any_origin(),
                 2,
                 owning=False,
             )
@@ -1770,7 +1772,7 @@ def grouped_matmul_rowwise_dynamic_scaled_fp8[
         var usage_stats_buf = ctx.enqueue_create_buffer[.uint32](2)
         var usage_stats = TileTensor(usage_stats_buf, row_major(2))
         ctx.enqueue_function[_stage_usage_stats_kernel[pdl_level]](
-            usage_stats.ptr.as_unsafe_any_origin(),
+            usage_stats.unsafe_ptr().as_unsafe_any_origin(),
             UInt32(max_num_tokens_per_expert),
             UInt32(num_active_experts),
             grid_dim=1,
@@ -1970,7 +1972,9 @@ def grouped_matmul_vendor[
 
             # Handle experts with expert_id = -1 by writing zeros
             if expert_id < 0:
-                var c_ptr = c.ptr.unsafe_offset(Int(token_start) * Int(c_N))
+                var c_ptr = c.unsafe_ptr().unsafe_offset(
+                    Int(token_start) * Int(c_N)
+                )
                 var buff = DeviceBuffer(
                     ctx, c_ptr, num_tokens * c_N, owning=False
                 )

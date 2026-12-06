@@ -1350,7 +1350,7 @@ struct TileTensor[
                 non_temporal=non_temporal,
             ](self._storage, _index(offset))
         else:
-            return self.ptr.unsafe_load[
+            return self.unsafe_ptr().unsafe_load[
                 width=width,
                 alignment=alignment,
                 invariant=invariant,
@@ -1372,7 +1372,7 @@ struct TileTensor[
                 alignment=alignment, non_temporal=non_temporal
             ](self._unsafe_storage_cast[to_mut=True](), _index(offset), value)
         else:
-            self.ptr.unsafe_mut_cast[True]().unsafe_store[
+            self.unsafe_ptr().unsafe_mut_cast[True]().unsafe_store[
                 alignment=alignment, non_temporal=non_temporal
             ](offset, value)
 
@@ -2481,13 +2481,16 @@ struct TileTensor[
         # cleanly; without it the inferred dtype is a comptime expression that
         # fails to unify across the two pointer arguments.
         var dst_ptr = (
-            self.ptr.unsafe_address_space_cast[.shared]()
+            self.unsafe_ptr()
+            .unsafe_address_space_cast[.shared]()
             .unsafe_mut_cast[True]()
             .unsafe_bitcast[Scalar[Self.dtype]]()
         )
-        var src_ptr = src.ptr.unsafe_address_space_cast[
-            .global
-        ]().unsafe_bitcast[Scalar[Self.dtype]]()
+        var src_ptr = (
+            src.unsafe_ptr()
+            .unsafe_address_space_cast[.global]()
+            .unsafe_bitcast[Scalar[Self.dtype]]()
+        )
 
         comptime for i in range(num_vecs):
             var src_idx = src.layout[linear_idx_type=src.linear_idx_type](
@@ -4032,7 +4035,7 @@ struct TileTensor[
         ), "DeviceBuffer is only used on GENERIC address space"
         return DeviceBuffer[Self.dtype](
             ctx,
-            self.ptr,
+            self.unsafe_ptr(),
             self.num_elements(),
             owning=False,
         )
@@ -5341,7 +5344,7 @@ def _vectorize[
                 address_space=data_layout_tensor.address_space,
                 origin=data_layout_tensor.origin,
             ]
-        ](data_layout_tensor.ptr),
+        ](data_layout_tensor.unsafe_ptr()),
         new_layout,
     }
 

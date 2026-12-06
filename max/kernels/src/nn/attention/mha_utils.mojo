@@ -614,7 +614,9 @@ def _copy_frag_to_smem_nvidia[
                 comptime align = align_of[
                     SIMD[p_smem_iter.dtype, frag_simd_width]
                 ]()
-                tile_BMxBK.ptr.unsafe_store[alignment=align](offset_BMxBK, vec)
+                tile_BMxBK.unsafe_ptr().unsafe_store[alignment=align](
+                    offset_BMxBK, vec
+                )
 
 
 @inline(.always)
@@ -695,7 +697,7 @@ def _copy_frag_to_smem_amd[
                 var tile_BMxBK = p_smem_iter.next_unsafe(
                     Int((offset_BMxBN % OffsetType(BN)) // OffsetType(BK))
                 )[]
-                tile_BMxBK.ptr.unsafe_store(offset_BMxBK, vec)
+                tile_BMxBK.unsafe_ptr().unsafe_store(offset_BMxBK, vec)
 
 
 @inline(.always)
@@ -1049,7 +1051,7 @@ struct NonNullPointer[dtype_: DType, address_space_: AddressSpace = .generic](
         out self,
         tensor: TileTensor[Self.dtype, address_space=Self.address_space, ...],
     ):
-        self.ptr = tensor.ptr.as_imm().as_unsafe_any_origin()
+        self.ptr = tensor.unsafe_ptr().as_imm().as_unsafe_any_origin()
 
     @inline(.always)
     def value(self) -> Self.PtrType:

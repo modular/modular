@@ -194,18 +194,18 @@ def rope_ragged[
     # start_pos' (uint32) storage so the captured value has the same type in
     # both branches.
     var has_position_ids: Bool = Bool(position_ids)
-    comptime PtrType = type_of(position_ids.value().ptr.as_imm())
+    comptime PtrType = type_of(position_ids.value().unsafe_ptr().as_imm())
     var pos_ids_ptr: PtrType
     var pos_ids_stride: Int
     if case .some(pos_ids) = position_ids:
-        pos_ids_ptr = rebind[PtrType](pos_ids.ptr.as_imm())
+        pos_ids_ptr = rebind[PtrType](pos_ids.unsafe_ptr().as_imm())
         # Row stride from the layout, not `dim[1]()`: the kernel steps whole
         # position_ids rows (`section_idx * pos_ids_stride`), so use the actual
         # dim-0 stride rather than assuming a row-major-contiguous layout where
         # it happens to equal `dim[1]`.
         pos_ids_stride = Int(pos_ids.dynamic_stride(0))
     else:
-        pos_ids_ptr = rebind[PtrType](start_pos.ptr.as_imm())
+        pos_ids_ptr = rebind[PtrType](start_pos.unsafe_ptr().as_imm())
         pos_ids_stride = 0
 
     comptime target_simd_width = simd_width_of[dtype, target=context.target]()
@@ -216,10 +216,12 @@ def rope_ragged[
     # vector. Views into a larger buffer need not.
     var aligned_loads = (
         head_size % kernel_simd_width == 0
-        and Int(x.ptr) % align_of[SIMD[dtype, kernel_simd_width]]() == 0
+        and Int(x.unsafe_ptr()) % align_of[SIMD[dtype, kernel_simd_width]]()
+        == 0
         and Int(x.dynamic_stride(0)) % kernel_simd_width == 0
         and Int(x.dynamic_stride(1)) % kernel_simd_width == 0
-        and Int(freqs_cis.ptr) % align_of[SIMD[freq_dtype, kernel_simd_width]]()
+        and Int(freqs_cis.unsafe_ptr())
+        % align_of[SIMD[freq_dtype, kernel_simd_width]]()
         == 0
         and Int(freqs_cis.dynamic_stride(0)) % kernel_simd_width == 0
     )

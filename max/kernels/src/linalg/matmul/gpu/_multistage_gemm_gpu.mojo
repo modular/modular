@@ -659,7 +659,7 @@ def multistage_mma[
                                 b_next_smem_tile.origin,
                                 address_space=.shared,
                             ](
-                                ptr=b_next_smem_tile.ptr,
+                                ptr=b_next_smem_tile.unsafe_ptr(),
                                 layout=_static_tile_layout[
                                     b_next_smem_layout
                                 ](),
@@ -1363,7 +1363,8 @@ def _multistage_gemm_kernel_impl[
                 1, simd_size
             ]().distribute[warp_layout](Int(ln_id))
             var c_smem_frag_offset = (
-                Int(c_smem_frag.ptr) - Int(accum_smem_warp_tile.ptr)
+                Int(c_smem_frag.unsafe_ptr())
+                - Int(accum_smem_warp_tile.unsafe_ptr())
             ) // size_of[c_type]()
             var thread_row = warp_row + Int(ln_id) // thread_cols
             var thread_col = warp_col + (Int(ln_id) % thread_cols) * simd_size

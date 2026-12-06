@@ -305,7 +305,7 @@ def test_sigmoid_gemv_group_limited_router[
         TileTensor(bias_dev, row_major[n_experts]()).as_imm(),
         routed_scaling_factor,
         ctx,
-        packed_t.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+        packed_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
     )
     ctx.enqueue_copy(indices_host, indices_dev)
     ctx.enqueue_copy(weights_host, weights_dev)

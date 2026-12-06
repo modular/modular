@@ -92,7 +92,10 @@ def mla_sparse_attention[
         Engine=DefaultEngine[element_width=1],
     ](None, row_major[3]())
     var lengths = NonNullPointer[DType.int32](
-        topk_lengths.ptr.unsafe_bitcast[Int32]().as_imm().as_unsafe_any_origin()
+        topk_lengths.unsafe_ptr()
+        .unsafe_bitcast[Int32]()
+        .as_imm()
+        .as_unsafe_any_origin()
     )
 
     @inline(.always)

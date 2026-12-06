@@ -598,15 +598,15 @@ def paged_sparse_kv_index_remap[
         page_size
     ](
         physical_out,
-        sparse_indices.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ](),
-        input_row_offsets.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ](),
-        kv_lookup_table.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ](),
+        sparse_indices.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
+        input_row_offsets.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
+        kv_lookup_table.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
         sparse_indices.num_elements(),
         Int(kv_lookup_table.dim[1]()),
         Int(kv_lookup_table.dim[0]()),

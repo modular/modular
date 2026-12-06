@@ -107,7 +107,9 @@ def broadcast_multimem_kernel[
             comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
             # Get multicast output pointer and input pointer
-            var out_ptr = output.ptr.unsafe_address_space_cast[.global]()
+            var out_ptr = output.unsafe_ptr().unsafe_address_space_cast[
+                .global
+            ]()
             var in_tensor = input.address_space_cast[
                 _target_address_space
             ]().reshape(row_major(num_elements))
@@ -436,7 +438,7 @@ def broadcast_pull_2stage_kernel[
 
         # Root: copy all elements from input to result (after Stage 2)
         # Skip if in-place (input and result point to same memory)
-        var is_inplace = in_tile.ptr == result_tt.ptr
+        var is_inplace = in_tile.unsafe_ptr() == result_tt.unsafe_ptr()
         if is_root and not is_inplace:
             var num_simd_vectors = _num_elements // simd_width
             for idx in range(global_tid, num_simd_vectors, stride):

@@ -746,7 +746,7 @@ def _mut_pointer_tile(
     with another storage policy aborts here at run time.
     """
     return TileTensor[tile.dtype, tile.LayoutType, MutUntrackedOrigin](
-        ptr=tile.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+        ptr=tile.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
         layout=tile.layout,
     )
 
@@ -764,10 +764,14 @@ def _expert_load_tally(
     comptime assert type_of(layer_idx).rank == 1
     return ExpertLoadTally(
         MutPointer[UInt64, MutUntrackedOrigin](
-            unsafe_from_address=Int(expert_load.to_tile_tensor[.uint64]().ptr)
+            unsafe_from_address=Int(
+                expert_load.to_tile_tensor[.uint64]().unsafe_ptr()
+            )
         ),
         ImmPointer[Int32, ImmUntrackedOrigin](
-            unsafe_from_address=Int(layer_idx.to_tile_tensor[.int32]().ptr)
+            unsafe_from_address=Int(
+                layer_idx.to_tile_tensor[.int32]().unsafe_ptr()
+            )
         ),
     )
 
@@ -2487,7 +2491,7 @@ struct Struct_ep_dispatch_block_scaled_nv_dyn_global_scales:
             # non-pointer storage policy aborts here at run time.
             output_rowwise_scales.to_tile_tensor[.bfloat16]()
             .as_unsafe_any_origin()
-            .ptr,
+            .unsafe_ptr(),
         )
 
         ep_fused_dispatch_kernel_api[
@@ -3266,7 +3270,7 @@ struct DistributedEPDispatchBlockScaledNVDynGlobalScales:
                 output_rowwise_scales[index]
                 .to_tile_tensor[.bfloat16]()
                 .as_unsafe_any_origin()
-                .ptr,
+                .unsafe_ptr(),
             )
 
             ep_fused_dispatch_kernel_api[
@@ -4800,7 +4804,7 @@ struct Struct_ep_combine_skip_a2a:
             context,
             output_fn,
             router_weights_fn,
-            topk_ids.to_tile_tensor[.int32]().as_imm().ptr,
+            topk_ids.to_tile_tensor[.int32]().as_imm().unsafe_ptr(),
         )
 
 

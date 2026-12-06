@@ -1375,7 +1375,7 @@ struct Struct_moe_sort_gather_quantize_dynamic_block_scaled:
             MutPointer[Scalar[.bfloat16], MutAnyOrigin]
         ] = None
         comptime if CAST_COLS > 0:
-            window_p = window_tt.as_unsafe_any_origin().ptr
+            window_p = window_tt.as_unsafe_any_origin().unsafe_ptr()
         var topk_ids_tt = topk_ids.to_tile_tensor[.int32]()
         var num_slots = Int(topk_ids_tt.dim(0))
         # The fused and source-scatter kernels are instantiated behind
@@ -2871,7 +2871,7 @@ struct QuantizeDynamicScaledFloat8RowBounded:
         # `row_offsets` is the grouped-matmul prefix sum, so its last entry is
         # the total row count across all groups.
         var offsets = row_offsets.to_tile_tensor[.uint32]().as_imm()
-        var row_limit = offsets.ptr.unsafe_offset(
+        var row_limit = offsets.unsafe_ptr().unsafe_offset(
             Int(row_offsets.shape()[0].value()) - 1
         )
 

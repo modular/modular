@@ -524,7 +524,8 @@ def run_case[
                 d_indices=ref_indices_ptr,
                 indices_stride=topk,
                 topk_lengths=NonNullPointer[DType.int32](
-                    topk_lengths_tt.ptr.unsafe_bitcast[Int32]()
+                    topk_lengths_tt.unsafe_ptr()
+                    .unsafe_bitcast[Int32]()
                     .as_imm()
                     .as_unsafe_any_origin()
                 ),
