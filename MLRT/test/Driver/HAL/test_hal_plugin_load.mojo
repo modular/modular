@@ -147,20 +147,24 @@ def test_absent_optional_group_loads_as_none() raises:
         lib.borrow(), _mock_path()
     )
     assert_false(Bool(group))
+    _ = lib^
 
 
 def test_complete_optional_group_loads() raises:
     var lib = OwnedDLHandle(_mock_path())
     var group = load_optional[RawPluginPeerAccess](lib.borrow(), _mock_path())
     assert_true(Bool(group))
+    _ = lib^
 
 
 def test_part_of_an_optional_group_is_refused() raises:
     var path = getenv("PARTIAL_GROUP_PLUGIN")
     var lib = OwnedDLHandle(path)
+    var refused = False
     try:
         _ = load_optional[RawPluginPeerAccess](lib.borrow(), path)
     except e:
+        refused = True
         assert_equal(e.status, STATUS_INCOMPATIBLE)
         assert_true("'peer_access'" in e.message, e.message)
         assert_true("M_driver_device_can_access_peer" in e.message, e.message)
@@ -168,8 +172,10 @@ def test_part_of_an_optional_group_is_refused() raises:
             "M_driver_context_enable_peer_access" in e.message, e.message
         )
         assert_true(path in e.message, e.message)
-        return
-    raise Error("loading part of the 'peer_access' group succeeded")
+    # `borrow()` does not keep the library loaded, and macOS unmaps it at
+    # `dlclose`, after which every lookup finds nothing.
+    _ = lib^
+    assert_true(refused, "loading part of the 'peer_access' group succeeded")
 
 
 def main() raises:
