@@ -74,19 +74,6 @@ from max.gpu.host.info import default_accelerator
 from max.gpu.host.launch_config import GridBlockExecutionConfig
 
 
-def _launch_attributes_ptr(
-    mut attributes: List[LaunchAttribute],
-) -> OptionalReg[OpaquePointer[MutUntrackedOrigin]]:
-    # The caller keeps `attributes` alive until the plugin has read them.
-    if len(attributes) == 0:
-        return None
-    return (
-        attributes.unsafe_ptr()
-        .unsafe_bitcast[NoneType]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
-    )
-
-
 def _check_exec_config_launch_support[
     ExecutionConfigType: ExecutionConfig, target: CompilationTarget
 ]():
@@ -1007,8 +994,6 @@ struct DeviceExternalFunction[
         # Kernels that use `with PDL()` emit `griddepcontrol` instructions
         # and require the launch to be configured with the matching attribute;
         # dropping it faults the launch.
-        var attr_ptr = _launch_attributes_ptr(attributes)
-
         stream[].execute_raw_grid_block(
             self._impl._inner[]._func_handle,
             grid=(
@@ -1027,12 +1012,8 @@ struct DeviceExternalFunction[
                 UInt32(num_args),
             ),
             shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes=attr_ptr,
-            num_attributes=UInt32(len(attributes)),
+            attributes=Optional(Span(attributes).as_imm()),
         )
-
-        # Keep attributes alive until the plugin has read them.
-        _ = attributes^
 
     @inline(.always)
     def _call_with_pack[

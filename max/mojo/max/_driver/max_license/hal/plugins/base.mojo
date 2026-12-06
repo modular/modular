@@ -358,7 +358,7 @@ struct RawPluginBase(HALSymbolGroup):
     var queue_execute: HALFunction[
         "M_driver_queue_execute",
         def[
-            attr_origin: MutOrigin,
+            attr_origin: ImmOrigin,
             config_origin: MutOrigin,
             args_origin: ImmOrigin,
             addrs_origin: ImmOrigin,

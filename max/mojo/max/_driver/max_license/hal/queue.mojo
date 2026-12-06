@@ -365,15 +365,18 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         )
 
     # TODO: revisit all of these when we get to queue dependency ordering
-    def execute_raw_grid_block(
+    def execute_raw_grid_block[
+        attributes_origin: ImmOrigin
+    ](
         self,
         func: FunctionHandle,
         grid: Tuple[UInt32, UInt32, UInt32],
         block: Tuple[UInt32, UInt32, UInt32],
         args: UntypedKernelArgsSpan,
         shared_mem_bytes: UInt32 = 0,
-        attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
-        num_attributes: UInt32 = 0,
+        attributes: Optional[
+            ImmSpan[LaunchAttribute, attributes_origin]
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
         """
         Enqueue an execution of the passed function as a kernel on this queue.
@@ -389,18 +392,20 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             args,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes,
-            num_attributes=num_attributes,
         )
 
     def execute_grid_block[
-        ExecutionConfigType: GridBlockExecutionConfig, //
+        ExecutionConfigType: GridBlockExecutionConfig,
+        attributes_origin: ImmOrigin,
+        //,
     ](
         self,
         func: FunctionHandle,
         execution_config: ExecutionConfigType,
         args: UntypedKernelArgsSpan,
-        attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
-        num_attributes: UInt32 = 0,
+        attributes: Optional[
+            ImmSpan[LaunchAttribute, attributes_origin]
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
         """
         Enqueue an execution of the passed function as a kernel on this queue.
@@ -480,13 +485,9 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 )
 
         if config_attributes:
-            var all_attributes = List[LaunchAttribute](
-                capacity=Int(num_attributes) + len(config_attributes)
-            )
+            var all_attributes = List[LaunchAttribute]()
             if case .some(caller_attributes) = attributes:
-                var src = caller_attributes.unsafe_bitcast[LaunchAttribute]()
-                for i in range(Int(num_attributes)):
-                    all_attributes.append(src[unsafe_offset=i])
+                all_attributes.extend(caller_attributes)
             all_attributes.extend(config_attributes^)
             self._raw[].execute_function(
                 self._handle,
@@ -495,12 +496,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 block,
                 args,
                 shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
-                attributes=OptionalReg(
-                    all_attributes.unsafe_ptr()
-                    .unsafe_bitcast[NoneType]()
-                    .unsafe_origin_cast[MutUntrackedOrigin]()
-                ),
-                num_attributes=UInt32(len(all_attributes)),
+                attributes=Optional(Span(all_attributes).as_imm()),
             )
             # Keep attributes alive until the plugin has read them.
             _ = all_attributes^
@@ -514,7 +510,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             args,
             shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
             attributes=attributes,
-            num_attributes=num_attributes,
         )
 
     # Direction-specific transports. Callable directly for fine-grained

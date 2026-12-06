@@ -45,6 +45,7 @@ from .status import (
 from .plugins import *
 from .plugin_spec import DriverPluginEntry
 from .kernel_args import UntypedKernelArgsSpan
+from max.gpu.host import LaunchAttribute
 
 
 def raise_on_error(
@@ -943,7 +944,9 @@ struct RawDriver(Movable):
                 message=String(t"failed to unload function: {err.message}"),
             )
 
-    def execute_function(
+    def execute_function[
+        attributes_origin: ImmOrigin
+    ](
         self,
         queue: QueueHandle,
         func: FunctionHandle,
@@ -951,20 +954,32 @@ struct RawDriver(Movable):
         block: Tuple[UInt32, UInt32, UInt32],
         args: UntypedKernelArgsSpan,
         shared_mem_bytes: UInt32 = 0,
-        attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
-        num_attributes: UInt32 = 0,
+        attributes: Optional[
+            ImmSpan[LaunchAttribute, attributes_origin]
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
-        var config = M_driver_queue_execute_config[MutUntrackedOrigin](
+        var attribute_ptr = attributes.map(
+            lambda (
+                span: ImmSpan[LaunchAttribute, attributes_origin]
+            ) -> Pointer[LaunchAttribute, attributes_origin]: span.unsafe_ptr()
+        )
+        var num_attributes = attributes.map(
+            lambda (
+                span: ImmSpan[LaunchAttribute, attributes_origin]
+            ) -> Int: len(span)
+        ).or_else(0)
+
+        var config = M_driver_queue_execute_config(
             mode=M_driver_queue_execute_mode.GPU,
             config=UnsafeUnion[
-                M_driver_queue_execute_config_gpu[MutUntrackedOrigin]
+                M_driver_queue_execute_config_gpu[attributes_origin]
             ](
-                M_driver_queue_execute_config_gpu[MutUntrackedOrigin](
+                M_driver_queue_execute_config_gpu(
                     grid=M_driver_dim(x=grid[0], y=grid[1], z=grid[2]),
                     block=M_driver_dim(x=block[0], y=block[1], z=block[2]),
                     shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes,
-                    num_attributes=num_attributes,
+                    attributes=attribute_ptr,
+                    num_attributes=UInt32(num_attributes),
                 )
             ),
         )

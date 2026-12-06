@@ -201,14 +201,6 @@ trait MaxPluginHooks:
         _check_dims_in_range(execution_config.get_grid_dim(), "grid_dim")
         _check_dims_in_range(execution_config.get_block_dim(), "block_dim")
         var slots = args.slots()
-        var attribute_ptr = OptionalReg[OpaquePointer[MutUntrackedOrigin]](None)
-        if len(attributes) != 0:
-            attribute_ptr = (
-                attributes.unsafe_ptr()
-                .unsafe_bitcast[NoneType]()
-                .unsafe_mut_cast[True]()
-                .unsafe_origin_cast[MutUntrackedOrigin]()
-            )
         queue.execute_grid_block(
             func,
             execution_config,
@@ -217,8 +209,7 @@ trait MaxPluginHooks:
                 slots.sizes.unsafe_ptr(),
                 UInt32(args.num_slots()),
             ),
-            attributes=attribute_ptr,
-            num_attributes=UInt32(len(attributes)),
+            attributes=Optional(attributes),
         )
         _ = slots^
 

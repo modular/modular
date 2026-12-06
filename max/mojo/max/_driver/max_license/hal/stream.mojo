@@ -257,15 +257,18 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         )
         self._chain_signal()
 
-    def execute_raw_grid_block(
+    def execute_raw_grid_block[
+        attributes_origin: ImmOrigin
+    ](
         mut self,
         func: FunctionHandle,
         grid: Tuple[UInt32, UInt32, UInt32],
         block: Tuple[UInt32, UInt32, UInt32],
         args: UntypedKernelArgsSpan,
         shared_mem_bytes: UInt32 = 0,
-        attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
-        num_attributes: UInt32 = 0,
+        attributes: Optional[
+            ImmSpan[LaunchAttribute, attributes_origin]
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""
         self._chain_wait()
@@ -276,7 +279,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             args,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes,
-            num_attributes=num_attributes,
         )
         self._chain_signal()
 
@@ -287,8 +289,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         func: FunctionHandle,
         execution_config: ExecutionConfigType,
         args: UntypedKernelArgsSpan,
-        attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
-        num_attributes: UInt32 = 0,
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""
         self._chain_wait()
@@ -296,8 +296,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             func,
             execution_config,
             args,
-            attributes=attributes,
-            num_attributes=num_attributes,
         )
         self._chain_signal()
 

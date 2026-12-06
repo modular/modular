@@ -37,6 +37,8 @@ from std.memory import (
     MaybeUninit,
 )
 
+from max.gpu.host import LaunchAttribute
+
 from ..status import (
     STATUS_SUCCESS,
     STATUS_BAD_DRIVER,
@@ -82,13 +84,13 @@ struct M_driver_dlpack_device(TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct M_driver_queue_execute_config_gpu[attr_origin: MutOrigin](
+struct M_driver_queue_execute_config_gpu[attr_origin: ImmOrigin](
     TrivialRegisterPassable
 ):
     var grid: M_driver_dim
     var block: M_driver_dim
     var shared_mem_bytes: UInt32
-    var attributes: OptionalReg[OpaquePointer[Self.attr_origin]]
+    var attributes: OptionalReg[Pointer[LaunchAttribute, Self.attr_origin]]
     var num_attributes: UInt32
 
 
@@ -100,7 +102,7 @@ struct M_driver_queue_execute_mode(TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct M_driver_queue_execute_config[attr_origin: MutOrigin]:
+struct M_driver_queue_execute_config[attr_origin: ImmOrigin]:
     var mode: M_driver_queue_execute_mode
     var config: UnsafeUnion[M_driver_queue_execute_config_gpu[Self.attr_origin]]
 
