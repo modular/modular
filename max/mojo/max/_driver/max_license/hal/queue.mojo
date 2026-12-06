@@ -484,21 +484,24 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                     LaunchAttribute.from_cluster_dim(cluster_dim)
                 )
 
+        comptime final_origin = origin_of(attributes.T.origin, all_attributes)
+        var all_attributes = List[LaunchAttribute]()
+        var final_attributes_span: Optional[
+            ImmSpan[LaunchAttribute, final_origin]
+        ] = None
         if config_attributes:
-            var all_attributes = List[LaunchAttribute]()
             if case .some(caller_attributes) = attributes:
                 all_attributes.extend(caller_attributes)
             all_attributes.extend(config_attributes^)
-            self._raw[].execute_function(
-                self._handle,
-                func,
-                grid,
-                block,
-                args,
-                shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
-                attributes=Optional(Span(all_attributes).as_imm()),
+            final_attributes_span = Optional(
+                Span(all_attributes)
+                .as_imm()
+                ._as_origin_superset[final_origin]()
             )
-            return
+        elif case .some(attributes_span) = attributes:
+            final_attributes_span = attributes_span._as_origin_superset[
+                final_origin
+            ]()
 
         self._raw[].execute_function(
             self._handle,
@@ -507,7 +510,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             block,
             args,
             shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
-            attributes=attributes,
+            attributes=final_attributes_span,
         )
 
     # Direction-specific transports. Callable directly for fine-grained

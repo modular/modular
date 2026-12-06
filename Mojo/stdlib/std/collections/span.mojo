@@ -711,6 +711,31 @@ struct Span[
             length = self._len,
         }
 
+    # TODO(MSTDL-3326): Promote to a safe implicit conversion, once the compiler
+    #   can prove `Self.origin` is not `UntrackedOrigin`.
+    @inline(.always)
+    def _as_origin_superset[
+        target_origin: Origin[mut=Self.mut]
+    ](self) -> Self._OriginCastType[target_origin] where target_origin.contains[
+        Self.origin
+    ] __accesses(none Self.origin):
+        """Widens this span's origin to a superset origin `target_origin`.
+
+        Parameters:
+            target_origin: The destination origin. Must contain `Self.origin`.
+
+        Returns:
+            A span over the same elements with origin `target_origin`.
+
+        Safety:
+
+        The `contains` constraint does not reject `UntrackedOrigin`, because the
+        empty origin is contained by every origin. Do not call this on a span
+        whose origin is `UntrackedOrigin` (or `UnsafeAnyOrigin`); doing so
+        silently attaches an arbitrary tracked origin to untracked memory.
+        """
+        return self.unsafe_origin_cast[target_origin]()
+
     @inline(.always)
     def unsafe_get(
         self, idx: Some[Indexer]
