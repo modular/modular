@@ -977,7 +977,7 @@ struct DeviceExternalFunction[
             )
 
         comptime num_args = Ts.length
-        var dense_args = DenseArgs[args.origin, num_args + 1]()
+        var dense_args = DenseArgs[args.origin, num_args]()
 
         comptime for i in range(num_args):
             dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
@@ -1030,7 +1030,7 @@ struct DeviceExternalFunction[
         _check_exec_config_launch_support[ExecutionConfigType, Self.target]()
 
         comptime num_args = Ts.length
-        var dense_args = DenseArgs[args.origin, num_args + 1]()
+        var dense_args = DenseArgs[args.origin, num_args]()
 
         comptime for i in range(num_args):
             dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[

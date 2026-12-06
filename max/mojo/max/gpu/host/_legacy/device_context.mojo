@@ -2718,10 +2718,7 @@ struct LegacyDeviceFunction[
     ) raises:
         self._check_pdl_wait(attributes)
         comptime num_args = Ts.length
-        # A kernel may take no arguments; keep the buffers non-empty.
-        comptime num_slots = max(num_args, 1)
-
-        var dense_args = DenseArgs[args.origin, num_slots]()
+        var dense_args = DenseArgs[args.origin, num_args]()
 
         comptime for i in range(num_args):
             dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
