@@ -3276,17 +3276,6 @@ struct RegTileWriterLDS[
 # ===----------------------------------------------------------------------=== #
 
 
-comptime GMemTile[
-    mut: Bool,
-    //,
-    dtype: DType,
-    LayoutType: TensorLayout,
-    origin: Origin[mut=mut],
-    Engine: TensorEngine,
-] = TileTensor[dtype, LayoutType, origin, Engine=Engine]
-"""Global memory tile. Alias for TileTensor in default (GENERIC) address space."""
-
-
 comptime SMemTile[
     mut: Bool,
     //,

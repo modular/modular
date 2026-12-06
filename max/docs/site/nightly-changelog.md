@@ -506,6 +506,10 @@ This version is still a work in progress.
   element's alignment rather than the full vector's, so pass `alignment=` to
   keep a wider one.
 
+- Removed the deprecated `TileTensor.as_immut()` and
+  `TileTensor.as_any_origin()`. Use `as_imm()` and `as_unsafe_any_origin()`
+  instead.
+
 - `@extensibility.register` takes a platform as a second argument
   that selects the devices a custom kernel supports, built from the `type`,
   `api`, `arch`, and `model` platforms and the `CPU`, `ACCELERATOR`, `CUDA`,
@@ -614,6 +618,10 @@ This version is still a work in progress.
 - Removed `trace_slice_arg()` from `extensibility`. Call
   `trace_arg(name, tensor.shape_coord(), tensor.dtype)` from
   `max.runtime.tracing` instead.
+
+- Removed the `max.gpu` functions `load_matrix_a_amd_rdna16x16x16()`,
+  `load_matrix_b_amd_rdna16x16x16()`, `get_ib_sts()`,
+  `cluster_remote_smem_addr()` and `umma_arrive_peer_cta()`.
 
 - On DGX Spark, GPU kernels doing random reads or atomics on large host
   buffers run up to 150x faster.

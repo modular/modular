@@ -17,10 +17,8 @@ Purpose
 =======
 Phase A9.1 of the MLA decode Layout G design (BM=32, BN=64) requires the
 custom raw-PTX `bulk_mma_ws` wrapper (attention_utils.mojo) to accept
-M=32 even though the Mojo stdlib `_get_f8f6f4_mma_shape`
-(mma_nvidia_sm100.mojo:345) only allows M in {64, 128}.  The custom wrapper
-in MLA decode bypasses the stdlib shape table by feeding the descriptor M
-field directly via `output_shape[0] >> 4`, so M=32 is encoded as `0x2`.
+M=32. The custom wrapper in MLA decode feeds the descriptor M field
+directly via `output_shape[0] >> 4`, so M=32 is encoded as `0x2`.
 
 This test issues exactly two `tcgen05.mma.ws.cta_group::1.kind::f8f6f4`
 instructions on B200 hardware to prove the encoding produces correct
@@ -274,8 +272,7 @@ def qk_smoke_kernel[
     # ---- Instruction descriptor: M=32, N=64, transpose_b=True ----
     # NOTE: We use UMMAKind.KIND_F8F6F4. The .create method directly encodes
     # output_shape[0] (=32) into the M field via `M >> 4`. There is NO
-    # comptime check that gates M=32; the existing _get_f8f6f4_mma_shape
-    # check is bypassed by calling .create directly (matching the production
+    # comptime check that gates M=32 (matching the production
     # mla_decode_utils.mojo pattern).
     comptime mma_idesc = UMMAInsDescriptor[UMMAKind.KIND_F8F6F4].create[
         ACC_TYPE,  # d_type

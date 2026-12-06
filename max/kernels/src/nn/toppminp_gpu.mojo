@@ -183,15 +183,6 @@ def normalize(value: BFloat16) -> UInt16:
 
 
 @inline(.always)
-def normalize_u32(value: UInt32) -> UInt32:
-    """
-    Returns a uint32 value unchanged since unsigned integers already sort
-    correctly in radix sort.
-    """
-    return value
-
-
-@inline(.always)
 def normalize(value: Int32) -> UInt32:
     """
     Normalizes a signed 32-bit integer to unsigned by flipping the most

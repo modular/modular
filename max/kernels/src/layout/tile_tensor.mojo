@@ -3920,28 +3920,6 @@ struct TileTensor[
             self.layout,
         }
 
-    @doc_hidden
-    @inline(.nodebug)
-    @deprecated(use=as_unsafe_any_origin)
-    def as_any_origin(self) -> Self.OriginCastType[AnyOrigin[mut=Self.mut]]:
-        return self.as_unsafe_any_origin()
-
-    @inline(.always)
-    @deprecated(use=as_imm)
-    def as_immut(
-        self,
-    ) -> Self.OriginCastType[ImmOrigin(Self.origin)]:
-        """
-        Return an immutable version of this tensor.
-
-        Returns:
-            A `TileTensor` covering the same elements, but without mutability.
-        """
-        return {
-            self._unsafe_storage_cast[to_origin=ImmOrigin(Self.origin)](),
-            self.layout,
-        }
-
     @inline(.always)
     def as_imm(self) -> Self.OriginCastType[ImmOrigin(Self.origin)]:
         """

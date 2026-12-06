@@ -2936,50 +2936,6 @@ def conv3d_update_wo_tile[
 
 
 @inline(.always)
-def pack_filter_shape_impl[
-    filter_type: DType
-](Q: Int, R: Int, S: Int, C: Int, F: Int, num_groups: Int) -> DynamicCoord[
-    DType.int, 6
-]:
-    """
-    Compute the shape of packed filter. The packed layout is FRSCf.
-    shape_ref should be allocated with size 5 outside this kernel.
-
-    Parameters:
-        filter_type: Element type of the filter, used to determine the
-            SIMD width for packing.
-
-    Args:
-        Q: Original Q filter dimension.
-        R: Original R filter dimension.
-        S: Original S filter dimension.
-        C: Original C filter dimension.
-        F: Original F filter dimension.
-        num_groups: Number of groups in the convolution.
-
-    Returns:
-        The output shape.
-    """
-    comptime simd_size = simd_width_of[filter_type]()
-    comptime micro_kernel_width = get_direct_conv_micro_kernel_width()
-    comptime micro_kernel_f_size = micro_kernel_width * simd_size
-
-    assert (
-        F % num_groups == 0
-    ), "number of filters F must be divisible by number of groups"
-    var F_per_group = F // num_groups
-
-    return Coord(
-        num_groups * ceildiv(F_per_group, micro_kernel_f_size),
-        Q,
-        R,
-        S,
-        C,
-        micro_kernel_f_size,
-    )
-
-
-@inline(.always)
 def pack_conv_filter_shape(
     filter: TileTensor, num_groups: Int
 ) -> DynamicCoord[DType.int, filter.flat_rank + 1]:

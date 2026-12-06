@@ -128,16 +128,6 @@ comptime internal_k_major[
     ),
 )
 
-# Convenience aliases for common swizzle sizes
-comptime internal_k_major_128B = internal_k_major[_, _, _, 128]
-
-# Internal row-major layout (no swizzle) - just delegates to row_major
-comptime internal_k_major_none[
-    dtype: DType,
-    BM: Int,
-    BK: Int,
-] = row_major[BM, BK]()
-
 
 # ============================================================================
 # Internal SF layout for scale factors
@@ -364,23 +354,6 @@ comptime tma_desc_layout_3d_explicit_inner[
 ]
 """3D TMA descriptor layout with explicit innermost dim (in elements)."""
 
-comptime tma_desc_layout_4d[
-    dtype: DType,
-    tile_dim0: Int,
-    tile_dim1: Int,
-    tile_dim2: Int,
-    swizzle: TensorMapSwizzle,
-] = Layout[
-    Coord[
-        ComptimeInt[tile_dim0],
-        ComptimeInt[tile_dim1],
-        ComptimeInt[tile_dim2],
-        ComptimeInt[swizzle.bytes() // size_of[dtype]()],
-    ].Ts,
-    Coord[ComptimeInt[1], ComptimeInt[1], ComptimeInt[1], ComptimeInt[1]].Ts,
-]
-"""4D TMA descriptor layout: [d0,d1,d2,swizzle_elems], strides all 1."""
-
 comptime tma_desc_layout_5d[
     dtype: DType,
     tile_dim0: Int,
@@ -482,57 +455,6 @@ def create_tma_tile[
         unpack_fp4=unpack_fp4,
     ](ctx, tensor)
 
-
-# ============================================================================
-# GMEMTile -- TileTensor type for global memory kernel parameters
-# ============================================================================
-
-comptime GMEMTile[
-    dtype: DType,
-    tt_layout: TensorLayout,
-    Engine: TensorEngine = DefaultEngine[element_width=1],
-] = TileTensor[dtype, tt_layout, MutAnyOrigin, Engine=Engine]
-"""Global memory TileTensor for global memory kernel parameters.
-
-Used for kernel parameter types.
-"""
-
-
-# ============================================================================
-# Compile-time Accessors for SMemTile
-# ============================================================================
-# These comptimes allow accessing shape and stride values at compile time.
-# Usage:
-#   comptime shape0 = SMemTileShape[0, type_of(tile)]
-#   comptime stride1 = SMemTileStride[1, type_of(tile)]
-
-comptime SMemTileShape[
-    idx: Int,
-    Tile: TileTensor,
-] = Tile.static_shape[idx]
-"""Get compile-time shape value at index from a TileTensor type.
-
-Parameters:
-    idx: The dimension index.
-    Tile: The TileTensor type (use type_of(tile)).
-
-Returns:
-    The static shape value, or -1 if runtime-determined.
-"""
-
-comptime SMemTileStride[
-    idx: Int,
-    Tile: TileTensor,
-] = Tile.static_stride[idx]
-"""Get compile-time stride value at index from a TileTensor type.
-
-Parameters:
-    idx: The dimension index.
-    Tile: The TileTensor type (use type_of(tile)).
-
-Returns:
-    The static stride value, or -1 if runtime-determined.
-"""
 
 # Backward-compatible alias: SMemTile2D[dtype, dim0, dim1] -> SMemTile[dtype, row_major[dim0, dim1]()]
 comptime SMemTile2D[
