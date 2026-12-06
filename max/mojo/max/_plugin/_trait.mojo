@@ -171,13 +171,11 @@ trait MaxPluginHooks:
         `attributes`, such as a cluster dimension or programmatic dependent
         launch.
 
-        The default takes grid/block configs. A launch whose grid or block
-        has a component outside `[1, Int32.max]` raises, and any other kind of
-        config fails to compile. A plugin with its own launch ABI overrides
-        this to launch the configs it supports, can forward grid/block
-        configs to `DefaultMaxPluginHooks.enqueue`, and rejects any other
-        config. The override also decides which grid and block dimensions are
-        valid.
+        A plugin that launches typed kernels implements this for its own
+        launch ABI. It launches the configs it supports and rejects any other
+        config. It also decides which grid and block dimensions are valid. The
+        default fails to compile, so a plugin that doesn't launch typed
+        kernels needs no implementation.
 
         The caller keeps the packed arguments alive until `enqueue` returns.
 
@@ -198,24 +196,9 @@ trait MaxPluginHooks:
             If a grid or block dimension is out of range, or the launch
             fails.
         """
-        comptime assert conforms_to(
-            ExecutionConfigType, GridBlockExecutionConfig
-        ), "the default `enqueue` only takes grid/block configs"
-        _check_dims_in_range(execution_config.get_grid_dim(), "grid_dim")
-        _check_dims_in_range(execution_config.get_block_dim(), "block_dim")
-        var gpu_config = _to_gpu_execution_config(
-            execution_config, attributes=Optional(attributes)
-        )
-        var slots = args.slots()
-        queue.execute_grid_block(
-            func,
-            gpu_config,
-            args=UntypedKernelArgsSpan(
-                slots.addrs.unsafe_ptr(),
-                slots.sizes.unsafe_ptr(),
-                UInt32(args.num_slots()),
-            ),
-        )
+        comptime assert (
+            False
+        ), "this plugin's `MaxPluginHooks` doesn't implement `enqueue`"
 
     @staticmethod
     def enqueue_function_fn[
