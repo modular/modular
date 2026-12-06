@@ -106,18 +106,14 @@ def test_compile_function_inline_launches[
 
     var data_addr = ctx.memory_get_address(buf)
     var n_val = Int(n)
-    var args_storage = Array[OpaquePointer[ImmUntrackedOrigin], 2](
-        uninitialized=True
-    )
+    var args_storage = Array[
+        ImmOpaquePointer[ImmOrigin(origin_of(data_addr, n_val))], 2
+    ](uninitialized=True)
     var args = args_storage.unsafe_ptr()
     var arg_sizes_storage = Array[UInt64, 2](uninitialized=True)
     var arg_sizes = arg_sizes_storage.unsafe_ptr()
-    args[unsafe_offset=0] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=data_addr)
-    )
-    args[unsafe_offset=1] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=n_val)
-    )
+    args[unsafe_offset=0] = ImmPointer(to=data_addr).unsafe_bitcast[NoneType]()
+    args[unsafe_offset=1] = ImmPointer(to=n_val).unsafe_bitcast[NoneType]()
     arg_sizes[unsafe_offset=0] = UInt64(size_of[UInt64]())
     arg_sizes[unsafe_offset=1] = UInt64(size_of[Int]())
 
@@ -126,9 +122,7 @@ def test_compile_function_inline_launches[
         func,
         grid=(UInt32(1), UInt32(1), UInt32(1)),
         block=(UInt32(n), UInt32(1), UInt32(1)),
-        args=UntypedKernelArgsSpan(
-            args, rebind[Pointer[UInt64, MutAnyOrigin]](arg_sizes), UInt32(2)
-        ),
+        args=UntypedKernelArgsSpan(args.as_imm(), arg_sizes, 2),
     )
     queue[].synchronize()
 

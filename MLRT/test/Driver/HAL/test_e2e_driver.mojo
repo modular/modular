@@ -117,6 +117,8 @@ def do_execute[
             args.unsafe_ptr(), arg_sizes.unsafe_ptr(), UInt32(4)
         ),
     )
+    _ = bundle
+    _ = info
 
     # Copy results back.
     queue[].copy_from_device(

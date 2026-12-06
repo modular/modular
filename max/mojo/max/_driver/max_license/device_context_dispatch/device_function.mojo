@@ -990,14 +990,12 @@ struct DeviceExternalFunction[
             )
 
         comptime num_args = Ts.length
-        var dense_args = DenseArgs[ImmAnyOrigin, num_args + 1]()
+        var dense_args = DenseArgs[args.origin, num_args + 1]()
 
         comptime for i in range(num_args):
-            dense_args.addrs.unsafe_get(i) = (
-                Pointer(to=args[i])
-                .unsafe_bitcast[NoneType]()
-                .as_unsafe_any_origin()
-            )
+            dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
+                NoneType
+            ]()
 
         @__allow_legacy_any_origin_fields
         def _populate_arg_sizes[i: Int]() {mut dense_args}:
@@ -1051,14 +1049,12 @@ struct DeviceExternalFunction[
         _check_exec_config_launch_support[ExecutionConfigType, Self.target]()
 
         comptime num_args = Ts.length
-        var dense_args = DenseArgs[ImmAnyOrigin, num_args + 1]()
+        var dense_args = DenseArgs[args.origin, num_args + 1]()
 
         comptime for i in range(num_args):
-            dense_args.addrs.unsafe_get(i) = (
-                Pointer(to=args[i])
-                .unsafe_bitcast[NoneType]()
-                .as_unsafe_any_origin()
-            )
+            dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
+                NoneType
+            ]()
 
         @__allow_legacy_any_origin_fields
         def _populate_arg_sizes[i: Int]() {mut dense_args}:
