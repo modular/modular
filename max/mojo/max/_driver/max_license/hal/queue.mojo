@@ -498,8 +498,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
                 attributes=Optional(Span(all_attributes).as_imm()),
             )
-            # Keep attributes alive until the plugin has read them.
-            _ = all_attributes^
             return
 
         self._raw[].execute_function(

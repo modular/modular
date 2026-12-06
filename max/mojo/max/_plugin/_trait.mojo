@@ -211,7 +211,6 @@ trait MaxPluginHooks:
             ),
             attributes=Optional(attributes),
         )
-        _ = slots^
 
     @staticmethod
     def enqueue_function_fn[
