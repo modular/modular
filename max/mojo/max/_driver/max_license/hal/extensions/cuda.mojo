@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 from std.collections import OptionalReg
-from std.ffi import _DLHandle
+from std.ffi import OwnedDLHandle
 
 from ..plugins import load_optional
 from ..status import HALError
@@ -63,7 +63,9 @@ struct CUDAHALExtensions(
     var _occupancy: OptionalReg[RawPluginOccupancy]
     var _tensor_map: OptionalReg[RawPluginTensorMap]
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
+    def __init__(
+        out self, lib: OwnedDLHandle, so_path: StringSpan
+    ) raises HALError:
         # TODO(DRIV-4): require peer access once a `Device`'s spec follows its
         # loaded plugin.
         self._peer = load_optional[RawPluginPeerAccess](lib, so_path)

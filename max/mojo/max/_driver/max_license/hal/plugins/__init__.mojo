@@ -17,7 +17,6 @@ from std.reflection import reflect
 
 from std.ffi import (
     __fn_type_is_cabi,
-    _DLHandle,
     OwnedDLHandle,
     RTLD,
     CStringSpan,
@@ -247,13 +246,13 @@ comptime PluginResultCode = Int64
 
 trait HALPluginConstructable(Deinitable, TrivialRegisterPassable):
     def __init__(
-        out self, var handle: _DLHandle, so_path: StringSpan
+        out self, handle: OwnedDLHandle, so_path: StringSpan
     ) raises HALError:
         self = Self(handle, so_path, use_reflection=())
 
     def __init__(
         out self,
-        var handle: _DLHandle,
+        handle: OwnedDLHandle,
         so_path: StringSpan,
         *,
         use_reflection: Tuple[],
@@ -323,7 +322,7 @@ trait HALSymbolGroup(RawPluginComponent):
 # per-module code small.
 @no_inline
 def _resolve_hal_symbol(
-    lib: _DLHandle, name: StaticString, so_path: StringSpan, required: Bool
+    lib: OwnedDLHandle, name: StaticString, so_path: StringSpan, required: Bool
 ) raises HALError -> Optional[Pointer[NoneType, MutUntrackedOrigin]]:
     """Looks up a plugin symbol, raising if a required one is missing.
 
@@ -339,7 +338,9 @@ def _resolve_hal_symbol(
     Raises:
         `STATUS_UNKNOWN_SYMBOL` if `required` is set and the symbol is missing.
     """
-    var symbol = lib.get_symbol[NoneType](cstr_name=name.as_c_string_span())
+    var symbol = lib.borrow().get_symbol[NoneType](
+        cstr_name=name.as_c_string_span()
+    )
     if not symbol and required:
         raise HALError(
             STATUS_UNKNOWN_SYMBOL,
@@ -377,7 +378,9 @@ struct HALFunction[
 
     var _f: OptionalReg[Self.fn_type]
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
+    def __init__(
+        out self, lib: OwnedDLHandle, so_path: StringSpan
+    ) raises HALError:
         comptime assert __fn_type_is_cabi[Self.fn_type](), (
             "fn_type must conform to C ABI; declare the RawPlugin field"
             ' as `def(...) thin abi("C") -> PluginResultCode`'
@@ -431,16 +434,15 @@ struct RawPlugin(Movable):
         self._lib = lib^
         self.name = name
         self.so_path = so_path
-        var handle = self._lib.borrow()
 
         comptime assert type_of(
             self.base
         ).manifest_required, "the plugin's base group must be required"
-        self.base = type_of(self.base)(handle, so_path)
+        self.base = type_of(self.base)(self._lib, so_path)
         self.current_context = load_optional[RawPluginCurrentContext](
-            handle, so_path
+            self._lib, so_path
         )
-        self.host_func = load_optional[RawPluginHostFunc](handle, so_path)
+        self.host_func = load_optional[RawPluginHostFunc](self._lib, so_path)
 
     def _create_init_driver(mut self) raises HALError -> DriverHandle:
         """Creates the plugin's driver, following the `M_driver_create`
@@ -545,7 +547,7 @@ trait RawPluginComponent(Deinitable, HALPluginConstructable, Movable):
 
 def load_optional[
     T: RawPluginComponent
-](lib: _DLHandle, so_path: StringSpan) raises HALError -> OptionalReg[T]:
+](lib: OwnedDLHandle, so_path: StringSpan) raises HALError -> OptionalReg[T]:
     """Resolves a capability group, or None when `lib` exports none of it.
 
     Parameters:
@@ -579,7 +581,7 @@ def load_optional[
 
 def _require_group_absent[
     G: HALSymbolGroup
-](lib: _DLHandle, so_path: StringSpan) raises HALError:
+](lib: OwnedDLHandle, so_path: StringSpan) raises HALError:
     """Raises if `lib` exports some symbols of `G`, after the caller found
     that it does not export all of them.
 

@@ -103,7 +103,7 @@ struct Device[target: CompilationTarget](
         ref raw = driver._raw[]
 
         self._extensions = ArcPointer(
-            Self.Extensions(raw._raw._lib.borrow(), raw._raw.so_path)
+            Self.Extensions(raw._raw._lib, raw._raw.so_path)
         )
 
         var device_handle = MaybeUninit[DeviceHandle]()

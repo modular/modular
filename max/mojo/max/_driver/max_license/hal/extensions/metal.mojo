@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 from std.collections import OptionalReg
-from std.ffi import _DLHandle
+from std.ffi import OwnedDLHandle
 
 from ..plugins import load_optional
 from ..status import HALError
@@ -47,7 +47,9 @@ struct MetalHALExtensions(
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
     var _capture: OptionalReg[RawPluginTraceCapture]
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
+    def __init__(
+        out self, lib: OwnedDLHandle, so_path: StringSpan
+    ) raises HALError:
         self._flag = load_optional[RawPluginCompletionFlag](lib, so_path)
         self._flag_reset = load_optional[RawPluginCompletionFlagReset](
             lib, so_path

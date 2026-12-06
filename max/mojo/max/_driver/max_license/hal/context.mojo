@@ -252,9 +252,7 @@ struct Context[target: CompilationTarget](
             return Self.Unknown(
                 self._core,
                 ArcPointer(
-                    Self.Unknown.HALExtensions(
-                        raw._raw._lib.borrow(), raw._raw.so_path
-                    )
+                    Self.Unknown.HALExtensions(raw._raw._lib, raw._raw.so_path)
                 ),
             )
         except e:

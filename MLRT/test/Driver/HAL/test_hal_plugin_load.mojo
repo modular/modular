@@ -143,16 +143,14 @@ def test_create_failure_reports_plugin_message_and_destroys_handle() raises:
 
 def test_absent_optional_group_loads_as_none() raises:
     var lib = OwnedDLHandle(_mock_path())
-    var group = load_optional[RawPluginCompletionFlag](
-        lib.borrow(), _mock_path()
-    )
+    var group = load_optional[RawPluginCompletionFlag](lib, _mock_path())
     assert_false(Bool(group))
     _ = lib^
 
 
 def test_complete_optional_group_loads() raises:
     var lib = OwnedDLHandle(_mock_path())
-    var group = load_optional[RawPluginPeerAccess](lib.borrow(), _mock_path())
+    var group = load_optional[RawPluginPeerAccess](lib, _mock_path())
     assert_true(Bool(group))
     _ = lib^
 
@@ -162,7 +160,7 @@ def test_part_of_an_optional_group_is_refused() raises:
     var lib = OwnedDLHandle(path)
     var refused = False
     try:
-        _ = load_optional[RawPluginPeerAccess](lib.borrow(), path)
+        _ = load_optional[RawPluginPeerAccess](lib, path)
     except e:
         refused = True
         assert_equal(e.status, STATUS_INCOMPATIBLE)

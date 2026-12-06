@@ -13,7 +13,7 @@
 
 from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
-from std.ffi import _DLHandle
+from std.ffi import OwnedDLHandle
 from std.memory import MutOpaquePointer
 
 from ..buffer import Buffer
@@ -58,8 +58,7 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
     ```
     """
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
-        ...
+    pass
 
 
 trait SupportsGraphCaptureV1(Deinitable, Movable):
@@ -523,5 +522,7 @@ trait SupportsOccupancyV1(Deinitable, Movable):
 struct DefaultHALExtensions(HALExtensions):
     """`HALExtensions` implementation for targets no plugin claims."""
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
+    def __init__(
+        out self, lib: OwnedDLHandle, so_path: StringSpan
+    ) raises HALError:
         pass
