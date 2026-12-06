@@ -33,8 +33,8 @@ from std.sys import get_defined_bool, size_of
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.hal.execution_config import (
+    ConstantMemoryMappingExecutionConfig,
     GPUExecutionConfiguration,
-    check_config_fields_launchable,
 )
 from max._plugin import MaxPluginForTarget
 from max.gpu.host import (
@@ -78,25 +78,24 @@ from max.gpu.host.launch_config import GridBlockExecutionConfig
 
 
 def _check_exec_config_launch_support[
-    ExecutionConfigType: ExecutionConfig, target: CompilationTarget
+    *,
+    Caller: ExecutionConfig,
+    Supported: ExecutionConfig,
+    api_name: StringLiteral = "HAL DeviceContext.enqueue_function",
 ]():
-    comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
+    comptime if conforms_to(Caller, ClusterExecutionConfig):
         comptime assert conforms_to(
-            DeviceContext[target].ContextExecutionConfigType,
-            ClusterExecutionConfig,
+            Supported, ClusterExecutionConfig
         ), "cluster launch is not supported on this device"
 
-    comptime if conforms_to(
-        ExecutionConfigType, LaunchAttributeHolderExecutionConfig
-    ):
+    comptime if conforms_to(Caller, LaunchAttributeHolderExecutionConfig):
         comptime assert conforms_to(
-            DeviceContext[target].ContextExecutionConfigType,
-            LaunchAttributeHolderExecutionConfig,
+            Supported, LaunchAttributeHolderExecutionConfig
         ), "this target does not support launch attributes"
 
-    check_config_fields_launchable[
-        ExecutionConfigType, "HAL DeviceContext.enqueue_function"
-    ]()
+    comptime assert not conforms_to(
+        Caller, ConstantMemoryMappingExecutionConfig
+    ), String(api_name, " does not support `constant_memory` mappings.")
 
 
 @fieldwise_init
@@ -656,7 +655,10 @@ struct DeviceFunction[
         # DeviceStream, ends up here and goes to the stream's queue, where the
         # `ArgPacker` and `enqueue` of the context's own target take it.
         # External functions and plugin-only launch APIs skip it.
-        _check_exec_config_launch_support[ExecutionConfigType, Self.target]()
+        _check_exec_config_launch_support[
+            Caller=ExecutionConfigType,
+            Supported=DeviceContext[Self.target].ContextExecutionConfigType,
+        ]()
         self._check_pdl_wait(Span(attributes))
         comptime if conforms_to(
             ExecutionConfigType, LaunchAttributeHolderExecutionConfig
@@ -1018,7 +1020,10 @@ struct DeviceExternalFunction[
         *args: *Ts,
         location: Optional[SourceLocation] = None,
     ) raises where not use_legacy_backend():
-        _check_exec_config_launch_support[ExecutionConfigType, Self.target]()
+        _check_exec_config_launch_support[
+            Caller=ExecutionConfigType,
+            Supported=DeviceContext[Self.target].ContextExecutionConfigType,
+        ]()
 
         var dense_args = DenseArgs(*args)
 

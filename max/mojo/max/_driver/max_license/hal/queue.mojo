@@ -25,6 +25,9 @@ from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
+from max._driver.max_license.device_context_dispatch.device_function import (
+    _check_exec_config_launch_support,
+)
 from .status import (
     STATUS_SUCCESS,
     HALError,
@@ -38,17 +41,10 @@ from std.memory import (
 )
 from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
-    ClusterExecutionConfig,
     ExecutionConfig,
-    GridBlockExecutionConfig,
 )
 from max.gpu.host import LaunchAttribute
-from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 from max.gpu.host._launch_args import DeviceFunctionWrapper
-from .execution_config import (
-    ConstantMemoryMappingExecutionConfig,
-    check_config_fields_launchable,
-)
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
@@ -274,25 +270,11 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             If an argument can't be packed, or the MAX plugin's `enqueue`
             refuses the config or fails to launch.
         """
-        comptime if conforms_to(ExecutionConfigType, GridBlockExecutionConfig):
-            check_config_fields_launchable[ExecutionConfigType, api_name]()
-
-        comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
-            comptime assert conforms_to(
-                Self.MaxPlugin.ExecutionConfigType,
-                ClusterExecutionConfig,
-            ), "cluster launch is not supported on this device"
-
-        # A config that can hold constant memory is refused above.
-        comptime if conforms_to(
-            ExecutionConfigType, LaunchAttributeHolderExecutionConfig
-        ) and not conforms_to(
-            ExecutionConfigType, ConstantMemoryMappingExecutionConfig
-        ):
-            comptime assert conforms_to(
-                Self.MaxPlugin.ExecutionConfigType,
-                LaunchAttributeHolderExecutionConfig,
-            ), "this target does not support launch attributes"
+        _check_exec_config_launch_support[
+            Caller=ExecutionConfigType,
+            Supported=Self.MaxPlugin.ExecutionConfigType,
+            api_name=api_name,
+        ]()
 
         var config = Self.MaxPlugin._normalize_config(
             execution_config, Span(attributes)
