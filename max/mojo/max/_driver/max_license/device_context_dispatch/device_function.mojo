@@ -82,14 +82,15 @@ def _check_exec_config_launch_support[
 ]():
     comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
         comptime assert conforms_to(
-            DeviceContext[target].ExecutionConfigType, ClusterExecutionConfig
+            DeviceContext[target].ContextExecutionConfigType,
+            ClusterExecutionConfig,
         ), "cluster launch is not supported on this device"
 
     comptime if conforms_to(
         ExecutionConfigType, LaunchAttributeHolderExecutionConfig
     ):
         comptime assert conforms_to(
-            DeviceContext[target].ExecutionConfigType,
+            DeviceContext[target].ContextExecutionConfigType,
             LaunchAttributeHolderExecutionConfig,
         ), "this target does not support launch attributes"
 

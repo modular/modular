@@ -560,7 +560,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Self._PluginExecutionConfigType, LaunchAttributeHolderExecutionConfig
     )
 
-    comptime ExecutionConfigType: ExecutionConfig = (
+    comptime ContextExecutionConfigType: ExecutionConfig = (
         GPUExecutionConfiguration[
             has_cluster_dim=_supports_cluster_launch[Self.target](),
             has_launch_attributes=Self.target.is_nvidia_gpu(),
@@ -581,7 +581,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     grid/block shaped, it's that configuration.
 
     Generic code checks for a capability with `conforms_to`, for example
-    `conforms_to(DeviceContext[].ExecutionConfigType, ClusterExecutionConfig)`.
+    `conforms_to(DeviceContext[].ContextExecutionConfigType,
+    ClusterExecutionConfig)`.
     """
 
     # ===-------------------------------------------------------------------===#
@@ -2866,7 +2867,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         """
         comptime guard not use_legacy_backend() else:
             # The legacy backend doesn't support the full
-            # `DeviceContext.ExecutionConfigType`, so the legacy
+            # `DeviceContext.ContextExecutionConfigType`, so the legacy
             # context's launch configurations are asserted here.
             comptime assert conforms_to(ConfigType, GridBlockExecutionConfig), (
                 "the legacy DeviceContext launches only grid and block"
@@ -2886,7 +2887,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             var cluster_dim = OptionalReg[Dim](None)
             comptime if conforms_to(ConfigType, ClusterExecutionConfig):
                 comptime assert conforms_to(
-                    Self.ExecutionConfigType, ClusterExecutionConfig
+                    Self.ContextExecutionConfigType, ClusterExecutionConfig
                 ), "this target does not support thread block cluster launch"
                 cluster_dim = execution_config.get_cluster_dim()
 
@@ -2903,7 +2904,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 ConfigType, LaunchAttributeHolderExecutionConfig
             ):
                 comptime assert conforms_to(
-                    Self.ExecutionConfigType,
+                    Self.ContextExecutionConfigType,
                     LaunchAttributeHolderExecutionConfig,
                 ), "this target does not support launch attributes"
                 if _holds_cluster_dim_attribute(

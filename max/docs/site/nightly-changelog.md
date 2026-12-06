@@ -549,7 +549,8 @@ This version is still a work in progress.
   clusters) from `max.gpu.host` as a keyword-only `execution_config` argument
   after the kernel arguments. A cluster launch on a GPU without clusters fails
   to compile; generic code checks
-  `conforms_to(DeviceContext[].ExecutionConfigType, ClusterExecutionConfig)`.
+  `conforms_to(DeviceContext[].ContextExecutionConfigType,
+  ClusterExecutionConfig)`.
   On NVIDIA GPUs, `GridBlockAttributeLaunchConfig` and
   `ClusterAttributeLaunchConfig` from `max.gpu.host.nvidia` also carry launch
   attributes, such as the ones `pdl_launch_attributes()` returns for
