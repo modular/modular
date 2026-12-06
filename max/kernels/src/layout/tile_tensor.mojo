@@ -1275,6 +1275,7 @@ struct TileTensor[
 
     @doc_hidden
     @inline(.always)
+    @deprecated(use=unsafe_ptr)
     def __getattr_param__[
         name: StringLiteral
     ](

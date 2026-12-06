@@ -53,8 +53,10 @@ def test_smem_tile_array_2d_spaces_tiles_by_dims() raises:
     assert_equal(Array.tile_size, 12 * 64)
     assert_equal(Array.storage_size, 4 * tile_bytes)
     var array = Array(_smem_ptr[.bfloat16]())
-    assert_equal(Int(array[3].ptr), _BASE_ADDRESS + 3 * tile_bytes)
-    assert_equal(Int(array.slice[2](2)[1].ptr), _BASE_ADDRESS + 3 * tile_bytes)
+    assert_equal(Int(array[3].unsafe_ptr()), _BASE_ADDRESS + 3 * tile_bytes)
+    assert_equal(
+        Int(array.slice[2](2)[1].unsafe_ptr()), _BASE_ADDRESS + 3 * tile_bytes
+    )
 
 
 def test_smem_tile_array_spaces_tiles_by_layout_size() raises:
@@ -65,16 +67,20 @@ def test_smem_tile_array_spaces_tiles_by_layout_size() raises:
     comptime tile_bytes = 64 * 64 * size_of[DType.bfloat16]()
     assert_equal(Array.tile_size, 64 * 64)
     var array = Array(_smem_ptr[.bfloat16]())
-    assert_equal(Int(array[2].ptr), _BASE_ADDRESS + 2 * tile_bytes)
-    assert_equal(Int(array.slice[2](1)[1].ptr), _BASE_ADDRESS + 2 * tile_bytes)
+    assert_equal(Int(array[2].unsafe_ptr()), _BASE_ADDRESS + 2 * tile_bytes)
+    assert_equal(
+        Int(array.slice[2](1)[1].unsafe_ptr()), _BASE_ADDRESS + 2 * tile_bytes
+    )
 
 
 def test_smem_tile_array_2d_row_major_spaces_tiles_by_dims() raises:
     comptime Array = SMemTileArray2DRowMajor[.float32, 1, 64, 4]
     comptime tile_bytes = 64 * size_of[DType.float32]()
     var array = Array(_smem_ptr[.float32]())
-    assert_equal(Int(array[3].ptr), _BASE_ADDRESS + 3 * tile_bytes)
-    assert_equal(Int(array.slice[2](1)[1].ptr), _BASE_ADDRESS + 2 * tile_bytes)
+    assert_equal(Int(array[3].unsafe_ptr()), _BASE_ADDRESS + 3 * tile_bytes)
+    assert_equal(
+        Int(array.slice[2](1)[1].unsafe_ptr()), _BASE_ADDRESS + 2 * tile_bytes
+    )
 
 
 def main() raises:

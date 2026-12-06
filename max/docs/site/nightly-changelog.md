@@ -510,6 +510,9 @@ This version is still a work in progress.
   `TileTensor.as_any_origin()`. Use `as_imm()` and `as_unsafe_any_origin()`
   instead.
 
+- `TileTensor.ptr` is deprecated. Use `TileTensor.unsafe_ptr()` instead:
+  `t.ptr` becomes `t.unsafe_ptr()`.
+
 - `@extensibility.register` takes a platform as a second argument
   that selects the devices a custom kernel supports, built from the `type`,
   `api`, `arch`, and `model` platforms and the `CPU`, `ACCELERATOR`, `CUDA`,
