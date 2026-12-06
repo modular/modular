@@ -468,7 +468,11 @@ trait Arrives(BarrierRoute):
 
 trait SealsToBarrier(BarrierRoute):
     """A seal built with a barrier arrives on it once everything this
-    thread issued on the engine before the seal has completed."""
+    thread issued on the engine before the seal has completed.
+
+    Each seal is one arrival, so a barrier's arrival count includes one for
+    each seal in a phase, alongside any other arrivals it expects.
+    """
 
     comptime Seal[origin: MutOrigin]: CommitAtom
     """The seal, built with a reference to the barrier `Wait` reads.

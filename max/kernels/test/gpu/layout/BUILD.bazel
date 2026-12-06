@@ -160,6 +160,8 @@ _FILECHECK_EXTRA_DEPS = {
             "test_tmem_engine.mojo",
             # Blackwell-only TMEM atoms; dedicated target below.
             "test_tmem_atom.mojo",
+            # Blackwell-only `cp.async` seal route; dedicated target below.
+            "test_cp_async_seal.mojo",
             "test_tensor_engine_plugin_gpu.mojo",
         ],
     )
@@ -215,6 +217,25 @@ mojo_test(
     name = "test_tmem_atom.mojo.test",
     size = "large",
     srcs = ["test_tmem_atom.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    tags = ["gpu"],
+    target_compatible_with = [
+        "//:has_gpu",
+        "//:b200_gpu",
+    ],
+    deps = [
+        "//max:layout",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+# The seal route waits with `mbarrier.try_wait`; run it where the other
+# atom routes run, on B200-class hardware.
+mojo_test(
+    name = "test_cp_async_seal.mojo.test",
+    size = "large",
+    srcs = ["test_cp_async_seal.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = [
