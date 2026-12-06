@@ -211,12 +211,19 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 ),
             )
 
+        _check_exec_config_launch_support[
+            Caller=ExecutionConfigType,
+            Supported=Self.MaxPlugin.ExecutionConfigType,
+            api_name="HAL `Queue.execute`",
+        ]()
+
         try:
+            var config = Self.MaxPlugin._normalize_config(
+                execution_config, Span(List[LaunchAttribute]())
+            )
             self._pack_and_launch[
-                Self.MaxPlugin.FunctionWrapper,
-                declared_arg_types,
-                "HAL `Queue.execute`",
-            ](function, execution_config, *args)
+                Self.MaxPlugin.FunctionWrapper, declared_arg_types
+            ](function, config, *args)
         except e:
             raise HALError(
                 e.status,
@@ -226,35 +233,29 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
     @doc_hidden
     @inline(.always)
     def _pack_and_launch[
-        ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
-        api_name: StringLiteral,
         *Ts: AnyType,
     ](
         self,
         func: FunctionHandle,
-        execution_config: ExecutionConfigType,
+        execution_config: Self.MaxPlugin.ExecutionConfigType,
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        var attributes: List[LaunchAttribute] = [],
     ) raises HALError:
         """Packs `args` with the plugin's `ArgPacker` and launches `func` as
         `execution_config` describes.
 
         Every typed launch ends here, from `execute` and from the
         `DeviceContext` and plugin launches that reach the MAX plugin's
-        `enqueue`, so the launch-support checks and the packed bytes' lifetime
-        live in one place.
+        `enqueue`, so the packed bytes' lifetime lives in one place.
 
         Parameters:
-            ExecutionConfigType: The type of `execution_config`.
             HostArgs: The types of the host-layout arguments.
             Wrapper: The wrapper `func`'s kernel was compiled behind.
             declared_arg_types: The kernel's declared argument types.
-            api_name: The launch API, for error messages.
             Ts: The argument types.
 
         Args:
@@ -263,26 +264,15 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             args: The kernel's arguments.
             host_args: Arguments that follow `args`, passed with their host
                 layout, such as a capturing closure.
-            attributes: Launch attributes to apply, such as a cluster
-                dimension.
 
         Raises:
             If an argument can't be packed, or the MAX plugin's `enqueue`
-            refuses the config or fails to launch.
+            fails to launch.
         """
-        _check_exec_config_launch_support[
-            Caller=ExecutionConfigType,
-            Supported=Self.MaxPlugin.ExecutionConfigType,
-            api_name=api_name,
-        ]()
-
-        var config = Self.MaxPlugin._normalize_config(
-            execution_config, Span(attributes)
-        )
         var packed = Self.MaxPlugin.ArgPacker.pack[Wrapper, declared_arg_types](
             self._context[], *args, host_args=host_args
         )
-        Self.MaxPlugin.enqueue(self, func, packed, config)
+        Self.MaxPlugin.enqueue(self, func, packed, execution_config)
         # `enqueue` may only have queued the launch; keep the packed bytes
         # alive until it returns.
         _ = packed^

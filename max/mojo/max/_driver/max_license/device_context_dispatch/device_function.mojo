@@ -665,16 +665,16 @@ struct DeviceFunction[
         ):
             self._check_pdl_wait(execution_config.get_launch_attributes())
         try:
+            var config = Self._MaxPlugin._normalize_config(
+                execution_config, Span(attributes)
+            )
             stream[]._pack_and_launch_chained[
-                Self.Wrapper,
-                Self.declared_arg_types,
-                "HAL DeviceContext.enqueue_function",
+                Self.Wrapper, Self.declared_arg_types
             ](
                 self._impl._inner[]._func_handle,
-                execution_config,
+                config,
                 *args,
                 host_args=host_args,
-                attributes=attributes^,
             )
         except e:
             if location:

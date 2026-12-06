@@ -138,30 +138,23 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
 
     @inline(.always)
     def _pack_and_launch_chained[
-        ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
         Wrapper: DeviceFunctionWrapper,
         declared_arg_types: TypeList[Trait=AnyType, ...],
-        api_name: StringLiteral,
         *Ts: AnyType,
     ](
         mut self,
         func: FunctionHandle,
-        execution_config: ExecutionConfigType,
+        execution_config: Self.MaxPlugin.ExecutionConfigType,
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        var attributes: List[LaunchAttribute] = [],
     ) raises HALError:
         """Packs and launches as `Queue._pack_and_launch` does, after all
         previous Stream ops."""
         self._chain_wait()
-        self._queue[]._pack_and_launch[Wrapper, declared_arg_types, api_name](
-            func,
-            execution_config,
-            *args,
-            host_args=host_args,
-            attributes=attributes^,
+        self._queue[]._pack_and_launch[Wrapper, declared_arg_types](
+            func, execution_config, *args, host_args=host_args
         )
         self._chain_signal()
 
