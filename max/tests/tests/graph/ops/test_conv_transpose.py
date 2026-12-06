@@ -21,6 +21,7 @@ from hypothesis import assume, given, reject
 from hypothesis import strategies as st
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, TensorType, Weight, ops
+from max.graph.type import ConvInputLayout, FilterLayout
 
 shared_dtypes = st.shared(st.from_type(DType))
 static_tensor_type = tensor_types(
@@ -208,6 +209,53 @@ def test_conv_symbolic_shapes() -> None:
             output_paddings,
         )
 
+        graph.output(out)
+
+
+@pytest.mark.parametrize(
+    "input_layout, filter_layout, x_shape, filter_shape, out_shape",
+    [
+        # H_out, W_out, and C_out all differ, so a bias added along the
+        # wrong axis can't broadcast.
+        (
+            ConvInputLayout.NHWC,
+            FilterLayout.RSCF,
+            [1, 5, 2, 3],
+            [2, 2, 4, 3],
+            [1, 6, 3, 4],
+        ),
+        (
+            ConvInputLayout.NCHW,
+            FilterLayout.CFRS,
+            [1, 3, 5, 2],
+            [3, 4, 2, 2],
+            [1, 4, 6, 3],
+        ),
+    ],
+)
+def test_conv_transpose_bias(
+    input_layout: ConvInputLayout,
+    filter_layout: FilterLayout,
+    x_shape: list[int],
+    filter_shape: list[int],
+    out_shape: list[int],
+) -> None:
+    """The bias is added over the output channels in the input's layout."""
+    input_types = [
+        TensorType(DType.float32, x_shape, device=DeviceRef.CPU()),
+        TensorType(DType.float32, filter_shape, device=DeviceRef.CPU()),
+        TensorType(DType.float32, [4], device=DeviceRef.CPU()),
+    ]
+    with Graph("conv2d_transpose_bias", input_types=input_types) as graph:
+        x, filter, bias = (value.tensor for value in graph.inputs)
+        out = ops.conv2d_transpose(
+            x,
+            filter,
+            bias=bias,
+            input_layout=input_layout,
+            filter_layout=filter_layout,
+        )
+        assert out.shape == out_shape
         graph.output(out)
 
 

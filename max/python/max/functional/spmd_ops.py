@@ -3472,10 +3472,10 @@ Args:
     filter_layout: The layout of the filter tensor. Defaults to RSCF.
 
 Returns:
-    A ``Tensor`` containing the result of the deconvolution, in
-    channels-first (NCHW) layout
-    ``(batch_size, out_channels, height_out, width_out)``. This differs from
-    the channels-last (NHWC) input layout.
+    A ``Tensor`` containing the result of the deconvolution, in the same
+    layout as the input: ``(batch_size, height_out, width_out,
+    out_channels)`` for NHWC, or ``(batch_size, out_channels, height_out,
+    width_out)`` for NCHW.
 
 Raises:
     ValueError: If ``x`` isn't rank 4, ``filter`` isn't rank 4, ``bias`` is
