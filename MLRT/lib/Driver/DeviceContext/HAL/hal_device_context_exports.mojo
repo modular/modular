@@ -108,8 +108,10 @@ def _alloc_cstr(msg: String) -> Pointer[c_char, MutUntrackedOrigin]:
 
     Freed by the C++ caller via `MojoHAL_strfree`.
     """
-    var n = msg.byte_length()
-    var p = alloc[UInt8]({length = n + 1}).unsafe_leak()
+    # `MojoHAL_strfree` rebuilds the layout from the string's length, so
+    # stop at the first NUL, where a C reader stops anyway.
+    var n = msg.find("\0").or_else(msg.byte_length())
+    var p = alloc(Layout[UInt8](length=n + 1)).unsafe_leak()
     unsafe_memcpy(dest=p, src=msg.unsafe_ptr(), count=n)
     p[unsafe_offset=n] = 0
     return p.unsafe_bitcast[c_char]()
@@ -122,13 +124,19 @@ def _err_cstr(msg: String) -> _CString[]:
 @export
 def MojoHAL_strfree(s: _CString[]) abi("C"):
     if case .some(s) = s:
-        # `_alloc_cstr` allocated this via `alloc[UInt8]`. `CStringSpan` hands
-        # back a safe immutable pointer, so rebuild the matching mutable,
-        # untracked `UInt8` allocation pointer from its address and free that.
-        var addr = Int(s.ptr())
-        Pointer[UInt8, MutUntrackedOrigin](
-            unsafe_from_address=addr
-        ).unsafe_free()
+        # SAFETY: `_alloc_cstr` allocated `Layout[UInt8](length=n + 1)` and
+        # cut `n` at the first NUL, where `len(s)` stops, so the layout
+        # below matches it. The C++ caller hands each string back once.
+        # `CStringSpan` holds an immutable pointer, so the owning pointer is
+        # rebuilt from its address.
+        var p = Pointer[UInt8, MutUntrackedOrigin](
+            unsafe_from_address=Int(s.ptr())
+        )
+        dealloc(
+            ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(
+                Layout[UInt8](length=len(s) + 1)
+            )
+        )
 
 
 @export
