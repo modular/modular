@@ -136,6 +136,23 @@ the leading and trailing patterns. A list with a different length doesn't
 match. The subject must conform to `Sized` and support integer subscripts. A
 `*name` pattern also requires slice subscripts.
 
+A `*name` pattern binds the subject's slice, `subject[start:end]`, so its type
+is whatever the subject's slice subscript returns. For a `List`, that's a
+`Span` that views the subject's elements rather than a new list. When the
+subject is mutable, writing through the `Span` updates the subject, and `var`
+copies the `Span`, not the elements. Build a new collection for an independent
+copy:
+
+```mojo
+match values:   # A mutable List[Int]
+    case [_, *rest]:
+        rest[0] = 20            # Updates values[1]
+        var tail = List(rest)   # An independent copy
+        tail[0] = 99            # values is unchanged
+    case _:
+        pass
+```
+
 A tuple subject doesn't need parentheses. `match x > 0, y > 0:` matches a
 tuple of two `Bool` values.
 
