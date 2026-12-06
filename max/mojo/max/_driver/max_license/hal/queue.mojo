@@ -393,16 +393,12 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         )
 
     def execute_grid_block[
-        args_origin: ImmOrigin,
-        ExecutionConfigType: GridBlockExecutionConfig,
-        //,
+        ExecutionConfigType: GridBlockExecutionConfig, //
     ](
         self,
         func: FunctionHandle,
         execution_config: ExecutionConfigType,
-        args: ImmPointer[ImmOpaquePointer[args_origin], _],
-        arg_sizes: ImmPointer[UInt64, _],
-        num_args: UInt32,
+        args: UntypedKernelArgsSpan,
         attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
         num_attributes: UInt32 = 0,
     ) raises HALError:
@@ -497,7 +493,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 func,
                 grid,
                 block,
-                UntypedKernelArgsSpan(args, arg_sizes, num_args),
+                args,
                 shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
                 attributes=OptionalReg(
                     all_attributes.unsafe_ptr()
@@ -515,7 +511,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             func,
             grid,
             block,
-            UntypedKernelArgsSpan(args, arg_sizes, num_args),
+            args,
             shared_mem_bytes=UInt32(near_compute_scratchpad_usage),
             attributes=attributes,
             num_attributes=num_attributes,

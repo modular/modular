@@ -56,6 +56,7 @@ from max._driver.max_license.hal.kernel_args import (
     DenseArgPacker,
     HalArgPacker,
     HalKernelArgs,
+    UntypedKernelArgsSpan,
 )
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
@@ -211,9 +212,11 @@ trait MaxPluginHooks:
         queue.execute_grid_block(
             func,
             execution_config,
-            args=slots.addrs.unsafe_ptr(),
-            arg_sizes=slots.sizes.unsafe_ptr(),
-            num_args=UInt32(args.num_slots()),
+            args=UntypedKernelArgsSpan(
+                slots.addrs.unsafe_ptr(),
+                slots.sizes.unsafe_ptr(),
+                UInt32(args.num_slots()),
+            ),
             attributes=attribute_ptr,
             num_attributes=UInt32(len(attributes)),
         )

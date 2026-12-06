@@ -1070,7 +1070,9 @@ struct DeviceExternalFunction[
         stream[].execute_grid_block(
             self._impl._inner[]._func_handle,
             execution_config,
-            args=dense_args.addrs.unsafe_ptr(),
-            arg_sizes=dense_args.sizes.unsafe_ptr(),
-            num_args=UInt32(num_args),
+            args=UntypedKernelArgsSpan(
+                dense_args.addrs.unsafe_ptr(),
+                dense_args.sizes.unsafe_ptr(),
+                UInt32(num_args),
+            ),
         )

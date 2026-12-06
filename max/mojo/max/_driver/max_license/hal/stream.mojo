@@ -281,16 +281,12 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         self._chain_signal()
 
     def execute_grid_block[
-        args_origin: ImmOrigin,
-        ExecutionConfigType: GridBlockExecutionConfig,
-        //,
+        ExecutionConfigType: GridBlockExecutionConfig, //
     ](
         mut self,
         func: FunctionHandle,
         execution_config: ExecutionConfigType,
-        args: ImmPointer[ImmOpaquePointer[args_origin], _],
-        arg_sizes: ImmPointer[UInt64, _],
-        num_args: UInt32,
+        args: UntypedKernelArgsSpan,
         attributes: OptionalReg[OpaquePointer[MutUntrackedOrigin]] = None,
         num_attributes: UInt32 = 0,
     ) raises HALError:
@@ -300,8 +296,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             func,
             execution_config,
             args,
-            arg_sizes,
-            num_args,
             attributes=attributes,
             num_attributes=num_attributes,
         )
