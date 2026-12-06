@@ -76,7 +76,6 @@ from layout import (
 from layout.tma_async import SharedMemBarrier, TMATensorTile, _idx_product
 from structured_kernels.tile_types import (
     SMemTileArray2D,
-    swizzle_mode_to_bytes,
     static_row_major,
     tma_desc_layout_3d,
 )
@@ -1688,14 +1687,14 @@ def blackwell_swiglu_warp_specialized_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ](smem.a_smem.unsafe_ptr())
     var b_smem_tt = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ](smem.b_smem.unsafe_ptr())
 
     # ===== Pipelines =====

@@ -82,7 +82,6 @@ from structured_kernels.tile_types import (
     internal_sf_k_major,
     sf_tile_dim0,
     sf_tile_dim1,
-    swizzle_mode_to_bytes,
 )
 from linalg.matmul.gpu.sm100_structured.structured_kernels.config import (
     OutputPipelineConfig,
@@ -1577,14 +1576,14 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         BM,
         BK,
         num_ab_tiles,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ]
     comptime BSMemTiles = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_ab_tiles,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ]
     comptime assert ASMemTiles.tile_size == BM * BK, "A SMEM tile size mismatch"
     comptime assert BSMemTiles.tile_size == BN * BK, "B SMEM tile size mismatch"

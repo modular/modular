@@ -74,7 +74,6 @@ from .pipeline import ProducerConsumerPipeline
 from structured_kernels.tile_types import (
     SMemTileArray2D,
     SMemTileArray2DRowMajor,
-    swizzle_mode_to_bytes,
 )
 
 
@@ -1052,14 +1051,14 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ]
     comptime BSMemTiles = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ]
     comptime assert (
         ASMemTiles.tile_size * num_pipeline_stages == a_smem_size

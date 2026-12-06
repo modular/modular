@@ -80,7 +80,6 @@ from layout.layout import Layout, col_major as tl_col_major
 from layout.tensor_core_async import tile_layout_k_major_typed
 from structured_kernels.tile_types import (
     SMemTileArray2D,
-    swizzle_mode_to_bytes,
 )
 from layout.tma_async import (
     PipelineState,
@@ -1673,14 +1672,14 @@ def blackwell_tma_umma_warp_specialized_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[a_swizzle],
+        a_swizzle.bytes(),
     ](a_smem_base)
     var b_smem_tt = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[b_swizzle],
+        b_swizzle.bytes(),
     ](b_smem_base)
 
     var smem_pool = c_smem_base.unsafe_offset(c_smem_size).unsafe_bitcast[
