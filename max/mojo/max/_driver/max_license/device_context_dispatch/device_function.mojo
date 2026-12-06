@@ -50,6 +50,9 @@ from max._driver.max_license.hal import (
     Stream,
 )
 from max._driver.max_license.hal.extensions.traits import SupportsOccupancyV1
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    _to_gpu_execution_config,
+)
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
@@ -1018,9 +1021,11 @@ struct DeviceExternalFunction[
 
         var dense_args = DenseArgs(*args)
 
+        var gpu_config = _to_gpu_execution_config(execution_config)
+
         stream[].execute_grid_block(
             self._impl._inner[]._func_handle,
-            execution_config,
+            gpu_config,
             args=UntypedKernelArgsSpan(
                 dense_args.addrs.unsafe_ptr(),
                 dense_args.sizes.unsafe_ptr(),

@@ -334,7 +334,9 @@ def _to_gpu_execution_config[
     //,
 ](
     execution_config: ExecutionConfigType,
-    attributes: Optional[ImmSpan[LaunchAttribute, attributes_origin]],
+    attributes: Optional[
+        ImmSpan[LaunchAttribute, attributes_origin]
+    ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
 ) raises HALError -> GPUExecutionConfiguration[has_launch_attributes=True]:
     """Converts a generic execution config to a concrete GPU config.
 

@@ -17,6 +17,7 @@ from max._plugin import MaxPluginForTarget
 from std.collections import OptionalReg
 from .buffer import Buffer, BufferView
 from .context import Context
+from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import UntypedKernelArgsSpan
 from .queue import Queue
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable
@@ -33,7 +34,6 @@ from std.memory import (
 from std.reflection import SourceLocation, call_location
 from max.gpu.host import (
     ExecutionConfig,
-    GridBlockExecutionConfig,
     LaunchAttribute,
 )
 from max.gpu.host._launch_args import DeviceFunctionWrapper
@@ -282,12 +282,10 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         )
         self._chain_signal()
 
-    def execute_grid_block[
-        ExecutionConfigType: GridBlockExecutionConfig, //
-    ](
+    def execute_grid_block(
         mut self,
         func: FunctionHandle,
-        execution_config: ExecutionConfigType,
+        execution_config: GPUExecutionConfiguration[has_launch_attributes=True],
         args: UntypedKernelArgsSpan,
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""

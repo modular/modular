@@ -49,7 +49,7 @@ from .execution_config import (
     ConstantMemoryMappingExecutionConfig,
     check_config_fields_launchable,
 )
-from .execution_config.gpu_execution_config import _to_gpu_execution_config
+from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
 
@@ -392,18 +392,11 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             args,
         )
 
-    def execute_grid_block[
-        ExecutionConfigType: GridBlockExecutionConfig,
-        attributes_origin: ImmOrigin,
-        //,
-    ](
+    def execute_grid_block(
         self,
         func: FunctionHandle,
-        execution_config: ExecutionConfigType,
+        execution_config: GPUExecutionConfiguration[has_launch_attributes=True],
         args: UntypedKernelArgsSpan,
-        attributes: Optional[
-            ImmSpan[LaunchAttribute, attributes_origin]
-        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
         """
         Enqueue an execution of the passed function as a kernel on this queue.
@@ -411,14 +404,13 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        var config = _to_gpu_execution_config(execution_config, attributes)
-        var grid_dim = config.get_grid_dim()
-        var block_dim = config.get_block_dim()
+        var grid_dim = execution_config.get_grid_dim()
+        var block_dim = execution_config.get_block_dim()
         var attribute_span = Optional[
-            ImmSpan[LaunchAttribute, origin_of(config)]
+            ImmSpan[LaunchAttribute, origin_of(execution_config)]
         ]()
-        if config.attributes:
-            attribute_span = Optional(config.get_launch_attributes())
+        if execution_config.attributes:
+            attribute_span = Optional(execution_config.get_launch_attributes())
 
         var gpu_config = M_driver_queue_execute_config_gpu(
             grid=Tuple(
@@ -429,7 +421,9 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 UInt32(block_dim.y()),
                 UInt32(block_dim.z()),
             ),
-            shared_mem_bytes=UInt32(config.get_near_compute_scratchpad_usage()),
+            shared_mem_bytes=UInt32(
+                execution_config.get_near_compute_scratchpad_usage()
+            ),
             attributes=attribute_span,
         )
         self._raw[].execute_function(self._handle, func, gpu_config, args)

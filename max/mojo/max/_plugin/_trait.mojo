@@ -58,6 +58,9 @@ from max._driver.max_license.hal.kernel_args import (
     HalKernelArgs,
     UntypedKernelArgsSpan,
 )
+from max._driver.max_license.hal.execution_config.gpu_execution_config import (
+    _to_gpu_execution_config,
+)
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.status import STATUS_INVALID_ARG, HALError
@@ -200,16 +203,18 @@ trait MaxPluginHooks:
         ), "the default `enqueue` only takes grid/block configs"
         _check_dims_in_range(execution_config.get_grid_dim(), "grid_dim")
         _check_dims_in_range(execution_config.get_block_dim(), "block_dim")
+        var gpu_config = _to_gpu_execution_config(
+            execution_config, attributes=Optional(attributes)
+        )
         var slots = args.slots()
         queue.execute_grid_block(
             func,
-            execution_config,
+            gpu_config,
             args=UntypedKernelArgsSpan(
                 slots.addrs.unsafe_ptr(),
                 slots.sizes.unsafe_ptr(),
                 UInt32(args.num_slots()),
             ),
-            attributes=Optional(attributes),
         )
 
     @staticmethod
