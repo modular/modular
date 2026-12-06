@@ -13,6 +13,7 @@
 /bazel/public-patches/hello_imgui.patch @modular/sdlc
 /bazel/public-patches/cufile.patch @modular/sdlc
 /bazel/public-patches/llvm-amd-relax-alloca-verifier.patch @modular/sdlc
+/bazel/public-patches/llvm-branchprobability-dump-abi.patch @modular/sdlc
 /bazel/public-patches/llvm-amd.patch @modular/sdlc
 /bazel/public-patches/llvm-mfma-allow-non-mai-users.patch @modular/sdlc
 /bazel/public-patches/llvm-nvptx-fsetp-no-ftz.patch @modular/sdlc
@@ -66,7 +67,6 @@
 /bazel/public-patches/nixl-libfabric-reestablish-reply.patch @modular/runtime
 /bazel/public-patches/nixl-libfabric-parked-posts.patch @modular/runtime
 /bazel/public-patches/llvm-lldb-exports.patch @modular/mojo-tooling
-/bazel/public-patches/llvm-hexagon-qfp-pair-refill.patch @modular/mojo-compiler
 /bazel/public-patches/llvm-hexagon-fp-const-illegal-scalar.patch @modular/mojo-compiler
 /bazel/public-patches/llvm-hexagon-store-merge-no-autohvx.patch @modular/mojo-compiler
 /bazel/public-patches/libkineto-record-window-end-track.patch @modular/max-sdk
