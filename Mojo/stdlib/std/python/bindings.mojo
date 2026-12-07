@@ -180,7 +180,7 @@ struct PyMojoObject[T: Deinitable](Movable where conforms_to(T, Movable)):
     """Whether the Mojo value has been initialized."""
 
 
-def _tp_dealloc_wrapper[T: Deinitable](py_self: PyObjectPtr) abi("C"):
+def _tp_dealloc_wrapper[T: Deinitable](py_self: PyObjectPtr) abi(.c):
     """Python-compatible wrapper for deallocating a `PyMojoObject`.
 
     This function serves as the tp_dealloc slot for Python type objects that
@@ -208,7 +208,7 @@ def _tp_dealloc_wrapper[T: Deinitable](py_self: PyObjectPtr) abi("C"):
 
 def _tp_repr_wrapper[
     T: Deinitable
-](py_self: PyObjectPtr) abi("C") -> PyObjectPtr:
+](py_self: PyObjectPtr) abi(.c) -> PyObjectPtr:
     """Python-compatible wrapper for generating string representation of a
     `PyMojoObject`.
 
@@ -1245,7 +1245,7 @@ def raise_python_exception(
 
 def _py_init_function_nonregistered(
     py_self_ptr: PyObjectPtr, args_ptr: PyObjectPtr, kwargs_ptr: PyObjectPtr
-) abi("C") -> c_int:
+) abi(.c) -> c_int:
     ref cpython = Python().cpython()
     var error_type = cpython.get_error_global("PyExc_TypeError")
     comptime message = (
@@ -1259,7 +1259,7 @@ def _py_init_function_nonregistered(
 def _py_new_function_wrapper[
     T: AnyType
 ](subtype: PyTypeObjectPtr, args_ptr: PyObjectPtr, kwargs_ptr: PyObjectPtr) abi(
-    "C"
+    .c
 ) -> PyObjectPtr:
     try:
         return _unsafe_alloc[T](subtype)
@@ -1271,7 +1271,7 @@ def _py_init_function_wrapper[
     T: Movable & Deinitable,
     init_func: def(out T, args: PythonObject, kwargs: PythonObject) thin raises,
 ](py_self: PyObjectPtr, args_ptr: PyObjectPtr, kwargs_ptr: PyObjectPtr) abi(
-    "C"
+    .c
 ) -> c_int:
     """Wrapper function that adapts a Mojo `PyInitFunction` to be callable from
     Python.
@@ -1303,7 +1303,7 @@ def _raising_py_init_wrapper[
 def _py_c_function_wrapper[
     user_func: GenericPyFunction
 ](py_self_ptr: PyObjectPtr, args_ptr: PyObjectPtr, kwargs_ptr: PyObjectPtr) abi(
-    "C"
+    .c
 ) -> PyObjectPtr:
     """
     1. Wraps a raw Python C function to convert raw `PyObjectPtr`s to `PythonObject`s.
@@ -1492,7 +1492,7 @@ def _py_function_fastcall_wrapper[
     py_self_ptr: PyObjectPtr,
     args: Pointer[PyObjectPtr, MutUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     """Build a `METH_FASTCALL`-shaped wrapper around a non-kwargs user Python
     function.
 
@@ -1543,7 +1543,7 @@ def _py_method_typed_fastcall_wrapper[
     py_self_ptr: PyObjectPtr,
     args: Pointer[PyObjectPtr, MutUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     try:
         var py_self = PythonObject(from_borrowed=py_self_ptr)
         var self_ptr = py_self.downcast_value_ptr[SelfType]()
@@ -1564,7 +1564,7 @@ def _py_method_fastcall_wrapper[
     py_self_ptr: PyObjectPtr,
     args: Pointer[PyObjectPtr, MutUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     try:
         var py_self = PythonObject(from_borrowed=py_self_ptr)
         return _dispatch_python_object_method[method](

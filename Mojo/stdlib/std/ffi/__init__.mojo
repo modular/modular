@@ -260,7 +260,7 @@ struct _DLCallable[
     Notes:
         Each call reinterprets the symbol as a C function pointer whose
         signature is the call's argument types and forwards the arguments
-        individually, using the C ABI (`abi("C")`).
+        individually, using the C ABI (`abi(.c)`).
     """
 
     var _opaque: Pointer[NoneType, MutUntrackedOrigin]
@@ -293,7 +293,7 @@ struct _DLCallable[
         # cannot be directly reinterpreted as a function-pointer value
         # (`.unsafe_bitcast` only changes the pointee type).
         var typed_fn = Pointer(to=self._opaque).unsafe_bitcast[
-            def(*a: *Ts) thin abi("C") -> Self.ReturnType
+            def(*a: *Ts) thin abi(.c) -> Self.ReturnType
         ]()[]
         # The `_lib` field's origin parameter keeps `OwnedDLHandle` borrowed
         # for the lifetime of `self`, which spans this entire method — so
@@ -447,14 +447,14 @@ struct OwnedDLHandle(Boolable, Movable):
             If the symbol cannot be resolved in the dynamic library.
         """
         # The type parameter used to be the full function pointer type
-        # (e.g. `def(Float64) abi("C") -> Float64`). It is now just the
+        # (e.g. `def(Float64) abi(.c) -> Float64`). It is now just the
         # return type, matching `OwnedDLHandle.call`. Catch the old shape
         # at compile time to give users a clear migration pointer instead
         # of a confusing "function is not called" warning + silent no-op.
         comptime assert not __fn_type_is_cabi[ReturnType](), (
             "OwnedDLHandle.get_function now takes the return type only,"
             " not the full function type. For scalar args/returns, change"
-            ' `get_function[def(Arg) abi("C") -> Ret](name)` to'
+            " `get_function[def(Arg) abi(.c) -> Ret](name)` to"
             " `get_function[Ret](name)`."
         )
         guard case .some(ptr) = self._handle.get_symbol[NoneType](
@@ -588,17 +588,17 @@ struct OwnedDLHandle(Boolable, Movable):
 
 
 def __fn_type_is_cabi[T: AnyType]() -> Bool:
-    """Returns `True` if `T` is a function pointer type with the `abi("C")` effect.
+    """Returns `True` if `T` is a function pointer type with the `abi(.c)` effect.
 
     This is used to enforce that `DLHandle.get_function` is called with an
     explicit C-ABI function pointer type.  A plain Mojo function type (without
-    `abi("C")`) returns `False`.
+    `abi(.c)`) returns `False`.
 
     Parameters:
         T: The type to check.
 
     Returns:
-        `True` if `T` has the `abi("C")` effect, `False` otherwise.
+        `True` if `T` has the `abi(.c)` effect, `False` otherwise.
     """
     return __mlir_attr[
         `#kgen.fn_type_is_cabi<`,
@@ -745,13 +745,13 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
 
         Constraints:
             `T` must be a function pointer type annotated with
-            `abi("C")` (e.g. `def(Float64) thin abi("C") -> Float64`). Using a
+            `abi(.c)` (e.g. `def(Float64) thin abi(.c) -> Float64`). Using a
             plain Mojo function type causes silent ABI corruption for struct
             arguments and return values.
         """
         comptime assert __fn_type_is_cabi[T](), (
-            'T must be a C-ABI function pointer type: use abi("C") on'
-            ' the function type, e.g. `def(Float64) thin abi("C") -> Float64`'
+            "T must be a C-ABI function pointer type: use abi(.c) on"
+            " the function type, e.g. `def(Float64) thin abi(.c) -> Float64`"
         )
 
         return self._get_function[T](cstr_name=name.as_c_string_span())
@@ -898,7 +898,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         # `_DLCallable.__call__`. The call is synchronous, so the handle stays
         # alive across it without a borrow.
         return self._get_function[
-            name, def(*a: *Ts) thin abi("C") -> ReturnType
+            name, def(*a: *Ts) thin abi(.c) -> ReturnType
         ]()(*args)
 
 

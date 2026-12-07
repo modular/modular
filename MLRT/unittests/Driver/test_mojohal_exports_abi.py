@@ -98,7 +98,7 @@ def _c_param_type(param: str) -> str:
 def _mojo_exports(source: str) -> dict[str, tuple[str, list[str]]]:
     exports: dict[str, tuple[str, list[str]]] = {}
     pattern = re.compile(
-        r"@export\s+def\s+(MojoHAL_\w+)\((.*?)\)\s+abi\(\"C\"\)"
+        r"@export\s+def\s+(MojoHAL_\w+)\((.*?)\)\s+abi\((?:\.c|\"C\")\)"
         r"(?:\s*->\s*(.*?))?:\n",
         re.DOTALL,
     )
@@ -164,7 +164,7 @@ def test_every_export_matches_its_declaration() -> None:
 
 def test_drifted_parameter_is_reported() -> None:
     exports = _mojo_exports(
-        '@export\ndef MojoHAL_f(out: _OutPtr[_RawMemoryPtr]) abi("C"):\n'
+        "@export\ndef MojoHAL_f(out: _OutPtr[_RawMemoryPtr]) abi(.c):\n"
     )
     declarations = _c_declarations("void MojoHAL_f(MojoHALStreamBox **out);")
     (_, (mojo_param,)) = exports["MojoHAL_f"]

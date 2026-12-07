@@ -49,7 +49,7 @@ comptime _TraceType_MAX = 4
 
 @inline(.always)
 def _setup_category(
-    name_category: def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType,
+    name_category: def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType,
     value: Int,
     name: StaticString,
 ):
@@ -57,7 +57,7 @@ def _setup_category(
 
 
 def _setup_categories(
-    name_category: def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType
+    name_category: def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType
 ):
     _setup_category(name_category, _TraceType_OTHER, "Other")
     _setup_category(name_category, _TraceType_ASYNCRT, "AsyncRT")
@@ -113,7 +113,7 @@ def _init_dylib() -> OwnedDLHandle:
         if dylib:
             _setup_categories(
                 dylib._handle.get_function[
-                    def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType
+                    def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType
                 ]("nvtxNameCategoryA")
             )
 

@@ -555,12 +555,12 @@ def issue6_main():
     var result1 = thing.call(mtt, ZBool(), ndb)
 
 
-# Tests that a plain def type and a abi("C") def type with the same signature
-# are not interchangeable: plain → abi("C") is rejected.
+# Tests that a plain def type and a abi(.c) def type with the same signature
+# are not interchangeable: plain → abi(.c) is rejected.
 
 
 # expected-note @below {{function declared here}}
-def takes_abi_c(f: def(Int) thin abi("C") -> Int):
+def takes_abi_c(f: def(Int) thin abi(.c) -> Int):
     pass
 
 
@@ -573,8 +573,8 @@ def test_plain_to_abi_c():
     takes_abi_c(plain)
 
 
-# Tests that a plain def type and a abi("C") def type with the same signature
-# are not interchangeable: abi("C") → plain is rejected.
+# Tests that a plain def type and a abi(.c) def type with the same signature
+# are not interchangeable: abi(.c) → plain is rejected.
 
 
 # expected-note @below {{function declared here}}
@@ -582,12 +582,12 @@ def takes_plain(f: def(Int) thin -> Int):
     pass
 
 
-def test_abi_c_to_plain(f: def(Int) thin abi("C") -> Int):
+def test_abi_c_to_plain(f: def(Int) thin abi(.c) -> Int):
     # expected-error @below {{cannot be converted from 'def(Int) abi("C") thin -> Int' to 'def(Int) thin -> Int', function must not be 'abi("C")'}}
     takes_plain(f)
 
 
-# Tests that defining a plain function and a abi("C") function with the same
+# Tests that defining a plain function and a abi(.c) function with the same
 # name and parameter types is a redefinition error: the calling-convention
 # effect is not an overload discriminator.
 
@@ -598,31 +598,31 @@ def redef_abi_mixed(x: Int) -> Int:
 
 
 # expected-error @below {{redefinition of function 'redef_abi_mixed' with identical signature}}
-def redef_abi_mixed(x: Int) abi("C") -> Int:
+def redef_abi_mixed(x: Int) abi(.c) -> Int:
     return x
 
 
-# Tests that a abi("C") nested function that captures variables is rejected.
-# C ABI has no closure mechanism, so a capturing abi("C") function would
+# Tests that a abi(.c) nested function that captures variables is rejected.
+# C ABI has no closure mechanism, so a capturing abi(.c) function would
 # silently corrupt argument registers.
 
 def test_abi_c_capturing():
     var x: Int = 1
 
     # expected-error @below {{a abi("C") function cannot capture variables}}
-    def captures_x(y: Int) abi("C") {imm} -> Int:
+    def captures_x(y: Int) abi(.c) {imm} -> Int:
         return x + y
 
     _ = captures_x(2)
 
 
 # Tests that specifying 'thin' twice on a function type is an error,
-# even when combined with abi("C").
+# even when combined with abi(.c).
 
 
 def test_duplicate_thin_with_abi_c():
     # expected-error @below {{function effect 'thin' was already specified; remove the duplicate}}
-    var _: def(Int) thin thin abi("C") -> Int
+    var _: def(Int) thin thin abi(.c) -> Int
 
 
 # Function-type conversion where the expected callee's variadic element

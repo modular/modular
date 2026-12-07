@@ -324,7 +324,7 @@ def cudnnConvolutionBackwardData(
             type_of(beta),
             type_of(dx_desc),
             type_of(dx),
-        ) thin abi("C") -> cudnnStatus_t,
+        ) thin abi(.c) -> cudnnStatus_t,
     ]()(
         handle,
         alpha,

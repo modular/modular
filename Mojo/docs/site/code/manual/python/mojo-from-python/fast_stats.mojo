@@ -84,7 +84,7 @@ def py_from_values(values: PythonObject) raises -> PythonObject:
 
 
 @export
-def PyInit_fast_stats() abi("C") -> PythonObject:
+def PyInit_fast_stats() abi(.c) -> PythonObject:
     try:
         var module = PythonModuleBuilder("fast_stats")
         _ = (

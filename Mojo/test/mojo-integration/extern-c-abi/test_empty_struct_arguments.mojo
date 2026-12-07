@@ -25,16 +25,16 @@ struct Empty(Copyable, RegisterPassable):
     pass
 
 
-comptime EmptyBetweenFn = def(Int32, Empty, Int32) thin abi("C") -> Int64
+comptime EmptyBetweenFn = def(Int32, Empty, Int32) thin abi(.c) -> Int64
 
 
 @extern("c_empty_between_extern")
-def c_empty_between_extern(a: Int32, e: Empty, b: Int32) abi("C") -> Int64:
+def c_empty_between_extern(a: Int32, e: Empty, b: Int32) abi(.c) -> Int64:
     ...
 
 
 @export
-def mojo_empty_between(a: Int32, e: Empty, b: Int32) abi("C") -> Int64:
+def mojo_empty_between(a: Int32, e: Empty, b: Int32) abi(.c) -> Int64:
     return Int64(a) * 1000 + Int64(b)
 
 

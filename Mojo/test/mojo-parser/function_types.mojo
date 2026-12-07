@@ -148,9 +148,9 @@ def test_mut_fp():
     # Shouldn't need arg name.
     var b: def(mut: Int) thin -> None = take_mut
     var c: def(Int) thin -> Int = int_to_int
-    # thin and abi("C") can appear together on a function type, in either order.
-    var d: def(Int) thin abi("C") -> Int
-    var e: def(Int) abi("C") thin -> Int
+    # thin and abi(.c) can appear together on a function type, in either order.
+    var d: def(Int) thin abi(.c) -> Int
+    var e: def(Int) abi(.c) thin -> Int
 
 
 # // -----

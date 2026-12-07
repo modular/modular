@@ -798,7 +798,7 @@ def mgp_device_graph_alloc[
 def mgp_buffer_constant(
     resource_ptr: OpaquePointer[MutAnyOrigin],
     resource_bytecount: Int,
-) abi("Mojo") -> OwnedByteBuffer:
+) abi(.mojo) -> OwnedByteBuffer:
     # Should we keep the alignment? It seems that the static alignment is
     # dropped in the kernels anyway.
     # Constant memory is owned by the resource system, not refcounted, so the

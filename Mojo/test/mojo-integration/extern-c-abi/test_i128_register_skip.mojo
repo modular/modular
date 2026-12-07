@@ -60,28 +60,28 @@ struct SkipPair(TrivialRegisterPassable):
 @export
 def mojo_i128_scalar_even(
     u: UInt128, b: Int, c: Int, d: Int, pair: SkipPair, tail: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return pair.a + 2 * pair.b + 4 * tail
 
 
 @export
 def mojo_i128_scalar_odd(
     a: Int, u: UInt128, b: Int, c: Int, d: Int, pair: SkipPair, tail: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return pair.a + 2 * pair.b + 4 * tail
 
 
 @export
 def mojo_i128_wide_even(
     u: SkipWide, b: Int, c: Int, d: Int, pair: SkipPair, tail: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return pair.a + 2 * pair.b + 4 * tail
 
 
 @export
 def mojo_i128_wide_odd(
     a: Int, u: SkipWide, b: Int, c: Int, d: Int, pair: SkipPair, tail: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return pair.a + 2 * pair.b + 4 * tail
 
 
@@ -95,7 +95,7 @@ def mojo_i128_simd_even(
     f: Int,
     pair: SkipPair,
     tail: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return pair.a + 2 * pair.b + 4 * tail
 
 
@@ -110,7 +110,7 @@ def mojo_i128_simd_odd(
     f: Int,
     pair: SkipPair,
     tail: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return pair.a + 2 * pair.b + 4 * tail
 
 

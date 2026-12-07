@@ -75,7 +75,7 @@ def dont_inline_me():
 
 
 @export
-def exported_func() abi("C"):
+def exported_func() abi(.c):
     pass
 
 

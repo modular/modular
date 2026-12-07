@@ -50,11 +50,11 @@ def invalid_thin_effect() thin:
     pass
 
 # expected-error @+1 {{function effect 'thin' must only be used on function types}}
-def invalid_thin_before_abi() thin abi("C"):
+def invalid_thin_before_abi() thin abi(.c):
     pass
 
 # expected-error @+1 {{function effect 'thin' must only be used on function types}}
-def invalid_abi_before_thin() abi("C") thin:
+def invalid_abi_before_thin() abi(.c) thin:
     pass
 
 # expected-error @below {{expected argument name}}

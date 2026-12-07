@@ -37,6 +37,6 @@ def _free(ptr: Pointer[_, MutUntrackedOrigin, address_space=.generic]):
 
 
 @export
-def heap_allocation() abi("Mojo"):
+def heap_allocation() abi(.mojo):
     var ptr = _malloc[Int32](42)
     _free(ptr)

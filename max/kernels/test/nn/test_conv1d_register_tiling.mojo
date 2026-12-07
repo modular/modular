@@ -63,7 +63,7 @@ def conv1d_register_tiling(
     f_tile_offset: Int,
     f_tile_size: Int,
     wo: Int,
-) abi("C"):
+) abi(.c):
     var conv_shape = ConvShape[2](
         n=N,
         input_dims=Coord(Index(H, W)),

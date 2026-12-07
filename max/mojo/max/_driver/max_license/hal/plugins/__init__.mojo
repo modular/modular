@@ -410,7 +410,7 @@ struct HALFunction[
     ) raises HALError:
         comptime assert __fn_type_is_cabi[Self.fn_type](), (
             "fn_type must conform to C ABI; declare the RawPlugin field"
-            ' as `def(...) thin abi("C") -> PluginResultCode`'
+            " as `def(...) thin abi(.c) -> PluginResultCode`"
         )
 
         var symbol = _resolve_hal_symbol(

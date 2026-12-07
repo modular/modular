@@ -165,33 +165,33 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
         "M_driver_flag_create",
         def(
             context: ContextHandle, out_flag: OutParam[FlagHandle, _]
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
     var flag_destroy: HALFunction[
         "M_driver_flag_destroy",
         def(
             context: ContextHandle, flag: FlagHandle
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
     var flag_signal: HALFunction[
         "M_driver_flag_signal",
-        def(flag: FlagHandle, value: UInt64) thin abi("C") -> PluginResultCode,
+        def(flag: FlagHandle, value: UInt64) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
     var flag_load: HALFunction[
         "M_driver_flag_load",
         def(
             flag: FlagHandle, out_value: OutParam[UInt64, _]
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
     var flag_conditions: HALFunction[
         "M_driver_flag_conditions",
         def(
             device: DeviceHandle, out_mask: OutParam[UInt32, _]
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
     var queue_wait_flag: HALFunction[
@@ -201,7 +201,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
             flag: FlagHandle,
             value: UInt64,
             condition: UInt32,
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
 
@@ -319,7 +319,7 @@ struct RawPluginCompletionFlagReset(CompletionFlagResetV1, HALSymbolGroup):
 
     var flag_reset: HALFunction[
         "M_driver_flag_reset",
-        def(flag: FlagHandle) thin abi("C") -> PluginResultCode,
+        def(flag: FlagHandle) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
 
@@ -339,7 +339,7 @@ struct RawPluginCompletionFlagAddress(CompletionFlagAddressV1, HALSymbolGroup):
         "M_driver_flag_device_address",
         def(
             flag: FlagHandle, out_address: OutParam[UInt64, _]
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
 

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests that abi("C") extends the narrow integers that Mojo produces: call
+# Tests that abi(.c) extends the narrow integers that Mojo produces: call
 # arguments, and the results of Mojo definitions (MOCO-5051).
 # Apple arm64 and x86-64 require the producer to extend, and the -O2 C side
 # relies on it. Each value comes from a truncation, so its register keeps
@@ -29,11 +29,11 @@ from std.ffi import external_call
 comptime N = 1000
 
 
-def mojo_trunc_u8(x: UInt32) abi("C") -> UInt8:
+def mojo_trunc_u8(x: UInt32) abi(.c) -> UInt8:
     return UInt8(x * 7)
 
 
-def mojo_trunc_i8(x: UInt32) abi("C") -> Int8:
+def mojo_trunc_i8(x: UInt32) abi(.c) -> Int8:
     return Int8(x * 7)
 
 
@@ -70,7 +70,7 @@ def test_arguments():
 
 def test_indirect_argument():
     var widen = external_call[
-        "c_get_widen_u8", def(UInt8) thin abi("C") -> UInt32
+        "c_get_widen_u8", def(UInt8) thin abi(.c) -> UInt32
     ]()
     var bad = 0
     for i in range(N):
@@ -112,11 +112,11 @@ struct I8Box(TrivialRegisterPassable):
     var x: Int8
 
 
-def mojo_widen_u8_box(b: U8Box) abi("C") -> UInt32:
+def mojo_widen_u8_box(b: U8Box) abi(.c) -> UInt32:
     return UInt32(b.x)
 
 
-def mojo_widen_i8_box(b: I8Box) abi("C") -> Int32:
+def mojo_widen_i8_box(b: I8Box) abi(.c) -> Int32:
     return Int32(b.x)
 
 

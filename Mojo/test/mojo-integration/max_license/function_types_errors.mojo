@@ -23,7 +23,7 @@
 
 # expected-error @+2{{function instantiation failed}}
 @export
-def entry_method() abi("Mojo"):
+def entry_method() abi(.mojo):
     foo()  # expected-note {{call expansion failed}}
 
 

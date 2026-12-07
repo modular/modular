@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests that abi("C") function pointers obtained from C at runtime are
+# Tests that abi(.c) function pointers obtained from C at runtime are
 # called with the correct C ABI (ConvertKGENCallIndirect path).
 #
 # Two struct types are used:
@@ -26,7 +26,7 @@
 # Exhaustive struct-type ABI classification coverage lives in
 # KGEN/test/mojo-integration/extern-c-abi, which tests external_call
 # (ConvertPOPExternalCall).  This file focuses only on what is unique to the
-# abi("C") function-pointer mechanism.
+# abi(.c) function-pointer mechanism.
 #
 # C reference: c_reference.c
 # RUN: mkdir -p %t.dir
@@ -48,13 +48,13 @@ struct FloatPair(TrivialRegisterPassable):
     var y: Float32
 
 
-def pick_fn(use_add_one: Bool) -> def(FloatPair) thin abi("C") -> FloatPair:
+def pick_fn(use_add_one: Bool) -> def(FloatPair) thin abi(.c) -> FloatPair:
     if use_add_one:
         return external_call[
-            "c_get_add_one", def(FloatPair) thin abi("C") -> FloatPair
+            "c_get_add_one", def(FloatPair) thin abi(.c) -> FloatPair
         ]()
     return external_call[
-        "c_get_add_ten", def(FloatPair) thin abi("C") -> FloatPair
+        "c_get_add_ten", def(FloatPair) thin abi(.c) -> FloatPair
     ]()
 
 
@@ -75,9 +75,9 @@ def test_float_pair_conditional():
 
 
 def test_float_pair_direct():
-    # Representative of: lib.get_function[def(FloatPair) abi("C") -> FloatPair](...)
+    # Representative of: lib.get_function[def(FloatPair) abi(.c) -> FloatPair](...)
     var f = external_call[
-        "c_get_add_one", def(FloatPair) thin abi("C") -> FloatPair
+        "c_get_add_one", def(FloatPair) thin abi(.c) -> FloatPair
     ]()
     var r = f(FloatPair(3.0, 4.0))
     print("test_float_pair_direct -", r.x, r.y)
@@ -102,7 +102,7 @@ struct BigStruct(TrivialRegisterPassable):
 
 def test_big_struct():
     var f = external_call[
-        "c_get_big_struct_add_one", def(BigStruct) thin abi("C") -> BigStruct
+        "c_get_big_struct_add_one", def(BigStruct) thin abi(.c) -> BigStruct
     ]()
     var r = f(BigStruct(1, 2, 3))
     print("test_big_struct -", r.a, r.b, r.c)

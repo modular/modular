@@ -20,7 +20,7 @@ from std.collections import Span
 def create_mojo_string(
     data: Optional[Pointer[Byte, MutUntrackedOrigin]],
     size: Int,
-) abi("C") -> Pointer[String, MutUntrackedOrigin]:
+) abi(.c) -> Pointer[String, MutUntrackedOrigin]:
     """Create a Mojo String from C string data.
 
     Args:
@@ -48,7 +48,7 @@ def create_mojo_string(
 @export
 def destroy_mojo_string(
     ptr: Pointer[String, MutUntrackedOrigin]
-) abi("C") -> None:
+) abi(.c) -> None:
     """Free a Mojo String created by create_mojo_string.
 
     Args:
@@ -62,7 +62,7 @@ def destroy_mojo_string(
 def concat_mojo_strings(
     prefix: Pointer[String, MutUntrackedOrigin],
     end: Pointer[String, MutUntrackedOrigin],
-) abi("C") -> Pointer[String, MutUntrackedOrigin]:
+) abi(.c) -> Pointer[String, MutUntrackedOrigin]:
     """Concatenate two Mojo Strings and return a new String.
 
     Args:
@@ -83,7 +83,7 @@ def concat_mojo_strings(
 @export
 def get_mojo_string_data(
     ptr: Pointer[String, MutUntrackedOrigin],
-) abi("C") -> Pointer[Byte, ImmUntrackedOrigin]:
+) abi(.c) -> Pointer[Byte, ImmUntrackedOrigin]:
     """Get a pointer to the string data.
 
     Args:
@@ -98,7 +98,7 @@ def get_mojo_string_data(
 @export
 def get_mojo_string_length(
     ptr: Pointer[String, MutUntrackedOrigin],
-) abi("C") -> Int:
+) abi(.c) -> Int:
     """Get the length of the string in bytes.
 
     Args:

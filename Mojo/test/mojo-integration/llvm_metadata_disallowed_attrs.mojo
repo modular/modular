@@ -21,10 +21,10 @@
 # CHECK: 'llvm.target_cpu' is not allowed to be set via @__llvm_metadata
 @export
 @__llvm_metadata(`llvm.target_cpu`=__mlir_attr.`"znver4"`)
-def fn_disallowed_target_cpu() abi("Mojo"):
+def fn_disallowed_target_cpu() abi(.mojo):
     pass
 
 
 @export
-def use() abi("Mojo"):
+def use() abi(.mojo):
     fn_disallowed_target_cpu()

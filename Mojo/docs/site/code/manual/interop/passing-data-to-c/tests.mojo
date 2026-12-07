@@ -274,7 +274,7 @@ def test_getcwd() raises:
 def compare_ports(
     key: ImmOpaquePointer[ImmUntrackedOrigin],
     item: ImmOpaquePointer[ImmUntrackedOrigin],
-) abi("C") -> c_int:
+) abi(.c) -> c_int:
     var wanted = key.unsafe_bitcast[UInt16]()[]
     var entry = item.unsafe_bitcast[UInt16]()[]
     return c_int(-1) if wanted < entry else c_int(wanted > entry)

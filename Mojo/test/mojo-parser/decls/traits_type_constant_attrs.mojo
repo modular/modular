@@ -83,7 +83,7 @@ def repro_issue[
 
 
 @export
-def callIt() abi("Mojo") -> Int:
+def callIt() abi(.mojo) -> Int:
     var t = MainImplT()
     var a = repro_issue(t, t)
     return a

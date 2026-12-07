@@ -28,7 +28,7 @@ from max.gpu.host.info import _mi355x_target
 
 
 @extern("my_add_one")
-def my_add_one(x: Pointer[Int32, MutAnyOrigin]) abi("Mojo"):
+def my_add_one(x: Pointer[Int32, MutAnyOrigin]) abi(.mojo):
     ...
 
 

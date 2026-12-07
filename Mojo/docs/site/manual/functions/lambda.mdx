@@ -356,7 +356,7 @@ def main():
         lambda (
             a: MutOpaquePointer[MutUntrackedOrigin],
             b: MutOpaquePointer[MutUntrackedOrigin],
-        ) abi("C") -> c_int: a.unsafe_bitcast[c_int]()[]
+        ) abi(.c) -> c_int: a.unsafe_bitcast[c_int]()[]
         - b.unsafe_bitcast[c_int]()[]
     )
     # Bitcasting retrieves the `c_int` values from the opaque pointer

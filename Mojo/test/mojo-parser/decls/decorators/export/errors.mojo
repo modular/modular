@@ -22,25 +22,25 @@ def no_abi():
 
 # expected-error @+2 {{'abi("C")' function may not be marked 'raises'; remove 'raises' or use 'abi("Mojo")'}}
 @export("c_raises")
-def c_raises() abi("C") raises:
+def c_raises() abi(.c) raises:
     ...
 
 
 # expected-error @+1 {{@export requires a string specifying the name of the exported symbol}}
 @export(1)
-def export_me() abi("C"):
+def export_me() abi(.c):
     ...
 
 
 # expected-note @+1 {{previous export here}}
 @export("my_foo")
-def foo() abi("C"):
+def foo() abi(.c):
     ...
 
 
 # expected-error @+1 {{invalid re-export of my_foo}}
 @export("my_foo")
-def bar() abi("C"):
+def bar() abi(.c):
     ...
 
 
@@ -58,11 +58,11 @@ def c_raises_old_abi() raises:
 
 # expected-note @+1 {{previous export here}}
 @export
-def func_overloaded(x: Int) abi("C"):
+def func_overloaded(x: Int) abi(.c):
     ...
 
 
 # expected-error @+1 {{invalid re-export of func_overloaded}}
 @export
-def func_overloaded(x: Bool) abi("C"):
+def func_overloaded(x: Bool) abi(.c):
     ...

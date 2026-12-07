@@ -16,7 +16,7 @@
 #
 # A __union crossing the C boundary by value, in argument and result
 # position, in both directions: Mojo calls C through external_call, and C
-# calls back into Mojo @export abi("C") functions through pointers.
+# calls back into Mojo @export abi(.c) functions through pointers.
 
 from std.ffi import external_call
 
@@ -27,7 +27,7 @@ __union U(TrivialRegisterPassable):
 
 
 @export
-def mojo_take_u(u: U) abi("C") -> Int:
+def mojo_take_u(u: U) abi(.c) -> Int:
     match u:
         case .i(v):
             return v * 10 + u._get_enum_discriminant()
@@ -36,7 +36,7 @@ def mojo_take_u(u: U) abi("C") -> Int:
 
 
 @export
-def mojo_give_u() abi("C") -> U:
+def mojo_give_u() abi(.c) -> U:
     return U.f(1.5)
 
 
@@ -55,11 +55,11 @@ def main():
             print("c_give_u: f", x)
     # CHECK: c_give_u: f 2.5
 
-    # C calls a Mojo abi("C") function through a pointer, passing by value.
+    # C calls a Mojo abi(.c) function through a pointer, passing by value.
     print("c_invoke_take:", external_call["c_invoke_take", Int](mojo_take_u))
     # CHECK: c_invoke_take: 420
 
-    # C calls a Mojo abi("C") function through a pointer, reading its
+    # C calls a Mojo abi(.c) function through a pointer, reading its
     # by-value result.
     print(
         "c_invoke_give:", external_call["c_invoke_give", Float64](mojo_give_u)

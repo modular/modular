@@ -225,7 +225,7 @@ from nn.tpool_patch_merger import (
 
 # TODO(MOCO-1413): remove this need to keep imported exported funcs alive.
 @export
-def export() abi("Mojo"):
+def export() abi(.mojo):
     """Keeps the managed-tensor-slice load/store entry points alive for export when this package is linked.
     """
     comptime _simd_load_from_managed_tensor_slice = simd_load_from_managed_tensor_slice

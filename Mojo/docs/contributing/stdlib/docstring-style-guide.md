@@ -570,7 +570,7 @@ to docstrings:
 # Get the libc `strlen` function from the process handle
 var c_strlen = proc.get_function[
     def(Pointer[c_char, line_origin])
-    thin abi("C") -> c_size_t
+    thin abi(.c) -> c_size_t
 ]("strlen")
 ```
 
