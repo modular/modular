@@ -179,7 +179,6 @@ struct Context[target: CompilationTarget](
     # ===-------------------------------------------------------------------===#
 
     var _core: ArcPointer[_ContextCore]
-    var _extensions: ArcPointer[Self.HALExtensions]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -222,7 +221,6 @@ struct Context[target: CompilationTarget](
                 _function_cache_lock=function_cache_lock,
             )
         )
-        self._extensions = device._extensions
 
     # ===-------------------------------------------------------------------===#
     # Methods
@@ -249,10 +247,10 @@ struct Context[target: CompilationTarget](
         """
         try:
             ref raw = self._core[]._raw[]
-            var extensions = ArcPointer(
-                Self.Unknown.HALExtensions(raw._raw._lib, raw._raw.so_path)
-            )
-            return Self.Unknown(self._core^, extensions^)
+            _ = raw._unsafe_mut_extension_cache().get_or_build[
+                Self.Unknown.HALExtensions
+            ](raw._raw._lib, raw._raw.so_path)
+            return Self.Unknown(self._core^)
         except e:
             abort(t"Context.into_unknown_target: {e}")
 
@@ -260,21 +258,29 @@ struct Context[target: CompilationTarget](
         """Returns the device this context was created on.
 
         Returns:
-            The device, sharing this context's extension set.
+            The device.
         """
-        return Device[Self.target](self._core[]._device, self._extensions)
+        try:
+            return Device[Self.target](unchecked_from_core=self._core[]._device)
+        except e:
+            abort(t"Context.device: {e}")
 
-    def extensions(
-        imm self,
-    ) -> ref[self._extensions] Self.HALExtensions:
-        """Returns a ref to the HAL extension carrier object that
-        lives on the `Device` this is peripherally derived from.
+    def extensions[
+        origin: ImmOrigin, //
+    ](ref[origin] self) -> ref[origin] Self.HALExtensions:
+        """Returns a ref to the HAL extension carrier object of the driver
+        this context belongs to.
 
         Returns:
             An immutable ref to the extension carrier.
         """
 
-        return self._extensions[]
+        return (
+            self._core[]
+            ._raw[]
+            ._unsafe_mut_extension_cache()
+            .get[Self.HALExtensions]()
+        )
 
     def handle[
         origin: Origin, //

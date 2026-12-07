@@ -139,11 +139,9 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
             _core=self._core^, _context=self._context^.into_unknown_target()
         )
 
-    def extensions(
-        imm self,
-    ) -> ref[
-        ImmOrigin(origin_of(self._context[]._extensions))
-    ] Self.HALExtensions:
+    def extensions[
+        origin: ImmOrigin, //
+    ](ref[origin] self) -> ref[origin] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
 

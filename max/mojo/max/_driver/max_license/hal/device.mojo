@@ -79,7 +79,6 @@ struct _DeviceCore(Movable):
         self.id = id
 
 
-@fieldwise_init
 struct Device[target: CompilationTarget](
     Deinitable, ImplicitlyCopyable, RegisterPassable
 ):
@@ -108,12 +107,6 @@ struct Device[target: CompilationTarget](
 
     var _core: ArcPointer[_DeviceCore]
 
-    # SAFETY: this field is immutably shared across the HAL
-    # object graph, and must not be mutated without
-    # universal synchronization over an internally mutable
-    # member or member set.
-    var _extensions: ArcPointer[Self.Extensions]
-
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
@@ -140,9 +133,8 @@ struct Device[target: CompilationTarget](
             unchecked_from_core: The target-independent state of the device.
         """
         ref raw = unchecked_from_core[]._raw[]
-
-        self._extensions = ArcPointer(
-            Self.Extensions(raw._raw._lib, raw._raw.so_path)
+        _ = raw._unsafe_mut_extension_cache().get_or_build[Self.Extensions](
+            raw._raw._lib, raw._raw.so_path
         )
         self._core = unchecked_from_core
 
@@ -160,16 +152,21 @@ struct Device[target: CompilationTarget](
         """
         return self
 
-    def extensions(
-        imm self,
-    ) -> ref[self._extensions] Self.Extensions:
-        """Returns a ref to the HAL extension carrier object that
-        lives on this `Device`.
+    def extensions[
+        origin: ImmOrigin, //
+    ](ref[origin] self) -> ref[origin] Self.Extensions:
+        """Returns a ref to the HAL extension carrier object of this
+        `Device`'s driver.
 
         Returns:
             An immutable ref to the extension carrier.
         """
-        return self._extensions[]
+        return (
+            self._core[]
+            ._raw[]
+            ._unsafe_mut_extension_cache()
+            .get[Self.Extensions]()
+        )
 
     def get_context(self) raises HALError -> Context[Self.target]:
         return Context[Self.target](self)
