@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import NonCallableMock
 
 import pytest
-from max.pipelines.architectures.inkling.model_config import (
+from max.pipelines.architectures.inkling.arch_config import (
     parse_inkling_mtp_config,
 )
 from max.pipelines.architectures.mtp_inkling.weight_adapters import (

@@ -17,7 +17,8 @@
 #include <cstdint>
 #include <cstring>
 #include <future>
-#include <thread>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "llvm/ADT/ScopeExit.h"
@@ -82,6 +83,10 @@ TEST_F(DriverPluginTest, DriverPropertyVersion) {
   EXPECT_EQ(M_DRIVER_STATUS_INCOMPATIBLE_VERSION,
             this->create(&version, &noDriver));
   EXPECT_EQ(noDriver, nullptr);
+  // The plugin reports its own version even when it refuses the host's.
+  EXPECT_EQ(M_DRIVER_INTERFACE_VERSION_MAJOR, version.major);
+  EXPECT_EQ(M_DRIVER_INTERFACE_VERSION_MINOR, version.minor);
+  EXPECT_EQ(M_DRIVER_INTERFACE_VERSION_PATCH, version.patch);
 }
 
 TEST_F(DriverPluginTest, DriverPropertyAPI) {
@@ -169,12 +174,14 @@ TEST_F(DriverPluginTest, DeviceContext) {
 }
 
 TEST_F(DriverPluginDeviceTest, PropertyArch) {
-  if (api == "cpu")
-    GTEST_SKIP() << "\"arch\" device property not supported on " << api;
   for (M_driver_device_t device : devices) {
     char arch[M_DRIVER_DEVICE_PROPERTY_MAX_LEN] = {};
-    ASSERT_SUCCESS(
-        device_property(device, M_DRIVER_DEVICE_PROPERTY_ARCH, &arch));
+    M_driver_status_t archStatus =
+        device_property(device, M_DRIVER_DEVICE_PROPERTY_ARCH, &arch);
+    // Optional: a plugin whose compile target the host derives omits it.
+    if (archStatus == M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME)
+      continue;
+    ASSERT_SUCCESS(archStatus);
     ASSERT_NE(0, std::strlen(arch));
     std::cout << arch << "\n";
   }
@@ -204,6 +211,8 @@ TEST_F(DriverPluginContextTest, ContextMemoryInfoBadArgs) {
 }
 
 TEST_F(DriverPluginContextTest, CurrentContextRoundTrip) {
+  if (!current_context_group.present())
+    GTEST_SKIP() << "plugin does not export the current_context group";
   for (M_driver_context_t context : contexts) {
     // Save whatever driver-level context is active (may be null), make this
     // context current, then restore the saved state.
@@ -217,6 +226,8 @@ TEST_F(DriverPluginContextTest, CurrentContextRoundTrip) {
 }
 
 TEST_F(DriverPluginContextTest, CurrentContextBadArgs) {
+  if (!current_context_group.present())
+    GTEST_SKIP() << "plugin does not export the current_context group";
   EXPECT_NE(M_DRIVER_STATUS_SUCCESS, context_set_current(nullptr));
   M_driver_native_handle_t driverContext = 0;
   EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
@@ -344,8 +355,8 @@ TEST_F(DriverPluginContextTest, QueueCopySync) {
 }
 
 TEST_F(DriverPluginContextTest, QueueAsyncAllocSync) {
-  if (api == "HIP")
-    GTEST_SKIP() << "Unimplemented for " << api;
+  if (!memory_async_group.present())
+    GTEST_SKIP() << "plugin does not export queue-ordered allocation";
 
   constexpr size_t size = 128;
   std::array<uint8_t, size> src;
@@ -403,11 +414,19 @@ TEST_F(DriverPluginContextTest, EventRecordWait) {
     src[i] = i;
 
   for (size_t i = 0; i < contexts.size(); i++) {
-    if (maxQueuesPerContext(devices[i]) < 2)
-      GTEST_SKIP() << "the context holds one queue at a time";
     M_driver_context_t ctx = contexts[i];
     M_driver_queue_t queueA = nullptr;
     M_driver_queue_t queueB = nullptr;
+    if (maxQueuesPerContext(devices[i]) < 2) {
+      // The limit the plugin reports is one `queue_create` enforces.
+      ASSERT_SUCCESS(queue_create(ctx, &queueA));
+      if (queue_create(ctx, &queueB) == M_DRIVER_STATUS_SUCCESS) {
+        ADD_FAILURE() << "a second queue on a one-queue context succeeded";
+        EXPECT_SUCCESS(queue_destroy(ctx, queueB));
+      }
+      EXPECT_SUCCESS(queue_destroy(ctx, queueA));
+      continue;
+    }
     ASSERT_SUCCESS(queue_create(ctx, &queueA));
     ASSERT_SUCCESS(queue_create(ctx, &queueB));
 
@@ -864,24 +883,205 @@ static void bumpHostFlag(void *userData) {
 }
 
 TEST_F(DriverPluginQueueTest, QueueNativeHandle) {
-  if (api != "CUDA" && api != "HIP")
-    GTEST_SKIP() << "native stream handle requires a CUDA or HIP driver";
   for (M_driver_queue_t queue : queues) {
     uint64_t handle = 0;
-    ASSERT_SUCCESS(
-        queue_property(queue, M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE, &handle));
+    M_driver_status_t handleStatus =
+        queue_property(queue, M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE, &handle);
+    // Optional: a plugin with no native queue object omits it.
+    if (handleStatus == M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME)
+      continue;
+    ASSERT_SUCCESS(handleStatus);
     // The backing native stream is never null.
     EXPECT_NE(handle, 0u);
   }
 }
 
 TEST_F(DriverPluginQueueTest, QueueLaunchHostFunc) {
-  if (api != "CUDA" && api != "HIP")
-    GTEST_SKIP() << "host-function callbacks require a CUDA or HIP driver";
-  uint64_t flag = 0;
-  ASSERT_SUCCESS(queue_launch_host_func(queues[0], bumpHostFlag, &flag));
-  ASSERT_SUCCESS(queue_synchronize(queues[0]));
-  EXPECT_EQ(flag, 42u);
+  if (!host_func_group.present())
+    GTEST_SKIP() << "plugin does not export host functions";
+  for (M_driver_queue_t queue : queues) {
+    uint64_t flag = 0;
+    ASSERT_SUCCESS(queue_launch_host_func(queue, bumpHostFlag, &flag));
+    ASSERT_SUCCESS(queue_synchronize(queue));
+    EXPECT_EQ(flag, 42u);
+  }
+}
+
+// A plugin whose extension set offers host pointers answers "host_reachable"
+// for every allocation, and pinned memory is always reachable. Which device
+// allocations are reachable is the plugin's choice, so the case checks only
+// that the answer agrees with "host_address".
+TEST_F(DriverPluginContextTest, HostReachableAgreesWithHostAddress) {
+  auto check = [&](M_driver_memory_t memory, std::optional<bool> expected) {
+    bool reachable = false;
+    ASSERT_SUCCESS(memory_property(
+        memory, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    if (expected)
+      EXPECT_EQ(reachable, *expected);
+    void *host = nullptr;
+    M_driver_status_t hostStatus =
+        memory_property(memory, M_DRIVER_MEMORY_PROPERTY_HOST_ADDRESS, &host);
+    if (!reachable) {
+      EXPECT_NE(hostStatus, M_DRIVER_STATUS_SUCCESS);
+      return;
+    }
+    ASSERT_SUCCESS(hostStatus);
+    ASSERT_NE(host, nullptr);
+    *static_cast<volatile uint32_t *>(host) = 0xC0FFEEu;
+    EXPECT_EQ(*static_cast<volatile uint32_t *>(host), 0xC0FFEEu);
+  };
+
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t pinned = nullptr;
+    ASSERT_SUCCESS(memory_alloc_pinned(context, 64, &pinned));
+    auto freePinned =
+        llvm::scope_exit([&] { memory_free_pinned(context, pinned); });
+    bool reachable = false;
+    // A plugin without host pointers need not answer.
+    if (memory_property(pinned, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE,
+                        &reachable) == M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME)
+      continue;
+    check(pinned, /*expected=*/true);
+
+    M_driver_memory_t device = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, 64, &device));
+    auto freeDevice =
+        llvm::scope_exit([&] { memory_free_sync(context, device); });
+    check(device, std::nullopt);
+  }
+}
+
+// Code loading. Every plugin loads code, so its conformance run names a kernel
+// the plugin loads; see `TestKernel`.
+struct DriverPluginBundleTest : DriverPluginContextTest {
+  void SetUp() override {
+    DriverPluginContextTest::SetUp();
+    if (this->HasFatalFailure() || this->IsSkipped())
+      return;
+    std::string error;
+    kernel = TestKernel::get(error);
+    ASSERT_NE(kernel, nullptr) << error;
+  }
+
+  M_driver_status_t loadBundle(M_driver_context_t context,
+                               M_driver_runtime_bundle_t *bundle) {
+    M_driver_static_bundle staticBundle = kernel->staticBundle();
+    M_driver_bundle_compilation_options opts{"", 0, -1};
+    return bundle_load(context, &staticBundle, &opts, bundle);
+  }
+
+  M_driver_status_t loadFunction(M_driver_context_t context,
+                                 M_driver_runtime_bundle_t bundle,
+                                 M_driver_function_t *function) {
+    return function_load(context, bundle, kernel->function.c_str(),
+                         kernel->function.size(), function);
+  }
+
+  const TestKernel *kernel = nullptr;
+};
+
+TEST_F(DriverPluginBundleTest, BundleLoadUnload) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    ASSERT_NE(bundle, nullptr);
+    EXPECT_SUCCESS(bundle_unload(context, bundle));
+  }
+}
+
+TEST_F(DriverPluginBundleTest, FunctionLoadUnload) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    auto unloadBundle = llvm::scope_exit(
+        [&] { EXPECT_SUCCESS(bundle_unload(context, bundle)); });
+    M_driver_function_t function = nullptr;
+    ASSERT_SUCCESS(loadFunction(context, bundle, &function));
+    ASSERT_NE(function, nullptr);
+    EXPECT_SUCCESS(function_unload(context, function));
+  }
+}
+
+// Two loads of one bundle are independent: either copy unloads first, and the
+// other keeps loading functions.
+TEST_F(DriverPluginBundleTest, BundleLoadedTwiceUnloadsInEitherOrder) {
+  for (M_driver_context_t context : contexts) {
+    for (bool firstLoadedGoesFirst : {true, false}) {
+      M_driver_runtime_bundle_t bundles[2] = {nullptr, nullptr};
+      M_driver_function_t functions[2] = {nullptr, nullptr};
+      auto unloadRest = llvm::scope_exit([&] {
+        for (int i = 0; i < 2; i++) {
+          if (functions[i] != nullptr)
+            EXPECT_SUCCESS(function_unload(context, functions[i]));
+          if (bundles[i] != nullptr)
+            EXPECT_SUCCESS(bundle_unload(context, bundles[i]));
+        }
+      });
+      for (int i = 0; i < 2; i++) {
+        ASSERT_SUCCESS(loadBundle(context, &bundles[i]));
+        ASSERT_SUCCESS(loadFunction(context, bundles[i], &functions[i]));
+      }
+      EXPECT_NE(bundles[0], bundles[1]);
+      EXPECT_NE(functions[0], functions[1]);
+
+      int gone = firstLoadedGoesFirst ? 0 : 1;
+      int kept = 1 - gone;
+      EXPECT_SUCCESS(
+          function_unload(context, std::exchange(functions[gone], nullptr)));
+      EXPECT_SUCCESS(
+          bundle_unload(context, std::exchange(bundles[gone], nullptr)));
+      M_driver_function_t reloaded = nullptr;
+      EXPECT_SUCCESS(loadFunction(context, bundles[kept], &reloaded));
+      if (reloaded != nullptr)
+        EXPECT_SUCCESS(function_unload(context, reloaded));
+    }
+  }
+}
+
+TEST_F(DriverPluginBundleTest, FunctionLoadMissingName) {
+  const std::string missing = "modular_conformance_missing_function";
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    M_driver_function_t function = nullptr;
+    EXPECT_NE(function_load(context, bundle, missing.c_str(), missing.size(),
+                            &function),
+              M_DRIVER_STATUS_SUCCESS);
+    EXPECT_EQ(function, nullptr);
+    if (function != nullptr)
+      EXPECT_SUCCESS(function_unload(context, function));
+    EXPECT_SUCCESS(bundle_unload(context, bundle));
+  }
+}
+
+TEST_F(DriverPluginBundleTest, BundleNullArgs) {
+  M_driver_bundle_compilation_options opts{"", 0, -1};
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    EXPECT_EQ(bundle_load(context, nullptr, &opts, &bundle),
+              M_DRIVER_STATUS_BAD_BUNDLE);
+    EXPECT_EQ(bundle, nullptr);
+    M_driver_static_bundle staticBundle = kernel->staticBundle();
+    EXPECT_EQ(bundle_load(context, &staticBundle, &opts, nullptr),
+              M_DRIVER_STATUS_INVALID_ARG);
+    EXPECT_EQ(bundle_unload(context, nullptr), M_DRIVER_STATUS_BAD_BUNDLE);
+  }
+}
+
+TEST_F(DriverPluginBundleTest, FunctionNullArgs) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_function_t function = nullptr;
+    EXPECT_EQ(function_load(context, nullptr, kernel->function.c_str(),
+                            kernel->function.size(), &function),
+              M_DRIVER_STATUS_BAD_BUNDLE);
+    EXPECT_EQ(function, nullptr);
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    EXPECT_EQ(loadFunction(context, bundle, nullptr),
+              M_DRIVER_STATUS_INVALID_ARG);
+    EXPECT_EQ(function_unload(context, nullptr), M_DRIVER_STATUS_BAD_FUNCTION);
+    EXPECT_SUCCESS(bundle_unload(context, bundle));
+  }
 }
 
 TEST_F(DriverPluginContextTest, MemoryWrapUnwrapErrors) {
@@ -1165,24 +1365,7 @@ TEST_F(DriverPluginTest, CompletionFlagExports) {
   EXPECT_EQ(flags.hasCore(), flags.hasAnyCore());
   if (flags.hasReset() || flags.hasAddress())
     EXPECT_TRUE(flags.hasCore());
-
-  if (api == "cpu") {
-    EXPECT_FALSE(flags.hasAnyCore() || flags.hasReset() || flags.hasAddress());
-  } else if (api == "CUDA" || api == "HIP") {
-    EXPECT_TRUE(flags.hasCore());
-    EXPECT_TRUE(flags.hasReset());
-    EXPECT_TRUE(flags.hasAddress());
-  } else if (api == "Metal") {
-    EXPECT_TRUE(flags.hasCore());
-    EXPECT_TRUE(flags.hasReset());
-    EXPECT_FALSE(flags.hasAddress());
-  }
 }
-
-namespace {
-// Long enough for a queue that ignored its wait to have run what follows.
-constexpr std::chrono::milliseconds kBlockedWindow{50};
-} // namespace
 
 struct DriverPluginFlagTest : DriverPluginQueueTest {
   void SetUp() override {
@@ -1194,23 +1377,34 @@ struct DriverPluginFlagTest : DriverPluginQueueTest {
       GTEST_SKIP() << "plugin does not export completion flags";
   }
 
-  // Expects work queued behind a pending wait on `flag` to run only once
-  // `flag` is signaled to `value`. A CPU-visible event stands in for the work.
-  void expectGatedUntilSignal(M_driver_flag_t flag, uint64_t value) {
+  // Queues a GEQ wait on `flag` for `value` and expects work behind it to run
+  // only once `flag` is signaled to `value`. CPU-visible events stand in for
+  // the work: `reached` before the wait and `gated` after it. Once `reached`
+  // completes the queue has run up to the wait, so `gated` completing before
+  // the signal means the wait did not hold.
+  void expectWaitGatesUntilSignal(M_driver_flag_t flag, uint64_t value) {
+    M_driver_event_t reached = nullptr, gated = nullptr;
+    ASSERT_SUCCESS(
+        event_create(contexts[0], M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &reached));
+    ASSERT_SUCCESS(
+        event_create(contexts[0], M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &gated));
+    auto destroyEvents = llvm::scope_exit([&] {
+      EXPECT_SUCCESS(event_destroy(contexts[0], gated));
+      EXPECT_SUCCESS(event_destroy(contexts[0], reached));
+    });
+    ASSERT_SUCCESS(queue_record_event(queues[0], reached));
+    ASSERT_SUCCESS(
+        flags.wait(queues[0], flag, value, M_DRIVER_FLAG_CONDITION_GEQ));
     // Unblock the queue on an early ASSERT so the test fails instead of hangs.
     auto release = llvm::scope_exit([&] { (void)flags.signal(flag, value); });
-    M_driver_event_t event = nullptr;
-    ASSERT_SUCCESS(
-        event_create(contexts[0], M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &event));
-    ASSERT_SUCCESS(queue_record_event(queues[0], event));
-    std::this_thread::sleep_for(kBlockedWindow);
-    bool ready = true;
-    ASSERT_SUCCESS(is_event_ready(contexts[0], event, &ready));
-    EXPECT_FALSE(ready);
+    ASSERT_SUCCESS(queue_record_event(queues[0], gated));
+    ASSERT_TRUE(completesWithin(contexts[0], reached))
+        << "the queue did not reach the wait";
+    EXPECT_TRUE(stillPendingAfter(contexts[0], gated));
     ASSERT_SUCCESS(flags.signal(flag, value));
-    ASSERT_SUCCESS(event_synchronize(contexts[0], event));
+    ASSERT_TRUE(completesWithin(contexts[0], gated))
+        << "the signal did not release the wait";
     ASSERT_SUCCESS(queue_synchronize(queues[0]));
-    EXPECT_SUCCESS(event_destroy(contexts[0], event));
   }
 
   FlagApi flags;
@@ -1241,8 +1435,7 @@ TEST_F(DriverPluginFlagTest, FlagWaitPassesWhenSatisfied) {
 TEST_F(DriverPluginFlagTest, FlagWaitBlocksUntilSignal) {
   M_driver_flag_t flag = nullptr;
   ASSERT_SUCCESS(flags.create(contexts[0], &flag));
-  ASSERT_SUCCESS(flags.wait(queues[0], flag, 7, M_DRIVER_FLAG_CONDITION_GEQ));
-  expectGatedUntilSignal(flag, 7);
+  expectWaitGatesUntilSignal(flag, 7);
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
 }
 
@@ -1250,11 +1443,6 @@ TEST_F(DriverPluginFlagTest, FlagConditionsReportsNativeSet) {
   uint32_t mask = 0;
   ASSERT_SUCCESS(flags.conditions(devices[0], &mask));
   EXPECT_NE(mask & M_DRIVER_FLAG_CONDITION_GEQ, 0u);
-  if (api == "CUDA" || api == "HIP")
-    EXPECT_EQ(mask, uint32_t{M_DRIVER_FLAG_CONDITION_GEQ |
-                             M_DRIVER_FLAG_CONDITION_EQ});
-  else if (api == "Metal")
-    EXPECT_EQ(mask, uint32_t{M_DRIVER_FLAG_CONDITION_GEQ});
 }
 
 TEST_F(DriverPluginFlagTest, FlagWaitRejectsUnsupportedCondition) {
@@ -1267,14 +1455,16 @@ TEST_F(DriverPluginFlagTest, FlagWaitRejectsUnsupportedCondition) {
         M_DRIVER_FLAG_CONDITION_LT, M_DRIVER_FLAG_CONDITION_LEQ}) {
     if (mask & cond)
       continue;
-    EXPECT_EQ(flags.wait(queues[0], flag, 1, cond),
-              M_DRIVER_STATUS_UNIMPLEMENTED)
+    EXPECT_EQ(flags.wait(queues[0], flag, 1, cond), M_DRIVER_STATUS_UNSUPPORTED)
         << "condition " << cond;
   }
-  // 0 sets no condition bit, so no backend can map it.
-  EXPECT_EQ(
-      flags.wait(queues[0], flag, 1, static_cast<M_driver_flag_condition_t>(0)),
-      M_DRIVER_STATUS_UNIMPLEMENTED);
+  // 0 and several bits name no single condition.
+  for (uint32_t notOne :
+       {0u, uint32_t{M_DRIVER_FLAG_CONDITION_GEQ | M_DRIVER_FLAG_CONDITION_EQ}})
+    EXPECT_EQ(flags.wait(queues[0], flag, 1,
+                         static_cast<M_driver_flag_condition_t>(notOne)),
+              M_DRIVER_STATUS_INVALID_ARG)
+        << "condition " << notOne;
   // A rejected wait enqueues nothing, so the queue still drains.
   ASSERT_SUCCESS(queue_synchronize(queues[0]));
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
@@ -1306,25 +1496,9 @@ TEST_F(DriverPluginFlagTest, FlagResetRestartsValues) {
 
   // A wait queued after the reset gates on the new values, which may start
   // below the old ones.
-  ASSERT_SUCCESS(flags.wait(queues[0], flag, 5, M_DRIVER_FLAG_CONDITION_GEQ));
-  expectGatedUntilSignal(flag, 5);
+  expectWaitGatesUntilSignal(flag, 5);
   ASSERT_SUCCESS(flags.load(flag, &value));
   EXPECT_EQ(value, 5u);
-  EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
-}
-
-TEST_F(DriverPluginFlagTest, FlagSignalLowerRejected) {
-  // Elsewhere a lower signal is undefined; Metal's event cannot decrease.
-  if (api != "Metal")
-    GTEST_SKIP() << "only Metal reports a lower signal";
-  M_driver_flag_t flag = nullptr;
-  ASSERT_SUCCESS(flags.create(contexts[0], &flag));
-  ASSERT_SUCCESS(flags.signal(flag, 5));
-  EXPECT_EQ(flags.signal(flag, 4), M_DRIVER_STATUS_INVALID_ARG);
-  uint64_t value = 0;
-  ASSERT_SUCCESS(flags.load(flag, &value));
-  EXPECT_EQ(value, 5u);
-  EXPECT_SUCCESS(flags.signal(flag, 5));
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
 }
 
@@ -1355,20 +1529,6 @@ TEST_F(DriverPluginFlagTest, FlagCreateDestroyLoop) {
     ASSERT_SUCCESS(flags.signal(flag, 1));
     ASSERT_SUCCESS(queue_synchronize(queues[0]));
     ASSERT_SUCCESS(flags.destroy(contexts[0], flag));
-  }
-}
-
-TEST_F(DriverPluginFlagTest, FlagDestroyWithQueuedWait) {
-  // Only Metal allows this: its queue holds its own reference to the event.
-  if (api != "Metal")
-    GTEST_SKIP() << "destroy before the wait drains is Metal-only";
-  for (int i = 0; i < 100; ++i) {
-    M_driver_flag_t flag = nullptr;
-    ASSERT_SUCCESS(flags.create(contexts[0], &flag));
-    ASSERT_SUCCESS(flags.wait(queues[0], flag, 1, M_DRIVER_FLAG_CONDITION_GEQ));
-    ASSERT_SUCCESS(flags.signal(flag, 1));
-    ASSERT_SUCCESS(flags.destroy(contexts[0], flag));
-    ASSERT_SUCCESS(queue_synchronize(queues[0]));
   }
 }
 
@@ -1441,4 +1601,39 @@ TEST_F(DriverPluginFlagTest, FlagNullArgs) {
   EXPECT_EQ(flags.destroy(nullptr, flag), M_DRIVER_STATUS_BAD_CONTEXT);
   EXPECT_EQ(flags.destroy(contexts[0], nullptr), M_DRIVER_STATUS_INVALID_ARG);
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
+}
+
+namespace {
+std::string traceCapturePath() {
+  const char *dir = std::getenv("TEST_TMPDIR");
+  return std::string(dir ? dir : "/tmp") + "/plugin_test.gputrace";
+}
+} // namespace
+
+TEST_F(DriverPluginContextTest, TraceCaptureNullArgs) {
+  if (!trace_capture_group.present())
+    GTEST_SKIP() << "plugin does not export trace capture";
+  EXPECT_EQ(trace_capture_start(nullptr, traceCapturePath().c_str()),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(trace_capture_start(contexts[0], nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(trace_capture_stop(nullptr), M_DRIVER_STATUS_BAD_CONTEXT);
+}
+
+TEST_F(DriverPluginContextTest, TraceCaptureStopWithoutStartFails) {
+  if (!trace_capture_group.present())
+    GTEST_SKIP() << "plugin does not export trace capture";
+  EXPECT_NE(trace_capture_stop(contexts[0]), M_DRIVER_STATUS_SUCCESS);
+}
+
+TEST_F(DriverPluginContextTest, TraceCaptureRoundTrip) {
+  if (!trace_capture_group.present())
+    GTEST_SKIP() << "plugin does not export trace capture";
+  std::string path = traceCapturePath();
+  M_driver_status_t startStatus =
+      trace_capture_start(contexts[0], path.c_str());
+  if (startStatus == M_DRIVER_STATUS_UNSUPPORTED)
+    GTEST_SKIP() << "the plugin cannot capture in this process";
+  ASSERT_SUCCESS(startStatus);
+  EXPECT_SUCCESS(trace_capture_stop(contexts[0]));
 }

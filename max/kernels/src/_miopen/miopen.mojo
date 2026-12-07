@@ -62,8 +62,8 @@ def miopenSetTensorDescriptorV2(
     desc: TensorDescriptor,
     dtype: DataType,
     num_dims: Int32,
-    dims: ImmPointer[UInt64, ImmutAnyOrigin],
-    strides: ImmPointer[UInt64, ImmutAnyOrigin],
+    dims: ImmPointer[UInt64, ImmAnyOrigin],
+    strides: ImmPointer[UInt64, ImmAnyOrigin],
 ) raises -> Status:
     """Set an N-D tensor descriptor with explicit dimensions and strides.
     Dims are always in NCHW order; strides describe the physical layout."""
@@ -96,9 +96,9 @@ def miopenCreateConvolutionDescriptor(
 def miopenInitConvolutionNdDescriptor(
     desc: ConvolutionDescriptor,
     spatial_dim: Int32,
-    pad: ImmPointer[Int32, ImmutAnyOrigin],
-    stride: ImmPointer[Int32, ImmutAnyOrigin],
-    dilation: ImmPointer[Int32, ImmutAnyOrigin],
+    pad: ImmPointer[Int32, ImmAnyOrigin],
+    stride: ImmPointer[Int32, ImmAnyOrigin],
+    dilation: ImmPointer[Int32, ImmAnyOrigin],
     mode: ConvolutionMode,
 ) raises -> Status:
     return _get_dylib_function[
@@ -204,14 +204,14 @@ def miopenFindConvolutionForwardAlgorithm(
 
 def miopenConvolutionForward(
     handle: Handle,
-    alpha: ImmPointer[Float32, ImmutAnyOrigin],
+    alpha: ImmPointer[Float32, ImmAnyOrigin],
     x_desc: TensorDescriptor,
     x: OpaquePointer,
     w_desc: TensorDescriptor,
     w: OpaquePointer,
     conv_desc: ConvolutionDescriptor,
     algo: ConvFwdAlgorithm,
-    beta: ImmPointer[Float32, ImmutAnyOrigin],
+    beta: ImmPointer[Float32, ImmAnyOrigin],
     y_desc: TensorDescriptor,
     y: OpaquePointer,
     workspace: OpaquePointer,

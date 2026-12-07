@@ -348,7 +348,7 @@ Safety:
 - The returned memory is uninitialized; reading before writing is
   undefined.
 - The returned pointer has an empty mutable origin; you must call
-  `free()` to release it.
+  `unsafe_free()` to release it.
 ```
 
 Don't use `Safety:` for conditions the runtime already checks. A checked

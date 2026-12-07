@@ -80,14 +80,12 @@ def fp4_gemv_kernel[
     s_engine: TensorEngine,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],  # [1, N]
-    a: TileTensor[
-        .bfloat16, a_layout, ImmutAnyOrigin, Engine=a_engine
-    ],  # [1, K]
+    a: TileTensor[.bfloat16, a_layout, ImmAnyOrigin, Engine=a_engine],  # [1, K]
     packed: TileTensor[
-        .uint8, p_layout, ImmutAnyOrigin, Engine=p_engine
+        .uint8, p_layout, ImmAnyOrigin, Engine=p_engine
     ],  # [N, K//2]
     scales: TileTensor[
-        .float8_e4m3fn, s_layout, ImmutAnyOrigin, Engine=s_engine
+        .float8_e4m3fn, s_layout, ImmAnyOrigin, Engine=s_engine
     ],  # [N,K//16]
     n_arg: Int32,
     k_arg: Int32,

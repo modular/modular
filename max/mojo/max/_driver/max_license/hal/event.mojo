@@ -86,13 +86,25 @@ struct Event[
         flags: Capability bitmask the event was created with.
     """
 
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     var _inner: ArcPointer[_EventInner]
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     def __init__(
         out self,
         var inner: _EventInner,
     ):
         self._inner = ArcPointer(inner^)
+
+    # ===-------------------------------------------------------------------===#
+    # Methods
+    # ===-------------------------------------------------------------------===#
 
     def _handle(self) -> EventHandle:
         """Returns the raw plugin handle. For internal HAL use only."""

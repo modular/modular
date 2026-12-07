@@ -248,8 +248,8 @@ comptime Collection = PagedKVCacheCollection[
     KVCacheStaticParams(num_heads=1, head_size=k_cache_dim, is_mla=True),
     page_size,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 

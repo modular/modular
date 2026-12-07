@@ -492,6 +492,41 @@ struct BroadcastReshapePattern
   }
 };
 
+/// Computes an si64 arg_max or arg_min over a static axis that fits in 32 bits
+/// in si32, then casts it back. The narrower index halves its share of the
+/// reduction's state, so the generated kernel runs at a wider SIMD width.
+///
+///   %i = arg_max(%x : [M, N]) [axis = 1] : si64
+/// ===>
+///   %n = arg_max(%x : [M, N]) [axis = 1] : si32
+///   %i = cast(%n) : si64
+template <typename ArgOp>
+struct NarrowArgExtremumIndexPattern
+    : public DeviceAwareRewritePattern<OpRewritePattern, ArgOp> {
+  NarrowArgExtremumIndexPattern(MLIRContext *ctx)
+      : DeviceAwareRewritePattern<OpRewritePattern, ArgOp>(ctx, 1) {}
+
+  LogicalResult
+  deviceAwareMatchAndRewrite(ArgOp op,
+                             DeviceAwareRewriter &rewriter) const override {
+    TensorType resultType = op.getResult().getType();
+    std::optional<int64_t> axis = op.getReductionAxis();
+    if (resultType.getDtype() != M::DType::si64 || !axis ||
+        !op.getOutputParamDecls().empty())
+      return rewriter.notifyMatchFailure(op, "not an si64 index on an axis");
+    int64_t length = op.getInput().getType().getIntDim(*axis);
+    if (ShapedType::isDynamic(length) || !llvm::isInt<32>(length))
+      return rewriter.notifyMatchFailure(op, "axis length not a static int32");
+    if (!rewriter.addOps())
+      return rewriter.notifyMatchFailure(op, "inconsistent devices");
+
+    auto narrow = rewriter.create<ArgOp>(op.getLoc(), op.getInput(), *axis,
+                                         resultType.cloneWith(M::DType::si32));
+    rewriter.replaceOpWithNewOp<CastOp>(op, narrow, M::DType::si64);
+    return mlir::success();
+  }
+};
+
 /// True when `producer` and its producers are defined before `insertionPoint`,
 /// or can be moved there: same block, memory-effect free, built from
 /// constants only.
@@ -2387,6 +2422,9 @@ void populateAlgebraicPatterns(mlir::RewritePatternSet &patterns,
            MathematicalSimplificationSubWithNegative>(context);
 
   patterns.add<BroadcastReshapePattern>(context);
+
+  patterns.add<NarrowArgExtremumIndexPattern<ArgMaxOp>,
+               NarrowArgExtremumIndexPattern<ArgMinOp>>(context);
 
   patterns.add<ConvertBatchMatmulToMatmulPattern,
                ConvertBatchMatmulBatchSizeOneToMatmulPattern,

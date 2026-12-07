@@ -14,8 +14,8 @@
 
 Wraps :class:`~.model.KimiK3ModelConfig` instead of re-declaring its shape
 fields, so the two configs share one source of truth rather than drifting
-apart. No vision support, but composable later as a VLM wrapper's
-``llm_config``. Every method accepts either the top-level multimodal
+apart. The optional vision config describes the checkpoint's image tower.
+Every method accepts either the top-level multimodal
 ``config.json`` or an already-extracted text sub-config, via
 :meth:`_get_text_config`.
 
@@ -35,27 +35,35 @@ accounting that's inseparable from it.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Any, ClassVar
 
-from max.driver import Buffer, accelerator_api
+from max.driver import accelerator_api
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.common_layers.mesh_axis import EP, TP
 from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
 from max.nn.kv_cache import (
+    CacheLeafParamInterface,
+    KVCacheContextParallel,
     KVCacheParamInterface,
     KVCacheParams,
     MLAKVCacheParams,
     MultiKVCacheParams,
     RecurrentStateParams,
 )
-from max.nn.legacy.comm.ep import EPBatchManager, EPCommInitializer
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
-from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
+from max.pipelines.lib import (
+    GraphRole,
+    KVCacheConfig,
+    MAXModelConfig,
+    PipelineConfig,
+)
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
@@ -63,8 +71,6 @@ from max.pipelines.lib.interfaces.arch_config import (
 )
 from max.pipelines.lib.registration_runtime import (
     ExpertParallelDeploymentConfig,
-    ExpertParallelExchange,
-    ExpertParallelInputs,
     ModuleRuntime,
 )
 from max.pipelines.lib.utils import upper_bounded_default
@@ -72,10 +78,13 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
+from max.pipelines.speculative.config import SpeculativeConfig
 from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
+from ..deepseekV3_2_modulev3.model_config import resolve_dcp_q_replicate
+from .dsa_config import KimiDSAConfig
 from .model import KimiK3ModelConfig, KimiK3TapMode
 from .spec_mla import (
     kimi_k3_mla_buffer_size,
@@ -84,67 +93,203 @@ from .spec_mla import (
 )
 from .state_cache import (
     ATTN_CACHE_KEY,
+    INDEXER_CACHE_KEY,
     STATE_CACHE_KEY,
     attn_cache,
+    indexer_cache_params,
     kda_state_regions,
+    sparse_mla_cache,
 )
+from .vision_config import KimiK3VisionConfig, has_vision_tower
 
-__all__ = ["KimiK3Config"]
+__all__ = ["KimiK3Config", "KimiK31Config"]
 
-
-class _KimiK3Exchange:
-    """The exchange buffers in :class:`KimiK3ExpertParallelInputs`' order."""
-
-    def __init__(self, initializer: EPCommInitializer) -> None:
-        n_devices = initializer.config.n_gpus_per_node
-        self._buffers = [
-            *initializer.atomic_counters[:n_devices],
-            *(
-                group[i]
-                for i in range(2)
-                for group in (
-                    initializer.send_buf_ptrs,
-                    initializer.recv_buf_ptrs,
-                    initializer.recv_count_ptrs,
-                )
-            ),
-        ]
-
-    def model_inputs(self) -> Sequence[Buffer]:
-        """Returns the counters, then the dispatch and combine tables."""
-        return self._buffers
+logger = logging.getLogger(__name__)
 
 
-class KimiK3ExpertParallelInputs(ExpertParallelInputs):
-    """Kimi K3's expert-parallel exchange inputs.
+def _decode_context_parallel(
+    degree: int, interleave: int
+) -> KVCacheContextParallel | None:
+    """Returns the cache's position split, or ``None`` when DCP is off.
 
-    One set of atomic counters per device, which both directions share, then
-    the dispatch direction's send, receive and count tables and the combine
-    direction's (:class:`~.layers.ep.EPBuffers`).
+    Built here rather than at each cache leaf so a build cannot give the
+    attention and the indexer leaves different degrees: the indexer leaf
+    inherits the MLA leaf's field (:func:`~.state_cache.indexer_cache_params`).
     """
+    if degree < 2:
+        return None
+    return KVCacheContextParallel(degree=degree, interleave=interleave)
 
-    def input_tree(self, ep: EPConfig) -> object:
-        """Returns the graph's ``ep`` input types."""
-        full = EPBatchManager(ep).input_tree()
-        n_devices = ep.n_gpus_per_node
-        return (
-            full["atomic_counters"][:n_devices],
-            *(
-                full[name][i]
-                for i in range(2)
-                for name in (
-                    "send_buf_ptrs",
-                    "recv_buf_ptrs",
-                    "recv_count_ptrs",
-                )
-            ),
+
+def _check_decode_context_parallel(
+    config: KimiK3Config,
+    speculative: SpeculativeConfig | None,
+    *,
+    prefill_context_parallel: bool = False,
+) -> None:
+    """Raises unless ``config``'s decode context parallelism can be served.
+
+    Every refusal is a capability this architecture does not build rather than
+    a policy choice, so an export that asks for one fails at boot instead of
+    assembling a graph that either attends the wrong keys or ignores the flag.
+
+    A DSpark pairing is one of those: its drafter's block attention has no
+    context-parallel arm to merge the group's partial attentions with, so the
+    drafter would keep a whole cache on every rank -- more latent per rank
+    than the split target holds -- and the pairing serves at tensor-parallel
+    width only. A decode-context-parallel build serves the target alone.
+
+    Args:
+        config: The config, after its cache leaves and draft width are set.
+        speculative: The pipeline's speculative config, or ``None``.
+        prefill_context_parallel: Whether the pipeline asks prefill steps to
+            split their query rows over each DCP group.
+
+    Raises:
+        ValueError: If the degree is not positive, if an interleave is asked
+            for without a degree, if ``dcp_q_replicate`` is false with no
+            group to replicate over, or if the head count does not split
+            evenly over the replica's devices.
+        NotImplementedError: If the checkpoint has no gated DSA layers, if
+            DCP meets a speculative pairing, if it runs under expert or
+            prefill context parallelism, or if it asks for a gathered query.
+
+    The degree's divisibility and the interleave's are the cache leaf's own
+    checks (``KVCacheParams``' post-init validates both against the leaf's
+    devices and page size), so they are not repeated here.
+
+    The head split is checked against ``config.devices``, the replica's
+    tensor-parallel width: this architecture serves ``data_parallel_degree``
+    1 only (:meth:`initialize` refuses more), so no data-parallel factor
+    divides that count.
+    """
+    degree = config.decode_context_parallel_degree
+    if degree < 1:
+        raise ValueError(
+            f"decode_context_parallel_degree must be positive (got {degree})."
+        )
+    interleave = config.decode_context_parallel_interleave
+    if degree == 1:
+        if interleave != 1:
+            raise ValueError(
+                f"decode_context_parallel_interleave={interleave} needs a"
+                " decode_context_parallel_degree above 1: without a group"
+                " there is no rank for position p to live on."
+            )
+        if not config.dcp_q_replicate:
+            raise ValueError(
+                "dcp_q_replicate=False needs a"
+                " decode_context_parallel_degree above 1: with one rank per"
+                " group every rank already runs every head, so asking it not"
+                " to replicate the query asks for the gathered-query layout"
+                " this architecture does not build."
+            )
+        return
+    if interleave < 1:
+        raise ValueError(
+            "decode_context_parallel_interleave must be positive (got"
+            f" {interleave})."
+        )
+    if config.dsa is None:
+        raise NotImplementedError(
+            "Kimi K3's dense MLA layers build no decode context parallelism:"
+            " each attends the whole context, so every rank would need every"
+            " position resident. Serve a gated-DSA checkpoint (Kimi K3.1)."
+        )
+    if speculative is not None and speculative.is_dspark():
+        raise NotImplementedError(
+            "Kimi K3.1 serves a DSpark pairing at tensor-parallel width: its"
+            " drafter's block attention has no context-parallel arm, so a"
+            f" decode-context-parallel build (degree={degree}) would keep a"
+            " whole cache on every rank. Export the target alone, or without"
+            " --decode-context-parallel-degree."
+        )
+    if speculative is not None and config.spec_num_draft_tokens:
+        raise NotImplementedError(
+            "Kimi K3.1 serves decode context parallelism for plain decode: a"
+            f" {config.spec_num_draft_tokens}-draft-wide step of this"
+            " pairing's drafter has no context-parallel arm to merge the"
+            " group's partial attentions with, so the verify would attend a"
+            " shard of its own cache. Export without the draft, or without"
+            " --decode-context-parallel-degree."
+        )
+    if config.ep_size > 1:
+        raise NotImplementedError(
+            "Kimi K3.1's decode context parallelism splits the attention"
+            " tensor-parallel axis, which needs an attention tensor-parallel"
+            " mesh; at expert parallelism"
+            f" (ep_size={config.ep_size}) every device holds the whole"
+            " attention tower, so there is no axis to split."
+        )
+    if prefill_context_parallel:
+        raise NotImplementedError(
+            "Kimi K3.1 builds decode context parallelism for decode steps:"
+            " its prefill arm already selects a top-k per row through the"
+            " sparse decode op, and prefill context parallelism would split"
+            " those rows over the group on top of it."
+        )
+    if not config.dcp_q_replicate:
+        raise NotImplementedError(
+            "Kimi K3.1's decode context parallelism builds a replicated"
+            " query only (dcp_q_replicate=True): every rank computes all its"
+            " DCP group's heads itself."
+        )
+    devices = len(config.devices)
+    heads = config.model.num_attention_heads
+    if heads * degree % devices:
+        raise ValueError(
+            f"Kimi K3.1 cannot run at decode_context_parallel_degree={degree}"
+            f" over {devices} devices: its {heads} MLA heads at degree"
+            f" {degree} do not split evenly over them, so a rank would own"
+            " a fractional head count."
         )
 
-    def exchange(
-        self, initializer: EPCommInitializer
-    ) -> ExpertParallelExchange:
-        """Returns the buffers of ``initializer`` the graph takes."""
-        return _KimiK3Exchange(initializer)
+
+def _check_indexer_cache_format(
+    requested: str | None, dsa: KimiDSAConfig
+) -> None:
+    """Rejects a requested indexer K-cache format this indexer cannot take.
+
+    ``--indexer-kv-cache-format`` picks the sparse indexer's K-cache storage on
+    an architecture whose indexer can trade precision for capacity. This one
+    cannot: the indexer scores against the FP8 quantization of its own keys, so
+    the format is trained numerics rather than a storage choice, and it is
+    resolved once for every architecture reusing this indexer
+    (:attr:`KimiDSAConfig.indexer_cache_dtypes`). Asking for exactly that
+    format is accepted, and asking for any other fails here, by name, instead
+    of building a cache the checkpoint never saw. ``None`` -- the flag unset --
+    leaves the checkpoint's own format in place, which is not the flag's
+    documented "follow the main cache" default because this cache has no choice
+    to make.
+
+    Args:
+        requested: ``kv_cache.indexer_kv_cache_format``, or ``None``.
+        dsa: The checkpoint's parsed DSA block, which carries the dtypes.
+
+    Raises:
+        ValueError: If ``requested`` names a format other than the ones the
+            indexer uses.
+    """
+    if requested is None:
+        return
+    values, _scales = dsa.indexer_cache_dtypes
+    try:
+        requested_dtype = cache_dtype_for_encoding(None, requested)
+    except ValueError as err:
+        raise ValueError(
+            "Kimi K3.1: --indexer-kv-cache-format"
+            f" {requested!r} is not a recognized cache format; this indexer's"
+            f" K cache is {values!r}."
+        ) from err
+    if requested_dtype == values:
+        return
+    raise ValueError(
+        "Kimi K3.1's indexer K cache stores"
+        f" {values!r} keys with one scale per token, which is part of its"
+        " trained numerics and not a storage choice;"
+        f" --indexer-kv-cache-format {requested!r} is not honored. Leave the"
+        f" flag unset, or name {values!r}."
+    )
 
 
 @dataclass(kw_only=True)
@@ -152,9 +297,20 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     """Registry configuration for Kimi K3's text tower. See the module docstring."""
 
     takes_batch_context_lengths: ClassVar[bool] = True
-    expert_parallel_inputs: ClassVar[ExpertParallelInputs] = (
-        KimiK3ExpertParallelInputs()
+    weight_prefixes: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {GraphRole.VISION: "vision_encoder."}
     )
+
+    SERVES_DSA: ClassVar[bool] = False
+    """Whether this architecture serves a checkpoint with ``dsa_config``.
+
+    ``False`` for Kimi K3: its full-attention layers read every causal key, so
+    a K3.1 checkpoint handed to this architecture would run dense gated MLA
+    over a sparse checkpoint and return fluent, wrong logits with no error.
+    Kimi K3.1's :class:`KimiK31Config` flips it, and
+    :meth:`_check_dsa_checkpoint` makes each architecture refuse the other's
+    checkpoints.
+    """
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
@@ -174,11 +330,15 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     max_batch_context_length: int
     """Cap on context tokens resident across a batch; sizes the MLA layers'
-    one-shot prefill decompression buffer. Required rather than defaulted:
-    ``arch.py``'s ``requires_max_batch_context_length=True`` guarantees the
-    registry always resolves a value before this config is built."""
+    one-shot prefill decompression buffer. Required rather than defaulted
+    because Kimi K3's arch declares ``requires_max_batch_context_length``,
+    which guarantees the registry resolves a value before this config is
+    built. K3.1's base arch declares no such requirement -- its layers are
+    all sparse -- so this is then whatever the runtime resolved (a DSpark
+    pairing re-sizes it for its drafter)."""
 
     quantization_encoding: SupportedEncoding | None = None
+    vision_config: KimiK3VisionConfig | None = None
 
     max_tokens_per_expert: int = 8192
     """Rows one forward can route to an expert, which sizes the routed
@@ -234,9 +394,17 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     tap_mode: KimiK3TapMode = KimiK3TapMode.MIXTURE
     """Which feature each tap reads off the attention-residual stream; see
-    :class:`~.model.KimiK3TapMode`. The mixture is what the drafter was
-    trained against and the only mode a pairing serves; the running-stream
-    form stays a constructor/config argument for an acceptance A/B."""
+    :class:`~.model.KimiK3TapMode`.
+
+    The two architectures default differently because only one of the two
+    features has evidence behind it. K3.1's acceptance numbers were measured
+    against a reference target that hands its drafter the running stream
+    (``prefix_sum + pending MLP output``) and keeps the consumer-scored
+    mixture behind a flag that ships off, and the running stream is what
+    reproduces that target's per-position agreement. Kimi K3's drafter was
+    never measured against a reference and may have been trained on the
+    mixture, so it keeps ``MIXTURE``. :class:`KimiK31Config` overrides the
+    default."""
 
     spec_num_draft_tokens: int = 0
     """The draft width a speculative pairing verifies, or zero without one.
@@ -248,6 +416,41 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
     """The logits the tower returns, as the pipeline asks for them."""
+
+    decode_context_parallel_degree: int = 1
+    """Attention ranks that split each request's KV positions (1 = off).
+
+    Under decode context parallelism the gated DSA layers' MLA latent cache
+    and indexer K cache hold only each rank's positions
+    (``kv_cache.context_parallel``, which :meth:`construct_kv_params` puts on
+    both leaves), every rank attends all its replica's heads over its share,
+    and the partial results merge by their log-sum-exp. Ranks own positions
+    round-robin, one at a time or in blocks of
+    :attr:`decode_context_parallel_interleave`.
+    """
+
+    decode_context_parallel_interleave: int = 1
+    """Consecutive positions a DCP rank owns before the next rank's turn.
+
+    Position ``p`` lives on rank ``(p // interleave) % dcp``. 1 stripes
+    tokens, which balances every request across ranks. The KV page size (128)
+    stripes whole pages, so disaggregated inference can move pages between
+    ranks without restriping. It must divide the KV page size, or a logical
+    page no longer lands in one physical page per rank, and it needs
+    :attr:`decode_context_parallel_degree` > 1.
+    """
+
+    dcp_q_replicate: bool = True
+    """Whether every DCP rank computes all its group's query heads itself.
+
+    ``True`` is the only mode this architecture builds: each rank holds its
+    group's rows of ``q_b_proj`` and ``kv_b_proj`` and attends every one of
+    the group's heads, trading weight memory for the query all-gather vLLM's
+    and SGLang's gathered-query layout would need. Named after vLLM's
+    ``ParallelConfig.dcp_q_replicate``; :meth:`initialize` resolves it from
+    the pipeline config, where ``None`` means ``True``
+    (``deepseekV3_2_modulev3``'s ``resolve_dcp_q_replicate``).
+    """
 
     def finalize(
         self,
@@ -293,6 +496,32 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             return_hidden_states=outputs.return_hidden_states,
             target_layer_ids=list(outputs.target_layer_ids or ()),
         )
+
+    @classmethod
+    def get_vision_cache_row_spec(
+        cls, huggingface_config: AutoConfig
+    ) -> tuple[int, DType] | None:
+        """Returns the BF16 text-width row supplied by the vision tower."""
+        if not has_vision_tower(huggingface_config):
+            return None
+        return (
+            cls._get_text_config(huggingface_config).hidden_size,
+            DType.bfloat16,
+        )
+
+    @classmethod
+    def estimate_vision_cache_entry_bytes(
+        cls, huggingface_config: AutoConfig
+    ) -> int:
+        """Bounds an image entry by the tower's spatial position limits."""
+        row = cls.get_vision_cache_row_spec(huggingface_config)
+        if row is None:
+            return 0
+        # The patch-area budget is applied before padding; it is not a hard
+        # bound on the number of merged rows.
+        max_patch_side = 512
+        merged_rows = max_patch_side**2 // 4
+        return merged_rows * row[0] * row[1].size_in_bytes
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:
         """Sizes the expert-parallel buffers for ``runtime``.
@@ -407,6 +636,17 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         cache cannot disagree about which one is allocated.
         """
         return isinstance(self.attn_kv_params, MLAKVCacheParams)
+
+    @property
+    def dsa(self) -> KimiDSAConfig | None:
+        """Kimi K3.1's gated sparse attention, or ``None`` for dense K3.
+
+        Read off :attr:`model`, which parses it from ``text_config``; a
+        property rather than a second field so the layer and the weight map
+        cannot see two different values. Every DSA decision in this package
+        gates on this being not-``None``, never on the model's name.
+        """
+        return self.model.dsa
 
     @property
     def tensor_parallel_degree(self) -> int:
@@ -553,20 +793,35 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         # to it here rather than left to the pairing's stamp -- which the
         # cache manager never sees. See `spec_mla.py`'s module docstring.
         num_draft_tokens = kimi_k3_spec_num_draft_tokens(pipeline_config)
+        context_parallel = _decode_context_parallel(
+            pipeline_config.model.decode_context_parallel_degree,
+            pipeline_config.model.decode_context_parallel_interleave,
+        )
         if KimiK3Config.supports_mla_latent_cache(
             text_config, cache_dtype, len(devices)
         ):
-            return kv_cache_config.to_params(
-                dtype=cache_dtype,
-                n_kv_heads=1,
-                head_dim=KimiK3Config._mla_latent_dim(text_config),
-                num_layers=num_full_attn,
-                devices=devices,
-                data_parallel_degree=1,
-                is_mla=True,
-                num_q_heads=text_config.num_attention_heads,
-                speculative_method=speculative_method,
-                num_draft_tokens=num_draft_tokens,
+            return replace(
+                kv_cache_config.to_params(
+                    dtype=cache_dtype,
+                    n_kv_heads=1,
+                    head_dim=KimiK3Config._mla_latent_dim(text_config),
+                    num_layers=num_full_attn,
+                    devices=devices,
+                    data_parallel_degree=1,
+                    is_mla=True,
+                    num_q_heads=text_config.num_attention_heads,
+                    speculative_method=speculative_method,
+                    num_draft_tokens=num_draft_tokens,
+                ),
+                context_parallel=context_parallel,
+            )
+        if context_parallel is not None:
+            raise NotImplementedError(
+                "Kimi K3.1's decode context parallelism attends the latent"
+                " cache only: the gated DSA layers gather sparse latent rows,"
+                " which a decompressed per-head cache does not hold (the"
+                " latent cache is unavailable at"
+                f" {len(devices)} devices for {cache_dtype})."
             )
         return kv_cache_config.to_params(
             dtype=cache_dtype,
@@ -581,8 +836,9 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             num_draft_tokens=num_draft_tokens,
         )
 
-    @staticmethod
+    @classmethod
     def construct_kv_params(
+        cls,
         huggingface_config: AutoConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
@@ -610,9 +866,41 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             cache_dtype,
             allow_kv_head_replication=allow_kv_head_replication,
         )
+        # Kimi K3.1: the gated-DSA layers read the rows a lightning indexer
+        # selects rather than every causal key, so the MLA leaf has to carry
+        # the sparse dispatch (its selection width sizes the split the kernel
+        # partitions over) and the indexer gets a K leaf of its own.
+        dsa = KimiDSAConfig.from_dsa_config(
+            getattr(text_config, "dsa_config", None),
+            text_config=text_config,
+            num_hidden_layers=model.num_hidden_layers,
+            # The checkpoint states these 1-indexed; the model config keeps
+            # them 0-indexed for the layer loop.
+            full_attn_layers=[i + 1 for i in model.full_attn_layer_indices],
+        )
+        indexer = None
+        if dsa is not None:
+            _check_indexer_cache_format(
+                kv_cache_config.indexer_kv_cache_format, dsa
+            )
+        # Only an MLA leaf can carry the sparse key, and a checkpoint whose
+        # cache tree is not MLA builds no DSA layer either; the DSA layer's own
+        # constructor names that pairing when it is asked to.
+        if dsa is not None and isinstance(attn, MLAKVCacheParams):
+            attn = sparse_mla_cache(attn, index_topk=dsa.index_topk)
+            indexer = indexer_cache_params(
+                attn,
+                num_layers=dsa.num_dsa_layers,
+                index_head_dim=dsa.index_head_dim,
+                dtypes=dsa.indexer_cache_dtypes,
+            )
         if not model.kda_layer_indices:
             # A leaf of zero bytes would be a page the pool cannot tile.
-            return attn
+            if indexer is None:
+                return attn
+            return MultiKVCacheParams.from_params(
+                {ATTN_CACHE_KEY: attn, INDEXER_CACHE_KEY: indexer}
+            )
         conv_dtype, recurrent_dtype = KimiK3Config.declared_state_dtypes(
             pipeline_config, kv_cache_config
         )
@@ -631,9 +919,13 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             devices=attn.devices,
             data_parallel_degree=attn.data_parallel_degree,
         )
-        return MultiKVCacheParams.from_params(
-            {ATTN_CACHE_KEY: attn, STATE_CACHE_KEY: state}
-        )
+        leaves: dict[str, CacheLeafParamInterface] = {
+            ATTN_CACHE_KEY: attn,
+            STATE_CACHE_KEY: state,
+        }
+        if indexer is not None:
+            leaves[INDEXER_CACHE_KEY] = indexer
+        return MultiKVCacheParams.from_params(leaves)
 
     def per_request_state_bytes(self) -> int:
         """GPU bytes one request occupies in the KDA state leaves, per device.
@@ -773,6 +1065,24 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         conv_state_dtype, recurrent_state_dtype = cls.declared_state_dtypes(
             pipeline_config, model_config.kv_cache
         )
+        speculative = pipeline_config.speculative
+        vision_config = (
+            None
+            if speculative is not None and speculative.is_dspark()
+            else KimiK3VisionConfig.initialize_from_config(
+                pipeline_config, huggingface_config
+            )
+        )
+        if (
+            vision_config is not None
+            and vision_config.text_hidden_size != model.hidden_size
+        ):
+            raise ValueError(
+                "Kimi K3 vision_config.text_hidden_size"
+                f" ({vision_config.text_hidden_size}) must equal the text"
+                f" tower's hidden_size ({model.hidden_size}): image rows"
+                " replace token embeddings."
+            )
 
         config_instance = cls(
             dtype=dtype,
@@ -792,6 +1102,16 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             spec_num_draft_tokens=(
                 kimi_k3_spec_num_draft_tokens(pipeline_config)
             ),
+            decode_context_parallel_degree=(
+                model_config.decode_context_parallel_degree
+            ),
+            decode_context_parallel_interleave=(
+                model_config.decode_context_parallel_interleave
+            ),
+            dcp_q_replicate=resolve_dcp_q_replicate(
+                model_config.dcp_q_replicate
+            ),
+            vision_config=vision_config,
         )
         config_instance = replace(
             config_instance,
@@ -800,4 +1120,58 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             ),
         )
         config_instance.validate_tensor_parallel_split()
+        cls._check_dsa_checkpoint(config_instance.dsa)
+        _check_decode_context_parallel(
+            config_instance,
+            pipeline_config.speculative,
+            prefill_context_parallel=bool(
+                model_config.prefill_context_parallel
+            ),
+        )
         return config_instance
+
+    @classmethod
+    def _check_dsa_checkpoint(cls, dsa: KimiDSAConfig | None) -> None:
+        """Raises unless the checkpoint's DSA matches this architecture.
+
+        Args:
+            dsa: The checkpoint's parsed ``dsa_config``, or ``None``.
+
+        Raises:
+            ValueError: If the checkpoint declares ``dsa_config`` and this
+                architecture does not serve DSA, or the reverse.
+        """
+        if dsa is not None and not cls.SERVES_DSA:
+            raise ValueError(
+                "Kimi K3: this checkpoint declares text_config.dsa_config ("
+                f"{dsa.num_dsa_layers} gated-DSA layers), which Kimi K3's"
+                " dense full-attention layers would silently ignore. Serve it"
+                " as KimiK31ForConditionalGeneration_ModuleV3."
+            )
+        if dsa is None and cls.SERVES_DSA:
+            raise ValueError(
+                "Kimi K3.1: this checkpoint declares no text_config.dsa_config,"
+                " so its full-attention layers are dense MLA, not gated DSA."
+                " Serve it as KimiK3ForConditionalGeneration_ModuleV3."
+            )
+
+
+@dataclass(kw_only=True)
+class KimiK31Config(KimiK3Config):
+    """Kimi K3.1's registry config: Kimi K3's, over a gated-DSA checkpoint.
+
+    K3.1 is K3 post-trained with the 24 full-attention layers replaced by
+    gated DSA ones; the decoder, the cache tree's dense half, the KDA state and
+    the MoE are the same code. :attr:`SERVES_DSA` makes :meth:`initialize`
+    require the ``text_config.dsa_config`` block that :attr:`dsa` parses and
+    refuse a checkpoint that has none, and the DSpark pairing's draft tap
+    defaults to the running stream here rather than to K3's mixture, because
+    only K3.1's tap has been measured against its reference target (see
+    :attr:`KimiK3Config.tap_mode`).
+    """
+
+    SERVES_DSA = True
+
+    tap_mode: KimiK3TapMode = KimiK3TapMode.PREFIX
+    """The running stream by default, not K3's mixture; see
+    :attr:`KimiK3Config.tap_mode` for why the two architectures differ."""

@@ -49,9 +49,9 @@ struct AddressSpace(
     # GPU address spaces
     # See https://docs.nvidia.com/cuda/nvvm-ir-spec/#address-space
     # And https://llvm.org/docs/AMDGPUUsage.html#address-spaces
-    # TODO: Rename to `global`. It is a keyword, so the declaration needs
-    # backticks, but uses such as `AddressSpace.global` do not.
-    comptime GLOBAL = AddressSpace(
+    # `global` is a keyword, so this declaration needs backticks. Uses such
+    # as `AddressSpace.global` and `.global` do not.
+    comptime `global` = AddressSpace(
         __mlir_attr[`#lit.struct<{_mlir_value = 1}> : `, SIMDLength]
     )
     # Address space numbers are required to align with LLVM IR.
@@ -67,29 +67,44 @@ struct AddressSpace(
     comptime buffer_resource = AddressSpace(8)
     """Buffer resource GPU memory address space (AMD-specific)."""
 
+    @deprecated(use=generic)
     comptime GENERIC = Self.generic
-    """Alias for `generic`."""
-    comptime SHARED = Self.shared
-    """Alias for `shared`."""
-    comptime CONSTANT = Self.constant
-    """Alias for `constant`."""
-    comptime LOCAL = Self.local
-    """Alias for `local`."""
-    comptime SHARED_CLUSTER = Self.shared_cluster
-    """Alias for `shared_cluster`."""
-    comptime BUFFER_RESOURCE = Self.buffer_resource
-    """Alias for `buffer_resource`."""
+    """Deprecated: The former name of `generic`."""
 
-    comptime _enum_case_names = ParameterList.of[
-        "GENERIC".value,
-        "GLOBAL".value,
-        "SHARED".value,
-        "CONSTANT".value,
-        "LOCAL".value,
-        "SHARED_CLUSTER".value,
-        "BUFFER_RESOURCE".value,
+    @deprecated(use=`global`)
+    comptime GLOBAL = Self.global
+    """Deprecated: The former name of `global`."""
+
+    @deprecated(use=shared)
+    comptime SHARED = Self.shared
+    """Deprecated: The former name of `shared`."""
+
+    @deprecated(use=constant)
+    comptime CONSTANT = Self.constant
+    """Deprecated: The former name of `constant`."""
+
+    @deprecated(use=local)
+    comptime LOCAL = Self.local
+    """Deprecated: The former name of `local`."""
+
+    @deprecated(use=shared_cluster)
+    comptime SHARED_CLUSTER = Self.shared_cluster
+    """Deprecated: The former name of `shared_cluster`."""
+
+    @deprecated(use=buffer_resource)
+    comptime BUFFER_RESOURCE = Self.buffer_resource
+    """Deprecated: The former name of `buffer_resource`."""
+
+    comptime _enum_case_names = ParameterList.Of[
+        "generic".value,
+        "global".value,
+        "shared".value,
+        "constant".value,
+        "local".value,
+        "shared_cluster".value,
+        "buffer_resource".value,
     ].values
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
     comptime _enum_is_exhaustive = False
@@ -125,7 +140,7 @@ struct AddressSpace(
     def __getattr_param__[name: StaticString]() -> AddressSpace:
         """Resolves a target-specific named address space.
 
-        The address spaces above (`generic`, `GLOBAL`, `shared`, ...) are the
+        The address spaces above (`generic`, `global`, `shared`, ...) are the
         built-in GPU set. Accessing any *other* name as `AddressSpace.<NAME>`
         routes here, which consults the active `PluginHooks` backend. This
         keeps the set of valid names open and target-extensible — for example
@@ -142,7 +157,7 @@ struct AddressSpace(
             `name` must be defined by the active `PluginHooks` backend;
             otherwise this is a compile-time error.
         """
-        comptime if case .Some(space) = CurrentPlugin.address_space_fn[name]:
+        comptime if case .some(space) = CurrentPlugin.address_space_fn[name]:
             return space
         else:
             comptime assert False, "unknown address space: '" + name + "'"
@@ -194,18 +209,18 @@ struct AddressSpace(
             writer: The object to write to.
         """
         match self:
-            case .GENERIC:
-                writer.write("AddressSpace.GENERIC")
-            case .GLOBAL:
-                writer.write("AddressSpace.GLOBAL")
-            case .SHARED:
-                writer.write("AddressSpace.SHARED")
-            case .CONSTANT:
-                writer.write("AddressSpace.CONSTANT")
-            case .LOCAL:
-                writer.write("AddressSpace.LOCAL")
-            case .SHARED_CLUSTER:
-                writer.write("AddressSpace.SHARED_CLUSTER")
+            case .generic:
+                writer.write("AddressSpace.generic")
+            case .global:
+                writer.write("AddressSpace.global")
+            case .shared:
+                writer.write("AddressSpace.shared")
+            case .constant:
+                writer.write("AddressSpace.constant")
+            case .local:
+                writer.write("AddressSpace.local")
+            case .shared_cluster:
+                writer.write("AddressSpace.shared_cluster")
             case _:
                 writer.write("AddressSpace(", Int(self.value()), ")")
 

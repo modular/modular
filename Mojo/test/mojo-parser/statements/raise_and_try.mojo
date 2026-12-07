@@ -54,6 +54,15 @@ def eatError(err: Error):
     pass
 
 
+def deprecatedConditionalClauses(value: Bool):
+    # expected-warning @+1 {{semicolon-separated clauses in 'if' and 'guard' statements are deprecated}}
+    if value; value:
+        pass
+    # expected-warning @+1 {{semicolon-separated clauses in 'if' and 'guard' statements are deprecated}}
+    guard value; value else:
+        return
+
+
 # CHECK-LABEL: lit.fn @"tryExceptArgDef
 def tryExceptArgDef():
     try:
@@ -84,8 +93,7 @@ def tryFinally():
             # CHECK-NEXT: lit.try.yield
             pass
         # CHECK-NEXT: except
-        # CHECK-NEXT: lit.call {{.*}}Error::@"__init__{{.*}}"{{.*}}(%__try_error___0, %__try_error__){{.*}}*, "move"
-        # CHECK-NEXT: lit.raise
+        # CHECK-NEXT: hlcf.unreachable
         finally:
             pass
     except:
@@ -296,6 +304,33 @@ def merged_numeric_try():
         var converted: Float32 = err
 
 
+# CHECK-LABEL: lit.fn @"typed_except
+def typed_except():
+    # CHECK: %__try_error__ = lit.var.decl "__try_error__" synth : !lit.ref{{.*}}Int
+    # CHECK-NEXT: %err = lit.var.decl "err" var : !lit.ref{{.*}}Float32
+    try:
+        # CHECK: %[[INT_ERROR:.*]] = lit.ref.load {{.*}} : {{.*}}Int
+        # CHECK-NEXT: %[[FLOAT_ERROR:.*]] = lit.call tail {{.*}}SIMD::@"__init__{{.*}}(%[[INT_ERROR]])
+        # CHECK-NEXT: %[[FLOAT_ERROR_ALIAS:.*]] = kgen.rebind %[[FLOAT_ERROR]]
+        # CHECK-NEXT: lit.ref.store %[[FLOAT_ERROR_ALIAS]], %err : {{.*}}Float32
+        raise_int()
+    except Float32 as err:
+        # CHECK: } except {
+        # CHECK-NEXT: %converted = lit.var.decl "converted" var : !lit.ref{{.*}}Float32
+        # CHECK-NEXT: %[[EXCEPT_ERROR:.*]] = lit.ref.load %err : {{.*}}Float32
+        # CHECK-NEXT: lit.ref.store %[[EXCEPT_ERROR]], %converted : {{.*}}Float32
+        var converted: Float32 = err
+
+
+# CHECK-LABEL: lit.fn @"inferred_except_as
+def inferred_except_as():
+    # CHECK: %err = lit.var.decl "err" var : !lit.ref{{.*}}Int
+    try:
+        raise_int()
+    except as err:
+        var converted: Int = err
+
+
 struct FirstError(ErrorConversionTrait):
     def __init__(out self):
         pass
@@ -312,6 +347,97 @@ def raise_first_error() raises FirstError:
 
 def raise_second_error() raises SecondError:
     raise SecondError()
+
+
+# CHECK-LABEL: lit.fn @"multiple_typed_handlers
+def multiple_typed_handlers(first: Bool):
+    try:
+        if first:
+            # CHECK: lit.raise handler 0
+            raise_first_error()
+        else:
+            # CHECK: lit.raise handler 1
+            raise_second_error()
+    except FirstError as error:
+        # CHECK: } except {
+        # CHECK: lit.ownership.use %error : !lit.ref<!FirstError
+        _ = error
+    except SecondError as error:
+        # CHECK: } except {
+        # CHECK: lit.ownership.use %error_0 : !lit.ref<!SecondError
+        _ = error
+
+
+# CHECK-LABEL: lit.fn @"typed_try_finally(
+def typed_try_finally(first: Bool):
+    try:
+        try:
+            if first:
+                # CHECK: lit.call {{.*}}raise_first_error
+                # CHECK: lit.raise
+                raise_first_error()
+            else:
+                # CHECK: lit.call {{.*}}raise_second_error
+                # CHECK: lit.raise handler 1
+                raise_second_error()
+        # CHECK: } except {
+        # CHECK: lit.raise handler 0
+        # CHECK: } except {
+        # CHECK: lit.raise handler 1
+        finally:
+            pass
+    except FirstError as error:
+        # CHECK: lit.ownership.use %error : !lit.ref<!FirstError
+        _ = error
+    except SecondError as error:
+        # CHECK: lit.ownership.use %error_0 : !lit.ref<!SecondError
+        _ = error
+
+
+trait HasErrorType:
+    comptime ErrorType: AnyType
+
+
+struct WithErrorType(HasErrorType):
+    comptime ErrorType = Error
+
+
+def raise_associated_error[T: HasErrorType]() raises T.ErrorType:
+    pass
+
+
+def raise_plain_error() raises:
+    pass
+
+
+# Both calls share an error slot, but the second call needs a branch-local
+# rebind. The forwarding handler must use the slot that dominates the try.
+# CHECK-LABEL: lit.fn @"finally_with_rebound_error_slot
+def finally_with_rebound_error_slot(first: Bool) raises:
+    try:
+        if first:
+            raise_associated_error[WithErrorType]()
+        else:
+            # CHECK: kgen.rebind
+            # CHECK: lit.call {{.*}}raise_plain_error
+            raise_plain_error()
+    finally:
+        pass
+
+
+# CHECK-LABEL: lit.fn @"typed_handler_with_catch_all
+def typed_handler_with_catch_all(first: Bool):
+    try:
+        if first:
+            raise_first_error()
+        else:
+            raise_int()
+    except FirstError:
+        pass
+    # expected-warning @+1 {{'__as' is deprecated; use 'as'}}
+    except __as error:
+        # CHECK: lit.ownership.use %error : {{.*}}Int
+        _ = error
 
 
 # CHECK-LABEL: lit.fn @"fallback_to_error_try

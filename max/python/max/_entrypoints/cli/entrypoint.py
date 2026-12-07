@@ -77,9 +77,12 @@ def configure_cli_logging(
     # it owns the HTTP error log (exceptions escaping the ASGI app, malformed
     # requests, shutdown cancellation of in-flight requests); it is pinned to
     # WARNING below, which keeps the per-request access stream out.
+    # ``max.experimental.cascade`` carries the ``--cascade`` engine choice,
+    # including why a build falls back to the MAX model worker.
     components_to_log = [
         "root",
         "max._entrypoints",
+        "max.experimental.cascade",
         "max.pipelines",
         "max.serve",
         "max.benchmark",

@@ -58,8 +58,8 @@ def _write_residual_kernel[
     Engine: TensorEngine = DefaultEngine[element_width=1],
     OutEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    probs: TileTensor[dtype, LayoutType, ImmutAnyOrigin, Engine=Engine],
-    proposal: TileTensor[dtype, LayoutType, ImmutAnyOrigin, Engine=Engine],
+    probs: TileTensor[dtype, LayoutType, ImmAnyOrigin, Engine=Engine],
+    proposal: TileTensor[dtype, LayoutType, ImmAnyOrigin, Engine=Engine],
     residual: TileTensor[dtype, LayoutType, MutAnyOrigin, Engine=OutEngine],
     d: Int32,
 ):
@@ -121,6 +121,7 @@ def _bench_materialized[
     ]
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_fn(
         mut bb: Bencher,
     ) raises {
@@ -215,6 +216,7 @@ def _bench_fused[
     )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_fn(
         mut bb: Bencher,
     ) raises {

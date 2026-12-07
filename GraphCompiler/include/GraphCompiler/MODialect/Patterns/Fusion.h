@@ -16,6 +16,10 @@
 #include "GraphCompiler/MODialect/MOOps.h"
 #include "mlir/IR/PatternMatch.h"
 
+namespace M::MOGG {
+class MojoRegistry;
+} // namespace M::MOGG
+
 namespace M::MO {
 
 class DeviceInfoMapping;
@@ -42,6 +46,14 @@ private:
 void applyFuseAllReduceAddRMSNormQuantFP8(MO::AllReduceSumOp allReduceOp,
                                           M::DeviceRefAttr targetDeviceRef);
 
+/// Fuses `mo.allreduce.sum` and the sandwich-norm boundary after it,
+/// `rms_norm(add(rms_norm(summed), r))` or its scaled form
+/// `rms_norm(mul(add(rms_norm(summed), r), s))`, into a single op; no-op if
+/// the chain does not match, or if no kernel for the op resolves on every
+/// device.
+void applyFuseAllReduceRMSNormFusedResidualAdd(
+    MO::AllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry);
+
 /// Cross-boundary fuser for `mo.parallel { mo.bundled.allreduce.sum }`
 /// followed by per-device add + rms_norm + quantize_fp8 chains outside
 /// the parallel.
@@ -49,11 +61,13 @@ void applyFuseParallelBundledAllReduceAddRMSNormQuantFP8(
     MO::BundledAllReduceSumOp bundledAllReduceOp);
 
 /// Adds the main fusion rewrite patterns (LayerNorm, RMSNorm fusions,
-/// Matmul folds, RoPE, Conv-const, etc.).
+/// Matmul folds, RoPE, Conv-const, etc.). `registry` must outlive the
+/// patterns.
 void populateFusionPatterns(mlir::RewritePatternSet &patterns,
                             PackParamCache &cache,
                             M::DeviceRefAttr targetDeviceRef,
-                            const DeviceInfoMapping &deviceInfoMapping);
+                            const DeviceInfoMapping &deviceInfoMapping,
+                            const MOGG::MojoRegistry &registry);
 
 /// Adds `MatmulAddPattern`, which the driver pass enables only on SM100-class
 /// GPUs.

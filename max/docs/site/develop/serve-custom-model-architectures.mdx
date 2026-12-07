@@ -31,6 +31,14 @@ instances. Each `SupportedArchitecture`
 instance bundles the model class, config, tokenizer, encodings, and weight
 adapters under a name.
 
+A package installed as a distribution registers without the flag only when
+MAX knows it by name: MAX imports the `max_contrib` package that
+`max[contrib]` installs while it builds its registry, and reads its
+`LAZY_ARCHITECTURES` entries so a model loads on first use. Every other
+package, installed or not, registers through `--custom-architectures`, which
+imports the module and reads the `ARCHITECTURES` list below. [Contribute a
+model to MAX Contrib](/develop/contrib-models/) covers the first path.
+
 A minimal `__init__.py` looks like this:
 
 <!-- skip: next "imports the arch.py module defined on this page" -->

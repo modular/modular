@@ -39,7 +39,7 @@ of `Kernels/test/gpu/Moka/kernels/norm/gated_split_plan.mojo`.
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections.optional import OptionalReg
 from std.math import ceildiv, fma, max, rsqrt, sqrt
-from std.memory import bitcast, unsafe_stack_allocation
+from std.memory import bitcast
 from std.sys import inlined_assembly
 from std.utils import StaticTuple
 
@@ -250,10 +250,6 @@ struct GatedResidualArgs(DevicePassable, ImplicitlyCopyable):
     ):
         encoder.encode_fields[Self](self, target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "GatedResidualArgs"
-
 
 @__llvm_metadata(
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
@@ -264,7 +260,7 @@ struct GatedResidualArgs(DevicePassable, ImplicitlyCopyable):
 def _gated_residual_ring[
     scale: Bool, poison: Int
 ](a: GatedResidualArgs, wide_tier: Int32):
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=128]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=128]()
     var bars = smem.unsafe_offset(_BARS).unsafe_bitcast[SharedMemBarrier]()
     if thread_idx.x == 0:
         comptime for s in range(SLOTS):
@@ -429,11 +425,11 @@ the 1024-thread block tier's warp `c * 4 + w`."""
 
 @always_inline
 def _st_async(
-    buf: Pointer[mut=True, Float32, _, address_space=.SHARED],
+    buf: Pointer[mut=True, Float32, _, address_space=.shared],
     i: Int,
     peer: Int,
     v: Float32,
-    bar: Pointer[mut=True, SharedMemBarrier, _, address_space=.SHARED],
+    bar: Pointer[mut=True, SharedMemBarrier, _, address_space=.shared],
 ):
     """Stores `v` at `buf[i]` in cluster CTA `peer`, completing 4 bytes on
     that CTA's copy of `bar`."""
@@ -460,10 +456,10 @@ def _cluster_total(
     s: Float32,
     at: Int,
     rank: Int,
-    mail: Pointer[mut=True, Float32, _, address_space=.SHARED],
-    tot: Pointer[mut=True, Float32, _, address_space=.SHARED],
-    gather: Pointer[mut=True, SharedMemBarrier, _, address_space=.SHARED],
-    bcast: Pointer[mut=True, SharedMemBarrier, _, address_space=.SHARED],
+    mail: Pointer[mut=True, Float32, _, address_space=.shared],
+    tot: Pointer[mut=True, Float32, _, address_space=.shared],
+    gather: Pointer[mut=True, SharedMemBarrier, _, address_space=.shared],
+    bcast: Pointer[mut=True, SharedMemBarrier, _, address_space=.shared],
 ) -> Float32:
     """The row's sum from each warp's `s`: every CTA's warp sums into rank
     0's mailbox, rank 0 sums them in the block tier's order and sends the
@@ -497,17 +493,23 @@ def _gated_residual_split[scale: Bool](a: GatedResidualArgs):
     var t = block_idx.x // SPLIT
     var c = (rank * SPLIT_THREADS + thread_idx.x) * VEC
     var at = rank * (WIDE_WARPS // SPLIT) + warp_id()
-    var bars = unsafe_stack_allocation[
-        4, SharedMemBarrier, address_space=.SHARED
+    @__address_space(.shared)
+    var bars_storage = Array[SharedMemBarrier, 4](uninitialized=True)
+    var bars = bars_storage.unsafe_ptr().unsafe_origin_cast[
+        MutUntrackedOrigin
     ]()
-    var mail1 = unsafe_stack_allocation[
-        WIDE_WARPS, Float32, address_space=.SHARED
-    ]()
-    var mail2 = unsafe_stack_allocation[
-        WIDE_WARPS, Float32, address_space=.SHARED
-    ]()
-    var tot1 = unsafe_stack_allocation[1, Float32, address_space=.SHARED]()
-    var tot2 = unsafe_stack_allocation[1, Float32, address_space=.SHARED]()
+    @__address_space(.shared)
+    var mail1_storage = Array[Float32, WIDE_WARPS](uninitialized=True)
+    var mail1 = mail1_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var mail2_storage = Array[Float32, WIDE_WARPS](uninitialized=True)
+    var mail2 = mail2_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var tot1_storage = Array[Float32, 1](uninitialized=True)
+    var tot1 = tot1_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var tot2_storage = Array[Float32, 1](uninitialized=True)
+    var tot2 = tot2_storage.unsafe_ptr()
     if thread_idx.x == 0:
         bars[unsafe_offset=0].init(SPLIT)
         bars[unsafe_offset=1].init(1)

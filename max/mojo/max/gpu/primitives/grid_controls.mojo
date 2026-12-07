@@ -54,7 +54,7 @@ def _support_pdl_launch() -> Bool:
         True if PDL is supported and enabled, False otherwise.
     """
 
-    comptime default = TargetAccelerator.default_accelerator[TARGETS]()
+    comptime default = TargetAccelerator.DefaultAccelerator[TARGETS]()
 
     comptime if (
         default.target.is_nvidia_gpu()

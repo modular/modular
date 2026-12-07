@@ -23,7 +23,7 @@ helper on the struct.
 """
 
 from std.collections import OptionalReg
-from std.math import ceildiv, recip
+from std.math import ceildiv, log2, recip
 from std.math.constants import log2e
 from std.math.uutils import udivmod
 from std.memory import bitcast, unsafe_stack_allocation
@@ -44,7 +44,12 @@ from structured_kernels.amd_tile_io import RegTileEpilogue, RegTileWriter
 from layout.tensor_core import num_matrix_reg
 from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.mha_utils import MHAConfig
+from nn.attention.mha_utils import (
+    MHAConfig,
+    NullPointer,
+    OptionalPointer,
+    unread_pointer,
+)
 from std.utils.numerics import get_accum_type, min_or_neg_inf
 
 from .softmax import Softmax
@@ -57,6 +62,27 @@ from .config import AMDStructuredConfig, mla_decode_dma_warp
 from .mask_op import MaskTileOp
 from .mma import TiledMmaOp
 from .utils import get_warp_coords
+
+
+@inline(.always)
+def row_lse(rowsum: Float32, rowmax: Float32) -> Float32:
+    """Base-2 attention LSE of one softmax row from its stats.
+
+    The AMD kernels' softmax is base 2: `rowsum` is
+    `sum(2**(score - rowmax))`, so the LSE is `rowmax + log2(rowsum)`.
+    A row with no keys sums to 0 and takes `-inf`, the value the SM100
+    combine stores for an empty split.
+
+    Args:
+        rowsum: The row's softmax exp-sum (0 when no key survived masking).
+        rowmax: The row's softmax max in log2 units (`-inf` when empty).
+
+    Returns:
+        The row's attention LSE in base 2.
+    """
+    return (
+        rowmax + log2(rowsum) if rowsum > 0 else min_or_neg_inf[DType.float32]()
+    )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -350,22 +376,22 @@ struct Attention[
         Self.num_heads * Self.q_depth
     ) if Self._token_strided_rows else Self.q_depth
     comptime QTileLayout = Layout[
-        Coord[Int64, ComptimeInt[Self.q_depth]].element_types,
-        Coord[ComptimeInt[Self._q_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.q_depth]].Ts,
+        Coord[ComptimeInt[Self._q_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _output_stride0 = (
         Self.num_heads * Self.output_depth
     ) if Self._token_strided_rows else Self.output_depth
     comptime OutputTileLayout = Layout[
-        Coord[Int64, ComptimeInt[Self.output_depth]].element_types,
-        Coord[ComptimeInt[Self._output_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.output_depth]].Ts,
+        Coord[ComptimeInt[Self._output_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _kv_stride0 = Self.kv_num_heads * Self.depth
     comptime KvTileLayout = Layout[
-        Coord[Int64, ComptimeInt[Self.depth]].element_types,
-        Coord[ComptimeInt[Self._kv_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.depth]].Ts,
+        Coord[ComptimeInt[Self._kv_stride0], ComptimeInt[1]].Ts,
     ]
 
     # --- SMEM sizing (inlined from the former SharedMemoryManager struct) ---
@@ -463,10 +489,10 @@ struct Attention[
     var p_reg_buffer: Self.PRegisterBufferType
 
     var k_smem_ptr: MutPointer[
-        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.shared
     ]
     var v_smem_ptr: MutPointer[
-        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.shared
     ]
     # Dedicated warp-reduction scratch SMEM. Decoupling from K SMEM
     # avoids races between softmax's scratch ds_writes and other warps'
@@ -474,7 +500,7 @@ struct Attention[
     # `mla_kv_alias` mode (V reads from K's SMEM, so there's no later
     # V DMA to overwrite the corruption).
     var warp_scratch_ptr: MutPointer[
-        Scalar[Self.accum_type], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.accum_type], MutUntrackedOrigin, address_space=.shared
     ]
 
     var q_buffer: Self.QRegisterBufferType
@@ -530,7 +556,7 @@ struct Attention[
         Self.accum_type,
         type_of(Self._warp_scratch_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
     comptime _warp_scratch_size = (2 * Int(Self.num_warps_n) * Int(Self.BM))
 
@@ -567,7 +593,7 @@ struct Attention[
     ) -> TileTensor[
         operand_t.dtype,
         Self.KvTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=operand_t.Engine,
     ]:
         return operand.block_paged_tile[Int(Self.BN)](
@@ -589,12 +615,12 @@ struct Attention[
     def __init__(
         out self,
         output_ptr: MutPointer[Scalar[Self.output_type], MutAnyOrigin],
-        q: ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin],
+        q: ImmPointer[Scalar[Self.q_type], ImmAnyOrigin],
         k: Self.k_t,
         v: Self.v_t,
         mask: Self.mask_t,
         sink_weights: OptionalReg[
-            ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[Self.q_type], ImmAnyOrigin]
         ],
         batch_idx: Int,
         scale: Float32,
@@ -659,7 +685,7 @@ struct Attention[
         self.k_smem_ptr = unsafe_stack_allocation[
             Self._max_kv_smem_size if Self.amd_structured_config.shared_kv else Self._k_smem_size,
             Self.k_t.dtype,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=Self._smem_alignment,
         ]()
         self.v_smem_ptr = self.k_smem_ptr.unsafe_bitcast[
@@ -667,18 +693,18 @@ struct Attention[
         ]() if Self.amd_structured_config.shared_kv else unsafe_stack_allocation[
             Self._v_smem_size,
             Self.v_t.dtype,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=Self._smem_alignment,
         ]()
 
         self.warp_scratch_ptr = unsafe_stack_allocation[
             Self._warp_scratch_size,
             Self.accum_type,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
 
         self.p_reg_buffer = Self.PRegisterBufferType(
-            tt_stack_allocation[Self.q_type, address_space=.SHARED](
+            tt_stack_allocation[Self.q_type, address_space=.shared](
                 Self.PRegisterBufferType._smem_layout
             )
         )
@@ -728,7 +754,7 @@ struct Attention[
             Self.output_depth
         ]()
 
-        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmutAnyOrigin](
+        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmAnyOrigin](
             ptr=q.unsafe_offset(Int(q_offset)),
             layout=Self.QTileLayout(
                 Coord(
@@ -1287,7 +1313,7 @@ struct Attention[
                 output_cols_per_warp,
             ](m_mma, 0)
             var sub_reg = tt_stack_allocation[
-                Self.accum_type, address_space=.LOCAL
+                Self.accum_type, address_space=.local
             ](sub_layout)
             comptime for n_mma in range(Self.num_n_mmas_output):
                 comptime for k in range(Self.output_frag_size):
@@ -1349,11 +1375,52 @@ struct Attention[
         self.p_reg_buffer.copy_to_shared()
 
     @inline(.always)
-    def store_partition_info(
+    def store_row_stats[
+        has_lse: Bool = False,
+    ](
+        self,
+        idx: Int,
+        m_mma: Int,
+        num_partitions: Int,
+        lse: MutPointer[Float32, MutAnyOrigin],
+        exp_sum_ptr: MutPointer[Scalar[Self.accum_type], MutAnyOrigin],
+        qk_max_ptr: MutPointer[Scalar[Self.accum_type], MutAnyOrigin],
+    ):
+        """Write one output row's split-K stats, or its LSE with no reducer.
+
+        Parameters:
+            has_lse: Whether this launch also produces the LSE plane, which
+                makes this CTA the writer when no reducer runs.
+
+        Args:
+            idx: The output row (or head, for a single-head CTA) of `m_mma`.
+            m_mma: The row tile index within the CTA's score matrix.
+            num_partitions: Split-K partitions the softmax is reduced across.
+            lse: The `[rows, num_heads]` float32 LSE plane for this CTA.
+            exp_sum_ptr: Destination for the row's exp-sum stats.
+            qk_max_ptr: Destination for the row's QK max stats.
+        """
+        var rowsum = self.softmax.rowsum_tensor[m_mma, 0][0]
+        var rowmax = self.softmax.rowmax_tensor[m_mma, 0][0]
+        comptime if has_lse:
+            if num_partitions <= 1:
+                lse[idx] = row_lse(Float32(rowsum), Float32(rowmax))
+                return
+        exp_sum_ptr[idx] = rowsum
+        qk_max_ptr[idx] = rowmax
+
+    @inline(.always)
+    def store_partition_info[
+        has_lse: Bool = False,
+        //,
+        LseT: OptionalPointer = NullPointer[DType.float32],
+    ](
         self,
         num_partitions: Int,
         exp_sum_ptr: MutPointer[Scalar[Self.accum_type], MutAnyOrigin],
         qk_max_ptr: MutPointer[Scalar[Self.accum_type], MutAnyOrigin],
+        lse_ptr: LseT = unread_pointer[LseT](),
+        lse_row_base: Int = 0,
     ):
         """Write softmax stats for split-K reduction (decode only).
 
@@ -1363,6 +1430,12 @@ struct Attention[
         to lane_col=0 of warp 0 (the only lanes that hold reduced row
         stats post-softmax) and write one entry per m_mma.
 
+        Parameters:
+            has_lse: Whether `lse_ptr` is a real destination. With split-K
+                off no reducer runs, so this CTA also writes each of its
+                rows' LSE (base 2) here.
+            LseT: `lse_ptr`'s type; only read when `has_lse`.
+
         Args:
             num_partitions: Number of split-K partitions the softmax is
                 reduced across; skipped when 1 or fewer.
@@ -1370,12 +1443,23 @@ struct Attention[
                 (rowsum) stats consumed by the split-K reducer.
             qk_max_ptr: Destination buffer for per-row QK max (rowmax) stats
                 consumed by the split-K reducer.
+            lse_ptr: Destination `[rows, num_heads]` float32 LSE plane, offset
+                by `lse_row_base` to this CTA's first row. Written only when
+                `has_lse` and `num_partitions <= 1`.
+            lse_row_base: Rows from `lse_ptr` to this CTA's first output row.
         """
         comptime if not Self.token_gen:
             return
 
-        if num_partitions <= 1:
-            return
+        # The LSE plane is float32 whatever the accumulator type.
+        var lse = MutPointer[Float32, MutAnyOrigin].unsafe_dangling()
+        comptime if has_lse:
+            lse = rebind[MutPointer[Float32, MutAnyOrigin]](
+                lse_ptr.value()
+            ).unsafe_offset(lse_row_base * Self.num_heads)
+        else:
+            if num_partitions <= 1:
+                return
 
         # Token fold (S>1): split-K is keyed by the absolute query row
         # r = warp_row*WM + m_mma*MMA_M + lane_row (heads-inner: token*H + head),
@@ -1435,8 +1519,14 @@ struct Attention[
                     and lane < Self.mma_shape[0]
                     and r < live_rows
                 ):
-                    exp_sum_ptr[r_abs] = self.softmax.rowsum_tensor[m_mma, 0][0]
-                    qk_max_ptr[r_abs] = self.softmax.rowmax_tensor[m_mma, 0][0]
+                    self.store_row_stats[has_lse=has_lse](
+                        r_abs,
+                        m_mma,
+                        num_partitions,
+                        lse,
+                        exp_sum_ptr,
+                        qk_max_ptr,
+                    )
         else:
             # `q_head_idx()` is per-thread for both MHA and MLA: it folds
             # `lane_id % MMA_M` into the tile base, so we just gate on the
@@ -1449,15 +1539,18 @@ struct Attention[
                 thread_idx.x < Self.amd_structured_config.heads_per_tile()
                 and head_idx < Self.num_heads
             ):
-                exp_sum_ptr[head_idx] = self.softmax.rowsum_tensor[0, 0][0]
-                qk_max_ptr[head_idx] = self.softmax.rowmax_tensor[0, 0][0]
+                self.store_row_stats[has_lse=has_lse](
+                    head_idx, 0, num_partitions, lse, exp_sum_ptr, qk_max_ptr
+                )
 
                 comptime for m_mma in range(1, Self.num_m_mmas):
                     var head_idx_m = head_idx + m_mma * Self.mma_shape[0]
                     if head_idx_m < Self.num_heads:
-                        exp_sum_ptr[head_idx_m] = self.softmax.rowsum_tensor[
-                            m_mma, 0
-                        ][0]
-                        qk_max_ptr[head_idx_m] = self.softmax.rowmax_tensor[
-                            m_mma, 0
-                        ][0]
+                        self.store_row_stats[has_lse=has_lse](
+                            head_idx_m,
+                            m_mma,
+                            num_partitions,
+                            lse,
+                            exp_sum_ptr,
+                            qk_max_ptr,
+                        )

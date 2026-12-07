@@ -27,11 +27,10 @@ There are a few main tools in this module:
 from std.builtin.constrained import _field_conforms_to_error
 from std.builtin.enum_like import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
-from std.collections import Span
 from std.os import abort
 from std.reflection import reflect
 
-from .hasher import Hasher, default_hasher
+from .hasher import DefaultHasher, Hasher
 
 # ===----------------------------------------------------------------------=== #
 # Implementation
@@ -101,8 +100,8 @@ trait Hashable:
             comptime T = types[i]
             comptime assert conforms_to(T, Hashable), _field_conforms_to_error[
                 Parent=Self,
-                FieldIndex=i,
-                ParentConformsTo="Hashable",
+                field_index=i,
+                parent_conforms_to="Hashable",
             ]()
             r.field_ref[i](self).__hash__(hasher)
 
@@ -144,7 +143,7 @@ def _enum_payload_hash[
 def hash[
     T: Hashable,
     //,
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher,
+    HasherType: Hasher & Defaultable & Deinitable = DefaultHasher,
 ](hashable: T) -> UInt64:
     """Hash a Hashable type using its underlying hash implementation.
 
@@ -165,7 +164,7 @@ def hash[
 
 
 def hash_bytes[
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher
+    HasherType: Hasher & Defaultable & Deinitable = DefaultHasher
 ](bytes: ImmSpan[Byte, _]) -> UInt64:
     """Hash a sequence of bytes using the specified hasher.
 
@@ -187,22 +186,3 @@ def hash_bytes[
     hasher.update(bytes)
     var value = hasher.finish()
     return value
-
-
-@deprecated("Use `hash_bytes()` instead")
-def hash[
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher
-](bytes: ImmPointer[UInt8, _], n: Int) -> UInt64:
-    """Hash a sequence of bytes using the specified hasher.
-
-    Parameters:
-        HasherType: Type of the hasher to use for hashing (default: `AHasher`).
-
-    Args:
-        bytes: Pointer to the byte sequence to hash.
-        n: The number of bytes to hash.
-
-    Returns:
-        A 64-bit integer hash value.
-    """
-    return hash_bytes[HasherType](Span(unsafe_ptr=bytes, length=n))

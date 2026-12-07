@@ -43,9 +43,9 @@ def kv_cache_gather_rows_ragged[
     dtype: DType,
     //,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    slots: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
-    row_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    slots: TileTensor[mut=False, .int32, address_space=.generic, ...],
+    row_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     cache: cache_t,
     ctx: DeviceContext,
 ) raises:
@@ -146,8 +146,8 @@ def kv_cache_pack_owned_rows[
     dcp_size: Int,
     dcp_interleave: Int,
 ](
-    output: TileTensor[mut=True, DType.uint8, address_space=.GENERIC, ...],
-    row_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, DType.uint8, address_space=.generic, ...],
+    row_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     cache: cache_t,
     dcp_rank: Int,
     ctx: DeviceContext,
@@ -236,8 +236,8 @@ def kv_cache_unpack_prefix_rows[
     dcp_size: Int,
     dcp_interleave: Int,
 ](
-    gathered: TileTensor[mut=False, DType.uint8, address_space=.GENERIC, ...],
-    row_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    gathered: TileTensor[mut=False, DType.uint8, address_space=.generic, ...],
+    row_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     cache: cache_t,
     ctx: DeviceContext,
 ) raises:

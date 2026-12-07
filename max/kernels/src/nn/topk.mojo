@@ -47,7 +47,6 @@ from layout import (
     TensorLayout,
     TensorEngine,
     TileTensor,
-    coord_to_index_list,
     row_major,
 )
 from layout.coord import CoordLike, DynamicCoord
@@ -263,7 +262,7 @@ def top_k_shape_impl[
 @inline(.always)
 def _adjust_top_p[
     T: DType,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ](
     top_p: Scalar[T],
     values: Pointer[Scalar[T], _, address_space=address_space],
@@ -300,9 +299,7 @@ def top_k[
     sorted: Bool,
     ctx: DeviceContext,
     k: Optional[
-        TileTensor[
-            .int64, RowMajorLayout[Int64], ImmutAnyOrigin, Engine=KEngine
-        ],
+        TileTensor[.int64, RowMajorLayout[Int64], ImmAnyOrigin, Engine=KEngine],
     ] = None,
 ) raises:
     """
@@ -407,7 +404,7 @@ def _top_k_cpu[
     sorted: Bool,
     ctx: Optional[DeviceContext.CPU] = None,
     k: Optional[
-        TileTensor[.int64, KLayoutType, ImmutAnyOrigin, Engine=KEngine]
+        TileTensor[.int64, KLayoutType, ImmAnyOrigin, Engine=KEngine]
     ] = None,
 ):
     comptime assert (
@@ -420,6 +417,7 @@ def _top_k_cpu[
     var shape = input.layout.shape_coord()
     var axis_dim = Int(input.dim(axis))
 
+    @__allow_legacy_any_origin_fields
     def process_rows(start_row: Int, end_row: Int) {imm}:
         # Allocate the index list without initializing its elements.
         var idxs = List[Int64](unsafe_uninit_length=axis_dim)
@@ -430,7 +428,7 @@ def _top_k_cpu[
 
             var batch_idx = Int(indices[0]) if axis != 0 else 0
             var k_val = max_k
-            if case .Some(k) = k:
+            if case .some(k) = k:
                 var k_raw = Int(k[batch_idx])
                 k_val = max_k if k_raw == -1 else k_raw
 
@@ -545,7 +543,7 @@ def fused_token_sampling_cpu[
         TileTensor[
             .int64,
             KLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=KEngine,
         ]
     ] = None,
@@ -553,7 +551,7 @@ def fused_token_sampling_cpu[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
@@ -561,7 +559,7 @@ def fused_token_sampling_cpu[
         TileTensor[
             .float32,
             TopPLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopPEngine,
         ]
     ] = None,
@@ -569,7 +567,7 @@ def fused_token_sampling_cpu[
         TileTensor[
             .uint64,
             SeedLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=SeedEngine,
         ]
     ] = None,
@@ -630,7 +628,7 @@ def fused_token_sampling_cpu[
         # explicit k above the cap widens, so resolve those rows to the cap.
         var resolved_k = List[Int64]()
         if max_k == -1:
-            if case .Some(k_in) = k:
+            if case .some(k_in) = k:
                 var cap = bound_max_k
                 for i in range(k_in.num_elements()):
                     var k_raw = Int(k_in[i])
@@ -701,7 +699,7 @@ def _top_k_sampling[
         TileTensor[
             .int64,
             KLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=KEngine,
         ]
     ] = None,
@@ -709,7 +707,7 @@ def _top_k_sampling[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
@@ -717,7 +715,7 @@ def _top_k_sampling[
         TileTensor[
             .float32,
             TopPLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopPEngine,
         ]
     ] = None,
@@ -725,7 +723,7 @@ def _top_k_sampling[
         TileTensor[
             .uint64,
             SeedLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=SeedEngine,
         ]
     ] = None,
@@ -804,9 +802,7 @@ def _top_k_sampling[
     )
 
     var reshaped_out_idxs = reshape(out_idxs, internal_out_idxs_shape)
-    var reshaped_out_vals = reshape(
-        out_vals, coord_to_index_list(internal_out_shape)
-    )
+    var reshaped_out_vals = reshape(out_vals, internal_out_shape)
 
     var out_idxs_tmp_alloc = alloc(
         AllocLayout[Int64](length=out_vals.num_elements())
@@ -831,11 +827,11 @@ def _top_k_sampling[
     # Sample from the top K elements
     for batch in range(internal_bs):
         var temperature_val = Float32(1.0)
-        if case .Some(temperature) = temperature:
+        if case .some(temperature) = temperature:
             temperature_val = temperature[batch][0]
 
         var k_val = max_k
-        if case .Some(k) = k:
+        if case .some(k) = k:
             var k_raw = Int(k[batch])
             k_val = max_k if k_raw == -1 else k_raw
 
@@ -858,7 +854,7 @@ def _top_k_sampling[
 
         # Handle top_p parameter - extract scalar value from buffer
         var top_p_val = Scalar[dtype](1.0)
-        if case .Some(top_p) = top_p:
+        if case .some(top_p) = top_p:
             top_p_val = top_p[batch][0].cast[dtype]()
         var _top_p = _adjust_top_p[dtype](
             top_p_val, exp_vals_ptr, k_val, sum_exp
@@ -866,7 +862,7 @@ def _top_k_sampling[
 
         # Handle seed parameter - extract scalar value from buffer
         var seed_val = UInt64(0)
-        if case .Some(seed) = seed:
+        if case .some(seed) = seed:
             seed_val = seed[batch][0]
 
         # Use the same RNG as the GPU sampling implementation
@@ -1178,16 +1174,16 @@ def _block_reduce_topk[
     comptime u_width = simd_width_of[Scalar[T]]()
 
     # Allocate shared memory for indices and values
-    var p_sram = unsafe_stack_allocation[
-        (MAX_BLOCK_SIZE // WARP_SIZE) * p_width,
-        Int,
-        address_space=.SHARED,
-    ]()
-    var u_sram = unsafe_stack_allocation[
-        (MAX_BLOCK_SIZE // WARP_SIZE) * u_width,
-        Scalar[T],
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var p_sram_storage = Array[Int, (MAX_BLOCK_SIZE // WARP_SIZE) * p_width](
+        uninitialized=True
+    )
+    var p_sram = p_sram_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var u_sram_storage = Array[
+        Scalar[T], (MAX_BLOCK_SIZE // WARP_SIZE) * u_width
+    ](uninitialized=True)
+    var u_sram = u_sram_storage.unsafe_ptr()
 
     # Calculate warp id and thread information
     var warp = warp_id()
@@ -1242,7 +1238,7 @@ def _topk_scan_heap[
     largest: Bool,
     M: Int,
 ](
-    row: ImmPointer[Scalar[T], ImmutAnyOrigin],
+    row: ImmPointer[Scalar[T], ImmAnyOrigin],
     start: Int,
     stop: Int,
     step: Int,
@@ -1302,7 +1298,7 @@ def _topk_scan_best[
     largest: Bool,
     M: Int,
 ](
-    row: ImmPointer[Scalar[T], ImmutAnyOrigin],
+    row: ImmPointer[Scalar[T], ImmAnyOrigin],
     start: Int,
     stop: Int,
     step: Int,
@@ -1327,11 +1323,11 @@ def _topk_stage1_inplace[
     out_idx_type: DType,
     largest: Bool = True,
 ](
-    K: Optional[ImmPointer[Int64, ImmutAnyOrigin]],
+    K: Optional[ImmPointer[Int64, ImmAnyOrigin]],
     max_k: Int32,
     num_elements: Int32,
     num_blocks_per_input: Int32,
-    in_buffer: ImmPointer[Scalar[T], ImmutAnyOrigin],
+    in_buffer: ImmPointer[Scalar[T], ImmAnyOrigin],
     local_topk_vals: MutPointer[
         Scalar[T], MutAnyOrigin
     ],  # Output buffer of size num_blocks_per_input * max_k
@@ -1404,7 +1400,7 @@ def _topk_stage1_inplace[
     var out_idxs = local_topk_idxs.unsafe_offset(bid * _max_k)
 
     var k_batch = _max_k
-    if case .Some(K) = K:
+    if case .some(K) = K:
         var k_raw = Int(K[batch_id])
         k_batch = _max_k if k_raw == -1 else k_raw
 
@@ -1414,7 +1410,9 @@ def _topk_stage1_inplace[
 
     # Shared memory to broadcast the winner index so the owning thread can
     # retire it (better L1 locality than thread 0).
-    var winner_sram = unsafe_stack_allocation[1, Int, address_space=.SHARED]()
+    @__address_space(.shared)
+    var winner_sram_storage = Array[Int, 1](uninitialized=True)
+    var winner_sram = winner_sram_storage.unsafe_ptr()
 
     comptime HEAP_SIZE = _TOPK_HEAP_SIZE
 
@@ -1517,7 +1515,7 @@ def _topk_stage1[
     out_idx_type: DType,
     largest: Bool = True,
 ](
-    K: Optional[ImmPointer[Int64, ImmutAnyOrigin]],
+    K: Optional[ImmPointer[Int64, ImmAnyOrigin]],
     max_k: Int32,
     num_elements: Int32,
     num_blocks_per_input: Int32,
@@ -1591,7 +1589,7 @@ def _topk_stage1[
     var out_idxs = local_topk_idxs.unsafe_offset(bid * _max_k)
 
     var k_batch = _max_k
-    if case .Some(K) = K:
+    if case .some(K) = K:
         var k_raw = Int(K[batch_id])
         k_batch = _max_k if k_raw == -1 else k_raw
 
@@ -1601,7 +1599,9 @@ def _topk_stage1[
 
     # Shared memory to broadcast the winner index so the owning thread
     # can write the dead value (better L1 locality than thread 0).
-    var winner_sram = unsafe_stack_allocation[1, Int, address_space=.SHARED]()
+    @__address_space(.shared)
+    var winner_sram_storage = Array[Int, 1](uninitialized=True)
+    var winner_sram = winner_sram_storage.unsafe_ptr()
 
     comptime HEAP_SIZE = _TOPK_HEAP_SIZE
 
@@ -1706,8 +1706,8 @@ def _topk_stage2_sort_candidates[
     v_origin: MutOrigin,
     s_origin: MutOrigin,
 ](
-    vals: MutPointer[Scalar[T], v_origin, address_space=.SHARED],
-    slots: MutPointer[Int, s_origin, address_space=.SHARED],
+    vals: MutPointer[Scalar[T], v_origin, address_space=.shared],
+    slots: MutPointer[Int, s_origin, address_space=.shared],
     n: Int,
     tid: Int,
     num_threads: Int,
@@ -1773,14 +1773,14 @@ def _topk_stage2[
     sampling: Bool = True,
     largest: Bool = True,
 ](
-    K: Optional[ImmPointer[Int64, ImmutAnyOrigin]],
+    K: Optional[ImmPointer[Int64, ImmAnyOrigin]],
     max_k: Int32,
     num_blocks_per_input: Int32,
     local_topk_vals: ImmPointer[
-        Scalar[T], ImmutAnyOrigin
+        Scalar[T], ImmAnyOrigin
     ],  # Input array of size n_batch * num_blocks_per_input * K
     local_topk_idxs: ImmPointer[
-        Scalar[out_idx_type], ImmutAnyOrigin
+        Scalar[out_idx_type], ImmAnyOrigin
     ],  # Input array of size n_batch * num_blocks_per_input * K
     global_topk_vals: MutPointer[
         Scalar[T], MutAnyOrigin
@@ -1788,10 +1788,10 @@ def _topk_stage2[
     global_topk_idxs: MutPointer[
         Scalar[out_idx_type], MutAnyOrigin
     ],  # sampling ? sampled token : Output array of size K
-    temperature: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
-    top_p: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
-    min_p: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
-    seed: Optional[ImmPointer[UInt64, ImmutAnyOrigin]],
+    temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]],
+    top_p: Optional[ImmPointer[Float32, ImmAnyOrigin]],
+    min_p: Optional[ImmPointer[Float32, ImmAnyOrigin]],
+    seed: Optional[ImmPointer[UInt64, ImmAnyOrigin]],
     valid: Optional[MutPointer[Int8, MutAnyOrigin]] = None,
 ):
     """
@@ -1855,10 +1855,10 @@ def _topk_stage2[
     var vals_sram = unsafe_stack_allocation[
         _APPLE_STATIC_SHMEM_USABLE_COUNT[TopK_2[T]],
         Scalar[T],
-        address_space=.SHARED,
+        address_space=.shared,
     ]() if comptime (is_apple_gpu()) else external_memory[
         Scalar[T],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[Scalar[T]](),
     ]()
 
@@ -1875,7 +1875,7 @@ def _topk_stage2[
 
     with PDL():
         # Handle the case where stage 1 is executed with a single block
-        if case .Some(K) = K:
+        if case .some(K) = K:
             var k_raw = Int(K[batch_id])
             k_batch = _max_k if k_raw == -1 else k_raw
 
@@ -1904,9 +1904,9 @@ def _topk_stage2[
             # The 2* below is for warp align safety
             s_val2 = s_id.unsafe_offset(2 * k_batch).unsafe_bitcast[Scalar[T]]()
 
-        var s_sum = unsafe_stack_allocation[
-            1, Scalar[T], address_space=.SHARED
-        ]()
+        @__address_space(.shared)
+        var s_sum_storage = Array[Scalar[T], 1](uninitialized=True)
+        var s_sum = s_sum_storage.unsafe_ptr()
         s_sum[0] = Scalar[T](0)
         var max_logit = Scalar[T](0)
 
@@ -1991,7 +1991,7 @@ def _topk_stage2[
                     batch_i_topk_vals[k] = val
                     s_id[k] = slot
                     var temp_val = Float32(1.0)
-                    if case .Some(temperature) = temperature:
+                    if case .some(temperature) = temperature:
                         temp_val = temperature[batch_id]
                     var exp_val = exp(
                         (val - max_logit) / max(temp_val.cast[T](), 1e-6)
@@ -2014,7 +2014,7 @@ def _topk_stage2[
                 # Since s_val2[0] = exp(0/temp) = 1.0 is the max, the
                 # threshold in this unnormalized softmax domain is simply
                 # min_p_val.
-                if case .Some(min_p) = min_p:
+                if case .some(min_p) = min_p:
                     var min_p_val = Scalar[T](min_p[batch_id].cast[T]())
                     if min_p_val > 0:
                         for ki in range(k_batch):
@@ -2023,7 +2023,7 @@ def _topk_stage2[
                                 s_val2[ki] = Scalar[T](0)
 
                 var top_p_val = Scalar[T](1.0)
-                if case .Some(top_p) = top_p:
+                if case .some(top_p) = top_p:
                     top_p_val = top_p[batch_id].cast[T]()
                 var _top_p = _adjust_top_p[T](
                     top_p_val, s_val2, k_batch, s_sum[0]
@@ -2033,7 +2033,7 @@ def _topk_stage2[
                 # generator, so that we don't use the same random number for every
                 # token in the sequence.
                 var seed_val = UInt64(0)
-                if case .Some(seed) = seed:
+                if case .some(seed) = seed:
                     seed_val = seed[batch_id]
                 var rng_state = Random(seed=seed_val)
                 var rng = rng_state.step_uniform()
@@ -2051,7 +2051,7 @@ def _topk_stage2[
                         batch_i_topk_idxs[0] = token_id
 
                         # post-validation
-                        if case .Some(valid) = valid:
+                        if case .some(valid) = valid:
                             if max_logit == _topk_dead_val[T, largest]():
                                 valid[batch_id] = 0
                         break
@@ -2079,10 +2079,10 @@ def _topk_warp[
     out_idx_type: DType,
     largest: Bool = True,
 ](
-    K: Optional[ImmPointer[Int64, ImmutAnyOrigin]],
+    K: Optional[ImmPointer[Int64, ImmAnyOrigin]],
     max_k: Int32,
     num_elements: Int32,
-    in_buffer: ImmPointer[Scalar[T], ImmutAnyOrigin],
+    in_buffer: ImmPointer[Scalar[T], ImmAnyOrigin],
     out_vals: MutPointer[Scalar[T], MutAnyOrigin],
     out_idxs: MutPointer[Scalar[out_idx_type], MutAnyOrigin],
 ):
@@ -2126,7 +2126,7 @@ def _topk_warp[
     var row_idxs = out_idxs.unsafe_offset(batch_id * _max_k)
 
     var k_batch = _max_k
-    if case .Some(K) = K:
+    if case .some(K) = K:
         var k_raw = Int(K[batch_id])
         k_batch = _max_k if k_raw == -1 else k_raw
     if k_batch > _num_elements:
@@ -2139,11 +2139,9 @@ def _topk_warp[
     # `debug_assert` was tried and reverted: its failure path costs the kernel
     # a private (scratch) segment in assertion builds, which is worse than the
     # check is worth for a private kernel with one call site.
-    var scratch = unsafe_stack_allocation[
-        _TOPK_WARP_MAX_N,
-        Scalar[T],
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var scratch_storage = Array[Scalar[T], _TOPK_WARP_MAX_N](uninitialized=True)
+    var scratch = scratch_storage.unsafe_ptr()
 
     var dead_val = _topk_dead_val[T, largest]()
 
@@ -2205,26 +2203,26 @@ def _topk_gpu[
     out_vals: TileTensor[mut=True, dtype, ...],
     out_idxs: TileTensor[mut=True, out_idx_type, ...],
     k: Optional[
-        TileTensor[.int64, KLayoutType, ImmutAnyOrigin, Engine=KEngine]
+        TileTensor[.int64, KLayoutType, ImmAnyOrigin, Engine=KEngine]
     ] = None,
     temperature: Optional[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     block_size: Int = 256,
     num_blocks_per_input: Optional[Int] = None,
     top_p: Optional[
-        TileTensor[.float32, TopPLayoutType, ImmutAnyOrigin, Engine=TopPEngine]
+        TileTensor[.float32, TopPLayoutType, ImmAnyOrigin, Engine=TopPEngine]
     ] = None,
     min_p: Optional[
-        TileTensor[.float32, MinPLayoutType, ImmutAnyOrigin, Engine=MinPEngine]
+        TileTensor[.float32, MinPLayoutType, ImmAnyOrigin, Engine=MinPEngine]
     ] = None,
     seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
     valid: Optional[MutPointer[Int8, MutAnyOrigin]] = None,
 ) raises:
@@ -2330,9 +2328,9 @@ def _topk_gpu[
     var block_dim_stage1 = effective_block_size
 
     # Handle optional k parameter
-    var k_ptr: Optional[ImmPointer[Int64, ImmutAnyOrigin]] = None
-    if case .Some(k) = k:
-        k_ptr = rebind[ImmPointer[Int64, ImmutAnyOrigin]](k.ptr)
+    var k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
+    if case .some(k) = k:
+        k_ptr = rebind[ImmPointer[Int64, ImmAnyOrigin]](k.unsafe_ptr())
 
     # Enqueue the first kernel (stage 1). Past the register heap, stage 1
     # extracts its k by re-scanning the row per element, and the per-thread
@@ -2400,24 +2398,30 @@ def _topk_gpu[
     var block_dim_stage2 = block_size
 
     # Handle optional temperature parameter
-    var temp_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-    if case .Some(temperature) = temperature:
-        temp_ptr = rebind[ImmPointer[Float32, ImmutAnyOrigin]](temperature.ptr)
+    var temp_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+    if case .some(temperature) = temperature:
+        temp_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](
+            temperature.unsafe_ptr()
+        )
 
     # Handle optional top_p parameter
-    var top_p_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-    if case .Some(top_p) = top_p:
-        top_p_ptr = rebind[ImmPointer[Float32, ImmutAnyOrigin]](top_p.ptr)
+    var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+    if case .some(top_p) = top_p:
+        top_p_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](
+            top_p.unsafe_ptr()
+        )
 
     # Handle optional min_p parameter
-    var min_p_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-    if case .Some(min_p) = min_p:
-        min_p_ptr = rebind[ImmPointer[Float32, ImmutAnyOrigin]](min_p.ptr)
+    var min_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+    if case .some(min_p) = min_p:
+        min_p_ptr = rebind[ImmPointer[Float32, ImmAnyOrigin]](
+            min_p.unsafe_ptr()
+        )
 
     # Handle optional seed parameter
-    var seed_ptr: Optional[ImmPointer[UInt64, ImmutAnyOrigin]] = None
-    if case .Some(seed) = seed:
-        seed_ptr = seed.ptr
+    var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
+    if case .some(seed) = seed:
+        seed_ptr = seed.unsafe_ptr()
 
     # The stage-2 launch's function ceiling (`MAX_DYNAMIC_SHARED_SIZE_BYTES`)
     # is the device budget `topk_gpu` sizes the request against, not the
@@ -2487,24 +2491,24 @@ def topk_gpu[
     block_size: Optional[Int] = None,
     num_blocks_per_input: Optional[Int] = None,
     k: Optional[
-        TileTensor[.int64, KLayoutType, ImmutAnyOrigin, Engine=KEngine]
+        TileTensor[.int64, KLayoutType, ImmAnyOrigin, Engine=KEngine]
     ] = None,
     temperature: Optional[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     top_p: Optional[
-        TileTensor[.float32, TopPLayoutType, ImmutAnyOrigin, Engine=TopPEngine]
+        TileTensor[.float32, TopPLayoutType, ImmAnyOrigin, Engine=TopPEngine]
     ] = None,
     min_p: Optional[
-        TileTensor[.float32, MinPLayoutType, ImmutAnyOrigin, Engine=MinPEngine]
+        TileTensor[.float32, MinPLayoutType, ImmAnyOrigin, Engine=MinPEngine]
     ] = None,
     seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
     valid: Optional[MutPointer[Int8, MutAnyOrigin]] = None,
 ) raises:
@@ -2606,8 +2610,8 @@ def topk_gpu[
         var internal_input: TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, 2].element_types,
-                stride_types=DynamicCoord[.int64, 2].element_types,
+                shape_types=DynamicCoord[.int64, 2].Ts,
+                stride_types=DynamicCoord[.int64, 2].Ts,
             ],
             input.origin,
             address_space=input.address_space,
@@ -2616,8 +2620,8 @@ def topk_gpu[
         var internal_out_idxs: TileTensor[
             out_idx_type,
             Layout[
-                shape_types=DynamicCoord[.int64, 2].element_types,
-                stride_types=DynamicCoord[.int64, 2].element_types,
+                shape_types=DynamicCoord[.int64, 2].Ts,
+                stride_types=DynamicCoord[.int64, 2].Ts,
             ],
             out_idxs.origin,
             address_space=out_idxs.address_space,
@@ -2626,8 +2630,8 @@ def topk_gpu[
         var internal_out_vals: TileTensor[
             dtype,
             Layout[
-                shape_types=DynamicCoord[.int64, 2].element_types,
-                stride_types=DynamicCoord[.int64, 2].element_types,
+                shape_types=DynamicCoord[.int64, 2].Ts,
+                stride_types=DynamicCoord[.int64, 2].Ts,
             ],
             out_vals.origin,
             address_space=out_vals.address_space,
@@ -2695,12 +2699,10 @@ def topk_gpu[
                 and not num_blocks_per_input
                 and internal_bs > 0
             ):
-                var warp_k_ptr: Optional[
-                    ImmPointer[Int64, ImmutAnyOrigin]
-                ] = None
-                if case .Some(k) = k:
-                    warp_k_ptr = rebind[ImmPointer[Int64, ImmutAnyOrigin]](
-                        k.ptr
+                var warp_k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
+                if case .some(k) = k:
+                    warp_k_ptr = rebind[ImmPointer[Int64, ImmAnyOrigin]](
+                        k.unsafe_ptr()
                     )
 
                 comptime warp_kernel = _topk_warp[dtype, out_idx_type, largest]
@@ -2808,24 +2810,24 @@ def _topk_topp_sampling_fi[
     input: TileTensor[mut=False, dtype, ...],
     out_idxs: TileTensor[mut=True, out_idx_type, ...],
     k: Optional[
-        TileTensor[out_idx_type, KLayoutType, ImmutAnyOrigin, Engine=KEngine]
+        TileTensor[out_idx_type, KLayoutType, ImmAnyOrigin, Engine=KEngine]
     ] = None,
     temperature: Optional[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     top_p: Optional[
-        TileTensor[.float32, TopPLayoutType, ImmutAnyOrigin, Engine=TopPEngine]
+        TileTensor[.float32, TopPLayoutType, ImmAnyOrigin, Engine=TopPEngine]
     ] = None,
     min_p: Optional[
-        TileTensor[.float32, MinPLayoutType, ImmutAnyOrigin, Engine=MinPEngine]
+        TileTensor[.float32, MinPLayoutType, ImmAnyOrigin, Engine=MinPEngine]
     ] = None,
     rng_seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
 ) raises:
     """Top-K + top-P + min-P sampling.
@@ -2875,24 +2877,24 @@ def fused_token_sampling_gpu[
     block_size: Optional[Int] = None,
     num_blocks_per_input: Optional[Int] = None,
     k: Optional[
-        TileTensor[.int64, KLayoutType, ImmutAnyOrigin, Engine=KEngine]
+        TileTensor[.int64, KLayoutType, ImmAnyOrigin, Engine=KEngine]
     ] = None,
     temperature: Optional[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     top_p: Optional[
-        TileTensor[.float32, TopPLayoutType, ImmutAnyOrigin, Engine=TopPEngine]
+        TileTensor[.float32, TopPLayoutType, ImmAnyOrigin, Engine=TopPEngine]
     ] = None,
     min_p: Optional[
-        TileTensor[.float32, MinPLayoutType, ImmutAnyOrigin, Engine=MinPEngine]
+        TileTensor[.float32, MinPLayoutType, ImmAnyOrigin, Engine=MinPEngine]
     ] = None,
     seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
 ) raises:
     """
@@ -2944,7 +2946,7 @@ def fused_token_sampling_gpu[
                     TileTensor[
                         out_idx_type,
                         KLayoutType,
-                        ImmutAnyOrigin,
+                        ImmAnyOrigin,
                         Engine=KEngine,
                     ]
                 ]
@@ -2974,11 +2976,9 @@ def apply_gumbel_noise_kernel[
     output: TileTensor[
         mut=True, dtype, OutputLayoutType, MutAnyOrigin, Engine=OutputEngine
     ],
-    input: TileTensor[
-        dtype, InputLayoutType, ImmutAnyOrigin, Engine=InputEngine
-    ],
-    temperature: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
-    seed: Optional[ImmPointer[UInt64, ImmutAnyOrigin]],
+    input: TileTensor[dtype, InputLayoutType, ImmAnyOrigin, Engine=InputEngine],
+    temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]],
+    seed: Optional[ImmPointer[UInt64, ImmAnyOrigin]],
 ):
     """Adds Gumbel(0,1) noise to logits for sampling via the Gumbel-max trick.
 
@@ -3025,12 +3025,12 @@ def apply_gumbel_noise_kernel[
     with PDL():
         for tok_idx in range(group_id, Int(num_tokens), num_groups):
             var temp_val = Float32(1.0)
-            if case .Some(temperature) = temperature:
+            if case .some(temperature) = temperature:
                 temp_val = temperature[tok_idx]
                 temp_val = max(temp_val, MIN_TEMP)
 
             var seed_val = UInt64(0)
-            if case .Some(seed) = seed:
+            if case .some(seed) = seed:
                 seed_val = seed[tok_idx]
 
             comptime align = align_of[SIMD[dtype, simd_width]]()
@@ -3132,9 +3132,7 @@ def _gumbel_argmax_fused_kernel[
     InputEngine: TensorEngine = DefaultEngine[element_width=1],
     OutIdxEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    input: TileTensor[
-        dtype, InputLayoutType, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[dtype, InputLayoutType, ImmAnyOrigin, Engine=InputEngine],
     out_idxs: TileTensor[
         mut=True,
         out_idx_type,
@@ -3142,13 +3140,13 @@ def _gumbel_argmax_fused_kernel[
         MutAnyOrigin,
         Engine=OutIdxEngine,
     ],
-    temperature: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
-    seed: Optional[ImmPointer[UInt64, ImmutAnyOrigin]],
+    temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]],
+    seed: Optional[ImmPointer[UInt64, ImmAnyOrigin]],
     blocks_per_row: Int32 = Int32(1),
     partials: Optional[MutPointer[UInt8, MutAnyOrigin]] = None,
     counters: Optional[MutPointer[Int32, MutAnyOrigin]] = None,
-    sub: Optional[ImmPointer[Scalar[dtype], ImmutAnyOrigin]] = None,
-    fallback: Optional[ImmPointer[Scalar[DType.int64], ImmutAnyOrigin]] = None,
+    sub: Optional[ImmPointer[Scalar[dtype], ImmAnyOrigin]] = None,
+    fallback: Optional[ImmPointer[Scalar[DType.int64], ImmAnyOrigin]] = None,
 ):
     """Fused Gumbel-noise + argmax.
 
@@ -3237,12 +3235,12 @@ def _gumbel_argmax_fused_kernel[
         block_in_row = block_idx.x % blocks_per_row_int
 
     var temp_val = Float32(1.0)
-    if case .Some(temperature) = temperature:
+    if case .some(temperature) = temperature:
         temp_val = temperature[batch_id]
         temp_val = max(temp_val, MIN_TEMP)
 
     var seed_val = UInt64(0)
-    if case .Some(seed) = seed:
+    if case .some(seed) = seed:
         seed_val = seed[batch_id]
 
     comptime align = align_of[SIMD[dtype, simd_width]]()
@@ -3262,9 +3260,9 @@ def _gumbel_argmax_fused_kernel[
     # A non-negative `fallback` entry marks a row with no proposal
     # distribution, which subtracts a one-hot at that token instead.
     # Only the pointer arithmetic happens here; the row is read below.
-    var sub_row: Optional[ImmPointer[Scalar[dtype], ImmutAnyOrigin]] = None
+    var sub_row: Optional[ImmPointer[Scalar[dtype], ImmAnyOrigin]] = None
     comptime if subtract:
-        if case .Some(sub_ptr) = sub:
+        if case .some(sub_ptr) = sub:
             sub_row = sub_ptr.unsafe_offset(batch_id * N)
     var fallback_id = -1
 
@@ -3274,7 +3272,7 @@ def _gumbel_argmax_fused_kernel[
         # predecessor grids on entry, and a load before it would race the
         # producer on a PDL launch.
         comptime if subtract:
-            if case .Some(fallback_ptr) = fallback:
+            if case .some(fallback_ptr) = fallback:
                 fallback_id = Int(fallback_ptr[batch_id])
 
         # Main region: process vocab in `simd_width`-sized chunks. The RNG is
@@ -3309,7 +3307,7 @@ def _gumbel_argmax_fused_kernel[
                             0.0
                         )
                 else:
-                    if case .Some(q_ptr) = sub_row:
+                    if case .some(q_ptr) = sub_row:
                         if N % simd_width == 0:
                             proposal = q_ptr.unsafe_load[
                                 width=simd_width, alignment=align
@@ -3364,7 +3362,7 @@ def _gumbel_argmax_fused_kernel[
                             N - N_res
                         ) + tid else Float32(0.0)
                     else:
-                        if case .Some(q_ptr) = sub_row:
+                        if case .some(q_ptr) = sub_row:
                             proposal = q_ptr[(N - N_res) + tid].cast[.float32]()
                         else:
                             proposal = Float32(0.0)
@@ -3389,9 +3387,9 @@ def _gumbel_argmax_fused_kernel[
         var out_idxs_flat = out_idxs.reshape(row_major(out_idxs.num_elements()))
 
         comptime if multi_block:
-            var is_last = unsafe_stack_allocation[
-                1, Bool, address_space=.SHARED
-            ]()
+            @__address_space(.shared)
+            var is_last_storage = Array[Bool, 1](uninitialized=True)
+            var is_last = is_last_storage.unsafe_ptr()
             if tid == 0:
                 var slot = batch_id * blocks_per_row_int + block_in_row
                 var slot_ptr = partials.unsafe_value().unsafe_offset(
@@ -3454,8 +3452,8 @@ def gumbel_sampling_fused_gpu[
     # `sub` and `fallback` are optional operands, so their layouts cannot come
     # from a tile argument the way `input`'s does.
     SubLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
     SubEngine: TensorEngine = DefaultEngine[element_width=1],
     FallbackLayoutType: TensorLayout = RowMajorLayout[Int64],
@@ -3470,12 +3468,12 @@ def gumbel_sampling_fused_gpu[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
     sub: Optional[
         TileTensor[dtype, SubLayoutType, ImmUnsafeAnyOrigin, Engine=SubEngine]
@@ -3539,35 +3537,35 @@ def gumbel_sampling_fused_gpu[
         comptime hw_info = ctx.default_device_info
         comptime block_size = hw_info.max_thread_block_size
 
-        var temperature_ptr: Optional[
-            ImmPointer[Float32, ImmutAnyOrigin]
-        ] = None
-        if case .Some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
-        var seed_ptr: Optional[ImmPointer[UInt64, ImmutAnyOrigin]] = None
-        if case .Some(seed) = seed:
-            seed_ptr = seed.ptr
+        var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(temperature) = temperature:
+            temperature_ptr = temperature.unsafe_ptr()
+        var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
+        if case .some(seed) = seed:
+            seed_ptr = seed.unsafe_ptr()
 
         # The kernel reads the proposal row at a `vocab` stride, so `sub` must
         # be one contiguous [batch, vocab] block. The graph op only ever hands
         # over a freshly written contiguous tensor, and checking here keeps a
         # strided caller from silently reading the wrong row.
-        var sub_ptr: Optional[ImmPointer[Scalar[dtype], ImmutAnyOrigin]] = None
+        var sub_ptr: Optional[ImmPointer[Scalar[dtype], ImmAnyOrigin]] = None
         var fallback_ptr: Optional[
-            ImmPointer[Scalar[DType.int64], ImmutAnyOrigin]
+            ImmPointer[Scalar[DType.int64], ImmAnyOrigin]
         ] = None
         comptime if subtract:
-            __guard case .Some(sub) = sub else:
+            guard case .some(sub) = sub else:
                 raise Error("sub is required when subtract is set")
             if Int(sub.num_elements()) < batch_size * Int(input.dim(1)):
                 raise Error("sub must be a contiguous [batch, vocab] tensor")
-            sub_ptr = sub.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin]()
-            if case .Some(fb) = fallback:
+            sub_ptr = (
+                sub.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin]()
+            )
+            if case .some(fb) = fallback:
                 if Int(fb.num_elements()) != batch_size:
                     raise Error("fallback must carry one entry per row")
-                fallback_ptr = fb.ptr.as_imm().unsafe_origin_cast[
-                    ImmutAnyOrigin
-                ]()
+                fallback_ptr = (
+                    fb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin]()
+                )
 
         comptime split_capable = (
             ctx.target.is_amd_gpu()
@@ -3662,12 +3660,12 @@ def gumbel_sampling_gpu[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
 ) raises:
     """
@@ -3712,14 +3710,12 @@ def gumbel_sampling_gpu[
             input.Engine,
         ]
 
-        var temperature_ptr: Optional[
-            ImmPointer[Float32, ImmutAnyOrigin]
-        ] = None
-        if case .Some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
-        var seed_ptr: Optional[ImmPointer[UInt64, ImmutAnyOrigin]] = None
-        if case .Some(seed) = seed:
-            seed_ptr = seed.ptr
+        var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(temperature) = temperature:
+            temperature_ptr = temperature.unsafe_ptr()
+        var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
+        if case .some(seed) = seed:
+            seed_ptr = seed.unsafe_ptr()
 
         ctx.enqueue_function[gumbel_kernel](
             noised_input,

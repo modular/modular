@@ -49,6 +49,19 @@ def test_raises_when_closure_does_not_abort() raises:
         _assert_aborts(does_not_abort, contains="this message is never checked")
 
 
+def test_raises_when_closure_raises() raises:
+    def raises_instead() raises:
+        raise Error("assert_aborts self-test: raised instead")
+
+    with assert_raises(
+        contains=(
+            "the closure raised instead of aborting: assert_aborts self-test:"
+            " raised instead"
+        )
+    ):
+        _assert_aborts(raises_instead)
+
+
 def test_raises_when_message_does_not_match() raises:
     def aborts_with_a_different_message():
         abort("assert_aborts self-test: the real failure message")
@@ -68,17 +81,35 @@ def test_raises_when_closure_does_not_abort_in_time() raises:
         _assert_aborts(hangs, timeout=0.5)
 
 
-def test_distinguishes_iterations_of_the_same_loop() raises:
+def test_reexec_passes_when_closure_aborts() raises:
+    def aborts():
+        abort("assert_aborts self-test: re-exec aborted as expected")
+
+    _assert_aborts[fast=False](
+        aborts, contains="assert_aborts self-test: re-exec aborted as expected"
+    )
+
+
+def test_reexec_raises_when_closure_does_not_abort() raises:
+    def does_not_abort():
+        pass
+
+    # The child reports that the closure returned and stops there, rather than
+    # running the rest of the suite.
+    with assert_raises(contains="the closure returned instead of aborting"):
+        _assert_aborts[fast=False](does_not_abort)
+
+
+def test_reexec_distinguishes_iterations_of_the_same_loop() raises:
     for name in [
-        "assert_aborts self-test: loop case 0",
-        "assert_aborts self-test: loop case 1",
-        "assert_aborts self-test: loop case 2",
+        "assert_aborts self-test: re-exec loop case 0",
+        "assert_aborts self-test: re-exec loop case 1",
     ]:
 
         def aborts() {imm}:
             abort(name)
 
-        _assert_aborts(aborts, contains=name)
+        _assert_aborts[fast=False](aborts, contains=name)
 
 
 def main() raises:

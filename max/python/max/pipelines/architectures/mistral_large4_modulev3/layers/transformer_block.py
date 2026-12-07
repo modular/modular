@@ -14,9 +14,11 @@
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass
 from typing import Any
 
+from max import functional as F
 from max.driver import accelerator_architecture_name
 from max.dtype import DType
 from max.nn import Module
@@ -27,22 +29,18 @@ from max.nn.common_layers.quant_tensor import (
     FP8BlockActivation,
     FP8BlockTensor,
 )
+from max.nn.ep import EPBuffers
+from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import (
     KVCacheParamInterface,
     KVCacheParams,
     MultiKVCacheParams,
 )
-from max.nn.legacy.comm.ep import EPBatchManager, EPCommBuffers
 from max.nn.legacy.quant_config import QuantConfig
 from max.nn.norm import RMSNorm
 from max.tensor import Tensor
-from max.tensor.sharding import NamedMapping
+from max.tensor.sharding import DeviceMapping, DeviceMesh, NamedMapping, Partial
 
-from ...deepseekV3_modulev3.layers.transformer_block import (
-    ParallelismMode,
-    post_attention,
-    post_mlp,
-)
 from ..config import MistralLarge4Config, mla_group
 from ..model_config import ML4_DSPARK_VERIFY_ROWS
 from ._dispatch import SM100_ARCHS
@@ -88,24 +86,34 @@ def _normed_query_input(
     return norm(x), None
 
 
+class ParallelismMode(enum.Enum):
+    """Parallelism strategy for a Mistral Large 4 decoder layer.
+
+    Each mode determines which attention/MoE implementations are used and which
+    collective communication ops run after attention and after the MoE/MLP.
+    """
+
+    TP_EP = "tp_ep"
+    """TP attention (skip allreduce) + EP MoE.  Reduce-scatter after attention
+    puts hidden states in sequence-parallel ``[S/P, H]`` form; allgather after
+    MoE restores ``[S, H]``."""
+
+    TP_TP = "tp_tp"
+    """TP attention (with allreduce) + TP MoE.  Standard allreduce after MoE."""
+
+
 def _parallelism_mode(config: MistralLarge4Config) -> ParallelismMode:
     """Resolves the layer's parallelism strategy from the config.
 
     Mistral Large 4's 128 NVFP4 experts fit on one device or split over the
     ranks two ways: the FFN width of every expert (``TP_TP``), or whole experts
-    per rank beside TP attention (``TP_EP``, or ``DP_EP`` under data-parallel
-    attention). Only an ``ep_config`` with more than one device selects the
-    latter; a multi-device export without an ``ep_size`` lands on ``TP_TP``.
+    per rank beside TP attention (``TP_EP``). Only an ``ep_config`` with more
+    than one device selects the latter; a multi-device export without an
+    ``ep_size`` lands on ``TP_TP``. Attention is never data parallel: the
+    forward refuses ``data_parallel_degree > 1``.
     """
-    num_devices = len(config.devices)
-    if num_devices <= 1:
-        return ParallelismMode.TP_TP
-    if config.ep_config is not None:
-        if config.data_parallel_degree == 1:
-            return ParallelismMode.TP_EP
-        return ParallelismMode.DP_EP
-    if config.data_parallel_degree == num_devices:
-        return ParallelismMode.DP_EP
+    if len(config.devices) > 1 and config.ep_config is not None:
+        return ParallelismMode.TP_EP
     return ParallelismMode.TP_TP
 
 
@@ -161,12 +169,7 @@ def row_invariant_decode_blocker(
                 f"the MLA cache is {leaf.dtype}, not float8_e4m3fn",
                 warn=speculative,
             )
-    tp = (
-        1
-        if _parallelism_mode(config) is ParallelismMode.DP_EP
-        else len(config.devices)
-    )
-    heads = config.num_attention_heads // tp
+    heads = config.num_attention_heads // len(config.devices)
     if heads * ML4_DSPARK_VERIFY_ROWS > 64:
         return RowInvariantDecodeBlocker(
             f"{heads} heads per rank times a {ML4_DSPARK_VERIFY_ROWS}-row"
@@ -183,9 +186,8 @@ def _shards_dense_ffn(
 
     ``w2`` is row parallel, so its output is a partial sum: the split is legal
     only where every rank holds every token -- under ``TP_TP``, or under TP
-    attention beside EP's allreduce backend. A data-parallel replica holds its
-    own rows, and under EP's reduce-scatter backend each rank holds a disjoint
-    row subset, so nothing later completes the sum in either.
+    attention beside EP's allreduce backend. Under EP's reduce-scatter backend
+    each rank holds a disjoint row subset, so nothing later completes the sum.
 
     Args:
         mode: The layer's parallelism strategy.
@@ -197,8 +199,6 @@ def _shards_dense_ffn(
     """
     if mode is ParallelismMode.TP_TP:
         return True
-    # DP replicas hold disjoint rows, so even EP's allreduce backend leaves the
-    # dense FFN replicated rather than completing a row-parallel sum.
     return mode is ParallelismMode.TP_EP and use_allreduce is True
 
 
@@ -249,7 +249,7 @@ class MistralLarge4TransformerBlock(
         graph_mode: str,
         buffer_size: int,
         rope_interleaved: bool = True,
-        ep_batch_manager: EPBatchManager | None = None,
+        ep_config: EPConfig | None = None,
         index_norm_eps: float = 1e-6,
         row_invariant_decode: bool = False,
     ) -> None:
@@ -284,7 +284,7 @@ class MistralLarge4TransformerBlock(
             graph_mode: ``"prefill"``, ``"decode"`` or ``"auto"``.
             buffer_size: Dense prefill buffer size the sparse plan ignores.
             rope_interleaved: Whether both ropes are GPT-J interleaved.
-            ep_batch_manager: The expert-parallel runtime, when EP is on.
+            ep_config: The expert-parallel configuration, when EP is on.
             index_norm_eps: Epsilon of the indexer's two LayerNorms.
             row_invariant_decode: Whether the decode step takes the DSpark
                 verify's kernels; see :func:`row_invariant_decode_blocker`.
@@ -317,8 +317,7 @@ class MistralLarge4TransformerBlock(
             index_norm_eps=index_norm_eps,
             row_invariant_decode=row_invariant_decode,
         )
-        if self.mode is not ParallelismMode.DP_EP:
-            tensor_parallel_sparse_mla(self.self_attn)
+        tensor_parallel_sparse_mla(self.self_attn)
         self.mlp: (
             MistralLarge4MoE
             | MistralLarge4TensorParallelMoE
@@ -326,7 +325,7 @@ class MistralLarge4TransformerBlock(
             | MistralLarge4MLP
         )
         if is_moe:
-            if ep_batch_manager is not None:
+            if ep_config is not None:
                 self.mlp = MistralLarge4ExpertParallelMoE(
                     hidden_dim=hidden_size,
                     num_experts=num_experts,
@@ -334,9 +333,9 @@ class MistralLarge4TransformerBlock(
                     moe_dim=moe_intermediate_size,
                     expert_quant_config=expert_quant_config,
                     shared_expert_quant_config=attention_quant_config,
-                    ep_batch_manager=ep_batch_manager,
+                    ep_config=ep_config,
                 )
-            elif self.mode is ParallelismMode.DP_EP or num_devices == 1:
+            elif num_devices == 1:
                 self.mlp = MistralLarge4MoE(
                     hidden_dim=hidden_size,
                     num_experts=num_experts,
@@ -401,7 +400,7 @@ class MistralLarge4TransformerBlock(
         prev_topk_indices: Tensor | None = None,
         reuse_prev_topk: bool = False,
         shared_kv: tuple[Tensor, Tensor] | None = None,
-        comm_buffers: EPCommBuffers | None = None,
+        ep: EPBuffers | None = None,
         *,
         mla_prefill_metadata: tuple[Tensor, Tensor, Tensor] | None = None,
         ssmax_log_positions: Tensor | None = None,
@@ -423,8 +422,7 @@ class MistralLarge4TransformerBlock(
             reuse_prev_topk: Whether to carry ``prev_topk_indices`` forward.
             shared_kv: The source layer's ``(projection, norm_gamma)`` when this
                 layer reads another layer's cache rows.
-            comm_buffers: The expert-parallel communication buffers, when EP
-                is on.
+            ep: The exchange's buffers, when EP is on.
             mla_prefill_metadata: The prefill plan, built once for the batch.
             ssmax_log_positions: The rows' SSMax logs, built once for the
                 batch; ``None`` derives them from ``positions`` in the layer.
@@ -455,7 +453,7 @@ class MistralLarge4TransformerBlock(
         )
         norm_h = self.post_attention_layernorm(hidden_states)
         if isinstance(self.mlp, MistralLarge4ExpertParallelMoE):
-            mlp_out = self.mlp(norm_h, comm_buffers)
+            mlp_out = self.mlp(norm_h, ep=ep)
         else:
             mlp_out = self.mlp(norm_h)
         return (
@@ -463,3 +461,111 @@ class MistralLarge4TransformerBlock(
             topk_indices,
             carried,
         )
+
+
+def attention_tp_axis(mesh: DeviceMesh) -> int:
+    """Returns the mesh axis attention is tensor-parallel over.
+
+    It is the ``tp`` axis when the mesh has one, or the only axis of a
+    one-axis mesh.
+    """
+    if TP in mesh.axis_names:
+        return mesh.axis_names.index(TP)
+    if mesh.ndim != 1:
+        raise ValueError(f"expected a {TP!r} axis on {mesh}")
+    return 0
+
+
+def residual_partial_sum(x: Tensor, attn_out: Tensor) -> Tensor:
+    """Returns ``x + attn_out`` as a Partial sum of the per-device partials.
+
+    Each device holds its partial sum of ``attn_out`` (the allreduce was
+    skipped). The residual ``x`` is added on the first device of each
+    tensor-parallel group only, so that it isn't counted once per device
+    after the reduction.
+    """
+
+    def add_residual_once(
+        partial_sums: list[Tensor], residuals: list[Tensor]
+    ) -> list[Tensor]:
+        return [
+            residuals[0] + partial_sums[0],
+            *partial_sums[1:],
+        ]
+
+    mesh = x.mesh
+    axis = attention_tp_axis(mesh)
+    placements = list(x.placements)
+    placements[axis] = Partial()
+    return F.call_on_mesh(
+        add_residual_once,
+        mesh,
+        (axis,),
+        out_specs=DeviceMapping(mesh, tuple(placements)),
+    )(attn_out, x)
+
+
+def post_attention(
+    mode: ParallelismMode,
+    config: MistralLarge4Config,
+    x: Tensor,
+    attn_out: Tensor,
+) -> Tensor:
+    """Residual connection and collective after attention.
+
+    The collectives run over the attention TP axis (:func:`attention_tp_axis`).
+    """
+    match mode:
+        case ParallelismMode.TP_EP:
+            assert config.ep_config is not None
+            axis = attention_tp_axis(x.mesh)
+            if config.ep_config.use_allreduce:
+                attn_out = F.allreduce_sum(attn_out, mesh_axis=axis)
+                return x + attn_out
+            else:
+                # Partial -> Sharded(0): real reduce-scatter collective.
+                return F.reduce_scatter(
+                    residual_partial_sum(x, attn_out),
+                    scatter_axis=0,
+                    mesh_axis=axis,
+                )
+        case ParallelismMode.TP_TP:
+            attn_out = F.allreduce_sum(
+                attn_out, mesh_axis=attention_tp_axis(x.mesh)
+            )
+            return x + attn_out
+        case _:
+            raise ValueError(f"Unsupported parallelism mode: {mode}")
+
+
+def post_mlp(
+    mode: ParallelismMode,
+    config: MistralLarge4Config,
+    h: Tensor,
+    mlp_out: Tensor,
+) -> Tensor:
+    """Collective after MoE/MLP to restore the expected hidden-state layout.
+
+    Like :func:`post_attention`, it runs over the attention TP axis.
+    """
+    match mode:
+        case ParallelismMode.TP_EP:
+            assert config.ep_config is not None
+            axis = attention_tp_axis(h.mesh)
+            if config.ep_config.use_allreduce:
+                mlp_out = F.allreduce_sum(mlp_out, mesh_axis=axis)
+                return h + mlp_out
+            else:
+                h = h + mlp_out
+                return F.allgather(h, tensor_axis=0, mesh_axis=axis)
+        case ParallelismMode.TP_TP:
+            # Both the TP MoE (routed + shared) and the plain TP MLP return
+            # each device's partial sum; one all-reduce after the layer
+            # resolves it, with the shared expert summed before this
+            # collective.
+            mlp_out = F.allreduce_sum(
+                mlp_out, mesh_axis=attention_tp_axis(h.mesh)
+            )
+            return h + mlp_out
+        case _:
+            raise ValueError(f"Unsupported parallelism mode: {mode}")

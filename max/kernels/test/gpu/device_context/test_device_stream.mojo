@@ -158,7 +158,7 @@ def test_multiple_priority_streams(ctx: DeviceContext) raises:
     ctx.synchronize()
 
     # Create multiple streams with different priorities
-    var streams = List[DeviceStream]()
+    var streams = List[DeviceStream[ctx.target]]()
     var output_devices = List[DeviceBuffer[.float32]]()
     var multipliers = List[Float32]()
 

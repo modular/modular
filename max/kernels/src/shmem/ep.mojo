@@ -520,7 +520,7 @@ def ep_dispatch_async_kernel_api[
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -672,7 +672,7 @@ def ep_dispatch_wait_kernel_api[
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -1049,7 +1049,7 @@ def ep_fused_dispatch_kernel_api[
         var small_func = gpu_ctx.compile_function[small_dispatch]()
         var small_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
         var small_grid = 1
@@ -1088,7 +1088,7 @@ def ep_fused_dispatch_kernel_api[
         var pf_recv = pack_ptrs_array[DType.uint8](recv_ptrs, my_rank)
         var pf_words = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         ).get_p2p_small_ptr[counter_words]()
         comptime send = p2p_prefill_dispatch_send_kernel[
@@ -1196,6 +1196,7 @@ def ep_fused_dispatch_kernel_api[
                 n_experts,
                 fused_shared_expert,
                 allreduce_world_size,
+                has_input_scales,
                 ExpertLoadT=ExpertLoadT,
             ](
                 token_handler,
@@ -1207,6 +1208,7 @@ def ep_fused_dispatch_kernel_api[
                 topk_ids,
                 send_ptrs,
                 context,
+                input_scales_fn,
                 expert_load,
             )
         return
@@ -1372,7 +1374,7 @@ def _ep_fused_dispatch_protocol[
         ](recv_count_ptrs, my_rank)
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -1568,7 +1570,7 @@ def ep_combine_async_kernel_api[
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -1805,7 +1807,7 @@ def ep_combine_wait_kernel_api[
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -2144,7 +2146,7 @@ def ep_fused_combine_kernel_api[
             var small_func = gpu_ctx.compile_function[small_combine]()
             var small_counters = EPLocalSyncCounters[n_experts](
                 MutPointer[Int32, MutUntrackedOrigin](
-                    unsafe_from_address=Int(atomic_counters.ptr)
+                    unsafe_from_address=Int(atomic_counters.unsafe_ptr())
                 )
             )
             small_func._call_with_pack_checked(
@@ -2176,7 +2178,7 @@ def ep_fused_combine_kernel_api[
         comptime prefill_threads = 256
         var prefill_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
         var prefill_recv = pack_ptrs_array[DType.uint8](recv_ptrs, my_rank)
@@ -2420,7 +2422,7 @@ def _ep_fused_combine_protocol[
         ](recv_count_ptrs, my_rank)
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 

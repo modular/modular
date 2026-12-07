@@ -319,8 +319,8 @@ def _run_case[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -763,8 +763,8 @@ def _check_attn_sink_guard(ctx: DeviceContext) raises:
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(

@@ -39,7 +39,7 @@ def check_blackwell_constraint():
 def tcgen05_alloc[
     cta_group: Int32
 ](
-    ptr_tmem_addr: Pointer[mut=False, UInt32, _, address_space=.SHARED],
+    ptr_tmem_addr: Pointer[mut=False, UInt32, _, address_space=.shared],
     num_cols: UInt32,
 ):
     """Allocates tensor memory for use with tcgen05 instructions.

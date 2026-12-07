@@ -144,7 +144,7 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
         longest = _max_seq_len_fitting_in_geometry(
             params.leaves(),
             params.page_size,
-            geometry.num_huge_blocks - 1,  # Huge block 0 is the null block.
+            geometry.num_huge_blocks,
             geometry.ratios,
             enable_prefix_caching=params.enable_prefix_caching,
         )
@@ -208,8 +208,8 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
             return geometry
 
         geometry = geometry_for(available_bytes)
-        needed = 1 + sum(  # Huge block 0 is the null block.
-            ceildiv(blocks, geometry.ratios[leaf_id])
+        needed = sum(  # Each leaf's null block takes one of its pages.
+            ceildiv(blocks + 1, geometry.ratios[leaf_id])
             for leaf_id, blocks in demand.items()
         )
         size = min(
@@ -218,7 +218,7 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
         while size < available_bytes:
             planned = geometry_for(size)
             if _pristine_pool_can_satisfy(
-                planned.num_huge_blocks - 1, planned.ratios, demand
+                planned.num_huge_blocks, planned.ratios, demand
             ):
                 return size
             size = min(
@@ -405,6 +405,10 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
             kv_buffers=kv_buffers,
             max_batch_size=max_batch_size,
             max_seq_len=max_seq_len,
+            null_bids={
+                leaf_id: block.bid
+                for leaf_id, block in pools[0].null_little_blocks.items()
+            },
         )
         self._bound = self._inputs.bound
 

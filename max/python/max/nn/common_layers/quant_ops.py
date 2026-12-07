@@ -33,7 +33,9 @@ from max.nn._graph_ops import (
     grouped_matmul_blocked_swiglu as _grouped_matmul_blocked_swiglu,
 )
 from max.nn._graph_ops.ep import uses_mx_ep_token_format
+from max.nn._weight_utils import new_parameter
 from max.nn.activation import GatedActivation
+from max.nn.ep import Grouped
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import (
     block_scales_interleave,
@@ -42,6 +44,7 @@ from max.nn.kernels import (
     dynamic_scaled_matmul,
     fused_silu,
     fused_silu_quantized,
+    grouped_dynamic_block_scaled_matmul_amd,
     grouped_dynamic_scaled_fp8_matmul,
     grouped_matmul_block_scaled,
     grouped_matmul_ragged,
@@ -145,8 +148,9 @@ class EPDispatchPayload:
         """Parse the per-device dispatch tuples into named per-column fields.
 
         Args:
-            dispatch_results: Per-device dispatch output tuples (the return of
-                :meth:`~max.nn.legacy.comm.ep.EPBatchManager.ep_dispatch`).
+            dispatch_results: Per-device dispatch output tuples: the
+                kernel's results before the route, then the grouped matmul
+                bounds, as :meth:`from_grouped` builds them.
             quant_config: Routed-expert quant config selecting the format.
             ep_config: EP batch-manager config; its ``dispatch_dtype`` decides
                 whether a ``scales`` column is present (a separate axis from the
@@ -204,6 +208,45 @@ class EPDispatchPayload:
                 usage_stats=usage_stats,
                 scales=columns[1] if fp8_dispatch else None,
             )
+
+    @classmethod
+    def from_grouped(
+        cls,
+        grouped: Grouped,
+        quant_config: QuantConfig | None,
+        ep_config: EPConfig,
+    ) -> EPDispatchPayload:
+        """Splits a :mod:`max.nn.ep` dispatch's results into per-device fields.
+
+        Each device's tuple holds the kernel's results in the kernel's order,
+        then the grouped matmul bounds, and :meth:`from_dispatch` parses it.
+        So every format keeps the columns that :meth:`from_dispatch` keeps.
+
+        Args:
+            grouped: The tokens that a :func:`~max.nn.ep.dispatch` received.
+            quant_config: Routed-expert quant config selecting the format.
+            ep_config: The expert-parallel configuration of the dispatch.
+        """
+        fields = (
+            grouped.tokens,
+            grouped.scales,
+            grouped.row_scales,
+            grouped.expert_start,
+            grouped.scales_offset,
+            grouped.expert_ids,
+            grouped.bounds,
+        )
+        n_devices = len(grouped.tokens.local_shards)
+        # One dispatch launch builds one bounds tensor that every device
+        # reads; a launch per device builds one per device.
+        columns = [
+            list(field.local_shards) * (n_devices // len(field.local_shards))
+            for field in fields
+            if field is not None
+        ]
+        return cls.from_dispatch(
+            list(zip(*columns, strict=True)), quant_config, ep_config
+        )
 
     def per_device_tokens(
         self,
@@ -326,14 +369,19 @@ class _ContainerFactory(Protocol):
 
 
 class _QuantizerFactory(Protocol):
-    """Wraps a native-precision tensor, quantizing it on first use."""
+    """Wraps a weight, quantizing it on first use.
+
+    The weight is a native-precision tensor, or an FP8 container that the
+    wrapper decodes first.
+    """
 
     def __call__(
         self,
-        tensor: Tensor,
+        tensor: Tensor | FP8BlockTensor,
         block_size: tuple[int, int],
         *,
         report_error: bool = False,
+        mse_sweep_scales: bool = False,
     ) -> QuantAwareTensor: ...
 
 
@@ -353,23 +401,49 @@ _QUANTIZERS: dict[QuantFormat, _QuantizerFactory] = {
     QuantFormat.MXFP4: MXFP4Quantizer,
 }
 
-#: Dtype of the weight as the CHECKPOINT holds it, per format.
-_STORAGE_DTYPES: dict[QuantFormat, DType] = {
-    QuantFormat.BLOCKSCALED_FP8: DType.float8_e4m3fn,
-    QuantFormat.NVFP4: DType.uint8,
-    QuantFormat.MXFP8: MXFP8Tensor.storage_dtype,
-    QuantFormat.MXFP4: MXFP4Tensor.storage_dtype,
-}
-
 
 def routed_weight_dtype(quant_config: QuantConfig | None) -> DType:
     """The storage dtype :func:`quantized_weight` picks for ``quant_config``.
 
-    Weights quantized on the fly are bf16 on disk whatever they will become.
+    bfloat16 without a config; otherwise :attr:`QuantConfig.storage_dtype`.
     """
-    if quant_config is None or quant_config.quantizes_on_load:
+    if quant_config is None:
         return DType.bfloat16
-    return _STORAGE_DTYPES.get(quant_config.format, DType.bfloat16)
+    return quant_config.storage_dtype
+
+
+def quantize_on_load(
+    weight: Tensor | FP8BlockTensor, quant_config: QuantConfig
+) -> QuantAwareTensor:
+    """Wraps ``weight`` in the quantizer of ``quant_config``'s format.
+
+    ``weight`` is a native-precision tensor, or an :class:`FP8BlockTensor`
+    that the quantizer decodes to bfloat16 first. It keeps whatever
+    placement it has.
+
+    Raises:
+        ValueError: If ``quant_config`` does not quantize on load, or its
+            format has no on-the-fly quantizer.
+    """
+    if not quant_config.quantizes_on_load:
+        raise ValueError(
+            "quantize_on_load needs a config that quantizes on load; got "
+            f"source={quant_config.source.value}"
+        )
+    if quant_config.format not in _QUANTIZERS:
+        known = ", ".join(sorted(f.value for f in _QUANTIZERS))
+        raise ValueError(
+            f"Quant type {quant_config.format} is not yet supported for "
+            f"on-the-fly quantization; known: {known}."
+        )
+    block_size = quant_config.weight_scale.block_size
+    assert block_size is not None
+    return _QUANTIZERS[quant_config.format](
+        weight,
+        block_size=block_size,
+        report_error=quant_config.report_error,
+        mse_sweep_scales=quant_config.mse_sweep_scales,
+    )
 
 
 def quantized_weight(
@@ -397,39 +471,31 @@ def quantized_weight(
     """
     shape = (int(out_dim), int(in_dim))
     if quant_config is None:
-        return Tensor.zeros(shape)
+        return new_parameter(shape)
     if quant_config.report_error and not quant_config.quantizes_on_load:
         raise ValueError(
             "report_error needs a weight that is quantized on load; "
             "there is no quantization to measure otherwise"
         )
 
-    registry = _QUANTIZERS if quant_config.quantizes_on_load else _CONTAINERS
-    if quant_config.format not in registry:
-        known = ", ".join(sorted(f.value for f in registry))
-        raise ValueError(
-            f"Quant type {quant_config.format} is not yet supported"
-            + (
-                " for on-the-fly quantization"
-                if quant_config.quantizes_on_load
-                else ""
-            )
-            + f"; known: {known}."
-        )
-
-    block_size = quant_config.weight_scale.block_size
-    assert block_size is not None
     if quant_config.quantizes_on_load:
         # Pinned, not left to the ambient default. `Tensor.zeros` picks
         # float32 on CPU and bfloat16 on an accelerator, which would make a
         # parameter's dtype depend on the hardware present when it is built
-        # -- and disagree with what `routed_weight_dtype` tells callers the
-        # checkpoint holds.
-        return _QUANTIZERS[quant_config.format](
-            Tensor.zeros(shape, dtype=routed_weight_dtype(quant_config)),
-            block_size=block_size,
-            report_error=quant_config.report_error,
+        # -- and disagree with `QuantConfig.storage_dtype`, which tells
+        # callers what the checkpoint holds.
+        return quantize_on_load(
+            Tensor.zeros(shape, dtype=quant_config.storage_dtype),
+            quant_config,
         )
+    if quant_config.format not in _CONTAINERS:
+        known = ", ".join(sorted(f.value for f in _CONTAINERS))
+        raise ValueError(
+            f"Quant type {quant_config.format} is not yet supported; "
+            f"known: {known}."
+        )
+    block_size = quant_config.weight_scale.block_size
+    assert block_size is not None
     # The same format, stored with compressed-tensors' global scales.
     container: _ContainerFactory = (
         CompressedTensorsNVFP4Tensor
@@ -891,7 +957,12 @@ def rms_norm_quantize_fp8_block(
     return normed, FP8BlockActivation(data=data, scales=scales)
 
 
-def matmul(x: Tensor | FP8BlockActivation, weight: QuantAwareTensor) -> Tensor:
+def matmul(
+    x: Tensor | FP8BlockActivation,
+    weight: QuantAwareTensor,
+    *,
+    pow2_scales: bool = False,
+) -> Tensor:
     """Matmul ``x @ weight.T`` dispatching on the weight type.
 
     ``weight`` follows the Linear convention: shape ``[out_dim, in_dim]``.
@@ -913,9 +984,14 @@ def matmul(x: Tensor | FP8BlockActivation, weight: QuantAwareTensor) -> Tensor:
       :class:`MXFP8Quantizer`, :class:`MXFP4Quantizer`): each is its format's
       container, so it takes that container's path and reads the fields of
       its cached quantization.
+
+    ``pow2_scales`` rounds the FP8 block activation scales up to powers of
+    two, as DeepGEMM's UE8M0 recipe does. It runs the quantize as a custom
+    op, which the graph compiler's norm and all-reduce fusions do not match.
+    A pre-quantized FP8 activation rejects it; other formats ignore it.
     """
     if isinstance(weight, FP8BlockTensor):
-        return _matmul_fp8_block(x, weight)
+        return _matmul_fp8_block(x, weight, pow2_scales)
     # A pre-quantized activation is only meaningful for a block-scaled FP8
     # weight; every other format quantizes the float activation itself.
     assert isinstance(x, Tensor), (
@@ -1017,7 +1093,9 @@ def _matmul_nvfp4(x: Tensor, weight: NVFP4Tensor) -> Tensor:
 
 
 def _matmul_fp8_block(
-    x: Tensor | FP8BlockActivation, weight: FP8BlockTensor
+    x: Tensor | FP8BlockActivation,
+    weight: FP8BlockTensor,
+    pow2_scales: bool = False,
 ) -> Tensor:
     """Block-scaled FP8 matmul ``x @ weight.T``.
 
@@ -1031,6 +1109,8 @@ def _matmul_fp8_block(
     input_spec, weight_spec = fp8_block_activation_specs(weight)
 
     if isinstance(x, FP8BlockActivation):
+        # No producer of a pre-quantized activation rounds its scales.
+        assert not pow2_scales, "pow2_scales needs an unquantized activation"
         x_fp8, x_scales = x.data, x.scales
         assert x_scales.shape[0] == x_fp8.shape[1] // block_k, (
             "a pre-quantized activation must carry one scale per "
@@ -1045,6 +1125,7 @@ def _matmul_fp8_block(
             group_size_or_per_token=block_k,
             scales_type=DType.float32,
             out_type=DType.float8_e4m3fn,
+            pow2_scales=pow2_scales,
         )
 
     return dynamic_scaled_matmul(
@@ -1070,6 +1151,7 @@ def grouped_matmul(
     estimated_total_m: Tensor | None = None,
     decode_grid_m_cap: int = 0,
     expert_scales: Tensor | None = None,
+    pow2_scales: bool = False,
 ) -> Tensor:
     """Grouped (MoE) matmul dispatching on the stacked-weight type.
 
@@ -1081,7 +1163,12 @@ def grouped_matmul(
     for an :class:`MXFP8Tensor` weight with the block-scaled FP8 kernel, and
     for an :class:`MXFP4Tensor` weight with it at W4A8 (MXFP8 activations
     against the packed E2M1 weights). The MX branches quantize bf16
-    activations here or take :class:`MXFP8Activation` rows as they are.
+    activations here or take :class:`MXFP8Activation` rows as they are. On
+    AMD, an MXFP4 weight runs the same W4A8 arithmetic on the AMD grouped
+    kernel. That arm takes bf16 activations only, forwards
+    ``estimated_total_m`` and ``out_type``, and ignores
+    ``expert_usage_stats``, ``scales_offset``, ``decode_grid_m_cap``,
+    ``expert_scales`` and ``pow2_scales``.
 
     Args:
         x: Ragged activations of shape ``[total_tokens, K]``.
@@ -1105,6 +1192,9 @@ def grouped_matmul(
             kernel; 0 disables. Ignored elsewhere.
         expert_scales: The NVFP4 branch's precomputed
             ``weight_scale_2 * input_scale`` on the device; ``None`` derives it.
+        pow2_scales: Round the FP8 branch's activation scales up to powers
+            of two when it quantizes ``x`` here. A pre-quantized FP8 ``x``
+            rejects it; other branches ignore it.
     """
     if isinstance(weight, NVFP4Tensor):
         if isinstance(x, NVFP4Activation):
@@ -1143,6 +1233,15 @@ def grouped_matmul(
             expert_scales,
             estimated_total_m=estimated_total_m,
             out_type=out_type,
+        )
+    if isinstance(weight, MXFP4Tensor) and _is_amd_gpu():
+        return _grouped_matmul_mxfp4_amd(
+            x,
+            weight,
+            expert_start_indices,
+            expert_ids,
+            out_type=out_type,
+            estimated_total_m=estimated_total_m,
         )
     if isinstance(weight, (MXFP8Tensor, MXFP4Tensor)):
         # Both MX weights read MXFP8 activations: MXFP4 runs W4A8. MX has no
@@ -1186,11 +1285,17 @@ def grouped_matmul(
     if isinstance(weight, FP8BlockTensor):
         if isinstance(x, FP8BlockActivation):
             # Activations already block-quantized (e.g. by the EP FP8 dispatch
-            # or a quantized SiLU); pass them through directly.
+            # or a quantized SiLU); pass them through directly. No such
+            # producer rounds its scales.
+            assert not pow2_scales, (
+                "pow2_scales needs an unquantized activation"
+            )
             x_fp8, x_scales = x.data, x.scales
         else:
             assert isinstance(x, Tensor)
-            x_fp8, x_scales = _quantize_activation_fp8(x, weight.block_size)
+            x_fp8, x_scales = _quantize_activation_fp8(
+                x, weight.block_size, pow2_scales
+            )
         assert expert_usage_stats is not None
         return _grouped_fp8_matmul(
             x_fp8,
@@ -1208,6 +1313,51 @@ def grouped_matmul(
     assert expert_usage_stats is not None
     return grouped_matmul_ragged(
         x, weight, expert_start_indices, expert_ids, expert_usage_stats
+    )
+
+
+def _grouped_matmul_mxfp4_amd(
+    x: QuantAwareTensor,
+    weight: MXFP4Tensor,
+    expert_start_indices: Tensor,
+    expert_ids: Tensor,
+    *,
+    out_type: DType,
+    estimated_total_m: Tensor | None,
+) -> Tensor:
+    """W4A8 grouped matmul on AMD CDNA4: MXFP8 rows against packed MXFP4.
+
+    The AMD kernel reads both operands' E8M0 scales row-major, so the
+    activations take the ungrouped quantize and the weight scales skip the
+    SM100 interleave. No per-expert scale offsets are needed.
+    """
+    if not isinstance(x, Tensor):
+        raise TypeError(
+            "the AMD MXFP4 grouped matmul quantizes bf16 activations itself;"
+            f" got {type(x).__name__}. Expert-parallel MXFP8 dispatch rows"
+            " are not supported on AMD at W4A8."
+        )
+    x_fp8, x_scales = quantize_dynamic_block_scaled(
+        x,
+        sf_vector_size=_MX_SF_VECTOR_SIZE,
+        scales_type=MXFP8Tensor.scale_dtype,
+        out_type=MXFP8Tensor.storage_dtype,
+    )
+    # No expert holds more rows than the call routes in total, so the row
+    # count bounds the kernel's per-expert row loop.
+    usage_stats_host = F.shape_to_tensor(
+        [x.shape[0], expert_ids.shape[0]]
+    ).cast(DType.uint32)
+    return grouped_dynamic_block_scaled_matmul_amd(
+        x_fp8,
+        weight.weight,
+        x_scales,
+        weight.weight_scale,
+        expert_start_indices,
+        expert_ids,
+        usage_stats_host,
+        out_type=out_type,
+        estimated_total_m=estimated_total_m,
     )
 
 
@@ -1468,6 +1618,7 @@ def grouped_matmul_silu(
     swiglu_limit: float = 0.0,
     scales: NVFP4ExpertScales | None = None,
     max_total_m: int = 0,
+    pow2_scales: bool = False,
 ) -> QuantAwareTensor:
     """Gate/up grouped matmul + SwiGLU, returning the down-projection input.
 
@@ -1480,7 +1631,8 @@ def grouped_matmul_silu(
     GLM-5.3-Flash needs. The fused NVFP4 path reads ``scales`` when given,
     else derives them. ``max_total_m`` bounds a dynamic token row count, which
     lets the graph compiler fuse the NVFP4 gate/up and down matmuls into one
-    MegaFFN launch.
+    MegaFFN launch. ``pow2_scales`` applies to the gate/up input only, as
+    :func:`grouped_matmul` takes it.
     """
     # Pre-quantized EP activations carry their own per-expert scale offset;
     # single-device tokens rely on the caller-supplied one.
@@ -1513,12 +1665,14 @@ def grouped_matmul_silu(
         # carry a float32 gate/up accumulation. ``ExpertParallelMoE``'s weight
         # layout is gated on the same condition.
         and accum_dtype is None
-        and not swiglu_limit
     ):
         assert isinstance(gate_up, NVFP4Tensor) and isinstance(
             down, NVFP4Tensor
         )
         assert offset is not None
+        # The fused kernel takes the clamp as its activation's limit.
+        if activation is None and swiglu_limit:
+            activation = GatedActivation("silu", limit=swiglu_limit)
         # Gate/up epilogue uses the uniform scale the dispatch quantized with;
         # the down input is re-quantized with the per-expert down.input_scale.
         scales = scales or NVFP4ExpertScales.of(
@@ -1553,6 +1707,7 @@ def grouped_matmul_silu(
         scales_offset=scales_offset,
         estimated_total_m=estimated_total_m,
         decode_grid_m_cap=decode_grid_m_cap,
+        pow2_scales=pow2_scales,
     )
     # Fuse the down-proj re-quant into the SiLU only when the activation was
     # pre-quantized upstream (EP dispatch); otherwise emit bf16 and let the
@@ -1568,9 +1723,10 @@ def grouped_matmul_silu(
         or (isinstance(down, NVFP4Tensor) and accum_dtype is not None)
         else None
     )
+    out_dtype = gate_up_out.dtype
     if accum_dtype is not None:
         gate_up_out = gate_up_out.cast(accum_dtype)
-    return grouped_silu(
+    silu_out = grouped_silu(
         gate_up_out,
         expert_start_indices,
         requant_weight,
@@ -1579,10 +1735,17 @@ def grouped_matmul_silu(
         activation=activation,
         swiglu_limit=swiglu_limit,
     )
+    # An unquantized down weight takes the SwiGLU back in the activation
+    # dtype, as DeepSeek-V3.2 does (``.type_as(x)``). The grouped matmul has
+    # no tensor-core path for float32 rows against bf16 weights.
+    if accum_dtype is not None and isinstance(down, Tensor):
+        assert isinstance(silu_out, Tensor)
+        silu_out = silu_out.cast(out_dtype)
+    return silu_out
 
 
 def _quantize_activation_fp8(
-    x: Tensor, weight_block: tuple[int, int]
+    x: Tensor, weight_block: tuple[int, int], pow2_scales: bool = False
 ) -> tuple[Tensor, Tensor]:
     """Per-token FP8 block quantization of ``x`` matching ``weight_block``."""
     block_m, block_k = weight_block
@@ -1595,6 +1758,7 @@ def _quantize_activation_fp8(
         weight_spec,
         scales_type=DType.float32,
         out_type=DType.float8_e4m3fn,
+        pow2_scales=pow2_scales,
     )
 
 
@@ -1804,7 +1968,7 @@ def grouped_silu(
             input_spec,
             weight_spec,
             block_k,
-            swiglu_limit,
+            activation or GatedActivation(),
         )
         return FP8BlockActivation(
             data=data.rebind_mapping(x.mapping),

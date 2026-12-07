@@ -566,7 +566,7 @@ def fma[
 
 @inline(.always)
 def dot_at_b(
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
     a: type_of(c),
     b: type_of(c),
 ):

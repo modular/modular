@@ -448,6 +448,36 @@ def test_size_kv_cache__eager_skips_the_warmups(
     assert got.available_cache_memory == 10 * GIB
 
 
+def test_size_kv_cache__unmeasured_gives_the_null_slab_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(memory_ledger.DISABLE_ENV, "1")
+    pipeline = _sizing_pipeline(max_batch_size=None)
+    (device,) = pipeline._devices
+    device.api = "cuda"
+    pipeline.kv_manager.slab_bytes = 8 * GIB
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=(),
+    )
+    with (
+        patch.object(memory_ledger, "run_warmups") as warmups,
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch(
+            "max.pipelines.kv_cache.max_seq_len_fitting_in_cache",
+            return_value=None,
+        ),
+        patch("max.pipelines.kv_cache.load_kv_manager"),
+    ):
+        got = memory_ledger.size_kv_cache(pipeline, plan)
+    warmups.assert_not_called()
+    # 90 - 50 used - 6 reserve = 34 GiB, plus the 8 GiB null slab the used
+    # bytes include.
+    assert got.available_cache_memory == 42 * GIB
+
+
 def test_size_kv_cache__counts_what_the_warmups_kept_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

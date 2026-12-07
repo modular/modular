@@ -94,20 +94,28 @@ enum class CaptureConvention : uint8_t;
 /// for a borrowed argument reference, etc.
 class Capture {
 public:
-  Capture(CValue value, CaptureConvention kind, StringRef spelling)
-      : value(value), kind(kind), spelling(spelling) {}
+  Capture(CValue value, CaptureConvention kind, StringRef spelling,
+          llvm::SMLoc loc, ASTType declaredType = {})
+      : value(value), kind(kind), spelling(spelling), loc(loc),
+        declaredType(declaredType) {}
   CValue getValue() const { return value; }
+  /// The capture list entry, or the first use for an implicit capture.
+  llvm::SMLoc getLoc() const { return loc; }
   bool isRef() const;
   /// The name of the capture
   StringRef getSpelling() const { return spelling; }
   CaptureConvention getCaptureConvention() const { return kind; }
   void setCaptureConvention(CaptureConvention convention) { kind = convention; }
 
+  ASTType getDeclaredType() const { return declaredType; }
+
 private:
   CValue value;
   CaptureConvention kind;
   /// Store the name of the capture so we can emit meaningful error messages.
   StringRef spelling;
+  llvm::SMLoc loc;
+  ASTType declaredType;
 };
 
 /// This enum indicates how much parsing and type checking has been done on
@@ -237,6 +245,17 @@ public:
   /// allocate anything into this that would outlive the current statement being
   /// parsed.
   BumpAllocator stmtAllocator;
+
+  /// The nesting depth of the expressions being parsed or emitted, checked
+  /// against FrontendOptions::maxExprNestingDepth. Each declaration resolution
+  /// starts again from zero.
+  unsigned exprNestingDepth = 0;
+  bool exprTooDeepDiagnosed = false;
+
+  /// Return true if exprNestingDepth is past the limit. Only the first such
+  /// expression in a declaration gets an error, because emission continues
+  /// into sibling operands after a failure.
+  bool checkExprTooDeep(llvm::SMLoc loc);
 
   /// Lookup an operation inside the symbol table of the container decl.
   Operation *lookupSymbolIn(ASTDecl *container, StringAttr name);
@@ -553,6 +572,7 @@ public:
   ASTDecl *getBuiltinRaisingCoroutineType(llvm::SMLoc loc);
   ASTType getStandardCollectionType(llvm::SMLoc loc, StringRef name);
   ASTType getBuiltinSliceType(llvm::SMLoc loc, StringRef name);
+  ASTType getBuiltinEnumType(llvm::SMLoc loc, StringRef name);
   ASTType getBuiltinStubsMLIRType(llvm::SMLoc loc);
 
   /// Look up a named type's declaration in the given module, caching the
@@ -571,9 +591,8 @@ public:
   struct Impl;
   Impl &getImpl() const { return *impl; }
 
-  /// Get or create the universal closure trait, we don't care about the
-  /// signatures and we can adapt the trait to any signature.
-  TraitASTDecl *getUniversalParametricClosureTrait();
+  /// Get or create the universal closure trait for `convention`.
+  TraitASTDecl *getClosureTrait(KGEN::ArgConvention convention);
 
   FnTypeGeneratorType getClosureFnSig(TraitSymbolAttr closureInst);
   // Get the closure fn sig without self, this is the signature that we used to
@@ -583,6 +602,11 @@ public:
 
   bool isUniversalParametricClosureTrait(TraitSymbolAttr symbol);
   bool isUniversalParametricClosureTrait(ASTDecl *trait);
+
+  /// Returns the convention of the already-created closure trait that `symbol`
+  /// names.
+  std::optional<KGEN::ArgConvention>
+  getClosureTraitConvention(TraitSymbolAttr symbol);
 
   /// Function used to create a thunk. This API is limited intentionally to
   /// ensure that the creation is transaction. This is important to retain

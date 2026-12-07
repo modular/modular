@@ -176,10 +176,10 @@ def shard_invariance_test[
     var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)
     for i in range(ngpus):
         var output_shape = shape_type()
-        output_shape[0] = _coerce_dynamic[output_shape.element_types[0]](
+        output_shape[0] = _coerce_dynamic[output_shape.Ts[0]](
             config.rank_units(i)
         )
-        output_shape[1] = _coerce_dynamic[output_shape.element_types[1]](cols)
+        output_shape[1] = _coerce_dynamic[output_shape.Ts[1]](cols)
         out_bufs[i] = OutputTileType(
             out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(output_shape),

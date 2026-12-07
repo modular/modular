@@ -10,16 +10,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# C reference: c_abi_variadic_floats.c
 # RUN: mkdir -p %t.dir
 # RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_variadic_mixed_structs
 # RUN: %t.dir/test_variadic_mixed_structs | FileCheck %s
 
-# Note: Variadic C functions require the numFixedArgs attribute on
-# pop.external_call to generate correct LLVM IR with isVarArg=true.
 
-
-# Test 1: 8-byte mixed int/float struct
 @fieldwise_init
 struct MixedIntFloat8(TrivialRegisterPassable):
     var i: Int32
@@ -37,7 +32,6 @@ def test_variadic_mixed_if_8byte():
     print("variadic_mixed_if_8byte:", result.i, result.f)
 
 
-# Test 2: 16-byte mixed double/int struct
 @fieldwise_init
 struct MixedDoubleInt16(TrivialRegisterPassable):
     var d: Float64

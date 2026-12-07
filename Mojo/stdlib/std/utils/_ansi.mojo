@@ -19,35 +19,53 @@ def _is_stdout_tty() -> Bool:
     return stdout.isatty()
 
 
-comptime _USE_COLOR = _Global["IS_STDOUT_TTY", _is_stdout_tty]
+comptime _UseColor = _Global["IS_STDOUT_TTY", _is_stdout_tty]
 
 
 def _use_color() -> Bool:
     try:
-        return _USE_COLOR.get_or_create_ptr()[]
+        return _UseColor.get_or_create_ptr()[]
     except:
         return False
 
 
-@fieldwise_init
-struct Color(ImplicitlyCopyable, Writable):
+__enum Color(ImplicitlyCopyable, Writable):
     """ANSI colors for terminal output."""
 
-    var color: StaticString
+    case none
+    case red
+    case green
+    case yellow
+    case blue
+    case magenta
+    case cyan
+    case bold_white
+    case end
 
-    comptime NONE = Self("")
-    comptime RED = Self("\033[91m")
-    comptime GREEN = Self("\033[92m")
-    comptime YELLOW = Self("\033[93m")
-    comptime BLUE = Self("\033[94m")
-    comptime MAGENTA = Self("\033[95m")
-    comptime CYAN = Self("\033[96m")
-    comptime BOLD_WHITE = Self("\033[1;97m")
-    comptime END = Self("\033[0m")
+    def _escape_code(self) -> StaticString:
+        match self:
+            case .none:
+                return ""
+            case .red:
+                return "\033[91m"
+            case .green:
+                return "\033[92m"
+            case .yellow:
+                return "\033[93m"
+            case .blue:
+                return "\033[94m"
+            case .magenta:
+                return "\033[95m"
+            case .cyan:
+                return "\033[96m"
+            case .bold_white:
+                return "\033[1;97m"
+            case .end:
+                return "\033[0m"
 
     def write_to(self, mut writer: Some[Writer]):
         if _use_color():
-            writer.write(self.color)
+            writer.write(self._escape_code())
 
 
 @fieldwise_init
@@ -62,4 +80,4 @@ struct Text[W: Writable, origin: ImmOrigin, //, color: Color](Writable):
     def write_to(self, mut writer: Some[Writer]):
         writer.write(self.color)
         self.writable[].write_to(writer)
-        writer.write(Color.END)
+        writer.write(Color.end)

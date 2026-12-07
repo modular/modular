@@ -51,7 +51,14 @@ from max.gpu.sync import s_waitcnt
 from std.sys.intrinsics import llvm_intrinsic
 
 from std.utils.coord import Coord
-from layout import Coord, TensorLayout, TensorEngine, TileTensor
+from layout import (
+    Coord,
+    ImmTileTensor,
+    MutTileTensor,
+    TensorLayout,
+    TensorEngine,
+    TileTensor,
+)
 from layout.layout import row_major, col_major
 from layout.tile_tensor import stack_allocation
 from layout.swizzle import Swizzle
@@ -355,37 +362,37 @@ struct BlockScaledMmaOp_PreB[
         .uint8,
         type_of(Self._a_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _b_reg: TileTensor[
         .uint8,
         type_of(Self._b_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _c_reg: TileTensor[
         .float32,
         type_of(Self._c_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _a_scale_packed: TileTensor[
         .int32,
         type_of(Self._a_scale_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _b_scale_packed: TileTensor[
         .int32,
         type_of(Self._b_scale_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _scale_group_reg: TileTensor[
         .uint8,
         type_of(Self._scale_group_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     # Per-kernel runtime parity shifts for BM=16 / WN=16 cell-straddle.
@@ -409,27 +416,27 @@ struct BlockScaledMmaOp_PreB[
             Self.num_k_mmas % 2 == 0
         ), "preb scale path requires num_k_mmas % 2 == 0 (k_pack=2)"
 
-        self._a_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        self._a_reg = stack_allocation[DType.uint8, address_space=.local](
             Self._a_reg_layout
         )
-        self._b_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        self._b_reg = stack_allocation[DType.uint8, address_space=.local](
             Self._b_reg_layout
         )
-        self._c_reg = stack_allocation[DType.float32, address_space=.LOCAL](
+        self._c_reg = stack_allocation[DType.float32, address_space=.local](
             Self._c_reg_layout
         )
         _ = self._c_reg.fill(Float32(0))
 
         self._a_scale_packed = stack_allocation[
-            DType.int32, address_space=.LOCAL
+            DType.int32, address_space=.local
         ](Self._a_scale_layout)
 
         self._b_scale_packed = stack_allocation[
-            DType.int32, address_space=.LOCAL
+            DType.int32, address_space=.local
         ](Self._b_scale_layout)
 
         self._scale_group_reg = stack_allocation[
-            DType.uint8, address_space=.LOCAL
+            DType.uint8, address_space=.local
         ](Self._scale_group_layout)
 
         # WM=16 / WN=16 cell-straddle: when warp_*_off // 16 is odd, the CTA's
@@ -446,7 +453,7 @@ struct BlockScaledMmaOp_PreB[
     @inline(.always)
     def load_a_frag_from_smem[
         mma_k_idx: Int
-    ](self, a_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],):
+    ](self, a_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],):
         """Loads the A fragment for MFMA-K position `mma_k_idx` from row-major SMEM.
 
         XOR-16 swizzled read (matches the write in `copy_a_tile_to_smem`): each
@@ -743,7 +750,7 @@ struct BlockScaledMmaOp_PreB[
     def publish_scale_group(
         self,
         scale_smem: TileTensor[
-            mut=True, .uint8, _, _, address_space=.SHARED, ...
+            mut=True, .uint8, _, _, address_space=.shared, ...
         ],
         warp_id: Int,
     ):
@@ -779,7 +786,7 @@ struct BlockScaledMmaOp_PreB[
         phase: Int, slot: Int = 0
     ](
         mut self,
-        scale_smem: TileTensor[.uint8, _, _, address_space=.SHARED, ...],
+        scale_smem: TileTensor[.uint8, _, _, address_space=.shared, ...],
         warp_id: Int,
     ):
         """Reads tile `phase` of the published window into the scale registers.
@@ -1071,24 +1078,18 @@ struct BlockScaledMatmulAMD_PreB[
         N: Int,
         K_BYTES: Int,
     ](
-        c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b_pre: TileTensor[
-            .uint8, b_pre_layout, ImmutAnyOrigin, Engine=b_pre_engine
-        ],
-        sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
-        ],
-        sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
-        ],
+        c: MutTileTensor[out_dtype, c_layout, _, Engine=c_engine],
+        a: ImmTileTensor[.uint8, a_layout, _, Engine=a_engine],
+        b_pre: ImmTileTensor[.uint8, b_pre_layout, _, Engine=b_pre_engine],
+        sfa: ImmTileTensor[.float8_e8m0fnu, sfa_layout, _, Engine=sfa_engine],
+        sfb: ImmTileTensor[.float8_e8m0fnu, sfb_layout, _, Engine=sfb_engine],
         n_tile_idx: Int,
         m_tile_idx: Int,
         # `Pointer` is non-nullable, so unfused instantiations pass a dummy
         # address rather than a null; it is never dereferenced there.
-        sfc_ptr: Pointer[UInt8, MutAnyOrigin] = Pointer[UInt8, MutAnyOrigin](
-            unsafe_from_address=16
-        ),
+        sfc_ptr: MutPointer[UInt8, MutUntrackedOrigin] = MutPointer[
+            UInt8, MutUntrackedOrigin
+        ](unsafe_from_address=16),
         sfc_row_base: Int = 0,
         sfc_expert_slot: Int = 0,
         # Zero selects plain row-major over the 4D slot layout.
@@ -1129,17 +1130,11 @@ struct BlockScaledMatmulAMD_PreB[
         K_BYTES: Int,
         EpilogueFnType: ElementwiseEpilogueFn,
     ](
-        c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b_pre: TileTensor[
-            .uint8, b_pre_layout, ImmutAnyOrigin, Engine=b_pre_engine
-        ],
-        sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
-        ],
-        sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
-        ],
+        c: MutTileTensor[out_dtype, c_layout, _, Engine=c_engine],
+        a: ImmTileTensor[.uint8, a_layout, _, Engine=a_engine],
+        b_pre: ImmTileTensor[.uint8, b_pre_layout, _, Engine=b_pre_engine],
+        sfa: ImmTileTensor[.float8_e8m0fnu, sfa_layout, _, Engine=sfa_engine],
+        sfb: ImmTileTensor[.float8_e8m0fnu, sfb_layout, _, Engine=sfb_engine],
         n_tile_idx: Int,
         m_tile_idx: Int,
         epilogue_fn: EpilogueFnType,
@@ -1205,17 +1200,11 @@ struct BlockScaledMatmulAMD_PreB[
         K_BYTES: Int,
         ComputeFnType: ElementwiseComputeFn,
     ](
-        c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b_pre: TileTensor[
-            .uint8, b_pre_layout, ImmutAnyOrigin, Engine=b_pre_engine
-        ],
-        sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
-        ],
-        sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
-        ],
+        c: MutTileTensor[out_dtype, c_layout, _, Engine=c_engine],
+        a: ImmTileTensor[.uint8, a_layout, _, Engine=a_engine],
+        b_pre: ImmTileTensor[.uint8, b_pre_layout, _, Engine=b_pre_engine],
+        sfa: ImmTileTensor[.float8_e8m0fnu, sfa_layout, _, Engine=sfa_engine],
+        sfb: ImmTileTensor[.float8_e8m0fnu, sfb_layout, _, Engine=sfb_engine],
         n_tile_idx: Int,
         m_tile_idx: Int,
         compute_fn: ComputeFnType,
@@ -1288,24 +1277,18 @@ struct BlockScaledMatmulAMD_PreB[
         has_epilogue_fn: Bool,
         has_compute_fn: Bool,
     ](
-        c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b_pre: TileTensor[
-            .uint8, b_pre_layout, ImmutAnyOrigin, Engine=b_pre_engine
-        ],
-        sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
-        ],
-        sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
-        ],
+        c: MutTileTensor[out_dtype, c_layout, _, Engine=c_engine],
+        a: ImmTileTensor[.uint8, a_layout, _, Engine=a_engine],
+        b_pre: ImmTileTensor[.uint8, b_pre_layout, _, Engine=b_pre_engine],
+        sfa: ImmTileTensor[.float8_e8m0fnu, sfa_layout, _, Engine=sfa_engine],
+        sfb: ImmTileTensor[.float8_e8m0fnu, sfb_layout, _, Engine=sfb_engine],
         n_tile_idx: Int,
         m_tile_idx: Int,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
-        sfc_ptr: Pointer[UInt8, MutAnyOrigin] = Pointer[UInt8, MutAnyOrigin](
-            unsafe_from_address=16
-        ),
+        sfc_ptr: MutPointer[UInt8, MutUntrackedOrigin] = MutPointer[
+            UInt8, MutUntrackedOrigin
+        ](unsafe_from_address=16),
         sfc_row_base: Int = 0,
         sfc_expert_slot: Int = 0,
         sfc_max_padded_m: Int = 0,
@@ -1360,7 +1343,7 @@ struct BlockScaledMatmulAMD_PreB[
 
         # SMEM for A (B comes direct from preshuffled DRAM; so do the
         # scales unless `scale_group > 1` bounces them through LDS).
-        var a_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var a_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[Self.num_a_slots * Self.BM, Self.A_SMEM_ROW_BYTES]()
         )
 
@@ -1381,7 +1364,7 @@ struct BlockScaledMatmulAMD_PreB[
             "preb LDS budget exceeded; reduce scale_group, num_a_slots or the"
             " tile"
         )
-        var scale_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var scale_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[scale_stage_rows, Self.MmaOpType.SCALE_ATOM_BYTES]()
         )
 
@@ -1417,7 +1400,7 @@ struct BlockScaledMatmulAMD_PreB[
         var a_blockrow = a.tile[Self.BM, A_K_BYTES](m_tile_idx, 0)
 
         # A DRAM-load landing ring (num_a_load_slots; 1 at the depth-2 default).
-        var a_load_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        var a_load_reg = stack_allocation[DType.uint8, address_space=.local](
             row_major[Self.num_a_load_slots, a_reg_elems]()
         )
 
@@ -1453,6 +1436,7 @@ struct BlockScaledMatmulAMD_PreB[
         var k_counter = 0
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def load_a_tile_from_dram[reg_slot: Int = 0]() {mut k_counter, imm}:
             # Register-bounce load into landing-ring slot `reg_slot` (no-op in dram_to_lds mode).
             comptime if not Self.dram_to_lds:
@@ -1841,7 +1825,7 @@ struct BlockScaledMatmulAMD_PreB[
                 n_tile_idx * Self.BN + Int(warp_n) * Self.WN
             ) // 2
             var bmax_smem = stack_allocation[
-                DType.float32, address_space=.SHARED
+                DType.float32, address_space=.shared
             ](row_major[Self.num_warps_n, Self.BM]())
 
             comptime for m_mma in range(Self.num_m_mmas):

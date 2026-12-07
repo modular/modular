@@ -626,6 +626,10 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
         "max.dkv.settle_jobs_finished",
         description="dKV settle jobs the connector workers finished or dropped for a gone dKV incarnation.",
     ),
+    "max.dkv.offloads_capacity_refused": _create_counter(
+        "max.dkv.offloads_capacity_refused",
+        description="Offloads dKV refused for capacity. The connector stays healthy and drops each one.",
+    ),
     # Cross-node pull. Counters, not gauges: take_metrics clears these every
     # batch, so each publish carries that window's delta. Mach exports the same
     # set under dkv.connector.peer_attach_count, peer_drop_count,
@@ -734,6 +738,22 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
     "max.dkv.overlapped_peer_lookups": _create_counter(
         "max.dkv.overlapped_peer_lookups",
         description="dKV peer lookups begun alongside the co-located lookup rather than after it, at most one per round, under MODULAR_DKV_OVERLAP_PEER_LOOKUPS. Zero with the option off; read against max.dkv.hinted_lookups for how often it fires.",
+    ),
+    "max.dkv.overlap_reads_moved_by_probe": _create_counter(
+        "max.dkv.overlap_reads_moved_by_probe",
+        description="Hinted dKV entries whose overlapped peer lookup started later, or not at all, because the request's presence probe found a longer co-located run than the cache hint credited the co-located dKV with. Zero with MODULAR_DKV_OVERLAP_PEER_LOOKUPS off; a high rate means the router cannot see what the co-located dKV holds.",
+    ),
+    "max.dkv.overlap_blocks_moved_by_probe": _create_counter(
+        "max.dkv.overlap_blocks_moved_by_probe",
+        description="The blocks those overlapped peer lookups no longer asked a peer for, counted with max.dkv.overlap_reads_moved_by_probe.",
+    ),
+    "max.dkv.own_runs_short_of_probe": _create_counter(
+        "max.dkv.own_runs_short_of_probe",
+        description="dKV entries whose co-located run ended before the longer run the request's presence probe found, counting only a probed run longer than the cache hint's credit. With MODULAR_DKV_OVERLAP_PEER_LOOKUPS each asks its peer in a serial pass; a rising rate means probed runs go stale before their lease runs. Read against max.dkv.overlap_reads_moved_by_probe.",
+    ),
+    "max.dkv.own_run_blocks_short_of_probe": _create_counter(
+        "max.dkv.own_run_blocks_short_of_probe",
+        description="The blocks past the cache hint's credit those co-located runs fell short of the probed run by, counted with max.dkv.own_runs_short_of_probe.",
     ),
     # The peer-load write-back. Counters, since take_metrics clears them every
     # batch like the split loads above.
@@ -980,6 +1000,16 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
             "any of these is a transport fault rather than a cache miss."
         ),
     ),  # type: ignore
+    "max.cache.connector_quarantined_blocks": _meter.create_gauge(
+        "max.cache.connector_quarantined_blocks",
+        unit="blocks",
+        description=(
+            "Device KV blocks kept out of use for the life of the engine "
+            "because a connector gave up on a load whose copy may still "
+            "write them, summed over replicas. A level that only grows, and "
+            "each block is KV capacity lost until the engine restarts."
+        ),
+    ),  # type: ignore
     "max.cache.connector_offload_blocks_dropped": _meter.create_counter(
         "max.cache.connector_offload_blocks_dropped",
         unit="blocks",
@@ -1134,7 +1164,14 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
         "max.media.items_per_request",
         unit="items",
         description=(
-            "Media items of one `media_kind` carried by a single request, counted before any media is downloaded and before the per-request count caps, so a request refused for carrying too many items is still sampled. Requests carrying none of that kind aren't sampled, so the distribution starts at one."
+            "Media items of one `media_kind` carried by a single request, counted before any media is downloaded and before the per-request count caps, so a request refused for carrying too many items is still sampled. Carries a `turn` label: `first` when the conversation has no assistant message yet, `later` when it resends earlier turns. Requests carrying none of that kind aren't sampled, so the distribution starts at one."
+        ),
+    ),  # type: ignore
+    "max.media.new_items_per_request": _meter.create_histogram(
+        "max.media.new_items_per_request",
+        unit="items",
+        description=(
+            "Media items of one `media_kind` after a chat request's last assistant message, leaving out items resent with the history. Counted at the same point as `max_media_items_per_request_items` and carries the same `turn` label. Requests with no new items of that kind aren't sampled."
         ),
     ),  # type: ignore
     "max.media.preprocess_cache_evictions": _meter.create_counter(
@@ -2235,12 +2272,31 @@ class _AsyncMetrics:
             ),
         )
 
-    def media_items_per_request(self, items: int, media_kind: str) -> None:
+    def media_items_per_request(
+        self,
+        items: int,
+        media_kind: str,
+        turn: ConversationTurn | None = None,
+    ) -> None:
         self.client.send_measurement(
             MaxMeasurement(
                 "max.media.items_per_request",
                 items,
-                {**self.extra_attributes, "media_kind": media_kind},
+                {**self._with_turn(turn), "media_kind": media_kind},
+            ),
+        )
+
+    def media_new_items_per_request(
+        self,
+        items: int,
+        media_kind: str,
+        turn: ConversationTurn | None = None,
+    ) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.media.new_items_per_request",
+                items,
+                {**self._with_turn(turn), "media_kind": media_kind},
             ),
         )
 
@@ -2477,6 +2533,15 @@ class _AsyncMetrics:
         self.client.send_measurement(
             MaxMeasurement(
                 "max.dkv.settle_jobs_finished",
+                value,
+                self.extra_attributes,
+            ),
+        )
+
+    def dkv_offloads_capacity_refused(self, value: int) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.dkv.offloads_capacity_refused",
                 value,
                 self.extra_attributes,
             ),
@@ -2749,6 +2814,42 @@ class _AsyncMetrics:
         self.client.send_measurement(
             MaxMeasurement(
                 "max.dkv.overlapped_peer_lookups",
+                value,
+                self.extra_attributes,
+            ),
+        )
+
+    def dkv_overlap_reads_moved_by_probe(self, value: int) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.dkv.overlap_reads_moved_by_probe",
+                value,
+                self.extra_attributes,
+            ),
+        )
+
+    def dkv_overlap_blocks_moved_by_probe(self, value: int) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.dkv.overlap_blocks_moved_by_probe",
+                value,
+                self.extra_attributes,
+            ),
+        )
+
+    def dkv_own_runs_short_of_probe(self, value: int) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.dkv.own_runs_short_of_probe",
+                value,
+                self.extra_attributes,
+            ),
+        )
+
+    def dkv_own_run_blocks_short_of_probe(self, value: int) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.dkv.own_run_blocks_short_of_probe",
                 value,
                 self.extra_attributes,
             ),
@@ -3098,6 +3199,15 @@ class _AsyncMetrics:
             MaxMeasurement(
                 "max.cache.connector_load_failures",
                 count,
+                self.extra_attributes,
+            ),
+        )
+
+    def cache_connector_quarantined_blocks(self, blocks: int) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.cache.connector_quarantined_blocks",
+                blocks,
                 self.extra_attributes,
             ),
         )

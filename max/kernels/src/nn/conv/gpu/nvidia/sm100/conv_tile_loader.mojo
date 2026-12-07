@@ -70,9 +70,9 @@ struct TileLoaderTMAIm2col[
             LayoutType,
             MutAnyOrigin,
             Engine=DestEngine,
-            address_space=.SHARED,
+            address_space=.shared,
         ],
-        ref[AddressSpace.SHARED] barrier: SharedMemBarrier,
+        ref[AddressSpace.shared] barrier: SharedMemBarrier,
         k_coord: Int,
         m_coord: Int,
     ):

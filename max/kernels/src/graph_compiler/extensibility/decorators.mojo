@@ -73,11 +73,11 @@ def register[
     Build `cond` from the aliases in `extensibility.platforms` and the atoms in
     `extensibility.platform_predicates`. Give each platform that uses the
     `type`, `api`, `arch`, or `model` atoms a name with `comptime`, and pass
-    that name as `cond`. In the alias, state every level of the device above
-    the narrowest one that it tests, even when a helper already implies it:
+    that name as `cond`. Each field test must narrow a condition at the level
+    above it, as `arch()` narrows `CUDA`:
 
     ```mojo
-    comptime TCGEN05 = ACCELERATOR & CUDA & (arch("sm_100a") | arch("sm_103a"))
+    comptime TCGEN05 = CUDA & (arch("sm_100a") | arch("sm_103a"))
 
     @extensibility.register("mo.matmul", CPU)
     struct CpuMatmul:
@@ -124,7 +124,9 @@ def register_shape_function(name: StaticString):
     host, without executing the op itself. Tensor arguments must use tensor
     traits: `Some[Tensor]` for shapes, `Some[TileTensorable]` for element values,
     or `TensorTuple` for variadic inputs. `ManagedTensorSlice` and
-    `VariadicTensors` aliases are not accepted.
+    `VariadicTensors` aliases are not accepted. The function returns the
+    output shape as a `Coord`, such as `input.shape()` or a
+    `DynamicCoord[DType.int, rank]`; an `IndexList` result is rejected.
 
     Args:
         name: The name of the op whose output shapes the function computes.

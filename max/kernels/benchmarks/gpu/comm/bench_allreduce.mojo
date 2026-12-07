@@ -176,7 +176,7 @@ def bench_reduce[
 
     # Create and initialize input and output buffers.
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
@@ -204,13 +204,13 @@ def bench_reduce[
         )
         multi_ptr = ptr
         in_tensors[0] = TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](ptr),
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](ptr),
             row_major(length),
         )
     else:
         comptime for i in range(ngpus):
             in_tensors[i] = TileTensor(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     cb_inputs[i].unsafe_ptr()
                 ),
                 row_major(length),
@@ -241,6 +241,7 @@ def bench_reduce[
         vendor_ccl.init_comms(ngpus)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_iter(
         mut b: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut in_tensors, imm}:
@@ -251,7 +252,7 @@ def bench_reduce[
             comptime if not use_multimem:
                 comptime for i in range(ngpus):
                     in_tensors[i] = TileTensor(
-                        rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                             cb_inputs[i].offset_ptr(cache_iter)
                         ),
                         row_major(length),
@@ -259,7 +260,7 @@ def bench_reduce[
             else:
                 # multi_ptr is set when use_multimem == True
                 in_tensors[0] = TileTensor(
-                    rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                         multi_ptr[].unsafe_offset(
                             cb_template.offset(cache_iter)
                         )

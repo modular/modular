@@ -18,14 +18,15 @@ These are Mojo built-ins, so you don't need to import them.
 import std.memory
 
 
+@__unsafe_nested_origins_read_none
 @always_inline("builtin")
 def rebind[
-    src_type: TrivialRegisterPassable,
+    SrcType: TrivialRegisterPassable,
     //,
-    dest_type: TrivialRegisterPassable,
-](src: src_type) -> dest_type:
-    """Statically assert that a parameter input type `src_type` resolves to the
-    same type as a parameter result type `dest_type` after function
+    DestType: TrivialRegisterPassable,
+](src: SrcType) -> DestType:
+    """Statically assert that a parameter input type `SrcType` resolves to the
+    same type as a parameter result type `DestType` after function
     instantiation and "rebind" the input to the result type.
 
     This function is meant to be used in uncommon cases where a parametric type
@@ -33,26 +34,27 @@ def rebind[
     the type with the constrained parameter value.
 
     Parameters:
-        src_type: The original type.
-        dest_type: The type to rebind to.
+        SrcType: The original type.
+        DestType: The type to rebind to.
 
     Args:
         src: The value to rebind.
 
     Returns:
-        The rebound value of `dest_type`.
+        The rebound value of `DestType`.
     """
-    return __mlir_op.`kgen.rebind`[_type=dest_type](src)
+    return __mlir_op.`kgen.rebind`[_type=DestType](src)
 
 
+@__unsafe_nested_origins_read_none
 @inline(.nodebug)
 def rebind[
-    src_type: AnyType,
+    SrcType: AnyType,
     //,
-    dest_type: AnyType,
-](ref src: src_type) -> ref[src] dest_type:
-    """Statically assert that a parameter input type `src_type` resolves to the
-    same type as a parameter result type `dest_type` after function
+    DestType: AnyType,
+](ref src: SrcType) -> ref[src] DestType:
+    """Statically assert that a parameter input type `SrcType` resolves to the
+    same type as a parameter result type `DestType` after function
     instantiation and "rebind" the input to the result type, returning a
     reference to the input value with an adjusted type.
 
@@ -61,28 +63,29 @@ def rebind[
     the type with the constrained parameter value.
 
     Parameters:
-        src_type: The original type.
-        dest_type: The type to rebind to.
+        SrcType: The original type.
+        DestType: The type to rebind to.
 
     Args:
         src: The value to rebind.
 
     Returns:
-        A reference to the value rebound as `dest_type`.
+        A reference to the value rebound as `DestType`.
     """
     var lit = __get_mvalue_as_litref(src)
-    var rebound = rebind[Pointer[dest_type, origin_of(src)]._mlir_lit_ref](lit)
+    var rebound = rebind[Pointer[DestType, origin_of(src)]._mlir_lit_ref](lit)
     return __get_litref_as_mvalue(rebound)
 
 
+@__unsafe_nested_origins_read_none
 @inline(.nodebug)
 def rebind_var[
-    src_type: AnyType,
+    SrcType: AnyType,
     //,
-    dest_type: Movable,
-](var src: src_type, out dest: dest_type):
-    """Statically assert that a parameter input type `src_type` resolves to the
-    same type as a parameter result type `dest_type` after function
+    DestType: Movable,
+](var src: SrcType, out dest: DestType):
+    """Statically assert that a parameter input type `SrcType` resolves to the
+    same type as a parameter result type `DestType` after function
     instantiation and "rebind" the input to the result type, returning a
     owned variable with an adjusted type.
 
@@ -94,16 +97,16 @@ def rebind_var[
     the type with the constrained parameter value.
 
     Parameters:
-        src_type: The original type.
-        dest_type: The type to rebind to.
+        SrcType: The original type.
+        DestType: The type to rebind to.
 
     Args:
         src: The value to rebind.
 
     Returns:
-        An owned value rebound as `dest_type`.
+        An owned value rebound as `DestType`.
     """
-    ref dest_ref = rebind[dest_type](src)
+    ref dest_ref = rebind[DestType](src)
     dest = Pointer(to=dest_ref).unsafe_take_pointee()
     std.memory.forget_deinit(src^)
 

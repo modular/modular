@@ -142,8 +142,8 @@ class MuseGlimmerVisionPatchEmbedder(Module[..., Tensor]):
         """Embeds and interpolates ``pixel_values`` into patch tokens."""
         h = self.patch_embedding(pixel_values)
         taps = F.gather(self.position_embedding_table, interp_idx, axis=0)
-        pos = (taps.cast(DType.float32) * interp_w.unsqueeze(-1)).sum(axis=1)
-        return h + pos.squeeze(1).cast(h.dtype)
+        pos = F.einsum("pnh,pn->ph", taps.cast(DType.float32), interp_w)
+        return h + pos.cast(h.dtype)
 
 
 class MuseGlimmerVisionTower(Module[..., Tensor]):

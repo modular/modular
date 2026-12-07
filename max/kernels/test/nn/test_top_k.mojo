@@ -49,8 +49,8 @@ struct TestTensor[rank: Int, dtype: DType](Movable):
     ) -> TileTensor[
         Self.dtype,
         Layout[
-            shape_types=DynamicCoord[.int64, Self.rank].element_types,
-            stride_types=DynamicCoord[.int64, Self.rank].element_types,
+            shape_types=DynamicCoord[.int64, Self.rank].Ts,
+            stride_types=DynamicCoord[.int64, Self.rank].Ts,
         ],
         origin_of(self.storage),
     ]:
@@ -58,8 +58,8 @@ struct TestTensor[rank: Int, dtype: DType](Movable):
             TileTensor[
                 Self.dtype,
                 Layout[
-                    shape_types=DynamicCoord[.int64, Self.rank].element_types,
-                    stride_types=DynamicCoord[.int64, Self.rank].element_types,
+                    shape_types=DynamicCoord[.int64, Self.rank].Ts,
+                    stride_types=DynamicCoord[.int64, Self.rank].Ts,
                 ],
                 origin_of(self.storage),
             ]

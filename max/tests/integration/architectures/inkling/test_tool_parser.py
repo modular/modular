@@ -43,8 +43,12 @@ from _grammar_harness import (
 from max.pipelines.architectures.inkling.reasoning import (
     InklingReasoningParser,
 )
-from max.pipelines.architectures.inkling.tokenizer import TOOL_CALL_JSON_MARKER
-from max.pipelines.architectures.inkling.tool_parser import InklingToolParser
+from max.pipelines.architectures.inkling.tokenizer import (
+    TOOL_CALL_JSON_MARKER,
+)
+from max.pipelines.architectures.inkling.tool_parser import (
+    InklingToolParser,
+)
 from max.pipelines.context.exceptions import InputError
 from max.pipelines.modeling.types import ParsedToolCallDelta
 

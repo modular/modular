@@ -56,7 +56,7 @@ def _check_kernel():
 
     # +/-Inf input must also saturate (not propagate to NaN).
     var infs = SIMD[.float32, 2](
-        Float32.MAX_FINITE * 2.0, -Float32.MAX_FINITE * 2.0
+        Float32.max_finite * 2.0, -Float32.max_finite * 2.0
     )
     var qinf = fp8_quantize[.float8_e4m3fn](infs, Float32(1.0))
     if isnan(qinf[0].cast[.float32]()) or isnan(qinf[1].cast[.float32]()):

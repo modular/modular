@@ -128,7 +128,8 @@ def test_file_handle() raises:
     var file = external_call["fopen", FILE](
         "/etc/hosts".as_c_string_span(), "r".as_c_string_span()
     )
-    assert_true(Bool(file))
+    guard file else:
+        raise Error("fopen failed")
     var line = Array[c_char, 256](fill=0)
     # char *fgets(char *buf, int size, FILE *stream);
     var read = external_call[
@@ -151,8 +152,8 @@ def test_malloc() raises:
     var block = external_call[
         "malloc", Optional[Pointer[UInt8, MutUntrackedOrigin]]
     ](c_size_t(SIZE))
-    assert_true(Bool(block))
-    var ptr = block.value()
+    guard case .some(ptr) = block else:
+        raise Error("malloc failed")
     var bytes = Span(unsafe_ptr=ptr, length=SIZE)
     bytes[0] = 42
     bytes[len(bytes) - 1] = 7
@@ -174,9 +175,9 @@ struct CBuffer:
         var block = external_call[
             "malloc", Optional[Pointer[UInt8, MutUntrackedOrigin]]
         ](c_size_t(size))
-        if not block:
+        guard case .some(ptr) = block else:
             raise Error("malloc failed")
-        self.ptr = block.value()
+        self.ptr = ptr
         self.size = size
         self.frees = frees
 

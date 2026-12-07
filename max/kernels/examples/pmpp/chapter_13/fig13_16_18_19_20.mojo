@@ -16,8 +16,6 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from std.math import ceildiv, min, max
 
 
@@ -63,9 +61,9 @@ def co_rank(
 
 def co_rank_circular(
     k: Int,
-    A: Pointer[Int32, _, address_space=.SHARED],
+    A: Pointer[Int32, _, address_space=.shared],
     m: Int,
-    B: Pointer[Int32, _, address_space=.SHARED],
+    B: Pointer[Int32, _, address_space=.shared],
     n: Int,
     A_S_start: Int,
     B_S_start: Int,
@@ -116,9 +114,9 @@ def co_rank_circular(
 
 
 def merge_sequential_circular(
-    A: Pointer[Int32, _, address_space=.SHARED],
+    A: Pointer[Int32, _, address_space=.shared],
     m: Int,
-    B: Pointer[Int32, _, address_space=.SHARED],
+    B: Pointer[Int32, _, address_space=.shared],
     n: Int,
     C: MutPointer[Int32, _],
     A_S_start: Int,
@@ -190,16 +188,12 @@ def merge_circular_buffer_kernel(
     var n = Int(n_dev)
     var tile_size = Int(tile_size_dev)
     # Allocate shared memory
-    var A_S = unsafe_stack_allocation[
-        1024,
-        Int32,
-        address_space=.SHARED,
-    ]()
-    var B_S = unsafe_stack_allocation[
-        1024,
-        Int32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var A_S_storage = Array[Int32, 1024](uninitialized=True)
+    var A_S = A_S_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var B_S_storage = Array[Int32, 1024](uninitialized=True)
+    var B_S = B_S_storage.unsafe_ptr()
 
     # Block-level co-rank (same as tiled version)
     # Dynamic grid size based on launch configuration
@@ -378,17 +372,16 @@ def main() raises:
     var total = m + n
 
     # Allocate host memory
-    var h_A = unsafe_alloc[Int32](m)
-    var h_B = unsafe_alloc[Int32](n)
-    var h_C = unsafe_alloc[Int32](total)
-    var h_ref = unsafe_alloc[Int32](total)
+    var h_C = List(length=total, fill=Int32(0))
+    var h_ref = List(length=total, fill=Int32(0))
 
     # Initialize sorted arrays
-    for i in range(m):
-        h_A[i] = Int32(i * 2)  # Even numbers
-
-    for i in range(n):
-        h_B[i] = Int32(i * 2 + 1)  # Odd numbers
+    # Even numbers
+    var h_A = List(length=m, fill_with=lambda (i: Int) -> Int32: Int32(i * 2))
+    # Odd numbers
+    var h_B = List(
+        length=n, fill_with=lambda (i: Int) -> Int32: Int32(i * 2 + 1)
+    )
 
     # Create device context
     var ctx = DeviceContext()
@@ -444,7 +437,7 @@ def main() raises:
     ctx.synchronize()
 
     # Run CPU reference
-    cpu_merge(h_A, m, h_B, n, h_ref)
+    cpu_merge(h_A.unsafe_ptr(), m, h_B.unsafe_ptr(), n, h_ref.unsafe_ptr())
 
     # Print sample
     print("\nFirst 20 merged: ", end="")
@@ -465,12 +458,6 @@ def main() raises:
 
     if errors == 0:
         print("No differences found!")
-
-    # Free memory
-    h_A.unsafe_free()
-    h_B.unsafe_free()
-    h_C.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

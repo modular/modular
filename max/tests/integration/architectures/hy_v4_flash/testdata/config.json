@@ -1,0 +1,78 @@
+{
+  "architectures": ["HYV4FlashForConditionalGeneration"],
+  "model_type": "hy_v4_flash",
+  "text_config": {
+    "compressed_indexer_compress_ratio": 4,
+    "engram_layer_ids": [2, 12, 22, 32],
+    "engram_layer_head_vocab_sizes": {
+      "2": [
+        [10312007, 10312021, 10312039, 10312069, 10312091, 10312121, 10312123, 10312147],
+        [10312177, 10312187, 10312207, 10312213, 10312229, 10312241, 10312249, 10312259]
+      ],
+      "12": [
+        [10312277, 10312283, 10312301, 10312343, 10312373, 10312397, 10312409, 10312453],
+        [10312457, 10312483, 10312507, 10312513, 10312531, 10312543, 10312567, 10312571]
+      ],
+      "22": [
+        [10312613, 10312619, 10312633, 10312657, 10312681, 10312699, 10312723, 10312747],
+        [10312759, 10312789, 10312811, 10312823, 10312867, 10312873, 10312889, 10312903]
+      ],
+      "32": [
+        [10312909, 10312919, 10312927, 10312957, 10312979, 10313011, 10313021, 10313057],
+        [10313063, 10313117, 10313123, 10313129, 10313161, 10313179, 10313189, 10313201]
+      ]
+    },
+    "engram_max_ngram_size": 3,
+    "hidden_size": 3072,
+    "index_head_dim": 128,
+    "index_topk": 2048,
+    "kv_lora_rank": 512,
+    "model_type": "hy_v4_flash",
+    "n_routed_experts": 512,
+    "num_attention_heads": 32,
+    "num_experts_per_tok": 16,
+    "num_hidden_layers": 42,
+    "q_lora_rank": 1024,
+    "qk_nope_head_dim": 192,
+    "qk_rope_head_dim": 64,
+    "rms_norm_eps": 1e-05,
+    "rope_parameters": {
+      "sliding_attention": {
+        "mrope_interleaved": true,
+        "mrope_section": [12, 10, 10],
+        "rope_theta": 10000,
+        "rope_type": "default"
+      },
+      "deepseek_sparse_attention": {
+        "mrope_interleaved": true,
+        "mrope_section": [12, 10, 10],
+        "rope_theta": 10000000,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 512,
+    "swa_num_attention_heads": 64,
+    "swa_qk_nope_head_dim": 192,
+    "swa_qk_rope_head_dim": 64,
+    "swa_v_head_dim": 256,
+    "v_head_dim": 256
+  },
+  "vision_config": {
+    "model_type": "hy_v4_flash",
+    "num_hidden_layers": 27
+  },
+  "speculative_config": {
+    "method": "dfly",
+    "model": "dfly",
+    "num_speculative_tokens": 5,
+    "draft_sample_method": "probabilistic"
+  },
+  "dfly_mtp_fusion": "slot0",
+  "dfly_target_index_topk": 2048,
+  "dfly_context_local_window": null,
+  "dfly_enable_hidden_correction": true,
+  "dfly_num_hidden_layers": 5,
+  "dfly_mask_token_id": 120009,
+  "dfly_target_index_layer": [25, 29, 33, 37, 41],
+  "dfly_target_kv_layers": [25, 29, 33, 37, 41]
+}

@@ -46,7 +46,7 @@ _SLIDING = "sliding_attention"
 _FULL = "full_attention"
 
 
-def _get(obj: Any, name: str, default: Any = None) -> Any:
+def config_get(obj: object, name: str, default: object = None) -> Any:
     """Reads *name* from an HF config object or a plain (nested) dict."""
     if isinstance(obj, dict):
         return obj.get(name, default)
@@ -224,7 +224,7 @@ class DSparkSpeculatorsDraftConfig:
         """Parses a speculators-format DSpark config (object or dict)."""
         cfg = huggingface_config
 
-        speculators_model_type = _get(cfg, "speculators_model_type")
+        speculators_model_type = config_get(cfg, "speculators_model_type")
         if speculators_model_type != "dspark":
             raise ValueError(
                 "Expected a speculators checkpoint with"
@@ -232,16 +232,16 @@ class DSparkSpeculatorsDraftConfig:
                 f" {speculators_model_type!r}."
             )
 
-        layer_cfg = _get(cfg, "transformer_layer_config")
+        layer_cfg = config_get(cfg, "transformer_layer_config")
         if layer_cfg is None:
             raise ValueError(
                 "DSpark speculators config is missing transformer_layer_config."
             )
 
-        vocab_size = int(_get(layer_cfg, "vocab_size"))
-        num_hidden_layers = int(_get(layer_cfg, "num_hidden_layers"))
+        vocab_size = int(config_get(layer_cfg, "vocab_size"))
+        num_hidden_layers = int(config_get(layer_cfg, "num_hidden_layers"))
 
-        draft_vocab_size = int(_get(cfg, "draft_vocab_size", 0))
+        draft_vocab_size = int(config_get(cfg, "draft_vocab_size", 0))
         if not 0 < draft_vocab_size <= vocab_size:
             raise ValueError(
                 "DSpark draft_vocab_size must be in (0, vocab_size]. Got"
@@ -249,13 +249,13 @@ class DSparkSpeculatorsDraftConfig:
                 f" vocab_size={vocab_size}."
             )
 
-        block_size = int(_get(cfg, "block_size", 0))
+        block_size = int(config_get(cfg, "block_size", 0))
         if block_size < 2:
             raise ValueError(
                 f"DSpark block_size must be >= 2, got {block_size}."
             )
 
-        mask_token_id = int(_get(cfg, "mask_token_id", -1))
+        mask_token_id = int(config_get(cfg, "mask_token_id", -1))
         if not 0 <= mask_token_id < vocab_size:
             raise ValueError(
                 "DSpark mask_token_id must be in [0, vocab_size). Got"
@@ -263,7 +263,8 @@ class DSparkSpeculatorsDraftConfig:
             )
 
         aux_ids = tuple(
-            int(j) for j in (_get(cfg, "aux_hidden_state_layer_ids") or ())
+            int(j)
+            for j in (config_get(cfg, "aux_hidden_state_layer_ids") or ())
         )
         if not aux_ids:
             raise ValueError(
@@ -282,7 +283,7 @@ class DSparkSpeculatorsDraftConfig:
                 f" increasing. Got {list(aux_ids)}."
             )
 
-        layer_types = list(_get(layer_cfg, "layer_types") or [])
+        layer_types = list(config_get(layer_cfg, "layer_types") or [])
         if len(layer_types) != num_hidden_layers:
             raise ValueError(
                 "DSpark draft layer_types must list every layer. Got"
@@ -304,30 +305,30 @@ class DSparkSpeculatorsDraftConfig:
             )
         # The vLLM _dflash_layer_causal rule: an explicit `causal` field
         # overrides, else causal iff sliding_attention.
-        causal_override = _get(cfg, "causal", None)
+        causal_override = config_get(cfg, "causal", None)
         causal = (
             bool(causal_override)
             if causal_override is not None
             else layer_types[0] == _SLIDING
         )
-        if bool(_get(cfg, "sliding_window_non_causal", False)):
+        if bool(config_get(cfg, "sliding_window_non_causal", False)):
             raise ValueError(
                 "DSpark sliding_window_non_causal=true is not supported yet."
             )
 
-        sliding_window = int(_get(layer_cfg, "sliding_window") or 0)
+        sliding_window = int(config_get(layer_cfg, "sliding_window") or 0)
         if layer_types[0] == _SLIDING and sliding_window <= 0:
             raise ValueError(
                 "DSpark sliding_attention layers require sliding_window > 0."
                 f" Got {sliding_window}."
             )
 
-        sample_from_anchor = bool(_get(cfg, "sample_from_anchor", False))
+        sample_from_anchor = bool(config_get(cfg, "sample_from_anchor", False))
         expected_spec_tokens = block_size - (0 if sample_from_anchor else 1)
-        speculators_cfg = _get(cfg, "speculators_config") or {}
-        proposal_methods = _get(speculators_cfg, "proposal_methods") or []
+        speculators_cfg = config_get(cfg, "speculators_config") or {}
+        proposal_methods = config_get(speculators_cfg, "proposal_methods") or []
         if proposal_methods:
-            proposal_spec_tokens = _get(
+            proposal_spec_tokens = config_get(
                 proposal_methods[0], "speculative_tokens"
             )
             if (
@@ -342,8 +343,8 @@ class DSparkSpeculatorsDraftConfig:
                     f" {expected_spec_tokens}."
                 )
 
-        markov_rank = int(_get(cfg, "markov_rank", 0))
-        markov_head_type = str(_get(cfg, "markov_head_type", "vanilla"))
+        markov_rank = int(config_get(cfg, "markov_rank", 0))
+        markov_head_type = str(config_get(cfg, "markov_head_type", "vanilla"))
         if markov_head_type != "vanilla":
             raise ValueError(
                 "Only the vanilla markov head is supported, got"
@@ -354,21 +355,23 @@ class DSparkSpeculatorsDraftConfig:
                 f"DSpark markov_rank must be > 0, got {markov_rank}."
             )
 
-        rope_parameters = _get(layer_cfg, "rope_parameters") or {}
-        rope_theta = _get(rope_parameters, "rope_theta")
+        rope_parameters = config_get(layer_cfg, "rope_parameters") or {}
+        rope_theta = config_get(rope_parameters, "rope_theta")
         if rope_theta is None:
             raise ValueError(
                 "DSpark draft config is missing"
                 " transformer_layer_config.rope_parameters.rope_theta."
             )
-        rope_type = _get(rope_parameters, "rope_type", "default")
+        rope_type = config_get(rope_parameters, "rope_type", "default")
         if rope_type != "default":
             raise ValueError(
                 "DSpark draft supports only the default rope, got"
                 f" rope_type={rope_type!r}."
             )
 
-        max_position_embeddings = _get(layer_cfg, "max_position_embeddings")
+        max_position_embeddings = config_get(
+            layer_cfg, "max_position_embeddings"
+        )
         if max_seq_len is None and max_position_embeddings is None:
             raise ValueError(
                 "DSpark draft config is missing"
@@ -376,16 +379,20 @@ class DSparkSpeculatorsDraftConfig:
             )
 
         return cls(
-            hidden_size=int(_get(layer_cfg, "hidden_size")),
-            intermediate_size=int(_get(layer_cfg, "intermediate_size")),
+            hidden_size=int(config_get(layer_cfg, "hidden_size")),
+            intermediate_size=int(config_get(layer_cfg, "intermediate_size")),
             num_hidden_layers=num_hidden_layers,
-            num_attention_heads=int(_get(layer_cfg, "num_attention_heads")),
-            num_key_value_heads=int(_get(layer_cfg, "num_key_value_heads")),
-            head_dim=int(_get(layer_cfg, "head_dim")),
-            rms_norm_eps=float(_get(layer_cfg, "rms_norm_eps")),
+            num_attention_heads=int(
+                config_get(layer_cfg, "num_attention_heads")
+            ),
+            num_key_value_heads=int(
+                config_get(layer_cfg, "num_key_value_heads")
+            ),
+            head_dim=int(config_get(layer_cfg, "head_dim")),
+            rms_norm_eps=float(config_get(layer_cfg, "rms_norm_eps")),
             vocab_size=vocab_size,
             draft_vocab_size=draft_vocab_size,
-            hidden_activation=str(_get(layer_cfg, "hidden_act")),
+            hidden_activation=str(config_get(layer_cfg, "hidden_act")),
             rope_theta=float(rope_theta),
             max_seq_len=(
                 int(max_seq_len)
@@ -429,9 +436,9 @@ class DSparkSpeculatorsDraftArchConfig:
         assert model_config is not None
         huggingface_config = model_config.huggingface_config
         assert huggingface_config is not None
-        layer_cfg = _get(huggingface_config, "transformer_layer_config")
+        layer_cfg = config_get(huggingface_config, "transformer_layer_config")
         max_pos = (
-            _get(layer_cfg, "max_position_embeddings")
+            config_get(layer_cfg, "max_position_embeddings")
             if layer_cfg is not None
             else None
         )
@@ -454,9 +461,9 @@ class DSparkSpeculatorsDraftArchConfig:
     ) -> int:
         """Returns the checkpoint's ``max_position_embeddings``."""
         del model_config
-        layer_cfg = _get(huggingface_config, "transformer_layer_config")
+        layer_cfg = config_get(huggingface_config, "transformer_layer_config")
         max_pos = (
-            _get(layer_cfg, "max_position_embeddings")
+            config_get(layer_cfg, "max_position_embeddings")
             if layer_cfg is not None
             else None
         )

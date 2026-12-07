@@ -28,10 +28,10 @@ Performance TODOs:
 
 from std.builtin.globals import global_constant
 from std.collections.string._grapheme_break_lookups import (
-    _GBP_RANGE_STARTS,
-    _GBP_RANGE_VALUES,
-    _INCB_RANGE_STARTS,
-    _INCB_RANGE_VALUES,
+    _gbp_range_starts,
+    _gbp_range_values,
+    _incb_range_starts,
+    _incb_range_values,
 )
 from std.collections.string._utf8 import _is_utf8_continuation_byte
 from std.collections import Span
@@ -48,7 +48,7 @@ def _is_safe_ascii_for_grapheme(b: Byte) -> Bool:
     iteration.
 
     Safe-ASCII bytes (U+0020..U+007E, printable ASCII excluding DEL) all
-    have `GBP_OTHER`. A safe-ASCII byte is always its own grapheme
+    have `gbp_other`. A safe-ASCII byte is always its own grapheme
     cluster when the previous codepoint's GBP is not `PREPEND` and the
     next codepoint (if any) is also safe-ASCII — GB9/GB9a/GB9b only
     trigger with non-ASCII GBPs.
@@ -60,30 +60,30 @@ def _is_safe_ascii_for_grapheme(b: Byte) -> Bool:
 # Grapheme Break Property enum constants
 # ===----------------------------------------------------------------------=== #
 
-comptime GBP_OTHER: UInt8 = 0
-comptime GBP_CR: UInt8 = 1
-comptime GBP_LF: UInt8 = 2
-comptime GBP_CONTROL: UInt8 = 3
-comptime GBP_EXTEND: UInt8 = 4
-comptime GBP_ZWJ: UInt8 = 5
-comptime GBP_REGIONAL_INDICATOR: UInt8 = 6
-comptime GBP_PREPEND: UInt8 = 7
-comptime GBP_SPACINGMARK: UInt8 = 8
-comptime GBP_L: UInt8 = 9
-comptime GBP_V: UInt8 = 10
-comptime GBP_T: UInt8 = 11
-comptime GBP_LV: UInt8 = 12
-comptime GBP_LVT: UInt8 = 13
-comptime GBP_EXTENDED_PICTOGRAPHIC: UInt8 = 14
+comptime gbp_other: UInt8 = 0
+comptime gbp_cr: UInt8 = 1
+comptime gbp_lf: UInt8 = 2
+comptime gbp_control: UInt8 = 3
+comptime gbp_extend: UInt8 = 4
+comptime gbp_zwj: UInt8 = 5
+comptime gbp_regional_indicator: UInt8 = 6
+comptime gbp_prepend: UInt8 = 7
+comptime gbp_spacingmark: UInt8 = 8
+comptime gbp_l: UInt8 = 9
+comptime gbp_v: UInt8 = 10
+comptime gbp_t: UInt8 = 11
+comptime gbp_lv: UInt8 = 12
+comptime gbp_lvt: UInt8 = 13
+comptime gbp_extended_pictographic: UInt8 = 14
 
 # ===----------------------------------------------------------------------=== #
 # Indic_Conjunct_Break property constants (for GB9c)
 # ===----------------------------------------------------------------------=== #
 
-comptime INCB_NONE: UInt8 = 0
-comptime INCB_CONSONANT: UInt8 = 1
-comptime INCB_EXTEND: UInt8 = 2
-comptime INCB_LINKER: UInt8 = 3
+comptime incb_none: UInt8 = 0
+comptime incb_consonant: UInt8 = 1
+comptime incb_extend: UInt8 = 2
+comptime incb_linker: UInt8 = 3
 
 
 # ===----------------------------------------------------------------------=== #
@@ -147,10 +147,10 @@ def _gbp_lookup(cp: UInt32) -> UInt8:
     # U+00A9 (©) is the first Extended_Pictographic codepoint in the table.
     if cp < 0x00A9:
         if cp >= 0x20 and cp < 0x7F:
-            return GBP_OTHER
+            return gbp_other
         if cp >= 0xA0:
-            return GBP_OTHER
-    return _range_lookup[_GBP_RANGE_STARTS, _GBP_RANGE_VALUES, GBP_OTHER](cp)
+            return gbp_other
+    return _range_lookup[_gbp_range_starts, _gbp_range_values, gbp_other](cp)
 
 
 @inline(.always)
@@ -167,13 +167,13 @@ def _incb_lookup(cp: UInt32) -> UInt8:
     # non-Indic codepoints. InCB=Consonant/Linker only appear at U+0915+
     # (Devanagari) and later. The table does contain InCB=Extend entries
     # below U+0900 (e.g. U+0300 combining marks), but those only reach the
-    # `prev_in_incb && incb == INCB_EXTEND` branch in `_is_grapheme_break`,
+    # `prev_in_incb && incb == incb_extend` branch in `_is_grapheme_break`,
     # and `prev_in_incb` is only set by an InCB=Consonant -- which, by the
     # same codepoint bound, can never precede one of these low codepoints.
-    # Returning INCB_NONE is therefore equivalent to the real lookup value.
+    # Returning incb_none is therefore equivalent to the real lookup value.
     if cp < 0x0900:
-        return INCB_NONE
-    return _range_lookup[_INCB_RANGE_STARTS, _INCB_RANGE_VALUES, INCB_NONE](cp)
+        return incb_none
+    return _range_lookup[_incb_range_starts, _incb_range_values, incb_none](cp)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -206,9 +206,9 @@ struct _GraphemeBreakState(ImplicitlyCopyable):
 
     def __init__(out self):
         """Initialize with start-of-text state."""
-        # GB4 breaks after Control, so using GBP_CONTROL here ensures the
+        # GB4 breaks after Control, so using gbp_control here ensures the
         # first codepoint always starts a new grapheme cluster (SOT = break).
-        self.prev_gbp = GBP_CONTROL
+        self.prev_gbp = gbp_control
         self.ri_count_is_odd = False
         self.in_ext_pict_seq = False
         self.seen_incb_linker = False
@@ -224,7 +224,7 @@ def _reset_grapheme_state_to_other(mut state: _GraphemeBreakState):
     `prev_gbp` is `Other`, there is no in-progress RI/ZWJ/InCB sequence,
     and the state is ready to decide the next grapheme boundary.
     """
-    state.prev_gbp = GBP_OTHER
+    state.prev_gbp = gbp_other
     state.ri_count_is_odd = False
     state.in_ext_pict_seq = False
     state.in_incb_conjunct = False
@@ -255,34 +255,34 @@ def _is_grapheme_break(mut state: _GraphemeBreakState, cp: UInt32) -> Bool:
     var prev_seen_linker = state.seen_incb_linker
 
     # Update RI parity tracking
-    if gbp == GBP_REGIONAL_INDICATOR:
+    if gbp == gbp_regional_indicator:
         state.ri_count_is_odd = not prev_ri_odd
     else:
         state.ri_count_is_odd = False
 
     # Update Extended_Pictographic sequence tracking (for GB11)
-    if gbp == GBP_EXTENDED_PICTOGRAPHIC:
+    if gbp == gbp_extended_pictographic:
         state.in_ext_pict_seq = True
-    elif gbp == GBP_EXTEND:
+    elif gbp == gbp_extend:
         pass  # Keep in_ext_pict_seq unchanged
-    elif gbp == GBP_ZWJ:
+    elif gbp == gbp_zwj:
         pass  # Keep in_ext_pict_seq unchanged
     else:
         state.in_ext_pict_seq = False
 
     # Update InCB conjunct tracking (for GB9c)
     var incb = _incb_lookup(cp)
-    if incb == INCB_CONSONANT:
+    if incb == incb_consonant:
         state.in_incb_conjunct = True
         state.seen_incb_linker = False
-    elif prev_in_incb and incb == INCB_EXTEND:
+    elif prev_in_incb and incb == incb_extend:
         pass  # Stay in conjunct
-    elif prev_in_incb and incb == INCB_LINKER:
+    elif prev_in_incb and incb == incb_linker:
         state.seen_incb_linker = True
-    elif prev_in_incb and gbp == GBP_EXTEND:
+    elif prev_in_incb and gbp == gbp_extend:
         # Extend characters also continue the conjunct
         pass
-    elif prev_in_incb and gbp == GBP_ZWJ:
+    elif prev_in_incb and gbp == gbp_zwj:
         pass
     else:
         state.in_incb_conjunct = False
@@ -293,62 +293,62 @@ def _is_grapheme_break(mut state: _GraphemeBreakState, cp: UInt32) -> Bool:
     # === Apply break rules ===
 
     # GB3: Do not break between a CR and LF.
-    if prev == GBP_CR and gbp == GBP_LF:
+    if prev == gbp_cr and gbp == gbp_lf:
         return False
 
     # GB4: Break after Controls (CR, LF, Control).
-    if prev == GBP_CR or prev == GBP_LF or prev == GBP_CONTROL:
+    if prev == gbp_cr or prev == gbp_lf or prev == gbp_control:
         return True
 
     # GB5: Break before Controls (CR, LF, Control).
-    if gbp == GBP_CR or gbp == GBP_LF or gbp == GBP_CONTROL:
+    if gbp == gbp_cr or gbp == gbp_lf or gbp == gbp_control:
         return True
 
     # GB6: Do not break Hangul syllable sequences.
     # L x (L | V | LV | LVT)
-    if prev == GBP_L and (
-        gbp == GBP_L or gbp == GBP_V or gbp == GBP_LV or gbp == GBP_LVT
+    if prev == gbp_l and (
+        gbp == gbp_l or gbp == gbp_v or gbp == gbp_lv or gbp == gbp_lvt
     ):
         return False
 
     # GB7: (LV | V) x (V | T)
-    if (prev == GBP_LV or prev == GBP_V) and (gbp == GBP_V or gbp == GBP_T):
+    if (prev == gbp_lv or prev == gbp_v) and (gbp == gbp_v or gbp == gbp_t):
         return False
 
     # GB8: (LVT | T) x T
-    if (prev == GBP_LVT or prev == GBP_T) and gbp == GBP_T:
+    if (prev == gbp_lvt or prev == gbp_t) and gbp == gbp_t:
         return False
 
     # GB9: Do not break before Extend or ZWJ.
-    if gbp == GBP_EXTEND or gbp == GBP_ZWJ:
+    if gbp == gbp_extend or gbp == gbp_zwj:
         return False
 
     # GB9a: Do not break before SpacingMarks.
-    if gbp == GBP_SPACINGMARK:
+    if gbp == gbp_spacingmark:
         return False
 
     # GB9b: Do not break after Prepend.
-    if prev == GBP_PREPEND:
+    if prev == gbp_prepend:
         return False
 
     # GB9c: Do not break within Indic conjunct clusters.
     # \p{InCB=Consonant} [{Extend|InCB_Linker}* InCB_Linker {Extend|InCB_Linker}*] x \p{InCB=Consonant}
-    if prev_in_incb and prev_seen_linker and incb == INCB_CONSONANT:
+    if prev_in_incb and prev_seen_linker and incb == incb_consonant:
         return False
 
     # GB11: Do not break within emoji modifier sequences or emoji ZWJ sequences.
     # \p{Extended_Pictographic} Extend* ZWJ x \p{Extended_Pictographic}
     if (
         prev_in_ext_pict_seq
-        and prev == GBP_ZWJ
-        and gbp == GBP_EXTENDED_PICTOGRAPHIC
+        and prev == gbp_zwj
+        and gbp == gbp_extended_pictographic
     ):
         return False
 
     # GB12/GB13: Do not break within emoji flag sequences.
     # sot (RI RI)* RI x RI
     # [^RI] (RI RI)* RI x RI
-    if gbp == GBP_REGIONAL_INDICATOR and prev == GBP_REGIONAL_INDICATOR:
+    if gbp == gbp_regional_indicator and prev == gbp_regional_indicator:
         # Don't break if an odd number of RIs precede this one (pair incomplete).
         # Break if an even number precede (all pairs complete, start new pair).
         return not prev_ri_odd
@@ -414,7 +414,7 @@ def _find_safe_grapheme_start(span: ImmSpan[Byte, _], end: Int) -> Int:
         grapheme-cluster boundary in `span`.
     """
     var safe = end
-    var cur_gbp = GBP_OTHER
+    var cur_gbp = gbp_other
     var has_cur = False
     while safe > 0:
         var cp: UInt32
@@ -429,14 +429,14 @@ def _find_safe_grapheme_start(span: ImmSpan[Byte, _], end: Int) -> Int:
         # either gbp is Control/CR/LF and we're not in the CR × LF
         # no-break case.
         if has_cur:
-            var is_crlf = prev_gbp == GBP_CR and cur_gbp == GBP_LF
+            var is_crlf = prev_gbp == gbp_cr and cur_gbp == gbp_lf
             if not is_crlf and (
-                prev_gbp == GBP_CONTROL
-                or prev_gbp == GBP_CR
-                or prev_gbp == GBP_LF
-                or cur_gbp == GBP_CONTROL
-                or cur_gbp == GBP_CR
-                or cur_gbp == GBP_LF
+                prev_gbp == gbp_control
+                or prev_gbp == gbp_cr
+                or prev_gbp == gbp_lf
+                or cur_gbp == gbp_control
+                or cur_gbp == gbp_cr
+                or cur_gbp == gbp_lf
             ):
                 return safe
 

@@ -696,7 +696,7 @@ struct _Accumulator[
 
         for l in range(length):
             # prefetch
-            comptime if case .Some(prefetch_distance) = prefetch_offset:
+            comptime if case .some(prefetch_distance) = prefetch_offset:
                 comptime for j in range(Self.num_cols):
                     prefetch[
                         PrefetchOptions()
@@ -760,7 +760,7 @@ struct _Accumulator[
 
         for l in range(length):
             # prefetch
-            comptime if case .Some(prefetch_distance) = prefetch_offset:
+            comptime if case .some(prefetch_distance) = prefetch_offset:
                 comptime for j in range(Self.num_cols):
                     prefetch[
                         PrefetchOptions()

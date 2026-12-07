@@ -108,6 +108,7 @@ def blockscaled_pair_cta_mxfp8[
     b_scales_tile_shape: Coord,
     b_scales_desc_shape: Coord,
     c_layout: TensorLayout,
+    c_origin: MutOrigin,
     block_tile_shape: Coord[Int, Int, Int],
     mma_shape: DynamicCoord[.int, 3],
     transpose_b: Bool = True,
@@ -128,7 +129,7 @@ def blockscaled_pair_cta_mxfp8[
         b_scales_tile_shape,
         b_scales_desc_shape,
     ],
-    c: TileTensor[c_type, c_layout, MutAnyOrigin],
+    c: TileTensor[c_type, c_layout, c_origin],
     num_iters_dev: Int32,
 ):
     comptime assert c.flat_rank == 2
@@ -148,8 +149,8 @@ def blockscaled_pair_cta_mxfp8[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle
@@ -175,7 +176,7 @@ def blockscaled_pair_cta_mxfp8[
         MMA_N, BK, MXFP8_SF_VECTOR_SIZE
     ]
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=128]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=128]()
 
     comptime a_smem_bytes = a_smem_layout.size() * size_of[a_type]()
     comptime b_smem_bytes = b_smem_layout.size() * size_of[b_type]()
@@ -713,6 +714,7 @@ def sm100_blockscaled_mxfp8_cta_pair[
         type_of(b_scales_tma_op).tile_shape,
         type_of(b_scales_tma_op).desc_shape,
         c_layout,
+        c.origin,
         block_tile_shape,
         mma_shape,
         transpose_b=transpose_b,

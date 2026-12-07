@@ -26,6 +26,9 @@
 #include "Mojo/MojoParser/Lexer.h"
 #include "Mojo/MojoParser/SharedState.h"
 #include "Support/RCRef.h"
+#include "llvm/ADT/FunctionExtras.h"
+
+#include <deque>
 
 namespace M::KGEN {
 class ParamDeclAttr;
@@ -50,7 +53,6 @@ class StructFieldOp;
 class TraitDeclOp;
 class ExtensionDeclOp;
 struct ParsedArgument;
-struct LambdaNode;
 class IREmitter;
 class ExprDest;
 class BaseDLValue;
@@ -272,9 +274,16 @@ public:
   std::optional<std::string> findUniqueStdlibImportFor(StringRef name);
 
   /// Build the closure value for a `lambda` expression at emit time, by
-  /// resolving the synthetic anonymous `def` it desugars to. Null on error.
-  AnyValue resolveAnonymousClosure(const LambdaNode *node, IREmitter &emitter,
-                                   ExprDest &dest);
+  /// resolving the synthetic anonymous `def` it desugars to. `signature` is
+  /// the contextual signature for `lambda`'s partial signature. `isThin`
+  /// says whether the context requires a thin function; `std::nullopt` makes
+  /// the lambda thin exactly when its body captures nothing.
+  ///
+  /// This will be the LambdaUValue::emitIR eventually, with signature being
+  /// optional.
+  AnyValue resolveAnonymousClosure(LambdaUValue lambda,
+                                   FnTypeGeneratorType signature,
+                                   bool requireThin, IREmitter &emitter);
 
   /// DeclResolution is an inherently recursive process - this return the
   /// current declaration that is being worked on.
@@ -293,6 +302,13 @@ public:
 
   bool isAlreadyProcessing(ASTDecl &decl) const {
     return declsCurrentlyProcessing.map.contains(&decl);
+  }
+
+  /// Runs `check` once no struct is being resolved. A struct being resolved
+  /// has no conformance tables yet, so it conforms to no trait, and a check
+  /// that reaches it, as one on mutually recursive types does, would fail.
+  void runOnceNoStructIsResolving(llvm::unique_function<void()> check) {
+    checksWaitingForStructs.push_back(std::move(check));
   }
 
   /// Returns the profiler for `--parser-stats`, or null when it is off.
@@ -513,6 +529,9 @@ private:
     }
   };
   CurrentProcessingSet declsCurrentlyProcessing;
+
+  /// The checks `runOnceNoStructIsResolving` holds back, in the order they run.
+  std::deque<llvm::unique_function<void()>> checksWaitingForStructs;
 
   std::unique_ptr<ParserProfiler> profiler;
 

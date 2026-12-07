@@ -16,8 +16,6 @@ from std.math import ceildiv
 from max.gpu import global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from layout import TileTensor, row_major
 
 comptime BLOCK_DIM = 8
@@ -73,9 +71,9 @@ def stencil1d_smem[
     var a = TileTensor(a_ptr, row_major(arr_size))
     var b = TileTensor(b_ptr, row_major(arr_size))
 
-    var a_shared = unsafe_stack_allocation[
-        BLOCK_DIM + 2, DType.float32, address_space=.SHARED
-    ]()
+    @__address_space(.shared)
+    var a_shared_storage = Array[Float32, BLOCK_DIM + 2](uninitialized=True)
+    var a_shared = a_shared_storage.unsafe_ptr()
 
     a_shared[lindex] = a[tid]
     if thread_idx.x == 0:
@@ -105,12 +103,10 @@ def run_stencil1d[smem: Bool](ctx: DeviceContext) raises:
     comptime coeff2 = 4
     comptime iterations = 4
 
-    var a_host = unsafe_alloc[Float32](m)
-    var b_host = unsafe_alloc[Float32](m)
-
-    for i in range(m):
-        a_host[i] = Float32(i)
-        b_host[i] = 0
+    var a_host = List(
+        length=m, fill_with=lambda (i: Int) -> Float32: Float32(i)
+    )
+    var b_host = List(length=m, fill=Float32(0))
 
     var a_device = ctx.enqueue_create_buffer[.float32](m)
     var b_device = ctx.enqueue_create_buffer[.float32](m)
@@ -143,6 +139,8 @@ def run_stencil1d[smem: Bool](ctx: DeviceContext) raises:
     ctx.enqueue_copy(b_host, b_device)
 
     ctx.synchronize()
+    # Keep `a_host` alive until its async copy completes.
+    _ = a_host^
 
     # CHECK: 912.0 ,1692.0 ,2430.0 ,3159.0 ,3888.0 ,4617.0 ,5346.0 ,6075.0 ,
     # CHECK: 6804.0 ,7533.0 ,8262.0 ,8991.0 ,9720.0 ,10449.0 ,11178.0 ,11907.0 ,

@@ -6,10 +6,19 @@ package(default_visibility = ["//max:consumers"])
 # Also run against the HAL `DeviceContext`, with its driver plugin staged.
 exports_files(["attention/test_dsmem_cluster_smoke.mojo"])
 
+# Contract guards: they pass without the epilogue wait on the current `ptxas`
+# and fail when the load warps' waits are removed, so they run after merge.
+_PDL_CONTRACT_GUARD_TESTS = [
+    "test_conv2d_sm100_epilogue_pdl_race.mojo",
+    "test_conv3d_sm100_epilogue_pdl_race.mojo",
+]
+
 _EXTRA_CONSTRAINTS = {
-    # The decode context-parallel indexer runs on the SM100 FP8 scorer only.
+    # The decode context-parallel indexer runs on the SM100 and gfx950 FP8
+    # scorers.
     "test_mla_index_fp8_cp.mojo": select({
         "//:b200_gpu": [],
+        "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_mla_sparse_sentinel_mask.mojo": select({
@@ -31,6 +40,14 @@ _EXTRA_CONSTRAINTS = {
     }),
     # The key tail's LayerNorm tree asserts a 32-lane warp.
     "test_indexer_k_quantize_store.mojo": ["//:nvidia_gpu"],
+    # The query tail is warp-generic (one warp per head, `WARP_SIZE` wide);
+    # the key tail beside it is the one that needs a 32-lane warp.
+    "test_indexer_q_rope_quantize.mojo": select({
+        "//:nvidia_gpu": [],
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_indexer_q_rope_weights_quantize.mojo": ["//:nvidia_gpu"],
     # MXFP4 packing uses SM100 conversion instructions.
     "test_indexer_k_store.mojo": select({
         "//:b200_gpu": [],
@@ -56,6 +73,11 @@ _EXTRA_CONSTRAINTS = {
     "test_topk_filtered.mojo": ["//:nvidia_gpu"],
     # m16n8k16 bfloat16 MMA fragments on 32-lane warps.
     "test_ihc.mojo": ["//:nvidia_gpu"],
+    # Clusters, `st.async` and PDL need SM90+; the tile is sized for B200.
+    "test_ihc_fused.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The packed-indices kernel uses 32-lane warp masks (`match_any`).
     "test_moe_routing_packed.mojo": ["//:nvidia_gpu"],
     # PDL needs SM90+; below that the launches serialize and the test cannot fail.
@@ -96,6 +118,11 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),  # FIXME: KERN-3121 — same sampler as test_topk_gpu_fi.mojo
+    # `cp_merge_topk` takes block-scoped atomics, which Metal does not have.
+    "test_cp_merge_topk.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     # `emit_dist` uses block collectives the Apple search path avoids.
     "test_topk_topp_sampling_with_dist.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
@@ -152,9 +179,11 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    # Covers the NVFP4 latent cache too, which needs the SM100 e2m1 convert.
+    # Covers the NVFP4 latent cache too, whose e2m1 convert exists on SM100 and
+    # CDNA4; every case runs on B200 and MI355.
     "test_mla_fused_rope_rmsnorm_cp.mojo": select({
         "//:b200_gpu": [],
+        "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # No SM100/B200-specific code; runs on any GPU. Apple is excluded because
@@ -172,18 +201,80 @@ _EXTRA_CONSTRAINTS = {
     "test_topk_split_amd.mojo": ["//:mi355_gpu"],
     "test_cudnn_bindings.mojo": ["//:nvidia_gpu"],
     "test_cudnn_conv.mojo": ["//:nvidia_gpu"],
+    "test_conv_gpu_residual_fallback.mojo": ["//:nvidia_gpu"],
+    # The FCRS cases need the cuDNN or MIOpen fallback, and `conv_gpu` raises
+    # for an FCRS filter on Apple.
+    "test_conv_gpu_naive_epilogue.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     "test_miopen_conv.mojo": ["//:amd_gpu"],
     # 4-wave implicit-GEMM conv inherits the matmul's MI355X-only MFMA
     # + chiplet/L2 swizzle; not compilable on other AMD parts.
+    "test_amd_4wave_conv_admission.mojo": ["//:mi355_gpu"],
     "test_amd_4wave_conv_dtypes.mojo": ["//:mi355_gpu"],
+    "test_amd_conv_filter_transpose.mojo": ["//:mi355_gpu"],
+    "test_amd_conv_rscf_direct.mojo": ["//:mi355_gpu"],
     "test_amd_4wave_conv_miopen.mojo": ["//:mi355_gpu"],
     "test_amd_4wave_conv_residual.mojo": ["//:mi355_gpu"],
+    # The wave-specialized conv2d kernels read DMA-to-LDS and the 16x16x32
+    # bf16 MFMA, both gfx950.
+    "test_amd_conv2d_ring.mojo": ["//:mi355_gpu"],
+    "test_amd_conv2d_ring_dispatch.mojo": ["//:mi355_gpu"],
     "test_attention_fp8_tail_stress_amd.mojo": ["//:mi355_gpu"],
     "test_amd_4wave_conv_rt_hw.mojo": ["//:mi355_gpu"],
     "test_amd_4wave_conv3d.mojo": ["//:mi355_gpu"],
     # `mhc_pre` projects on the gfx950-only bf16 16x16x32 MFMA.
     "test_mhc_pre.mojo": ["//:mi355_gpu"],
     "test_conv2d_sm100.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_narrow_out.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_fp32_small_c.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_column.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_patch.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_f96.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_f96_epilogue.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_k1x5.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_k1x5_epilogue.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_f192.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_f192_epilogue.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv2d_sm100_epilogue_pdl_race.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv3d_sm100_epilogue_pdl_race.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -195,7 +286,27 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    "test_conv3d_qslice_sm100_graph_replay.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv3d_sm100_col_umma.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv3d_sm100_tap_umma.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_conv3d_sm100_route.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_conv_transposed_cudnn.mojo": ["//:nvidia_gpu"],
+    "test_conv_dgrad_fp32.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_irfft.mojo": ["//:nvidia_gpu"],
     "test_flash_attention_amd.mojo": ["//:amd_gpu"],
     # Apple M5+ (cc>=5) FA2-prefill: the kernel uses the 16x16 simdgroup MMA
@@ -256,6 +367,11 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # tcgen05, TMA and a 148-CTA persistent grid: B200 only.
+    "test_moe_routed_experts_tp.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_mla_prefill_blockwise_fp8.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -269,11 +385,25 @@ _EXTRA_CONSTRAINTS = {
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # Kimi-K3.1's no-RoPE 512-wide sparse MLA shapes: gfx950 only.
+    "test_mla_k31_sparse_shapes_amd.mojo": select({
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # The folded sparse FP8 Q store exists only on gfx950's sparse arm.
+    "test_mla_decode_sparse_q_fold_amd.mojo": select({
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_mla_prefill_sparse_fp8_amd_determinism.mojo": select({
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_mla_decode_sparse_rows_bf16_amd.mojo": select({
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_mla_decode_lse_amd.mojo": select({
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -302,6 +432,10 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    "test_mla_prefill_sparse_window.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_mla_prefill_sparse_garbage_head_canary.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -326,8 +460,12 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # The merge cases run the backend's own sparse decode: SM10x through the
+    # `.cp` op's kernels, gfx950 through the graph's AMD sparse arm, whose
+    # in-place and gather sub-arms write `lse_out` per S=1 row.
     "test_mla_decode_sparse_cp.mojo": select({
         "//:b200_gpu": [],
+        "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_mla_decode_sparse_qkv_fp8.mojo": select({
@@ -411,6 +549,16 @@ _EXTRA_CONSTRAINTS = {
     "test_mla_index_kpool_cache_layout.mojo": select({
         "//:b200_gpu": [],
         "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # Hy4-flash's own-group selection, on the SM100 scorer it runs on.
+    "test_mla_index_kpool_own_group.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # Hy4-flash's pool-and-store, run on the SM100 FP8 format it targets.
+    "test_mla_index_kpool_pool_store.mojo": select({
+        "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # The fused k-pool append quantizes to FP8 and stores through the paged
@@ -502,12 +650,8 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    "test_rms_norm_rope.mojo": select({
-        "//:apple_gpu": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),  # FIXME: KERN-3390 — Row rms_norm_rope writes all zeros on Metal, at every tier.
-    # Same KERN-3390 Metal gap in the Row-API rope body: every one of the 48
-    # output elements comes back 0.0 on an M3 Pro, reference non-zero.
+    # KERN-3390: the Row-API rope body writes all zeros on Metal: every one of
+    # the 48 output elements comes back 0.0 on an M3 Pro, reference non-zero.
     "test_layer_norm_rope_ragged.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -515,6 +659,11 @@ _EXTRA_CONSTRAINTS = {
     # SM100 FA4 1Q attention-sink double-count regression. SM100-only
     # (exercises the FA4 `fa4_softmax` 1Q warp-specialized path).
     "attention/test_mha_sm100_1q_sink.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # SM100 FA4 cross-stage P (2Q, non-WS) is a B200 kernel.
+    "attention/test_mha_sm100_crossp_last_block.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -647,6 +796,12 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
+    # TODO(KERN-4060): On Apple GPU, a split row draws a different token than
+    # a single block in about half of the runs.
+    "test_topk_coop_parity.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     "test_scatter_set_constant.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -686,24 +841,35 @@ _EXTRA_CONSTRAINTS = {
 }
 
 _EXTRA_DEPS = {
-    "test_mla_index_fp8_cp.mojo": ["//max:kv_cache"],
+    "test_mla_index_fp8_cp.mojo": [
+        "//max:builtin_kernels",
+        "//max:kv_cache",
+    ],
     "test_indexer_k_quantize_store.mojo": ["//max:kv_cache"],
     "test_mla_index_windowed_keep.mojo": ["//max:kv_cache"],
     "attention/test_mha_sm100_depth512_sink.mojo": ["//max:kv_cache"],
     "test_mla_layout_g_mma_smoke.mojo": ["//max:max_mojo"],
     "test_mma_ws_ts.mojo": ["//max:max_mojo"],
-    "test_layer_norm.mojo": ["//max:builtin_kernels"],
     "test_layer_norm_rope_ragged.mojo": ["//max:builtin_kernels"],
     "test_mma_ws_ts_pv_m32.mojo": ["//max:max_mojo"],
     "test_rms_norm_residual_add.mojo": ["//max:builtin_kernels"],
-    "test_rms_norm_rope.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares_qk.mojo": ["//max:builtin_kernels"],
-    "test_rowwise_determinism.mojo": ["//max:builtin_kernels"],
+    "test_rowwise_determinism.mojo": [
+        "//max:builtin_kernels",
+        "//max:builtin_primitives",
+    ],
     "test_rowwise_pdl_race.mojo": ["//max:builtin_kernels"],
+    "test_top_token_logit.mojo": [
+        "//max:builtin_kernels",
+        "//max/kernels/test/common/top_token_test_utils",
+    ],
+    "test_top_token_pieces.mojo": [
+        "//max:builtin_kernels",
+        "//max/kernels/test/common/top_token_test_utils",
+    ],
     "test_topk_gpu.mojo": ["//max:max_mojo"],
     "test_topk_gpu_fi.mojo": ["//max:max_mojo"],
-    "test_topk_softmax_sample_topk_arr.mojo": ["//max:max_mojo"],
     "test_topk_greedy_tiebreak.mojo": ["//max:max_mojo"],
     "test_topk_topp_degenerate_row.mojo": ["//max:max_mojo"],
     "test_toppminp_gpu.mojo": ["//max:max_mojo"],
@@ -717,19 +883,25 @@ _EXTRA_SRCS = {
 }
 
 _GPU_MEMORY = {
+    # 512 experts' TP-width weights, 1.8 GB.
+    "test_moe_routed_experts_tp.mojo": "3",
     # The 8192-row case's wide operand and page pool.
     "test_indexer_k_quantize_store.mojo": "3",
     # The bs22 x 35k-context case needs ~3 GiB beyond the 4 GiB default.
     "attention/test_mha_sm100_1q_sink.mojo": "3",
     "attention/test_mha_sm100_d256_pack_gqa.mojo": "7",
+    "attention/test_mha_sm100_crossp_last_block.mojo": "3",
     "attention/test_mha_sm100_depth512_sink.mojo": "4",
     "attention/test_mha_sm100_qkv_fp8_d256_prefill.mojo": "3",
     "attention/test_mha_sm100_qkv_fp8_d512_prefill.mojo": "3",
     "attention/test_mha_sm100_ws_bm32.mojo": "3",
     "probe_block_scan_metal.mojo": "4",
     "test_amd_4wave_conv3d.mojo": "2",
+    "test_amd_4wave_conv_admission.mojo": "2",
     "test_amd_4wave_conv_miopen.mojo": "2",
     "test_amd_4wave_conv_residual.mojo": "2",
+    "test_amd_conv2d_ring.mojo": "2",
+    "test_amd_conv2d_ring_dispatch.mojo": "2",
     "test_amd_4wave_conv_rt_hw.mojo": "2",
     "test_apple_fa_prefill.mojo": "4",
     "test_apple_fa_softmax_unit.mojo": "4",
@@ -763,12 +935,15 @@ _GPU_MEMORY = {
     "test_mla_decode_sparse_kv_bf16.mojo": "3",
     "test_mla_decode_sparse_kv_fp8_gather.mojo": "4",
     "test_mla_decode_sparse_rows_bf16_amd.mojo": "8",
+    "test_mla_decode_lse_amd.mojo": "8",
+    "test_mla_decode_sparse_cp.mojo": "8",
     "test_mla_decode_split_policy.mojo": "4",
     "test_mla_index_fp8.mojo": "3",
     "test_mla_prefill_blockwise_fp8.mojo": "4",
     "test_mla_prefill_per_token_scale_fp8.mojo": "4",
     "test_mla_prefill_sparse_kv_fp8_gather.mojo": "4",
     "test_mla_prefill_sparse_qkv_fp8.mojo": "3",
+    "test_moe_gather_quantize.mojo": "3",
     "test_rms_norm.mojo": "3",
     "test_rope_split_store.mojo": "3",
     "test_topk_warp_isa_amd.mojo": "4",
@@ -831,7 +1006,9 @@ _FILECHECK_TESTS = [
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "2"),
         },
         main = src,
-        tags = ["gpu"],
+        tags = ["gpu"] + (
+            ["postsubmit"] if src in _PDL_CONTRACT_GUARD_TESTS else []
+        ),
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
             "//max:algorithm",
@@ -854,6 +1031,8 @@ _FILECHECK_TESTS = [
             # MLA decode fold at M > 64: needs //max:kv_cache; declared
             # explicitly below (MI355 + B200).
             "test_mla_decode_fold.mojo",
+            # Plain and slow-peer builds, declared explicitly below.
+            "attention/test_mha_sm100_d512_pair_cta_k_tail.mojo",
             # Host-only heuristic pins; declared explicitly below at
             # size = "small" so they don't hold a large GPU slot.
             "test_mla_decode_partition_policy_amd.mojo",
@@ -877,6 +1056,8 @@ _FILECHECK_TESTS = [
             "_mla_prefill_qkv_fp8_shell.mojo",
             "test_mla_prefill_qkv_fp8_amd.mojo",
             "test_mla_prefill_qkv_fp8_sm100.mojo",
+            # Needs a 72 GiB pool; declared explicitly below.
+            "test_mla_index_kpool_past_int32_rows.mojo",
             # MXFP4 indexer and its selection grader; declared explicitly
             # below.
             "_index_select_grade.mojo",
@@ -1016,6 +1197,48 @@ mojo_test(
     ],
 )
 
+# SM100 depth=512 pair-CTA K ring hand-off on a partial last tile (spec-decode
+# verify shapes, Gemma 4 31B geometry). The `_slow_peer` build delays the peer
+# CTA's load warp before the last tile; before the fix it deadlocked, so the
+# medium size's 300 s timeout keeps a regression from hanging CI. B200-only.
+[
+    mojo_test(
+        name = "attention/test_mha_sm100_d512_pair_cta_k_tail{}.mojo.test".format(suffix),
+        # medium: a 300 s timeout, so a regression fails instead of hanging.
+        size = "medium",
+        srcs = ["attention/test_mha_sm100_d512_pair_cta_k_tail.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        enable_assertions = True,
+        exec_properties = {
+            "test.resources:gpu-memory": "2",
+        },
+        main = "attention/test_mha_sm100_d512_pair_cta_k_tail.mojo",
+        tags = ["gpu"],
+        target_compatible_with = ["//:has_gpu"] + select({
+            "//:b200_gpu": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+        deps = [
+            "//max:internal_utils",
+            "//max:kv_cache",
+            "//max:linalg",
+            "//max:nn",
+            "//max:testdata",
+            "@mojo//:std",
+        ],
+    )
+    for suffix, copts in [
+        ("", []),
+        (
+            "_slow_peer",
+            [
+                "-D",
+                "D512_PEER_LAST_TILE_DELAY_NS=200000",
+            ],
+        ),
+    ]
+]
+
 # SM100 FA4 WS BM=32 `fuse_gqa` for groups 9 and 6 (which do not divide
 # MMA_M=32): poisons shared memory before each launch and checks the fused output
 # against the naive oracle and a zero-filled control. Declared explicitly for the
@@ -1028,6 +1251,36 @@ mojo_test(
     enable_assertions = True,
     exec_properties = {
         "test.resources:gpu-memory": "2",
+    },
+    tags = ["gpu"],
+    target_compatible_with = ["//:has_gpu"] + select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//max:internal_utils",
+        "//max:kv_cache",
+        "//max:linalg",
+        "//max:nn",
+        "//max:testdata",
+        "@mojo//:std",
+    ],
+)
+
+# SM100 FA4 cross-stage P, last KV block, with the MMA warp stalled 20 us before
+# the last PV1 so the softmax warps run ahead of it. Without the O1 wait in
+# `fa4_softmax` this reads P1(n) in place of P1(n-1) or hangs. The plain
+# variant of the same source comes from the glob comprehension. B200-only.
+mojo_test(
+    name = "attention/test_mha_sm100_crossp_last_block_delay.mojo.test",
+    size = "large",
+    srcs = ["attention/test_mha_sm100_crossp_last_block.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "FA4_TEST_DELAY_LAST_PV1_NS=20000",
+    ],
+    exec_properties = {
+        "test.resources:gpu-memory": "3",
     },
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"] + select({
@@ -1452,6 +1705,8 @@ mojo_test(
 # the shipped routing. `_cg2_slice_break1` and
 # `_cg2_slice_break2` hand the follower the leader's V depth slice or key
 # half: their pair cells must fail and the unpaired cell pass.
+# `_sentinel_break` stops bounding a decode row by its first -1: its
+# row-padding cells must fail.
 [
     mojo_test(
         name = "test_mla_decode_sparse_kv_bf16{}.mojo.test".format(suffix),
@@ -1507,6 +1762,12 @@ mojo_test(
                 "MLA_SPARSE_CG2_ROUTE=0",
                 "MLA_CG2_SLICE_BREAK=2",
             ],
+        ),
+        (
+            # Negative control: the decode softmax scores the -1 slots inside
+            # a row's read range, so the row-padding cells must fail.
+            "_sentinel_break",
+            ["MLA_DECODE_SENTINEL_BREAK=1"],
         ),
     ]
 ]
@@ -2864,6 +3125,41 @@ mojo_test(
     ],
 )
 
+# The dense decode LSE test at 8 heads per rank: the narrowest head count the
+# decode writes the LSE plane at, one query row per head.
+[
+    mojo_test(
+        name = "test_mla_decode_lse_amd_h" + heads + ".mojo.test",
+        size = "large",
+        srcs = ["test_mla_decode_lse_amd.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+            "-D",
+            "NUM_HEADS=" + heads,
+        ],
+        enable_assertions = True,
+        exec_properties = {
+            "test.resources:gpu-memory": "8",
+        },
+        main = "test_mla_decode_lse_amd.mojo",
+        tags = ["gpu"],
+        target_compatible_with = ["//:has_gpu"] + select({
+            "//:mi355_gpu": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+        deps = [
+            "//max:algorithm",
+            "//max:internal_utils",
+            "//max:linalg",
+            "//max:nn",
+            "//max:testdata",
+            "@mojo//:std",
+        ],
+    )
+    for heads in [
+        "8",
+    ]
+]
+
 mojo_test(
     name = "test_mla_decode_split_policy_tile128.mojo.test",
     size = "small",
@@ -3178,3 +3474,25 @@ mojo_test(
         ),
     ]
 ]
+
+# The pooled indexer leaf past 2^31 rows, which MAX does not cap
+# (`int32_value_row_ids=False`): a 72 GiB pool, so postsubmit only.
+mojo_test(
+    name = "test_mla_index_kpool_past_int32_rows.mojo.test",
+    size = "large",
+    srcs = ["test_mla_index_kpool_past_int32_rows.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    exec_properties = {"test.resources:gpu-memory": "76"},
+    main = "test_mla_index_kpool_past_int32_rows.mojo",
+    tags = [
+        "gpu",
+        "postsubmit",
+    ],
+    target_compatible_with = ["//:b200_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:kv_cache",
+        "//max:nn",
+        "@mojo//:std",
+    ],
+)

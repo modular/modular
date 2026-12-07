@@ -57,7 +57,7 @@ from max.nn.norm import RMSNorm
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, NamedMapping
 
-from ...deepseekV3_2.layers.sparse_mla import sparse_selection_width
+from ..config import sparse_selection_width
 from ..model_config import ML4_DSPARK_VERIFY_ROWS, pins_verify_split
 from .indexer import MistralLarge4Indexer
 from .ssmax import SSMaxScaling

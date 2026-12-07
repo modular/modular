@@ -52,9 +52,9 @@ comptime ROW = 256
 
 
 def consumer(
-    table: ImmPointer[Int32, ImmutAnyOrigin],
-    payload: ImmPointer[Float32, ImmutAnyOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    table: ImmPointer[Int32, _],
+    payload: ImmPointer[Float32, _],
+    output: MutPointer[Float32, _],
 ):
     """Reads a table and the row it names through immutable pointers."""
     wait_on_dependent_grids()
@@ -65,8 +65,8 @@ def consumer(
 
 
 def canary(
-    table: ImmPointer[Int32, ImmutAnyOrigin],
-    output: MutPointer[Int32, MutUntrackedOrigin],
+    table: ImmPointer[Int32, _],
+    output: MutPointer[Int32, _],
 ):
     """Reads the table through an immutable pointer before the wait."""
     # The store keeps the load above the call: LLVM may sink an unused
@@ -245,7 +245,7 @@ def _kernels(sass: String) -> List[Kernel]:
 
 
 def _reaches_acqbulk(kernel: Kernel, label: String) -> Bool:
-    if case .Some(start) = kernel.labels.get(label):
+    if case .some(start) = kernel.labels.get(label):
         for i in range(start, len(kernel.ops)):
             if kernel.ops[i] == "ACQBULK":
                 return True
@@ -290,7 +290,7 @@ def gate(ptx: String) raises -> String:
     """Returns the one kernel with a wait in `ptx`'s `check` result."""
     var results = List[String]()
     for kernel in _kernels(_sass(ptx)):
-        if case .Some(result) = check(kernel):
+        if case .some(result) = check(kernel):
             print(kernel.name, ":", result or "ok")
             results.append(result)
     assert_equal(len(results), 1, "expected one kernel with a wait")

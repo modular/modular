@@ -1317,7 +1317,7 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
           if (intAttr.getValue().isZero()) {
             if (!hasContextualType)
               os << "AddressSpace";
-            os << ".GENERIC";
+            os << ".generic";
             return;
           }
         }
@@ -1558,8 +1558,10 @@ static void printRef(RefType refType, raw_ostream &os,
 
 static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
                                  raw_ostream &os, ASTTypePrinterContext ctx) {
-  bool isClosureSignature = ctx.isClosureSignature;
-  ctx.isClosureSignature = false;
+  std::optional<ArgConvention> conventionForThisSignature =
+      ctx.closureConvention;
+  StringRef resultSeparator = conventionForThisSignature ? " -> " : " thin -> ";
+  ctx.closureConvention.reset();
   if (type.isAsync())
     os << "__async ";
   os << "def";
@@ -1680,7 +1682,11 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
     }
   }
 
-  os << (isClosureSignature ? " -> " : " thin -> ");
+  if (conventionForThisSignature &&
+      *conventionForThisSignature != ArgConvention::Mut)
+    os << ' ' << getUserSyntax(*conventionForThisSignature);
+
+  os << resultSeparator;
   Type resultType = fnType.getUserResultType();
 
   if (fnType.isRefResult()) {
@@ -1694,6 +1700,39 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
   else
     ASTType(resultType).print(os, ctx);
   printGeneratorBodyConstraints(os, type.getParamListAttrs(), evaluator, ctx);
+  auto originMetadata = cast<FnOriginMetadataAttr>(fnType.getMetadata());
+  if (!originMetadata.getAccessSets().empty()) {
+    os << " __accesses(";
+    bool first = true;
+    for (OriginAccessSetAttr accessSet : originMetadata.getAccessSets()) {
+      if (accessSet.getAccesses().empty()) {
+        if (!first)
+          os << ", ";
+        first = false;
+        os << "none ";
+        ASTType::printOriginParam(os, accessSet.getRoot(), ctx.shared,
+                                  /*elideOriginOf=*/true);
+        continue;
+      }
+      for (TypedAttr access : accessSet.getAccesses()) {
+        if (!first)
+          os << ", ";
+        first = false;
+        bool isMutable =
+            cast<OriginType>(access.getType()).isMutableKnown(true);
+        os << (isMutable ? "mut " : "imm ");
+        ASTType::printOriginParam(os, OriginMutCastAttr::strip(access),
+                                  ctx.shared, /*elideOriginOf=*/true);
+      }
+    }
+    os << ')';
+  } else if (originMetadata.getNestedOriginAccess() ==
+             NestedOriginAccess::ReadOnly) {
+    os << " __accesses(\"__unsafe_nested_origins_read_only\")";
+  } else if (originMetadata.getNestedOriginAccess() ==
+             NestedOriginAccess::ReadNone) {
+    os << " __accesses(\"__unsafe_nested_origins_read_none\")";
+  }
 }
 
 static bool tryPrintParamClosureSourceName(ASTTypePrinterContext ctx,
@@ -1710,7 +1749,7 @@ static bool tryPrintParamClosureSourceName(ASTTypePrinterContext ctx,
         ctx.shared->getClosureFnSigWithoutSelf(closureTrait);
 
     // Not a thin function.
-    ctx.isClosureSignature = true;
+    ctx.closureConvention = ctx.shared->getClosureTraitConvention(closureTrait);
     printFnGeneratorType(sig, os, ctx);
     return true;
   }
@@ -1724,7 +1763,7 @@ static bool tryPrintParamClosureSourceName(ASTTypePrinterContext ctx,
     // We have a deterministic naming scheme for closures.
     FnTypeGeneratorType sig = ctx.shared->getClosureFnSigWithoutSelf(trait);
     // Not a thin function.
-    ctx.isClosureSignature = true;
+    ctx.closureConvention = ctx.shared->getClosureTraitConvention(trait);
     printFnGeneratorType(sig, os, ctx);
     return true;
   }

@@ -36,10 +36,10 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.pipelines.architectures.gemma4.vision_model.pooling import (
     avg_pool_by_positions,
-    compute_pool_gather_index,
 )
 from max.pipelines.architectures.gemma4_modulev3.vision_model.pooling import (
     Gemma4VisionPooler,
+    compute_pool_gather_index,
 )
 from max.tensor import default_dtype
 

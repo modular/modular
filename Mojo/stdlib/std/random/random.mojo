@@ -296,10 +296,10 @@ def rand[
 
     comptime if dtype.is_signed():
         var min_ = std.math.max(
-            Scalar[dtype].MIN.cast[.int64](), min.cast[.int64]()
+            Scalar[dtype].min.cast[.int64](), min.cast[.int64]()
         )
         var max_ = std.math.min(
-            max.cast[.int64](), Scalar[dtype].MAX.cast[.int64]()
+            max.cast[.int64](), Scalar[dtype].max.cast[.int64]()
         )
         for i in range(size):
             ptr.unsafe_offset(i)[] = random_si64(min_, max_).cast[dtype]()
@@ -308,7 +308,7 @@ def rand[
     comptime if dtype == .bool or dtype.is_unsigned():
         var min_ = std.math.max(min.cast[.uint64](), 0)
         var max_ = std.math.min(
-            max.cast[.uint64](), Scalar[dtype].MAX.cast[.uint64]()
+            max.cast[.uint64](), Scalar[dtype].max.cast[.uint64]()
         )
         for i in range(size):
             ptr.unsafe_offset(i)[] = random_ui64(min_, max_).cast[dtype]()

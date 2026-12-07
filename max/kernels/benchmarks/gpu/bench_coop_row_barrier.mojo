@@ -49,7 +49,7 @@ def coop_combine_kernel[
         group_size * COOP_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     var acc = SIMD[.float32, 8](Float32(rank))

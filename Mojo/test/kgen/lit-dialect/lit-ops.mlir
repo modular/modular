@@ -193,35 +193,24 @@ lit.fn @ref_upcast_nested_to_root_subtree<life: origin<true>>(
     : !lit.ref<index, mut #lit.origin.subtree<#kgen.param.decl.ref<"life"> : !lit.origin<true>>>
 }
 
-lit.fn @ref_pointer<life: origin<true>, ilife: origin<false>>
+lit.fn @ref_pointer<life: origin<true>>
      (%ref1: !lit.ref<@MyStruct, mut life>) {
   // CHECK: %0 = lit.ref.to_pointer %ref1 : <!lit.struct<@MyStruct>, mut life>
   %ptr = lit.ref.to_pointer %ref1: <!lit.struct<@MyStruct>, mut life>
-  // CHECK: %1 = lit.ref.from_pointer %0 "reference value" : <!lit.struct<@MyStruct>, imm ilife>
-  %ref2 = lit.ref.from_pointer %ptr "reference value" : !lit.ref<!lit.struct<@MyStruct>, imm ilife>
+  // CHECK: %1 = lit.ref.from_pointer %0 "reference value" : !lit.ref<!lit.struct<@MyStruct>, mut pointee>
+  %ref2 = lit.ref.from_pointer %ptr "reference value" : !lit.ref<!lit.struct<@MyStruct>, mut pointee>
 
-  // CHECK: %2 = lit.ref.to_pointer %1 : <!lit.struct<@MyStruct>, imm ilife>
-  %ptr2 = lit.ref.to_pointer %ref2: !lit.ref<!lit.struct<@MyStruct>, imm ilife>
-  lit.end_fn
-}
-
-lit.fn @ref_kgen_ptr<life: origin<true>, ilife: origin<false>>
-     (%ref1: !lit.ref<@MyStruct, mut life>) {
-  // CHECK: %0 = lit.ref.to_kgen_ptr %ref1 : <!lit.struct<@MyStruct>, mut life> -> <struct<(i64)>>
-  %ptr = lit.ref.to_kgen_ptr %ref1 : !lit.ref<!lit.struct<@MyStruct>, mut life>
-                                   -> !kgen.pointer<!kgen.struct<(i64)>>
-  // CHECK: %1 = lit.ref.from_kgen_ptr %0 : <struct<(i64)>> -> <!lit.struct<@MyStruct>, imm ilife>
-  %ref2 = lit.ref.from_kgen_ptr %ptr : !kgen.pointer<!kgen.struct<(i64)>>
-                                     -> !lit.ref<!lit.struct<@MyStruct>, imm ilife>
+  // CHECK: %2 = lit.ref.to_pointer %1 : <!lit.struct<@MyStruct>, mut pointee>
+  %ptr2 = lit.ref.to_pointer %ref2: !lit.ref<!lit.struct<@MyStruct>, mut pointee>
   lit.end_fn
 }
 
 // CHECK-LABEL: @ref_pack_from_pointer_pack
 kgen.generator @ref_pack_from_pointer_pack(
-    %pack: !kgen.struct<(pointer<index, 4>, pointer<f32, 4>) isParamPack>) {
-  // CHECK: %0 = lit.ref.pack.from_pointer_pack %arg0 : <(pointer<index, 4>, pointer<f32, 4>) isParamPack> -> <:param_list<type> [index, f32], imm #lit.any.origin, 4>
+    %pack: !kgen.struct<(pointer<index, 4>, pointer<f32, 4>)>) {
+  // CHECK: %0 = lit.ref.pack.from_pointer_pack %arg0 : <(pointer<index, 4>, pointer<f32, 4>)> -> <:param_list<type> [index, f32], imm #lit.any.origin, 4>
   %0 = lit.ref.pack.from_pointer_pack %pack
-    : !kgen.struct<(pointer<index, 4>, pointer<f32, 4>) isParamPack>
+    : !kgen.struct<(pointer<index, 4>, pointer<f32, 4>)>
    -> !lit.ref.pack<:param_list<!kgen.type> [index, f32], imm #lit.any.origin, 4>
   hlcf.return
 }

@@ -294,16 +294,6 @@ lit.fn @ref_immut<life: origin<false>>(%ref1: !lit.ref<index, imm life>) ->  !li
 
 // -----
 
-lit.fn @ref_to_kgen_ptr_address_space_mismatch<life: origin<false>>(
-    %ref1: !lit.ref<index, imm life, 1>) {
-  // expected-error @below {{address space mismatch: ref has address space 1 : index but result has 0 : index}}
-  %ptr = lit.ref.to_kgen_ptr %ref1 : !lit.ref<index, imm life, 1>
-                                   -> !kgen.pointer<index>
-  lit.end_fn
-}
-
-// -----
-
 lit.fn @ref_from_kgen_ptr_address_space_mismatch<life: origin<false>>(
     %ptr: !kgen.pointer<index, 2>) {
   // expected-error @below {{address space mismatch: pointer has address space 2 : index but result has 0 : index}}
@@ -359,9 +349,14 @@ lit.fn @ref_upcast_sibling_subtrees<life: origin<true>>(
 // -----
 
 lit.struct.decl @NotAnEnum {
-  // expected-error @below {{'lit.enum.case' op expected to be in the body of an enum}}
+  // expected-error @below {{'lit.enum.case' op expected to be in the body of an enum or union}}
   lit.enum.case a : []
 }
+
+// -----
+
+// expected-error @below {{'lit.struct.decl' op expected at most one of 'isEnum' and 'isUnion'}}
+lit.struct.decl @EnumAndUnion {} <isEnum, isUnion>
 
 // -----
 

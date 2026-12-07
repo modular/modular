@@ -118,7 +118,7 @@ def test_unsafe_cast() raises:
 
     # Reinterpret the float32 storage as uint32. No element conversion happens.
     var as_u32 = DefaultEngine[element_width=1].unsafe_cast[
-        DType.uint32, origin_of(storage), AddressSpace.GENERIC
+        DType.uint32, origin_of(storage), AddressSpace.generic
     ](storage)
 
     # An independent pointer bitcast lands at the same address (distance 0)

@@ -30,10 +30,14 @@ struct ReuseKey {
   mlir::TypedValue<mlir::IndexType> size;
   Attribute device;
   uint64_t alignment;
+  // A buffer returns to the free list of the stream it was allocated on. Two
+  // streams of one device never share a buffer, or the base stream could hand
+  // out memory that a side stream still reads.
+  Value deviceContext;
 
   bool operator==(const ReuseKey &other) const {
     return size == other.size && device == other.device &&
-           alignment == other.alignment;
+           alignment == other.alignment && deviceContext == other.deviceContext;
   }
 };
 
@@ -46,9 +50,11 @@ struct DenseMapInfo<M::MGP::ReuseKey> {
   using KeyTy = M::MGP::ReuseKey;
 
   static unsigned getHashValue(const KeyTy &k) {
-    return hash_combine(DenseMapInfo<mlir::Value>::getHashValue(k.size),
-                        DenseMapInfo<Attribute>::getHashValue(k.device),
-                        DenseMapInfo<uint64_t>::getHashValue(k.alignment));
+    return hash_combine(
+        DenseMapInfo<mlir::Value>::getHashValue(k.size),
+        DenseMapInfo<Attribute>::getHashValue(k.device),
+        DenseMapInfo<uint64_t>::getHashValue(k.alignment),
+        DenseMapInfo<mlir::Value>::getHashValue(k.deviceContext));
   }
 
   static bool isEqual(const KeyTy &a, const KeyTy &b) { return a == b; }
@@ -109,7 +115,7 @@ public:
 
       for (auto allocOp : block->getOps<MGP::BufferAllocOp>()) {
         ReuseKey key = {allocOp.getRuntimeSize(), allocOp.getDevice(),
-                        allocOp.getRawAlign()};
+                        allocOp.getRawAlign(), allocOp.getDeviceContext()};
         allocGroups[key].push_back(allocOp);
       }
 

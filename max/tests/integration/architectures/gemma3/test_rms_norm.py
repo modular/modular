@@ -17,7 +17,7 @@ from max.driver import Accelerator
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph, Shape, TensorType
-from max.pipelines.architectures.gemma3.layers.rms_norm import (
+from max.pipelines.architectures.gemma_common.layers.rms_norm import (
     Gemma3RMSNorm as MaxRMSNorm,
 )
 from torch.utils.dlpack import from_dlpack

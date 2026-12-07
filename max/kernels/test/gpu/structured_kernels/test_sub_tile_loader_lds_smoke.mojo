@@ -79,15 +79,15 @@ def kernel_case_a[
 ):
     # SMEM destination: (BN, DEPTH) row-major.
     comptime dst_layout = row_major[BN, DEPTH]()
-    var dst_smem = tt_stack_allocation[.bfloat16, address_space=.SHARED](
+    var dst_smem = tt_stack_allocation[.bfloat16, address_space=.shared](
         dst_layout
     )
 
     # Build src TileTensor matching shape expected by SubTileLoaderLDS.
     # Case A strides: row-major (DEPTH, 1).
     comptime src_layout_a = MixedLayout[
-        Coord[ComptimeInt[BN], ComptimeInt[DEPTH]].element_types,
-        Coord[ComptimeInt[DEPTH], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[BN], ComptimeInt[DEPTH]].Ts,
+        Coord[ComptimeInt[DEPTH], ComptimeInt[1]].Ts,
     ]
     var src = TileTensor[.bfloat16, src_layout_a, src_origin](
         src_ptr, src_layout_a()
@@ -116,15 +116,15 @@ def kernel_case_b[
 ):
     # SMEM destination: (BN, DEPTH) row-major, same as Case A.
     comptime dst_layout = row_major[BN, DEPTH]()
-    var dst_smem = tt_stack_allocation[.bfloat16, address_space=.SHARED](
+    var dst_smem = tt_stack_allocation[.bfloat16, address_space=.shared](
         dst_layout
     )
 
     # Case B strides: (CACHE_DEPTH_B, 1) — strided row, reading a narrower
     # slice. src_ptr points to cache_base + head_dim_offset (512).
     comptime src_layout_b = MixedLayout[
-        Coord[ComptimeInt[BN], ComptimeInt[DEPTH]].element_types,
-        Coord[ComptimeInt[CACHE_DEPTH_B], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[BN], ComptimeInt[DEPTH]].Ts,
+        Coord[ComptimeInt[CACHE_DEPTH_B], ComptimeInt[1]].Ts,
     ]
     var src = TileTensor[.bfloat16, src_layout_b, src_origin](
         src_ptr, src_layout_b()

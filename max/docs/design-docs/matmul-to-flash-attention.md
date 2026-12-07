@@ -46,10 +46,10 @@ from layout import TileTensor, row_major, stack_allocation
 
 comptime tile_size = 32
 var a_smem_tile = stack_allocation[
-    DType.bfloat16, address_space=.SHARED
+    DType.bfloat16, address_space=.shared
 ](row_major[tile_size, tile_size]())
 var b_smem_tile = stack_allocation[
-    DType.bfloat16, address_space=.SHARED
+    DType.bfloat16, address_space=.shared
 ](row_major[tile_size, tile_size]())
 ```
 
@@ -125,18 +125,18 @@ no generic `TileTensorIter` replacement for the legacy circular iterator.
 from layout import TileTensor, row_major, stack_allocation
 
 # NUM_STAGES and TILE_SIZE are compile-time kernel configuration values.
-var a_ring = stack_allocation[DType.bfloat16, address_space=.SHARED](
+var a_ring = stack_allocation[DType.bfloat16, address_space=.shared](
     row_major[NUM_STAGES, TILE_SIZE, TILE_SIZE]()
 )
-var b_ring = stack_allocation[DType.bfloat16, address_space=.SHARED](
+var b_ring = stack_allocation[DType.bfloat16, address_space=.shared](
     row_major[NUM_STAGES, TILE_SIZE, TILE_SIZE]()
 )
 var stage = 0
-var a_stage = TileTensor[address_space=.SHARED](
+var a_stage = TileTensor[address_space=.shared](
     a_ring.unsafe_ptr() + stage * TILE_SIZE * TILE_SIZE,
     row_major[TILE_SIZE, TILE_SIZE](),
 )
-var b_stage = TileTensor[address_space=.SHARED](
+var b_stage = TileTensor[address_space=.shared](
     b_ring.unsafe_ptr() + stage * TILE_SIZE * TILE_SIZE,
     row_major[TILE_SIZE, TILE_SIZE](),
 )

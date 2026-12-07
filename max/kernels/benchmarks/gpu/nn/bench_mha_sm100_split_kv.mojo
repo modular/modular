@@ -87,8 +87,8 @@ def run[
         params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var num_keys = seq_len + cache_len
@@ -168,6 +168,7 @@ def run[
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_fn(
         mut b: Bencher,
     ) raises {

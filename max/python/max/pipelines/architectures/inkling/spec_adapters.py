@@ -10,40 +10,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Inkling's call, and the chained MTP depths its checkpoint ships.
+"""Inkling's call on ModuleV3, and the chained MTP depths its checkpoint ships.
 
-Inkling's own batch processor encodes each batch's new images, as when
-Inkling serves alone. The embeddings ride past the canonical tail; positions
-come from the merged batch's row offsets and cache lengths. The depths embed
+The conv state is a ring of inputs indexed by position, sized for the
+speculative width, so a verify that writes past the accepted prefix needs no
+rollback: the next chunk overwrites the rejected positions. The depths embed
 and project through the target's embedding and head, and each depth runs one
-full decoder block.
+full decoder block. Both the verify and the proposer run on ``Tensor`` values.
 """
 
 from __future__ import annotations
 
-from collections import OrderedDict
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from max import tree
-from max.driver import Buffer
-from max.graph import (
-    BufferType,
-    DeviceRef,
-    Dim,
-    DimLike,
-    TensorType,
-    TensorValue,
-    Value,
-    ops,
+from max import functional as F
+from max.graph import DeviceRef, DimLike
+from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.kv_cache import RecurrentStateInputsPerDevice
+from max.nn.outputs import ReturnHiddenStates
+from max.pipelines.speculative._tensor_compat import (
+    as_graph_values,
+    as_tensors,
 )
-from max.nn.kv_cache import PagedCacheValues
-from max.nn.legacy.transformer.distributed_transformer import (
-    distributed_logits_postprocess,
-)
-from max.nn.legacy.transformer.transformer import logits_postprocess
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.lib.interfaces.batch_processor import vision_merge_inputs
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.driver import (
     CarryDimNames,
@@ -53,70 +41,74 @@ from max.pipelines.speculative.driver import (
     Proposed,
     ReuseSpec,
     SequentialBatch,
+    TensorAdapter,
 )
-from max.pipelines.speculative.ragged_token_merger import _shape_to_scalar
+from max.pipelines.speculative.ragged_token_merger import shape_to_scalar
 from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
 from max.pipelines.speculative.spec_target import Verified
+from max.tensor import Tensor
+from max.tensor.sharding import DeviceMapping, DeviceMesh
 
-from .inkling import token_positions
-from .model_config import InklingConfig
+from .arch_config import (
+    GLOBAL_ATTENTION,
+    LOCAL_ATTENTION,
+    STATE_CACHE_KEY,
+)
+from .inkling import Inkling, _token_positions
+from .modules import InklingDecoder
+from .mtp import InklingMultiTokenPredictor
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.config import SpeculativeConfig
     from max.pipelines.speculative.driver import SequentialProposer
     from max.pipelines.speculative.spec_adapters import VerifyFn
 
-PRIMARY_KV = "full_attention"
+__all__ = ["ADAPTER", "InklingMTPProposer"]
 
-_STATE_KV = "conv_state"
-
-
-IMAGE_EMBEDDINGS = "image_embeddings"
-IMAGE_INDICES = "image_indices"
-"""Keys the inputs Inkling's batch processor prepares ride under in a driver
-batch's ``extra``."""
+PRIMARY_KV = GLOBAL_ATTENTION
 
 _DRAFT = "draft_"
 """Prefixes the draft's leaves beside its primary one in ``passthrough_kv``."""
 
+_Batch = SequentialBatch[Tensor, Tensor, Tensor]
 
-def trailing_input_types(
-    target_config: InklingConfig,
-) -> list[TensorType | BufferType]:
-    """Returns the leaves of the named image-merge inputs."""
-    return tree.leaves(trailing_input_tree(target_config))
+_shape_to_scalar = F.functional(shape_to_scalar)
 
 
-def trailing_input_tree(
-    target_config: InklingConfig,
-) -> OrderedDict[str, object]:
-    """Names image embeddings with the same kind as the base decoder."""
-    return OrderedDict(
-        vision=vision_merge_inputs(
-            target_config.devices[:1],
-            target_config.dtype,
-            target_config.text_config.hidden_size,
-            rows_dim="total_image_tokens",
-        )
+def _replicate(t: Tensor, mesh: DeviceMesh) -> Tensor:
+    """Replicates a device-zero input across the mesh, as the target does."""
+    if mesh.num_devices > 1:
+        return F.distributed_broadcast(t, mesh)
+    return t.to(mesh)
+
+
+def _conv_state(batch: _Batch) -> list[RecurrentStateInputsPerDevice[Any, Any]]:
+    """Returns the per-device conv-state leaves the batch carries."""
+    state: list[RecurrentStateInputsPerDevice[Any, Any]] = []
+    for device in batch.passthrough_kv[STATE_CACHE_KEY]:
+        assert isinstance(device, RecurrentStateInputsPerDevice)
+        state.append(device)
+    return state
+
+
+def _merged_positions(batch: _Batch) -> Tensor:
+    """Returns the device-zero positions of the verify window's rows."""
+    return _token_positions(
+        batch.merged_offsets,
+        batch.kv_collections[0].cache_lengths,
+        batch.merged_tokens.shape[0],
     )
 
 
-def extra(target_config: Any, trailing: Sequence[Value[Any]]) -> dict[str, Any]:
-    """Names the inputs :func:`trailing_input_types` declares."""
-    del target_config
-    embeddings, indices = (value.tensor for value in trailing[:2])
-    return {
-        IMAGE_EMBEDDINGS: embeddings,
-        IMAGE_INDICES: indices,
-    }
-
-
-def batch_trailing_buffers(target_inputs: Any) -> list[Buffer]:
-    """Returns the :func:`trailing_input_types` inputs Inkling prepared."""
-    return [
-        target_inputs.image_embeddings,
-        target_inputs.image_indices,
-    ]
+def _accepted_positions(batch: _Batch) -> Tensor:
+    """Returns each request's position at its last accepted token."""
+    assert batch.num_accepted is not None
+    last = F.rebind(batch.merged_offsets[1:] - 1, ["batch_size"])
+    drafts = _shape_to_scalar(
+        batch.num_draft_tokens, DeviceRef.from_device(last.device), last.dtype
+    )
+    accepted = last - drafts + batch.num_accepted.cast(last.dtype)
+    return F.gather(_merged_positions(batch), accepted, axis=0)
 
 
 def verify(
@@ -125,22 +117,62 @@ def verify(
     hidden_states: ReturnHiddenStates,
     draft_config: Any,
 ) -> VerifyFn:
-    """Returns the verify of an Inkling model, on every device it spans.
+    """Returns the verify of a ModuleV3 Inkling model.
 
     Raises:
         ValueError: If the target wasn't built to return its last
             normalized layer, which the MTP depths read.
     """
-    del draft_config
+    del target_config, draft_config
     if hidden_states != ReturnHiddenStates.ALL_NORMALIZED:
         raise ValueError(
             "An Inkling target verifies only for drafts that read its last"
             f" normalized layer. Got {hidden_states.value}."
         )
-    # A layer subgraph takes its weights by a prefix from the module's root,
-    # and the fused graph nests the module under ``target.``.
-    target.use_subgraphs = False
-    return _Verify(target, target_config)
+    assert isinstance(target, InklingDecoder)
+    return _Verify(target.model)
+
+
+class _Verify:
+    """Inkling's verify pass over the merged batch."""
+
+    def __init__(self, model: Inkling) -> None:
+        self.model = model
+
+    def __call__(self, batch: SequentialBatch | BlockBatch) -> Verified[Any]:
+        """Verifies the batch's drafts against the target."""
+        assert isinstance(batch, SequentialBatch)
+        verified: Verified[Any] = as_graph_values(
+            self._verify(as_tensors(batch))
+        )
+        return verified
+
+    def _verify(self, batch: _Batch) -> Verified[list[Tensor], Tensor]:
+        model = self.model
+        mesh = model.norm.weight.mesh
+        replicated = DeviceMapping.replicated(mesh)
+        offsets = Tensor.from_shard_values(
+            batch.merged_offsets_per_dev, replicated
+        )
+        h = model.hidden_states(
+            _replicate(batch.merged_tokens, mesh),
+            offsets,
+            Tensor.from_shard_values(batch.vision_embeddings, replicated),
+            Tensor.from_shard_values(batch.vision_scatter_indices, replicated),
+            {
+                PRIMARY_KV: PagedCacheValues.from_upstream(
+                    batch.kv_collections, replicated
+                ),
+                LOCAL_ATTENTION: PagedCacheValues.from_upstream(
+                    batch.passthrough_kv[LOCAL_ATTENTION], replicated
+                ),
+            },
+            _conv_state(batch),
+        )
+        # The verify reads only the logits over its window, so it skips the
+        # last-token projection.
+        logits, _ = model.variable_logits(h, offsets, batch.return_n_logits)
+        return Verified(logits=logits, hidden=list(model.norm(h).local_shards))
 
 
 def sequential_proposer(
@@ -148,228 +180,107 @@ def sequential_proposer(
     draft: Any,
     draft_config: Any,
     speculative: SpeculativeConfig,
-) -> SequentialProposer[list[TensorValue]]:
+) -> SequentialProposer[Any, Any, Any, Any]:
     """Returns the proposer of the MTP depths, on the verify's target."""
     del draft_config, speculative
     assert isinstance(verify, _Verify)
-    return _MTPProposer(draft, verify)
+    assert isinstance(draft, InklingMultiTokenPredictor)
+    return InklingMTPProposer(draft, verify.model)
 
 
-def _last_accepted_idx(
-    merged_offsets: TensorValue,
-    num_accepted: TensorValue,
-    num_draft_tokens: Dim,
-    device: DeviceRef,
-) -> TensorValue:
-    last_idx = merged_offsets[1:] - 1
-    k = _shape_to_scalar(num_draft_tokens, device)
-    return (
-        ops.rebind(last_idx, ["batch_size"])
-        - k.broadcast_to(["batch_size"])
-        + num_accepted.cast(last_idx.dtype)
-    )
-
-
-class _Verify:
-    """Inkling's verify pass, and the merged position ramp both phases read."""
-
-    def __init__(self, target: Any, config: Any) -> None:
-        self.target = target
-        self.config = config
-        self._merged_positions: TensorValue | None = None
-
-    def merged_positions(self, batch: SequentialBatch) -> TensorValue:
-        """The position ramp extended across each request's draft tokens.
-
-        Both the target and the draft place their rows against this same ramp,
-        and it is built from inputs the batch already carries, so either phase
-        can be the one that asks for it first.
-        """
-        if self._merged_positions is None:
-            self._merged_positions = token_positions(
-                batch.merged_offsets,
-                batch.kv_collections[0].cache_lengths,
-                batch.merged_tokens.shape[0],
-            )
-        return self._merged_positions
-
-    def __call__(
-        self, batch: SequentialBatch | BlockBatch
-    ) -> Verified[list[TensorValue]]:
-        assert isinstance(batch, SequentialBatch)
-        # The decoder layers index the target's caches by flavor, and read
-        # the conv state's leaves per device.
-        outputs = self.target(
-            batch.merged_tokens,
-            batch.merged_offsets,
-            self.merged_positions(batch),
-            batch.return_n_logits,
-            batch.extra[IMAGE_EMBEDDINGS],
-            batch.extra[IMAGE_INDICES],
-            batch.signal_buffers,
-            {PRIMARY_KV: batch.kv_collections, **batch.passthrough_kv},
-            batch.passthrough_kv[_STATE_KV],
-        )
-        return Verified(
-            logits=outputs.logits["logits"],
-            hidden=list(
-                outputs.hidden_states[ReturnHiddenStates.ALL_NORMALIZED.value]
-            ),
-        )
-
-
-class _MTPProposer:
+class InklingMTPProposer(TensorAdapter):
     """The chained MTP depths: one full decoder block per speculative step."""
 
     reuse: ReuseSpec | None = None
     decode_swaps: tuple[DecodeKVSwap, ...] = ()
-    # TODO(thomas.borstad): give the draft its own dispatch metadata instead
-    # of replaying the verify metadata over zeroed cache lengths; that
-    # changes the graph's input signature.
     draft_cache = DraftCache.PER_DEPTH
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames(prefix="mtp_step")
-    # forward_depth returns one tensor per rank, never allgathered.
+    # A depth returns each device's hidden states, never allgathered.
     step_hidden_mode = ReturnHiddenStates.ALL
     uses_thinking_phase = True
     supports_zero_draft_rows = False
 
-    def __init__(self, draft: Any, verify: _Verify) -> None:
+    def __init__(
+        self, draft: InklingMultiTokenPredictor, model: Inkling
+    ) -> None:
         self.draft = draft
-        self.verify = verify
-        target = verify.target
-        draft.embed = target.embed
-        draft.backbone_embed_norm_shards = target.embed_norm_shards
-        self.hidden_dim: DimLike = verify.config.text_config.hidden_size
+        self.model = model
+        mesh = model.norm.weight.mesh
+        self.mesh = mesh
+        self.hidden_dim: DimLike = model.text_config.hidden_size
         flavors = list(draft.kv_params.children)
-        # The unified model drives the draft's leaf of the target's primary
-        # flavor, or its first when the depths have none of that flavor.
+        # The driver drives the depths' leaf of the target's primary flavor,
+        # or their first when the depths have none of that flavor.
         self._primary = PRIMARY_KV if PRIMARY_KV in flavors else flavors[0]
         self.passthrough_decode_swaps: tuple[str, ...] = tuple(
             f"{_DRAFT}{flavor}" for flavor in flavors if flavor != self._primary
         )
-        self._decode_base: TensorValue | None = None
 
-    def _kv_by_flavor(
-        self, batch: SequentialBatch
-    ) -> dict[str, list[PagedCacheValues]]:
-        return {
+    def prefill(
+        self, batch: _Batch, tokens: Tensor, target_hidden: list[Tensor]
+    ) -> Proposed[Tensor]:
+        """Drafts the first token from the verified window."""
+        offsets = self._replicated(batch.query_offsets_per_dev)
+        h = self.draft.forward_depth(
+            0,
+            self.model.embed_tokens(_replicate(tokens, self.mesh)),
+            self._replicated(target_hidden),
+            self._kv_by_flavor(batch),
+            offsets,
+            _replicate(_merged_positions(batch), self.mesh),
+        )
+        # Every row's hidden state, and the logits of each request's last
+        # ``return_n_logits`` rows, which the driver gathers at the accepted
+        # position.
+        logits, _ = self.model.variable_logits(
+            h, offsets, batch.return_n_logits
+        )
+        return Proposed(logits=logits, hidden=list(h.local_shards))
+
+    def step(
+        self, batch: _Batch, draft_input: DraftStepInput[Tensor], index: int
+    ) -> Proposed[Tensor]:
+        """Drafts the next token from the previous step's."""
+        rows = f"{self.carry_dim_names.prefix}{index}_batch"
+        positions = _accepted_positions(batch)
+        offsets = self._replicated(batch.query_offsets_per_dev)
+        h = self.draft.forward_depth(
+            index,
+            self.model.embed_tokens(_replicate(draft_input.tokens, self.mesh)),
+            self._replicated(draft_input.hidden),
+            self._kv_by_flavor(batch),
+            offsets,
+            F.rebind(_replicate(positions + index, self.mesh), [rows]),
+        )
+        logits = self.model.project_logits(F.gather(h, offsets[1:] - 1, axis=0))
+        return Proposed(logits=logits, hidden=list(h.local_shards))
+
+    def _replicated(self, values: list[Tensor]) -> Tensor:
+        """Joins one single-device value per device into a replicated one."""
+        return Tensor.from_shard_values(
+            values, DeviceMapping.replicated(self.mesh)
+        )
+
+    def _kv_by_flavor(self, batch: _Batch) -> dict[str, PagedCacheValues]:
+        """Returns the depths' attention leaves by flavor."""
+        leaves = {
             self._primary: batch.draft_kv_collections,
             **{
-                name.removeprefix(_DRAFT): leaves
-                for name, leaves in batch.passthrough_kv.items()
+                name.removeprefix(_DRAFT): value
+                for name, value in batch.passthrough_kv.items()
                 if name.startswith(_DRAFT)
             },
         }
-
-    def _decode_positions(
-        self, batch: SequentialBatch, index: int
-    ) -> TensorValue:
-        """Where step ``index`` sits: the accepted token, plus one per step."""
-        if self._decode_base is None:
-            assert batch.num_accepted is not None
-            self._decode_base = ops.gather(
-                self.verify.merged_positions(batch),
-                _last_accepted_idx(
-                    batch.merged_offsets,
-                    batch.num_accepted,
-                    batch.num_draft_tokens,
-                    batch.device0,
-                ),
-                axis=0,
-            )
-        return self._decode_base + index
-
-    def _depth_logits(
-        self,
-        batch: SequentialBatch,
-        hidden: list[TensorValue],
-        *,
-        variable: bool,
-    ) -> TensorValue:
-        """LM-head over a depth's hidden states, through the target's head."""
-        target = self.verify.target
-        return_logits = (
-            ReturnLogits.VARIABLE if variable else ReturnLogits.LAST_TOKEN
-        )
-        logits_scaling = (
-            self.verify.config.text_config.logits_mup_width_multiplier
-        )
-        if batch.n_devs > 1:
-            outputs = distributed_logits_postprocess(
-                hidden,
-                batch.query_offsets_per_dev,
-                batch.return_n_logits,
-                lm_head=target._distributed_lm_head,
-                signal_buffers=batch.signal_buffers,
-                return_logits=return_logits,
-                device=batch.device0,
-                norm_shards=target.norm_shards,
-                logits_scaling=logits_scaling,
-            )
-        else:
-            outputs = logits_postprocess(
-                hidden[0],
-                batch.query_offsets_per_dev[0],
-                batch.return_n_logits,
-                target.norm,
-                target._lm_head,
-                return_logits,
-                logits_scaling=logits_scaling,
-            )
-        return outputs.logits["logits" if variable else "next_token_logits"]
-
-    def prefill(
-        self,
-        batch: SequentialBatch,
-        tokens: TensorValue,
-        target_hidden: list[TensorValue],
-    ) -> Proposed:
-        hidden = self.draft.forward_depth(
-            0,
-            self.draft.embed_tokens(tokens, batch.signal_buffers),
-            target_hidden,
-            self._kv_by_flavor(batch),
-            batch.query_offsets_per_dev,
-            self.verify.merged_positions(batch),
-            batch.signal_buffers,
-        )
-        return Proposed(
-            logits=self._depth_logits(batch, hidden, variable=True),
-            hidden=hidden,
-        )
-
-    def step(
-        self, batch: SequentialBatch, draft_input: DraftStepInput, index: int
-    ) -> Proposed:
-        step_dim = f"{self.carry_dim_names.prefix}{index}_batch"
-        embeds = [
-            embed.rebind([step_dim, self.hidden_dim])
-            for embed in self.draft.embed_tokens(
-                draft_input.tokens, batch.signal_buffers
-            )
-        ]
-        hidden = self.draft.forward_depth(
-            index,
-            embeds,
-            draft_input.hidden,
-            self._kv_by_flavor(batch),
-            batch.query_offsets_per_dev,
-            self._decode_positions(batch, index).rebind([step_dim]),
-            batch.signal_buffers,
-        )
-        return Proposed(
-            logits=self._depth_logits(batch, hidden, variable=False),
-            hidden=hidden,
-        )
+        replicated = DeviceMapping.replicated(self.mesh)
+        return {
+            name: PagedCacheValues.from_upstream(value, replicated)
+            for name, value in leaves.items()
+        }
 
 
 ADAPTER = TargetAdapter(
     primary_kv=PRIMARY_KV,
     verify=verify,
-    trailing_input_types=trailing_input_types,
-    trailing_input_tree=trailing_input_tree,
-    batch_trailing_buffers=batch_trailing_buffers,
-    extra=extra,
     sequential_proposer=sequential_proposer,
 )

@@ -28,6 +28,16 @@ them unconditionally.
 from std.math import ceildiv
 
 
+comptime CPRankPtr = ImmPointer[Int32, ImmUntrackedOrigin]
+"""Device pointer to a context-parallel rank, one `int32`.
+
+Kernels take it as an argument, so its origin is untracked; host entry points
+take an `ImmPointer[Int32, _]` and convert it once. It lives beside
+`ContextParallelLayout` because every kernel that maps one of a group's
+positions to a slot takes the same pointer.
+"""
+
+
 @fieldwise_init
 struct ContextParallelLayout[size: Int = 1, interleave: Int = 1](
     TrivialRegisterPassable

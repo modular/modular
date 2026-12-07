@@ -74,7 +74,7 @@ comptime F8 = Scalar[DType.float8_e4m3fn]
 comptime Frag = SIMD[DType.uint8, 32]
 comptime Acc = SIMD[DType.float32, 4]
 comptime LdsBytes = Pointer[
-    UInt8, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+    UInt8, MutUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 comptime BM = 128
@@ -363,7 +363,7 @@ def tile_gemm[
         # Wave-uniform: a constant-address-space load is a scalar load, off
         # the vector memory path.
         var p = Pointer[
-            Float32, ImmUntrackedOrigin, address_space=AddressSpace.CONSTANT
+            Float32, ImmUntrackedOrigin, address_space=AddressSpace.constant
         ](
             unsafe_from_address=Int(
                 readfirstlane(
@@ -562,7 +562,7 @@ def blockwise_scaled_fp8_matmul_amd_large_kernel[
     var wave = Int(readfirstlane(Int32(thread_idx.x // WARP_SIZE)))
     var n_wave = n_tile * BN + wave * WN
     var lds = external_memory[
-        UInt8, address_space=AddressSpace.SHARED, alignment=128
+        UInt8, address_space=AddressSpace.shared, alignment=128
     ]()
     var a_base = Int(a) + m_row * K
     # The tile's rows that exist; descriptors span the tile, not the rest of

@@ -106,7 +106,7 @@ s.as_bytes(), s.codepoints(), s.graphemes()
 
 A same-width conversion between signed and unsigned keeps the bits exactly.
 Only the interpretation changes. For example, `UInt(Int(-1))` is
-`UInt.MAX`, the machine-width unsigned maximum.
+`UInt.max`, the machine-width unsigned maximum.
 
 ```mojo
 # convert a value, scalar, or vector with `.cast()`
@@ -134,7 +134,7 @@ Float64(f32) + f64 # widen one side to match
 - Using `.cast()` converts between dtypes, including `Int` and `Float64`
 - Integer casts wrap with two's complement
 - `Int` and `UInt` share their machine-dependent width: converting
-  `Int(-1)` produces `UInt.MAX`
+  `Int(-1)` produces `UInt.max`
 - Float to integer truncates toward zero
 
 ```mojo
@@ -291,7 +291,7 @@ Dict.fromkeys(keys, v) # every key maps to v
 <Intro>access</Intro>
 
 ```mojo
-d.setdefault(key, default) # ref; inserts default if absent
+d.get_or_insert(key, default) # ref; inserts default if absent
 d.get(key), d.find(key) # Optional[V]
 d.get(key, default) # value, or default; never raises
 d.keys() d.values() # lazy iterators

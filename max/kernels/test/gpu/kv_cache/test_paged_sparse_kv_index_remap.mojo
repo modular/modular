@@ -14,12 +14,14 @@
 
 from max.gpu.host import DeviceContext
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 
 from std.testing import assert_equal
 
 from kv_cache.paged_sparse_kv_index_remap import (
+    PagedKVRemap,
+    PagedKVScaleRemap,
     paged_sparse_kv_logical_to_physical_indices_from_row_offsets_dispatch,
+    sparse_selection_rows,
 )
 
 
@@ -97,6 +99,194 @@ def _reference_row_offsets_remap(
         )
 
 
+def test_sparse_selection_rows_resolve_value_rows(ctx: DeviceContext) raises:
+    """A selection's positions map to the rows of an FP8 cache's pages.
+
+    Each row's positions resolve through its own batch entry's table, and a
+    position that is `-1` or on an unmapped page gives `-1`.
+    """
+    comptime PAGE_SIZE = 128
+    comptime TOP_K = 2
+    comptime ROWS = 3
+    comptime LUT_COLS = 4
+    comptime NUM_BATCHES = 2
+    comptime INVALID_BLOCK = 512
+
+    var h_row_off: List[UInt32] = [0, 2, 3]
+
+    var h_lut: List[UInt32] = [
+        10,
+        5,
+        INVALID_BLOCK,
+        INVALID_BLOCK,
+        3,
+        20,
+        INVALID_BLOCK,
+        INVALID_BLOCK,
+    ]
+
+    # Rows 0 and 1 belong to batch entry 0, row 2 to entry 1.
+    var h_pos: List[Int32] = [0, 129, -1, 256, 200, 5]
+
+    var expected: List[Int32] = [
+        10 * PAGE_SIZE + 0,
+        5 * PAGE_SIZE + 1,
+        -1,
+        -1,
+        20 * PAGE_SIZE + 72,
+        3 * PAGE_SIZE + 5,
+    ]
+    var h_out = List(length=ROWS * TOP_K, fill=Int32(0))
+
+    var d_pos = ctx.enqueue_create_buffer[.int32](ROWS * TOP_K)
+    var d_row_off = ctx.enqueue_create_buffer[.uint32](NUM_BATCHES + 1)
+    var d_lut = ctx.enqueue_create_buffer[.uint32](NUM_BATCHES * LUT_COLS)
+    var d_out = ctx.enqueue_create_buffer[.int32](ROWS * TOP_K)
+    ctx.enqueue_copy(d_pos, h_pos)
+    ctx.enqueue_copy(d_row_off, h_row_off)
+    ctx.enqueue_copy(d_lut, h_lut)
+
+    var remap = PagedKVRemap[PAGE_SIZE](
+        d_out.unsafe_ptr(),
+        d_lut.unsafe_ptr().as_imm(),
+        LUT_COLS,
+        NUM_BATCHES,
+        UInt32(INVALID_BLOCK),
+    )
+    sparse_selection_rows(
+        remap,
+        d_pos.unsafe_ptr().as_imm(),
+        d_row_off.unsafe_ptr().as_imm(),
+        ROWS,
+        TOP_K,
+        NUM_BATCHES,
+        ctx,
+    )
+    ctx.enqueue_copy(h_out, d_out)
+    # TODO(GPUA-92): keep the inputs alive until the kernel has run, as in
+    # `main`.
+    _ = d_pos^
+    _ = d_row_off^
+    _ = d_lut^
+    ctx.synchronize()
+
+    for i in range(ROWS * TOP_K):
+        assert_equal(Int(h_out[i]), Int(expected[i]), "selection row mismatch")
+
+    # Keep these host lists alive until their async copies complete.
+    _ = h_row_off^
+    _ = h_lut^
+    _ = h_pos^
+
+
+def test_sparse_selection_rows_resolve_scale_rows(ctx: DeviceContext) raises:
+    """A selection's positions map to value rows and scale-pool rows.
+
+    The scale pool has its own block ids and a block stride other than the
+    page size, so each half needs its own table.
+    """
+    comptime PAGE_SIZE = 128
+    comptime TOP_K = 2
+    comptime ROWS = 3
+    comptime LUT_COLS = 4
+    comptime NUM_BATCHES = 2
+    comptime INVALID_BLOCK = 512
+    comptime INVALID_SCALE_BLOCK = 64
+    comptime SCALE_ROWS_PER_BLOCK = 384
+
+    var h_row_off: List[UInt32] = [0, 2, 3]
+
+    # Value and scale block ids of each batch entry's logical pages.
+    var h_lut: List[UInt32] = [
+        10,
+        5,
+        INVALID_BLOCK,
+        INVALID_BLOCK,
+        3,
+        20,
+        INVALID_BLOCK,
+        INVALID_BLOCK,
+    ]
+    var h_scales_lut: List[UInt32] = [
+        7,
+        2,
+        INVALID_SCALE_BLOCK,
+        INVALID_SCALE_BLOCK,
+        4,
+        9,
+        INVALID_SCALE_BLOCK,
+        INVALID_SCALE_BLOCK,
+    ]
+
+    # Rows 0 and 1 belong to batch entry 0, row 2 to entry 1.
+    var h_pos: List[Int32] = [0, 129, -1, 256, 200, 5]
+
+    var expected: List[Int32] = [
+        10 * PAGE_SIZE + 0,
+        5 * PAGE_SIZE + 1,
+        7 * SCALE_ROWS_PER_BLOCK + 0,
+        2 * SCALE_ROWS_PER_BLOCK + 1,
+        -1,
+        -1,
+        -1,
+        -1,
+        20 * PAGE_SIZE + 72,
+        3 * PAGE_SIZE + 5,
+        9 * SCALE_ROWS_PER_BLOCK + 72,
+        4 * SCALE_ROWS_PER_BLOCK + 5,
+    ]
+    var h_out = List(length=ROWS * 2 * TOP_K, fill=Int32(0))
+
+    var d_pos = ctx.enqueue_create_buffer[.int32](ROWS * TOP_K)
+    var d_row_off = ctx.enqueue_create_buffer[.uint32](NUM_BATCHES + 1)
+    var d_lut = ctx.enqueue_create_buffer[.uint32](NUM_BATCHES * LUT_COLS)
+    var d_scales_lut = ctx.enqueue_create_buffer[.uint32](
+        NUM_BATCHES * LUT_COLS
+    )
+    var d_out = ctx.enqueue_create_buffer[.int32](ROWS * 2 * TOP_K)
+    ctx.enqueue_copy(d_pos, h_pos)
+    ctx.enqueue_copy(d_row_off, h_row_off)
+    ctx.enqueue_copy(d_lut, h_lut)
+    ctx.enqueue_copy(d_scales_lut, h_scales_lut)
+
+    var remap = PagedKVScaleRemap[PAGE_SIZE, TOP_K](
+        d_out.unsafe_ptr(),
+        d_lut.unsafe_ptr().as_imm(),
+        d_scales_lut.unsafe_ptr().as_imm(),
+        LUT_COLS,
+        LUT_COLS,
+        NUM_BATCHES,
+        UInt32(INVALID_BLOCK),
+        UInt32(INVALID_SCALE_BLOCK),
+        SCALE_ROWS_PER_BLOCK,
+    )
+    sparse_selection_rows(
+        remap,
+        d_pos.unsafe_ptr().as_imm(),
+        d_row_off.unsafe_ptr().as_imm(),
+        ROWS,
+        TOP_K,
+        NUM_BATCHES,
+        ctx,
+    )
+    ctx.enqueue_copy(h_out, d_out)
+    # TODO(GPUA-92): keep the inputs alive until the kernel has run, as in
+    # `main`.
+    _ = d_pos^
+    _ = d_row_off^
+    _ = d_lut^
+    _ = d_scales_lut^
+    ctx.synchronize()
+
+    for i in range(ROWS * 2 * TOP_K):
+        assert_equal(Int(h_out[i]), Int(expected[i]), "selection row mismatch")
+
+    _ = h_row_off^
+    _ = h_lut^
+    _ = h_scales_lut^
+    _ = h_pos^
+
+
 def main() raises:
     comptime PAGE_SIZE = 128
     comptime INVALID_BLOCK = 512
@@ -109,34 +299,27 @@ def main() raises:
     comptime LOG_S1 = 1
 
     # Sparse rows 0..3 → batch 0; row 4 → batch 1 (indices_stride=1 ⇒ tid i → row i).
-    var h_row_off = unsafe_alloc[UInt32](NUM_BATCHES + 1)
-    h_row_off[0] = 0
-    h_row_off[1] = 4
-    h_row_off[2] = 5
+    var h_row_off: List[UInt32] = [0, 4, 5]
 
-    var h_lut = unsafe_alloc[UInt32](LUT_ROWS * LUT_COLS)
-    h_lut[0 * LUT_COLS + 0] = 10
-    h_lut[0 * LUT_COLS + 1] = 5
-    h_lut[0 * LUT_COLS + 2] = INVALID_BLOCK
-    h_lut[0 * LUT_COLS + 3] = INVALID_BLOCK
-    h_lut[1 * LUT_COLS + 0] = 3
-    h_lut[1 * LUT_COLS + 1] = 20
-    h_lut[1 * LUT_COLS + 2] = INVALID_BLOCK
-    h_lut[1 * LUT_COLS + 3] = INVALID_BLOCK
+    var h_lut: List[UInt32] = [
+        10,
+        5,
+        INVALID_BLOCK,
+        INVALID_BLOCK,
+        3,
+        20,
+        INVALID_BLOCK,
+        INVALID_BLOCK,
+    ]
 
-    var h_log = unsafe_alloc[Int32](NUM_IDX)
-    h_log[0] = 0
-    h_log[1] = 129
-    h_log[2] = -1
-    h_log[3] = 256
-    h_log[4] = 200
+    var h_log: List[Int32] = [0, 129, -1, 256, 200]
 
-    var h_expected = unsafe_alloc[Int32](NUM_IDX)
+    var h_expected = List(length=NUM_IDX, fill=Int32(0))
     _reference_row_offsets_remap(
-        h_log,
-        h_row_off,
-        h_lut,
-        h_expected,
+        h_log.unsafe_ptr(),
+        h_row_off.unsafe_ptr(),
+        h_lut.unsafe_ptr(),
+        h_expected.unsafe_ptr(),
         NUM_IDX,
         LUT_COLS,
         LUT_ROWS,
@@ -154,7 +337,7 @@ def main() raises:
     assert_equal(Int(h_expected[3]), -1)
     assert_equal(Int(h_expected[4]), 20 * PAGE_SIZE + 72)
 
-    var h_out = unsafe_alloc[Int32](NUM_IDX)
+    var h_out = List(length=NUM_IDX, fill=Int32(0))
 
     with DeviceContext() as ctx:
         var d_log = ctx.enqueue_create_buffer[.int32](NUM_IDX)
@@ -196,12 +379,12 @@ def main() raises:
         _ = d_lut^
 
         ctx.synchronize()
+        test_sparse_selection_rows_resolve_value_rows(ctx)
+        test_sparse_selection_rows_resolve_scale_rows(ctx)
 
     for i in range(NUM_IDX):
         assert_equal(Int(h_out[i]), Int(h_expected[i]), "gpu remap mismatch")
 
-    h_row_off.unsafe_free()
-    h_log.unsafe_free()
-    h_lut.unsafe_free()
-    h_expected.unsafe_free()
-    h_out.unsafe_free()
+    _ = h_row_off^
+    _ = h_log^
+    _ = h_lut^

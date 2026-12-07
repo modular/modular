@@ -29,9 +29,9 @@ from max.pipelines.architectures import register_all_models
 from max.pipelines.lib import PIPELINE_REGISTRY
 from max.pipelines.speculative import proposers, spec_adapters
 
-# The pairings whose verify commits a prefill row riding a verify step,
-# as the engine registry's mixed-verify list holds them.
+# The pairings whose verify commits a prefill row riding a verify step.
 PREFILL_ROW_PAIRS = {
+    ("BeamForCausalLM_ModuleV3", "dflash2"),
     ("Gemma4ForConditionalGeneration", "mtp"),
     ("Gemma4UnifiedForConditionalGeneration", "mtp"),
     ("Qwen3_5ForCausalLM", "mtp"),
@@ -42,17 +42,18 @@ PREFILL_ROW_PAIRS = {
     ("Qwen3_5ForCausalLM_ModuleV3", "dflash2"),
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "mtp"),
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "dflash2"),
-    ("DeepseekV41ForCausalLM_ModuleV3", "dspark"),
-    ("GlmMoeDsaForCausalLM_ModuleV3", "mtp"),
+    ("DeepseekV41ForCausalLM", "dspark"),
+    ("GlmMoeDsaForCausalLM", "mtp"),
     ("NemotronHForCausalLM_ModuleV3", "dspark"),
     ("MiMoV2ForCausalLM", "dflash"),
     ("LagunaForCausalLM_ModuleV3", "dflash"),
+    ("HYV4VLForConditionalGeneration_ModuleV3", "dfly"),
 }
 
 # The pairings whose engine replays a cached prompt row's boundary token,
 # as the engine registry's fused-NextN drafter list holds them.
 SUCCESSOR_REPLAY_PAIRS = {
-    ("GlmMoeDsaForCausalLM_ModuleV3", "mtp"),
+    ("GlmMoeDsaForCausalLM", "mtp"),
 }
 
 
@@ -145,17 +146,6 @@ def _registered_pairs() -> set[tuple[str, str]]:
     return pairs
 
 
-@pytest.mark.parametrize("dcp", [2, 8])
-def test_decode_context_parallel_refuses_prefill_rows(dcp: int) -> None:
-    """A decode-context-parallel target never declares a prefill row."""
-    config = SimpleNamespace(
-        decode_context_parallel_degree=dcp, data_parallel_degree=4
-    )
-    assert not spec_adapters.verify_takes_prefill_rows(
-        "GlmMoeDsaForCausalLM_ModuleV3", "mtp", config
-    )
-
-
 @pytest.mark.parametrize("dp", [1, 4])
 def test_the_data_parallel_degree_decides_prefill_rows(dp: int) -> None:
     """Only the data-parallel (DEP) layout declares a prefill row."""
@@ -163,5 +153,17 @@ def test_the_data_parallel_degree_decides_prefill_rows(dp: int) -> None:
         decode_context_parallel_degree=1, data_parallel_degree=dp
     )
     assert spec_adapters.verify_takes_prefill_rows(
-        "DeepseekV41ForCausalLM_ModuleV3", "dspark", config
+        "DeepseekV41ForCausalLM", "dspark", config
     ) is (dp > 1)
+
+
+@pytest.mark.parametrize("dp", [1, 4])
+@pytest.mark.parametrize("dcp", [1, 2, 4, 8])
+def test_a_glm_dcp_target_takes_prefill_rows(dcp: int, dp: int) -> None:
+    """GLM's `.cp` ops commit a prompt row on either route, at every degree."""
+    config = SimpleNamespace(
+        decode_context_parallel_degree=dcp, data_parallel_degree=dp
+    )
+    assert spec_adapters.verify_takes_prefill_rows(
+        "GlmMoeDsaForCausalLM", "mtp", config
+    )

@@ -23,15 +23,15 @@ def _constrained_conforms_to[
     *,
     Parent: AnyType,
     Element: AnyType,
-    ParentConformsTo: StaticString,
-    ElementConformsTo: StaticString = ParentConformsTo,
+    parent_conforms_to: StaticString,
+    element_conforms_to: StaticString = parent_conforms_to,
 ]():
     comptime parent_type_name = reflect[Parent].name()
     comptime elem_type_name = reflect[Element].name()
     # TODO(MOCO-2901): Support traits in reflect[T].name()
-    #   comptime trait_name = reflect[ParentConformsTo].name()
-    comptime parent_conforms_to_trait_name = ParentConformsTo
-    comptime elem_conforms_to_trait_name = ElementConformsTo
+    #   comptime trait_name = reflect[parent_conforms_to].name()
+    comptime parent_conforms_to_trait_name = parent_conforms_to
+    comptime elem_conforms_to_trait_name = element_conforms_to
 
     # Construct a message like:
     #     List(Equatable) conformance requires Foo(Equatable) conformance, which
@@ -54,9 +54,9 @@ def _constrained_conforms_to[
 def _field_conforms_to_error[
     *,
     Parent: AnyType,
-    FieldIndex: Int,
-    ParentConformsTo: StaticString,
-    FieldConformsTo: StaticString = ParentConformsTo,
+    field_index: Int,
+    parent_conforms_to: StaticString,
+    field_conforms_to: StaticString = parent_conforms_to,
 ]() -> StaticString:
     """Asserts that a struct field conforms to a trait at compile time.
 
@@ -66,17 +66,17 @@ def _field_conforms_to_error[
 
     Parameters:
         Parent: The struct type being checked.
-        FieldIndex: The index of the field in the struct.
-        ParentConformsTo: The trait the parent is trying to conform to.
-        FieldConformsTo: The trait the field must conform to
-            (defaults to ParentConformsTo).
+        field_index: The index of the field in the struct.
+        parent_conforms_to: The trait the parent is trying to conform to.
+        field_conforms_to: The trait the field must conform to
+            (defaults to `parent_conforms_to`).
     """
     comptime r = reflect[Parent]
     comptime names = r.field_names()
-    comptime field_name = names[FieldIndex]
+    comptime field_name = names[field_index]
     comptime parent_type_name = _unqualified_type_name[Parent]()
     comptime types = r.field_types()
-    comptime FieldType = types[FieldIndex]
+    comptime FieldType = types[field_index]
 
     # Construct a message like:
     #     Could not derive Equatable for Point - member field `x: Int`
@@ -88,7 +88,7 @@ def _field_conforms_to_error[
         return StaticString(
             _get_kgen_string[
                 "Could not derive ",
-                ParentConformsTo,
+                parent_conforms_to,
                 " for ",
                 parent_type_name,
                 " - member field `",
@@ -96,19 +96,19 @@ def _field_conforms_to_error[
                 ": ",
                 field_type_name,
                 "` does not implement ",
-                FieldConformsTo,
+                field_conforms_to,
             ]()
         )
     else:
         return StaticString(
             _get_kgen_string[
                 "Could not derive ",
-                ParentConformsTo,
+                parent_conforms_to,
                 " for ",
                 parent_type_name,
                 " - member field `",
                 field_name,
                 "` does not implement ",
-                FieldConformsTo,
+                field_conforms_to,
             ]()
         )

@@ -14,8 +14,6 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 
 from std.math import abs
 
@@ -36,17 +34,12 @@ def scan_kernel(
         output: Output array for scan result.
         N: Number of elements.
     """
-    # Allocate shared memory for two buffers
-    var bufferA = unsafe_stack_allocation[
-        SEG_SIZE,
-        Float32,
-        address_space=.SHARED,
-    ]()
-    var bufferB = unsafe_stack_allocation[
-        SEG_SIZE,
-        Float32,
-        address_space=.SHARED,
-    ]()
+    # Allocate shared memory for two buffers. One allocation holds both, so
+    # the two pointers have the same origin and can swap.
+    @__address_space(.shared)
+    var buffers_storage = Array[Float32, 2 * SEG_SIZE](uninitialized=True)
+    var bufferA = buffers_storage.unsafe_ptr()
+    var bufferB = bufferA.unsafe_offset(SEG_SIZE)
 
     var tx = thread_idx.x
     var idx = block_idx.x * SEG_SIZE + tx
@@ -100,13 +93,9 @@ def main() raises:
     comptime dtype = DType.float32
 
     # Allocate host memory
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](N)
-    var h_ref = unsafe_alloc[Float32](N)
-
-    # Initialize input
-    for i in range(N):
-        h_input[i] = 1.0
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
+    var h_ref = List(length=N, fill=Float32(0))
 
     print(
         (
@@ -139,7 +128,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_scan(h_input, h_ref, N)
+    cpu_scan(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var errors = 0
@@ -155,11 +144,6 @@ def main() raises:
                     h_output[i],
                 )
             errors += 1
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

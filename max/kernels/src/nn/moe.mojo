@@ -174,7 +174,7 @@ def moe_create_indices_kernel[
         Engine=ExpertUsageStatsEngine,
     ],
     topk_ids: TileTensor[
-        input_type, TopkIdsLayoutType, ImmutAnyOrigin, Engine=TopkIdsEngine
+        input_type, TopkIdsLayoutType, ImmAnyOrigin, Engine=TopkIdsEngine
     ],
     scales_offset_p: Optional[MutPointer[UInt32, MutAnyOrigin]],
     expert_offset: Int32,
@@ -219,13 +219,13 @@ def moe_create_indices_kernel[
     var num_experts = Int(expert_ids.dim(0))
     var tid = thread_idx.x
 
-    var counts = tensor_alloc[.uint32, address_space=.SHARED](
+    var counts = tensor_alloc[.uint32, address_space=.shared](
         row_major[block_threads]()
     )
-    var group_start = tensor_alloc[.uint32, address_space=.SHARED](
+    var group_start = tensor_alloc[.uint32, address_space=.shared](
         row_major[slot_smem]()
     )
-    var group_aligned = tensor_alloc[.uint32, address_space=.SHARED](
+    var group_aligned = tensor_alloc[.uint32, address_space=.shared](
         row_major[slot_smem]()
     )
 
@@ -262,7 +262,7 @@ def moe_create_indices_kernel[
                     continue
                 _ = Atomic[UInt32, scope=atomic_scope].fetch_add[
                     ordering=.relaxed
-                ](counts.ptr.unsafe_offset(e), UInt32(1))
+                ](counts.unsafe_ptr().unsafe_offset(e), UInt32(1))
             barrier()
 
             var count_val = counts[tid]
@@ -292,7 +292,7 @@ def moe_create_indices_kernel[
             if expert < num_experts:
                 expert_ids[expert] = Int32(expert)
                 expert_start_indices[expert] = g_offset
-                if case .Some(scales_offset) = scales_offset_p:
+                if case .some(scales_offset) = scales_offset_p:
                     scales_offset[expert] = (
                         aligned_g_offset // _scale_alignment
                         - g_offset // _scale_alignment
@@ -351,7 +351,7 @@ def moe_create_indices_kernel[
                     continue
                 var pos = Atomic[UInt32, scope=atomic_scope].fetch_add[
                     ordering=.relaxed
-                ](counts.ptr.unsafe_offset(e), UInt32(1))
+                ](counts.unsafe_ptr().unsafe_offset(e), UInt32(1))
                 token_expert_order[pos] = UInt32(i)
                 restore_token_order[i] = pos.cast[restore_type]()
                 comptime if slot_layout:
@@ -438,7 +438,7 @@ def _moe_histogram_kernel[
     var total_tokens = Int(total_tokens_i32)
     var num_experts = Int(num_experts_i32)
     var tid = thread_idx.x
-    var counts = tensor_alloc[.uint32, address_space=.SHARED](
+    var counts = tensor_alloc[.uint32, address_space=.shared](
         row_major[experts_per_thread * block_threads]()
     )
     with PDL[overlap_at_beginning=True]():
@@ -452,7 +452,7 @@ def _moe_histogram_kernel[
             if e < 0 or e >= num_experts:
                 continue
             _ = Atomic[UInt32, scope=atomic_scope].fetch_add[ordering=.relaxed](
-                counts.ptr.unsafe_offset(e), UInt32(1)
+                counts.unsafe_ptr().unsafe_offset(e), UInt32(1)
             )
         barrier()
         comptime for r in range(experts_per_thread):
@@ -505,10 +505,10 @@ def _moe_scatter_kernel[
     var num_experts = Int(num_experts_i32)
     var num_ctas = Int(num_ctas_i32)
     var tid = thread_idx.x
-    var counts = tensor_alloc[.uint32, address_space=.SHARED](
+    var counts = tensor_alloc[.uint32, address_space=.shared](
         row_major[experts]()
     )
-    var cursor = tensor_alloc[.uint32, address_space=.SHARED](
+    var cursor = tensor_alloc[.uint32, address_space=.shared](
         row_major[experts]()
     )
     with PDL[overlap_at_beginning=True]():
@@ -565,7 +565,7 @@ def _moe_scatter_kernel[
                 if e < num_experts:
                     expert_ids[unsafe_offset=e] = Int32(e)
                     expert_start_indices[unsafe_offset=e] = start
-                    if case .Some(scales_offset) = scales_offset_p:
+                    if case .some(scales_offset) = scales_offset_p:
                         scales_offset[unsafe_offset=e] = (
                             aligned_start // _scale_alignment
                             - start // _scale_alignment
@@ -594,7 +594,7 @@ def _moe_scatter_kernel[
                 continue
             var pos = Atomic[UInt32, scope=atomic_scope].fetch_add[
                 ordering=.relaxed
-            ](cursor.ptr.unsafe_offset(e), UInt32(1))
+            ](cursor.unsafe_ptr().unsafe_offset(e), UInt32(1))
             token_expert_order[unsafe_offset=Int(pos)] = UInt32(i)
             restore_token_order[unsafe_offset=i] = pos
 
@@ -900,7 +900,7 @@ def _moe_finalize_mut_ptr[
         t.unsafe_ptr()
         .unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC]()
+        .unsafe_address_space_cast[.generic]()
     )
 
 
@@ -917,7 +917,7 @@ def _moe_finalize_imm_ptr[
     return (
         t.unsafe_ptr()
         .unsafe_origin_cast[ImmUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC]()
+        .unsafe_address_space_cast[.generic]()
     )
 
 
@@ -1529,7 +1529,7 @@ def group_limited_router_kernel[
         Engine=ExpertWeightsEngine,
     ],
     expert_bias: TileTensor[
-        bias_type, ExpertBiasLayoutType, ImmutAnyOrigin, Engine=ExpertBiasEngine
+        bias_type, ExpertBiasLayoutType, ImmAnyOrigin, Engine=ExpertBiasEngine
     ],
     routed_scaling_factor: Float32,
     packed_p: Optional[MutPointer[Scalar[scores_type], MutUntrackedOrigin]],
@@ -1624,14 +1624,14 @@ def group_limited_router_kernel[
     var tid = thread_idx.x
     var warp_id = warp_id()
 
-    var shared_mem = unsafe_stack_allocation[
-        topk_group * n_experts_per_tok,
-        TopK_2[scores_type],
-        address_space=.SHARED,
-    ]()
-    var selected_group = unsafe_stack_allocation[
-        topk_group, DType.int32, address_space=.SHARED
-    ]()
+    @__address_space(.shared)
+    var shared_mem_storage = Array[
+        TopK_2[scores_type], topk_group * n_experts_per_tok
+    ](uninitialized=True)
+    var shared_mem = shared_mem_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var selected_group_storage = Array[Int32, topk_group](uninitialized=True)
+    var selected_group = selected_group_storage.unsafe_ptr()
     var thread_group_id, tid_in_group = divmod(tid, group_size)
 
     var thread_expert_bias = expert_bias.load[width=1]((tid,)).cast[
@@ -1981,11 +1981,11 @@ def _block_top_k[
     var warp_id = warp_id()
     var lane_id = lane_id()
 
-    var shared_mem = unsafe_stack_allocation[
-        total_smem,
-        TopK_2[scores_type],
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var shared_mem_storage = Array[TopK_2[scores_type], total_smem](
+        uninitialized=True
+    )
+    var shared_mem = shared_mem_storage.unsafe_ptr()
 
     var shared_mem_phase1 = shared_mem
     var shared_mem_phase2 = shared_mem.unsafe_offset(phase1_candidates)
@@ -2327,10 +2327,10 @@ def single_group_router_eplb_kernel[
     expert_weights: TileTensor[
         mut=True, scores_type, ExpertWeightsLayoutType, MutAnyOrigin
     ],
-    expert_bias: TileTensor[bias_type, ExpertBiasLayoutType, ImmutAnyOrigin],
-    logcnt: TileTensor[.int32, LogcntLayoutType, ImmutAnyOrigin],
-    log2phy: TileTensor[.int32, Log2phyLayoutType, ImmutAnyOrigin],
-    layer_idx: TileTensor[.int32, LayerIdxLayoutType, ImmutAnyOrigin],
+    expert_bias: TileTensor[bias_type, ExpertBiasLayoutType, ImmAnyOrigin],
+    logcnt: TileTensor[.int32, LogcntLayoutType, ImmAnyOrigin],
+    log2phy: TileTensor[.int32, Log2phyLayoutType, ImmAnyOrigin],
+    layer_idx: TileTensor[.int32, LayerIdxLayoutType, ImmAnyOrigin],
     routed_scaling_factor: Float32,
     scores_input_fn: ScoresInputFnType,
 ):
@@ -2823,8 +2823,8 @@ def router_gemv_partials_kernel[
     partials: TileTensor[
         mut=True, accum_type, PartialsLayoutType, MutAnyOrigin
     ],
-    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmutAnyOrigin],
-    gate_weight: TileTensor[weight_type, GateWeightLayoutType, ImmutAnyOrigin],
+    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmAnyOrigin],
+    gate_weight: TileTensor[weight_type, GateWeightLayoutType, ImmAnyOrigin],
 ):
     """Writes `partials[s, t, e] = hidden[t, slice s] . gate_weight[e, slice s]`.
 
@@ -2858,13 +2858,13 @@ def router_gemv_partials_kernel[
     var w_smem = unsafe_stack_allocation[
         tile_experts * stride,
         Scalar[weight_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=vec_align,
     ]()
     var x_smem = unsafe_stack_allocation[
         tile_tokens * stride,
         Scalar[weight_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=vec_align,
     ]()
 
@@ -2918,8 +2918,8 @@ def router_gemv_mma_kernel[
     pdl_level: PDLLevel,
 ](
     logits: TileTensor[mut=True, logits_type, LogitsLayoutType, MutAnyOrigin],
-    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmutAnyOrigin],
-    gate_weight: TileTensor[weight_type, GateWeightLayoutType, ImmutAnyOrigin],
+    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmAnyOrigin],
+    gate_weight: TileTensor[weight_type, GateWeightLayoutType, ImmAnyOrigin],
 ):
     """Writes `logits = hidden @ gate_weight.T` on tensor cores, in float32.
 
@@ -2959,7 +2959,7 @@ def router_gemv_mma_kernel[
     var tiles = unsafe_stack_allocation[
         num_threads * 4,
         Scalar[logits_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=vec_align,
     ]()
 
@@ -3157,9 +3157,9 @@ def sigmoid_gemv_single_group_router[
 ](
     expert_indices: TileTensor[mut=True, .int32, ...],
     expert_weights: TileTensor[mut=True, scores_type, ...],
-    hidden: TileTensor[mut=False, hidden_type, address_space=.GENERIC, ...],
+    hidden: TileTensor[mut=False, hidden_type, address_space=.generic, ...],
     gate_weight: TileTensor[
-        mut=False, weight_type, address_space=.GENERIC, ...
+        mut=False, weight_type, address_space=.generic, ...
     ],
     expert_bias: TileTensor[mut=False, bias_type, ...],
     routed_scaling_factor: Float32,
@@ -3535,9 +3535,9 @@ def sink_gate_router_kernel[
     sink_weights: TileTensor[
         mut=True, dtype, SinkWeightsLayoutType, MutAnyOrigin
     ],
-    logits: TileTensor[dtype, LogitsLayoutType, ImmutAnyOrigin],
-    expert_bias: TileTensor[bias_type, ExpertBiasLayoutType, ImmutAnyOrigin],
-    global_scale: TileTensor[.float32, GlobalScaleLayoutType, ImmutAnyOrigin],
+    logits: TileTensor[dtype, LogitsLayoutType, ImmAnyOrigin],
+    expert_bias: TileTensor[bias_type, ExpertBiasLayoutType, ImmAnyOrigin],
+    global_scale: TileTensor[.float32, GlobalScaleLayoutType, ImmAnyOrigin],
     route_scale: Float32,
 ):
     """Fused sigmoid-gate MoE router with always-on sink (shared-expert) lanes.
@@ -4034,10 +4034,10 @@ def eplb_remap_kernel[
     hash_decorrelate: Bool,
 ](
     phy_idx: TileTensor[mut=True, .int32, PhyIdxLayoutType, MutAnyOrigin],
-    router_idx: TileTensor[.int32, RouterIdxLayoutType, ImmutAnyOrigin],
-    logcnt: TileTensor[.int32, LogcntLayoutType, ImmutAnyOrigin],
-    log2phy: TileTensor[.int32, Log2phyLayoutType, ImmutAnyOrigin],
-    layer_idx: TileTensor[.int32, LayerIdxLayoutType, ImmutAnyOrigin],
+    router_idx: TileTensor[.int32, RouterIdxLayoutType, ImmAnyOrigin],
+    logcnt: TileTensor[.int32, LogcntLayoutType, ImmAnyOrigin],
+    log2phy: TileTensor[.int32, Log2phyLayoutType, ImmAnyOrigin],
+    layer_idx: TileTensor[.int32, LayerIdxLayoutType, ImmAnyOrigin],
 ):
     """Fused EPLB per tile_token rows of router idx; one thread per (n,k) element.
     Each block cooperatively caces the current layer's logcnt and log2phy slices in
@@ -4111,17 +4111,15 @@ def eplb_remap_kernel[
 
     var tid = thread_idx.x
 
-    var smem_cnt = unsafe_stack_allocation[
-        num_log,
-        DType.int32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var smem_cnt_storage = Array[Int32, num_log](uninitialized=True)
+    var smem_cnt = smem_cnt_storage.unsafe_ptr()
 
-    var smem_phy = unsafe_stack_allocation[
-        num_log * max_replicas,
-        DType.int32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var smem_phy_storage = Array[Int32, num_log * max_replicas](
+        uninitialized=True
+    )
+    var smem_phy = smem_phy_storage.unsafe_ptr()
 
     # Release right after the wait; dependents wait for this kernel to finish
     # before they read what it writes (see `PDL`).

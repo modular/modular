@@ -35,8 +35,8 @@ gate the clean runs pass, or the oracle could not catch the defect class
 they stand for: the context store dropped (a store that silently stops
 storing), the block mask causal instead of null (the block-diffusion mask
 mis-wired), and the context store's layernorm gain dropped (gamma
-mis-wiring or double normalisation -- invisible while every gamma was
-ones, so the fixture now draws non-trivial gains).
+mis-wiring or double normalisation -- invisible with all-ones gammas, so
+the fixture draws non-trivial gains).
 
 The golden tests replay outputs recorded from TorchSpec's own
 ``K3DSparkModel`` (see the generator in the test tree's ``tools``
@@ -64,7 +64,7 @@ import pathlib
 import numpy as np
 import pytest
 import torch
-from _dspark_test_data import TINY_DRAFT_CONFIG
+from _dspark_test_data import TINY_DRAFT_CONFIG, TINY_DRAFT_CONFIG_K31
 from _dspark_test_utils import (
     allocate_dspark_cache,
     set_dspark_weight,
@@ -152,9 +152,12 @@ def _draw(
     return _round_to_bf16(drawn)
 
 
-def _weights(rng: np.random.Generator) -> dict[str, np.ndarray]:
+def _weights(
+    rng: np.random.Generator,
+    config_dict: dict[str, object] = TINY_DRAFT_CONFIG,
+) -> dict[str, np.ndarray]:
     """Every tensor the reference validates, module and confidence heads."""
-    shapes = expected_state_dict_shapes(TINY_DRAFT_CONFIG)
+    shapes = expected_state_dict_shapes(config_dict)
     return {
         name: _draw(name, tuple(shape), rng)
         for name, shape in sorted(shapes.items())
@@ -311,7 +314,11 @@ def _reference_logits(
 
 
 def _tiny_instance(
-    anchor_position: int, *, seed: int = 20261113
+    anchor_position: int,
+    *,
+    seed: int = 20261113,
+    config_dict: dict[str, object] = TINY_DRAFT_CONFIG,
+    block_size: int | None = None,
 ) -> tuple[
     K3DSparkDraftConfig,
     dict[str, np.ndarray],
@@ -320,9 +327,11 @@ def _tiny_instance(
     int,
 ]:
     """One random-weight tiny drafter: config, weights, head, taps, anchor."""
-    config = parse_k3_dspark_config(TINY_DRAFT_CONFIG)
+    config = parse_k3_dspark_config(
+        config_dict, num_speculative_tokens=block_size
+    )
     rng = np.random.default_rng(seed)
-    weights = _weights(rng)
+    weights = _weights(rng, config_dict)
     head = _round_to_bf16(
         rng.standard_normal([config.vocab_size, config.hidden_size]).astype(
             np.float32
@@ -354,9 +363,9 @@ def _tiny_instance(
 # The fp8 gate sits between its clean maximum and its weakest RED almost
 # exactly halfway (1.5x below, 1.5x above); the bf16 one leaves the same
 # clean headroom with its weakest RED 2.6x above it. A gate looser than
-# this passed the causal mutant (0.022 under the first cut's 3e-2), which
-# is why the fp8 bound is measured against the fp8 arms and not carried
-# over from bf16's.
+# this passed the causal mutant (0.022 under a 3e-2 bound), which is why
+# the fp8 bound is measured against the fp8 arms and not carried over
+# from bf16's.
 _LOGITS_TOL = {
     DType.bfloat16: 1e-2,
     DType.float8_e4m3fn: 1.5e-2,
@@ -457,7 +466,7 @@ class _CausalInsteadOfNull:
 # get the dropped-store control; the fold arm additionally gets the
 # causal mask (its NULL_MASK routing is this lane's own claim, proven at
 # kernel level by the null-mask suite), and the prefill arm the store's
-# gamma (the in-cache gain this lane newly relies on).
+# gamma (the in-cache gain this lane relies on).
 _REDS = [
     pytest.param(DType.bfloat16, "dropped_store", id="bf16_dropped_store"),
     pytest.param(DType.float8_e4m3fn, "dropped_store", id="fp8_dropped_store"),
@@ -579,3 +588,162 @@ def test_golden_reference_reproduces_torchspec(
         context_hidden, context_positions, anchor_token, anchor_position
     )
     assert torch.equal(drafted, golden[f"expected_greedy_{case}"])
+
+
+# --- The K3.1 preview drafter -------------------------------------------
+#
+# Same fixture, the K3.1 config: a causal block, a block served at 5 off the
+# 7-slot checkpoint, `mscale_all_dim: 0.0` (the rope table carries the yarn
+# correction), and rope_theta 1e6. The oracle resolves causality the way the
+# reference does, so its mask is the lower-triangular one; the RED below
+# proves the gate can see the difference between the two.
+
+_K31_BLOCK_SIZE = 5
+
+# The K3.1 gates, placed between each arm's clean maximum and the RED's
+# signal, as the K3 table above is. Measured on this fixture at the far
+# anchor: clean 7.2e-3 (fp8 fold) and 6.9e-3 (bf16 prefill), and the
+# bidirectional-block RED 1.7e-2. The K3.1 block is five rows and causal, so
+# it accumulates less than K3's seven-row bidirectional one and lands below
+# K3's gate; its own gate sits at the midpoint instead of 2x above the clean
+# value, where a mis-wired mask would have squeezed past.
+_LOGITS_TOL_K31 = {
+    DType.bfloat16: 1e-2,
+    DType.float8_e4m3fn: 1.1e-2,
+}
+
+
+def _k31_instance(
+    anchor_position: int,
+) -> tuple[
+    K3DSparkDraftConfig,
+    dict[str, np.ndarray],
+    np.ndarray,
+    np.ndarray,
+    int,
+]:
+    return _tiny_instance(
+        anchor_position,
+        config_dict=TINY_DRAFT_CONFIG_K31,
+        block_size=_K31_BLOCK_SIZE,
+    )
+
+
+def _k31_reference(
+    weights: dict[str, np.ndarray], head: np.ndarray
+) -> K3DSparkReference:
+    return K3DSparkReference(
+        TINY_DRAFT_CONFIG_K31,
+        {name: torch.from_numpy(value) for name, value in weights.items()},
+        torch.from_numpy(head),
+        block_size=_K31_BLOCK_SIZE,
+        dtype=torch.float32,
+    )
+
+
+@pytest.mark.compile_on_gpu(
+    "the fused MLA store and attention kernels bind as declared custom ops"
+)
+@pytest.mark.parametrize(
+    "cache_dtype",
+    [
+        pytest.param(DType.float8_e4m3fn, id="k31_anchor100_fp8_fold"),
+        pytest.param(DType.bfloat16, id="k31_anchor100_bf16_prefill"),
+    ],
+)
+def test_k31_matches_the_reference(cache_dtype: DType) -> None:
+    """The causal, 5-slot block reproduces the fp32 oracle at the far anchor.
+
+    Both the mask and the narrower block move the logits, so this is the
+    gate for the K3.1 drafter's two behavioural changes: the oracle runs the
+    causal block and predicts 5 slots off the 7-slot checkpoint's weights.
+    """
+    anchor_position = 100
+    config, weights, head, taps, anchor_token = _k31_instance(anchor_position)
+
+    got_logits, got_drafts = _run_module(
+        config,
+        weights,
+        head,
+        taps,
+        anchor_token,
+        anchor_position,
+        1,
+        cache_dtype,
+    )
+
+    reference = _k31_reference(weights, head)
+    want_logits = _reference_logits(
+        reference, taps, anchor_token, anchor_position
+    )
+    want_drafts = reference.greedy_block(
+        torch.from_numpy(_round_to_bf16(taps)),
+        torch.arange(anchor_position),
+        anchor_token,
+        anchor_position,
+    ).numpy()
+
+    rel = rel_error(got_logits, want_logits)
+    print(
+        f"K3.1 DSpark module vs reference logits rel_error={rel} at"
+        f" anchor_position={anchor_position}, {cache_dtype} latent"
+    )
+    assert got_logits.shape == want_logits.shape
+    assert rel < _LOGITS_TOL_K31[cache_dtype], (
+        f"K3.1 DSpark numerics with a {cache_dtype} latent: rel_error={rel}"
+    )
+    assert np.array_equal(got_drafts[0], want_drafts), (
+        f"module drafts {got_drafts[0].tolist()} != reference"
+        f" {want_drafts.tolist()}"
+    )
+    unbiased = np.argmax(got_logits.reshape(config.block_size, -1), axis=-1)
+    assert not np.array_equal(got_drafts[0], unbiased), (
+        "the markov bias never flipped an argmax in this instance"
+    )
+
+
+class _NullInsteadOfCausal:
+    """Presents NULL_MASK wherever the drafter's code names CAUSAL_MASK.
+
+    The K3.1 drafter reads its mask variant off its module's global, so
+    swapping the symbol the test patches in flips the block back to K3's
+    bidirectional mask -- the causality mis-wired.
+    """
+
+    CAUSAL_MASK = MHAMaskVariant.NULL_MASK
+    NULL_MASK = MHAMaskVariant.NULL_MASK
+
+
+@pytest.mark.compile_on_gpu(
+    "the fused MLA store and attention kernels bind as declared custom ops"
+)
+def test_k31_red_control_null_mask_diverges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The K3.1 gate must fail if the block's mask is bidirectional.
+
+    Without this the causal arm could pass with K3's mask: the two agree on
+    the context rows, and only the block's own rows tell them apart.
+    """
+    monkeypatch.setattr(dspark_module, "MHAMaskVariant", _NullInsteadOfCausal)
+    anchor_position = 100
+    config, weights, head, taps, anchor_token = _k31_instance(anchor_position)
+    got_logits, _ = _run_module(
+        config,
+        weights,
+        head,
+        taps,
+        anchor_token,
+        anchor_position,
+        1,
+        DType.float8_e4m3fn,
+    )
+    reference = _k31_reference(weights, head)
+    want_logits = _reference_logits(
+        reference, taps, anchor_token, anchor_position
+    )
+    rel = rel_error(got_logits, want_logits)
+    print(f"RED null-mask on the K3.1 block: rel={rel}")
+    assert rel >= _LOGITS_TOL_K31[DType.float8_e4m3fn], (
+        f"the bidirectional block passed the K3.1 numerics gate (rel={rel})"
+    )

@@ -113,7 +113,7 @@ from max.gpu.sync import (
 from nn.attention.gpu.nvidia.sm100.attention_utils import mul_ftz, sub_ftz
 
 comptime SPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+    _, MutUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 comptime L = 256
@@ -211,10 +211,6 @@ struct SsdOutParams(DevicePassable, ImplicitlyCopyable):
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "SsdOutParams"
 
 
 comptime ParamsPtr = Pointer[SsdOutParams, ImmUntrackedOrigin]
@@ -1072,7 +1068,7 @@ def ssd_out_sm100_kernel(params: SsdOutParams):
     """Grid min(SMS, items), block THREADS: warps 0-7 mask, 8-11 epilogue, 12
     mma, 13 load, 14-15 tail fixup."""
     var smem = external_memory[
-        UInt8, address_space=AddressSpace.SHARED, alignment=1024
+        UInt8, address_space=AddressSpace.shared, alignment=1024
     ]()
     var p = Pointer(to=params).unsafe_origin_cast[ImmUntrackedOrigin]()
     var bars = Bars(smem, OFF_BARS)

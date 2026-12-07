@@ -11,6 +11,6 @@
   },
   "verdict": "PASS",
   "oracle": "ref",
-  "detail": "empty inner axis, argmax: no candidate ever wins the strict tie-break, so the contract is the _in_range_index clamp to index 0 rather than the Int64.MAX identity escaping as a tensor value.",
+  "detail": "empty inner axis, argmax: no candidate ever wins the strict tie-break, so the contract is the _in_range_index clamp to index 0 rather than the Int64.max identity escaping as a tensor value.",
   "findings": []
 }

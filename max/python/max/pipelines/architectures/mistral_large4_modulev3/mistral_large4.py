@@ -30,16 +30,20 @@ import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
 
+import numpy as np
 from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import TensorValue, ops
+from max.graph import DeviceRef, Dim, DimLike, StaticDim, TensorValue, ops
 from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.linear import ColumnParallelLinear
 from max.nn.common_layers.quant_moe import QuantizedMoE
+from max.nn.ep import EPBuffers
+from max.nn.ep import init as ep_init
+from max.nn.ep_config import EPConfig
 from max.nn.kernels import row_invariant_matmul
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
@@ -47,19 +51,16 @@ from max.nn.kv_cache import (
     MLAKVCacheParams,
     MultiKVCacheParams,
 )
-from max.nn.legacy.comm.ep import EPBatchManager, EPCommBuffers
 from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
 from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.data_parallel import gather_last_tokens
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.driver import gather_variable_rows
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated, Unknown
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Unknown
 
-from ..deepseekV3_2_modulev3.deepseekV3_2 import project_to_logits
-from ..deepseekV3_modulev3.deepseekV3 import gather_last_tokens
-from ..deepseekV4.layers.ragged import segment_ids
 from .config import (
     INDEXER_GROUP,
     NOPE_MLA_GROUP,
@@ -119,6 +120,71 @@ def _pin_verify_split(
         leaf.sparse_row_invariant_verify = True
 
 
+def host_scalar(value: DimLike) -> TensorValue:
+    """``value`` as an int32 scalar on the host, as ``ops.range`` reads bounds.
+
+    Only shapes: a symbolic dim is read off the shape and a static one is a
+    constant. A bound held in a device tensor would be read back to the host
+    every forward, which no device graph capture can record.
+    """
+    if isinstance(value, str):
+        raise TypeError(f"a dim name ({value!r}) has no value; pass the count")
+    if isinstance(value, StaticDim):
+        value = value.dim
+    elif isinstance(value, Dim):
+        return ops.cast(TensorValue(value), DType.int32)
+    if not isinstance(value, (int, np.integer)):
+        raise TypeError(f"unsupported range bound {value!r}")
+    return ops.constant(int(value), DType.int32, DeviceRef.CPU())
+
+
+def arange_to(
+    stop: DimLike, out_dim: DimLike, device: DeviceRef
+) -> TensorValue:
+    """``[0, stop)`` int32 on ``device`` with length ``out_dim``."""
+    return ops.range(
+        0,
+        host_scalar(stop),
+        1,
+        out_dim=out_dim,
+        device=device,
+        dtype=DType.int32,
+    )
+
+
+def segment_ids(
+    offsets: TensorValue,
+    total: DimLike,
+    device: DeviceRef,
+) -> tuple[TensorValue, TensorValue]:
+    """Which segment each of ``total`` rows falls in, and the row numbers.
+
+    The ids are a prefix sum over segment ends rather than a
+    ``repeat_interleave``, whose GPU kernel takes scalar repeats only.
+
+    Args:
+        offsets: ``[b + 1]`` int32 segment boundaries; row ``r`` belongs to
+            segment ``i`` when ``offsets[i] <= r < offsets[i + 1]``.
+        total: The row count ``offsets[b]`` as a graph dim.
+        device: The device the row-number arange is built on.
+    """
+    b = offsets.shape[0] - 1
+    # A row's segment is the number of segment ends at or before it. Ends at
+    # or past ``total`` land in an extra sink row; zero-length segments
+    # repeat an end, hence the add.
+    pos = arange_to(Dim(total) + 1, Dim(total) + 1, device)
+    ends = ops.gather(offsets, arange_to(b, b, device) + 1, axis=0)
+    ends = ops.min(ends, pos[-1])
+    hist = ops.scatter_add(
+        pos * 0,
+        ops.broadcast_to(ops.constant(1, DType.int32, device), [b]),
+        ends,
+        axis=0,
+    )
+    ids = ops.rebind(ops.cumsum(hist, axis=0)[:-1], [total])
+    return ids, ops.rebind(pos[:-1], [total])
+
+
 def _row_positions(
     tokens: TensorValue,
     input_row_offsets: TensorValue,
@@ -169,6 +235,19 @@ def row_positions(
     return _row_positions_op(tokens, input_row_offsets, cache_lengths)
 
 
+def project_to_logits(
+    h: Tensor,
+    norm: Callable[[Tensor], Tensor],
+    lm_head: Callable[[Tensor], Tensor],
+    mesh: DeviceMesh | None,
+) -> Tensor:
+    """Returns the float32 logits of ``h`` on the first device of ``mesh``."""
+    logits = lm_head(norm(h))
+    if mesh is not None:
+        logits = logits.to(mesh.devices[0])
+    return logits.cast(DType.float32)
+
+
 class MistralLarge4TextModel(
     Module[
         [
@@ -181,7 +260,7 @@ class MistralLarge4TextModel(
             Tensor,
             Tensor | None,
             Tensor | None,
-            EPCommBuffers | None,
+            EPBuffers | None,
             Tensor | None,
             Tensor | None,
         ],
@@ -194,7 +273,7 @@ class MistralLarge4TextModel(
         self,
         config: MistralLarge4Config,
         kv_params: KVCacheParamInterface,
-        ep_batch_manager: EPBatchManager | None = None,
+        ep_config: EPConfig | None = None,
     ) -> None:
         """Builds the embedding, the decoder stack, the norms and the head.
 
@@ -202,12 +281,12 @@ class MistralLarge4TextModel(
             config: The resolved config, whose per-layer lists drive the stack.
             kv_params: The cache tree the graph's inputs are flattened from,
                 which decides whether decode takes the verify's kernels.
-            ep_batch_manager: The expert-parallel runtime, when EP is on.
+            ep_config: The expert-parallel configuration, when EP is on.
 
         Raises:
             ValueError: If a layer has no slot in its MLA cache leaf.
         """
-        self.ep_batch_manager = ep_batch_manager
+        self.ep_config = ep_config
         self.config = config
         yarn = config.yarn
         assert yarn is not None
@@ -293,7 +372,7 @@ class MistralLarge4TextModel(
                     buffer_size=config.max_batch_context_length,
                     rope_interleaved=config.rope_interleave,
                     index_norm_eps=config.index_norm_eps,
-                    ep_batch_manager=ep_batch_manager,
+                    ep_config=ep_config,
                     row_invariant_decode=self.row_invariant_decode,
                 )
             )
@@ -325,7 +404,7 @@ class MistralLarge4TextModel(
         batch_context_length: Tensor,
         data_parallel_splits: Tensor | None = None,
         input_row_offsets_i64: Tensor | None = None,
-        comm_buffers: EPCommBuffers | None = None,
+        ep: EPBuffers | None = None,
         image_embeddings: Tensor | None = None,
         image_token_indices: Tensor | None = None,
     ) -> tuple[Tensor, ...]:
@@ -339,7 +418,7 @@ class MistralLarge4TextModel(
             indexer_kv_collection,
             input_row_offsets,
             batch_context_length,
-            comm_buffers,
+            ep,
             image_embeddings,
             image_token_indices,
         )
@@ -366,7 +445,7 @@ class MistralLarge4TextModel(
         indexer_kv_collection: PagedCacheValues,
         return_n_logits: Tensor,
         input_row_offsets: Tensor,
-        comm_buffers: EPCommBuffers | None = None,
+        ep: EPBuffers | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Runs the target over the merged verify rows and returns its taps.
 
@@ -383,7 +462,7 @@ class MistralLarge4TextModel(
             indexer_kv_collection: The indexer's key cache.
             return_n_logits: How many trailing rows of each request score.
             input_row_offsets: ``[batch + 1]`` merged ragged offsets.
-            comm_buffers: The EP collective buffers, when EP is on.
+            ep: The exchange's buffers, when EP is on.
 
         Returns:
             The ``[rows, vocab]`` float32 variable logits, their row offsets,
@@ -412,7 +491,7 @@ class MistralLarge4TextModel(
             indexer_kv_collection,
             input_row_offsets,
             None,
-            comm_buffers,
+            ep,
         )
         logits, offsets = self._variable_logits(
             h, input_row_offsets, return_n_logits
@@ -453,7 +532,7 @@ class MistralLarge4TextModel(
         indexer_kv_collection: PagedCacheValues,
         input_row_offsets: Tensor,
         batch_context_length: Tensor | None,
-        comm_buffers: EPCommBuffers | None,
+        ep: EPBuffers | None,
         image_embeddings: Tensor | None = None,
         image_token_indices: Tensor | None = None,
     ) -> tuple[Tensor, dict[int, Tensor]]:
@@ -470,7 +549,7 @@ class MistralLarge4TextModel(
             batch_context_length: The host page-aligned context length the
                 dense prefill plan stages, or ``None`` for a graph that has no
                 slot for it.
-            comm_buffers: The EP collective buffers, when EP is on.
+            ep: The exchange's buffers, when EP is on.
             image_embeddings: The vision rows this step scatters into the
                 prompt, ``[rows, hidden]``, or ``None`` for a graph whose
                 ABI carries no vision inputs.
@@ -584,7 +663,7 @@ class MistralLarge4TextModel(
                 topk_indices,
                 not owns_indexer,
                 shared_kv,
-                comm_buffers,
+                ep,
                 mla_prefill_metadata=mla_prefill_metadata,
                 ssmax_log_positions=ssmax_log_positions,
             )
@@ -684,8 +763,6 @@ class MistralLarge4TextModel(
                 else self.lm_head
             ),
             self.mesh,
-            self.config.vocab_size,
-            self.config.unpadded_vocab_size,
         )
         # `final_logit_softcapping` is 30, applied once, on the LM head only.
         cap = self.config.final_logit_softcapping
@@ -727,22 +804,22 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
         self,
         config: MistralLarge4Config,
         kv_params: KVCacheParamInterface,
-        ep_batch_manager: EPBatchManager | None = None,
+        ep_config: EPConfig | None = None,
     ) -> None:
         """Wraps the language model.
 
         Args:
             config: The resolved config.
             kv_params: The cache tree the graph's inputs are flattened from.
-            ep_batch_manager: The expert-parallel runtime, when EP is on.
+            ep_config: The expert-parallel configuration, when EP is on.
         """
         super().__init__()
         self.language_model = MistralLarge4TextModel(
-            config, kv_params, ep_batch_manager
+            config, kv_params, ep_config
         )
         self.config = config
         self.kv_params = kv_params
-        self.ep_batch_manager = ep_batch_manager
+        self.ep_config = ep_config
 
     def forward(
         self,
@@ -798,12 +875,8 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
         nope_kv_collection = (
             collection(NOPE_MLA_GROUP) if NOPE_MLA_GROUP in kv_tree else None
         )
-        comm_buffers: EPCommBuffers | None = None
-        if self.ep_batch_manager is not None:
-            # Any variadic graph values left after the KV cache are the EP
-            # communication buffers. Wrap them as one forward argument so they
-            # thread through each MoE block's subgraph boundary.
-            comm_buffers = self.ep_batch_manager.comm_buffers(list(kv_inputs))
+        # Any variadic graph values left after the KV cache are the EP inputs.
+        ep = ep_init.flat_buffers(self.ep_config, kv_inputs, mesh)
         outputs = self.language_model(
             tokens,
             collection(ROPE_MLA_GROUP),
@@ -814,7 +887,7 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
             batch_context_lengths_tensor,
             data_parallel_splits,
             input_row_offsets_i64,
-            comm_buffers,
+            ep,
             image_embeddings,
             image_token_indices,
         )
@@ -828,7 +901,7 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
         kv_by_group: Mapping[
             str, Sequence[KVCacheInputsPerDevice[Tensor, Tensor]]
         ],
-        comm_buffers: EPCommBuffers | None = None,
+        ep: EPBuffers | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Runs the speculative verify over the merged rows.
 
@@ -845,7 +918,7 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
             input_row_offsets: ``[batch + 1]`` merged ragged offsets.
             kv_by_group: Each cache leaf the target reads, keyed by its name in
                 the tree, one entry per device.
-            comm_buffers: The EP collective buffers, when EP is on.
+            ep: The exchange's buffers, when EP is on.
 
         Returns:
             The ``[rows, vocab]`` float32 variable logits, their row offsets,
@@ -890,5 +963,5 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
             collection(INDEXER_GROUP),
             return_n_logits,
             input_row_offsets,
-            comm_buffers,
+            ep,
         )

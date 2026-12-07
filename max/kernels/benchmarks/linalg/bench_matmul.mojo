@@ -144,7 +144,7 @@ def bench_matmul[
             matmul[transpose_b=False, b_packed=False, saturated_vnni=False](
                 c, a, b
             )
-        keep(c.ptr)
+        keep(c.unsafe_ptr())
 
     bencher.iter(bench_fn)
     verify(a, b, c)

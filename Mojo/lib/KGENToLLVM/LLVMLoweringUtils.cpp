@@ -104,6 +104,37 @@ LLVMDataLayout::getStructFieldOffsets(LLVM::LLVMStructType type) const {
   return offsets;
 }
 
+void LLVMDataLayout::forEachLeaf(
+    Type type, int64_t offset,
+    llvm::function_ref<void(Type, int64_t)> callback) const {
+  // A type without size is not opened: an empty struct, a zero-length array,
+  // or an array of either.
+  if (getTypeAllocSize(type) == 0) {
+    callback(type, offset);
+    return;
+  }
+
+  if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
+    Type elementType = arrayType.getElementType();
+    int64_t elementSize = getTypeAllocSize(elementType);
+    for (int64_t i = 0, e = arrayType.getNumElements(); i < e; ++i)
+      forEachLeaf(elementType, offset + i * elementSize, callback);
+    return;
+  }
+
+  if (auto structType = dyn_cast<LLVM::LLVMStructType>(type)) {
+    assert(!structType.isPacked() &&
+           "packed structs are not supported; their fields may be unaligned");
+    for (auto [fieldType, fieldOffset] : llvm::zip_equal(
+             structType.getBody(), getStructFieldOffsets(structType))) {
+      forEachLeaf(fieldType, offset + fieldOffset, callback);
+    }
+    return;
+  }
+
+  callback(type, offset);
+}
+
 std::pair<int64_t, Type>
 LLVMDataLayout::getTypeABIAlignAndType(Type type) const {
   if (auto intType = dyn_cast<IntegerType>(type))
@@ -146,33 +177,34 @@ LLVMDataLayout::getTypeABIAlignAndType(Type type) const {
   llvm::report_fatal_error("unsupported LLVM dialect type");
 }
 
-/// Whether `type`'s value fills its own storage, e.g. false for `i1` (1 bit
-/// in a whole byte). Reusing an unsafe type as a union's representative
-/// field truncates a sibling's data.
-static bool isSafeUnionReprType(const LLVMDataLayout &dl, Type type) {
-  return dl.getTypeSizeInBits(type) == 8 * dl.getTypeStoreSize(type);
-}
+namespace UnionStorage {
 
 namespace {
 /// A union member paired with the LLVM type it converts to. The payload size
 /// and the representative type are separate readings of the same set, so they
 /// are derived from one conversion rather than accumulated side by side.
-struct UnionMember {
+struct Member {
   Type kgenType;
   Type llvmType;
 };
 } // namespace
+
+/// Whether `type`'s value fills its own storage, e.g. false for `i1` (1 bit
+/// in a whole byte). Reusing an unsafe type as a union's representative
+/// field truncates a sibling's data.
+static bool isSafeReprType(const LLVMDataLayout &dl, Type type) {
+  return dl.getTypeSizeInBits(type) == 8 * dl.getTypeStoreSize(type);
+}
 
 /// Bytes the union's payload must span: the widest member, measured in KGEN's
 /// data layout where it knows the type and LLVM's otherwise (MOCO-4689). A
 /// simd<N, bool> is N bytes to KGEN but converts to vector<N x i1>, which LLVM
 /// allocates in ceil(N/8). Types outside KGEN's layout interface, such as f80,
 /// are sized by LLVM alone.
-static int64_t getUnionPayloadSize(const LLVMDataLayout &dl,
-                                   TargetInfoAttr target,
-                                   ArrayRef<UnionMember> members) {
+static int64_t getPayloadSize(const LLVMDataLayout &dl, TargetInfoAttr target,
+                              ArrayRef<Member> members) {
   int64_t payloadSize = 0;
-  for (const UnionMember &member : members) {
+  for (const Member &member : members) {
     int64_t memberSize = dl.getTypeAllocSize(member.llvmType);
     if (std::optional<int64_t> kgenSize =
             DataLayoutInterface::getTypeAllocSize(target, member.kgenType))
@@ -184,19 +216,19 @@ static int64_t getUnionPayloadSize(const LLVMDataLayout &dl,
 
 /// The type heading the lowered struct, chosen to carry the union's alignment.
 /// It is sized independently of the payload: whatever it does not cover is
-/// made up by the trailing storage array.
-static Type getUnionReprType(const LLVMDataLayout &dl, TargetInfoAttr target,
-                             POP::UnionType unionType,
-                             ArrayRef<UnionMember> members) {
+/// made up by the trailing integer fields.
+static Type getReprType(const LLVMDataLayout &dl, TargetInfoAttr target,
+                        POP::UnionType unionType, ArrayRef<Member> members) {
   // The most-aligned member, skipping null candidates (MOCO-3275) and types
   // that do not fill their own storage (MOCO-3900).
   std::pair<int64_t, Type> maxAlignAndType(1, nullptr);
-  for (const UnionMember &member : members) {
+  for (const Member &member : members) {
     auto curAlignAndMember = dl.getTypeABIAlignAndType(member.llvmType);
     if (curAlignAndMember.second &&
-        isSafeUnionReprType(dl, curAlignAndMember.second) &&
-        curAlignAndMember.first >= maxAlignAndType.first)
+        isSafeReprType(dl, curAlignAndMember.second) &&
+        curAlignAndMember.first >= maxAlignAndType.first) {
       maxAlignAndType = curAlignAndMember;
+    }
   }
 
   // Fall back to i8 if no member offered a safe candidate.
@@ -218,26 +250,79 @@ static Type getUnionReprType(const LLVMDataLayout &dl, TargetInfoAttr target,
   return reprType;
 }
 
+/// Append integer fields that cover `length` bytes from `offset`. Each integer
+/// is the widest one that fits in the remaining bytes, fills its own storage,
+/// and has an ABI alignment that divides its offset and is at most `maxBits` in
+/// width and `maxAlign` in alignment.
+/// A run of two or more identical integer types is returned as an array. For
+/// example:
+/// * filling 6 bytes at offset 4 with maxAlign=4: i32, i16
+/// * filling 16 bytes at offset 8 with maxAlign=8: [2 x i64]
+static void appendIntegerFields(const LLVMDataLayout &dl, MLIRContext *ctx,
+                                int64_t offset, int64_t length,
+                                int64_t maxAlign, unsigned maxBits,
+                                SmallVectorImpl<Type> &fields) {
+  assert(llvm::isPowerOf2_32(maxBits) && maxBits >= 8 &&
+         "integer width must be a power of two of at least 8 bits");
+  assert(llvm::isPowerOf2_64(maxAlign) &&
+         "integer alignment must be a power of two");
+  Type runType;
+  int64_t runLength = 0;
+  auto flushRun = [&] {
+    if (runLength == 1)
+      fields.push_back(runType);
+    else if (runLength > 1)
+      fields.push_back(LLVM::LLVMArrayType::get(runType, runLength));
+    runLength = 0;
+  };
+  while (length > 0) {
+    Type chosen = IntegerType::get(ctx, 8);
+    for (unsigned bits = maxBits; bits > 8; bits /= 2) {
+      Type candidate = IntegerType::get(ctx, bits);
+      int64_t size = dl.getTypeAllocSize(candidate);
+      int64_t align = dl.getTypeABIAlign(candidate);
+      if (size <= length && dl.getTypeStoreSize(candidate) == size &&
+          align <= maxAlign && offset % align == 0) {
+        chosen = candidate;
+        break;
+      }
+    }
+    if (chosen != runType) {
+      flushRun();
+      runType = chosen;
+    }
+    ++runLength;
+    int64_t size = dl.getTypeAllocSize(chosen);
+    offset += size;
+    length -= size;
+  }
+  flushRun();
+}
+
 /// Return the typed LLVM struct for a union value of `extent` bytes. Its first
-/// field has the type that `pop.union` lowering gives the same members
-/// (getUnionReprType()). Bytes fill the rest of `extent`. For example, members
-/// SIMD[DType.int64, 4] (32 bytes) and five Int64 (40 bytes) give
-/// `{ i64, [32 x i8] }`. Return a null type if `extent` is 0, or if LLVM would
-/// pad the struct past `extent`.
-static LLVM::LLVMStructType getTypedUnionStorage(const LLVMDataLayout &dl,
-                                                 TargetInfoAttr target,
-                                                 POP::UnionType unionType,
-                                                 ArrayRef<UnionMember> members,
-                                                 int64_t extent) {
+/// field is the representative from getReprType(). Integer fields from
+/// appendIntegerFields() fill the rest of `extent`. They are no wider than a
+/// pointer, so a 32-bit target will not get any i64 tail fields. For example,
+/// members SIMD[DType.int64, 4] (32 bytes) and five Int64 (40 bytes) give
+/// `{ i64, [4 x i64] }`, and members None and (UInt32, UInt32) give
+/// `{ i32, i32 }`. Return a null type if `extent` is 0, or if LLVM would pad
+/// the struct past `extent`.
+static LLVM::LLVMStructType getTypedStruct(const LLVMDataLayout &dl,
+                                           TargetInfoAttr target,
+                                           POP::UnionType unionType,
+                                           ArrayRef<Member> members,
+                                           int64_t extent) {
   // Use a typed first field if the struct fits in `extent`.
   if (extent) {
-    Type reprType = getUnionReprType(dl, target, unionType, members);
+    Type reprType = getReprType(dl, target, unionType, members);
     int64_t reprSize = dl.getTypeAllocSize(reprType);
     if (reprSize <= extent) {
       SmallVector<Type> fields{reprType};
-      if (reprSize < extent)
-        fields.push_back(LLVM::LLVMArrayType::get(
-            IntegerType::get(unionType.getContext(), 8), extent - reprSize));
+      unsigned maxBits =
+          std::min<unsigned>(64, target.getDataLayout().getPointerBitWidth());
+      appendIntegerFields(dl, unionType.getContext(), reprSize,
+                          extent - reprSize, dl.getTypeABIAlign(reprType),
+                          maxBits, fields);
       auto candidate =
           LLVM::LLVMStructType::getLiteral(unionType.getContext(), fields);
       // LLVM must not add tail padding. The next KGEN field, such as an enum
@@ -250,19 +335,18 @@ static LLVM::LLVMStructType getTypedUnionStorage(const LLVMDataLayout &dl,
 }
 
 /// Return the LLVM value type of the untagged union `type`, whose size is
-/// `extent` bytes. This is the struct from getTypedUnionStorage() if there is
-/// one, and `[extent x i8]` otherwise. For example, a union of one Int64 gives
+/// `extent` bytes. This is the struct from getTypedStruct() if there is one,
+/// and `[extent x i8]` otherwise. For example, a union of one Int64 gives
 /// `{ i64 }`. Return a null type if the member list is not known yet, or if a
 /// member type does not convert.
-static Type getUntaggedUnionStorageType(const POPToLLVMTypeConverter &tc,
-                                        UntaggedUnionType type,
-                                        int64_t extent) {
+static Type getUntaggedType(const POPToLLVMTypeConverter &tc,
+                            UntaggedUnionType type, int64_t extent) {
   // Convert each member type to LLVM.
   auto list = dyn_cast<ParamListAttr>(type.getVariadic());
   if (!list)
     return {};
   SmallVector<Type> types;
-  SmallVector<UnionMember> members;
+  SmallVector<Member> members;
   for (TypedAttr member : list.getValues()) {
     Type memberType = ParamType::get(member);
     Type llvmType = tc.convertType(memberType);
@@ -271,13 +355,16 @@ static Type getUntaggedUnionStorageType(const POPToLLVMTypeConverter &tc,
     types.push_back(memberType);
     members.push_back({memberType, llvmType});
   }
-  if (auto storage = getTypedUnionStorage(
+  if (auto storage = getTypedStruct(
           tc, tc.getTarget(), POP::UnionType::get(type.getContext(), types),
-          members, extent))
+          members, extent)) {
     return storage;
+  }
   return LLVM::LLVMArrayType::get(IntegerType::get(type.getContext(), 8),
                                   extent);
 }
+
+} // namespace UnionStorage
 
 //===----------------------------------------------------------------------===//
 // TargetInfoAttr
@@ -509,7 +596,7 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
     auto size = type.getTypeSize(getTarget());
     if (!size)
       return {};
-    Type storage = getUntaggedUnionStorageType(*this, type, *size);
+    Type storage = UnionStorage::getUntaggedType(*this, type, *size);
     return storage ? std::optional<Type>(storage) : std::nullopt;
   });
 
@@ -537,14 +624,14 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
     return Builder(&getContext()).getI8Type();
   });
 
-  // Convert union types to an array with enough space to contain the largest
-  // union element type.
+  // Convert a union to the struct from UnionStorage::getTypedStruct(), sized to
+  // its largest member.
   addConversion([this](POP::UnionType unionType) -> std::optional<Type> {
     // Unresolved (parameterized) unions must be specialized before lowering.
     // They are resolved during monomorphization in the KGEN elaboration pass.
     assert(unionType.isResolved() &&
            "cannot lower unresolved union type to LLVM");
-    SmallVector<UnionMember> members;
+    SmallVector<UnionStorage::Member> members;
     members.reserve(unionType.getNumTypes());
     for (Type memberType : unionType.getTypes()) {
       Type llvmType = convertType(memberType);
@@ -553,43 +640,16 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
       members.push_back({memberType, llvmType});
     }
 
-    int64_t payloadSize = getUnionPayloadSize(*this, getTarget(), members);
+    int64_t payloadSize =
+        UnionStorage::getPayloadSize(*this, getTarget(), members);
     if (payloadSize == 0)
       return LLVM::LLVMStructType::getLiteral(&getContext(), {});
 
-    // Lower union to {repr, tail}. The representative gives the structure its
-    // alignment, and the trailing array covers the payload it does not span.
-    Type reprType = getUnionReprType(*this, getTarget(), unionType, members);
-
-    SmallVector<Type, 2> structElemTp;
-    structElemTp.push_back(reprType);
-
-    if (int64_t tailLen = payloadSize - getTypeAllocSize(reprType);
-        tailLen != 0) {
-      // Choose integer storage that preserves the tail's size, offset, and
-      // alignment, falling back to bytes when necessary. Cap the element width
-      // at the pointer width to avoid introducing i64 tails on 32-bit targets.
-      // LLVM's SROA may scalarize byte arrays into individual byte accesses,
-      // making large union copies expensive to optimize and select.
-      unsigned tailBitWidth = std::min<unsigned>(
-          64, getTarget().getDataLayout().getPointerBitWidth());
-      Type tailType = IntegerType::get(&getContext(), tailBitWidth);
-      int64_t elementSize = getTypeAllocSize(tailType);
-      if (tailLen % elementSize != 0 ||
-          getTypeABIAlign(tailType) > getTypeABIAlign(reprType) ||
-          getTypeStoreSize(tailType) != elementSize) {
-        tailType = IntegerType::get(&getContext(), 8);
-        elementSize = 1;
-      }
-      structElemTp.push_back(
-          LLVM::LLVMArrayType::get(tailType, tailLen / elementSize));
-    }
-
-    auto ret = LLVM::LLVMStructType::getLiteral(&getContext(), structElemTp);
-    assert(payloadSize == getTypeAllocSize(ret) &&
-           "expect lowered UnionType to have the same size as the biggest "
-           "union variant.");
-    return ret;
+    auto storage = UnionStorage::getTypedStruct(*this, getTarget(), unionType,
+                                                members, payloadSize);
+    assert(storage && "expect lowered UnionType to have the same size as the "
+                      "biggest union variant.");
+    return storage;
   });
 
   // Coroutine handles are always lowered to opaque pointers.
@@ -815,12 +875,14 @@ Value VariantHelper::materializeLLVMUnion(
         "The first type in lowered union type must be non-aggregated.");
   }
 
-  LLVM::LLVMArrayType tailingMem = nullptr;
-  if (unionStructTp.getBody().size() == 2) {
-    tailingMem = cast<LLVM::LLVMArrayType>(unionStructTp.getBody().back());
-    for (unsigned i = 0, e = tailingMem.getNumElements(); i < e; ++i)
-      storageValues.push_back(
-          LLVM::ConstantOp::create(b, tailingMem.getElementType(), 0));
+  // Each tail field is an integer or an array of integers.
+  ArrayRef<Type> tailFields = unionStructTp.getBody().drop_front();
+  for (Type field : tailFields) {
+    auto array = dyn_cast<LLVM::LLVMArrayType>(field);
+    Type element = array ? array.getElementType() : field;
+    int64_t count = array ? array.getNumElements() : 1;
+    for (int64_t i = 0; i < count; ++i)
+      storageValues.push_back(LLVM::ConstantOp::create(b, element, 0));
   }
 
   MutableArrayRef<Value>::iterator valueIt = storageValues.begin();
@@ -857,11 +919,21 @@ Value VariantHelper::materializeLLVMUnion(
   content = LLVM::InsertValueOp::create(b, content, maxAlignV,
                                         static_cast<int64_t>(0));
 
-  if (tailingMem) {
-    Value arrayV = LLVM::UndefOp::create(b, tailingMem);
-    for (auto [idx, value] : llvm::enumerate(toPack))
-      arrayV = LLVM::InsertValueOp::create(b, arrayV, value, idx);
-    content = LLVM::InsertValueOp::create(b, content, arrayV, 1);
+  for (auto [index, field] : llvm::enumerate(tailFields)) {
+    Value fieldValue;
+    if (auto array = dyn_cast<LLVM::LLVMArrayType>(field)) {
+      fieldValue = LLVM::UndefOp::create(b, array);
+      for (int64_t i = 0, e = array.getNumElements(); i < e; ++i) {
+        fieldValue =
+            LLVM::InsertValueOp::create(b, fieldValue, toPack.front(), i);
+        toPack = toPack.drop_front();
+      }
+    } else {
+      fieldValue = toPack.front();
+      toPack = toPack.drop_front();
+    }
+    content = LLVM::InsertValueOp::create(b, content, fieldValue,
+                                          static_cast<int64_t>(index + 1));
   }
 
   return content;
@@ -932,6 +1004,88 @@ Operation *InterpreterMemoryConverter::getOrCreateGlobal(Location loc,
   symtab.insert(global);
 
   globals.try_emplace(blob, global);
+  return global;
+}
+
+Operation *
+InterpreterMemoryConverter::MaterializationScope::getOrCreateStaticBlob(
+    Location loc, MemorySpaceAttr space, size_t index) {
+  const MemoryBlobAttr &blob = space[index];
+  if (isGlobalBlob(blob))
+    return imc.getOrCreateGlobal(loc, blob);
+  if (Operation *global = staticBlobs.lookup({space, index}))
+    return global;
+
+  OpBuilder b(loc.getContext());
+  auto ptrType = LLVM::LLVMPointerType::get(b.getContext());
+  auto bytesType = [&](int64_t size) {
+    return LLVM::LLVMArrayType::get(b.getI8Type(), size);
+  };
+  MemoryHandleAttr hdl = blob.getHandle();
+  ArrayRef<char> data = hdl.getMemory().data;
+  ArrayRef<PointerRegion> regions = blob.getPointerRegions();
+  int64_t pointerSize = imc.tc.getTarget().getDataLayout().getPointerSize();
+
+  // Lay the blob out as a packed struct of byte runs and pointers, so the
+  // pointers can be relocations in a constant initializer.
+  SmallVector<Type> fields;
+  int64_t pos = 0;
+  for (const PointerRegion &region : regions) {
+    if (region.offset > pos)
+      fields.push_back(bytesType(region.offset - pos));
+    fields.push_back(ptrType);
+    pos = region.offset + pointerSize;
+  }
+  if (pos < static_cast<int64_t>(data.size()))
+    fields.push_back(bytesType(data.size() - pos));
+  Type type = regions.empty() ? Type(bytesType(data.size()))
+                              : LLVM::LLVMStructType::getLiteral(
+                                    b.getContext(), fields, /*isPacked=*/true);
+
+  auto global = LLVM::GlobalOp::create(
+      b, loc, type, /*isConstant=*/false, LLVM::Linkage::Internal,
+      "materialized_blob", /*value=*/Attribute(), hdl.getAlign(),
+      blob.getAddressSpace());
+  imc.symtab.insert(global);
+  // Register before building the initializer: the blob may reach itself.
+  staticBlobs.try_emplace({space, index}, global);
+
+  global.getBodyRegion().push_back(new Block);
+  ImplicitLocOpBuilder ib(loc, b.getContext());
+  ib.setInsertionPointToStart(global.getBody());
+  auto bytes = [&](int64_t start, int64_t size) -> Value {
+    return LLVM::ConstantOp::create(
+        ib, bytesType(size),
+        ib.getStringAttr(StringRef(data.data() + start, size)));
+  };
+
+  Value init;
+  if (regions.empty()) {
+    init = bytes(0, data.size());
+  } else {
+    init = LLVM::UndefOp::create(ib, type);
+    int64_t field = 0;
+    pos = 0;
+    for (const PointerRegion &region : regions) {
+      if (region.offset > pos) {
+        init = LLVM::InsertValueOp::create(ib, init,
+                                           bytes(pos, region.offset - pos),
+                                           ArrayRef<int64_t>{field++});
+      }
+      MaterializedBlob target =
+          getOrCreateStaticBlob(loc, space, region.blobIndex);
+      Value ptr = getBlobPointer(ib, ptrType, target, region.blobIndex,
+                                 region.blobOffset);
+      init = LLVM::InsertValueOp::create(ib, init, ptr,
+                                         ArrayRef<int64_t>{field++});
+      pos = region.offset + pointerSize;
+    }
+    if (pos < static_cast<int64_t>(data.size())) {
+      init = LLVM::InsertValueOp::create(
+          ib, init, bytes(pos, data.size() - pos), ArrayRef<int64_t>{field++});
+    }
+  }
+  LLVM::ReturnOp::create(ib, init);
   return global;
 }
 
@@ -1049,6 +1203,17 @@ InterpreterMemoryConverter::MaterializationScope::getOrMaterialize(
 
   // Get the current blob for the memref.
   const MemoryBlobAttr &blob = space[refIndex];
+
+  // A stack blob is an interpreter temporary the value borrows: nothing at
+  // runtime owns it and the value can outlive this frame, so it is static.
+  if (blob.getKind() == MemoryKind::Stack) {
+    MaterializedBlobs &spaceBlobs = blobs[space];
+    auto [it, inserted] = spaceBlobs.try_emplace(refIndex);
+    if (inserted)
+      it->second = getOrCreateStaticBlob(b.getLoc(), space, refIndex);
+    return it->second;
+  }
+
   // Materialize the blob
   materializeBlob(blob, refIndex);
   // Materialize pointer region blobs and recurse to

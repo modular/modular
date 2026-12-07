@@ -965,7 +965,7 @@ def test_linear_idx_type_shared_address_space() raises:
         .float32,
         RowMajorLayout[ComptimeInt[4], ComptimeInt[4]],
         MutUntrackedOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
     comptime assert TensorType.linear_idx_type == .int32
 
@@ -1371,14 +1371,14 @@ def test_subscript_static_index() raises:
     # The compile-time share of the offset is the product of the `Idx`
     # values with their static strides; runtime indices contribute nothing.
     comptime L = type_of(row_major[2, 3, 4]())
-    comptime StaticArgs = TypeList.of[
+    comptime StaticArgs = TypeList.Of[
         Trait=_IndexOrSliceLike,
         _IndexOrSlice[1],
         _IndexOrSlice[kept=True],
         _IndexOrSlice[3],
     ]()
     comptime assert _subscript_static_offset[StaticArgs, L]() == 15
-    comptime RuntimeArgs = TypeList.of[
+    comptime RuntimeArgs = TypeList.Of[
         Trait=_IndexOrSliceLike,
         _IndexOrSlice[],
         _IndexOrSlice[kept=True],
@@ -1487,14 +1487,14 @@ def test_subscript_static_slice() raises:
     # A static slice start on a static stride folds into the offset's
     # compile-time share, like an `Idx` index.
     comptime L = type_of(row_major[2, 3, 4]())
-    comptime Args = TypeList.of[
+    comptime Args = TypeList.Of[
         Trait=_IndexOrSliceLike,
         _IndexOrSlice[1],
         _IndexOrSlice[kept=True, start_index=1, end_index=3],
         _IndexOrSlice[kept=True],
     ]()
     comptime assert _subscript_static_offset[Args, L]() == 16
-    comptime OpenEnd = TypeList.of[
+    comptime OpenEnd = TypeList.Of[
         Trait=_IndexOrSliceLike,
         _IndexOrSlice[1],
         _IndexOrSlice[kept=True, start_index=2],

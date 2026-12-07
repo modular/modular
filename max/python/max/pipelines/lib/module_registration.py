@@ -119,10 +119,12 @@ from max._artifact.vision import VisionMetadata
 from max.driver import Buffer, Device
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.graph import BufferType, DeviceRef, TensorType, Type
+from max.graph import BufferType, DeviceRef, StaticDim, TensorType, Type
 from max.graph.weights import WeightsAdapter
 from max.nn import Module
+from max.nn._weight_utils import declaring_parameters
 from max.nn.common_layers.mesh_axis import DP, TP
+from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
 from max.nn.legacy.graph_groups import (
     BatchContext,
@@ -187,7 +189,6 @@ from .registration_runtime import (
     ModuleRuntime,
     batch_context_length_types,
     ep_input_tree,
-    initialize_ep_comm_buffers,
     prepare_weights,
     role_weights,
     uses_expert_parallel_exchange,
@@ -298,11 +299,13 @@ def construct_module(
     """Constructs a registered module as ``module_cls(config)`` on ``mesh``.
 
     The caller enters ``F.lazy()``, so the module holds no weights until it
-    compiles.
+    compiles. Its parameters are declared rather than valued for the same
+    reason: this module exists to be compiled, and ``Module.compile``
+    discards whatever value a parameter was built with.
     """
     # A registered module takes its config, which type[Module] can't say.
     constructor: Any = module_cls
-    with default_device(mesh):
+    with default_device(mesh), declaring_parameters():
         module = constructor(config)
     assert isinstance(module, Module)
     return module
@@ -343,11 +346,28 @@ def token_position_type(
 ) -> TensorType | None:
     """Returns a registered decoder's ``token_positions`` input type.
 
-    A decoder that sets ``token_position_dtype`` takes each ragged token's
-    absolute position, ``[total_seq_len]``. One with a
-    ``token_position_type(config, device_ref)`` classmethod declares its
-    own, such as M-RoPE's ``[3, total_seq_len]`` positions, or ``None`` for
-    a config that takes none. Its batch processor fills them.
+    The type describes
+    :attr:`~max.pipelines.lib.role_contracts.DecoderInputs.token_positions`,
+    which the decoder's batch processor fills. A
+    ``token_position_type(config, device_ref)`` classmethod on the decoder
+    takes precedence and returns the type itself, such as M-RoPE's
+    ``[3, total_seq_len]`` positions, or ``None`` for a config that takes
+    none. Otherwise a ``token_position_dtype`` attribute declares each
+    ragged token's absolute position, a ``[total_seq_len]`` tensor of that
+    dtype on ``device_ref``.
+
+    Args:
+        module_cls: The registered decoder class.
+        config: The decoder's config, passed to its ``token_position_type``
+            classmethod.
+        device_ref: The device of a ``token_position_dtype`` declaration.
+            The ``token_position_type`` classmethod receives it too and can
+            declare another device.
+
+    Returns:
+        The tensor type of the ``token_positions`` input, or ``None`` when
+        the decoder declares neither attribute or its classmethod returns
+        ``None``.
     """
     declared = getattr(module_cls, "token_position_type", None)
     if declared is not None:
@@ -543,7 +563,9 @@ def decoder_input_types(
     )
 
 
-def _decoder_fields(inputs: Mapping[str, Any]) -> OrderedDict[str, Any]:
+def _decoder_fields(
+    inputs: Mapping[str, Any], ep_mesh: DeviceMesh | None = None
+) -> OrderedDict[str, Any]:
     """Returns a decoder graph's named inputs as its role's fields.
 
     The graph takes ``vision`` as a ``vision_merge`` group, which the decoder
@@ -551,8 +573,12 @@ def _decoder_fields(inputs: Mapping[str, Any]) -> OrderedDict[str, Any]:
     It takes ``batch_context_lengths``, ``scratch`` and multi-axis
     ``token_positions`` as ``batch_context``, ``decoder_scratch`` and
     ``mrope_positions`` groups, which it reads as their tensors alone.
+    Given ``ep_mesh``, the decoder reads ``ep`` as
+    :class:`~max.nn.ep.EPBuffers` over it.
     """
     fields = OrderedDict(inputs)
+    if (ep := fields.get("ep")) is not None and ep_mesh is not None:
+        fields["ep"] = ep_init.payload_buffers(ep, ep_mesh)
     if isinstance(positions := fields.get("token_positions"), MRoPEPositions):
         fields["token_positions"] = positions["position_ids"]
     if (vision := fields.get("vision")) is not None:
@@ -662,7 +688,7 @@ class DecoderModelInputs(ModelInputs):
     constants: tree.Tree[Buffer] | None = None
     """The checkpoint-backed inputs, retained across steps."""
 
-    state: tuple[Buffer, ...] = ()
+    state: tuple[tree.Tree[Buffer], ...] = ()
     """The decoder's per-request state inputs, when it declares any."""
 
     scratch: tuple[Buffer, ...] = ()
@@ -932,6 +958,14 @@ _GroupedOutputs: TypeAlias = (
 names them."""
 
 
+_Decoder: TypeAlias = (
+    Module[[DecoderInputs], DecoderOutputs]
+    | Module[[DecoderInputs], DecoderOutputs | tuple[Tensor, ...]]
+)
+"""A decoder module. One that builds pipeline stages returns a tuple in place
+of its outputs on a stage before the last."""
+
+
 class _DecoderGraph(
     Module[[DecoderGraphInputs], _GroupedOutputs | DecoderOutputs]
 ):
@@ -948,11 +982,12 @@ class _DecoderGraph(
 
     def __init__(
         self,
-        decoder: Module[[DecoderInputs], DecoderOutputs],
+        decoder: _Decoder,
         *,
         lora_manager: LoRAManagerV3 | None = None,
         return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
         last_stage: bool = True,
+        ep_mesh: DeviceMesh | None = None,
     ) -> None:
         super().__init__()
         # The LoRA weight adapter nests every checkpoint key under `model.`.
@@ -961,18 +996,22 @@ class _DecoderGraph(
         self.lora_manager = lora_manager
         self.return_hidden_states = return_hidden_states
         self.last_stage = last_stage
+        self.ep_mesh = ep_mesh
 
     def forward(
         self, inputs: DecoderGraphInputs
     ) -> _GroupedOutputs | DecoderOutputs:
         """Groups the graph's inputs into fields and runs the decoder."""
-        fields = DecoderInputs(**_decoder_fields(inputs))
+        fields = DecoderInputs(**_decoder_fields(inputs, self.ep_mesh))
         if fields.lora is not None:
             assert self.lora_manager is not None
             self.lora_manager.bind_inputs(self.model, fields.lora)
         outputs = self.model(fields)
         if not self.last_stage:
-            return outputs
+            # Only the export reads a stage's tuple, so the graph keeps the
+            # last stage's output type for its other callers.
+            return cast(DecoderOutputs, outputs)
+        assert isinstance(outputs, DecoderOutputs)
         return _grouped_outputs(outputs, self.return_hidden_states)
 
 
@@ -1196,6 +1235,10 @@ class ModuleV3DecoderPipelineModel(
     _runtime: ModuleRuntime
     _vision_module: Any = None
     _vision_config: object | None = None
+    _unencoded_vision: (
+        VisionInputs[TensorLayout] | VisionInputs[TensorType] | None
+    ) = None
+    _empty_vision: tuple[list[Buffer], list[Buffer]] | None = None
 
     batch_processor_cls: ClassVar[type[BatchProcessor[Any, Any]] | None] = (
         DecoderBatchProcessor
@@ -1222,7 +1265,7 @@ class ModuleV3DecoderPipelineModel(
         Raises:
             TypeError: If the registered batch processor can't encode images.
         """
-        if type(self).vision_cls is None:
+        if self._vision_module is None:
             return None
         batching = self._batch_processor
         if not isinstance(batching, VisionBatchProcessor):
@@ -1258,6 +1301,14 @@ class ModuleV3DecoderPipelineModel(
         """
         self._session = session
         models = super().load_graphs(session)
+        constants = getattr(self.batch_processor, "constant_inputs", None)
+        if (
+            isinstance(constants, ConstantInputs)
+            and constants.initializer is not None
+        ):
+            initializer = self.compiled_modules[GraphRole.STATIC_INIT]
+            assert isinstance(initializer, CompiledCallable)
+            constants.initialize(initializer, session)
         # A pipeline stage after the first compiles no VISION graph.
         vision_model = self.compiled_graphs.get(GraphRole.VISION)
         if (
@@ -1314,6 +1365,8 @@ class ModuleV3DecoderPipelineModel(
             max_batch_total_tokens=self.planned_max_batch_total_tokens,
             ep_size=settings.ep_size,
             ep_use_allreduce=settings.ep_use_allreduce,
+            ep_backend=settings.ep_backend,
+            ep_node_id=settings.ep_node_id,
             max_batch_size=self.max_batch_size,
         )
         if runtime.ep_size > 1 and uses_expert_parallel_exchange(config):
@@ -1322,10 +1375,15 @@ class ModuleV3DecoderPipelineModel(
                     f"{type(config).__qualname__} doesn't support expert "
                     "parallelism"
                 )
-            runtime, self.ep_comm_initializer, ep_init = (
-                initialize_ep_comm_buffers(config, runtime, self._session)
+            ep, self.ep_comm_initializer, modules = (
+                config.expert_parallel_inputs.initialize(
+                    self._session,
+                    config.expert_parallel_config(runtime),
+                    runtime.mesh,
+                )
             )
-            self.compiled_modules = {**self.compiled_modules, **ep_init}
+            runtime = dataclasses.replace(runtime, ep=ep)
+            self.compiled_modules = {**self.compiled_modules, **modules}
         self._runtime = runtime
         if isinstance(config, DeploymentConfig):
             config = config.apply_runtime(runtime)
@@ -1606,6 +1664,12 @@ class ModuleV3DecoderPipelineModel(
         )
         lora_types: list[TensorType] = []
         input_layout = getattr(decoder_cls, "input_layout", None)
+        vision_types = self._decoder_vision_inputs(model_config)
+        # A decoder can declare image inputs that no VISION module fills.
+        self._unencoded_vision = (
+            vision_types if self._vision_module is None else None
+        )
+        self._empty_vision = None
         with F.lazy(), default_dtype(module_default_dtype):
             decoder = self._instantiate_module(model_config)
             if lora_manager is not None:
@@ -1618,7 +1682,7 @@ class ModuleV3DecoderPipelineModel(
             self.kv_params,
             self.device_refs[0],
             data_parallel_degree=self._data_parallel_degree,
-            vision=self._decoder_vision_inputs(model_config),
+            vision=vision_types,
             token_positions=token_position_type(
                 decoder_cls, model_config, self.device_refs[0]
             ),
@@ -1650,7 +1714,10 @@ class ModuleV3DecoderPipelineModel(
             lora_manager=lora_manager,
             return_hidden_states=self.return_hidden_states,
             last_stage=stage is None or stage.is_last,
+            ep_mesh=self._runtime.mesh,
         )
+        # Compile the decoder's own kernel packages into its graph.
+        custom_extensions = getattr(decoder, "custom_extensions", ())
         if stage is not None:
             # A stage holds only its own layers.
             declared = dict(graph.parameters)
@@ -1664,6 +1731,7 @@ class ModuleV3DecoderPipelineModel(
             graph_name(decoder_cls),
             (decoder_inputs,),
             weights=_cast_to_parameter_dtypes(graph, state_dict),
+            custom_extensions=list(custom_extensions),
             signal_buffer_index=_signal_buffer_index(
                 decoder_inputs, input_layout
             ),
@@ -1671,9 +1739,41 @@ class ModuleV3DecoderPipelineModel(
         if stage is not None and not stage.is_last and stage.trace_only:
             raise_stage_traced(_returned_types(spec))
         specs: dict[str, GraphSpec] = {GraphRole.DECODER: spec}
+        if constants is not None and constants.initializer is not None:
+            specs[GraphRole.STATIC_INIT] = constants.initializer
+            if entries := self.weight_naming.get(GraphRole.DECODER):
+                self.weight_naming = {
+                    **self.weight_naming,
+                    GraphRole.STATIC_INIT: entries,
+                }
         if vision_spec is not None:
             specs[GraphRole.VISION] = vision_spec
         return specs
+
+    def prepare_initial_token_inputs(
+        self,
+        replica_batches: Sequence[Sequence[TextContext]],
+        kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = None,
+        return_n_logits: int = 1,
+    ) -> ModelInputs:
+        """Prepares the batch through the batch processor.
+
+        A decoder graph that declares image inputs takes them on every
+        batch. Without a ``VISION`` module the pipeline's vision cache never
+        sets them, so each batch gets empty ones here.
+        """
+        inputs = super().prepare_initial_token_inputs(
+            replica_batches, kv_cache_inputs, return_n_logits
+        )
+        if self._unencoded_vision is not None:
+            if self._empty_vision is None:
+                self._empty_vision = _empty_vision_buffers(
+                    self._unencoded_vision
+                )
+            inputs.vision_embeddings, inputs.vision_scatter_indices = (
+                self._empty_vision
+            )
+        return inputs
 
     def execute(self, model_inputs: ModelInputs) -> ModelOutputs:
         """Runs the decoder on the prepared batch.
@@ -1886,6 +1986,27 @@ class BlockDiffusionPipelineModel(ModuleV3DecoderPipelineModel):
         )
 
 
+def _empty_vision_buffers(
+    vision: VisionInputs[TensorLayout] | VisionInputs[TensorType],
+) -> tuple[list[Buffer], list[Buffer]]:
+    """Returns zero-row image inputs, a buffer per device each type names."""
+
+    def empty(leaf: TensorLayout | TensorType) -> list[Buffer]:
+        local = leaf.local_types if isinstance(leaf, TensorLayout) else [leaf]
+        return [
+            Buffer.zeros(
+                shape=[
+                    int(dim) if isinstance(dim, StaticDim) else 0
+                    for dim in local_type.shape
+                ],
+                dtype=local_type.dtype,
+            ).to(local_type.device.to_device())
+            for local_type in local
+        ]
+
+    return empty(vision.embeddings), empty(vision.scatter_indices)
+
+
 def _vision_enabled(
     vision_cls: type[Module[..., Any]], model_config: object
 ) -> bool:
@@ -1911,7 +2032,9 @@ class _VisionGraph(
     weight names are the encoder's own.
     """
 
-    def __init__(self, encoder: Module[..., Tensor]) -> None:
+    def __init__(
+        self, encoder: Module[..., Tensor] | Module[..., tuple[Tensor, ...]]
+    ) -> None:
         super().__init__()
         encoder.name_transparent = True
         self.model = encoder
@@ -1919,8 +2042,13 @@ class _VisionGraph(
     def forward(
         self, inputs: Mapping[str, Mapping[str, Tensor]]
     ) -> OrderedDict[str, VisionEmbeddings[Tensor]]:
-        """Passes each field as the encoder's argument of that name."""
-        return vision_outputs((self.model(**group_fields(inputs)),))
+        """Passes each field as the encoder's argument of that name.
+
+        An encoder that copies its embeddings to each device returns them in
+        device order, and the group holds each copy.
+        """
+        out = self.model(**group_fields(inputs))
+        return vision_outputs((out,) if isinstance(out, Tensor) else out)
 
 
 def _build_vision(
@@ -2079,6 +2207,8 @@ class RegisteredDecoderBuilder:
             max_batch_total_tokens=context.max_batch_total_tokens,
             ep_size=settings.ep_size,
             ep_use_allreduce=settings.ep_use_allreduce,
+            ep_backend=settings.ep_backend,
+            ep_node_id=settings.ep_node_id,
             max_batch_size=context.memory_plan.planned_max_batch_size,
         )
         if runtime.ep_size > 1 and uses_expert_parallel_exchange(config):
@@ -2087,8 +2217,7 @@ class RegisteredDecoderBuilder:
                     f"{type(config).__qualname__} doesn't support expert "
                     "parallelism"
                 )
-            ep = config.expert_parallel_config(runtime)
-            context.start_ep(ep)
+            ep = context.start_ep(config.expert_parallel_config(runtime))
             runtime = dataclasses.replace(runtime, ep=ep)
         if isinstance(config, DeploymentConfig):
             config = config.apply_runtime(runtime)

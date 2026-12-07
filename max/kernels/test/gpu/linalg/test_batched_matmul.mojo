@@ -61,28 +61,28 @@ def run_bmm_and_check_result[
     a_host: TileTensor[
         mut=True,
         dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
     b_host: TileTensor[
         mut=True,
         dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
     c_host: TileTensor[
         mut=True,
         dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
     c_host_ref: TileTensor[
         mut=True,
         dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=DefaultEngine[element_width=1],
     ],
@@ -318,6 +318,149 @@ def test_static_NK[
         ](a_host, b_host, c_host, c_host_ref, ctx, rtol)
 
 
+def _check_batch_past_grid_z_limit[
+    dtype: DType,
+    //,
+    transpose_b: Bool,
+    with_compute_fn: Bool,
+](
+    a_host: TileTensor[
+        mut=True,
+        dtype,
+        address_space=.generic,
+        ...,
+        Engine=DefaultEngine[element_width=1],
+    ],
+    b_host: TileTensor[
+        mut=True,
+        dtype,
+        address_space=.generic,
+        ...,
+        Engine=DefaultEngine[element_width=1],
+    ],
+    c_host: TileTensor[
+        mut=True,
+        dtype,
+        address_space=.generic,
+        ...,
+        Engine=DefaultEngine[element_width=1],
+    ],
+    ctx: DeviceContext,
+) raises:
+    """Runs the GPU batched matmul and checks it against a host loop, since a
+    per-entry vendor BLAS reference would take one launch per batch entry."""
+    var a_size = a_host.num_elements()
+    var b_size = b_host.num_elements()
+    var c_size = c_host.num_elements()
+    var a_device_buffer = ctx.enqueue_create_buffer[dtype](a_size)
+    var b_device_buffer = ctx.enqueue_create_buffer[dtype](b_size)
+    var c_device_buffer = ctx.enqueue_create_buffer[dtype](c_size)
+    var a_device = TileTensor(a_device_buffer, a_host.layout)
+    var b_device = TileTensor(b_device_buffer, b_host.layout)
+    var c_device = TileTensor(c_device_buffer, c_host.layout)
+
+    rand(a_host._storage, a_size)
+    rand(b_host._storage, b_size)
+    c_device_buffer.enqueue_fill(0)
+    ctx.enqueue_copy(a_device_buffer, a_host._storage)
+    ctx.enqueue_copy(b_device_buffer, b_host._storage)
+
+    comptime c_rank = c_device.rank
+
+    @inline(.always)
+    def compute_fn[
+        dtype: DType,
+        width: SIMDLength,
+        *,
+        alignment: Int,
+    ](coord: Coord, val: SIMD[dtype, width]) -> SIMD[dtype, width]:
+        comptime assert coord.rank == c_rank
+        return elementwise_epilogue_fn(val)
+
+    comptime if with_compute_fn:
+        _batched_matmul_gpu[transpose_b=transpose_b](
+            c_device, a_device, b_device, compute_fn, ctx
+        )
+    else:
+        _batched_matmul_gpu[transpose_b=transpose_b](
+            c_device, a_device, b_device, ctx
+        )
+    ctx.enqueue_copy(c_host._storage, c_device_buffer)
+    ctx.synchronize()
+
+    var batch = Int(c_host.dim[0]())
+    var m = Int(c_host.dim[1]())
+    var n = Int(c_host.dim[2]())
+    var k = Int(a_host.dim[2]())
+    for bi in range(batch):
+        for mi in range(m):
+            for ni in range(n):
+                var expect = Float32(0)
+                for ki in range(k):
+                    var b_val = b_host[bi, ni, ki][
+                        0
+                    ] if transpose_b else b_host[bi, ki, ni][0]
+                    expect += (
+                        a_host[bi, mi, ki][0].cast[DType.float32]()
+                        * b_val.cast[DType.float32]()
+                    )
+                comptime if with_compute_fn:
+                    expect = elementwise_epilogue_fn(expect)
+                var actual = c_host[bi, mi, ni][0].cast[DType.float32]()
+                assert_almost_equal(
+                    actual,
+                    expect,
+                    msg=String(t"batch entry {bi} of {batch}"),
+                    atol=1e-2,
+                    rtol=1e-2,
+                )
+
+
+def test_batch_past_grid_z_limit_dynamic[
+    dtype: DType
+](ctx: DeviceContext, b: Int, m: Int, n: Int, k: Int) raises:
+    """A batch past CUDA's 65535 grid z limit through the naive kernel, as a
+    vision encoder's per-patch matmuls take for a launch full of images."""
+    print(t"test_batch_past_grid_z_limit_dynamic {b} x {m} x {n} x {k}")
+    var a_ptr = ctx.enqueue_create_host_buffer[dtype](b * m * k)
+    var b_ptr = ctx.enqueue_create_host_buffer[dtype](b * k * n)
+    var c_ptr = ctx.enqueue_create_host_buffer[dtype](b * m * n)
+    _check_batch_past_grid_z_limit[transpose_b=False, with_compute_fn=False](
+        TileTensor(a_ptr, row_major(b, m, k)),
+        TileTensor(b_ptr, row_major(b, k, n)),
+        TileTensor(c_ptr, row_major(b, m, n)),
+        ctx,
+    )
+
+
+def test_batch_past_grid_z_limit_static_NK[
+    dtype: DType, *, N: Int, K: Int, transpose_b: Bool
+](ctx: DeviceContext, b: Int, m: Int) raises:
+    """A batch past the grid z limit through the tiled kernels, with a compute
+    function that reads each entry's batch coordinate."""
+    print(
+        t"test_batch_past_grid_z_limit_static_NK {b} x {m} x {N} x {K}"
+        t" transpose_b {transpose_b}"
+    )
+    var a_ptr = ctx.enqueue_create_host_buffer[dtype](b * m * K)
+    var b_ptr = ctx.enqueue_create_host_buffer[dtype](b * N * K)
+    var c_ptr = ctx.enqueue_create_host_buffer[dtype](b * m * N)
+    comptime if transpose_b:
+        _check_batch_past_grid_z_limit[transpose_b=True, with_compute_fn=True](
+            TileTensor(a_ptr, row_major(b, m, Idx[K])),
+            TileTensor(b_ptr, row_major(b, Idx[N], Idx[K])),
+            TileTensor(c_ptr, row_major(b, m, Idx[N])),
+            ctx,
+        )
+    else:
+        _check_batch_past_grid_z_limit[transpose_b=False, with_compute_fn=True](
+            TileTensor(a_ptr, row_major(b, m, Idx[K])),
+            TileTensor(b_ptr, row_major(b, Idx[K], Idx[N])),
+            TileTensor(c_ptr, row_major(b, m, Idx[N])),
+            ctx,
+        )
+
+
 def test_static_NK_rank4[
     dtype: DType,
     /,
@@ -412,18 +555,6 @@ def test_non_row_major_layout[
     ](a_host, b_host, c_host, c_host_ref, ctx, rtol)
 
 
-def _mut_ptr(
-    buf: DeviceBuffer[DType.bfloat16],
-) -> MutPointer[Scalar[DType.bfloat16], MutAnyOrigin]:
-    # The intermediates live in a `List`, so indexing them yields an
-    # immutable view; the launch needs a mutable output tensor.
-    return (
-        buf.unsafe_ptr()
-        .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutAnyOrigin]()
-    )
-
-
 def _launch_pdl_chain[
     pdl_level: PDLLevel, *, N: Int, K: Int
 ](
@@ -437,17 +568,21 @@ def _launch_pdl_chain[
     m: Int,
 ) raises:
     for i in range(len(xs)):
+        # The intermediates live in a `List`, so indexing them yields an
+        # immutable view; the launch needs a mutable output tensor.
+        var x_ptr = xs[i].unsafe_ptr().unsafe_mut_cast[True]()
+        var y_ptr = ys[i].unsafe_ptr().unsafe_mut_cast[True]()
         # (m, K) -> (m, N), then (m, N) -> (m, K): the second launch reads
         # what the first writes, so a wait placed too late shows up as a
         # mismatch against the PDL-off run.
         _batched_matmul_gpu[transpose_b=True, pdl_level=pdl_level](
-            TileTensor(_mut_ptr(xs[i]), row_major(b, m, Idx[N])),
+            TileTensor(x_ptr, row_major(b, m, Idx[N])),
             TileTensor(q, row_major(b, m, Idx[K])),
             TileTensor(w1, row_major(b, Idx[N], Idx[K])),
             ctx,
         )
         _batched_matmul_gpu[transpose_b=True, pdl_level=pdl_level](
-            TileTensor(_mut_ptr(ys[i]), row_major(b, m, Idx[K])),
+            TileTensor(y_ptr, row_major(b, m, Idx[K])),
             TileTensor(xs[i], row_major(b, m, Idx[N])),
             TileTensor(w2, row_major(b, Idx[K], Idx[N])),
             ctx,
@@ -524,7 +659,7 @@ def test_pdl_chain[
 
 
 def late_fill_kernel(
-    dst: MutPointer[Scalar[DType.bfloat16], MutAnyOrigin],
+    dst: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
     n: Int32,
     delay_seconds: Float64,
 ):
@@ -547,8 +682,8 @@ def late_fill_kernel(
 
 
 def copy_without_wait_kernel(
-    src: MutPointer[Scalar[DType.bfloat16], MutAnyOrigin],
-    dst: MutPointer[Scalar[DType.bfloat16], MutAnyOrigin],
+    src: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
     n: Int32,
 ):
     """Negative control: a PDL consumer that never calls
@@ -805,6 +940,15 @@ def main() raises:
             .bfloat16,
             transpose_b=False,
         ](ctx, 2, 2, 2, 2)
+
+        # A batch past the 65535 grid z limit wraps around the grid.
+        test_batch_past_grid_z_limit_dynamic[.float32](ctx, 65537, 3, 5, 4)
+        test_batch_past_grid_z_limit_static_NK[
+            .bfloat16, N=128, K=128, transpose_b=False
+        ](ctx, 65537, 1)
+        test_batch_past_grid_z_limit_static_NK[
+            .bfloat16, N=128, K=128, transpose_b=True
+        ](ctx, 65537, 1)
 
         test_dynamic_shapes[
             .float32,

@@ -14,14 +14,13 @@
 from std.sys import size_of
 from std.bit import rotate_bits_left
 from std.memory import bitcast
-from std.collections import Span
 
 from .hasher import Hasher
 
 comptime U256 = SIMD[.uint64, 4]
 comptime U128 = SIMD[.uint64, 2]
-comptime MULTIPLE = 6364136223846793005
-comptime ROT = 23
+comptime multiple = 6364136223846793005
+comptime rotation = 23
 
 
 @inline(.always)
@@ -134,7 +133,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
         Args:
             new_data: Value used for update.
         """
-        self.buffer = _folded_multiply(new_data ^ self.buffer, MULTIPLE)
+        self.buffer = _folded_multiply(new_data ^ self.buffer, multiple)
 
     @inline(.always)
     def _large_update(mut self, new_data: U128):
@@ -145,7 +144,9 @@ struct AHasher[key: U256](Defaultable, Hasher):
         """
         var xored = new_data ^ self.extra_keys
         var combined = _folded_multiply(xored[0], xored[1])
-        self.buffer = rotate_bits_left[ROT]((self.buffer + self.pad) ^ combined)
+        self.buffer = rotate_bits_left[rotation](
+            (self.buffer + self.pad) ^ combined
+        )
 
     def update(mut self, data: ImmSpan[Byte, _]):
         """Consume provided data to update the internal buffer.
@@ -155,7 +156,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
         """
         var length = len(data)
         var ptr = data.unsafe_ptr()
-        self.buffer = (self.buffer + UInt64(length)) * MULTIPLE
+        self.buffer = (self.buffer + UInt64(length)) * multiple
         if length > 8:
             if length > 16:
                 var tail = (
@@ -252,25 +253,6 @@ def hash_seeded_bytes(data: ImmSpan[Byte, _], seed: U256) -> UInt64:
     hasher.update(data)
     var value = hasher.finish()
     return value
-
-
-@deprecated("Use the `Span` based `hash_seeded_bytes()` overload instead")
-def hash_seeded_bytes(data: ImmPointer[UInt8, _], n: Int, seed: U256) -> UInt64:
-    """Hashes a sequence of bytes with a runtime seed mixed into AHash's keyed state.
-
-    Seeded analogue of `hash_bytes()`. An all-zero `seed` reproduces
-    `hash_bytes(data)` exactly.
-
-    Args:
-        data: Pointer to the byte sequence to hash.
-        n: The number of bytes to hash.
-        seed: Runtime bits mixed into the hasher's keyed state, e.g. a
-            per-tenant or per-request salt.
-
-    Returns:
-        A 64-bit integer hash value.
-    """
-    return hash_seeded_bytes(Span(unsafe_ptr=data, length=n), seed)
 
 
 def hash_seeded[T: Hashable](value: T, seed: U256) -> UInt64:

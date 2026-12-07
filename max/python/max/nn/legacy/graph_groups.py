@@ -10,24 +10,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Graph groups: the named inputs or outputs one model feature brings.
+"""Defines graph groups, the named graph inputs or outputs of one feature.
 
-A graph's input tree is a handful of groups, such as the ragged token batch,
-the allreduce signal buffers, or the vision embeddings, and its output tree
-likewise, such as the logits. Each group draws its fields from a fixed set,
-whatever model it appears in, so the serving engine learns to feed or read a
-group once, by its :attr:`GraphGroup.kind`, rather than once per model.
+A graph's input tree holds groups such as the ragged token batch, the
+allreduce signal buffers, and the vision encoder inputs. Its output tree holds
+groups such as the logits. Each group class sets a ``kind`` string, and the
+serving engine looks up how to feed or read a group by that kind, so one rule
+covers the group in every model. Most kinds take a fixed set of field names.
+The vision encoder input groups and :class:`StaticBuffers` take fields of any
+name, and their kind sets how the engine packs or binds each field.
 """
 
 from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal
 
-from max import tree
 from max.graph import BufferType, TensorType, TensorValue
-from typing_extensions import Self, TypeVar
+from max.nn._graph_group import EPPayload, GraphGroup
+from typing_extensions import TypeVar
 
 __all__ = [
     "BatchContext",
@@ -48,6 +50,7 @@ __all__ = [
     "SparseIndices",
     "SpecDecode",
     "SpecDecodeOutputs",
+    "StaticBuffers",
     "TPSignals",
     "TokenBitmask",
     "VisionEmbeddings",
@@ -61,7 +64,6 @@ __all__ = [
     "vision_outputs",
 ]
 
-_K = TypeVar("_K", bound=str)
 _V = TypeVar("_V")
 # A ModuleV3 graph's groups hold tensor layouts and tensors in place of
 # graph-API types and values, and a step packs some groups with its buffers.
@@ -77,56 +79,35 @@ _SpecT = TypeVar("_SpecT", default=TensorType | tuple[TensorType, ...])
 _BitmaskT = TypeVar("_BitmaskT", default=TensorType | BufferType)
 
 
-class GraphGroup(OrderedDict[_K, _V]):
-    """The named graph inputs or outputs of one feature, in graph order.
-
-    An ``OrderedDict`` keeps insertion order when flattened, where a plain
-    ``dict`` would sort its keys. Each subclass fixes the names and values it
-    holds.
-    """
-
-    kind: ClassVar[str | None] = None
-    """Identifies the feature wherever the group sits in a tree."""
-
-    def __init_subclass__(cls, **kwargs: object) -> None:
-        super().__init_subclass__(**kwargs)
-        # A kind names one class, so a subclass that inherits its base's kind
-        # leaves the registration to the base.
-        if "kind" in cls.__dict__ and cls.kind is not None:
-            tree.kind(cls.kind)(cls)
-
-    def __new__(cls, *args: object, **kwargs: object) -> Self:
-        """Creates the group, rejecting a subclass with no ``kind``."""
-        if cls.kind is None:
-            raise TypeError(
-                f"{cls.__qualname__} has no kind, so an exported graph could"
-                " not name it: subclass GraphGroup with a kind"
-            )
-        return super().__new__(cls)
-
-    def __tree_flatten__(self) -> tuple[Mapping[_K, _V], None]:
-        return self, None
-
-    @classmethod
-    def __tree_unflatten__(cls, meta: None, children: Mapping[_K, _V]) -> Self:
-        # Not through ``__init__``, which a subclass may make keyword-only.
-        group = cls.__new__(cls)
-        OrderedDict.update(group, children)
-        return group
-
-
 class RaggedBatch(GraphGroup[str, TensorType | tuple[TensorType, ...]]):
-    """The step's ragged token stream: tokens, row offsets, and friends.
+    """The step's ragged token stream and the offsets that split it into rows.
 
-    A model whose devices each take their own row offsets holds them as a
-    tuple, one per device.
+    A graph takes its fields in the order it declares them, drawn from:
+
+    - ``tokens``: the step's token ids, ``int64`` ``[total_seq_len]``.
+    - ``row_offsets``: each row's start in ``tokens``, then the total,
+      ``uint32``.
+    - ``host_row_offsets``: the same offsets on the host.
+    - ``return_n_logits``: how many logits each row returns, ``int64`` on
+      the host.
+    - ``data_parallel_splits``: each replica's first row, then the total,
+      ``int64`` ``[data_parallel_degree + 1]`` on the host.
+    - ``hidden_states``: an EAGLE draft's input hidden states,
+      ``[total_seq_len, hidden_size]``.
+
+    A model whose devices each take their own row offsets holds
+    ``row_offsets`` as a tuple with one tensor per device.
     """
 
     kind = "ragged_batch"
 
 
 class TPSignals(GraphGroup[str, _SignalsT]):
-    """The allreduce signal buffers, one per device."""
+    """The allreduce signal buffers, one per device.
+
+    ``signal`` holds one buffer per device that takes part in the allreduce,
+    in device order.
+    """
 
     kind = "tp_signals"
 
@@ -134,8 +115,11 @@ class TPSignals(GraphGroup[str, _SignalsT]):
 class VisionMerge(GraphGroup[str, _MergeT]):
     """Image embeddings per device and the token positions they replace.
 
-    A model that injects image features into later layers, such as
-    Qwen3-VL's deepstack, holds one per-device tuple per layer.
+    ``image_embeddings`` holds one ``[rows, hidden_size]`` embeddings tensor
+    per device. ``image_token_indices`` holds one ``int32`` tensor per device
+    with the position in the ragged token stream that each embedding row
+    replaces. The group's type parameter also admits a tuple of per-device
+    tuples for each field.
     """
 
     kind = "vision_merge"
@@ -147,8 +131,12 @@ _VisionInput = TensorType | tuple[TensorType, ...]
 class VisionRows(GraphGroup[str, _VisionInput]):
     """Vision encoder inputs with a row per patch, grid, or position.
 
-    A serving engine packs several media items into one launch by
-    concatenating each field along its first symbolic dim.
+    Each field has at least one symbolic dim. The serving engine packs
+    several media items into one launch by concatenating each field along its
+    first symbolic dim; the items' other dims must match. The first field of
+    a vision encoder's input tree must be a :class:`VisionRows` field, and its
+    rows along that dim are the rows that :class:`VisionSegments` and
+    :class:`VisionRowIndex` count.
     """
 
     kind = "vision_rows"
@@ -157,18 +145,25 @@ class VisionRows(GraphGroup[str, _VisionInput]):
 class VisionSegments(GraphGroup[str, _VisionInput]):
     """Vision encoder attention segment boundaries, as ``cu_seqlens``.
 
-    Packing concatenates each item's boundaries after the first, offset by
-    the rows packed before it.
+    Each field is a rank-1 integer tensor that runs from ``0`` to the item's
+    rows in the encoder's first :class:`VisionRows` field. Packing writes one
+    leading ``0``, then each item's boundaries after its leading ``0``, offset
+    by the rows of the items packed before it.
     """
 
     kind = "vision_segments"
 
 
 class VisionRowIndex(GraphGroup[str, _VisionInput]):
-    """Vision encoder indices into its own rows, such as a pooling gather.
+    """Vision encoder indices into the encoder's rows, such as a pooling gather.
 
-    Packing concatenates each item's indices offset by the rows packed
-    before it.
+    Each field is a rank-1 or rank-2 integer tensor of indices into the rows
+    of the encoder's first :class:`VisionRows` field. An index equal to the
+    item's row count marks padding. Packing concatenates the items' indices
+    along the first dim, offsets each index by the rows of the items packed
+    before it, and rewrites padding to the launch's total row count. A rank-2
+    index pads each item's columns to the widest item's with that padding
+    value.
     """
 
     kind = "vision_row_index"
@@ -177,10 +172,9 @@ class VisionRowIndex(GraphGroup[str, _VisionInput]):
 class VisionSelfIndex(GraphGroup[str, _VisionInput]):
     """Vision encoder indices into the field's own entries.
 
-    For example, a permutation of merged tokens.
-
-    Packing concatenates each item's indices offset by the entries packed
-    before it.
+    For example, a permutation of merged tokens. Each field is a rank-1
+    integer tensor. Packing concatenates the items' indices and offsets each
+    index by the entries of the items packed before it.
     """
 
     kind = "vision_self_index"
@@ -189,9 +183,9 @@ class VisionSelfIndex(GraphGroup[str, _VisionInput]):
 class VisionHostMax(GraphGroup[str, _VisionInput]):
     """Vision encoder host scalars that bound the launch.
 
-    For example, the longest segment.
-
-    Packing takes the maximum over the items.
+    For example, the longest segment. Each field is an integer host tensor of
+    rank 0 or rank 1 that holds one value. Packing keeps the largest of the
+    items' values.
     """
 
     kind = "vision_host_max"
@@ -200,7 +194,9 @@ class VisionHostMax(GraphGroup[str, _VisionInput]):
 class VisionEmbeddings(GraphGroup[str, tuple[_TensorT, ...]]):
     """A vision encoder's ``image_embeddings``, one per device.
 
-    They feed the decoder's :class:`VisionMerge` group.
+    ``image_embeddings`` holds one embeddings tensor per device, in device
+    order. The serving engine reads them as ``bfloat16`` and feeds them to the
+    decoder's :class:`VisionMerge` group.
     """
 
     kind = "vision_embeddings"
@@ -211,11 +207,18 @@ def vision_outputs(
 ) -> OrderedDict[str, VisionEmbeddings[_TensorT]]:
     """Returns a vision encoder graph's named outputs.
 
-    The kinded group sits under a plain root, as a decoder's do, since a
-    serving engine reads a group's kind only below the root.
+    The serving engine reads group kinds only below the root of an output
+    tree, so the :class:`VisionEmbeddings` group sits one level down, under a
+    plain ``OrderedDict``.
 
     Args:
-        image_embeddings: The embeddings, one per device.
+        image_embeddings: The encoder's output embeddings, one tensor per
+            device, in device order.
+
+    Returns:
+        An ``OrderedDict`` whose one entry, ``embeddings``, is a
+        :class:`VisionEmbeddings` group that holds ``image_embeddings`` as a
+        tuple.
     """
     return OrderedDict(
         embeddings=VisionEmbeddings(image_embeddings=tuple(image_embeddings))
@@ -223,7 +226,12 @@ def vision_outputs(
 
 
 class MRoPEPositions(GraphGroup[str, TensorType]):
-    """The 3D position ids of an M-RoPE model."""
+    """The M-RoPE position ids of each token in the step.
+
+    ``position_ids`` is a rank-2 tensor with one row per M-RoPE axis and one
+    column per token of the ragged batch, such as ``int64``
+    ``[3, total_seq_len]``.
+    """
 
     kind = "mrope_positions"
 
@@ -231,29 +239,60 @@ class MRoPEPositions(GraphGroup[str, TensorType]):
 class ItemPositions(GraphGroup[str, TensorValue]):
     """One media item's decoder positions, which its preprocessing graph returns.
 
-    ``position_ids`` holds one column per placeholder token of the item,
-    relative to the position its first one starts at, and
-    ``position_advance`` how far the item moves the running text position.
-    A serving engine offsets each item's positions by the running position
-    where it sits in the prompt.
+    ``position_ids`` is an ``int64`` ``[3, tokens]`` host tensor: one row per
+    M-RoPE axis (temporal, height, width) and one column per placeholder token
+    of the item, relative to the running text position at the item's first
+    placeholder. ``position_advance`` is an ``int64`` host scalar: how far the
+    item moves the running text position. The serving engine adds the running
+    position to each of the item's ``position_ids``, then advances it by
+    ``position_advance``.
     """
 
     kind = "item_positions"
 
 
 class BatchContext(GraphGroup[str, _ContextT]):
-    """Host scalars summarizing the batch's context lengths.
+    """Host-planned context lengths, token bounds and row selection for a step.
 
-    Each field holds one scalar per replica or one per device.
+    The engine stages each entry by its name. Host entries, each a tuple of
+    ``[1]`` host tensors with one per replica, or one per device of each
+    replica with a replica's devices consecutive:
 
-    ``length`` is an ``int32``: the replica's rows' cached and new tokens,
-    each row rounded up to a page, summed. MLA prefill sizes its buffers
-    from it.
+    - ``length``, ``int32``: the replica's rows' cached and new tokens, each
+      row rounded up to a page, summed. MLA prefill sizes its buffers from
+      it.
+    - ``total_length``, ``uint32``: a bound on the KV positions the step
+      writes: at least the replica's rows' cached and new tokens, summed,
+      plus each decode row's drafts and later steps. A sparse-attention
+      prefill plan sizes its buffers from it with no bounds check.
 
-    ``total_length`` is a ``uint32`` bound on the KV positions the step
-    writes: at least the replica's rows' cached and new tokens, summed, plus
-    each decode row's drafts and later steps. A sparse-attention prefill plan
-    sizes its buffers from it with no bounds check.
+    Device entries, on the first device unless noted:
+
+    - ``window_start`` and ``write_floor``, ``int32 [rows]``: per-request
+      token bounds. No request resumes below a window restart, so both are
+      zero, as MAX Serve stages them.
+    - ``window_rows``, ``uint8``: extent only. Its length is each row's new
+      tokens capped at the shared cache window, summed; its bytes are zero.
+    - ``lookback_tokens``, ``int64 [rows, depth]``: each row's ``depth``
+      tokens before its first new token, newest first, ``-1`` before the
+      sequence start. ``depth`` is static, 1 to 3.
+    - ``lookback_mask``, ``uint8 [rows, depth]``: 1 where that predecessor
+      must not feed token-history features (an image placeholder). It needs
+      ``lookback_tokens``.
+    - ``lookback_source``, ``int64 [rows]``: ``-1`` reads
+      ``lookback_tokens``; a nonnegative value is the row the request sat
+      at in the step still in flight, whose history the graph recorded
+      there. It needs ``lookback_tokens``.
+    - ``image_token_mask``, ``uint8 [merged rows]``: 1 where a token of a
+      row's new tokens, then its verify drafts, sits in an image span.
+    - ``replay_skip``, ``int32 [rows]``: the merged rows dropped from each
+      row's front; none.
+    - ``replay_row_indices``, ``int32``, and ``replay_offsets``,
+      ``uint32``: one per replica, on its first device: its kept rows'
+      merged rows, counted from its first merged row, and the cumulative
+      kept rows over its rows, from 0.
+    - ``replay_longest``, ``uint8``: one per replica, on its first device,
+      extent only: its length is the replica's longest kept span.
     """
 
     kind = "batch_context"
@@ -270,27 +309,50 @@ class DecoderGraphScratch(GraphGroup[str, _ScratchT]):
     kind = "decoder_scratch"
 
 
-class EPPayload(GraphGroup[str, tuple[TensorType | BufferType, ...]]):
-    """Expert-parallel communication state, built once at startup."""
+class StaticBuffers(GraphGroup[str, Any]):
+    """Named host buffers that a static initializer graph fills at startup.
 
-    kind = "ep_payload"
+    Each entry maps a buffer name, such as ``engram_table_0_weight``, to a CPU
+    tensor or buffer with positive static dims. The initializer graph and every
+    serving graph declare the same names, shapes and dtypes. The buffers are
+    allocated in pinned host memory, and the serving engine keeps them
+    allocated until every launch that reads them has finished.
+    """
+
+    kind = "static_buffers"
 
 
 class EPLBProfile(GraphGroup[str, tuple[BufferType, ...]]):
-    """Per-layer expert counters an EPLB-profiling graph writes in place."""
+    """Per-layer expert counters an EPLB-profiling graph writes in place.
+
+    ``expert_counts`` holds one ``int64`` ``[n_experts]`` buffer per layer and
+    device, layer-major: every device's buffer for the first layer, then every
+    device's buffer for the next.
+    """
 
     kind = "eplb_profile"
 
 
 LogitsName = Literal["next_token_logits", "logits", "logit_offsets"]
-"""The outputs a :class:`Logits` group can hold."""
+"""The keys a :class:`Logits` group can hold."""
 
 
 class Logits(GraphGroup[LogitsName, _TensorT]):
     """The decoder's logits: the next token's, and any others requested.
 
-    Which are present depends on the decoder's ``return_logits``, and a
-    caller that set it reads the ones it asked for.
+    The group holds the entries passed to it, always in the order
+    ``next_token_logits``, ``logits``, ``logit_offsets``. A decoder whose
+    :class:`~max.nn.legacy.ReturnLogits` is ``VARIABLE`` or ``ALL`` returns
+    ``logits`` and ``logit_offsets``; one set to ``LAST_TOKEN`` returns only
+    ``next_token_logits``.
+
+    Args:
+        next_token_logits: Each sequence's last-token logits, or ``None`` to
+            leave the entry out.
+        logits: The requested logits beyond each sequence's last token, or
+            ``None`` to leave the entry out.
+        logit_offsets: Where each sequence's rows start in ``logits``, or
+            ``None`` to leave the entry out.
     """
 
     kind = "logits"
@@ -312,15 +374,28 @@ class Logits(GraphGroup[LogitsName, _TensorT]):
 
 
 class HiddenStates(GraphGroup[str, tuple[_TensorT, ...]]):
-    """Hidden states a decoder returns for one mode.
+    """Hidden states a decoder returns, keyed by the mode that selected them.
 
-    The mode is a drafter, a capture, or the next pipeline stage.
+    The group holds one entry. Its key is the decoder's
+    :class:`~max.nn.legacy.ReturnHiddenStates` value, such as ``"last"`` or
+    ``"all"``, and its value is a tuple of tensors, such as one per device
+    under ``"last_per_device"``. On a pipeline stage before the last,
+    :func:`~max.pipelines.lib.pipeline_parallel.stage_outputs` keys the
+    entry ``"stage_boundary"``, with the leaves of what the stage's decoder
+    returned as its value.
     """
 
     kind = "hidden_states"
 
     def tensors(self) -> tuple[_TensorT, ...]:
-        """Returns the hidden states, whichever mode produced them."""
+        """Returns the hidden states, whichever mode key they sit under.
+
+        Returns:
+            The tuple of tensors stored under the group's one key.
+
+        Raises:
+            ValueError: If the group holds no entry or more than one.
+        """
         (states,) = self.values()
         return states
 
@@ -332,7 +407,11 @@ class ConvStates(GraphGroup[str, tuple[TensorValue, ...]]):
 
 
 class SparseIndices(GraphGroup[str, tuple[TensorValue, ...]]):
-    """The rows a sparse-attention indexer selected, for a drafter to reuse."""
+    """The rows a sparse-attention indexer selected, for a drafter to reuse.
+
+    ``rows`` holds one index tensor per device. A multi-token-prediction draft
+    reads them back with :meth:`DecoderOutputs.group`.
+    """
 
     kind = "sparse_indices"
 
@@ -363,7 +442,9 @@ class SpecDecodeOutputs(GraphGroup[str, _TensorT | tuple[_TensorT, ...]]):
     """A speculative-decoding step's verdicts and the next step's drafts.
 
     How many drafts each row accepted, the token that follows them, the next
-    step's drafts, and any distributions the draft sampled those from.
+    step's drafts, any distributions the draft sampled those from, and under
+    a per-row verify the next step's draft scores (`next_draft_scores`) and
+    each row's verified draft count (`verify_lengths`).
     """
 
     kind = "spec_decode_outputs"
@@ -403,21 +484,40 @@ class DecoderOutputs(
 ):
     """A decoder graph's named outputs.
 
-    Holds its ``logits``, any ``hidden_states``, and any state it writes
-    back.
+    ``logits`` holds a :class:`Logits` group. ``hidden_states``, when the
+    decoder returns any, holds a :class:`HiddenStates` group. Further
+    entries hold the :class:`ConvStates` or :class:`SparseIndices` groups the
+    decoder returns, such as a ``topk_indices`` :class:`SparseIndices` group.
     """
 
     kind = "decoder_outputs"
 
     def group(self, name: str, cls: type[_G]) -> _G:
-        """Returns the group named ``name``, checked to be a ``cls``."""
+        """Returns the output group named ``name``, checked to be a ``cls``.
+
+        Args:
+            name: The output's key, such as ``"topk_indices"``.
+            cls: The group class the entry must be an instance of.
+
+        Returns:
+            The group stored under ``name``.
+
+        Raises:
+            KeyError: If the outputs hold no entry named ``name``.
+            AssertionError: If the entry is not a ``cls``.
+        """
         group = self[name]
         assert isinstance(group, cls), f"{name} is a {type(group).__name__}"
         return group
 
     @property
     def logits(self) -> Logits[_TensorT]:
-        """The decoder's logits."""
+        """The decoder's :class:`Logits` group, stored under ``logits``.
+
+        Raises:
+            KeyError: If the outputs hold no ``logits`` entry.
+            AssertionError: If the entry is not a :class:`Logits` group.
+        """
         logits = self["logits"]
         assert isinstance(logits, Logits), (
             f"logits is a {type(logits).__name__}"
@@ -426,7 +526,12 @@ class DecoderOutputs(
 
     @property
     def hidden_states(self) -> HiddenStates[_TensorT]:
-        """The decoder's hidden states."""
+        """The decoder's :class:`HiddenStates` group, under ``hidden_states``.
+
+        Raises:
+            KeyError: If the outputs hold no ``hidden_states`` entry.
+            AssertionError: If the entry is not a :class:`HiddenStates` group.
+        """
         states = self["hidden_states"]
         assert isinstance(states, HiddenStates), (
             f"hidden_states is a {type(states).__name__}"
@@ -435,10 +540,19 @@ class DecoderOutputs(
 
 
 def group_fields(groups: Mapping[str, Mapping[str, _V]]) -> dict[str, _V]:
-    """Returns the fields of a tree of groups under their own names.
+    """Returns the fields of a mapping of groups, merged under their own names.
 
-    A graph whose inputs are grouped by kind takes them as arguments named
-    by field, so its ``forward`` looks each one up here.
+    The function walks the groups in the mapping's order and copies each
+    group's entries into one dict, one level deep: a group nested inside a
+    group stays a single value. When two groups hold a field of the same name,
+    the later group's value wins. A graph whose inputs are grouped by kind
+    passes the result as keyword arguments, one per field.
+
+    Args:
+        groups: The groups, keyed by group name.
+
+    Returns:
+        A dict from each field name to its value.
     """
     fields: dict[str, _V] = {}
     for group in groups.values():

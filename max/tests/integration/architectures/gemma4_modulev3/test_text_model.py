@@ -58,26 +58,28 @@ from max.nn.common_layers.mlp import MLP
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
 from max.nn.outputs import ReturnLogits
 from max.pipelines.architectures.gemma4.batch_vision_inputs import (
-    create_empty_embeddings,
     create_empty_indices,
 )
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-    Gemma4TextConfig,
-    Gemma4VisionConfig,
-)
-from max.pipelines.architectures.gemma4.weight_adapters import (
-    GEMMA4_WEIGHT_RULES,
+from max.pipelines.architectures.gemma4_modulev3.batch_vision_inputs import (
+    create_empty_embeddings,
 )
 from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
 from max.pipelines.architectures.gemma4_modulev3.layers.attention import (
     Gemma4Attention,
 )
+from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
+    ProportionalScalingParams,
+)
 from max.pipelines.architectures.gemma4_modulev3.layers.transformer_block import (
     Gemma4TransformerBlock,
+)
+from max.pipelines.architectures.gemma4_modulev3.model_config import (
+    Gemma4ForConditionalGenerationConfig,
+    Gemma4TextConfig,
+    Gemma4VisionConfig,
+)
+from max.pipelines.architectures.gemma4_modulev3.weight_adapters import (
+    GEMMA4_WEIGHT_RULES,
 )
 from max.pipelines.lib import WeightRenaming, WeightTransform
 from max.tensor import Tensor, default_dtype

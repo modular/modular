@@ -136,7 +136,7 @@ def _mha_prefill_v2_launch[
 
     var compiled = ctx.compile_function[kernel_run]()
     var sink_weights_ptr = ImmPointer[
-        Scalar[q.dtype], ImmutAnyOrigin
+        Scalar[q.dtype], ImmAnyOrigin
     ].unsafe_dangling()
     ctx.enqueue_function(
         compiled,
@@ -284,7 +284,7 @@ def test_mha_vs_naive[
     var k_ref_operand = TileTensorMHAOperand(k_ref_tt.as_imm())
     var v_ref_operand = TileTensorMHAOperand(v_ref_tt.as_imm())
     var null_valid_length = TileTensor(
-        MutPointer[UInt32, MutAnyOrigin].unsafe_dangling(),
+        MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
         row_major(Idx[0]),
     )
 

@@ -1352,7 +1352,7 @@ def _residual_rmsnorm_call[
         ref_sum.append(s)
 
     comptime InTile = TileTensor[
-        dtype, type_of(row_major(rows, cols)), ImmutAnyOrigin
+        dtype, type_of(row_major(rows, cols)), ImmAnyOrigin
     ]
     var in_tiles = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InTile: TileTensor(
@@ -1373,13 +1373,13 @@ def _residual_rmsnorm_call[
                 multiply_before_cast=multiply_before_cast,
             ](
                 i,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr()
                 ),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     out_dev[i].unsafe_ptr()
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 rank_sigs,
@@ -1640,7 +1640,7 @@ def test_fused_allreduce_rmsnorm_zero_rows[
 
     comptime zero_layout = row_major(Coord(Idx[0], Idx[cols]))
     comptime InputTileType = TileTensor[
-        dtype, type_of(zero_layout), ImmutAnyOrigin
+        dtype, type_of(zero_layout), ImmAnyOrigin
     ]
     var in_tiles = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InputTileType: TileTensor(
@@ -1901,7 +1901,7 @@ def test_pdl_ordering[
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
     var hog_srcs = List[DeviceBuffer[.uint32]](capacity=ngpus)
     var hog_sinks = List[DeviceBuffer[.uint32]](capacity=ngpus)
-    var hog_streams = List[DeviceStream](capacity=ngpus)
+    var hog_streams = List[DeviceStream[]](capacity=ngpus)
     var scratch_bytes = ngpus * size_of[in_dtype]() * length
 
     for i in range(ngpus):

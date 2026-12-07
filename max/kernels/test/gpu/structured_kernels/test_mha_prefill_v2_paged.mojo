@@ -158,8 +158,8 @@ def test_v2_causal_paged[depth: Int](ctx: DeviceContext) raises:
         KVCacheStaticParams(num_heads=NUM_KV_HEADS, head_size=depth),
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout

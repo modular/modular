@@ -16,9 +16,9 @@ from std.memory import (
     unsafe_memcmp,
 )
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.sys import size_of
 from test_utils import (
@@ -145,13 +145,13 @@ def test_triviality() raises:
         ]
     ]
 
-    assert_true(IsTriviallyCopyable[Trivial])
-    assert_true(IsTriviallyMovable[Trivial])
-    assert_true(IsTriviallyDeinitable[Trivial])
+    assert_true(is_trivially_copyable[Trivial])
+    assert_true(is_trivially_movable[Trivial])
+    assert_true(is_trivially_deinitable[Trivial])
 
-    assert_false(IsTriviallyCopyable[NotTrivial])
-    assert_false(IsTriviallyMovable[NotTrivial])
-    assert_false(IsTriviallyDeinitable[NotTrivial])
+    assert_false(is_trivially_copyable[NotTrivial])
+    assert_false(is_trivially_movable[NotTrivial])
+    assert_false(is_trivially_deinitable[NotTrivial])
 
 
 def test_conditional_register_passable() raises:
@@ -176,8 +176,8 @@ def test_conditional_conformance() raises:
 
     # Trivially copyable but not trivially movable: `ImplicitlyCopyable`
     # requires both.
-    assert_true(IsTriviallyCopyable[TriviallyCopyableMoveCounter])
-    assert_false(IsTriviallyMovable[TriviallyCopyableMoveCounter])
+    assert_true(is_trivially_copyable[TriviallyCopyableMoveCounter])
+    assert_false(is_trivially_movable[TriviallyCopyableMoveCounter])
     comptime CopyOnly = MaybeUninit[TriviallyCopyableMoveCounter]
     assert_false(conforms_to(CopyOnly, Movable))
     assert_false(conforms_to(CopyOnly, Copyable))
@@ -192,7 +192,7 @@ def test_conditional_conformance() raises:
     assert_true(conforms_to(CopyAndMove, ImplicitlyCopyable))
 
     # `String`: trivially movable, but not trivially copyable or deinitable.
-    assert_true(IsTriviallyMovable[String])
+    assert_true(is_trivially_movable[String])
     comptime StringWrapper = MaybeUninit[String]
     assert_false(conforms_to(StringWrapper, Deinitable))
     assert_true(conforms_to(StringWrapper, Movable))

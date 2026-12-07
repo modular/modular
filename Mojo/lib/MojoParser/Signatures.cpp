@@ -35,6 +35,7 @@
 
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENParameters.h"
@@ -754,7 +755,12 @@ static PValue emitDefault(ArrayRef<ParsedArgument> args, unsigned argIdx,
     if (paramUses.empty()) {
       if (auto value = emitter.emitExprPValue(initExpr, exprContext, type))
         return value;
-    } else if (auto irValue = emitter.emitExpr(initExpr, exprContext)) {
+    } else if (auto irValue = emitter.emitExpr(initExpr, exprContext);
+               irValue && !isa<UnresolvedType>(type)) {
+      // TODO: We don't allow a default expression on a arg/param unresolved
+      // type at the moment, we might be able to extend Mojo to support it
+      // later if desired.
+      //
       // Emit in two stages to handle UValues.
       auto cv = irValue.getIfCValue();
       if (!cv) {
@@ -1152,6 +1158,11 @@ static ASTType typeCheckVariadicParams(ASTType elementType, ParsedArgument &arg,
   assert(arg.variadicKind == VariadicKind::PosVarArg &&
          "this applies to variadic arguments");
 
+  if (isa<UnresolvedType>(elementType)) {
+    assert(tcParamList.partial);
+    return elementType;
+  }
+
   // Any _'s in the argument type get autoparameterized before we form something
   // around it.
   elementType = addImplicitTypeParams(arg.name, elementType, tcParamList,
@@ -1178,7 +1189,7 @@ static ASTType typeCheckVariadicParams(ASTType elementType, ParsedArgument &arg,
   ASTDecl *listDecl = listType.getDecl(emitter.shared);
 
   // We expect:
-  //   ParameterList[type: AnyType, //, *values: type](
+  //   ParameterList[T: AnyType, //, values: KGENParamListType[T]](
   if (!listDecl) {
     emitter.emitError(arg.loc, "malformed ParameterList");
     return {};
@@ -1190,12 +1201,16 @@ static ASTType typeCheckVariadicParams(ASTType elementType, ParsedArgument &arg,
     return {};
   }
 
+  // The element type parameter is infer-only, so it binds by keyword. Take
+  // the keywords from the declaration so the library owns the names.
+  auto paramName = [&](unsigned idx) {
+    return StringAttr::get(
+        emitter.getContext(),
+        demangleParameterName(structDeclOp.getParams()[idx].getName()));
+  };
   ParamBindings bindings(emitter.declScope, arg.typeExpr);
-  bindings.add(
-      arg.typeExpr, PValue(elementType),
-      StringAttr::get(emitter.getContext(), isValueList ? "type" : "Trait"));
-  bindings.addUnprovided(arg.typeExpr,
-                         StringAttr::get(emitter.getContext(), "values"));
+  bindings.add(arg.typeExpr, PValue(elementType), paramName(0));
+  bindings.addUnprovided(arg.typeExpr, paramName(1));
 
   ASTType result = specializeStruct(bindings, structDeclOp, listDecl);
   if (!result)
@@ -1207,13 +1222,13 @@ static ASTType typeCheckVariadicParams(ASTType elementType, ParsedArgument &arg,
                                /*append=*/false, arg.loc);
 }
 
-TypeCheckedParamList::TypeCheckedParamList(ASTDecl &declScope)
-    : declScope(declScope), shared(declScope.getShared()) {}
+TypeCheckedParamList::TypeCheckedParamList(ASTDecl &declScope, bool partial)
+    : declScope(declScope), shared(declScope.getShared()), partial(partial) {}
 
 std::optional<TypeCheckedParamList>
-TypeCheckedParamList::create(ParsedParamList &parsedParams,
-                             ASTDecl &declScope) {
-  TypeCheckedParamList result(declScope);
+TypeCheckedParamList::create(ParsedParamList &parsedParams, ASTDecl &declScope,
+                             bool partial) {
+  TypeCheckedParamList result(declScope, partial);
   result.stagedBodyConstraints = std::move(parsedParams.bodyConstraints);
 
   // Resolve each of the parameter declarations.
@@ -1237,6 +1252,9 @@ TypeCheckedParamList::create(ParsedParamList &parsedParams,
         assert(result.paramDeclAttrs.size() == numParams &&
                "parameter list changed under a deferred typing scope");
       }
+    } else if (partial) {
+      // TODO: handle variadic parameters in a partial signature.
+      type = UnresolvedType::get(declScope.getContext());
     } else {
       emitter.emitError(arg.loc, "parameters must always have a type");
       arg.isErroneous = true;
@@ -1674,12 +1692,18 @@ ParseResult ParsedArgumentList::parseArgumentListAndEffects(ParserBase &p,
     return spelling == "raises" || spelling == "capturing" ||
            spelling == "escaping" || spelling == "thin" ||
            spelling == "register_passable" || spelling == "abi" ||
-           spelling == "where";
+           spelling == "where" || spelling == "__accesses";
   };
 
   // If the client supports function effects, parse them as well.
   // Parse other function effects.
-  while (p.getToken().isIdentifier()) {
+  while (true) {
+    bool isKeywordSelfConvention =
+        p.getToken().isAny(Token::kw_var, Token::kw_ref);
+    if ((!p.getToken().isIdentifier() && !isKeywordSelfConvention) ||
+        (isKeywordSelfConvention && p.getToken().isStartOfLine()))
+      break;
+
     SMLoc loc = p.getToken().getLoc();
     StringRef spelling = p.getTokenSpelling();
 
@@ -1689,6 +1713,37 @@ ParseResult ParsedArgumentList::parseArgumentListAndEffects(ParserBase &p,
             << spelling << "' was already specified; remove the duplicate";
       (effects.*setFn)(true);
     };
+
+    // A `self` convention belongs to a function type, which is the only place
+    // it selects the closure trait. A definition infers it from its captures,
+    // and a `thin` function type has no `self` argument.
+    if (auto convention = argConventionForName(spelling);
+        convention || isKeywordSelfConvention) {
+      if (kind == ArgListKind::kFnTypeArgList && !isThin) {
+        if (!convention)
+          p.emitError(loc, "a closure's `self` convention is 'imm', 'mut' or "
+                           "'deinit'; '")
+              << spelling << "' is not supported for closures";
+        else if (closureConvention)
+          p.emitError(loc, "closure convention was already specified; remove "
+                           "the duplicate");
+        else {
+          closureConvention = *convention;
+          closureConventionLoc = loc;
+        }
+      } else if (isThin) {
+        p.emitError(loc, "a `thin` function type has no `self` argument, so "
+                         "it has no closure convention");
+      } else {
+        p.emitError(loc, "a `self` convention can only be written on a "
+                         "function type; remove '")
+            << spelling << "' from the definition";
+      }
+      // `var` and `ref` are keywords, so the token is not always an
+      // identifier.
+      p.consumeToken();
+      continue;
+    }
 
     if (!isEffectKeywordOrWhere(spelling)) {
       // If this isn't a known effect, then it could be an error like a missing
@@ -1724,11 +1779,15 @@ ParseResult ParsedArgumentList::parseArgumentListAndEffects(ParserBase &p,
       // `parsePrimaryExpr` itself accepts.  Two exceptions:
       //   - Another effect keyword (`capturing`, `where`, ...) means there
       //     is no thrown type — the outer loop handles the next effect.
+      //   - A closure `self` convention (`imm`, `mut`, ...) is the same: the
+      //     outer loop consumes it as the type's convention, not a thrown type.
       //   - `{` starts a `raises {captures}` capture list, parsed later by
       //     `parseCaptureList`; it must not be consumed here as a set
       //     literal thrown type.
+      StringRef nextSpelling = p.getTokenSpelling();
       Token::Kind nextKind = p.getToken().getKind();
-      if (!isEffectKeywordOrWhere(p.getTokenSpelling()) &&
+      if (!isEffectKeywordOrWhere(nextSpelling) &&
+          !argConventionForName(nextSpelling) &&
           !p.getToken().isStartOfLine() && nextKind != Token::l_brace &&
           ParserBase::isPrimaryExprStart(nextKind)) {
         (void)p.parseExpression(thrownTypeExpr, /*stmtIndent=*/std::nullopt,
@@ -1805,11 +1864,20 @@ ParseResult ParsedArgumentList::parseArgumentListAndEffects(ParserBase &p,
       // explicit but leaves the CABI bit unset.
       continue; // tokens already consumed; skip bottom p.consumeIdentifier()
     } else {
-      assert(spelling == "where" && "isEffectKeywordOrWhere unknown keyword");
+      assert((spelling == "where" || spelling == "__accesses") &&
+             "isEffectKeywordOrWhere unknown keyword");
       break;
     }
 
-    p.consumeIdentifier();
+    // `var` and `ref` reach here as keywords, not identifiers.
+    p.consumeToken();
+  }
+
+  if (isThin && closureConvention) {
+    p.emitError(closureConventionLoc,
+                "a `thin` function type has no `self` argument, so it has no "
+                "closure convention");
+    closureConvention.reset();
   }
 
   return success();
@@ -1871,11 +1939,86 @@ void ParsedArgumentList::parseResultIfPresent(
                                      : ParsedArgument::kConventionOut;
 }
 
+/// Parses the experimental `__accesses(...)` clause for later resolution.
+ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
+  while (p.getToken().isIdentifier() && p.getTokenSpelling() == "__accesses") {
+    SMLoc loc = p.getToken().getLoc();
+    p.consumeIdentifier();
+    if (p.parseToken(Token::l_paren, "expected '(' after '__accesses'"))
+      return failure();
+
+    bool alreadySpecified =
+        nestedOriginAccess != NestedOriginAccess::Unrestricted ||
+        !refinedAccesses.empty();
+
+    // Preserve the temporary string form used by the nested-origin promise.
+    if (p.getToken().is(Token::string)) {
+      StringRef spelling = p.getTokenSpelling();
+      p.consumeToken();
+      if (p.parseToken(Token::r_paren, "expected ')' after access-set string"))
+        return failure();
+
+      std::string access = Lexer::getStringLiteralValue(spelling);
+      if (access != "__unsafe_nested_origins_read_only" &&
+          access != "__unsafe_nested_origins_read_none") {
+        p.emitError(loc, "unsupported experimental access set ") << spelling;
+        continue;
+      }
+
+      if (alreadySpecified)
+        p.emitError(loc, "'__accesses' clause was already specified");
+      nestedOriginAccess = access == "__unsafe_nested_origins_read_only"
+                               ? NestedOriginAccess::ReadOnly
+                               : NestedOriginAccess::ReadNone;
+      continue;
+    }
+
+    if (alreadySpecified)
+      p.emitError(loc, "'__accesses' clause was already specified");
+
+    if (p.consumeIf(Token::r_paren))
+      return p.emitError(loc,
+                         "'__accesses' requires at least one access specifier");
+
+    while (true) {
+      SMLoc specifierLoc = p.getToken().getLoc();
+      ParsedOriginAccess::Kind accessKind;
+      if (p.consumeIfSoftIdentifier("none"))
+        accessKind = ParsedOriginAccess::None;
+      else if (p.consumeIfSoftIdentifier("imm"))
+        accessKind = ParsedOriginAccess::Immutable;
+      else if (p.consumeIfSoftIdentifier("mut"))
+        accessKind = ParsedOriginAccess::Mutable;
+      else
+        return p.emitError(specifierLoc,
+                           "expected 'none', 'imm', or 'mut' access specifier");
+
+      ExprNode *originExpr = nullptr;
+      if (p.parseExpression(originExpr, /*stmtIndent=*/std::nullopt,
+                            ParserBase::Precedence::kPrimary))
+        return failure();
+      refinedAccesses.push_back({accessKind, originExpr, specifierLoc});
+
+      if (p.consumeIf(Token::r_paren))
+        break;
+      if (p.parseToken(Token::comma,
+                       "expected ',' or ')' after access specifier"))
+        return failure();
+      if (p.consumeIf(Token::r_paren))
+        break;
+    }
+  }
+  return success();
+}
+
 /// This function creates a new anonymous origin decl for the specified
 /// argument, and wraps the type with a RefType using that origin.
-static RefType makeImplicitRefTypeForArg(const ParsedArgument &arg, size_t idx,
-                                         Type type, bool isMutable,
-                                         TypeCheckedFnSignature &tcSignature) {
+static Type makeImplicitRefTypeForArg(const ParsedArgument &arg, size_t idx,
+                                      Type type, bool isMutable,
+                                      TypeCheckedFnSignature &tcSignature) {
+  if (isa<UnresolvedType>(type))
+    return type;
+
   ASTDecl &declScope = tcSignature.paramList.declScope;
 
   StringAttr originName;
@@ -2077,6 +2220,7 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
     if (arg.variadicKind == VariadicKind::PackVarArg) {
       // Ts in "*args: *Ts" is a reference to a variadic list of types, but
       // needs to be type checked to an instance of VariadicPack.
+      // TODO: handle partially typed signature.
       type = typeCheckVariadicPack(arg, idx, typeEmitter, tcSignature);
     } else if (arg.variadicKind == VariadicKind::PosVarArg) {
       // "*args: Int" is an instance of VariadicList.
@@ -2119,11 +2263,15 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
 
   } else {
     // Otherwise, this is an error.
-    shared.emitError(arg.loc, "argument type must be specified")
-        << SourceRange(arg.loc, arg.loc);
-    type = shared.getTypeCheckErrorType();
-    arg.variadicKind = VariadicKind::None;
-    arg.isErroneous = true;
+    if (!tcSignature.partial) {
+      shared.emitError(arg.loc, "argument type must be specified")
+          << SourceRange(arg.loc, arg.loc);
+      type = shared.getTypeCheckErrorType();
+      arg.variadicKind = VariadicKind::None;
+      arg.isErroneous = true;
+    } else {
+      type = LIT::UnresolvedType::get(declScope.getContext());
+    }
   }
   assert(type && "must have an argument type");
   tcSignature.argTypes.push_back(type);
@@ -2184,7 +2332,8 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
     // IR-rewrite, could violate it, so hard-fail rather than assume it holds.
     if (arg.variadicKind == VariadicKind::KwVarArg)
       llvm::report_fatal_error("kwargs argument has no convention");
-    arg.convention = ParsedArgument::kConventionImm;
+    if (!isa<UnresolvedType>(type))
+      arg.convention = ParsedArgument::kConventionImm;
   }
 
   // Emit default argument values if present. An error would have been emitted
@@ -2193,6 +2342,7 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   {
     TypeCheckedParamList::DeferredTypingScope deferredTypingScope(
         tcSignature.paramList, &typeEmitter);
+    // TODO: for the MVP, don't allow default.
     defaultVal =
         emitDefault(tcSignature.argList.parsedArgs, idx, type,
                     tcSignature.defaults, typeEmitter, EC_DefaultArgument);
@@ -2203,7 +2353,15 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   // argument convention to compute the full type for the argument.
   switch (arg.convention) {
   case ParsedArgument::kConventionUnspec:
-    llvm_unreachable("should be resolved by now");
+    if (tcSignature.partial) {
+      // The convention is also unresolved if we are dealing with a unresolved
+      // type.
+      assert(isa<UnresolvedType>(type));
+      arg.kgenConvention = ArgConvention::Unresolved;
+      break;
+    } else {
+      llvm_unreachable("should be resolved by now");
+    }
   case ParsedArgument::kConventionByRefResult:
     llvm_unreachable("shouldn't occur in an argument list");
   case ParsedArgument::kConventionVar:
@@ -2273,11 +2431,14 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
     // convention: this allows the callee to consume the pack.
     switch (arg.convention) {
     case ParsedArgument::kConventionRef:
-    case ParsedArgument::kConventionUnspec:
     case ParsedArgument::kConventionByRefResult:
     case ParsedArgument::kConventionOut:
     case ParsedArgument::kConventionDeinit:
       llvm_unreachable("not a variadic arg convention");
+    case ParsedArgument::kConventionUnspec:
+      arg.variadicArgConvention = ArgConvention::Unresolved;
+      arg.kgenConvention = ArgConvention::Unresolved;
+      break;
     case ParsedArgument::kConventionVar:
       arg.variadicArgConvention = ArgConvention::OwnedMem;
       arg.kgenConvention = ArgConvention::OwnedMem;
@@ -2299,8 +2460,9 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   // Values passed by memory need an associated origin parameter, and need to
   // be passed by reference. For now, we don't use reference types in **kwargs.
   Type fullType;
-  if (hasImplicitOrigin(arg.kgenConvention) &&
-      arg.variadicKind != VariadicKind::KwVarArg) {
+  if (arg.variadicKind != VariadicKind::KwVarArg &&
+      arg.kgenConvention != ArgConvention::Unresolved &&
+      hasImplicitOrigin(arg.kgenConvention)) {
     bool isMutable = arg.kgenConvention != ArgConvention::ImmMem &&
                      arg.kgenConvention != ArgConvention::PackImmMem &&
                      arg.kgenConvention != ArgConvention::PackMut;
@@ -2313,39 +2475,45 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   // More special cases for kwVarArg's.
   if (arg.variadicKind == VariadicKind::KwVarArg) {
     // We build StringDict[ValType].
-    ASTType dictType = shared.getStandardCollectionType(arg.loc, "StringDict");
+    if (tcSignature.partial && !arg.typeExpr) {
+      fullType = UnresolvedType::get(shared.getContext());
+    } else {
+      ASTType dictType =
+          shared.getStandardCollectionType(arg.loc, "StringDict");
 
-    auto dictGen = StructTypeGenerator::dynCast(dictType);
-    ArrayRef<Type> dictParamTypes =
-        dictGen ? dictGen.getInputParamTypes() : ArrayRef<Type>();
-    if (dictParamTypes.size() != 1) {
-      shared.emitError(arg.loc)
-          << "internal compiler error: StringDict type has unexpected "
-             "parameter signature; please file a bug";
-      arg.isErroneous = true;
+      auto dictGen = StructTypeGenerator::dynCast(dictType);
+      ArrayRef<Type> dictParamTypes =
+          dictGen ? dictGen.getInputParamTypes() : ArrayRef<Type>();
+      if (dictParamTypes.size() != 1) {
+        shared.emitError(arg.loc)
+            << "internal compiler error: StringDict type has unexpected "
+               "parameter signature; please file a bug";
+        arg.isErroneous = true;
+      }
+
+      // If anything is wrong with the argument, we terminate before emitting a
+      // type for the variadic keyword arguments.
+      if (arg.isErroneous)
+        return;
+
+      auto collectionElement = cast<TraitType>(dictParamTypes[0]);
+      SyntheticNode typeExpr(arg.loc);
+      auto typeExprToUse = arg.typeExpr ? arg.typeExpr : &typeExpr;
+      auto binding = typeEmitter.emitPValue({fullType, typeExprToUse}, EC_Type,
+                                            collectionElement);
+      if (!binding) {
+        arg.isErroneous = true;
+        return;
+      }
+      fullType =
+          dictGen.bindAll({binding.get()}, &shared.getEvaluationContext());
+
+      // StringDict is memory only and since only the callee can access it,
+      // we pass it as owned.
+      arg.kgenConvention = ArgConvention::OwnedMem;
+      fullType = makeImplicitRefTypeForArg(arg, idx, fullType,
+                                           /*isMutable*/ true, tcSignature);
     }
-
-    // If anything is wrong with the argument, we terminate before emitting a
-    // type for the variadic keyword arguments.
-    if (arg.isErroneous)
-      return;
-
-    auto collectionElement = cast<TraitType>(dictParamTypes[0]);
-    SyntheticNode typeExpr(arg.loc);
-    auto typeExprToUse = arg.typeExpr ? arg.typeExpr : &typeExpr;
-    auto binding = typeEmitter.emitPValue({fullType, typeExprToUse}, EC_Type,
-                                          collectionElement);
-    if (!binding) {
-      arg.isErroneous = true;
-      return;
-    }
-    fullType = dictGen.bindAll({binding.get()}, &shared.getEvaluationContext());
-
-    // StringDict is memory only and since only the callee can access it,
-    // we pass it as owned.
-    arg.kgenConvention = ArgConvention::OwnedMem;
-    fullType = makeImplicitRefTypeForArg(arg, idx, fullType, /*isMutable*/ true,
-                                         tcSignature);
   }
   tcSignature.fullArgTypes.push_back(fullType);
 
@@ -2378,14 +2546,14 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   BlockArgument bbArg =
       blockOwningArg.addArgument(fullType, shared.translateLocation(arg.loc));
 
-  CValue argIRValue;
-  if (arg.kgenConvention == ArgConvention::ImmReg)
-    argIRValue = SRValue(bbArg);
-  else // Everything else is passed in memory.
-    argIRValue = CValue::getMValueForRef(bbArg);
+  // Having a dedicated UValue for a unresolved arguments makes more logical
+  // sense, but just use a SRValue to wrapped the SSA value for simplicity.
+  CValue irValue = isa<UnresolvedType>(fullType)
+                       ? SRValue(bbArg)
+                       : getFunctionArgumentValue(bbArg, arg.kgenConvention);
 
   auto &decl = typeEmitter.getDeclResolver().addFullyResolvedDecl(
-      argIRValue, arg.name, arg.loc, &typeEmitter.declScope);
+      irValue, arg.name, arg.loc, &typeEmitter.declScope);
   decl.setArgOrParamNumber(static_cast<ssize_t>(idx),
                            /*isParameter=*/false);
   tcSignature.argASTDecls.push_back(&decl);
@@ -2457,7 +2625,10 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
     resultType = tcSignature.selfType;
   } else {
     // If the result type wasn't specified, we default to "None".
-    resultType = shared.getNoneType();
+    if (tcSignature.partial)
+      resultType = LIT::UnresolvedType::get(shared.getContext());
+    else
+      resultType = shared.getNoneType();
   }
 
   // If a result origin is specified with `ref [life] Ty`, then form a ref
@@ -2481,24 +2652,13 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
 
   // Remember the user-declared result type.
   tcSignature.resultType = resultType;
+  tcSignature.definesInteriorOrigins =
+      typeMentionsInteriorOrigins(resultType, shared.cachedOriginFinder);
 
   // Process any origins in the result type.
   if (auto resultOrigins =
           shared.cachedOriginFinder.findOriginsIn({resultType});
       !resultOrigins.empty()) {
-
-    // Function result types containing an interior origin establish those
-    // origins when called.
-    //
-    // TODO: Instead of treating this as binary, we should actually capture
-    // which indirect origins are being defined.  A binary flag is not the right
-    // answer, because parametric types can be substituted in that contain
-    // indirect origins, but should be sufficient for now.
-    for (TypedAttr origin : resultOrigins)
-      origin.walk([&](Attribute nested) {
-        if (isa<InteriorOriginAttr, OriginSubtreeAttr>(nested))
-          tcSignature.definesInteriorOrigins = true;
-      });
 
     // Check to see if the result type has any embedded origins that refer to
     // in-memory argument origins of generic type, e.g.:
@@ -2575,9 +2735,17 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
   ASTType fullResultType = resultType;
   TypeConvention rp = resultType.getRegisterPassability(resultArg.loc, shared);
 
+  if (tcSignature.partial && tcSignature.argList.effects == FnEffects()) {
+    // TODO: set to a unresolved effect to match any effect in the contextual
+    // type.
+    tcSignature.argList.effects.setUnresolved();
+  }
+
+  bool mightThrows = tcSignature.argList.effects.isThrows() ||
+                     tcSignature.argList.effects.isUnresolved();
   // If this function throws, add a result slot for the error that may be
   // raised.
-  if (tcSignature.argList.effects.isThrows()) {
+  if (mightThrows) {
     ASTType errorType;
     if (tcSignature.argList.thrownTypeExpr) {
       IREmitter typeEmitter(declScope, EC_Type);
@@ -2586,9 +2754,14 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
       errorType = typeEmitter.emitExprType(tcSignature.argList.thrownTypeExpr,
                                            TypeStrictness::kConcrete);
     }
-    if (!errorType)
-      errorType = shared.lookupBuiltinType(
-          "Error", tcSignature.paramList.declScope, resultArg.loc);
+    if (!errorType) {
+      if (tcSignature.partial) {
+        errorType = LIT::UnresolvedType::get(shared.getContext());
+      } else {
+        errorType = shared.lookupBuiltinType(
+            "Error", tcSignature.paramList.declScope, resultArg.loc);
+      }
+    }
 
     // Synthesize a ByRefError argument for the error.
     ParsedArgument errArg;
@@ -2602,8 +2775,8 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
     tcSignature.argTypes.push_back(errorType);
     tcSignature.defaults.push_back(TypedAttr());
 
-    RefType refType = makeImplicitRefTypeForArg(
-        errArg, 0, errorType, /*isMutable*/ true, tcSignature);
+    Type refType = makeImplicitRefTypeForArg(errArg, 0, errorType,
+                                             /*isMutable*/ true, tcSignature);
     tcSignature.fullArgTypes.push_back(refType);
 
     // If this is for a lit.fn declaration (as opposed to a function type),
@@ -2637,7 +2810,7 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
 
     // Compute the RefType for this new argument with an implicit origin or
     // from the specified ref specification if present.
-    RefType refType;
+    Type refType;
     if (resultArg.refOriginExpr &&
         resultArg.convention == ParsedArgument::kConventionOut) {
       refType = processRefOriginSpecifier(
@@ -2675,11 +2848,213 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
     }
 
     // We know the ABI register result will be None now, which is trivial.
-    if (!tcSignature.argList.effects.isThrows())
+    if (!mightThrows)
       fullResultType = shared.getNoneType();
   }
 
   tcSignature.fullResultType = fullResultType;
+}
+
+// Return the declaration or `Self` expression at the root of a parenthesized
+// field or element path.
+static const ExprNode *getAccessPathRoot(const ExprNode *expr) {
+  while (true) {
+    if (auto *attr = dyn_cast<AttributeRefNode>(expr))
+      expr = attr->base;
+    else if (auto *subscript = dyn_cast<SubscriptNode>(expr))
+      expr = subscript->base;
+    else if (auto *paren = dyn_cast<ParenNode>(expr))
+      expr = paren->subExpr;
+    else
+      break;
+  }
+  return isa<DeclRefNode>(expr) || expr->kind == ExprNode::kSelfLiteral
+             ? expr
+             : nullptr;
+}
+
+/// Type check the source access specifications in `argList.refinedAccesses`
+/// and produce the resolved, validated `accessSets` IR. This resolves each
+/// path to an origin, rejects inaccessible origins, overlapping rules, and
+/// expansions of the default access, and diagnoses redundant rules.
+void TypeCheckedFnSignature::checkAccessesSpec() {
+  if (partial || argList.refinedAccesses.empty())
+    return;
+
+  SharedState &shared = paramList.shared;
+  IREmitter emitter(paramList.declScope, EC_Origin);
+  struct AccessSet {
+    TypedAttr root;
+    SmallVector<TypedAttr> accesses;
+    SmallVector<TypedAttr> specifiedOrigins;
+    SmallVector<SMLoc> locations;
+  };
+  SmallVector<AccessSet> sets;
+
+  for (const ParsedOriginAccess &parsed : argList.refinedAccesses) {
+    // Verify that it is syntactically valid so we can reject invalid cases with
+    // a good error message.
+    const ExprNode *pathRoot = getAccessPathRoot(parsed.originExpr);
+    if (!pathRoot) {
+      shared.emitError(parsed.originExpr->getLoc(),
+                       "access origin must be a name, field, or element path");
+      continue;
+    }
+    // Result slots are not in the expression scope, so reject an `out`
+    // argument here before resolving its name. `Self` is a type expression,
+    // so `Self.origin` does not refer to an out `self` result slot.
+    if (auto *declRef = dyn_cast<DeclRefNode>(pathRoot))
+      if (argList.resultArg.convention == ParsedArgument::kConventionOut &&
+          argList.resultArg.name &&
+          argList.resultArg.name.strref() == declRef->spelling) {
+        shared.emitError(
+            parsed.loc,
+            "'out' arguments cannot have refined access specifications");
+        continue;
+      }
+
+    TypedAttr origin;
+    // An access path may name a value field, an explicit origin parameter, or
+    // another expression that resolves to an origin.
+    emitter.emitExpressionWithoutEvaluatingIt(
+        parsed.originExpr, EC_Origin,
+        [&](CValue result, IREmitter &emitter, Block &) {
+          origin = emitter.extractOriginOf(parsed.originExpr, result);
+        });
+    if (!origin) {
+      shared.emitError(parsed.originExpr->getLoc(),
+                       "access path does not resolve to an origin");
+      continue;
+    }
+    if (sugarIsa<AnyOriginAttr, OriginUnionAttr, OriginSubtreeAttr,
+                 InteriorOriginAttr>(origin)) {
+      shared.emitError(parsed.originExpr->getLoc(),
+                       "access specifications may not use AnyOrigin, origin "
+                       "unions, subtree origins, or interior origins");
+      continue;
+    }
+
+    TypedAttr root = OriginMutCastAttr::strip(origin);
+    while (TypedAttr base = OriginType::getProjectionBase(root)) {
+      root = base;
+      root = OriginMutCastAttr::strip(root);
+    }
+
+    // Only an argument's outer reference denotes its storage. Origins inside
+    // the argument's value are independent function parameters, even when the
+    // source path starts with an argument expression such as `self.origin`.
+    SmallVector<size_t> storageArguments;
+    for (auto [index, argType] : llvm::enumerate(fullArgTypes))
+      if (auto refType = dyn_cast<RefType>(argType);
+          refType && isEqualCanon(refType.getOrigin(), root))
+        storageArguments.push_back(index);
+
+    auto argumentContainsOrigin = [&](Type argType) {
+      SmallVector<TypedAttr> argumentOrigins =
+          shared.cachedOriginFinder.findOriginsIn({argType});
+      return llvm::any_of(argumentOrigins, [&](TypedAttr argumentOrigin) {
+        return isUnspecializedOriginWithin(origin, argumentOrigin);
+      });
+    };
+    if (llvm::none_of(fullArgTypes, argumentContainsOrigin)) {
+      shared.emitError(parsed.originExpr->getLoc(),
+                       "access origin is not reachable through any argument");
+      continue;
+    }
+
+    bool invalidStorageArgument = false;
+    for (size_t argumentIndex : storageArguments) {
+      auto &argument = argList.parsedArgs[argumentIndex];
+      if (argument.convention == ParsedArgument::kConventionVar) {
+        shared.emitError(parsed.loc,
+                         "'var' arguments are always mutable and cannot have "
+                         "refined access specifications");
+        invalidStorageArgument = true;
+      } else if (argument.convention ==
+                 ParsedArgument::kConventionByRefResult) {
+        shared.emitError(
+            parsed.loc,
+            "'out' arguments cannot have refined access specifications");
+        invalidStorageArgument = true;
+      } else if (argument.variadicKind != VariadicKind::None) {
+        shared.emitError(parsed.loc,
+                         "variadic arguments and packs cannot have refined "
+                         "access specifications");
+        invalidStorageArgument = true;
+      }
+      if (invalidStorageArgument)
+        break;
+    }
+    if (invalidStorageArgument)
+      continue;
+
+    // A storage refinement may only narrow every argument that uses that
+    // origin directly. Embedded origins are independent of their containers'
+    // argument conventions.
+    bool expandsDefault =
+        parsed.kind == ParsedOriginAccess::Mutable &&
+        llvm::any_of(storageArguments, [&](size_t argumentIndex) {
+          auto defaultAccess = getDefaultArgumentAccess(
+              argList.parsedArgs[argumentIndex].kgenConvention);
+          return defaultAccess && !*defaultAccess;
+        });
+    if (expandsDefault) {
+      shared.emitError(
+          parsed.loc,
+          "access specification may not expand the argument's default access");
+      continue;
+    }
+
+    // Field projections share one replacement root. Explicit origin
+    // parameters naturally remain their own roots, even when several
+    // arguments carry them.
+    auto setIt = llvm::find_if(sets, [&](const AccessSet &set) {
+      return isEqualCanon(set.root, root);
+    });
+    if (setIt == sets.end()) {
+      sets.push_back({root, {}, {}, {}});
+      setIt = std::prev(sets.end());
+    }
+
+    // A rule for an enclosing or enclosed origin would give one access two
+    // potentially conflicting specifications.
+    auto overlap = llvm::find_if(setIt->specifiedOrigins, [&](TypedAttr other) {
+      return originsOverlap(origin, other);
+    });
+    if (overlap != setIt->specifiedOrigins.end()) {
+      size_t previousIndex = overlap - setIt->specifiedOrigins.begin();
+      auto diag = shared.emitError(parsed.originExpr->getLoc(),
+                                   "overlapping origin access specifications");
+      diag.attachNote(setIt->locations[previousIndex])
+          << "previous access specification is here";
+      continue;
+    }
+
+    if (!storageArguments.empty() && isEqualCanon(root, origin)) {
+      bool specifiesMutable = parsed.kind == ParsedOriginAccess::Mutable;
+      if (parsed.kind != ParsedOriginAccess::None &&
+          llvm::all_of(storageArguments, [&](size_t argumentIndex) {
+            auto defaultAccess = getDefaultArgumentAccess(
+                argList.parsedArgs[argumentIndex].kgenConvention);
+            return defaultAccess && *defaultAccess == specifiesMutable;
+          }))
+        shared.emitWarning(
+            parsed.loc,
+            "access specification is redundant with the argument's default "
+            "access");
+    }
+
+    setIt->specifiedOrigins.push_back(origin);
+    setIt->locations.push_back(parsed.loc);
+    if (parsed.kind == ParsedOriginAccess::Mutable)
+      setIt->accesses.push_back(origin);
+    else if (parsed.kind == ParsedOriginAccess::Immutable)
+      setIt->accesses.push_back(OriginMutCastAttr::get(origin, false));
+  }
+
+  for (const AccessSet &set : sets)
+    accessSets.push_back(
+        OriginAccessSetAttr::get(shared.getContext(), set.root, set.accesses));
 }
 
 /// Emit the argument types, default values, and result type and determine
@@ -2691,8 +3066,10 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
                                                ParsedArgumentList &argList,
                                                const ExprNode *originExpr,
                                                DefASTDecl *fnDecl,
-                                               StringAttr baseName)
-    : paramList(paramList), argList(argList) {
+                                               StringAttr baseName,
+                                               bool partial)
+    : partial(partial), paramList(paramList), argList(argList),
+      nestedOriginAccess(argList.nestedOriginAccess) {
 
   if (baseName) { // Function pointer types don't have a name.
     fnInfo =
@@ -2816,6 +3193,9 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
 
   // Compute the result type.
   typeCheckResult(argList.resultArg, fnDecl, *this);
+
+  // Type check any "accesses(imm arg)" specifications.
+  checkAccessesSpec();
 
   // If a capture origin set was specified, emit it. It will be added to the
   // signature type later.
@@ -3217,11 +3597,11 @@ FnTypeGeneratorType TypeCheckedFnSignature::getFnTypeGeneratorType() const {
   PogListAttr paramListAttr = paramList.getParamListAttr();
   auto argListAttrs = PogListAttr::get(ctx, argPogs, /*bodyConstraints=*/{},
                                        argVariadicOrigConvention);
-  auto metadata = FnMetaOriginDataAttr::get(
+  auto metadata = FnOriginMetadataAttr::get(
       ctx, implicitOriginDecls.size(),
       getOriginsAccessibleByParams(paramListAttr, paramList.paramDeclAttrs,
                                    paramList.shared, captureOrigins),
-      isNestedOriginsReadOnly, definesInteriorOrigins);
+      definesInteriorOrigins, nestedOriginAccess, accessSets);
 
   /// We shouldn't have internal verifier errors here, but if we do, try to
   /// emit them at some location of merit because something snuck through

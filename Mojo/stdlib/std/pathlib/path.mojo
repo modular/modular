@@ -29,6 +29,7 @@ print(p)  # a/b/c.txt
 """
 
 import std.os
+from std.io import IOError
 import std.format._utils as fmt
 from std.os import PathLike, listdir, stat_result
 from std.ffi import c_char, external_call
@@ -37,8 +38,14 @@ from std.sys import CompilationTarget
 
 from std.reflection import call_location
 
-comptime DIR_SEPARATOR = "/"
+comptime dir_separator = "/"
 """The directory separator character for path operations."""
+
+
+@doc_hidden
+@deprecated(use=dir_separator)
+comptime DIR_SEPARATOR = dir_separator
+"""Alias for `dir_separator`."""
 
 
 def cwd() raises -> Path:
@@ -86,10 +93,10 @@ def _dir_of_current_file() raises -> Path:
 
 @inline(.never)
 def _dir_of_current_file_impl(file_name: StaticString) raises -> Path:
-    __guard case .Some(i) = file_name.rfind(DIR_SEPARATOR) else:
+    guard case .some(i) = file_name.rfind(dir_separator) else:
         return Path(".")
     if i == 0:
-        return Path(DIR_SEPARATOR)
+        return Path(dir_separator)
     return Path(file_name[byte=0:i])
 
 
@@ -172,10 +179,10 @@ struct Path(
         Args:
           suffix: The suffix to append to the path.
         """
-        if self.path.endswith(DIR_SEPARATOR):
+        if self.path.endswith(dir_separator):
             self.path += suffix
         else:
-            self.path += DIR_SEPARATOR
+            self.path += dir_separator
             self.path += suffix
 
     @inline(.always)
@@ -441,7 +448,7 @@ struct Path(
         with open(self, "r") as f:
             return f.read()
 
-    def read_bytes(self) raises -> List[Byte]:
+    def read_bytes(self) raises IOError -> List[Byte]:
         """Returns content of the file as bytes.
 
         Returns:
@@ -464,9 +471,12 @@ struct Path(
         ```
         """
         with open(self, "r") as f:
-            return f.read_bytes()
+            try:
+                return f.read_bytes()
+            except e:
+                raise e._with_subject(.path(self.path))
 
-    def write_text[T: Writable](self, value: T) raises:
+    def write_text[T: Writable](self, value: T) raises IOError:
         """Writes the value to the file as text.
 
         Parameters:
@@ -493,7 +503,7 @@ struct Path(
         with open(self, "w") as f:
             f.write(value)
 
-    def write_bytes(self, bytes: Span[Byte, _]) raises:
+    def write_bytes(self, bytes: Span[Byte, _]) raises IOError:
         """Writes bytes to the file.
 
         Args:
@@ -544,10 +554,10 @@ struct Path(
         # count. For example /a/.foo's suffix is "" but /a/b.foo's suffix is
         # .foo.
         var start = 1
-        if case .Some(last_sep) = self.path.rfind(DIR_SEPARATOR):
-            # +2 to skip both `DIR_SEPARATOR` and the first character.
+        if case .some(last_sep) = self.path.rfind(dir_separator):
+            # +2 to skip both `dir_separator` and the first character.
             start = last_sep + 2
-        if case .Some(i) = self.path.rfind(".", start):
+        if case .some(i) = self.path.rfind(".", start):
             if 0 < i < (self.path.byte_length() - 1):
                 return String(self.path[byte=i:])
 
@@ -596,7 +606,7 @@ struct Path(
 
         return result
 
-    def listdir(self) raises -> List[Path]:
+    def listdir(self) raises IOError -> List[Path]:
         """Gets the list of entries contained in the path provided.
 
         Returns:
@@ -637,10 +647,10 @@ struct Path(
     def parts(
         self,
     ) -> List[StringSpan[String._InteriorOrigin[origin_of(self.path)]]]:
-        """Returns the parts of the path separated by `DIR_SEPARATOR`.
+        """Returns the parts of the path separated by `dir_separator`.
 
         Returns:
-            The parts of the path separated by `DIR_SEPARATOR`.
+            The parts of the path separated by `dir_separator`.
 
         Example:
 
@@ -652,4 +662,4 @@ struct Path(
             assert_true(p == q)
         ```
         """
-        return self.path.split(DIR_SEPARATOR)
+        return self.path.split(dir_separator)

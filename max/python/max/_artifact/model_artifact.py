@@ -28,12 +28,12 @@ from .codec import collect_hf_refs
 from .engine_config import EngineConfig
 from .format_spec import FormatSpec
 from .kv_cache import KVCacheLayout
-from .overlap_helpers import OverlapHelpers
 from .pipeline_modules import PipelineModules
 from .sampling_defaults import SamplingDefaults
 from .tokenizer import Tokenizer
 from .value_types import ArtifactComponent, ArtifactError, HuggingFaceRef
 from .vision import VisionMetadata
+from .weight_census import WeightCensus
 
 
 @dataclass(frozen=True)
@@ -50,7 +50,7 @@ class ModelArtifact:
     sampling_defaults: SamplingDefaults | None = None
     block_diffusion: BlockDiffusionMetadata | None = None
     weight_loader: WeightNaming | None = None
-    overlap_helpers: OverlapHelpers | None = None
+    weight_census: WeightCensus | None = None
 
     @classmethod
     def component_slots(cls) -> tuple[str, ...]:

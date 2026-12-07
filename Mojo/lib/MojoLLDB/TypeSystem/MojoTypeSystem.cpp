@@ -530,6 +530,17 @@ MojoTypeSystem::GetBitSize(lldb::opaque_compiler_type_t type,
   return llvm::createStringError("Unknown type: Cannot determine size");
 }
 
+std::optional<uint64_t>
+MojoTypeSystem::GetByteStride(lldb::opaque_compiler_type_t type) {
+  // A Mojo type's size includes its tail padding, so the stride is the size.
+  LIT::ASTType astType(Type::getFromOpaquePointer(type));
+  if (!astType)
+    return std::nullopt;
+  if (auto &layout = impl->dataLayoutContext->getOrCalculate(astType))
+    return layout->getByteSize();
+  return std::nullopt;
+}
+
 std::optional<size_t>
 MojoTypeSystem::GetTypeBitAlign(lldb::opaque_compiler_type_t type,
                                 lldb_private::ExecutionContextScope *exeScope) {
@@ -695,23 +706,24 @@ MojoTypeSystem::GetNumChildren(lldb::opaque_compiler_type_t type,
   return 0;
 }
 
-llvm::Expected<lldb_private::CompilerType>
-MojoTypeSystem::GetChildCompilerTypeAtIndex(
+llvm::Expected<lldb_private::ChildTypeInfo> MojoTypeSystem::GetChildAtIndex(
     lldb::opaque_compiler_type_t type, lldb_private::ExecutionContext *exeCtx,
     size_t idx, bool transparentPointers, bool omitEmptyBaseClasses,
-    bool ignoreArrayBounds, std::string &childName, uint32_t &childByteSize,
-    int32_t &childByteOffset, uint32_t &childBitfieldBitSize,
-    uint32_t &childBitfieldBitOffset, bool &childIsBaseClass,
-    bool &childIsDerefOfParent, lldb_private::ValueObject *valobj,
-    uint64_t &languageFlags) {
+    bool ignoreArrayBounds, lldb_private::ValueObject *valobj) {
+  lldb_private::ChildTypeInfo child;
+  auto withType = [&child](CompilerType childType) {
+    child.type = childType;
+    return child;
+  };
+
   LIT::ASTType astType = dereferenceIfREPLResult(type);
   if (!astType)
-    return lldb_private::CompilerType();
+    return child;
 
   if (!ignoreArrayBounds &&
       idx >= getExpectedValueOr(
                  GetNumChildren(type, omitEmptyBaseClasses, exeCtx), 0u))
-    return lldb_private::CompilerType();
+    return child;
 
   // Pointer only has one child, so just return the unwrapped pointer type
   if (auto ptrType = dyn_cast<PointerType>(astType.mlirType)) {
@@ -721,29 +733,29 @@ MojoTypeSystem::GetChildCompilerTypeAtIndex(
     // If transparentPointers is true, LLDB expects that a pointer is equivalent
     // to its child aggregate type wrt traversing children.
     if (transparentPointers && eltCompilerType.IsAggregateType()) {
-      childIsDerefOfParent = false;
-      bool tmpChildIsDerefOfParent = false;
-      return eltCompilerType.GetChildCompilerTypeAtIndex(
-          exeCtx, idx, transparentPointers, omitEmptyBaseClasses,
-          ignoreArrayBounds, childName, childByteSize, childByteOffset,
-          childBitfieldBitSize, childBitfieldBitOffset, childIsBaseClass,
-          tmpChildIsDerefOfParent, valobj, languageFlags);
+      llvm::Expected<lldb_private::ChildTypeInfo> eltChild =
+          eltCompilerType.GetChildAtIndex(exeCtx, idx, transparentPointers,
+                                          omitEmptyBaseClasses,
+                                          ignoreArrayBounds, valobj);
+      if (eltChild)
+        eltChild->is_deref_of_parent = false;
+      return eltChild;
     }
 
     if (const std::optional<MojoTypeDataLayout> &layout =
             impl->dataLayoutContext->getOrCalculate(eltType)) {
-      childByteSize = layout->getByteSize();
-      childByteOffset = 0;
-      childIsDerefOfParent = true;
+      child.byte_size = layout->getByteSize();
+      child.byte_offset = 0;
+      child.is_deref_of_parent = true;
       const char *parentName =
           valobj ? valobj->GetName().GetCString() : nullptr;
       if (parentName) {
-        childName.assign(1, '*');
-        childName += parentName;
+        child.name.assign(1, '*');
+        child.name += parentName;
       }
-      return createCompilerType(eltType);
+      return withType(createCompilerType(eltType));
     }
-    return lldb_private::CompilerType();
+    return child;
   }
 
   if (auto simdType = dyn_cast<SIMDType>(astType.mlirType)) {
@@ -752,17 +764,17 @@ MojoTypeSystem::GetChildCompilerTypeAtIndex(
         std::optional<mlir::Type> eltMlirType = getMLIRTypeForDType(
             getMLIRContext(), *kgenDTypeOpt, 8 * GetPointerByteSize());
         if (!eltMlirType)
-          return lldb_private::CompilerType();
+          return child;
         LIT::ASTType eltType(*eltMlirType);
 
         if (const std::optional<MojoTypeDataLayout> &layout =
                 impl->dataLayoutContext->getOrCalculate(eltType)) {
-          childName = std::string(llvm::formatv("[{0}]", idx));
-          childByteSize = layout->getByteSize();
-          childByteOffset = (int32_t)idx * (int32_t)childByteSize;
-          return createCompilerType(eltType);
+          child.name = std::string(llvm::formatv("[{0}]", idx));
+          child.byte_size = layout->getByteSize();
+          child.byte_offset = (int32_t)idx * (int32_t)child.byte_size;
+          return withType(createCompilerType(eltType));
         } else {
-          return lldb_private::CompilerType();
+          return child;
         }
       }
     }
@@ -772,67 +784,67 @@ MojoTypeSystem::GetChildCompilerTypeAtIndex(
     LIT::ASTType eltType(arrayType.getElementType());
     if (const std::optional<MojoTypeDataLayout> &layout =
             impl->dataLayoutContext->getOrCalculate(eltType)) {
-      childName = std::string(llvm::formatv("[{0}]", idx));
-      childByteSize = layout->getByteSize();
-      childByteOffset = (int32_t)idx * (int32_t)childByteSize;
-      return createCompilerType(eltType);
+      child.name = std::string(llvm::formatv("[{0}]", idx));
+      child.byte_size = layout->getByteSize();
+      child.byte_offset = (int32_t)idx * (int32_t)child.byte_size;
+      return withType(createCompilerType(eltType));
     }
-    return lldb_private::CompilerType();
+    return child;
   }
 
   if (LIT::StructDeclOp structDeclOp = impl->getIfStructDecl(astType)) {
     if (const std::optional<MojoTypeDataLayout> &layout =
             impl->dataLayoutContext->getOrCalculate(astType)) {
       auto fieldDecl = *std::next(structDeclOp.getFieldDecls().begin(), idx);
-      childName.assign(fieldDecl.getName());
+      child.name.assign(fieldDecl.getName());
       const auto &field = layout->getFields()[idx];
-      childByteOffset = field.getByteOffset();
-      childByteSize = field.getByteSize();
-      return createCompilerType(field.getConcreteType());
+      child.byte_offset = field.getByteOffset();
+      child.byte_size = field.getByteSize();
+      return withType(createCompilerType(field.getConcreteType()));
     }
-    return lldb_private::CompilerType();
+    return child;
   }
 
   if (isa<StructType>(astType.mlirType)) {
     if (const std::optional<MojoTypeDataLayout> &layout =
             impl->dataLayoutContext->getOrCalculate(astType)) {
-      childName = std::string(llvm::formatv("[{0}]", idx));
+      child.name = std::string(llvm::formatv("[{0}]", idx));
       const auto &field = layout->getFields()[idx];
-      childByteOffset = field.getByteOffset();
-      childByteSize = field.getByteSize();
-      return createCompilerType(field.getConcreteType());
+      child.byte_offset = field.getByteOffset();
+      child.byte_size = field.getByteSize();
+      return withType(createCompilerType(field.getConcreteType()));
     }
-    return lldb_private::CompilerType();
+    return child;
   }
 
   if (auto variantType = dyn_cast<VariantType>(astType.mlirType)) {
     if (const std::optional<MojoTypeDataLayout> &layout =
             impl->dataLayoutContext->getOrCalculate(astType)) {
       // Name is hardcoded for now until we get proper DI variant type emission.
-      childName = idx == variantType.getNumTypes()
-                      ? "discriminator"
-                      : std::string(llvm::formatv("variant[{0}]", idx));
+      child.name = idx == variantType.getNumTypes()
+                       ? "discriminator"
+                       : std::string(llvm::formatv("variant[{0}]", idx));
       const auto &field = layout->getFields()[idx];
-      childByteOffset = field.getByteOffset();
-      childByteSize = field.getByteSize();
-      return createCompilerType(field.getConcreteType());
+      child.byte_offset = field.getByteOffset();
+      child.byte_size = field.getByteSize();
+      return withType(createCompilerType(field.getConcreteType()));
     }
-    return lldb_private::CompilerType();
+    return child;
   }
 
   if (auto unionType = dyn_cast<POP::UnionType>(astType.mlirType)) {
     if (const std::optional<MojoTypeDataLayout> &layout =
             impl->dataLayoutContext->getOrCalculate(astType)) {
       // Child names match DWARF emission: `v0`, `v1`, ...
-      childName = std::string(llvm::formatv("v{0}", idx));
+      child.name = std::string(llvm::formatv("v{0}", idx));
       const auto &field = layout->getFields()[idx];
-      childByteOffset = field.getByteOffset();
-      childByteSize = field.getByteSize();
-      return createCompilerType(field.getConcreteType());
+      child.byte_offset = field.getByteOffset();
+      child.byte_size = field.getByteSize();
+      return withType(createCompilerType(field.getConcreteType()));
     }
-    return lldb_private::CompilerType();
+    return child;
   }
-  return lldb_private::CompilerType();
+  return child;
 }
 
 llvm::Expected<uint32_t>
@@ -1188,7 +1200,7 @@ MojoTypeSystem::getOrCreateFunctionDecl(StringRef functionName,
   auto fnType = builder.getFunctionType({}, {NoneType::get(getMLIRContext())});
   // We might need to fill in the full signature when expression evaluation is
   // needed. We don't need it for now.
-  auto metadata = LIT::FnMetaOriginDataAttr::get(getMLIRContext());
+  auto metadata = LIT::FnOriginMetadataAttr::get(getMLIRContext());
   auto signature = LIT::FnTypeGeneratorType::get(
       {}, fnType, {}, {}, metadata, PogListAttr::get(getMLIRContext()));
 

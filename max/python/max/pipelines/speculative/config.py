@@ -52,7 +52,9 @@ draft slots before any real draft exists. Defined here so the graph side
 (``architectures``) and the runtime side (``lib``) agree on a single value.
 """
 
-SpeculativeMethod = Literal["eagle", "mtp", "dflash", "dflash2", "dspark"]
+SpeculativeMethod = Literal[
+    "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly", "dspine"
+]
 """The supported methods for speculative decoding."""
 
 _ONE_TOKEN_PER_STEP: tuple[SpeculativeMethod, ...] = ("eagle", "mtp")
@@ -121,8 +123,9 @@ class SpeculativeConfig(ConfigModel):
     )
     """The speculative decoding method to use.
 
-    One of ``"eagle"``, ``"mtp"``, ``"dflash"``, ``"dflash2"``, or
-    ``"dspark"``. When ``None``, speculative decoding is disabled.
+    One of ``"eagle"``, ``"mtp"``, ``"dflash"``, ``"dflash2"``,
+    ``"dspark"``, ``"dfly"``, or ``"dspine"``. When ``None``, speculative
+    decoding is disabled.
     """
 
     num_speculative_tokens: int | None = Field(
@@ -131,15 +134,18 @@ class SpeculativeConfig(ConfigModel):
         validate_default=True,
         description=(
             "The number of speculative tokens. Unset selects a per-method "
-            "default: 2 for ``eagle``/``mtp``, and the draft checkpoint's "
-            "trained width for ``dflash`` and ``dspark``."
+            "default: 2 for ``eagle``/``mtp``, and for the "
+            "checkpoint-resolved block methods (``dflash``, ``dflash2``, "
+            "``dspark`` and ``dspine``) the selected architecture resolves "
+            "the default; some checkpoints need an explicit width."
         ),
     )
     """The number of tokens the draft proposes per verification pass.
 
     ``None`` means unset: ``eagle`` and ``mtp`` resolve it to ``2`` at
     construction, while ``dflash``-style block drafts leave it for the
-    architecture to resolve from the draft checkpoint's trained width.
+    selected architecture to resolve; some checkpoints need an explicit
+    width.
     Larger values can raise the average draft acceptance length and peak
     speedup, but they may hurt acceptance rates at later positions and
     increase kernel latencies from the additional tokens.
@@ -306,7 +312,8 @@ class SpeculativeConfig(ConfigModel):
             "When set, the rejection sampler bypasses the real "
             "draft/target comparison and accepts each draft position "
             "with a calibrated probability so the mean joint acceptance "
-            "across ``num_speculative_tokens`` positions matches this value."
+            "across ``num_speculative_tokens`` positions matches this "
+            "value. Incompatible with ``per_row_verify``."
         ),
     )
     """A benchmarking-only override that accepts drafts with a calibrated
@@ -453,6 +460,34 @@ class SpeculativeConfig(ConfigModel):
         ),
     )
 
+    per_row_verify: bool = Field(
+        default=False,
+        description=(
+            "The fused graph verifies a per-row prefix of the drafts, "
+            "chosen on the device from the drafts' confidence scores, "
+            "with the step's total verify width kept fixed per "
+            "data-parallel replica. The export emits those scores beside "
+            "the drafts. It takes effect only in an engine that feeds the "
+            "scores and the calibrator coefficients; MAX Serve's "
+            "speculative pipeline does not, and refuses its first step. "
+            "Incompatible with ``synthetic_acceptance_rate``."
+        ),
+    )
+
+    draft_score_source: Literal["head", "head_free"] | None = Field(
+        default=None,
+        description=(
+            "Where the fused graph fills the per-position draft scores "
+            "from, when the export emits them: 'head' mounts the drafter's "
+            "checkpoint confidence head and emits its raw float32 score "
+            "per draft position; 'head_free' scores each position with the "
+            "log-odds of its top token computed from the drafter's own "
+            "biased sampling logits, with no head mounted. Unset scores "
+            "head-free, the same as 'head_free'. The export's sidecar "
+            "records the source; the route must wire it."
+        ),
+    )
+
     @model_validator(mode="after")
     def _validate_draft_proposal(self) -> Self:
         if (
@@ -484,6 +519,49 @@ class SpeculativeConfig(ConfigModel):
                 " only its own replica's logits, which only those layouts"
                 " read"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_per_row_verify_proposal(self) -> Self:
+        self.check_per_row_acceptance()
+        return self
+
+    def check_per_row_acceptance(self) -> None:
+        """Checks that the per-row verify's config is self-consistent.
+
+        Drivers call this again because ``model_copy`` skips validators.
+
+        Raises:
+            ValueError: If per-row verification conflicts with another
+                configured option.
+        """
+        # A block draft's sampled arm keeps its own distributions, and no
+        # consumer reads the scores the per-row verify needs there.
+        if (
+            self.per_row_verify
+            and self.draft_proposal != "argmax"
+            and self.is_block_draft()
+        ):
+            raise ValueError(
+                "per_row_verify needs draft_proposal='argmax': a block "
+                "draft's sampled arm draws its own proposals and keeps "
+                "their distributions, and no consumer reads scores there"
+            )
+        if self.per_row_verify and self.synthetic_acceptance_rate is not None:
+            raise ValueError(
+                "per_row_verify cannot be combined with"
+                " synthetic_acceptance_rate: the synthetic verdict"
+                " accepts from a uniform step count, so it can count"
+                " drafts a row did not verify"
+            )
+        # The scores ride the graph's outputs only with per-row verify, so a
+        # source without it would mount a head whose output nothing reads.
+        if self.draft_score_source is not None and not self.per_row_verify:
+            raise ValueError("draft_score_source needs per_row_verify")
+
+    @model_validator(mode="after")
+    def _validate_draft_score_source_needs_per_row_verify(self) -> Self:
+        self.check_per_row_acceptance()
         return self
 
     @field_validator("relaxed_topk")
@@ -558,9 +636,10 @@ class SpeculativeConfig(ConfigModel):
         """Returns whether the draft proposes a block of tokens per step.
 
         True for every method outside the one-token-per-step methods
-        (``"eagle"``, ``"mtp"``): ``"dflash"``, ``"dflash2"`` and
-        ``"dspark"``. Pipeline-class selection and KV cache sizing branch on
-        this; selecting a fused graph branches on the method itself.
+        (``"eagle"``, ``"mtp"``): ``"dflash"``, ``"dflash2"``,
+        ``"dspark"``, ``"dfly"`` and ``"dspine"``. Pipeline-class selection
+        and KV cache sizing branch on this; selecting a fused graph
+        branches on the method itself.
         """
         return (
             self.speculative_method is not None

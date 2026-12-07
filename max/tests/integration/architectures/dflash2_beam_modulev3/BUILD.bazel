@@ -84,3 +84,37 @@ modular_py_test(
         "//max/python/max/pipelines/speculative",
     ],
 )
+
+# Stages the fused graph with its step dims pinned and unpinned. Never
+# compiles.
+modular_py_test(
+    name = "test_pinned_dims",
+    size = "medium",
+    srcs = ["test_pinned_dims.py"],
+    data = [":testdata"],
+    ignore_extra_deps = [
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/pipelines",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":beam_dflash2_fixtures",
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/pipelines",
+    ],
+)
+
+# The Python files, which test_no_legacy_ep_imports scans.
+filegroup(
+    name = "py_srcs",
+    srcs = glob(["**/*.py"]),
+)

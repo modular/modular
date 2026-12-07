@@ -27,6 +27,8 @@ _OTHER_TESTS = [
 ]
 
 _EXTRA_CONSTRAINTS = {
+    # 16-byte async buffer/global_load_lds is gfx950-only.
+    "test_async_load_to_lds.mojo": ["//:mi355_gpu"],
     "test_apple_edge_masked_load.mojo": ["//:apple_gpu"],
     "test_prefetch_nvidia.mojo": ["//:nvidia_gpu"],
     "test_tma_cache_hint.mojo": ["//:nvidia_gpu"],

@@ -18,7 +18,6 @@ from std.math import iota
 from std.os import abort
 from shmem import *
 from std.ffi import c_int
-from std.memory.alloc import unsafe_alloc
 from std.sys.info import size_of
 from max.gpu.host import DeviceBuffer
 
@@ -137,14 +136,14 @@ def bench_ring_reduce(ctx: SHMEMContext) raises:
 
     var dst = ctx.enqueue_create_buffer[.int32](max_ints)
     var src = ctx.enqueue_create_buffer[.int32](max_ints)
-    var data_h = unsafe_alloc[Int32](max_ints)
+    var data_h = List(length=max_ints, fill=Int32(0))
     var signal = shmem_calloc[.uint64](num_blocks)
 
     # Initialize test data - each element has value equal to its index
-    iota(data_h, max_ints)
+    iota(data_h)
 
     # Copy test data to source buffer
-    src.enqueue_copy_from(data_h)
+    src.enqueue_copy_from(data_h.unsafe_ptr())
     ctx.barrier_all()
 
     var dev_ctx = ctx.get_device_context()
@@ -202,7 +201,7 @@ def bench_ring_reduce(ctx: SHMEMContext) raises:
         ctx.synchronize()
 
         # Validate results - copy back and check
-        dst.enqueue_copy_to(data_h)
+        dst.enqueue_copy_to(data_h.unsafe_ptr())
         ctx.synchronize()
 
         # Each element should be i * npes after allreduce

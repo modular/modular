@@ -30,6 +30,7 @@ from .gated_delta import (
 )
 from .gated_group_rmsnorm import gated_group_rmsnorm
 from .kimi_delta import (
+    has_blackwell_tcgen05,
     kda_chunk,
     kda_chunk_conv,
     kda_chunk_is_registered,
@@ -37,6 +38,8 @@ from .kimi_delta import (
     kda_chunk_rows_servable,
     kda_chunk_supports_head_dims,
     kda_decode,
+    kda_gate_up,
+    kda_gate_up_servable,
     kda_ring_record_elements,
     kda_state_fold,
     kda_verify_ring,
@@ -68,6 +71,7 @@ __all__ = [
     "gated_delta_recurrence_verify_ring_fwd",
     "gated_delta_state_fold",
     "gated_group_rmsnorm",
+    "has_blackwell_tcgen05",
     "kda_chunk",
     "kda_chunk_conv",
     "kda_chunk_is_registered",
@@ -75,6 +79,8 @@ __all__ = [
     "kda_chunk_rows_servable",
     "kda_chunk_supports_head_dims",
     "kda_decode",
+    "kda_gate_up",
+    "kda_gate_up_servable",
     "kda_ring_record_elements",
     "kda_state_fold",
     "kda_verify_ring",

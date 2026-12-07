@@ -23,7 +23,7 @@ from std.collections.string._grapheme_break import (
     _is_grapheme_break,
     _is_safe_ascii_for_grapheme,
     _reset_grapheme_state_to_other,
-    GBP_PREPEND,
+    gbp_prepend,
 )
 from std.collections.span import _SpanIter
 
@@ -242,7 +242,7 @@ struct CodepointSliceIter[
         """
         var result: Optional[StringSpan[Self.origin]] = self.peek_next()
 
-        if case .Some(codepoint_slice) = result:
+        if case .some(codepoint_slice) = result:
             var slice_len = codepoint_slice.byte_length()
             # Advance the pointer in _slice.
             self._slice._slice._data = self._slice._slice._data.unsafe_offset(
@@ -266,7 +266,7 @@ struct CodepointSliceIter[
         """
         var result: Optional[StringSpan[Self.origin]] = self.peek_back()
 
-        if case .Some(codepoint_slice) = result:
+        if case .some(codepoint_slice) = result:
             var slice_len = codepoint_slice.byte_length()
             # Decrement the byte-length of _slice.
             self._slice._slice._len -= slice_len
@@ -374,16 +374,16 @@ struct CodepointsIter[origin: ImmOrigin](
         var input = StringSpan("123")
         var iter = input.codepoints()
 
-        assert_equal(iter.peek_next().value(), Codepoint.ord("1"))
-        assert_equal(iter.peek_next().value(), Codepoint.ord("1"))
-        assert_equal(iter.peek_next().value(), Codepoint.ord("1"))
+        assert_equal(iter.peek_next().value(), Codepoint("1"))
+        assert_equal(iter.peek_next().value(), Codepoint("1"))
+        assert_equal(iter.peek_next().value(), Codepoint("1"))
 
         # A call to `next()` return the same value as `peek_next()` had,
         # but also advance the iterator.
-        assert_equal(iter.next().value(), Codepoint.ord("1"))
+        assert_equal(iter.next().value(), Codepoint("1"))
 
         # Later `peek_next()` calls will return the _new_ next character:
-        assert_equal(iter.peek_next().value(), Codepoint.ord("2"))
+        assert_equal(iter.peek_next().value(), Codepoint("2"))
         ```
         """
         if self._slice.byte_length() > 0:
@@ -408,7 +408,7 @@ struct CodepointsIter[origin: ImmOrigin](
         """
         var result: Optional[Codepoint] = self.peek_next()
 
-        if case .Some(codepoint) = result:
+        if case .some(codepoint) = result:
             var char_len = codepoint.utf8_byte_length()
             # Advance the pointer in _slice.
             self._slice._slice._data = self._slice._slice._data.unsafe_offset(
@@ -569,7 +569,7 @@ struct GraphemeSliceIter[
             The number of grapheme clusters remaining.
         """
         # The state machine reports a break at start-of-text (GB1) via its
-        # initial `prev_gbp = GBP_CONTROL`, so every grapheme cluster --
+        # initial `prev_gbp = gbp_control`, so every grapheme cluster --
         # including the first -- is signalled by a `True` return.
         var count = 0
         var state = _GraphemeBreakState()
@@ -579,13 +579,13 @@ struct GraphemeSliceIter[
         var total = remaining.byte_length()
 
         while pos < total:
-            # ASCII fast path. Safe-ASCII bytes all have GBP_OTHER. Two
+            # ASCII fast path. Safe-ASCII bytes all have gbp_other. Two
             # consecutive safe-ASCII bytes always have a break between them
             # (GB999), and the first in such a run is a break start provided
             # the previous codepoint's GBP is not Prepend (GB9b). Runs of
             # safe-ASCII bytes are therefore one-grapheme-per-byte.
             if _is_safe_ascii_for_grapheme(ptr[unsafe_offset=pos]) and (
-                state.prev_gbp != GBP_PREPEND
+                state.prev_gbp != gbp_prepend
             ):
                 var run_start = pos
                 while pos < total and _is_safe_ascii_for_grapheme(
@@ -866,7 +866,7 @@ struct GraphemeIndicesIter[origin: ImmOrigin](
         Raises:
             `StopIteration` if the iterator has been exhausted.
         """
-        __guard case .Some(g) = self._inner.next() else:
+        guard case .some(g) = self._inner.next() else:
             raise StopIteration()
         var offset = self._byte_offset
         self._byte_offset += g.byte_length()

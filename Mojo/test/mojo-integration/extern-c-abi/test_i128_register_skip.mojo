@@ -40,21 +40,21 @@ struct SkipPair(TrivialRegisterPassable):
 
 # Linux skips x1 before i128, leaving only x7 for the pair. Darwin uses x1/x2.
 # LINUX-DAG: define {{.*}}i64 @mojo_i128_scalar_odd(i64 noundef %{{[0-9]+}}, i128 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, [2 x i64] %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
-# LINUX-DAG: define {{.*}}i64 @mojo_i128_wide_odd(i64 noundef %{{[0-9]+}}, i128 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, [2 x i64] %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
+# LINUX-DAG: define {{.*}}i64 @mojo_i128_wide_odd(i64 noundef %{{[0-9]+}}, i128 %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, [2 x i64] %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
 # LINUX-DAG: declare i64 @i128_scalar_odd(i64, i128, i64, i64, i64, [2 x i64], i64)
 # LINUX-DAG: declare i64 @i128_wide_odd(i64, i128, i64, i64, i64, [2 x i64], i64)
 # DARWIN-DAG: define {{.*}}i64 @mojo_i128_scalar_odd(i64 noundef %{{[0-9]+}}, i128 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
-# DARWIN-DAG: define {{.*}}i64 @mojo_i128_wide_odd(i64 noundef %{{[0-9]+}}, i128 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
+# DARWIN-DAG: define {{.*}}i64 @mojo_i128_wide_odd(i64 noundef %{{[0-9]+}}, i128 %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
 # DARWIN-DAG: declare i64 @i128_scalar_odd(i64, i128, i64, i64, i64, i64, i64, i64)
 # DARWIN-DAG: declare i64 @i128_wide_odd(i64, i128, i64, i64, i64, i64, i64, i64)
 # COMMON-DAG: define {{.*}}i64 @mojo_i128_scalar_even(i128 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
-# COMMON-DAG: define {{.*}}i64 @mojo_i128_wide_even(i128 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
+# COMMON-DAG: define {{.*}}i64 @mojo_i128_wide_even(i128 %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
 # COMMON-DAG: declare i64 @i128_scalar_even(i128, i64, i64, i64, i64, i64, i64)
 # COMMON-DAG: declare i64 @i128_wide_even(i128, i64, i64, i64, i64, i64, i64)
-# COMMON-DAG: define {{.*}}i64 @mojo_i128_simd_even(<2 x i64> noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
-# COMMON-DAG: define {{.*}}i64 @mojo_i128_simd_odd(i64 noundef %{{[0-9]+}}, <2 x i64> noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
-# COMMON-DAG: declare i64 @i128_simd_even(<2 x i64>, i64, i64, i64, i64, i64, i64, i64, i64)
-# COMMON-DAG: declare i64 @i128_simd_odd(i64, <2 x i64>, i64, i64, i64, i64, i64, i64, i64, i64)
+# COMMON-DAG: define {{.*}}i64 @mojo_i128_simd_even([1 x <2 x i64>] %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
+# COMMON-DAG: define {{.*}}i64 @mojo_i128_simd_odd(i64 noundef %{{[0-9]+}}, [1 x <2 x i64>] %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
+# COMMON-DAG: declare i64 @i128_simd_even([1 x <2 x i64>], i64, i64, i64, i64, i64, i64, i64, i64)
+# COMMON-DAG: declare i64 @i128_simd_odd(i64, [1 x <2 x i64>], i64, i64, i64, i64, i64, i64, i64, i64)
 
 
 @export

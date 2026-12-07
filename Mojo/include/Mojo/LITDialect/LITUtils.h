@@ -19,6 +19,7 @@
 #ifndef KGEN_LITDIALECT_LITUTILS_H
 #define KGEN_LITDIALECT_LITUTILS_H
 
+#include "Mojo/KGENDialect/KGENEnums.h"
 #include "Mojo/KGENDialect/KGENPogUtils.h"
 #include "Mojo/KGENDialect/ParameterEvaluator.h"
 #include "Mojo/LITDialect/LITAttrs.h"
@@ -31,7 +32,10 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/Support/SMLoc.h"
 
-#define UNI_CLOSURE_TRAIT_NAME "##__mojo_closure__##"
+/// The universal parametric closure traits, one per `self` argument convention.
+#define UNI_CLOSURE_TRAIT_IMM_NAME "##__mojo_closure_imm__##"
+#define UNI_CLOSURE_TRAIT_MUT_NAME "##__mojo_closure_mut__##"
+#define UNI_CLOSURE_TRAIT_DEINIT_NAME "##__mojo_closure_deinit__##"
 
 namespace mlir {
 class SymbolOpInterface;
@@ -59,6 +63,24 @@ enum class VariadicKind : uint32_t;
 
 namespace LIT {
 class ImplicitOriginRefAttr;
+
+/// The `ArgConvention` values a closure's `self` may take, in trait order.
+inline constexpr KGEN::ArgConvention closureSelfConventions[] = {
+    KGEN::ArgConvention::ImmMem,
+    KGEN::ArgConvention::Mut,
+    KGEN::ArgConvention::DeinitMem,
+};
+
+/// Returns true if `convention` is one a closure's `self` may take.
+bool isClosureSelfConvention(KGEN::ArgConvention convention);
+
+/// Given an effect name return the corresponding argConvention.
+std::optional<KGEN::ArgConvention>
+argConventionForName(llvm::StringRef spelling);
+
+/// Returns the synthetic trait name given convention.
+StringRef getClosureTraitName(KGEN::ArgConvention convention);
+bool isClosureTraitName(StringRef name);
 
 /// This specifies how the argument or parameter is passed (e.g. `**x`).  This
 /// is not the same as PassingKind or ArgConventions.
@@ -147,6 +169,22 @@ static constexpr StringRef subtreeInteriorOriginAttrName =
 /// it.  This is used by CheckLifetimes to model subtree origins.
 InteriorOriginAttr getInteriorForSubtreeOrigin(OriginSubtreeAttr subtree);
 
+/// Call \p fn for each interior origin that \p origin mentions. A subtree
+/// origin (~a) may have erased an interior origin, so this reports its
+/// synthetic interior origin.
+void forEachInteriorOrigin(TypedAttr origin,
+                           llvm::function_ref<void(InteriorOriginAttr)> fn);
+
+/// Return the default access through an argument's implicit reference origin.
+/// Returns the mutability of the default root access, or nullopt when the
+/// convention cannot be refined.
+std::optional<bool> getDefaultArgumentAccess(ArgConvention convention);
+
+/// Return true if the actual argument's refined access contract is no broader
+/// than the expected argument's contract.
+bool areArgumentAccessesSubtype(FuncType actual, size_t actualIndex,
+                                FuncType expected, size_t expectedIndex);
+
 /// Pretty print a nested symbol reference to a name.
 void printNestedSymbolReference(raw_ostream &os, SymbolRefAttr symbol);
 
@@ -165,6 +203,13 @@ ParseResult parseOriginSet(AsmParser &p, SmallVectorImpl<TypedAttr> &lifetimes);
 OptionalParseResult
 parseOptionalOriginSet(AsmParser &p, SmallVectorImpl<TypedAttr> &lifetimes);
 void printOriginSet(AsmPrinter &p, ArrayRef<TypedAttr> lifetimes);
+
+/// Parse and print refined argument access specifications.
+OptionalParseResult
+parseOptionalOriginAccessSets(AsmParser &p,
+                              SmallVectorImpl<OriginAccessSetAttr> &accessSets);
+void printOriginAccessSets(AsmPrinter &p,
+                           ArrayRef<OriginAccessSetAttr> accessSets);
 
 /// Return true if the origin set parameter is an empty set.
 bool isEmptyOriginSet(TypedAttr attr);
@@ -224,6 +269,13 @@ LogicalResult verifyPassingKinds(function_ref<InFlightDiagnostic()> emitError,
 
 // Trait symbols sorting and canonicalization.
 void sortAndDeduplicateTraitSymbols(SmallVectorImpl<TraitSymbolAttr> &symbols);
+/// Return the constraint of each symbol in `symbols`, in the same order, from
+/// `constraintMap`. A symbol without an entry is unconditional. An empty
+/// `constraintMap` gives an empty list, which is the unconditional form of a
+/// trait composition.
+SmallVector<ConstraintAttr> getTraitConstraintsInSymbolOrder(
+    MLIRContext *context, ArrayRef<TraitSymbolAttr> symbols,
+    const DenseMap<TraitSymbolAttr, ConstraintAttr> &constraintMap);
 void canonicalizeTraitCompositionSymbols(
     SmallVectorImpl<TraitSymbolAttr> &symbols,
     llvm::function_ref<TraitDeclOp(SymbolRefAttr)> traitDeclResolver);

@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 
 import max.gpu.primitives.warp as warp
 from max.gpu.host import DeviceContext
@@ -28,26 +27,20 @@ def run_matvec(M: Int, N: Int, K: Int, *, ctx: DeviceContext[]) raises:
     print("== run_matvec kernel")
 
     var iterations = 100
-    var a_host = unsafe_alloc[BFloat16](M * K)
-    var b_host = unsafe_alloc[BFloat16](K * N)
-    var c_host = unsafe_alloc[Float32](M * N)
-    var a_host_n = unsafe_alloc[Float32](M * K)
-    var b_host_n = unsafe_alloc[Float32](K * N)
-    var c_host_n = unsafe_alloc[Float32](M * N)
-
-    for i in range(M * K):
-        a_host[i] = BFloat16(i)
-        a_host_n[i] = Float32(i)
-
-    for i in range(K * N):
-        b_host[i] = BFloat16(i + 1)
-        b_host_n[i] = Float32(i + 1)
-
-    for i in range(M * N):
-        c_host[i] = 0
-
-    for i in range(M * N):
-        c_host_n[i] = 0
+    var a_host = List(
+        length=M * K, fill_with=lambda (i: Int) -> BFloat16: BFloat16(i)
+    )
+    var b_host = List(
+        length=K * N, fill_with=lambda (i: Int) -> BFloat16: BFloat16(i + 1)
+    )
+    var c_host = List(length=M * N, fill=Float32(0))
+    var a_host_n = List(
+        length=M * K, fill_with=lambda (i: Int) -> Float32: Float32(i)
+    )
+    var b_host_n = List(
+        length=K * N, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
+    )
+    var c_host_n = List(length=M * N, fill=Float32(0))
 
     var a_device = ctx.enqueue_create_buffer[.bfloat16](M * K)
     var b_device = ctx.enqueue_create_buffer[.bfloat16](K * N)
@@ -92,27 +85,12 @@ def run_matvec(M: Int, N: Int, K: Int, *, ctx: DeviceContext[]) raises:
 
     comptime BLOCK_DIM = 16
 
-    # Create TileTensors for the naive kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects (enqueue_function
-    # requires exact type matches).
-
     var c_tt = TileTensor(
         c_device_n,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_n.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_n.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt = TileTensor(a_device_n, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_n, row_major(K, N)).as_imm()
 
     @inline(.always)
     def run_func_naive(ctx: DeviceContext[]) raises {imm}:
@@ -178,13 +156,11 @@ def run_matvec(M: Int, N: Int, K: Int, *, ctx: DeviceContext[]) raises:
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
+    _ = a_host^
+    _ = b_host^
 
-    _ = a_host_n
-    _ = b_host_n
-    _ = c_host_n
+    _ = a_host_n^
+    _ = b_host_n^
 
 
 def main() raises:

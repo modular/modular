@@ -209,7 +209,7 @@ def main() raises:
         list_of_ctx[gpu_idx].synchronize()
 
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var in_ptrs = List[PtrType](capacity=WORLD)
     var out_ptrs = List[PtrType](capacity=WORLD)
     var res_ptrs = List[SrcPtrType](capacity=WORLD)
@@ -223,17 +223,19 @@ def main() raises:
         )
 
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(max_input)), ImmutAnyOrigin
+        dtype, type_of(row_major(max_input)), ImmAnyOrigin
     ]
     comptime OutTileType = TileTensor[
         dtype, type_of(row_major(max_part)), MutAnyOrigin
     ]
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def in_tile(rank: Int, numel: Int) {imm} -> InTileType:
         return TileTensor(in_ptrs[rank], row_major(numel)).as_imm()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def out_tile(rank: Int, numel: Int) {imm} -> OutTileType:
         return TileTensor(out_ptrs[rank], row_major(numel))
 
@@ -248,6 +250,7 @@ def main() raises:
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_baseline(
         rank: Int,
         ctx: DeviceContext[],
@@ -299,6 +302,7 @@ def main() raises:
             )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_relay(
         rank: Int,
         ctx: DeviceContext[],
@@ -321,12 +325,12 @@ def main() raises:
         var peer_numels = StaticTuple[Int32, GROUP](Int32(part))
         for i in range(GROUP):
             my_in_ptrs[i] = rebind[SrcPtrType](
-                in_tile(group_base + i, GROUP * part).ptr
+                in_tile(group_base + i, GROUP * part).unsafe_ptr()
             )
             peer_in_ptrs[i] = rebind[SrcPtrType](
-                in_tile(peer_base + i, GROUP * part).ptr
+                in_tile(peer_base + i, GROUP * part).unsafe_ptr()
             )
-            peer_out_ptrs[i] = out_tile(peer_base + i, part).ptr
+            peer_out_ptrs[i] = out_tile(peer_base + i, part).unsafe_ptr()
             peer_starts[i] = Int32(i * part)
             peer_res_ptrs[i] = res_ptrs[peer_base + i]
 
@@ -337,7 +341,7 @@ def main() raises:
         )
 
         _reducescatter_p2p_relay[has_residual=HAS_RESIDUAL](
-            out_tile(rank, part).ptr,
+            out_tile(rank, part).unsafe_ptr(),
             my_in_ptrs,
             peer_out_ptrs,
             peer_in_ptrs,

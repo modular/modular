@@ -120,7 +120,7 @@ def elementwise_epilogue_c_tile[
 ](
     offset: GemmShape,
     tile_len: GemmShape,
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
 ):
@@ -180,13 +180,13 @@ def tiled_matmul_run[
     & def(
         GemmShape,
         GemmShape,
-        TileTensor[mut=True, address_space=.GENERIC, ...],
+        TileTensor[mut=True, address_space=.generic, ...],
     ) -> None,
 ](
     alg: algorithm,
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     elementwise_epilogue_fn: ElementwiseEpilogueFnType,
     global_tile_shape: GemmShape,
     global_tile_offset: GemmShape,
@@ -223,9 +223,9 @@ def tiled_matmul_run[
 
     # Construct simple TileTensors to strip any extra type params (e.g.
     # linear_idx_type, element_size) from the existential `...` pattern.
-    var c_tt = TileTensor(c.ptr, c.layout)
-    var a_tt = TileTensor(a.ptr, a.layout)
-    var b_tt = TileTensor(b.ptr, b.layout)
+    var c_tt = TileTensor(c.unsafe_ptr(), c.layout)
+    var a_tt = TileTensor(a.unsafe_ptr(), a.layout)
+    var b_tt = TileTensor(b.unsafe_ptr(), b.layout)
     var matmul = TiledMatmul[
         config,
         transpose_b,
@@ -277,7 +277,7 @@ struct TiledMatmul[
     & def(
         GemmShape,
         GemmShape,
-        TileTensor[mut=True, address_space=.GENERIC, ...],
+        TileTensor[mut=True, address_space=.generic, ...],
     ) -> None,
 ](ImplicitlyCopyable):
     """Tiled matmul implementation integrating packing, inner loop and tile
@@ -386,6 +386,7 @@ struct TiledMatmul[
         )
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def row_iteration[
             tile_kernel_rows: Int
         ](row_offset: Int) {var sub_tile_n_k, var b_packed_tile, imm}:
@@ -527,9 +528,9 @@ def _matmul_cpu_impl[
     algorithm: InnerMatmulKernel,
 ](
     alg: algorithm,
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     num_threads: Int = -1,
@@ -724,9 +725,9 @@ def matmul[
     b_packed: Bool = False,
     saturated_vnni: Bool = False,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     kernel_type_m: Int,
     num_threads: Int = -1,
     ctx: Optional[DeviceContext.CPU] = None,
@@ -781,9 +782,9 @@ def matmul[
     b_packed: Bool = False,
     saturated_vnni: Bool = False,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     kernel_type_m: Int,
     num_threads: Int = -1,
@@ -843,9 +844,9 @@ def matmul[
     b_packed: Bool = False,
     saturated_vnni: Bool = False,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     compute_fn: ComputeFnType,
     kernel_type_m: Int,
     num_threads: Int = -1,
@@ -909,9 +910,9 @@ def _matmul_cpu_dispatch[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     kernel_type_m: Int,
@@ -1103,9 +1104,9 @@ def _submatmul_sequential_sync[
     algorithm: InnerMatmulKernel,
 ](
     alg: algorithm,
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     sub_matrix_shape: GemmShape,
     sub_matrix_offset: GemmShape,
     epilogue_fn: EpilogueFnType,
@@ -1117,7 +1118,7 @@ def _submatmul_sequential_sync[
     def elementwise_closure(
         offset: GemmShape,
         shape: GemmShape,
-        c_tile: TileTensor[mut=True, address_space=.GENERIC, ...],
+        c_tile: TileTensor[mut=True, address_space=.generic, ...],
     ) {var epilogue_fn, var compute_fn}:
         comptime if has_epilogue:
             elementwise_epilogue_c_tile[
@@ -1153,9 +1154,9 @@ def _submatmul_sequential_sync[
     has_compute_fn: Bool,
     saturated_vnni: Bool,
 ](
-    c: TileTensor[mut=True, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, address_space=.generic, ...],
+    a: TileTensor[mut=False, address_space=.generic, ...],
+    b: TileTensor[mut=False, address_space=.generic, ...],
     sub_matrix_shape: GemmShape,
     sub_matrix_offset: GemmShape,
     epilogue_fn: EpilogueFnType,

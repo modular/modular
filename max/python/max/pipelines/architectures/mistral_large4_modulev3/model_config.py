@@ -20,9 +20,8 @@ modulo rule at the point of use, and it emits the HF-style ``config.json`` the
 rest of MAX and Mach read (:func:`normalized_hf_config`), reproducing
 ``transformers``' ``convert_mistral_large4_to_hf.py`` output.
 
-``MistralLarge4NormalizedConfig`` is not yet an ``ArchConfig``: M0 ships
-metadata only. M1's ``MistralLarge4Config`` (which forks
-``DeepseekV3_2Config``) is built from it.
+``MistralLarge4NormalizedConfig`` is not an ``ArchConfig``: it carries
+metadata only, and :class:`~.config.MistralLarge4Config` is built from it.
 """
 
 from __future__ import annotations

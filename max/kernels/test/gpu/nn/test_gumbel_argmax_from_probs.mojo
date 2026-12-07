@@ -245,11 +245,11 @@ def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
     )
     var single_out = TileTensor(single_out_dev, row_major(rows))
     var split_out = TileTensor(split_out_dev, row_major(rows))
-    var no_temperature: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
+    var no_temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
     var no_partials: Optional[MutPointer[UInt8, MutAnyOrigin]] = None
     var no_counters: Optional[MutPointer[Int32, MutAnyOrigin]] = None
-    var no_sub: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-    var no_fallback: Optional[ImmPointer[Int64, ImmutAnyOrigin]] = None
+    var no_sub: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+    var no_fallback: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
     var partials = Optional[MutPointer[UInt8, MutAnyOrigin]](
         partials_dev.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
     )
@@ -281,7 +281,7 @@ def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
         probs,
         single_out,
         no_temperature,
-        Optional(seeds.ptr),
+        Optional(seeds.unsafe_ptr()),
         Int32(1),
         no_partials,
         no_counters,
@@ -295,7 +295,7 @@ def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
         probs,
         split_out,
         no_temperature,
-        Optional(seeds.ptr),
+        Optional(seeds.unsafe_ptr()),
         blocks_per_row,
         partials,
         counters,

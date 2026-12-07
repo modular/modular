@@ -341,12 +341,8 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
     # _KV_ROW_STRIDE_MLA + CACHE_DEPTH` bytes, comfortably under the
     # 32-bit `num_records` cap.
     comptime _KFullPerTileLayoutT = Layout[
-        Coord[
-            ComptimeInt[Self.KV_BLOCK], ComptimeInt[Self.CACHE_DEPTH]
-        ].element_types,
-        Coord[
-            ComptimeInt[Self._KV_ROW_STRIDE_MLA], ComptimeInt[1]
-        ].element_types,
+        Coord[ComptimeInt[Self.KV_BLOCK], ComptimeInt[Self.CACHE_DEPTH]].Ts,
+        Coord[ComptimeInt[Self._KV_ROW_STRIDE_MLA], ComptimeInt[1]].Ts,
     ]
 
     # V tile: (KV_BLOCK, DEPTH) with latent-cache row stride. V lives
@@ -354,12 +350,8 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
     # is reinterpreted as V at the consumer (PV matmul). The MHAOperand
     # passed for V should anchor at `head_dim_idx=0`.
     comptime _VPerTileLayoutT = Layout[
-        Coord[
-            ComptimeInt[Self.KV_BLOCK], ComptimeInt[Self.DEPTH]
-        ].element_types,
-        Coord[
-            ComptimeInt[Self._KV_ROW_STRIDE_MLA], ComptimeInt[1]
-        ].element_types,
+        Coord[ComptimeInt[Self.KV_BLOCK], ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self._KV_ROW_STRIDE_MLA], ComptimeInt[1]].Ts,
     ]
 
     # ---- K SMEM slot byte geometry ---------------------------------
@@ -430,7 +422,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
         kv_head_idx: UInt32,
         t: Int,
     ) -> TileTensor[
-        Self.config.dtype, Self._KFullPerTileLayoutT, ImmutAnyOrigin
+        Self.config.dtype, Self._KFullPerTileLayoutT, ImmAnyOrigin
     ]:
         """Builds a single per-tile gmem TileTensor spanning the full
         CACHE_DEPTH columns at `head_dim_idx=0`.
@@ -454,7 +446,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
         ), "MlaPrefillV2Core: k op dtype must equal `config.dtype`"
         return rebind[
             TileTensor[
-                Self.config.dtype, Self._KFullPerTileLayoutT, ImmutAnyOrigin
+                Self.config.dtype, Self._KFullPerTileLayoutT, ImmAnyOrigin
             ]
         ](
             k_op.block_paged_tile[Self.KV_BLOCK](
@@ -480,7 +472,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
         kv_head_idx: UInt32,
         t: Int,
     ) -> TileTensor[
-        Self.config.dtype, Self._VPerTileLayoutT, ImmutAnyOrigin
+        Self.config.dtype, Self._VPerTileLayoutT, ImmAnyOrigin
     ]:
         """Builds the per-tile V gmem TileTensor. V at MLA is the nope
         segment of the latent cache row (columns `[0, D_NOPE)`): same
@@ -492,7 +484,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             v_t.dtype == Self.config.dtype
         ), "MlaPrefillV2Core: V dtype must equal `config.dtype`"
         return rebind[
-            TileTensor[Self.config.dtype, Self._VPerTileLayoutT, ImmutAnyOrigin]
+            TileTensor[Self.config.dtype, Self._VPerTileLayoutT, ImmAnyOrigin]
         ](
             v_op.block_paged_tile[Self.KV_BLOCK](
                 batch_idx,
@@ -514,17 +506,15 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
 
     # ---- Per-tile layout types for Q (d_qk wide) --------------------
     comptime _QPerHeadLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.D_QK]].element_types,
-        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].element_types,
+        Coord[Int32, ComptimeInt[Self.D_QK]].Ts,
+        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].Ts,
     ]
 
     # Per-(batch, head) 2D layout for the output. O is at d_pv (same as
     # the MHA path) because V is not RoPE'd.
     comptime _OPerHeadLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.DEPTH]].element_types,
-        Coord[
-            ComptimeInt[Self.NUM_HEADS * Self.DEPTH], ComptimeInt[1]
-        ].element_types,
+        Coord[Int32, ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self.NUM_HEADS * Self.DEPTH], ComptimeInt[1]].Ts,
     ]
 
     # Layout type aliases on the `_MmaOp` (`MhaMmaOp`) member — used as
@@ -588,7 +578,8 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             v_gmem_tile,
             w_id,
             l_id,
-            scalar_offset=Int(v_gmem_tile.ptr) - v_loader.bc.get_base_ptr(),
+            scalar_offset=Int(v_gmem_tile.unsafe_ptr())
+            - v_loader.bc.get_base_ptr(),
         )
 
     # ---- Q load + scale (d_qk wide) -----------------------------------
@@ -829,7 +820,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             Self._ATT_BF16_FULL_LAYOUT_T,
             MutUntrackedOrigin,
         ](
-            att_block.ptr.unsafe_bitcast[Scalar[Self.config.dtype]](),
+            att_block.unsafe_ptr().unsafe_bitcast[Scalar[Self.config.dtype]](),
             Self._MmaOp.ATT_BF16_FULL_LAYOUT,
         )
         Self._att_bf16_full(p_view, att_block)
@@ -863,7 +854,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             comptime k_in_base = k_local % 16
             comptime d_within_4 = (k_in_base // 4) * 8 + (k_in_base % 4)
             var output_col = i * 32 + d_within_4 + d_extra
-            var v_fp32 = Float32(o_reg_t.ptr[k_local])
+            var v_fp32 = Float32(o_reg_t.unsafe_ptr()[k_local])
             if q_in_bounds:
                 comptime if output_dtype == .float32:
                     epilogue_writer.store(
@@ -933,7 +924,7 @@ struct _MlaKDmaPair[
 
     @__allow_legacy_any_origin_fields
     var k_full_gmem_tile: TileTensor[
-        Self.config.dtype, Self._P._KFullPerTileLayoutT, ImmutAnyOrigin
+        Self.config.dtype, Self._P._KFullPerTileLayoutT, ImmAnyOrigin
     ]
     """Full `(KV_BLOCK, CACHE_DEPTH)` gmem tile anchored at
     head_dim_idx=0. Holds the per-tile ptr + layout consumed by
@@ -984,7 +975,8 @@ struct _MlaKDmaPair[
         # (the comptime branch picks the per-call recompute), so DCE
         # eliminates the store.
         self.src_base_offset = (
-            Int(self.k_full_gmem_tile.ptr) - self.k_loader.bc.get_base_ptr()
+            Int(self.k_full_gmem_tile.unsafe_ptr())
+            - self.k_loader.bc.get_base_ptr()
         )
 
     @inline(.always)
@@ -1045,7 +1037,10 @@ struct _MlaKDmaPair[
                 ](row_strip, 0),
                 k_nope_src,
                 scalar_offset=self.src_base_offset
-                + (Int(k_nope_src.ptr) - Int(self.k_full_gmem_tile.ptr)),
+                + (
+                    Int(k_nope_src.unsafe_ptr())
+                    - Int(self.k_full_gmem_tile.unsafe_ptr())
+                ),
             )
         else:
             self.k_loader.load(
@@ -1053,7 +1048,7 @@ struct _MlaKDmaPair[
                     _rows_per_warp, _K_SUB_COLS
                 ](row_strip, 0),
                 k_nope_src,
-                scalar_offset=Int(k_nope_src.ptr)
+                scalar_offset=Int(k_nope_src.unsafe_ptr())
                 - self.k_loader.bc.get_base_ptr(),
             )
 
@@ -1126,7 +1121,10 @@ struct _MlaKDmaPair[
                 ).tile[_rows_per_warp, _K_SUB_COLS](row_strip, 0),
                 k_rope_src,
                 scalar_offset=self.src_base_offset
-                + (Int(k_rope_src.ptr) - Int(self.k_full_gmem_tile.ptr)),
+                + (
+                    Int(k_rope_src.unsafe_ptr())
+                    - Int(self.k_full_gmem_tile.unsafe_ptr())
+                ),
             )
         else:
             self.k_loader.load(
@@ -1134,7 +1132,7 @@ struct _MlaKDmaPair[
                     dst_subblock_id, 0
                 ).tile[_rows_per_warp, _K_SUB_COLS](row_strip, 0),
                 k_rope_src,
-                scalar_offset=Int(k_rope_src.ptr)
+                scalar_offset=Int(k_rope_src.unsafe_ptr())
                 - self.k_loader.bc.get_base_ptr(),
             )
 

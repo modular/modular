@@ -22,15 +22,6 @@ from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.kv_cache import KVCacheInputs
 from max.nn.kv_cache.cache_params import KVCacheParamInterface
-from max.pipelines.architectures.gemma4.batch_vision_inputs import (
-    VisionRawInputs,
-    create_empty_embeddings,
-    pack_uncached_images,
-)
-from max.pipelines.architectures.gemma4.context import Gemma4Context
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-)
 from max.pipelines.context import ImageMetadata
 from max.pipelines.lib.interfaces.arch_config import ArchConfig
 from max.pipelines.lib.interfaces.batch_processor import (
@@ -40,7 +31,14 @@ from max.pipelines.lib.interfaces.batch_processor import (
 )
 from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
 
+from .batch_vision_inputs import (
+    VisionRawInputs,
+    create_empty_embeddings,
+    pack_uncached_images,
+)
+from .context import Gemma4Context
 from .inputs import Gemma4Inputs
+from .model_config import Gemma4ForConditionalGenerationConfig
 
 
 class Gemma4ModuleV3BatchProcessor(

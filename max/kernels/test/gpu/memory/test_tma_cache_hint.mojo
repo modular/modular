@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory.alloc import unsafe_alloc
 from std.sys._assembly import inlined_assembly
 from std.testing import assert_equal
 
@@ -36,7 +35,7 @@ def kernel_policies[dst_origin: MutOrigin](dst: MutPointer[UInt64, dst_origin]):
 
 
 def test_tma_cache_hint_matches_createpolicy(ctx: DeviceContext) raises:
-    var host = unsafe_alloc[UInt64](4)
+    var host = List(length=4, fill=UInt64(0))
     var dev = ctx.enqueue_create_buffer[.uint64](4)
     ctx.enqueue_function[kernel_policies[origin_of(dev)]](
         dev, grid_dim=(1,), block_dim=(1,)
@@ -54,7 +53,6 @@ def test_tma_cache_hint_matches_createpolicy(ctx: DeviceContext) raises:
         print(t"policy {i} createpolicy {hex(host[i])} hint {hex(want[i])}")
     for i in range(4):
         assert_equal(host[i], UInt64(want[i]))
-    host.unsafe_free()
 
 
 def main() raises:

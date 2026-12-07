@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""FLUX.2 transformer (top-level) in the experimental.nn Module style."""
+"""FLUX.2 transformer (top-level), built from :mod:`max.nn` modules."""
 
 from __future__ import annotations
 

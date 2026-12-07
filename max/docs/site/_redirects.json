@@ -60,6 +60,96 @@
     "status": 301
   },
   {
+    "source": "/tutorials/?",
+    "dest": "/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/benchmark-max-serve/?",
+    "dest": "/serve/benchmark/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/build-an-mlp-block/?",
+    "dest": "/develop/modules/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/build-custom-ops/?",
+    "dest": "/develop/build-custom-ops/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/custom-ops/?",
+    "dest": "/develop/custom-ops/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/custom-ops-matmul/?",
+    "dest": "/develop/custom-ops-matmul/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-aws-kubernetes/?",
+    "dest": "/container/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-llama-vision/?",
+    "dest": "/serve/image-to-text/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-max-serve-on-kubernetes/?",
+    "dest": "/container/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-pytorch-llm/?",
+    "dest": "/serve/local-to-cloud/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-serverless-cloud-run/?",
+    "dest": "/container/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/get-started-with-max-graph/?",
+    "dest": "/develop/modules/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/get-started-with-max-graph-in-python/?",
+    "dest": "/develop/modules/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/magic/?",
+    "dest": "/install/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/max-pipeline-bring-your-own-model/?",
+    "dest": "/develop/max-pipeline-bring-your-own-model/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/max-serve-local-to-cloud/?",
+    "dest": "/serve/local-to-cloud/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/run-embeddings-with-max-serve/?",
+    "dest": "/serve/embeddings/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/serve-custom-model-architectures/?",
+    "dest": "/develop/serve-custom-model-architectures/",
+    "status": 302
+  },
+  {
     "source": "/graph/get-started/",
     "dest": "/develop/modules/",
     "status": 301

@@ -59,6 +59,9 @@ class SmartResize:
             none.
         default_max_long_side_pixel: The long-side cap when a request gives
             none, or ``0`` to bound the area alone.
+        newline_per_row: Whether each merged row ends with one more
+            placeholder, the projector's newline row, for
+            ``rows * (cols + 1)`` placeholders.
     """
 
     rule: ClassVar[str] = "smart_resize"
@@ -66,6 +69,32 @@ class SmartResize:
     max_pixels: int
     min_short_side_pixel: int = 0
     default_max_long_side_pixel: int = 0
+    newline_per_row: bool = False
+
+
+@dataclass(frozen=True)
+class KimiK3NavitResize:
+    """Shrinks by a floor-patch budget, then pads to merged patches.
+
+    The budget applies before padding. The resulting token count can exceed
+    ``in_patch_limit / merge_size**2``.
+
+    Args:
+        in_patch_limit: The floor-patch count used to choose the content scale.
+        patch_limit_on_one_side: The maximum padded patch-grid side.
+    """
+
+    rule: ClassVar[str] = "kimi_k3_navit"
+    in_patch_limit: int
+    patch_limit_on_one_side: int
+
+    def __post_init__(self) -> None:
+        if not _is_int_in(self.in_patch_limit, 1, 2**32 - 1):
+            raise ValueError("in_patch_limit must be a positive uint32")
+        if not _is_int_in(self.patch_limit_on_one_side, 1, 2**16 - 1):
+            raise ValueError(
+                "patch_limit_on_one_side must be a positive uint16"
+            )
 
 
 @dataclass(frozen=True)
@@ -250,6 +279,7 @@ class Inkling2Blocks:
 ResizeStrategy: TypeAlias = (
     SmartResize
     | AspectRatioPreserving
+    | KimiK3NavitResize
     | VideoSmartResize
     | InklingPatchRows
     | MuseSmartResize
@@ -287,7 +317,20 @@ class PerSegmentedClip:
     groups_per_segment: int
 
 
-VideoLayout: TypeAlias = PerFrame | PerClip | PerSegmentedClip
+@dataclass(frozen=True)
+class PerTemporalPatch:
+    """Lays a clip out as one canvas whose temporal patches are its units.
+
+    Each temporal patch is its own encoder item and prompt run, with its
+    timestamp label after the run.
+    """
+
+    mode: ClassVar[str] = "per_temporal_patch"
+
+
+VideoLayout: TypeAlias = (
+    PerFrame | PerClip | PerSegmentedClip | PerTemporalPatch
+)
 
 
 @dataclass(frozen=True)
@@ -346,7 +389,7 @@ class ModalityLayout:
         return {
             "patch_size": self.patch_size,
             "merge_size": self.merge_size,
-            "strategy": {"rule": self.strategy.rule, **asdict(self.strategy)},
+            "strategy": _strategy_json(self.strategy),
             "span": {"static": asdict(self.span)},
             "template_markers": (
                 None
@@ -358,6 +401,22 @@ class ModalityLayout:
                 **asdict(self.video_layout),
             },
         }
+
+
+# The prompt fields a reader defaults when the file leaves them out.
+_PROMPT_DEFAULTS: Mapping[str, JsonValue] = {
+    "video_label_follows_marker": False,
+    "text_only_part_separator": None,
+}
+
+
+def _strategy_json(strategy: ResizeStrategy) -> dict[str, JsonValue]:
+    fields: dict[str, JsonValue] = {"rule": strategy.rule, **asdict(strategy)}
+    # Mach images that predate the field refuse it, so it is written only
+    # where it is set.
+    if fields.get("newline_per_row") is False:
+        del fields["newline_per_row"]
+    return fields
 
 
 @dataclass(frozen=True)
@@ -374,6 +433,11 @@ class PromptText:
         video_clip_close: What closes a clip, after its last unit.
         text_part_separator: What joins two adjacent text parts of one
             message.
+        video_label_follows_marker: Whether a unit's timestamp label follows
+            its run rather than preceding it.
+        text_only_part_separator: What joins the text parts of a message
+            that holds no media, where it differs from
+            ``text_part_separator``, or ``None`` when it doesn't.
     """
 
     video_unit_separator: str = ""
@@ -381,6 +445,20 @@ class PromptText:
     video_clip_open: str = ""
     video_clip_close: str = ""
     text_part_separator: str = ""
+    video_label_follows_marker: bool = False
+    text_only_part_separator: str | None = None
+
+    def to_json(self) -> dict[str, JsonValue]:
+        """Returns the text as ``vision_config.json`` spells it.
+
+        A reader takes an absent optional field as its default, so the file
+        holds one only when it differs from it.
+        """
+        return {
+            name: value
+            for name, value in asdict(self).items()
+            if name not in _PROMPT_DEFAULTS or value != _PROMPT_DEFAULTS[name]
+        }
 
 
 @dataclass(frozen=True)
@@ -406,6 +484,7 @@ class VisionMetadata:
         prompt: PromptText,
         max_images_per_request: int | None = None,
         max_videos_per_request: int | None = None,
+        video_clip_markers: TemplateMarkers | None = None,
     ) -> Self:
         """Returns the metadata for a model's media layouts.
 
@@ -425,6 +504,11 @@ class VisionMetadata:
                 the tokenizer declares none.
             max_videos_per_request: The model's video count cap, or
                 ``None`` for none declared, with the same default.
+            video_clip_markers: The token ids the chat template writes
+                around a whole clip, for a model whose video frames take the
+                image placeholder: a serving engine tells a frame's run from
+                an image's by them. ``None`` for a model whose frames have a
+                placeholder of their own.
         """
         config: dict[str, JsonValue] = {
             "image": image.to_json(),
@@ -436,7 +520,9 @@ class VisionMetadata:
             config["max_images_per_request"] = max_images_per_request
         if max_videos_per_request is not None:
             config["max_videos_per_request"] = max_videos_per_request
-        config["prompt"] = asdict(prompt)
+        if video_clip_markers is not None:
+            config["video_clip_markers"] = asdict(video_clip_markers)
+        config["prompt"] = prompt.to_json()
         return cls(config)
 
     def __serialize__(self) -> Mapping[str, ArtifactType]:

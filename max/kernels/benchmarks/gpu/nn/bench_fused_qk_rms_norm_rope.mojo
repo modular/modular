@@ -223,8 +223,8 @@ def bench_fused_qk_rms_norm_rope[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout

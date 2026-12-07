@@ -32,7 +32,6 @@ from max.gpu.primitives.grid_controls import (
     PDLLevel,
     pdl_launch_attributes,
 )
-from std.memory import unsafe_stack_allocation
 from layout import (
     DefaultEngine,
     TensorLayout,
@@ -53,7 +52,7 @@ def _argsort_cpu[
     InputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     indices: TileTensor[
-        mut=True, address_space=.GENERIC, Engine=IndicesEngine, ...
+        mut=True, address_space=.generic, Engine=IndicesEngine, ...
     ],
     input: TileTensor[mut=False, Engine=InputEngine, ...],
 ) raises:
@@ -108,13 +107,13 @@ def _sentinel_val[dtype: DType, ascending: Bool]() -> Scalar[dtype]:
         ascending: Sort direction.
 
     Returns:
-        MAX_FINITE for ascending sort, MIN_FINITE for descending sort.
+        max_finite for ascending sort, min_finite for descending sort.
     """
 
     comptime if ascending:
-        return Scalar[dtype].MAX_FINITE
+        return Scalar[dtype].max_finite
     else:
-        return Scalar[dtype].MIN_FINITE
+        return Scalar[dtype].min_finite
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](256))
@@ -153,16 +152,16 @@ def _bitonic_local_sort_kernel[
     comptime BLOCK_SIZE = 256
     var tid = thread_idx.x
     var gid: Int = block_idx.x * BLOCK_SIZE + tid
-    var shared_vals = unsafe_stack_allocation[
-        BLOCK_SIZE,
-        Scalar[input_dtype],
-        address_space=.SHARED,
-    ]()
-    var shared_idxs = unsafe_stack_allocation[
-        BLOCK_SIZE,
-        Scalar[indices_dtype],
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var shared_vals_storage = Array[Scalar[input_dtype], BLOCK_SIZE](
+        uninitialized=True
+    )
+    var shared_vals = shared_vals_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var shared_idxs_storage = Array[Scalar[indices_dtype], BLOCK_SIZE](
+        uninitialized=True
+    )
+    var shared_idxs = shared_idxs_storage.unsafe_ptr()
 
     with PDL():
         if gid < _n_arg:
@@ -249,16 +248,16 @@ def _bitonic_merge_local_kernel[
     comptime BLOCK_SIZE = 256
     var tid = thread_idx.x
     var gid: Int = block_idx.x * BLOCK_SIZE + tid
-    var shared_vals = unsafe_stack_allocation[
-        BLOCK_SIZE,
-        Scalar[input_dtype],
-        address_space=.SHARED,
-    ]()
-    var shared_idxs = unsafe_stack_allocation[
-        BLOCK_SIZE,
-        Scalar[indices_dtype],
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var shared_vals_storage = Array[Scalar[input_dtype], BLOCK_SIZE](
+        uninitialized=True
+    )
+    var shared_vals = shared_vals_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var shared_idxs_storage = Array[Scalar[indices_dtype], BLOCK_SIZE](
+        uninitialized=True
+    )
+    var shared_idxs = shared_idxs_storage.unsafe_ptr()
 
     with PDL():
         shared_vals.unsafe_store(tid, input_arg.load[width=1]((gid,)))
@@ -602,7 +601,7 @@ def argsort[
     InputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output: TileTensor[
-        mut=True, address_space=.GENERIC, Engine=IndicesEngine, ...
+        mut=True, address_space=.generic, Engine=IndicesEngine, ...
     ],
     input: TileTensor[mut=False, Engine=InputEngine, ...],
     ctx: DeviceContext,
@@ -640,7 +639,7 @@ def argsort[
     InputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output: TileTensor[
-        mut=True, address_space=.GENERIC, Engine=IndicesEngine, ...
+        mut=True, address_space=.generic, Engine=IndicesEngine, ...
     ],
     input: TileTensor[mut=False, Engine=InputEngine, ...],
 ) raises:

@@ -37,7 +37,6 @@ build_test(
         ":fuzz_gemv_split_k.mojo.test",
         ":fuzz_grouped_matmul_mxfp8.mojo.test",
         ":fuzz_grouped_matmul_sm100_w4a8.mojo.test",
-        ":fuzz_layer_norm.mojo.test",
         ":fuzz_mamba2_ssd_scan.mojo.test",
         ":fuzz_matmul.mojo.test",
         ":fuzz_mha_causal.mojo.test",
@@ -724,32 +723,6 @@ mojo_test(
     ],
     target_compatible_with = ["//:has_gpu"],
     deps = [
-        "//max:internal_utils",
-        "//max:nn",
-        "@mojo//:std",
-    ],
-)
-
-# Target: layer_norm layer_norm_gpu (memory-safety + numerical ref oracle).
-mojo_test(
-    name = "fuzz_layer_norm.mojo.test",
-    size = "large",
-    srcs = [
-        "_fuzz.mojo",
-        "fuzz_layer_norm.mojo",
-    ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
-    exec_properties = {
-        "test.resources:gpu-memory": "4",
-    },
-    main = "fuzz_layer_norm.mojo",
-    tags = [
-        "gpu",
-        "manual",
-    ],
-    target_compatible_with = ["//:has_gpu"],
-    deps = [
-        "//max:builtin_kernels",
         "//max:internal_utils",
         "//max:nn",
         "@mojo//:std",

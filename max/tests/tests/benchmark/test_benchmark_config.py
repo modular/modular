@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ from max.benchmark.benchmark_shared.datasets import DistributionParameter
 from max.benchmark.benchmark_shared.datasets.all import (
     _resolve_agentic_tool_profiles,
 )
+from max.benchmark.benchmark_shared.datasets.types import RequestSamples
 from max.benchmark.benchmark_shared.goodput import GoodputTargets
 from max.benchmark.benchmark_shared.iteration import resolve_seed
 from max.benchmark.benchmark_shared.metrics import BenchmarkResult
@@ -223,21 +225,6 @@ class TestServingConfigFileLoading:
     # Precedence: explicit kwargs beat config file
     # ------------------------------------------------------------------
 
-    def test_explicit_kwarg_beats_flat_yaml(self, tmp_path: Path) -> None:
-        """An explicitly supplied kwarg takes precedence over flat YAML."""
-        cfg_path = tmp_path / "serving.yaml"
-        _write_yaml(
-            cfg_path,
-            {"model": "file/model", "host": "10.0.0.1", "port": 9000},
-        )
-
-        config = ServingBenchmarkConfig(
-            config_file=str(cfg_path), model="cli/model"
-        )
-        assert config.model == "cli/model"
-        assert config.host == "10.0.0.1"  # still from file
-        assert config.port == 9000  # still from file
-
     def test_multiple_overrides_beat_config_file(self, tmp_path: Path) -> None:
         """Multiple explicit kwargs all override the corresponding file values."""
         cfg_path = tmp_path / "serving.yaml"
@@ -328,25 +315,43 @@ class TestWorkloadMaxConcurrency:
 
 
 @pytest.mark.usefixtures("offline_dryrun_mocks")
-def test_live_run_stats_json_reflects_server_clamped_limit(
+def test_session_waits_for_the_server_limit_before_sampling(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    """A live run writes --workload-stats-json after the server-ready clamp.
-
-    The clamp adopts the server's tighter ``max_model_len`` once it is
-    reachable; writing the stats before it would describe a workload the
-    server would truncate.
-    """
+    """The dataset downloads before the wait, and sampling sees the limit."""
+    events: list[str] = []
     stats_path = tmp_path / "stats.json"
-    # The server is unreachable while the session builds (the first probe
-    # misses) and reports a tighter limit once ready.
+    # The server is unreachable at the first probe and reports its limit
+    # once ready.
     mocker.patch.object(
         benchmark_serving,
         "fetch_server_max_model_len",
         side_effect=[None, 2048],
     )
     mocker.patch.object(
-        benchmark_serving, "wait_for_server_ready", return_value=None
+        benchmark_serving,
+        "wait_for_server_ready",
+        side_effect=lambda *a, **kw: events.append("wait"),
+    )
+
+    def dataset(*args: object, **kwargs: object) -> object:
+        events.append("dataset")
+        return mocker.MagicMock()
+
+    def tokenizer(*args: object, **kwargs: object) -> object:
+        events.append("tokenizer")
+        return mocker.MagicMock()
+
+    def sample(*args: object, **kwargs: object) -> RequestSamples:
+        events.append("sample")
+        return RequestSamples(requests=[])
+
+    mocker.patch.object(
+        benchmark_serving.BenchmarkDataset, "from_flags", dataset
+    )
+    mocker.patch.object(benchmark_serving, "get_tokenizer", tokenizer)
+    sample_for_seed = mocker.patch.object(
+        benchmark_serving, "_sample_for_seed", side_effect=sample
     )
     mocker.patch.object(
         benchmark_serving, "_run_benchmark_sweep", return_value=iter(())
@@ -358,8 +363,57 @@ def test_live_run_stats_json_reflects_server_clamped_limit(
     )
     list(main_with_parsed_args(config))
 
-    blob = json.loads(stats_path.read_text())
-    assert blob["context_limit"] == 2048
+    assert events[:4] == ["dataset", "tokenizer", "wait", "sample"]
+    sample_for_seed.assert_called_once()
+    assert json.loads(stats_path.read_text())["context_limit"] == 2048
+
+
+@pytest.mark.usefixtures("offline_dryrun_mocks")
+def test_session_falls_back_to_the_model_config_limit(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    """A server that reports no limit leaves the model config's."""
+    stats_path = tmp_path / "stats.json"
+    mocker.patch.object(
+        benchmark_serving, "fetch_server_max_model_len", return_value=None
+    )
+    mocker.patch.object(
+        benchmark_serving, "fetch_model_config_max_length", return_value=8192
+    )
+    wait = mocker.patch.object(benchmark_serving, "wait_for_server_ready")
+    mocker.patch.object(
+        benchmark_serving, "_run_benchmark_sweep", return_value=iter(())
+    )
+
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M",
+        workload_stats_json=str(stats_path),
+    )
+    list(main_with_parsed_args(config))
+
+    assert wait.call_count == 2
+    assert json.loads(stats_path.read_text())["context_limit"] == 8192
+
+
+@pytest.mark.usefixtures("offline_dryrun_mocks")
+def test_dry_run_samples_without_waiting_for_a_server(
+    mocker: MockerFixture,
+) -> None:
+    """A dry run previews the workload without a server."""
+    mocker.patch.object(
+        benchmark_serving, "fetch_server_max_model_len", return_value=None
+    )
+    mocker.patch.object(
+        benchmark_serving, "fetch_model_config_max_length", return_value=4096
+    )
+    wait = mocker.patch.object(benchmark_serving, "wait_for_server_ready")
+
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M", dry_run=True
+    )
+    list(main_with_parsed_args(config))
+
+    wait.assert_not_called()
 
 
 def test_mach_metrics_settle_before_they_are_read(
@@ -388,11 +442,20 @@ def test_other_backends_do_not_wait_for_their_metrics(
     wait.assert_not_called()
 
 
-def test_engine_state_json_rejects_a_multi_point_sweep() -> None:
+@pytest.mark.parametrize(
+    "sweep",
+    [
+        pytest.param({"max_concurrency": [8, 16]}, id="max_concurrency"),
+        pytest.param({"request_rate": [1.0, 2.0]}, id="request_rate"),
+    ],
+)
+def test_engine_state_json_rejects_a_multi_point_sweep(
+    sweep: Mapping[str, Any],
+) -> None:
     config = ServingBenchmarkConfig(
         model="HuggingFaceTB/SmolLM2-135M",
         engine_state_json="state.json",
-        max_concurrency=[8, 16],
+        **sweep,
     )
     with pytest.raises(ValueError, match="single --max-concurrency"):
         list(main_with_parsed_args(config))
@@ -596,7 +659,6 @@ def test_engine_state_comes_from_the_first_iteration(
         return next(outcomes)
 
     mocker.patch.object(benchmark_serving, "benchmark", fake_benchmark)
-    mocker.patch.object(benchmark_serving, "_sample_for_seed")
     mocker.patch.object(benchmark_serving, "retain_result")
     mocker.patch.object(benchmark_serving, "flush_prefix_cache")
     emit = mocker.patch.object(benchmark_serving, "_emit_engine_state")
@@ -744,16 +806,6 @@ def test_stats_file_keeps_its_pre_run_content_across_a_sweep(
     )
 
     assert path.read_text() == before
-
-
-def test_engine_state_json_is_still_refused_for_a_sweep() -> None:
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M",
-        engine_state_json="state.json",
-        request_rate=[1.0, 2.0],
-    )
-    with pytest.raises(ValueError, match="single --max-concurrency"):
-        list(main_with_parsed_args(config))
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1438,14 +1490,19 @@ class TestImageFlags:
         assert config.image_fraction == 0.0
         assert config.image_turn == "first"
 
-    def test_conflicts_with_random_image_count(self) -> None:
+    @pytest.mark.parametrize(
+        "random_image_flag",
+        [
+            pytest.param({"random_image_count": 1}, id="count"),
+            pytest.param({"random_image_size": "512,512"}, id="size"),
+        ],
+    )
+    def test_conflicts_with_random_image_flags(
+        self, random_image_flag: dict[str, int | str]
+    ) -> None:
         with pytest.raises(ValueError, match="cannot be combined"):
-            ServingBenchmarkConfig(image_fraction=0.1, random_image_count=1)
-
-    def test_conflicts_with_random_image_size(self) -> None:
-        with pytest.raises(ValueError, match="cannot be combined"):
-            ServingBenchmarkConfig(
-                image_fraction=0.1, random_image_size="512,512"
+            ServingBenchmarkConfig.model_validate(
+                {"image_fraction": 0.1, **random_image_flag}
             )
 
     def test_rejects_unknown_image_turn(self) -> None:
@@ -1551,9 +1608,13 @@ class TestGoodputFlag:
             ttft_ms=1.0, e2el_ms=2500.5
         )
 
-    def test_cli_rejects_unknown_key(self) -> None:
+    @pytest.mark.parametrize(
+        "value",
+        [pytest.param("itl:5", id="unknown_key"), pytest.param("", id="empty")],
+    )
+    def test_cli_rejects_invalid_goodput(self, value: str) -> None:
         with pytest.raises(SystemExit):
-            parse_args(["--model", "m", "--goodput", "itl:5"])
+            parse_args(["--model", "m", "--goodput", value])
 
     @pytest.mark.parametrize(
         ("value", "match"),
@@ -1575,10 +1636,6 @@ class TestGoodputFlag:
     def test_rejects_invalid_targets(self, value: object, match: str) -> None:
         with pytest.raises(ValidationError, match=match):
             ServingBenchmarkConfig.model_validate({"goodput": value})
-
-    def test_cli_rejects_empty_string(self) -> None:
-        with pytest.raises(SystemExit):
-            parse_args(["--model", "m", "--goodput", ""])
 
     def test_env_var_takes_space_separated_targets(
         self, monkeypatch: pytest.MonkeyPatch

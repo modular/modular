@@ -107,21 +107,21 @@ def _rms_norm_full[
         row_major(Coord(Index(rows, num_cols))),
     )
     var gamma_view = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ](
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
-            gamma.unsafe_ptr()
-        ),
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](gamma.unsafe_ptr()),
         row_major(Coord(Index(num_cols))),
     )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def input_fn[
         width: Int
     ](coords: Coord) {var src_view} -> SIMD[in_dtype, width]:
         return src_view.load[width=width](coords)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def output_fn[
         width: SIMDLength, alignment: Int
     ](coords: Coord, val: SIMD[in_dtype, width]) {var dst_view} -> None:
@@ -235,7 +235,7 @@ def _run_case[
     # Peer-shard array (all `ngpus` shards, P2P-accessible) -- identical on every
     # GPU; full `[num_rows, num_cols]` output views.
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -244,11 +244,11 @@ def _run_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
     var in_shards = Array[_, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(config.rank_units(i), num_cols))),
@@ -267,7 +267,7 @@ def _run_case[
             row_major(Coord(Index(num_rows, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -278,6 +278,7 @@ def _run_case[
             # `normed`. `sum_out` must be the gathered stream on both branches
             # (op contract).
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def two_launch() raises {imm}:
                 _allgather_full[in_dtype, ngpus, num_cols](
                     in_shards, sum_full, config, rank_sigs, list_of_ctx[i], i
@@ -486,7 +487,7 @@ def _allgather_full[
         TileTensor[
             in_dtype,
             type_of(row_major(Coord(Index(0, num_cols)))),
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
         ],
         ngpus,
     ],
@@ -647,7 +648,7 @@ def _run_prod_oracle_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -656,7 +657,7 @@ def _run_prod_oracle_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
     # World-view input array `_dispatch_ag_norm` expects (indexed by GLOBAL
@@ -664,7 +665,7 @@ def _run_prod_oracle_case[
     # `group_size` + `my_rank`. `rank_sigs` is already world-view above.
     var world_shards = Array[ShardType, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(
@@ -686,7 +687,7 @@ def _run_prod_oracle_case[
             row_major(Coord(Index(num_rows, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -695,6 +696,7 @@ def _run_prod_oracle_case[
             # Two-launch fallback writes the residual into `sum_full` (the op
             # contract), then norms it into `normed`.
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def two_launch() raises {imm}:
                 _allgather_full[
                     in_dtype, ngpus, num_cols, group_size=group_size
@@ -980,7 +982,7 @@ def _run_interleaved_barrier_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -989,12 +991,12 @@ def _run_interleaved_barrier_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
     var world_shards = Array[_, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(rows_per_dev, num_cols))),
@@ -1013,7 +1015,7 @@ def _run_interleaved_barrier_case[
                 row_major(Coord(Index(grp_rows, num_cols))),
             )
             var gamma_view = GammaType(
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 row_major(Coord(Index(num_cols))),
@@ -1227,7 +1229,7 @@ def _run_asymmetric_fuse_gate_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -1236,7 +1238,7 @@ def _run_asymmetric_fuse_gate_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
     comptime QuantType = TileTensor[
         mut=True,
@@ -1253,7 +1255,7 @@ def _run_asymmetric_fuse_gate_case[
 
     var world_shards = Array[_, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(rows_of(i), num_cols))),
@@ -1273,7 +1275,7 @@ def _run_asymmetric_fuse_gate_case[
             row_major(Coord(Index(gathered, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -1290,6 +1292,7 @@ def _run_asymmetric_fuse_gate_case[
         # The op's own fallback. Windowed by each device's OWN group height,
         # which is what the symmetric `_allgather_full` cannot express.
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def two_launch() raises {imm}:
             var world_out_views = Array[FullType, ngpus * group_size](
                 uninitialized=True
@@ -1326,6 +1329,7 @@ def _run_asymmetric_fuse_gate_case[
         # The `{var}` copies are mandatory: captured by reference, these reach
         # the device as host-stack pointers and the stores land out of bounds.
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def mx_epilogue[
             width: Int
         ](row: Int, col: Int, val: SIMD[in_dtype, width]) {
@@ -1472,7 +1476,7 @@ def _run_rank_validation_case[
     list_of_ctx[0].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -1481,19 +1485,19 @@ def _run_rank_validation_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
     var shards = Array[_, group_size](
         fill_with=lambda (k: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[k].unsafe_ptr()
             ),
             row_major(Coord(Index(rows_per_dev, num_cols))),
         )
     )
     var gamma_view = GammaType(
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             gamma_dev.unsafe_ptr()
         ),
         row_major(Coord(Index(num_cols))),

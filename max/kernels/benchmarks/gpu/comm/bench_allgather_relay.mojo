@@ -183,21 +183,24 @@ def main() raises:
             )
 
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(max_length)), ImmutAnyOrigin
+        dtype, type_of(row_major(max_length)), ImmAnyOrigin
     ]
     comptime OutTileType = TileTensor[
         dtype, type_of(row_major(max_length)), MutAnyOrigin
     ]
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def in_tile(rank: Int, length: Int) {imm} -> InTileType:
         return TileTensor(in_ptrs[rank], row_major(length)).as_imm()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def out_tile(rank: Int, src: Int, length: Int) {imm} -> OutTileType:
         return TileTensor(out_ptrs[rank * GROUP + src], row_major(length))
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_baseline(
         rank: Int,
         ctx: DeviceContext[],
@@ -245,6 +248,7 @@ def main() raises:
         ](length * size_of[dtype]())
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_relay(
         rank: Int,
         ctx: DeviceContext[],
@@ -269,7 +273,7 @@ def main() raises:
         )
         var my_out_ptrs = Array[_, GROUP](
             fill_with=lambda (i: Int) -> OutPtrType: rebind[OutPtrType](
-                out_tile(rank, i, length).ptr
+                out_tile(rank, i, length).unsafe_ptr()
             )
         )
         var my_lengths = Array[_, GROUP](fill=Int32(length))
@@ -284,7 +288,7 @@ def main() raises:
         # layout.
         var peer_out_ptrs = Array[_, GROUP * GROUP](
             fill_with=lambda (i: Int) -> OutPtrType: rebind[OutPtrType](
-                out_tile(peer_base + i // GROUP, i % GROUP, length).ptr
+                out_tile(peer_base + i // GROUP, i % GROUP, length).unsafe_ptr()
             )
         )
 

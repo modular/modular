@@ -288,9 +288,15 @@ CValue TupleDLValue::emitStore(ASTExprAnd<CValue> value,
     return BValue();
   }
 
-  // If the value is an MRValue, we can extract the elements directly as
-  // individual RValues to avoid copying them into the ultimate destination.
-  if (value.ir.getIfMRValue()) {
+  // If every destination owns its value, split an MRValue into independently
+  // owned elements to avoid copies. A reference destination such as
+  // `(ref first, var second)` must keep the aggregate storage alive, so use
+  // normal tuple projection and copy `second` instead.
+  bool hasReferenceDestination =
+      llvm::any_of(eltLValues, [](const ASTExprAnd<AnyValue> &element) {
+        return element.ir.getIfRLValue();
+      });
+  if (value.ir.getIfMRValue() && !hasReferenceDestination) {
     SmallVector<CValue, 4> elements;
     if (failed(TupleNode::getConsumedElements(value.ir, value.expr, emitter,
                                               elements)))

@@ -43,7 +43,16 @@ _MEDIA_MEASUREMENTS: tuple[tuple[str, float, dict[str, str]], ...] = (
     ("max.media.image_decodes", 1, {"format": "png"}),
     ("max.media.image_decode_ms", 3.25, {"format": "png"}),
     ("max.media.rejections", 1, {"reason": "undecodable"}),
-    ("max.media.items_per_request", 2, {"media_kind": "image"}),
+    (
+        "max.media.items_per_request",
+        2,
+        {"media_kind": "image", "turn": "later"},
+    ),
+    (
+        "max.media.new_items_per_request",
+        1,
+        {"media_kind": "image", "turn": "later"},
+    ),
     (
         "max.media.preprocess_cache_evictions",
         1,
@@ -101,6 +110,7 @@ _EXPECTED_MEDIA_LINES = frozenset(
         "max_media_image_decode_ms_total",
         "max_media_rejections_total",
         "max_media_items_per_request_items",
+        "max_media_new_items_per_request_items",
         "max_media_preprocess_cache_evictions_total",
         "max_media_preprocess_cache_size_bytes",
         "max_media_preprocess_cache_capacity_bytes",

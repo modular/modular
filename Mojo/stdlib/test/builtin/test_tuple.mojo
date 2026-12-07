@@ -20,9 +20,9 @@ from std.testing import (
     TestSuite,
 )
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from test_utils import (
     CopyCounter,
@@ -33,6 +33,18 @@ from test_utils import (
     Pinned,
     PinnedExplicitDelOnly,
 )
+
+
+def _increment_both(mut first: Int, mut second: Int):
+    first += 1
+    second += 2
+
+
+def test_tuple_elements_have_distinct_origins() raises:
+    var values = (10, 20)
+    _increment_both(values[0], values[1])
+    assert_equal(values[0], 11)
+    assert_equal(values[1], 22)
 
 
 def test_tuple_first_of() raises:
@@ -421,15 +433,15 @@ def test_tuple_conditional_register_passable() raises:
 
 
 def test_tuple_trivial_lifecycle() raises:
-    assert_true(IsTriviallyCopyable[Tuple[Int, Float64, Bool]])
-    assert_true(IsTriviallyMovable[Tuple[Int, Float64, Bool]])
-    assert_true(IsTriviallyDeinitable[Tuple[Int, Float64, Bool]])
-    assert_true(IsTriviallyCopyable[Tuple[Tuple[Int, Int], Int]])
-    assert_true(IsTriviallyCopyable[Tuple[]])
+    assert_true(is_trivially_copyable[Tuple[Int, Float64, Bool]])
+    assert_true(is_trivially_movable[Tuple[Int, Float64, Bool]])
+    assert_true(is_trivially_deinitable[Tuple[Int, Float64, Bool]])
+    assert_true(is_trivially_copyable[Tuple[Tuple[Int, Int], Int]])
+    assert_true(is_trivially_copyable[Tuple[]])
 
-    assert_false(IsTriviallyCopyable[Tuple[Int, String]])
-    assert_false(IsTriviallyMovable[Tuple[Int, MoveCounter[Int]]])
-    assert_false(IsTriviallyDeinitable[Tuple[Int, List[Int]]])
+    assert_false(is_trivially_copyable[Tuple[Int, String]])
+    assert_false(is_trivially_movable[Tuple[Int, MoveCounter[Int]]])
+    assert_false(is_trivially_deinitable[Tuple[Int, List[Int]]])
 
 
 def test_tuple_trivial_copy_skips_element_copy() raises:

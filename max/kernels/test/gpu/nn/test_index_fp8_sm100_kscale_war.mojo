@@ -204,7 +204,7 @@ def test_kscale_war(
             BN=_BM_KEY, BK=DEPTH, swizzle_mode=_INDEX_SWIZZLE
         ](
             ctx,
-            rebind[Pointer[Float8_e4m3fn, ImmutAnyOrigin]](k_d.unsafe_ptr()),
+            rebind[Pointer[Float8_e4m3fn, ImmAnyOrigin]](k_d.unsafe_ptr()),
             total_k,
             1,
             DEPTH,

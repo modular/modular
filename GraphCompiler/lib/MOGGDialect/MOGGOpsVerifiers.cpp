@@ -67,11 +67,11 @@ using namespace MOGG;
 static LogicalResult verifySymbolUsesForKernelDeclCall(
     KernelCallInterface op, SymbolTableCollection &symbolTable,
     llvm::function_ref<LogicalResult(KernelDeclOp)> check) {
-  auto symAttr = op.getKernelSymNameAttr();
-  auto decl = symbolTable.lookupNearestSymbolFrom<KernelDeclOp>(op, symAttr);
+  auto callee = op.getKernelCallee();
+  auto decl = symbolTable.lookupNearestSymbolFrom<KernelDeclOp>(op, callee);
   if (!decl)
     return op->emitOpError("'")
-           << symAttr.getValue() << "' does not refer to a kernel.decl op";
+           << callee.getValue() << "' does not refer to a kernel.decl op";
   return check(decl);
 }
 
@@ -86,6 +86,58 @@ static LogicalResult verifyMaxSimdWidth(LaunchOpT op) {
 
 LogicalResult CallForeachOp::verify() { return verifyMaxSimdWidth(*this); }
 
+LogicalResult GraphBlobForeachOp::verify() { return verifyMaxSimdWidth(*this); }
+
+//===----------------------------------------------------------------------===//
+// InvokeWorkspaceSizeOp and CallWorkspaceSizeOp
+//===----------------------------------------------------------------------===//
+
+// `kernel` names a `mogg.kernel.decl` that has a `workspace_size` function.
+static LogicalResult
+verifyWorkspaceSizeKernel(Operation *op, FlatSymbolRefAttr kernel,
+                          SymbolTableCollection &symbolTable) {
+  auto decl = symbolTable.lookupNearestSymbolFrom<KernelDeclOp>(op, kernel);
+  if (!decl)
+    return op->emitOpError("'")
+           << kernel.getValue() << "' does not refer to a kernel.decl op";
+  if (!decl.getWorkspaceSize())
+    return op->emitOpError("kernel '")
+           << kernel.getValue() << "' has no '"
+           << stringifyKernelFunctionKind(KernelFunctionKind::WorkspaceSize)
+           << "' function";
+  return success();
+}
+
+LogicalResult
+InvokeWorkspaceSizeOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyWorkspaceSizeKernel(*this, getKernelAttr(), symbolTable);
+}
+
+LogicalResult
+CallWorkspaceSizeOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyWorkspaceSizeKernel(*this, getCalleeAttr(), symbolTable);
+}
+
+LogicalResult CallWorkspaceSizeOp::verify() {
+  if (getShapes().size() != getInputTypes().size())
+    return emitOpError("expected one shape per input type, got ")
+           << getShapes().size() << " shape(s) for " << getInputTypes().size()
+           << " type(s)";
+  return success();
+}
+
+LogicalResult InvokeWorkspaceSizeOp::verify() {
+  ArrayRef<KGEN::ParamDeclAttr> decls = getOutputParamDecls();
+  if (decls.size() != 1 || !MOSH::ShapeAttr::isDimType(decls.front().getType()))
+    return emitOpError("expected one output dimension parameter, the size of "
+                       "the workspace buffer");
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// RoutineOp
+//===----------------------------------------------------------------------===//
+
 LogicalResult RoutineOp::verify() {
   // A chain result, if present, is last (mirrors `IterElementwiseOp::verify()`
   // / `RoutineOp::maybeGetOutChain()`) and never gets a body block argument.
@@ -94,18 +146,10 @@ LogicalResult RoutineOp::verify() {
     if (isa<MO::ChainType>(output.getType()) && i + 1 != outputs.size())
       return emitOpError() << "only the last output may be a chain";
 
-  // A by-value opaque result is allocated inside the kernel body and returned;
-  // `lower` maps a single one onto the region's results.
-  if (llvm::count_if(outputs, [](Value output) {
-        return isa<MO::OpaqueType>(output.getType());
-      }) > 1)
-    return emitOpError("returns more than one opaque result");
-
-  // The body block arguments are the codegen handles: one per input then
-  // destination-passing output, then the !mogg.dims, then one !mogg.context.
-  // A tensor-like entry gets a !mogg.pointer; an opaque input carries its own
-  // type across. Results that leave by value get none -- a shape function's
-  // `!mogg.shape_func_result`, or an `!mo.opaque`.
+  // The body block arguments are the codegen handles: one !mogg.pointer per
+  // input then destination-passing output, then the !mogg.dims, then one
+  // !mogg.context. A shape function's `!mogg.shape_func_result` leaves by
+  // value and gets none.
   SmallVector<Type> boundaryTypes(getInputs().getTypes());
   for (Value output : outputs)
     if (MO::dynCastFromTensorLike(output.getType()))
@@ -121,14 +165,6 @@ LogicalResult RoutineOp::verify() {
                          << args.size();
 
   for (size_t i = 0; i < numTensors; ++i) {
-    if (isa<MO::OpaqueType>(boundaryTypes[i])) {
-      if (args[i].getType() != boundaryTypes[i])
-        return emitOpError()
-               << "body block argument #" << i << " must be "
-               << boundaryTypes[i] << " to match its opaque input/output, got "
-               << args[i].getType();
-      continue;
-    }
     if (!isa<PointerType>(args[i].getType()))
       return emitOpError() << "body block argument #" << i
                            << " must be a !mogg.pointer (one per input then "
@@ -206,9 +242,21 @@ CallBuildGraphOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       *this, symbolTable, [this](KernelDeclOp decl) -> LogicalResult {
         if (!decl.getBuildGraph())
           return emitOpError("kernel '")
-                 << getKernelSymName() << "' has no 'build_graph' function";
+                 << getCallee() << "' has no 'build_graph' function";
         return success();
       });
+}
+
+//===----------------------------------------------------------------------===//
+// CallOpaqueOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult
+CallOpaqueOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  // Symbol resolution only: `VerifyKernels` owns whether the decl it names has
+  // an entry point this call can reach.
+  return verifySymbolUsesForKernelDeclCall(
+      *this, symbolTable, [](KernelDeclOp) { return success(); });
 }
 
 LogicalResult FuncOp::verify() {
@@ -297,17 +345,22 @@ LogicalResult GraphBlobOp::verifyRegions() {
   for (Operation &op : getBody().getOps()) {
     if (!op.hasTrait<MOGG::CallLike>())
       continue;
-    auto call = dyn_cast<CallOpaqueOp>(op);
-    if (!call)
-      return emitOpError("calls kernels only through 'mogg.call.opaque', but "
-                         "holds '")
+    Value callCtx;
+    if (auto call = dyn_cast<CallOpaqueOp>(op)) {
+      if (call.getDeviceContexts().size() != 1 ||
+          !isa<ContextType>(call.getDeviceContexts().front().getType()))
+        return emitOpError("calls each kernel on one device context");
+      callCtx = call.getDeviceContexts().front();
+    } else if (auto foreach = dyn_cast<CallForeachOp>(op)) {
+      callCtx = foreach.getDeviceContext();
+    } else {
+      return emitOpError("calls kernels only through 'mogg.call.opaque' and "
+                         "'mogg.call.foreach', but holds '")
              << op.getName() << "'";
-    if (call.getDeviceContexts().size() != 1 ||
-        !isa<ContextType>(call.getDeviceContexts().front().getType()))
-      return emitOpError("calls each kernel on one device context");
+    }
     if (!ctx)
-      ctx = call.getDeviceContexts().front();
-    else if (call.getDeviceContexts().front() != ctx)
+      ctx = callCtx;
+    else if (callCtx != ctx)
       return emitOpError("calls kernels on more than one device context");
   }
   if (!ctx)
@@ -336,6 +389,13 @@ LogicalResult TileStoreOp::verify() {
   return verifyTileElementType(*this, getTensor(), getValue().getType());
 }
 
+LogicalResult IndexConcatSelectOp::verify() {
+  // Emit casts the result to a SIMD; the type verifier checks the dtype.
+  if (!isa<SimdType>(getResult().getType()))
+    return emitOpError("yields a !mogg.simd, got ") << getResult().getType();
+  return success();
+}
+
 LogicalResult CallRowwiseOp::verify() {
   if (failed(verifyMaxSimdWidth(*this)))
     return failure();
@@ -351,10 +411,10 @@ LogicalResult CallRowwiseOp::verify() {
       return emitOpError("has a fold after a map phase");
     afterMap |= isa<RowwiseMapOp>(op);
   }
-  // `Row.emit` isn't phase-aware, so it can't run in a body that writes
-  // every element.
-  if (afterMap && !body.getOps<RowwiseEmitOp>().empty())
-    return emitOpError("has both per-row stores and a map phase");
+  // `Row.emit` runs once per row, so the row can't split across launches.
+  if (afterMap && !body.getOps<RowwiseEmitOp>().empty() && getDtypeSize() &&
+      *getDtypeSize() != 0)
+    return emitOpError("splits its row and has per-row stores");
   // A body without a map phase launches as one phase, whose split-row tiers
   // join one fold per row.
   if (!afterMap && llvm::range_size(body.getOps<RowwiseReduceOp>()) > 1)
@@ -436,19 +496,23 @@ LogicalResult RowwiseCacheOp::verify() {
 }
 
 LogicalResult RowwiseCacheLoadOp::verify() {
-  if (!getCache().getDefiningOp<RowwiseCacheOp>())
+  auto cache = getCache().getDefiningOp<RowwiseCacheOp>();
+  if (!cache)
     return emitOpError("reads a value that isn't a mogg.rowwise.cache");
+  Operation *phase = getOperation()->getParentOfType<RowwisePhaseOpInterface>();
+  if (!isa_and_present<RowwiseReduceOp, RowwiseMapOp>(phase))
+    return emitOpError("must be in a fold or a map phase");
+  if (getOffset() != 0 && !cache.getShared())
+    return emitOpError("reads another element of a cache that isn't shared");
   // The phase's closure gets either the tile or one cache as its argument.
-  WalkResult other =
-      getOperation()->getParentOp()->walk<mlir::WalkOrder::PreOrder>(
-          [&](Operation *op) {
-            if (isa<RowwiseTileLoadOp>(op))
-              return WalkResult::interrupt();
-            if (auto load = dyn_cast<RowwiseCacheLoadOp>(op);
-                load && load.getCache() != getCache())
-              return WalkResult::interrupt();
-            return WalkResult::advance();
-          });
+  WalkResult other = phase->walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
+    if (isa<RowwiseTileLoadOp>(op))
+      return WalkResult::interrupt();
+    if (auto load = dyn_cast<RowwiseCacheLoadOp>(op);
+        load && load.getCache() != getCache())
+      return WalkResult::interrupt();
+    return WalkResult::advance();
+  });
   if (other.wasInterrupted())
     return emitOpError("must be the only source of its phase: it reads the "
                        "tile or another cache too");
@@ -458,6 +522,14 @@ LogicalResult RowwiseCacheLoadOp::verify() {
 LogicalResult RowwiseMapOp::verify() {
   if (getBody().front().getNumArguments() != 1)
     return emitOpError("body takes exactly one argument, the index");
+  return success();
+}
+
+LogicalResult TensorCreateTransposeOp::verify() {
+  bool isStatic = llvm::none_of(getStaticPermutations(), ShapedType::isDynamic);
+  if (isStatic == static_cast<bool>(getPermutations()))
+    return emitOpError("takes a permutations operand only when some static "
+                       "permutation is dynamic");
   return success();
 }
 

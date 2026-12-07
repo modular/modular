@@ -27,6 +27,7 @@ this is the only reader of the order the leaves are declared in.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 from typing import Generic, TypeVar
@@ -38,6 +39,8 @@ from max.nn._graph_ops.state_space.kimi_delta import kda_ring_record_elements
 from max.nn.kv_cache import (
     KVCacheParamInterface,
     KVCacheParams,
+    KVCacheQuantizationConfig,
+    MLAKVCacheParams,
     MultiKVCacheParams,
     RecurrentLeafInputs,
     RecurrentStateInputsPerDevice,
@@ -45,6 +48,7 @@ from max.nn.kv_cache import (
 )
 from max.tensor import Tensor
 
+from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
 from ..qwen3_5.state_cache import (
     COMPILED_RING_LENS,
     RING_DTYPE,
@@ -55,6 +59,7 @@ __all__ = [
     "ATTN_CACHE_KEY",
     "COMPILED_RING_LENS",
     "CONV_LEAF_ID",
+    "INDEXER_CACHE_KEY",
     "RECURRENT_LEAF_ID",
     "RING_DTYPE",
     "STATE_CACHE_KEY",
@@ -64,17 +69,28 @@ __all__ = [
     "LeafValue",
     "attn_cache",
     "has_verify_ring",
+    "indexer_cache_params",
     "kda_state_regions",
     "layer_row",
     "layer_state_access",
     "leaf_inputs",
+    "sparse_mla_cache",
     "verify_ring_leaf",
     "with_verify_ring",
 ]
 
 ATTN_CACHE_KEY = "attn"
 STATE_CACHE_KEY = "state"
-"""The two children of a K3 cache tree."""
+INDEXER_CACHE_KEY = "indexer"
+"""The three children of a K3.1 cache tree; K3 declares the first two.
+
+:data:`INDEXER_CACHE_KEY` is K3.1's DSA indexer K cache, named exactly as
+DeepSeek-V3.2's and GLM-5.3's trees name it, so a Mach registry entry can be
+written against the same leaf those models serve: the ``indexer`` group (FP8
+keys, ``index_head_dim`` wide) and the scales that ride in its record (one
+fp32 per token per layer, quantization granularity = the key width). Absent
+from a dense K3 tree.
+"""
 
 CONV_LEAF_ID = "linear_attn/conv"
 RECURRENT_LEAF_ID = "linear_attn/recurrent"
@@ -377,3 +393,89 @@ def attn_cache(params: KVCacheParamInterface) -> KVCacheParams:
     child = params.children[ATTN_CACHE_KEY]
     assert isinstance(child, KVCacheParams)
     return child
+
+
+def sparse_mla_cache(
+    mla_params: MLAKVCacheParams, *, index_topk: int
+) -> MLAKVCacheParams:
+    """Keys the MLA leaf for sparse attention.
+
+    The sparse attention op names physical cache rows and splits *them* rather
+    than the context, and its dispatch key is sized from the selection width.
+    Both are leaf fields, so a DSA build must build them rather than leave the
+    dense defaults: with the dense key, ``mla_num_partitions`` (the split-K
+    count the layer passes to the kernel every step) is sized for a dense step.
+
+    Args:
+        mla_params: The dense MLA latent leaf, as K3's own config builds it.
+        index_topk: ``dsa_config.index_topk`` -- the rows each query selects.
+
+    Returns:
+        A copy of ``mla_params`` with ``sparse_indices_stride`` set to the
+        indexer's selection width and physical rows declared.
+    """
+    return dataclasses.replace(
+        mla_params,
+        sparse_indices_stride=sparse_selection_width(mla_params, index_topk),
+        sparse_physical_indices=True,
+    )
+
+
+def indexer_cache_params(
+    mla_params: MLAKVCacheParams,
+    *,
+    num_layers: int,
+    index_head_dim: int,
+    dtypes: tuple[DType, DType],
+) -> MLAKVCacheParams:
+    """Builds a K3.1 DSA indexer's K cache leaf, beside the MLA latent's.
+
+    One slot per DSA layer, one key per token: ``index_head_dim``-wide keys,
+    quantized over the whole key so the leaf carries exactly one scale per
+    token per layer. Everything else follows the MLA leaf -- devices, page
+    size, data parallelism, prefix caching, the speculative draft width and,
+    through :meth:`joining_sparse_dispatch_of`, the sparse dispatch identity
+    the parent captures on -- so the two leaves of one step cannot disagree
+    about the batch they were sized for.
+
+    Args:
+        mla_params: The MLA latent leaf of the same build, already keyed sparse
+            by :func:`sparse_mla_cache`.
+        num_layers: Slots to allocate -- one per DSA layer, which is every
+            full-attention layer because ``index_topk_freq`` is 1.
+        index_head_dim: ``dsa_config.index_head_dim``, the key width, and the
+            quantization block, so the leaf stores one scale per token.
+        dtypes: The leaf's ``(values, scales)`` storage dtypes, from
+            :attr:`~.dsa_config.KimiDSAConfig.indexer_cache_dtypes`: the
+            indexer scores against its own FP8 simulation of the keys, so the
+            storage format is part of the trained numerics and is resolved
+            once, with the same indexer's DeepSeek-V3.2 leaf, rather than
+            picked here.
+
+    Returns:
+        The indexer leaf, keyed on ``mla_params``'s sparse dispatch.
+
+    Raises:
+        ValueError: If the values dtype is not FP8, which the indexer's scoring
+            would have to dequantize every key out of.
+    """
+    values, scales = dtypes
+    if not values.is_float8():
+        raise ValueError(
+            "Kimi K3.1's indexer K cache stores FP8 keys; got"
+            f" {values}. Its scoring reads the quantized keys and their"
+            " per-token scales directly."
+        )
+    return dataclasses.replace(
+        mla_params,
+        dtype=values,
+        head_dim=index_head_dim,
+        num_layers=num_layers,
+        # One scale per token: the indexer quantizes each key over the whole
+        # ``index_head_dim``, so a finer granularity would give the page more
+        # slots per token than there are scales to fill them.
+        kvcache_quant_config=KVCacheQuantizationConfig(
+            scale_dtype=scales,
+            quantization_granularity=index_head_dim,
+        ),
+    ).joining_sparse_dispatch_of(mla_params)

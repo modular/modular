@@ -24,7 +24,7 @@ from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph, TensorType
 from max.nn.kv_cache import MHAKVCacheParams, PagedCacheValues
 from max.nn.legacy.rotary_embedding import Llama3RotaryEmbedding
-from max.pipelines.architectures.gemma3.layers.attention import (
+from max.pipelines.architectures.gemma_common.layers.attention import (
     Gemma3Attention as MaxGemma3Attention,
 )
 from max.pipelines.kv_cache import PagedKVCacheManager

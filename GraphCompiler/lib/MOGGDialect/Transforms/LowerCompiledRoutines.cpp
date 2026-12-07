@@ -61,21 +61,8 @@ void LowerCompiledRoutinesPass::rewriteExecuteCompiledOp(
     OpBuilder &builder, const Value &context, size_t runtimeSlot,
     size_t module_index, size_t kernel_index, MOGG::CompiledCallOp &oldKernel) {
   auto ctx = oldKernel.getOperation()->getContext();
-  SmallVector<Value> outputs;
-  SmallVector<Type> resultTypes;
-  for (auto [resTy, res] :
-       llvm::zip(oldKernel.getResultTypes(), oldKernel.getResults())) {
-    outputs.push_back(res);
-    // In emit-mojo path, convert mo.opaque result types to mgp.opaque for
-    // the model's external interface. Preserve type parameters.
-    auto moOpaqueType = dyn_cast<MO::OpaqueType>(resTy);
-    if (!moOpaqueType) {
-      resultTypes.push_back(resTy);
-      continue;
-    }
-    resultTypes.push_back(MGP::OpaqueType::get(
-        ctx, moOpaqueType.getSymbol(), moOpaqueType.getOptionalParameters()));
-  }
+  SmallVector<Value> outputs(oldKernel.getResults());
+  SmallVector<Type> resultTypes(oldKernel.getResultTypes());
 
   auto device = oldKernel.getExecutionDevice();
   if (!device)
@@ -179,8 +166,8 @@ void LowerCompiledRoutinesPass::runOnOperation() {
 
       Value newChain;
       if (moduleLoadChains.size() > 1) {
-        newChain =
-            GRT::ChainCreateOp::create(builder, op.getLoc(), moduleLoadChains);
+        newChain = MLRT::GRT::ChainCreateOp::create(builder, op.getLoc(),
+                                                    moduleLoadChains);
       } else {
         newChain = moduleLoadChains[0];
       }
@@ -248,7 +235,7 @@ void LowerCompiledRoutinesPass::runOnOperation() {
     init.walk([&](MGP::ExecuteGenericOp exec) {
       // Already ordered after the load through a chain operand: leave it alone.
       if (llvm::any_of(exec->getOperands(), [](Value v) {
-            return isa<MEF::ChainType>(v.getType());
+            return isa<MLRT::MEF::ChainType>(v.getType());
           }))
         return;
       // A chain-less execute resolved its callee to a loaded module above,
@@ -267,13 +254,6 @@ void LowerCompiledRoutinesPass::runOnOperation() {
       exec.getTheContextMutable().assign(guard.getResult(0));
     });
 
-    // In the emit-mojo path the emitted Mojo already handles the mo.opaque ->
-    // mgp.opaque conversion for graph outputs, so forward ToMGPFromOpaqueOp.
-    for (auto toMgpOp : llvm::make_early_inc_range(
-             execute.getOps<MOGG::ToMGPFromOpaqueOp>())) {
-      toMgpOp.getDataPointer().replaceAllUsesWith(toMgpOp.getInput());
-      toMgpOp.erase();
-    }
     // The introduction of generic execute may introduce unbound free-values.
     // Use fixupIsolatedFromAbove to rebind these.
     (void)fixupIsolatedFromAbove(builder, model);

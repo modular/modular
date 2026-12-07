@@ -57,7 +57,7 @@ def _get_fft_workarea(
     )
 
     var lookup = _get_global_or_null(fft_buffer_key)
-    if case .Some(lookup) = lookup:
+    if case .some(lookup) = lookup:
         # we found the allocated device buffer
         return lookup
 
@@ -88,7 +88,7 @@ def _get_fft_plan[
     )
 
     var lookup = _get_global_or_null(cached_plan_key)
-    if case .Some(lookup) = lookup:
+    if case .some(lookup) = lookup:
         # We found the plan in the cache, so just return it
         return cufftHandle(Int(lookup))
 
@@ -140,8 +140,8 @@ def _irfft[
     input_type: DType,
     output_type: DType,
 ](
-    input: TileTensor[input_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[input_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     n: Int,
     buffer_size_mb: Int,
     ctx: DeviceContext,
@@ -192,8 +192,8 @@ def _irfft[
     )
     if plan:
         check_error(cufftSetStream(plan, cuda_stream))
-        var input_ptr = input.ptr.unsafe_bitcast[ComplexFloat32]()
-        var output_ptr = output.ptr.unsafe_bitcast[Float32]()
+        var input_ptr = input.unsafe_ptr().unsafe_bitcast[ComplexFloat32]()
+        var output_ptr = output.unsafe_ptr().unsafe_bitcast[Float32]()
         check_error(cufftExecC2R(plan, input_ptr, output_ptr))
 
         return
@@ -221,8 +221,8 @@ def _irfft[
         # stream from the context we are executing within
         check_error(cufftSetStream(plan, cuda_stream))
 
-        var input_ptr = input.ptr.unsafe_bitcast[ComplexFloat32]()
-        var output_ptr = output.ptr.unsafe_bitcast[Float32]()
+        var input_ptr = input.unsafe_ptr().unsafe_bitcast[ComplexFloat32]()
+        var output_ptr = output.unsafe_ptr().unsafe_bitcast[Float32]()
         check_error(cufftExecC2R(plan, input_ptr, output_ptr))
 
     else:
@@ -261,8 +261,8 @@ def _irfft[
         # Set up cuda stream.
         check_error(cufftSetStream(plan, cuda_stream))
 
-        var input_ptr = input.ptr
-        var output_ptr = output.ptr
+        var input_ptr = input.unsafe_ptr()
+        var output_ptr = output.unsafe_ptr()
 
         while batch_size >= reduced_batch_size:
             # Execute the cuFFT plan for the current batch size
@@ -304,8 +304,8 @@ def irfft[
     input_type: DType,
     output_type: DType,
 ](
-    input: TileTensor[input_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[input_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     n: Int,
     buffer_size_mb: Int,
     ctx: DeviceContext,

@@ -24,7 +24,6 @@
 # support.
 
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.random import rand, random_ui64, seed
 from std.sys.defines import get_defined_int
 
@@ -177,33 +176,32 @@ def run_one_case(
         slots[j] = tmp
 
     var proj_row = spec.x_off + dim + spec.pad
-    var proj_h = unsafe_alloc[Scalar[dtype]](total * proj_row)
-    var weight_h = unsafe_alloc[Scalar[dtype]](dim * WIDTH)
-    var bias_h = unsafe_alloc[Scalar[dtype]](dim)
-    var his_h = unsafe_alloc[Scalar[.bool]](batch)
-    var qsl_h = unsafe_alloc[Int32](batch + 1)
-    var slot_h = unsafe_alloc[UInt32](batch)
-    var pool_h = unsafe_alloc[Scalar[dtype]](pool_slots * dim * state_len)
-    var pool_ref_h = unsafe_alloc[Scalar[dtype]](pool_slots * dim * state_len)
-    var y_ref_h = unsafe_alloc[Scalar[dtype]](total * dim)
-    var y_gpu_h = unsafe_alloc[Scalar[dtype]](total * dim)
+    var proj_h = List(length=total * proj_row, fill=Scalar[dtype](0))
+    var weight_h = List(length=dim * WIDTH, fill=Scalar[dtype](0))
+    var bias_h = List(length=dim, fill=Scalar[dtype](0))
+    var his_h = List(length=batch, fill=Scalar[.bool](False))
+    var qsl_h = List(length=batch + 1, fill=Int32(0))
+    var slot_h = List(length=batch, fill=UInt32(0))
+    var pool_h = List(
+        length=pool_slots * dim * state_len, fill=Scalar[dtype](0)
+    )
+    var y_ref_h = List(length=total * dim, fill=Scalar[dtype](0))
+    var y_gpu_h = List(length=total * dim, fill=Scalar[dtype](0))
 
-    rand(proj_h, total * proj_row)
-    rand(weight_h, dim * WIDTH)
-    rand(bias_h, dim)
-    rand(pool_h, pool_slots * dim * state_len)
-    for i in range(pool_slots * dim * state_len):
-        pool_ref_h.unsafe_store(i, pool_h.unsafe_load(i))
+    rand(proj_h)
+    rand(weight_h)
+    rand(bias_h)
+    rand(pool_h)
+    var pool_ref_h = pool_h.copy()
     var cum = 0
-    qsl_h.unsafe_store(0, Int32(0))
     for b in range(batch):
         cum += lens[b]
-        qsl_h.unsafe_store(b + 1, Int32(cum))
-        slot_h.unsafe_store(b, UInt32(slots[b]))
+        qsl_h[b + 1] = Int32(cum)
+        slot_h[b] = UInt32(slots[b])
         var has_init = spec.init_mode == 1 or (
             spec.init_mode == 2 and random_ui64(0, 1) == 1
         )
-        his_h.unsafe_store(b, Scalar[.bool](has_init))
+        his_h[b] = Scalar[.bool](has_init)
 
     # Mode 0 passes an empty has_initial_state tensor, which the kernels read
     # as "no sequence has an initial state".
@@ -274,19 +272,19 @@ def run_one_case(
 
     if check:
         var x_t = TileTensor(
-            proj_h.unsafe_offset(spec.x_off),
+            proj_h.unsafe_ptr().unsafe_offset(spec.x_off),
             MixedLayout((total, dim), x_strides),
         )
-        var weight_t = TileTensor(weight_h, row_major(dim, WIDTH))
-        var bias_t = TileTensor(bias_h, row_major(dim))
-        var qsl_t = TileTensor(qsl_h, row_major(batch + 1))
-        var slot_t = TileTensor(slot_h, row_major(batch))
-        var his_t = TileTensor(his_h, row_major(his_len))
-        var us_t = TileTensor(his_h, row_major(0))
+        var weight_t = TileTensor(weight_h.unsafe_ptr(), row_major(dim, WIDTH))
+        var bias_t = TileTensor(bias_h.unsafe_ptr(), row_major(dim))
+        var qsl_t = TileTensor(qsl_h.unsafe_ptr(), row_major(batch + 1))
+        var slot_t = TileTensor(slot_h.unsafe_ptr(), row_major(batch))
+        var his_t = TileTensor(his_h.unsafe_ptr(), row_major(his_len)).as_imm()
+        var us_t = TileTensor(his_h.unsafe_ptr(), row_major(0)).as_imm()
         var pool_t = TileTensor(
-            pool_ref_h, row_major(pool_slots, dim, state_len)
+            pool_ref_h.unsafe_ptr(), row_major(pool_slots, dim, state_len)
         )
-        var y_t = TileTensor(y_ref_h, row_major(total, dim))
+        var y_t = TileTensor(y_ref_h.unsafe_ptr(), row_major(total, dim))
         _conv_cpu[
             True,
             channels_last=True,
@@ -305,31 +303,19 @@ def run_one_case(
         ctx.enqueue_copy(pool_h, pool_d)
         ctx.synchronize()
 
-        var n_y = total * dim
-        var n_pool = pool_slots * dim * state_len
-        if not numeric_check(
-            Span(unsafe_ptr=y_gpu_h, length=n_y),
-            Span(unsafe_ptr=y_ref_h, length=n_y),
-            rtol=1e-2,
-        ):
+        if not numeric_check(Span(y_gpu_h), Span(y_ref_h), rtol=1e-2):
             raise Error("causal_conv1d_varlen y mismatch")
-        if not numeric_check(
-            Span(unsafe_ptr=pool_h, length=n_pool),
-            Span(unsafe_ptr=pool_ref_h, length=n_pool),
-            rtol=1e-2,
-        ):
+        if not numeric_check(Span(pool_h), Span(pool_ref_h), rtol=1e-2):
             raise Error("causal_conv1d_varlen state pool mismatch")
 
-    proj_h.unsafe_free()
-    weight_h.unsafe_free()
-    bias_h.unsafe_free()
-    his_h.unsafe_free()
-    qsl_h.unsafe_free()
-    slot_h.unsafe_free()
-    pool_h.unsafe_free()
-    pool_ref_h.unsafe_free()
-    y_ref_h.unsafe_free()
-    y_gpu_h.unsafe_free()
+    # These lists' last use is an async copy; keep them alive past the sync.
+    _ = proj_h^
+    _ = weight_h^
+    _ = bias_h^
+    _ = his_h^
+    _ = qsl_h^
+    _ = slot_h^
+    _ = pool_h^
     _ = proj_d
     _ = x_d
     _ = weight_d

@@ -116,7 +116,7 @@ def _lazy_arch_module(elt: ast.expr) -> str | None:
 # Registered architectures kept out of the public docs until they are ready
 # to announce, by module directory.
 UNLISTED_MODULES: frozenset[str] = frozenset(
-    {"hy_v4", "inkling2", "mtp_hy_v4", "muse_spark"}
+    {"dfly_hy_v4_flash", "hy_v4", "hy_v4_flash", "mtp_hy_v4", "muse_spark"}
 )
 
 
@@ -152,9 +152,10 @@ def discover_registered_dirs() -> list[str]:
                     if module is None:
                         continue
                     module = module.lstrip(".")
+                    package = module.split(".")[0]
                     if (
-                        module.split(".")[0].endswith("_modulev3")
-                        or module in UNLISTED_MODULES
+                        package.endswith("_modulev3")
+                        or package in UNLISTED_MODULES
                     ):
                         continue
                     modules.add(module)

@@ -55,13 +55,19 @@ from std.utils import Variant
 # Global `PyTypeObject` Registration
 # ===-----------------------------------------------------------------------===#
 
-comptime MOJO_PYTHON_TYPE_OBJECTS = _Global[
+comptime MojoPythonTypeObjects = _Global[
     StorageType=Dict[StaticString, PythonObject],
     "MOJO_PYTHON_TYPE_OBJECTS",
     Dict[StaticString, PythonObject].__init__,
 ]
 """Mapping of Mojo type identifiers to unique `PyTypeObject*` binding
 that Mojo type to this CPython interpreter instance."""
+
+
+@doc_hidden
+@deprecated(use=MojoPythonTypeObjects)
+comptime MOJO_PYTHON_TYPE_OBJECTS = MojoPythonTypeObjects
+"""Alias for `MojoPythonTypeObjects`."""
 
 
 def _register_py_type_object(
@@ -81,7 +87,7 @@ def _register_py_type_object(
         If a Python type object has already been registered in the current
         session for the provided type id.
     """
-    var type_dict = MOJO_PYTHON_TYPE_OBJECTS.get_or_create_ptr()
+    var type_dict = MojoPythonTypeObjects.get_or_create_ptr()
 
     if type_id in type_dict[]:
         raise Error(
@@ -114,7 +120,7 @@ def lookup_py_type_object[T: AnyType]() raises -> PythonObject:
         If no `PythonTypeBuilder` was ever finalized for type `T`, or if no
         Python type object has been registered for the provided type identifier.
     """
-    var type_dict = MOJO_PYTHON_TYPE_OBJECTS.get_or_create_ptr()
+    var type_dict = MojoPythonTypeObjects.get_or_create_ptr()
 
     # FIXME(MSTDL-1580):
     #   This should use a unique compiler type ID, not the Python name of this
@@ -697,9 +703,8 @@ struct PythonTypeBuilder(Copyable):
         # correctness. This check here ensures that the user is not accidentally
         # creating multiple `PyTypeObject` instances that bind the same Mojo
         # type.
-        var type_id = self._type_id
-        if type_id:
-            _register_py_type_object(type_id[], type_obj)
+        if case .some(type_id) = self._type_id:
+            _register_py_type_object(type_id, type_obj)
 
         Python.add_object(module, self.type_name, type_obj)
         self.methods.clear()
@@ -1515,8 +1520,8 @@ def _py_function_fastcall_wrapper[
         # CPython's vectorcall protocol (PEP 590) guarantees `args` is
         # non-null for every METH_FASTCALL invocation, including the
         # `nargs == 0` case (CPython hands the callee a pointer into a
-        # cached empty tuple). `_dispatch_fast` therefore accepts a plain
-        # `Pointer` rather than `Optional[Pointer]`.
+        # cached empty tuple). `_dispatch_python_object_function` therefore
+        # accepts a plain `Pointer` rather than `Optional[Pointer]`.
         return _dispatch_python_object_function[func](
             args, Int(nargs)
         ).steal_data()
@@ -1757,9 +1762,8 @@ def check_arguments_arity(
                indicating whether too few or too many arguments were provided.
     """
     # This overload (and the `(arity, arg_count)` overload below) exists
-    # because the generic dispatch templates in `_python_func.mojo`
-    # (`_dispatch_kwargs`, `_dispatch_fast`) don't have access to the
-    # registered function name. The wrappers that invoke them
+    # because the generic `_dispatch_python_object_*` templates don't have
+    # access to the registered function name. The wrappers that invoke them
     # (`_py_kwargs_function_wrapper`, `_py_function_fastcall_wrapper`) decay to
     # `thin -> ...` C function pointers for CPython's `PyMethodDef`
     # table, which means they cannot capture any runtime state - so a

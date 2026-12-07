@@ -307,8 +307,8 @@ struct AMDPingPongMatmul[
         b_engine: TensorEngine,
         c_engine: TensorEngine,
     ](
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
     ):
         """Structured ping-pong GEMM kernel entry point.
@@ -348,8 +348,8 @@ struct AMDPingPongMatmul[
         c_engine: TensorEngine,
         EpilogueFnType: ElementwiseEpilogueFn,
     ](
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         epilogue_fn: EpilogueFnType,
     ):
@@ -395,8 +395,8 @@ struct AMDPingPongMatmul[
         c_engine: TensorEngine,
         ComputeFnType: ElementwiseComputeFn,
     ](
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         compute_fn: ComputeFnType,
     ):
@@ -440,8 +440,8 @@ struct AMDPingPongMatmul[
         has_epilogue_fn: Bool,
         has_compute_fn: Bool,
     ](
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -484,31 +484,31 @@ struct AMDPingPongMatmul[
         # === SMEM: double-buffered half-tiles ===
         # A: 2 stages x 2 warp_m groups
         comptime a_half_layout = row_major[half_BM, BK]()
-        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
 
         # B: 2 stages x 2 warp_n groups
         comptime b_half_layout = row_major[half_BN, BK]()
-        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
 

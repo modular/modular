@@ -49,6 +49,7 @@ from max.gpu.host import (
 from max.gpu.intrinsics import AMDBufferResource, permlane_swap, readfirstlane
 from max.gpu.sync import barrier, s_waitcnt
 from max.gpu.memory import external_memory
+from kv_cache.context_parallel import ContextParallelLayout
 from kv_cache.types import create_flat_kv_tma_tile
 from structured_kernels.amd_tile_io import _load_from_lds, _load_to_lds
 from nn.attention.mha_operand import RaggedMHAOperand, MHAOperand
@@ -104,14 +105,14 @@ def fp8_index_kernel[
 ](
     output: TileTensor[.float32, OutputLT, MutAnyOrigin, Engine=OutputEngine],
     # [total_seq_len, num_heads, depth]
-    q: TileTensor[dtype, QLT, ImmutAnyOrigin, Engine=QEngine],
+    q: TileTensor[dtype, QLT, ImmAnyOrigin, Engine=QEngine],
     # [total_seq_len, num_heads]
-    q_s: TileTensor[.float32, QSLT, ImmutAnyOrigin, Engine=QSEngine],
+    q_s: TileTensor[.float32, QSLT, ImmAnyOrigin, Engine=QSEngine],
     # MHAOperand for K values
     k_operand: k_operand_type,
     # MHAOperand for K scales
     ks_operand: ks_operand_type,
-    valid_length: TileTensor[.uint32, VLLT, ImmutAnyOrigin, Engine=VLEngine],
+    valid_length: TileTensor[.uint32, VLLT, ImmAnyOrigin, Engine=VLEngine],
 ):
     """Computes the scalar FP8 index/gather score kernel as a Blackwell tensor-core fallback.
 
@@ -177,7 +178,7 @@ def fp8_index_kernel[
 
         ref smem_ptr = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[IndexSmemStorage[dtype, num_heads, depth, BN]]()[]
 
@@ -194,7 +195,7 @@ def fp8_index_kernel[
         )
 
         var k_smem_ptr: Pointer[
-            Scalar[dtype], origin_of(k_smem), address_space=.SHARED
+            Scalar[dtype], origin_of(k_smem), address_space=.shared
         ] = k_smem.unsafe_ptr()
 
         var q_ptr = q.ptr_at_offset(
@@ -209,13 +210,13 @@ def fp8_index_kernel[
 
         var q_tile = TileTensor(q_ptr, row_major[num_heads, depth]())
         var q_s_tile = TileTensor(q_s_ptr, row_major[1, num_heads]())
-        var logits = stack_allocation[.float32, .LOCAL](
+        var logits = stack_allocation[.float32, .local](
             row_major[BN // thread_dim_x, num_heads // thread_dim_y]()
         )
-        var q_s_reg_tile = stack_allocation[.float32, .LOCAL](
+        var q_s_reg_tile = stack_allocation[.float32, .local](
             row_major[1, num_heads // thread_dim_y]()
         )
-        var logits_sum = stack_allocation[.float32, .LOCAL](
+        var logits_sum = stack_allocation[.float32, .local](
             row_major[BN // thread_dim_x, 1]()
         )
         var scratch = TileTensor(
@@ -241,7 +242,7 @@ def fp8_index_kernel[
         # num_heads < 16 or depth // simd_width < 8 (e.g. depth == 64).
         comptime q_vecs = num_heads * depth // simd_width
         var q_smem_dst: Pointer[
-            Scalar[dtype], origin_of(q_smem), address_space=.SHARED
+            Scalar[dtype], origin_of(q_smem), address_space=.shared
         ] = q_smem.unsafe_ptr()
         for v in range(Int(tid), q_vecs, num_threads):
             q_smem_dst.unsafe_store(
@@ -376,6 +377,8 @@ def _fp8_index_score_amd_kernel[
     kpool: Int,
     pool_row_tokens: Int,
     BLOCK_M: Int,
+    cp_size: Int = 1,
+    cp_interleave: Int = 1,
     *,
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
     QEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -385,15 +388,16 @@ def _fp8_index_score_amd_kernel[
     output_tt: TileTensor[
         .float32, OutputLT, MutAnyOrigin, Engine=OutputEngine
     ],
-    q_tt: TileTensor[dtype, QLT, ImmutAnyOrigin, Engine=QEngine],
-    q_s_tt: TileTensor[.float32, QSLT, ImmutAnyOrigin, Engine=QSEngine],
+    q_tt: TileTensor[dtype, QLT, ImmAnyOrigin, Engine=QEngine],
+    q_s_tt: TileTensor[.float32, QSLT, ImmAnyOrigin, Engine=QSEngine],
     k_operand: k_operand_type,
     ks_operand: ks_operand_type,
-    valid_length_tt: TileTensor[.uint32, VLLT, ImmutAnyOrigin, Engine=VLEngine],
+    valid_length_tt: TileTensor[.uint32, VLLT, ImmAnyOrigin, Engine=VLEngine],
     batch_size: Int32,
     chunk_begin: Int32,
     chunk_rows: Int32,
     kv_splits: Int32,
+    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin],
 ):
     """Scores a row group against one KV split with a two-stage LDS K ring.
 
@@ -425,6 +429,11 @@ def _fp8_index_score_amd_kernel[
             `depth / kpool` wide, one row per token, with each pool's key
             spread over the rows of the tokens it covers.
         BLOCK_M: Query rows per workgroup.
+        cp_size: Ranks in the decode context-parallel group. With
+            `cp_size > 1` this rank's cache holds only the positions it owns
+            (`ContextParallelLayout`), so an output column is a local slot and
+            every candidate count is a local count.
+        cp_interleave: Consecutive positions a rank owns in turn.
         OutputEngine: Engine of the `output_tt` tile.
         QEngine: Engine of the `q_tt` tile.
         QSEngine: Engine of the `q_s_tt` tile.
@@ -441,6 +450,8 @@ def _fp8_index_score_amd_kernel[
         chunk_begin: Global row held in output row 0.
         chunk_rows: Number of output rows in this window.
         kv_splits: Disjoint candidate-key walks per row group.
+        cp_rank: This rank of the context-parallel group, one `int32` on the
+            device. Read only when `cp_size > 1`.
     """
     comptime assert (
         is_amd_gpu() and _cdna_4_or_newer()
@@ -461,6 +472,9 @@ def _fp8_index_score_amd_kernel[
     comptime assert (
         dtype == .float8_e4m3fn
     ), "the AMD MFMA index scorer is validated for float8_e4m3fn only"
+    comptime assert (
+        cp_size == 1 or kpool == 1
+    ), "context-parallel slots are token positions, not pools"
 
     comptime assert q_tt.flat_rank == 3
     comptime assert q_s_tt.flat_rank == 2
@@ -512,6 +526,16 @@ def _fp8_index_score_amd_kernel[
         ),
     )
 
+    # With context parallelism `num_keys` stays the GLOBAL key count, from
+    # which every causal bound is formed, while the scan and the output columns
+    # walk this rank's local slots: a global bound `L` covers the local slots
+    # `[0, local_len(L))`. Without CP `local_len` is the identity, so both
+    # forms below reduce to the plain ones.
+    var rank = 0
+    comptime if cp_size > 1:
+        rank = Int(cp_rank[])
+    var cp = ContextParallelLayout[cp_size, cp_interleave](rank)
+
     var num_keys = k_operand.cache_length(b)
     comptime if not _is_cache_length_accurate:
         num_keys += Int(seq_len)
@@ -521,6 +545,9 @@ def _fp8_index_score_amd_kernel[
     var group_bound = num_rows
     comptime if causal:
         group_bound = (num_keys - (Int(seq_len) - seq - active_tokens)) // kpool
+    comptime if cp_size > 1:
+        num_rows = cp.local_len(num_keys)
+        group_bound = cp.local_len(max(group_bound, 0))
     var split_tiles = ceildiv(ceildiv(group_bound, _AMD_BN_KEY), Int(kv_splits))
     var first_tile = block_idx.y * split_tiles
     var last_tile = min(
@@ -540,7 +567,7 @@ def _fp8_index_score_amd_kernel[
         uninitialized=True
     )
     var q_tail_smem = unsafe_stack_allocation[
-        64 * 32, dtype, alignment=128, address_space=.SHARED
+        64 * 32, dtype, alignment=128, address_space=.shared
     ]()
     var qs_frags = Array[SIMD[.float32, 16], BLOCK_M * M_TILES](
         uninitialized=True
@@ -599,7 +626,7 @@ def _fp8_index_score_amd_kernel[
         2 * _AMD_BN_KEY * depth,
         dtype,
         alignment=128,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var key_in_pass, chunk = udivmod(thread_idx.x % 64, CHUNKS_PER_KEY)
 
@@ -667,7 +694,7 @@ def _fp8_index_score_amd_kernel[
                 var ks_ptr = ks_operand.block_paged_ptr[1](
                     UInt32(b), row, UInt32(0), UInt32(0)
                 )
-                key_scale = ks_ptr.unsafe_address_space_cast[.GLOBAL]()[
+                key_scale = ks_ptr.unsafe_address_space_cast[.global]()[
                     col * pool_row_tokens * scale_row_stride
                 ].cast[.float32]()
             else:
@@ -735,6 +762,8 @@ def _fp8_index_score_amd_kernel[
                         key_bound = (
                             num_keys - (Int(seq_len) - 1 - seq - t)
                         ) // kpool
+                        comptime if cp_size > 1:
+                            key_bound = cp.local_len(max(key_bound, 0))
                     if Int32(key) < Int32(key_bound):
                         var o_ptr = output_tt.ptr_at_offset(
                             Coord(
@@ -757,6 +786,8 @@ def fp8_index_score_amd[
     causal: Bool = False,
     kpool: Int = 1,
     pool_row_tokens: Int = 1,
+    cp_size: Int = 1,
+    cp_interleave: Int = 1,
 ](
     output: TileTensor[.float32, ...],
     q: TileTensor[mut=False, dtype, ...],
@@ -769,6 +800,9 @@ def fp8_index_score_amd[
     max_num_keys: Int,
     ctx: DeviceContext,
     chunk_begin: Int = 0,
+    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin] = ImmPointer[
+        Int32, ImmUntrackedOrigin
+    ].unsafe_dangling(),
 ) raises:
     """Enqueues the gfx950 MFMA FP8 indexer scorer (`_fp8_index_score_amd_kernel`).
 
@@ -790,6 +824,11 @@ def fp8_index_score_amd[
         kpool: Tokens per scored key; see `_fp8_index_score_amd_kernel`.
         pool_row_tokens: Cache rows a pooled key spans; see
             `_fp8_index_score_amd_kernel`.
+        cp_size: Ranks in the decode context-parallel group. With
+            `cp_size > 1` `k_operand` holds only the positions rank `cp_rank[0]`
+            owns, `max_num_keys` is the rank's local slot count, and the output
+            columns are local slots.
+        cp_interleave: Consecutive positions a rank owns in turn.
 
     Args:
         output: Score buffer `[chunk_rows, max_num_keys]`, f32.
@@ -803,7 +842,12 @@ def fp8_index_score_amd[
         max_num_keys: Row stride of `output` (>= every per-batch key count).
         ctx: Device context used to enqueue the kernel.
         chunk_begin: Global row held in output row 0.
+        cp_rank: This rank of the context-parallel group, one `int32` on the
+            device. Read only when `cp_size > 1`.
     """
+    comptime assert (
+        cp_size == 1 or kpool == 1
+    ), "context-parallel slots are token positions, not pools"
     comptime assert (
         KOperand.page_size % pool_row_tokens == 0
         and KSOperand.page_size % pool_row_tokens == 0
@@ -869,7 +913,7 @@ def fp8_index_score_amd[
 
     # A key tile addresses up to 63 columns past the last valid key, and the
     # kernel compares keys in 32 bits.
-    if max_num_keys > Int(Int32.MAX) - (_AMD_BN_KEY - 1):
+    if max_num_keys > Int(Int32.max) - (_AMD_BN_KEY - 1):
         raise Error("the AMD FP8 scorer requires max_num_keys to fit in Int32")
 
     comptime kernel = _fp8_index_score_amd_kernel[
@@ -887,6 +931,8 @@ def fp8_index_score_amd[
         kpool,
         pool_row_tokens,
         _AMD_TOKENS_PER_CTA,
+        cp_size,
+        cp_interleave,
         OutputEngine=output.Engine,
         QEngine=q.Engine,
         QSEngine=q_s.Engine,
@@ -904,6 +950,7 @@ def fp8_index_score_amd[
         Int32(chunk_begin),
         Int32(chunk_rows),
         Int32(kv_splits),
+        cp_rank,
         execution_config=GridBlockLaunchConfig(
             grid_dim=(
                 row_groups,
@@ -1137,11 +1184,11 @@ def _index_matmul_max[
     cro_layout: TensorLayout,
 ](
     output: TileTensor[.float32, output_layout, MutAnyOrigin],
-    q: TileTensor[dtype, q_layout, ImmutAnyOrigin],
-    q_s: TileTensor[.float32, qs_layout, ImmutAnyOrigin],
-    k: TileTensor[dtype, k_layout, ImmutAnyOrigin],
-    valid_length: TileTensor[.uint32, vl_layout, ImmutAnyOrigin],
-    cache_row_offsets: TileTensor[.uint32, cro_layout, ImmutAnyOrigin],
+    q: TileTensor[dtype, q_layout, ImmAnyOrigin],
+    q_s: TileTensor[.float32, qs_layout, ImmAnyOrigin],
+    k: TileTensor[dtype, k_layout, ImmAnyOrigin],
+    valid_length: TileTensor[.uint32, vl_layout, ImmAnyOrigin],
+    cache_row_offsets: TileTensor[.uint32, cro_layout, ImmAnyOrigin],
 ):
     comptime assert q.flat_rank == 3
     comptime assert k.flat_rank == 3
@@ -1195,9 +1242,9 @@ def _reduce_logits[
 ](
     logits: TileTensor[.float32, logits_layout, MutAnyOrigin],
     output: TileTensor[.float32, output_layout, MutAnyOrigin],
-    k_s: TileTensor[.float32, ks_layout, ImmutAnyOrigin],
-    valid_length: TileTensor[.uint32, vl_layout, ImmutAnyOrigin],
-    cache_row_offsets: TileTensor[.uint32, cro_layout, ImmutAnyOrigin],
+    k_s: TileTensor[.float32, ks_layout, ImmAnyOrigin],
+    valid_length: TileTensor[.uint32, vl_layout, ImmAnyOrigin],
+    cache_row_offsets: TileTensor[.uint32, cro_layout, ImmAnyOrigin],
 ):
     comptime num_heads = logits_layout.static_shape[2]
     var batch_idx = block_idx.z

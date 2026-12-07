@@ -32,6 +32,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
+from typing import TypedDict
 
 import numpy as np
 import pytest
@@ -40,15 +41,18 @@ from max import functional as F
 from max.driver import CPU, Accelerator, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.graph import BufferType, DeviceRef, Graph, TensorType
+from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue, ops
 from max.nn import Module
 from max.nn._graph_ops import (
+    _is_sm10x_gpu,
+    mla_kpool_append,
     mla_kpool_compress,
     mla_kpool_ring_close,
     mla_kpool_seed_tail,
 )
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import (
+    KVCacheInputsPerDevice,
     KVCacheQuantizationConfig,
     MLAKVCacheParams,
     MultiKVCacheParams,
@@ -61,6 +65,9 @@ from max.nn.quant_config import (
     ScaleGranularity,
     ScaleOrigin,
     WeightScaleSpec,
+)
+from max.pipelines.architectures.glm5_next.layers import (
+    indexer as indexer_module,
 )
 from max.pipelines.architectures.glm5_next.layers.indexer import (
     KPoolTail,
@@ -416,6 +423,8 @@ class _Served:
     pooled: list[torch.Tensor]
     """``[pools spanned, INDEX_HEAD_DIM]`` float32 dequantized cache rows,
     one per pool the request's tokens reach, complete or not."""
+    state: tuple[np.ndarray, np.ndarray, np.ndarray]
+    """The cache's value bytes, its scales and the ring's bits at the end."""
 
 
 def _batch_rows(
@@ -529,7 +538,14 @@ def _serve(
             positions[request] = span.stop
 
     assert positions == lengths, "the schedule must finish every request"
-    return _Served(selections, _read_pooled(blocks, scales, lut, lengths))
+    state = (
+        blocks.view(DType.uint8).to(CPU()).to_numpy().copy(),
+        scales.to(CPU()).to_numpy().view(np.uint32).copy(),
+        ring.view(DType.uint16).to(CPU()).to_numpy().copy(),
+    )
+    return _Served(
+        selections, _read_pooled(blocks, scales, lut, lengths), state
+    )
 
 
 def _read_pooled(
@@ -708,17 +724,18 @@ def references(
 
 
 def _decode_rest(
-    prefix: Sequence[tuple[int, ...]], lengths: Sequence[int]
+    prefix: Sequence[tuple[int, ...]], lengths: Sequence[int], step: int = 1
 ) -> list[tuple[int, ...]]:
-    """``prefix``, then one token per request per call until all are done."""
+    """``prefix``, then up to ``step`` tokens per request per call until all
+    are done."""
     remaining = [
         length - sum(call[request] for call in prefix)
         for request, length in enumerate(lengths)
     ]
     calls = list(prefix)
     while any(remaining):
-        calls.append(tuple(1 if r else 0 for r in remaining))
-        remaining = [max(r - 1, 0) for r in remaining]
+        calls.append(tuple(min(r, step) for r in remaining))
+        remaining = [max(r - step, 0) for r in remaining]
     return calls
 
 
@@ -750,6 +767,319 @@ def test_indexer_matches_reference(
     xs, qrs = requests
     served = _serve(indexer, xs, qrs, _SCHEDULES[schedule])
     _assert_matches_reference(served, references, schedule)
+
+
+@pytest.fixture(scope="module")
+def unfused_indexer() -> _Indexer:
+    """The indexer with the key norm and the gate copy as launches of their
+    own, as every device but SM100 runs it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(indexer_module, "_kpool_norms_keys", lambda *_: False)
+        return _compile(_weights())
+
+
+_FOLD_SCHEDULES: dict[str, list[tuple[int, ...]]] = {
+    **_SCHEDULES,
+    # Six rows a request a call, an MTP 5 verify's, from a prefix that ends
+    # mid-pool, so every call closes ring pools and seeds the ring.
+    "verify-sized decode": _decode_rest([(509, 1013)], _LENGTHS, step=6),
+}
+
+
+@pytest.mark.skipif(
+    not _is_sm10x_gpu(), reason="The k-pool kernels norm the keys on SM100."
+)
+@pytest.mark.parametrize(
+    "schedule", list(_FOLD_SCHEDULES), ids=list(_FOLD_SCHEDULES)
+)
+def test_key_norm_in_kpool_kernels_is_bit_identical(
+    indexer: _Indexer,
+    unfused_indexer: _Indexer,
+    requests: tuple[list[torch.Tensor], list[torch.Tensor]],
+    schedule: str,
+) -> None:
+    """On SM100 the k-pool kernels norm the keys and read the gate scores
+    in place; the selections, the cache bytes and the ring bits must be the
+    unfused path's."""
+    xs, qrs = requests
+    fused = _serve(indexer, xs, qrs, _FOLD_SCHEDULES[schedule])
+    unfused = _serve(unfused_indexer, xs, qrs, _FOLD_SCHEDULES[schedule])
+    for request, (got, want) in enumerate(
+        zip(fused.selections, unfused.selections, strict=True)
+    ):
+        assert torch.equal(got, want), f"request {request}: selection differs"
+    for name, got, want in zip(
+        ("cache values", "cache scales", "tail ring"),
+        fused.state,
+        unfused.state,
+        strict=True,
+    ):
+        assert np.array_equal(got, want), f"{schedule}: {name} differ"
+
+
+_KNORM_REQUESTS = 2048
+_KNORM_EPS = 1e-5
+
+
+class _KNorm(TypedDict, total=False):
+    """The k-pool ops' key-norm arguments; empty when the keys arrive normed."""
+
+    k_norm_weight: TensorValue
+    k_norm_bias: TensorValue
+    k_norm_epsilon: float
+
+
+@pytest.mark.skipif(
+    not _is_sm10x_gpu(), reason="The k-pool kernels norm the keys on SM100."
+)
+def test_seed_tail_key_norm_matches_layer_norm_bits() -> None:
+    """The seed's own key norm stores ``layer_norm``'s bits in the ring.
+
+    ``seed_tail`` stashes trailing keys whole, so the ring holds the normed
+    keys themselves, where the pooled cache would hide a last-bit difference
+    behind the pool's rounding. Each of the requests seeds three keys from a
+    row of its own offset and spread, a mean several times the spread, where
+    other mean and variance arithmetic rounds differently.
+    """
+    device = Accelerator()
+    session = InferenceSession(devices=[device])
+    gpu = DeviceRef.GPU()
+    rows = 3 * _KNORM_REQUESTS
+    ring_shape = [_KNORM_REQUESTS, 2, INDEX_KPOOL, INDEX_HEAD_DIM]
+    input_types = (
+        TensorType(DType.bfloat16, [rows, 2 * INDEX_HEAD_DIM], gpu),
+        TensorType(DType.bfloat16, [INDEX_HEAD_DIM], gpu),
+        TensorType(DType.bfloat16, [INDEX_HEAD_DIM], gpu),
+        TensorType(DType.uint32, [_KNORM_REQUESTS + 1], gpu),
+        TensorType(DType.uint32, [_KNORM_REQUESTS], gpu),
+        TensorType(DType.uint32, [_KNORM_REQUESTS], gpu),
+        BufferType(TAIL_RING_DTYPE, ring_shape, gpu),
+    )
+
+    def build(fused: bool) -> Model:
+        with Graph(
+            "seed_knorm" if fused else "seed_layer_norm",
+            input_types=input_types,
+        ) as graph:
+            kg, gamma, beta, offsets, lengths, slots = (
+                x.tensor for x in graph.inputs[:6]
+            )
+            tail = graph.inputs[6].buffer
+            k, gate = kg[:, :INDEX_HEAD_DIM], kg[:, INDEX_HEAD_DIM:]
+            norm: _KNorm = {}
+            if fused:
+                norm = _KNorm(
+                    k_norm_weight=gamma,
+                    k_norm_bias=beta,
+                    k_norm_epsilon=_KNORM_EPS,
+                )
+            else:
+                k = ops.layer_norm(k, gamma, beta, _KNORM_EPS)
+            mla_kpool_seed_tail(
+                tail, k, gate, offsets, lengths, slots, INDEX_KPOOL, **norm
+            )
+            graph.output()
+        return session.load(graph)
+
+    fused, unfused = build(True), build(False)
+
+    generator = torch.Generator().manual_seed(SEED + 9)
+    sign = torch.randint(0, 2, (rows, 1), generator=generator) * 2 - 1
+    offset = sign * (torch.rand(rows, 1, generator=generator) * 48.0 + 16.0)
+    spread = torch.rand(rows, 1, generator=generator) * 3.5 + 0.5
+    keys = offset + spread * torch.randn(
+        rows, INDEX_HEAD_DIM, generator=generator
+    )
+    gate = torch.randn(rows, INDEX_HEAD_DIM, generator=generator) * 4.0
+    kg = torch.cat([keys, gate], dim=-1).to(torch.bfloat16)
+    gamma = (torch.randn(INDEX_HEAD_DIM, generator=generator) * 0.1 + 1.0).to(
+        torch.bfloat16
+    )
+    beta = (torch.randn(INDEX_HEAD_DIM, generator=generator) * 0.05).to(
+        torch.bfloat16
+    )
+    offsets = np.arange(0, rows + 1, 3, dtype=np.uint32)
+    lengths = np.zeros(_KNORM_REQUESTS, dtype=np.uint32)
+    slots = np.random.default_rng(SEED).permutation(_KNORM_REQUESTS)
+
+    def run(model: Model) -> np.ndarray:
+        ring = Buffer.zeros(
+            shape=ring_shape, dtype=TAIL_RING_DTYPE, device=device
+        )
+        model.execute(
+            _bf16_to_device(kg, device),
+            _bf16_to_device(gamma, device),
+            _bf16_to_device(beta, device),
+            Buffer.from_numpy(offsets).to(device),
+            Buffer.from_numpy(lengths).to(device),
+            Buffer.from_numpy(slots.astype(np.uint32)).to(device),
+            ring,
+        )
+        return ring.view(DType.uint16).to(CPU()).to_numpy().copy()
+
+    got, want = run(fused), run(unfused)
+    # Every request seeded three keys and three gate rows.
+    assert np.count_nonzero(want[:, :, : INDEX_KPOOL - 1]) > 0
+    mismatches = int(np.count_nonzero(got != want))
+    assert mismatches == 0, f"{mismatches} ring values differ"
+
+
+_APPEND_REQUESTS = 300
+
+
+@pytest.mark.skipif(
+    not _is_sm10x_gpu(), reason="The k-pool kernels norm the keys on SM100."
+)
+def test_append_key_norm_matches_layer_norm_over_many_requests() -> None:
+    """The fused append writes the cache bytes ``layer_norm`` plus the old
+    append write, over more requests than one block scan covers.
+
+    Requests close their ring pool with new tokens or compress whole pools
+    of their own, so both kinds of block run, and 300 requests make each
+    compressing block find its request in three scans of 128.
+    """
+    device = Accelerator()
+    session = InferenceSession(devices=[device])
+    gpu = DeviceRef.GPU()
+    params = _cache_params()
+    batch = _APPEND_REQUESTS
+    rng = np.random.default_rng(SEED + 10)
+    cache_lens = rng.integers(0, 100, size=batch).astype(np.uint32)
+    news = rng.integers(1, 12, size=batch).astype(np.uint32)
+    offsets = np.concatenate([[0], np.cumsum(news)]).astype(np.uint32)
+    rows = int(offsets[-1])
+    # One page a request, past its last position; one more for the padding.
+    lut = np.full((batch, padded_lut_cols(1)), batch, dtype=np.uint32)
+    lut[:, 0] = np.arange(batch, dtype=np.uint32)
+    slots = rng.permutation(batch).astype(np.uint32)
+    ring_shape = [batch, 2, INDEX_KPOOL, INDEX_HEAD_DIM]
+
+    input_types = (
+        TensorType(DType.bfloat16, [rows, 2 * INDEX_HEAD_DIM], gpu),
+        TensorType(DType.bfloat16, [INDEX_HEAD_DIM], gpu),
+        TensorType(DType.bfloat16, [INDEX_HEAD_DIM], gpu),
+        TensorType(DType.float32, [INDEX_KPOOL, INDEX_HEAD_DIM], gpu),
+        TensorType(DType.uint32, [batch + 1], gpu),
+        TensorType(DType.uint32, [batch], gpu),
+        TensorType(DType.uint32, [batch], gpu),
+        TensorType(DType.uint32, list(lut.shape), gpu),
+        TensorType(DType.uint32, [1], DeviceRef.CPU()),
+        TensorType(DType.uint32, [1], DeviceRef.CPU()),
+        TensorType(DType.int64, [1], DeviceRef.CPU()),
+        BufferType(TAIL_RING_DTYPE, ring_shape, gpu),
+        BufferType(params.dtype, [batch + 1, *params.shape_per_block], gpu),
+        BufferType(
+            DType.float32, [batch + 1, *params.shape_per_scale_block], gpu
+        ),
+    )
+
+    def build(fused: bool) -> Model:
+        with Graph(
+            "append_knorm" if fused else "append_layer_norm",
+            input_types=input_types,
+        ) as graph:
+            kg, gamma, beta, ape, iro, slot, lengths, table, mp, mc, stride = (
+                x.tensor for x in graph.inputs[:11]
+            )
+            tail, blocks, scales = (x.buffer for x in graph.inputs[11:])
+            cache = KVCacheInputsPerDevice(
+                kv_blocks=blocks,
+                cache_lengths=lengths,
+                lookup_table=table,
+                max_prompt_length=mp,
+                max_cache_length=mc,
+                page_stride=stride,
+                kv_scales=scales,
+                scales_page_stride=stride,
+                scales_lookup_table=table,
+            )
+            k, gate = kg[:, :INDEX_HEAD_DIM], kg[:, INDEX_HEAD_DIM:]
+            norm: _KNorm = {}
+            if fused:
+                norm = _KNorm(
+                    k_norm_weight=gamma,
+                    k_norm_bias=beta,
+                    k_norm_epsilon=_KNORM_EPS,
+                )
+            else:
+                k = ops.layer_norm(k, gamma, beta, _KNORM_EPS)
+            mla_kpool_append(
+                tail,
+                k,
+                gate,
+                ape,
+                iro,
+                slot,
+                cache,
+                ops.constant(0, DType.uint32, device=DeviceRef.CPU()),
+                INDEX_KPOOL,
+                _quant_config().scales_granularity_mnk[2],
+                **norm,
+            )
+            graph.output()
+        return session.load(graph)
+
+    fused, unfused = build(True), build(False)
+
+    generator = torch.Generator().manual_seed(SEED + 11)
+    keys = torch.randn(rows, INDEX_HEAD_DIM, generator=generator) * 2.0 + 0.5
+    gate = torch.randn(rows, INDEX_HEAD_DIM, generator=generator) * 4.0
+    kg = torch.cat([keys, gate], dim=-1).to(torch.bfloat16)
+    gamma = (torch.randn(INDEX_HEAD_DIM, generator=generator) * 0.1 + 1.0).to(
+        torch.bfloat16
+    )
+    beta = (torch.randn(INDEX_HEAD_DIM, generator=generator) * 0.05).to(
+        torch.bfloat16
+    )
+    ape = torch.randn(INDEX_KPOOL, INDEX_HEAD_DIM, generator=generator) * 2.0
+    # The ring holds normed keys and gate scores for the pending members.
+    ring = torch.randn(ring_shape, generator=generator).to(torch.bfloat16)
+
+    def run(model: Model) -> tuple[np.ndarray, np.ndarray]:
+        blocks = Buffer.zeros(
+            shape=[batch + 1, *params.shape_per_block],
+            dtype=params.dtype,
+            device=device,
+        )
+        scales = Buffer.zeros(
+            shape=[batch + 1, *params.shape_per_scale_block],
+            dtype=DType.float32,
+            device=device,
+        )
+        model.execute(
+            _bf16_to_device(kg, device),
+            _bf16_to_device(gamma, device),
+            _bf16_to_device(beta, device),
+            Buffer.from_numpy(ape.numpy()).to(device),
+            Buffer.from_numpy(offsets).to(device),
+            Buffer.from_numpy(slots).to(device),
+            Buffer.from_numpy(cache_lens).to(device),
+            Buffer.from_numpy(lut).to(device),
+            Buffer.from_numpy(np.array([news.max()], dtype=np.uint32)),
+            Buffer.from_numpy(
+                np.array([(cache_lens + news).max()], dtype=np.uint32)
+            ),
+            Buffer.from_numpy(np.array([-1], dtype=np.int64)),
+            _bf16_to_device(ring, device),
+            blocks,
+            scales,
+        )
+        return (
+            blocks.view(DType.uint8).to(CPU()).to_numpy().copy(),
+            scales.to(CPU()).to_numpy().view(np.uint32).copy(),
+        )
+
+    (got_values, got_scales), (want_values, want_scales) = (
+        run(fused),
+        run(unfused),
+    )
+    # Both kinds of block wrote pools.
+    closes = (cache_lens % INDEX_KPOOL != 0) & (
+        news >= INDEX_KPOOL - cache_lens % INDEX_KPOOL
+    )
+    assert closes.any() and np.count_nonzero(want_scales) > 0
+    assert np.array_equal(got_values, want_values), "cache values differ"
+    assert np.array_equal(got_scales, want_scales), "cache scales differ"
 
 
 def test_ape_is_load_bearing(

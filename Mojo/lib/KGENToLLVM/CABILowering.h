@@ -63,6 +63,9 @@ enum class ABIArgClass {
   // Indirect passing
   Memory, // Pass by pointer (struct exceeds register limits)
 
+  // No passing
+  Ignore, // A type without size: no register, no stack slot, no result
+
   // Special cases
   NoClass // Uninitialized or empty
 };
@@ -102,8 +105,7 @@ struct CoercionInfo {
 
   /// Extension of an integer the target ABI requires the producer to widen,
   /// set only on identity classifications. The classifiers take the sign from
-  /// the KGEN dtype; CABIInfo::computeSignatureInfo clears it on the side that
-  /// receives the value.
+  /// the KGEN dtype.
   IntExtKind ext = IntExtKind::None;
 
   /// Default constructor creates NoClass (identity/pass-through)
@@ -133,8 +135,19 @@ struct CoercionInfo {
     return info;
   }
 
+  /// Factory for a value that is not passed. This includes an argument
+  /// without a parameter, or a void result.
+  static CoercionInfo ignore() {
+    CoercionInfo info;
+    info.argClass = ABIArgClass::Ignore;
+    return info;
+  }
+
   /// Check if this is a pass-through (no coercion needed)
   bool isIdentity() const { return argClass == ABIArgClass::NoClass; }
+
+  /// Check if this value is not passed at all.
+  bool isIgnore() const { return argClass == ABIArgClass::Ignore; }
 
   /// Check if this requires two registers
   bool isTwoRegister() const {
@@ -144,7 +157,11 @@ struct CoercionInfo {
 
   /// Get the number of LLVM parameters an argument with this classification
   /// lowers to.
-  unsigned getNumLLVMParams() const { return isTwoRegister() ? 2 : 1; }
+  unsigned getNumLLVMParams() const {
+    if (isIgnore())
+      return 0;
+    return isTwoRegister() ? 2 : 1;
+  }
 };
 
 /// ABI classification for a whole call signature: one CoercionInfo per
@@ -183,14 +200,6 @@ struct SignatureClassification {
   mlir::NamedAttrList getResultAttrs(mlir::MLIRContext *ctx) const;
 };
 
-/// The "role" that a given function serves on the caller/callee side of an ABI
-/// boundary. We can either be calling out to an externally defined function
-/// (caller) or defining an exported function that another program will call
-/// (callee).
-/// We lower signatures slightly differently depending on the role. See the
-/// implementation lowering code in computeSignatureInfo for an explanation.
-enum class CABIRole { Caller, Callee };
-
 //===----------------------------------------------------------------------===//
 // Platform ABI Interface
 //===----------------------------------------------------------------------===//
@@ -206,14 +215,14 @@ class CABIInfo {
 public:
   virtual ~CABIInfo() = default;
 
-  /// Classify a whole signature at once, as lowered by `role`. This is the
-  /// entry point for callers. Pass the unconverted types: the classification
-  /// needs the union members, field layout and signedness that only KGEN and
-  /// POP types have. LLVM dialect types are also accepted. Args at index >=
-  /// numFixedArgs are variadic (SIZE_MAX for non-variadic).
+  /// Classify a whole signature at once. This is the entry point for callers.
+  /// Pass the unconverted types: the classification needs the union members,
+  /// field layout and signedness that only KGEN and POP types have. LLVM
+  /// dialect types are also accepted. Args at index >= numFixedArgs are
+  /// variadic (SIZE_MAX for non-variadic).
   SignatureClassification
   computeSignatureInfo(mlir::TypeRange argTypes, mlir::Type retType,
-                       mlir::Location loc, CABIRole role,
+                       mlir::Location loc,
                        size_t numFixedArgs = SIZE_MAX) const;
 
   const LLVMDataLayout &getDataLayout() const { return dataLayout; }
@@ -229,13 +238,17 @@ protected:
   /// the alignment of its members only.
   int64_t getTypeABIAlign(mlir::Type type) const;
 
+  /// Returns true if an unconverted type has no size: an empty struct, a
+  /// zero-length array, or an aggregate of such types.
+  bool isZeroSize(mlir::Type type) const;
+
   /// Get the natural alignment in bytes of an unconverted type: the alignment
   /// of a struct's members, without the alignment that `@align` gives the
   /// struct itself. A member keeps its `@align` alignment.
   int64_t getNaturalTypeABIAlign(mlir::Type type) const;
 
-  /// Classify a whole signature, independent of the role. Internal building
-  /// block for computeSignatureInfo.
+  /// Classify a whole signature. Internal building block for
+  /// computeSignatureInfo.
   ///
   /// The base implementation classifies each argument and the return value
   /// independently. Targets whose register assignment depends on argument
@@ -281,12 +294,16 @@ public:
 protected:
   CoercionInfo classifyArgumentType(mlir::Type type, mlir::Location loc,
                                     bool isVariadicArg) const override {
+    if (isZeroSize(type))
+      return CoercionInfo::ignore();
     // Pass through all types unchanged
     return CoercionInfo{}; // Identity: argClass=NoClass
   }
 
   CoercionInfo classifyReturnType(mlir::Type type,
                                   mlir::Location loc) const override {
+    if (isZeroSize(type))
+      return CoercionInfo::ignore();
     // Return all types unchanged
     return CoercionInfo{}; // Identity: argClass=NoClass
   }
@@ -317,19 +334,11 @@ namespace CabiUtils {
 int64_t getStructSize(mlir::LLVM::LLVMStructType type,
                       const LLVMDataLayout &dataLayout);
 
-/// Walk `type` as a tree and call `callback` for each leaf with its type and
-/// byte offset, in the order a C compiler sees the members. Leaves are
-/// scalars, vectors and types without size. `offset` is the byte offset of
-/// `type` in the struct; pass 0 at the top.
+/// Walk the unconverted `type` as a tree and call `callback` for each leaf
+/// with its LLVM type and byte offset, in the order a C compiler sees the
+/// members. Leaves are as for LLVMDataLayout::forEachLeaf(). `offset` is the
+/// byte offset of `type` in the struct; pass 0 at the top.
 /// Arrays are visited once per element, so bound the size of `type` first.
-void forEachMember(mlir::Type type, int64_t offset,
-                   const LLVMDataLayout &dataLayout,
-                   llvm::function_ref<void(mlir::Type, int64_t)> callback);
-
-/// Walk the unconverted `type` as forEachMember does, and give each leaf as
-/// its LLVM type. The members of a union are all visited, at the offset of
-/// the union. The padding that the conversion of a KGEN struct adds is not a
-/// member, so it is not visited.
 void forEachMember(mlir::Type type, int64_t offset,
                    const POPToLLVMTypeConverter &typeConverter,
                    llvm::function_ref<void(mlir::Type, int64_t)> callback);
@@ -340,10 +349,9 @@ mlir::IntegerType getIntegerTypeForSize(int64_t size, mlir::MLIRContext *ctx);
 /// Classify a 1-8 byte struct as an integer type for register passing.
 CoercionInfo classifySmallIntegerStruct(int64_t size, mlir::MLIRContext *ctx);
 
-/// Classify the unconverted non-aggregate `type` on a target whose C ABI
-/// requires the producer to extend narrow integers. The result is an identity
-/// coercion, with `ext` set for an integer that needs extension: SExt for a
-/// signed KGEN dtype, otherwise ZExt.
+/// Classify the unconverted non-aggregate `type` as an identity coercion. For
+/// an integer narrower than C `int`, `ext` is set: SExt for a signed KGEN
+/// dtype, otherwise ZExt. The result is the same on all targets.
 CoercionInfo
 classifyExtendedScalar(mlir::Type type,
                        const POPToLLVMTypeConverter &typeConverter);

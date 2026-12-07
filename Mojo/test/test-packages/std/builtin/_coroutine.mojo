@@ -14,6 +14,7 @@
 comptime AnyCoroutine = __mlir_type.`!co.routine`
 
 
+@__transparent_wrapper
 struct Coroutine[T: AnyType, origins: __mlir_type.`!lit.origin.set`](
     Deinitable where False, RegisterPassable
 ):
@@ -28,6 +29,7 @@ struct Coroutine[T: AnyType, origins: __mlir_type.`!lit.origin.set`](
             pass
 
 
+@__transparent_wrapper
 struct RaisingCoroutine[T: AnyType, origins: __mlir_type.`!lit.origin.set`](
     Deinitable where False, RegisterPassable
 ):

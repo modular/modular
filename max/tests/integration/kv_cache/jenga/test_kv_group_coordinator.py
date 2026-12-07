@@ -438,6 +438,10 @@ def test_sliding_claim_refuses_a_window_it_did_not_validate() -> None:
 
 def test_claiming_revives_parked_blocks() -> None:
     pool = make_pool()
+    # Holds the rest of the pinned huge block, so the commits land in one
+    # that parks.
+    for _ in range(RATIOS[VALUES] - 1):
+        pool.alloc_block(VALUES)
     keys = block_keys(3)
     commit(pool, [VALUES], keys)
     parked = pool.num_free_huge_blocks

@@ -20,7 +20,7 @@ isn't a multiple of the width.
 
 from algorithm import rowwise
 from algorithm.rowwise import pick_simd_width
-from builtin_kernels.monoids import ReduceSum
+from builtin_kernels.monoids import ReduceSum, Welford
 from builtin_primitives.primitives import _rowwise
 from layout import Coord, CoordLike, Idx
 from max.gpu.host import DeviceContext, get_gpu_target
@@ -48,8 +48,8 @@ def widest_load[
         var widest_dev = ctx.enqueue_create_buffer[DType.int32](1)
         sums_dev.enqueue_fill(0)
         widest_dev.enqueue_fill(0)
-        var sums = sums_dev.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
-        var widest = widest_dev.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+        var sums = sums_dev.unsafe_ptr()
+        var widest = widest_dev.unsafe_ptr()
 
         def body[
             params: rowwise.ContextParams
@@ -114,6 +114,75 @@ def widest_load[
         return Int(widest_host[0])
 
 
+def widest_load_of_welford_fold(cols: Int) raises -> Int:
+    """Folds `ROWS` bf16 rows of `cols` ones with `Welford` on the GPU; returns
+    the widest load the body made, after checking every row's mean."""
+    with DeviceContext() as ctx:
+        var means_dev = ctx.enqueue_create_buffer[DType.float32](ROWS)
+        var widest_dev = ctx.enqueue_create_buffer[DType.int32](1)
+        means_dev.enqueue_fill(0)
+        widest_dev.enqueue_fill(0)
+        var means = means_dev.unsafe_ptr()
+        var widest = widest_dev.unsafe_ptr()
+
+        def body[
+            params: rowwise.ContextParams
+        ](row_coords: Coord, mut ctx: rowwise.Context[params]) {
+            var cols, var means, var widest
+        }:
+            comptime rank = row_coords.rank
+
+            @inline(.always)
+            def load[
+                width: Int, alignment: Int
+            ](idx: DynamicCoord[DType.int, rank]) {var widest} -> SIMD[
+                DType.bfloat16, width
+            ]:
+                _ = Atomic[Int32].max(widest, Int32(width))
+                return SIMD[DType.bfloat16, width](1)
+
+            var row = rowwise.Row[
+                params, DType.float32, DType.bfloat16, 1, rank, keep_tile=False
+            ](row_coords, cols, ctx, load)
+
+            @inline(.always)
+            def val[
+                width: Int
+            ](
+                tile: SIMD[DType.bfloat16, width],
+                idx: DynamicCoord[DType.int, rank],
+            ) {} -> SIMD[DType.float32, width]:
+                return tile.cast[DType.float32]()
+
+            var mean = row.reduce[Welford[DType.float32, params.simd_width]](
+                val, load
+            ).mean
+
+            @inline(.always)
+            def write(oc: DynamicCoord[DType.int, rank]) {var mean, var means}:
+                means[Int(oc[0])] = mean.slice[params.emit_tile_width]()[0]
+
+            row.emit(write)
+
+        _rowwise[
+            Welford[DType.float32, 1],
+            DType.bfloat16,
+            DType.float32,
+            axis=1,
+            num_phases=1,
+            computationally_expensive=False,
+            dtype_size=0,
+        ](body, Coord(Scalar[DType.int](ROWS), Scalar[DType.int](cols)), ctx)
+        var means_host = ctx.enqueue_create_host_buffer[DType.float32](ROWS)
+        var widest_host = ctx.enqueue_create_host_buffer[DType.int32](1)
+        ctx.enqueue_copy(means_host, means_dev)
+        ctx.enqueue_copy(widest_host, widest_dev)
+        ctx.synchronize()
+        for r in range(ROWS):
+            assert_equal(means_host[r], 1)
+        return Int(widest_host[0])
+
+
 def dynamic(limit: Int) -> Scalar[DType.int]:
     return Scalar[DType.int](limit)
 
@@ -140,6 +209,27 @@ def test_limit_with_a_ragged_row() raises:
     var unlimited = widest_load(1001, Idx[0])
     assert_equal(widest_load(1001, Idx[4]), min(4, unlimited))
     assert_equal(widest_load(1001, dynamic(4)), min(4, unlimited))
+
+
+def test_monoid_budget() raises:
+    # Welford's 12-byte state at the default 64-byte budget would halve a bf16
+    # row's width; its own budget keeps the natural width.
+    comptime own = pick_simd_width[
+        Welford[DType.float32, 1],
+        get_gpu_target(),
+        Welford[DType.float32, 1]._simd_budget_hint,
+        DType.bfloat16,
+        DType.float32,
+    ]()
+    comptime default = pick_simd_width[
+        Welford[DType.float32, 1],
+        get_gpu_target(),
+        64,
+        DType.bfloat16,
+        DType.float32,
+    ]()
+    assert_equal(widest_load_of_welford_fold(4096), own)
+    assert_equal(own, 2 * default)
 
 
 def main() raises:

@@ -205,7 +205,7 @@ def f32_frag_to_smem[
         MutAnyOrigin,
         # Shared memory is raw-pointer addressed so pin DefaultEngine.
         Engine=DefaultEngine[element_width=1],
-        address_space=.SHARED,
+        address_space=.shared,
     ],
 ):
     """Writes an FP32 TCGEN05 accumulator fragment to a swizzled shared-memory tile.
@@ -270,7 +270,7 @@ def stsm_helper[
         MutAnyOrigin,
         # Shared memory is raw-pointer addressed so pin DefaultEngine.
         Engine=DefaultEngine[element_width=1],
-        address_space=.SHARED,
+        address_space=.shared,
     ],
     warp_offset: UInt32 = 0,
 ):
@@ -358,7 +358,7 @@ def stsm_helper[
             comptime for _j in range(cast_width):
                 v[k * cast_width + _j] = casted[_j]
         st_matrix[simd_width=stmtx_simd_width, transpose=transpose_c](
-            dst.ptr.unsafe_offset(offset),
+            dst.unsafe_ptr().unsafe_offset(offset),
             bitcast[.float32, stmtx_simd_width](v),
         )
 

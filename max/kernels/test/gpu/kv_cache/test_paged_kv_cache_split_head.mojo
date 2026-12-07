@@ -180,12 +180,12 @@ def _tma_tile_kernel[
     writes the shared-memory bytes out as they landed."""
     var smem = external_memory[
         Scalar[cache_t.dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=1024,
         name="split_head_tma_smem",
     ]()
     var mbar = unsafe_stack_allocation[
-        1, SharedMemBarrier, alignment=8, address_space=.SHARED
+        1, SharedMemBarrier, alignment=8, address_space=.shared
     ]()
     var e = elect()
     if thread_idx.x == 0:
@@ -265,8 +265,8 @@ def test_split_cache[num_heads: Int](ctx: DeviceContext) raises:
         split_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime PaddedCollection = PagedKVCacheCollection[
@@ -274,8 +274,8 @@ def test_split_cache[num_heads: Int](ctx: DeviceContext) raises:
         padded_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 

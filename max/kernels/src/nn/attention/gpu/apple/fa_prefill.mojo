@@ -316,15 +316,15 @@ def fa_prefill_apple_core[
     output: TileTensor[
         output_type, output_layout, MutAnyOrigin, Engine=output_engine
     ],
-    q: TileTensor[q_type, q_layout, ImmutAnyOrigin, Engine=q_engine],
+    q: TileTensor[q_type, q_layout, ImmAnyOrigin, Engine=q_engine],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
     valid_length: TileTensor[
-        .uint32, valid_length_layout, ImmutAnyOrigin, Engine=valid_length_engine
+        .uint32, valid_length_layout, ImmAnyOrigin, Engine=valid_length_engine
     ],
     sink_weights: OptionalReg[
-        TileTensor[q_type, sink_layout, ImmutAnyOrigin, Engine=sink_engine]
+        TileTensor[q_type, sink_layout, ImmAnyOrigin, Engine=sink_engine]
     ],
     scale: Float32,
     batch_size: Int32,
@@ -498,7 +498,7 @@ def fa_prefill_apple_core[
     # Offsetting through the engine keeps `q`'s engine on the view; the `ptr=`
     # constructor would pin this tile to `DefaultEngine`.
     var q_tile = q.OffsetViewType[
-        TypeList.of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
+        TypeList.Of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
     ](
         q._offset_storage(
             Scalar[q.linear_idx_type](q_offset + q_load_row0 * q_row_stride)
@@ -843,7 +843,7 @@ def fa_prefill_apple_core[
         Coord(Idx[SQ], Idx[Depth]), Coord(q_row_stride, Idx[1])
     )
     var out_tile = output.OffsetViewType[
-        TypeList.of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
+        TypeList.Of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
     ](
         output._offset_storage(
             Scalar[output.linear_idx_type](out_offset + q_row0 * q_row_stride)
@@ -889,12 +889,12 @@ def fa_prefill_apple[
     _is_cache_length_accurate: Bool = False,
     num_simdgroups: Int = 4,
 ](
-    q: TileTensor[mut=False, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-    valid_length: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+    valid_length: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     scale: Float32,
     batch_size: Int,
     max_prompt_len: Int,
@@ -990,6 +990,7 @@ def fa_prefill_apple[
         comptime D = di * MMA_DIM
         if depth == D:
 
+            @__allow_legacy_any_origin_fields
             def _enqueue[sg: Int]() raises {var}:
                 comptime core_kernel = fa_prefill_apple_core[
                     q_type,

@@ -20,8 +20,6 @@ from max.gpu.host.compile import _compile_code
 from max.gpu.host.info import MI355X
 from max.gpu.intrinsics import AMDBufferResource
 from max.gpu.memory import CacheOperation
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal, assert_true
 
 comptime size = 257
@@ -44,7 +42,9 @@ def kernel[
 def kernel_lds[
     dtype: DType, width: Int, a_origin: MutOrigin
 ](a: MutPointer[Scalar[dtype], a_origin]):
-    var a_shared = unsafe_stack_allocation[size, dtype, address_space=.SHARED]()
+    @__address_space(.shared)
+    var a_shared_storage = Array[Scalar[dtype], size](uninitialized=True)
+    var a_shared = a_shared_storage.unsafe_ptr()
 
     var aligned_size = align_down(size, width)
     var buffer = AMDBufferResource(a, size_clip)
@@ -176,11 +176,11 @@ def test_cache_policy_assembly_volatile() raises:
 
 
 def test_buffer[dtype: DType, width: Int](ctx: DeviceContext) raises:
-    var a_host_buf = unsafe_alloc[Scalar[dtype]](size)
+    var a_host_buf = List(
+        length=size,
+        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i + 1),
+    )
     var a_device_buf = ctx.enqueue_create_buffer[dtype](size)
-
-    for i in range(size):
-        a_host_buf[i] = Scalar[dtype](i + 1)
 
     ctx.enqueue_copy(a_device_buf, a_host_buf)
 
@@ -194,15 +194,13 @@ def test_buffer[dtype: DType, width: Int](ctx: DeviceContext) raises:
     for i in range(size_clip, size):
         assert_equal(a_host_buf[i], Scalar[dtype](i + 1))
 
-    a_host_buf.unsafe_free()
-
 
 def test_buffer_lds[dtype: DType, width: Int](ctx: DeviceContext) raises:
-    var a_host_buf = unsafe_alloc[Scalar[dtype]](size)
+    var a_host_buf = List(
+        length=size,
+        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i + 1),
+    )
     var a_device_buf = ctx.enqueue_create_buffer[dtype](size)
-
-    for i in range(size):
-        a_host_buf[i] = Scalar[dtype](i + 1)
 
     ctx.enqueue_copy(a_device_buf, a_host_buf)
 

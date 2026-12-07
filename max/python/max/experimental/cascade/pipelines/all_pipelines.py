@@ -29,6 +29,9 @@ the registry.
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
+import logging
 from collections.abc import Awaitable, Callable
 
 from max.experimental.cascade.interfaces.pipeline import GenAIPipeline
@@ -42,10 +45,14 @@ from max.experimental.cascade.pipelines.dummy_textgen import (
     build_dummy_textgen_pipeline,
 )
 from max.experimental.cascade.pipelines.echo_textgen import EchoTextGenPipeline
+from max.experimental.cascade.workers.model_worker import ModelWorker
+from max.experimental.cascade.workers.tokenizer_worker import TokenizerWorker
 from max.pipelines.architectures import register_all_models
 from max.pipelines.lib import PIPELINE_REGISTRY, PipelineArgs
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.registry import SupportedArchitecture
+
+logger = logging.getLogger(__name__)
 
 # Dummy pipelines are in-process test fixtures selected by an exact model-path
 # sentinel; they have no Hugging Face config and never hit the registry.
@@ -59,6 +66,10 @@ _DUMMY_BUILDERS: dict[str, Callable[[], Awaitable[GenAIPipeline]]] = {
 # model. Like the dummy sentinels, selection lives entirely in the model path,
 # so no separate flag threads through the serve CLI and dispatcher.
 _ECHO_PREFIX = "echo:"
+
+# The Mach workers ship only in builds that carry the Mach engine; the
+# open-source build leaves the package out, so it is imported by name.
+_MACH_PACKAGE = "max.experimental.cascade.mach"
 
 
 def count_unique_device_specs(args: PipelineArgs) -> int:
@@ -87,6 +98,70 @@ def count_unique_device_specs(args: PipelineArgs) -> int:
         if gpu_specs:
             unique.add(gpu_specs)
     return max(1, len(unique))
+
+
+def mach_unavailable_reason() -> str | None:
+    """Returns why this build cannot serve on Mach, or ``None`` if it can.
+
+    Returns:
+        ``None`` when the build carries the Mach workers and a runtime that
+        registers them, otherwise a short reason for a log line or an error.
+
+    Raises:
+        RuntimeError: If the build carries the Mach runtime but it fails to
+            load.
+    """
+    availability_module = f"{_MACH_PACKAGE}.availability"
+    try:
+        spec = importlib.util.find_spec(availability_module)
+    except ModuleNotFoundError:
+        spec = None
+    if spec is None:
+        return "Mach is not part of this build"
+    reason = importlib.import_module(
+        availability_module
+    ).mach_unavailable_reason()
+    assert reason is None or isinstance(reason, str)
+    return reason
+
+
+def _mach_workers(
+    arch: SupportedArchitecture,
+) -> tuple[type[TokenizerWorker], type[ModelWorker]] | None:
+    """Picks the Mach workers for *arch*, or ``None`` to keep the MAX workers.
+
+    Args:
+        arch: The architecture being served.
+
+    Returns:
+        The tokenizer and model worker classes that serve on Mach, or ``None``
+        when Mach is unavailable and *arch* can run on the MAX model worker.
+
+    Raises:
+        ValueError: If *arch* runs only on Mach and Mach is unavailable.
+        RuntimeError: If the build carries the Mach runtime but it fails to
+            load.
+    """
+    reason = mach_unavailable_reason()
+    if reason is not None:
+        if arch.mach_only:
+            raise ValueError(
+                f"{arch.name} runs only on Mach, and Mach is unavailable: "
+                f"{reason}"
+            )
+        logger.info("Serving %s on the MAX model worker: %s", arch.name, reason)
+        return None
+    tokenizer = importlib.import_module(
+        f"{_MACH_PACKAGE}.fast_tokenizer_worker"
+    ).FastTokenizer
+    model = importlib.import_module(
+        f"{_MACH_PACKAGE}.mach_model_worker"
+    ).MachModelWorker
+    assert isinstance(tokenizer, type) and issubclass(
+        tokenizer, TokenizerWorker
+    )
+    assert isinstance(model, type) and issubclass(model, ModelWorker)
+    return tokenizer, model
 
 
 def _resolve_architecture(config: PipelineConfig) -> SupportedArchitecture:
@@ -146,14 +221,20 @@ async def build_pipeline(args: PipelineArgs) -> GenAIPipeline:
         args: The flat pipeline arguments, typically constructed by cyclopts
             from the serve CLI flags. ``args.tokenizer_impl`` names the
             ``TokenizerWorker`` subclass the text-gen pipelines use, as
-            ``"module.path:ClassName"``; ``None`` (the default) uses the
-            HuggingFace tokenizer. ``args.model_worker_impl`` likewise names
-            the ``ModelWorker`` subclass the common text-generation pipeline
-            uses; ``None`` uses the MAX Serve model worker.
+            ``"module.path:ClassName"``. ``args.model_worker_impl`` likewise
+            names the ``ModelWorker`` subclass the common text-generation
+            pipeline uses. When both are ``None`` (the default), the common
+            text-generation pipeline serves on Mach if the build can (see
+            :func:`mach_unavailable_reason`), and otherwise on the
+            HuggingFace tokenizer and the MAX Serve model worker. A Mach-only
+            architecture takes the Mach model worker unless
+            ``model_worker_impl`` is set, even when only ``tokenizer_impl``
+            is.
 
     Raises:
-        ValueError: If no model is specified, or if ``tokenizer_impl`` or
-            ``model_worker_impl`` is set for a pipeline that cannot use it.
+        ValueError: If no model is specified, if ``tokenizer_impl`` or
+            ``model_worker_impl`` is set for a pipeline that cannot use it, or
+            if the architecture runs only on Mach and Mach is unavailable.
         NotImplementedError: If the architecture declares no cascade pipeline.
     """
     model_path = args.model_path
@@ -187,9 +268,21 @@ async def build_pipeline(args: PipelineArgs) -> GenAIPipeline:
         )
 
     if factory is CommonTextGenPipeline:
-        return CommonTextGenPipeline(
-            config, args.tokenizer_impl, args.model_worker_impl
+        tokenizer_impl: str | type[TokenizerWorker] | None = args.tokenizer_impl
+        model_worker_impl: str | type[ModelWorker] | None = (
+            args.model_worker_impl
         )
+        # An explicit --model-worker-impl wins. Otherwise a Mach-only
+        # architecture always takes the Mach model worker, even when only
+        # the tokenizer is overridden.
+        if model_worker_impl is None and (
+            tokenizer_impl is None or arch.mach_only
+        ):
+            if mach := _mach_workers(arch):
+                mach_tokenizer, model_worker_impl = mach
+                if tokenizer_impl is None:
+                    tokenizer_impl = mach_tokenizer
+        return CommonTextGenPipeline(config, tokenizer_impl, model_worker_impl)
     for flag, value in (
         ("--tokenizer-impl", args.tokenizer_impl),
         ("--model-worker-impl", args.model_worker_impl),

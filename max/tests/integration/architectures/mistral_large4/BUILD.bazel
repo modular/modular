@@ -185,7 +185,6 @@ modular_py_test(
     name = "test_parallelism_dense_ffn",
     srcs = ["test_parallelism_dense_ffn.py"],
     deps = [
-        "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
     ],
 )
@@ -305,6 +304,7 @@ modular_py_test(
     }),
     deps = [
         "//max/python/max:tensor",
+        "//max/python/max:tree",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
@@ -420,13 +420,15 @@ modular_py_test(
     ],
     deps = [
         "//max/python/max:tensor",
+        "//max/python/max:tree",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
         "//max/python/max/pipelines/architectures/dspark_mistral_large4_modulev3",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         "//max/python/max/pipelines/context",
@@ -516,8 +518,8 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/nn/legacy",
-        "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
@@ -553,13 +555,21 @@ modular_py_test(
     }),
     deps = [
         "//max/python/max:tensor",
+        "//max/python/max:tree",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn",
+        "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         "//max/python/max/pipelines/lib",
     ],
+)
+
+# The Python files, which test_no_legacy_ep_imports scans.
+filegroup(
+    name = "py_srcs",
+    srcs = glob(["**/*.py"]),
 )

@@ -117,6 +117,7 @@ def bench_decode[
     var scalar_args_tt = mla_args.gpu_tile_tensor()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_func(
         mut b: Bencher,
     ) {var cb_q, var cb_k, var cb_o, var scalar_args_tt, imm,}:
@@ -450,8 +451,8 @@ def bench_prefill_sparse[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime blocks_layout_type = Collection.blocks_tt_layout
@@ -500,6 +501,7 @@ def bench_prefill_sparse[
     )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_func(
         mut b: Bencher,
     ) {
@@ -531,7 +533,7 @@ def bench_prefill_sparse[
                 kv_cache,
                 indices_tt,
                 topk_lengths_tt,
-                Optional[ImmPointer[Float32, ImmutAnyOrigin]](None),
+                Optional[ImmPointer[Float32, ImmAnyOrigin]](None),
                 scale,
                 Int32(topk),
                 ctx,

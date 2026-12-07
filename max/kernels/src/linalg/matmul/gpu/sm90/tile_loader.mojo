@@ -64,7 +64,7 @@ trait TileLoader(TrivialRegisterPassable):
         self,
         dst: TileTensor[
             mut=True,
-            address_space=.SHARED,
+            address_space=.shared,
             # Shared memory is raw-pointer addressed so pin DefaultEngine.
             Engine=DefaultEngine[element_width=1],
             ...,
@@ -242,7 +242,7 @@ struct TileLoaderTMA[
         self,
         dst: TileTensor[
             mut=True,
-            address_space=.SHARED,
+            address_space=.shared,
             # Shared memory is raw-pointer addressed so pin DefaultEngine.
             Engine=DefaultEngine[element_width=1],
             ...,
@@ -273,7 +273,7 @@ struct TileLoaderTMA[
             Self._dtype,
             LayoutType=type_of(dst).LayoutType,
             origin=MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=type_of(dst).linear_idx_type,
         ](
             dst._storage.as_unsafe_any_origin().unsafe_bitcast[
@@ -289,7 +289,7 @@ struct TileLoaderTMA[
         )  # (m/n, k) -> (k, m/n)
 
         comptime tma_load_size = _idx_product[Self.desc_shape]()
-        comptime tma_rows = Self.desc_shape.element_types[0].static_value
+        comptime tma_rows = Self.desc_shape.Ts[0].static_value
 
         comptime if Self.cluster_size > 1:
             # Multi-block cluster: Use multicast to share data across blocks
@@ -357,8 +357,8 @@ struct TileLoaderCPAsync[
         mut=False,
         Self.dtype,
         LayoutType=Self.src_layout,
-        origin=ImmutAnyOrigin,
-        address_space=.GENERIC,
+        origin=ImmAnyOrigin,
+        address_space=.generic,
         Engine=Self.src_engine,
     ]
 
@@ -369,8 +369,8 @@ struct TileLoaderCPAsync[
             mut=False,
             Self.dtype,
             LayoutType=Self.src_layout,
-            origin=ImmutAnyOrigin,
-            address_space=.GENERIC,
+            origin=ImmAnyOrigin,
+            address_space=.generic,
             Engine=Self.src_engine,
         ],
     ):
@@ -385,7 +385,7 @@ struct TileLoaderCPAsync[
         self,
         dst: TileTensor[
             mut=True,
-            address_space=.SHARED,
+            address_space=.shared,
             # Shared memory is raw-pointer addressed so pin DefaultEngine.
             Engine=DefaultEngine[element_width=1],
             ...,
@@ -430,7 +430,7 @@ struct TileLoaderCPAsync[
             Self._dtype,
             LayoutType=type_of(dst).LayoutType,
             origin=MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=type_of(dst).linear_idx_type,
         ](
             dst._storage.as_unsafe_any_origin().unsafe_bitcast[
@@ -462,8 +462,8 @@ def async_copy_with_bound_check[
         mut=False,
         dtype,
         LayoutType=src_layout,
-        origin=ImmutAnyOrigin,
-        address_space=.GENERIC,
+        origin=ImmAnyOrigin,
+        address_space=.generic,
         Engine=DefaultEngine[element_width=src_element_width],
         ...,
     ],
@@ -472,7 +472,7 @@ def async_copy_with_bound_check[
         dtype,
         LayoutType=dst_layout,
         origin=MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
         Engine=DefaultEngine[element_width=dst_element_width],
         ...,
     ],
@@ -572,7 +572,7 @@ def async_copy_with_bound_check[
         # Calculate source pointer based on 2D coordinates
         var src_ptr = (
             src._storage.unsafe_bitcast[Scalar[dtype]]()
-            .unsafe_address_space_cast[.GLOBAL]()
+            .unsafe_address_space_cast[.global]()
             .unsafe_offset(dst_coord1)
             .unsafe_offset(dst_coord0 * Int32(src_stride0))
         )

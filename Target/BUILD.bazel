@@ -9,16 +9,19 @@ package(default_visibility = ["//MLRT:__subpackages__"])
 modular_cc_library(
     name = "DriverPlugin",
     srcs = [
+        "lib/DriverPlugin/DriverCreate.cpp",
         "lib/DriverPlugin/DriverPlugin.cpp",
         "lib/DriverPlugin/setup_driver_functions.inc",
     ],
     hdrs = [
+        "include/Target/DriverCreate.h",
         "include/Target/DriverPlugin.h",
     ],
     includes = ["include"],
     visibility = ["//visibility:public"],
     deps = [
         "//MLRT:Driver/DeviceContextHeaders",
+        "//MLRT:Driver/DriverPluginSpec",
         "//SDK:HAL",
         "//Support:Base",
         "//Support:SymbolExport",
@@ -52,6 +55,20 @@ modular_cc_binary(
     ],
 )
 
+# Header only, with no gtest of its own: its users link either LLVM's gtest or
+# `@googletest`, and two copies in one binary break gtest's registries. That
+# is also why clang-tidy cannot compile the header by itself.
+modular_cc_library(
+    name = "HALSymbolGroup",
+    testonly = True,
+    hdrs = ["test/HALSymbolGroup.h"],
+    tags = ["no-clang-tidy-headers"],
+    visibility = [
+        "//MLRT:__subpackages__",
+        "//plugins:__subpackages__",
+    ],
+)
+
 modular_cc_library(
     name = "DriverPluginTests",
     testonly = True,
@@ -63,10 +80,119 @@ modular_cc_library(
         "//plugins:__subpackages__",
     ],
     deps = [
+        ":HALSymbolGroup",
+        "//MLRT:Driver/DriverPluginSpec",
         "//SDK:HAL",
+        "@llvm-project//llvm:Support",
         "@llvm-project//third-party/unittest:gtest",
     ],
     alwayslink = True,
+)
+
+modular_cc_test(
+    name = "FixtureTest",
+    size = "small",
+    srcs = [
+        "test/Fixture.h",
+        "test/FixtureTest.cpp",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":HALSymbolGroup",
+        "//MLRT:Driver/DriverPluginSpec",
+        "//SDK:HAL",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# Several test targets load each kernel, and a source file may belong to only
+# one rule (`bazel/internal/find_duplicate_srcs.py`), so they share a filegroup.
+filegroup(
+    name = "vec_add_ptx",
+    testonly = True,
+    srcs = ["test/kernels/vec_add.ptx"],
+)
+
+filegroup(
+    name = "vec_add_metal",
+    testonly = True,
+    srcs = ["test/kernels/vec_add.metal"],
+)
+
+# The code bundle each plugin's conformance run loads, read by `TestKernel` in
+# test/Fixture.h.
+_CUDA_TEST_KERNEL_ENV = {
+    "MODULAR_DRIVER_TEST_KERNEL": "$(rootpath :vec_add_ptx)",
+    "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE": "ptx",
+    "MODULAR_DRIVER_TEST_KERNEL_FUNCTION": "vec_add",
+}
+
+_HIP_TEST_KERNEL_ENV = {
+    "MODULAR_DRIVER_TEST_KERNEL": "$(rootpath :vec_add_hsaco)",
+    "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE": "hsaco",
+    "MODULAR_DRIVER_TEST_KERNEL_FUNCTION": "vec_add",
+}
+
+_METAL_TEST_KERNEL_ENV = {
+    "MODULAR_DRIVER_TEST_KERNEL": "$(rootpath :vec_add_metal)",
+    "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE": "msl",
+    "MODULAR_DRIVER_TEST_KERNEL_FUNCTION": "vec_add_msl",
+}
+
+# HIP's test kernel as one offload bundle holding a code object for each AMD
+# GPU the tests run on, keyed by the subarch LLVM spells in the triple. It is
+# built with the in-tree LLVM, so the build needs no ROCm toolchain. On an AMD
+# GPU outside this list, every code-loading case fails.
+# TODO(DRIV-792): to test a new AMD GPU, add its `gfx` name and LLVM subarch
+# here. Remove the list when the test builds its kernel for the device it runs
+# on.
+_HSACO_ARCHS = {
+    "gfx90a": "9.0a",
+    "gfx942": "9.42",
+    "gfx950": "9.50",
+}
+
+_HSACO_CODE_OBJECTS = [
+    ("$(location @llvm-project//llvm:llc) -mtriple=amdgpu{sub}-amd-amdhsa " +
+     "-filetype=obj $< -o $$T/{arch}.o && " +
+     "$(location @llvm-project//lld:ld.lld) -shared $$T/{arch}.o " +
+     "-o $$T/{arch}.co").format(
+        arch = arch,
+        sub = sub,
+    )
+    for arch, sub in _HSACO_ARCHS.items()
+]
+
+# The bundler shells out to `llvm-objcopy`.
+_HSACO_BUNDLE = (
+    "PATH=$$(dirname $(location @llvm-project//llvm:llvm-objcopy)):$$PATH " +
+    "$(location @llvm-project//clang:clang-offload-bundler) -type=o " +
+    "-targets=host-x86_64-unknown-linux-gnu," +
+    ",".join(["hipv4-amdgcn-amd-amdhsa--" + arch for arch in _HSACO_ARCHS]) +
+    " -input=/dev/null " +
+    " ".join(["-input=$$T/" + arch + ".co" for arch in _HSACO_ARCHS]) +
+    " -output=$@"
+)
+
+genrule(
+    name = "vec_add_hsaco",
+    testonly = True,
+    srcs = ["test/kernels/vec_add.amdgcn.ll"],
+    outs = ["vec_add.hsaco"],
+    # The per-arch objects go next to the output rather than in a host temp
+    # directory, so the action writes only inside its own output tree.
+    cmd = " && ".join(
+        [
+            "T=$(@D)/vec_add_hsaco.objs",
+            "mkdir -p $$T",
+        ] + _HSACO_CODE_OBJECTS + [_HSACO_BUNDLE],
+    ),
+    tools = [
+        "@llvm-project//clang:clang-offload-bundler",
+        "@llvm-project//lld:ld.lld",
+        "@llvm-project//llvm:llc",
+        "@llvm-project//llvm:llvm-objcopy",
+    ],
 )
 
 modular_cc_test(
@@ -77,8 +203,11 @@ modular_cc_test(
         "test/CUDAPluginTest.cpp",
         "test/Fixture.h",
     ],
-    data = [":CUDAPlugin.so"],
-    env = {
+    data = [
+        ":CUDAPlugin.so",
+        ":vec_add_ptx",
+    ],
+    env = _CUDA_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :CUDAPlugin.so)",
     },
     gpu_constraints = ["//:nvidia_gpu"],
@@ -97,10 +226,13 @@ modular_cc_test(
 # single-GPU CUDAPluginTest with a multi-GPU requirement.
 modular_cc_test(
     name = "CUDAPeerCopyTest",
-    size = "small",
+    size = "large",
     srcs = ["test/Fixture.h"],
-    data = [":CUDAPlugin.so"],
-    env = {
+    data = [
+        ":CUDAPlugin.so",
+        ":vec_add_ptx",
+    ],
+    env = _CUDA_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :CUDAPlugin.so)",
         # Otherwise each context-level case sets up a context on every GPU on
         # the node, which is much slower. Two GPUs cover the peer-copy cases.
@@ -116,6 +248,35 @@ modular_cc_test(
     deps = [
         ":DriverPluginTests",
         "@tl_expected",
+    ],
+)
+
+# Needs two GPUs so that hiding one with `CUDA_VISIBLE_DEVICES` changes the
+# count. A separate binary, without `:DriverPluginTests`, so no other test
+# initializes CUDA before the variable is narrowed.
+modular_cc_test(
+    name = "CUDAVisibleDevicesTest",
+    size = "small",
+    srcs = [
+        "test/CUDAVisibleDevicesTest.cpp",
+        "test/Fixture.h",
+    ],
+    copts = ["-Wno-global-constructors"],
+    data = [":CUDAPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "$(location :CUDAPlugin.so)",
+    },
+    gpu_constraints = [
+        "//:nvidia_gpu",
+        "//:has_multi_gpu",
+    ],
+    tags = ["gpu"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":HALSymbolGroup",
+        "//MLRT:Driver/DriverPluginSpec",
+        "//SDK:HAL",
+        "@llvm-project//llvm:Support",
     ],
 )
 
@@ -151,8 +312,11 @@ modular_cc_test(
         "test/Fixture.h",
         "test/HIPPluginTest.cpp",
     ],
-    data = [":HIPPlugin.so"],
-    env = {
+    data = [
+        ":HIPPlugin.so",
+        ":vec_add_hsaco",
+    ],
+    env = _HIP_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :HIPPlugin.so)",
     },
     gpu_constraints = ["//:amd_gpu"],
@@ -174,8 +338,11 @@ modular_cc_test(
     name = "HIPPeerCopyTest",
     size = "small",
     srcs = ["test/Fixture.h"],
-    data = [":HIPPlugin.so"],
-    env = {
+    data = [
+        ":HIPPlugin.so",
+        ":vec_add_hsaco",
+    ],
+    env = _HIP_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :HIPPlugin.so)",
     },
     gpu_constraints = [
@@ -227,9 +394,44 @@ modular_cc_test(
         "test/Fixture.h",
         "test/MetalPluginTest.cpp",
     ],
-    data = [":MetalPlugin.so"],
-    env = {
+    data = [
+        ":MetalPlugin.so",
+        ":vec_add_metal",
+    ],
+    env = _METAL_TEST_KERNEL_ENV | {
         "MODULAR_DRIVER_PLUGINS": "$(location :MetalPlugin.so)",
+    },
+    gpu_constraints = ["//:apple_gpu"],
+    tags = ["gpu"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":DriverPluginTests",
+        ":Support",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+        "@metal-cpp//:metal-cpp",
+        "@tl_expected",
+    ],
+)
+
+# The same tests launched with `MTL_CAPTURE_ENABLED=1`, which Metal reads only
+# at process start, so the trace capture tests run instead of skipping.
+modular_cc_test(
+    name = "MetalPluginTest_capture_enabled",
+    size = "small",
+    srcs = [
+        "lib/Metal/Common.h",
+        "lib/Metal/MetalCpp.h",
+        "test/Fixture.h",
+        "test/MetalPluginTest.cpp",
+    ],
+    data = [
+        ":MetalPlugin.so",
+        ":vec_add_metal",
+    ],
+    env = _METAL_TEST_KERNEL_ENV | {
+        "MODULAR_DRIVER_PLUGINS": "$(location :MetalPlugin.so)",
+        "MTL_CAPTURE_ENABLED": "1",
     },
     gpu_constraints = ["//:apple_gpu"],
     tags = ["gpu"],
@@ -269,27 +471,47 @@ modular_cc_binary(
     ],
 )
 
-modular_cc_test(
-    name = "CPUPluginTest",
-    size = "small",
-    srcs = [
-        "lib/CPU/Common.h",
-        "test/CPUPluginTest.cpp",
-        "test/Fixture.h",
-    ],
-    data = [":CPUPlugin.so"],
-    env = {
-        "MODULAR_DRIVER_PLUGINS": "$(location :CPUPlugin.so)",
-    },
-    visibility = ["//visibility:private"],
-    deps = [
-        ":DriverPluginTests",
-        ":Support",
-        "@dlpack",
-        "@llvm-project//llvm:Support",
-        "@tl_expected",
-    ],
-)
+_CPU_PLUGIN_TEST_ENV = {
+    "MODULAR_DRIVER_PLUGINS": "CPU@$(location :CPUPlugin.so)",
+}
+
+# `CPUPluginSharedContextsTest` runs the context-level cases
+# in the shared session, which no other host test reaches.
+[
+    modular_cc_test(
+        name = name,
+        size = "small",
+        srcs = [
+            "lib/CPU/Common.h",
+            "test/CPUPluginTest.cpp",
+            "test/Fixture.h",
+        ],
+        # TODO(DRIV-851): the CPU plugin cannot load code yet, because GraphRT
+        # links CPU kernels outside the driver. Run the code-loading cases when
+        # it loads `"object"` bundles.
+        args = ["--gtest_filter=-DriverPluginBundleTest.*"],
+        data = [":CPUPlugin.so"],
+        env = env,
+        visibility = ["//visibility:private"],
+        deps = [
+            ":DriverPluginTests",
+            ":Support",
+            "@dlpack",
+            "@llvm-project//llvm:Support",
+            "@tl_expected",
+        ],
+    )
+    for name, env in [
+        ("CPUPluginTest", _CPU_PLUGIN_TEST_ENV),
+        (
+            "CPUPluginSharedContextsTest",
+            dict(
+                _CPU_PLUGIN_TEST_ENV,
+                MODULAR_DRIVER_TEST_SHARE_CONTEXTS = "1",
+            ),
+        ),
+    ]
+]
 
 modular_cc_binary(
     name = "LegacyStubPlugin.so",
@@ -314,7 +536,26 @@ modular_cc_test(
         "LEGACY_STUB_PLUGIN": "$(rootpath :LegacyStubPlugin.so)",
     },
     visibility = ["//visibility:private"],
-    deps = [":DriverPlugin"],
+    deps = [
+        ":DriverPlugin",
+        "//MLRT:Driver/DriverPluginSpec",
+    ],
+)
+
+modular_cc_test(
+    name = "DriverCreateTest",
+    size = "small",
+    srcs = ["test/DriverCreateTest.cpp"],
+    data = [":LegacyStubPlugin.so"],
+    env = {
+        "LEGACY_STUB_PLUGIN": "$(rootpath :LegacyStubPlugin.so)",
+    },
+    visibility = ["//visibility:private"],
+    deps = [
+        ":DriverPlugin",
+        "//SDK:HAL",
+        "//Support:Base",
+    ],
 )
 
 modular_cc_library(

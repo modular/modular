@@ -167,7 +167,9 @@ def spatial_merge_kernel[
         )
 
         var input_tensor = TileTensor(
-            input.ptr.unsafe_offset(Int(offset_in * Int64(_hidden_size))),
+            input.unsafe_ptr().unsafe_offset(
+                Int(offset_in * Int64(_hidden_size))
+            ),
             input_tiled_layout,
         )
 
@@ -176,7 +178,7 @@ def spatial_merge_kernel[
         # we use 4D for semantic clarity - internally in memory it is handled correctly.
         var output_runtime_layout = row_major((T, H_out, W_out, C_out))
         var output_tensor = TileTensor(
-            output.ptr.unsafe_offset(Int(offset_out * Int64(C_out))),
+            output.unsafe_ptr().unsafe_offset(Int(offset_out * Int64(C_out))),
             output_runtime_layout,
         )
 
@@ -201,9 +203,9 @@ def spatial_merge_kernel[
 def spatial_merge[
     dtype: DType,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[dtype, address_space=.GENERIC, ...],
-    grid_thw: TileTensor[.int64, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[dtype, address_space=.generic, ...],
+    grid_thw: TileTensor[.int64, address_space=.generic, ...],
     hidden_size: Int,
     merge_size: Int,
     ctx: DeviceContext,

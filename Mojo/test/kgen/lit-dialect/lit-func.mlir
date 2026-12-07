@@ -217,6 +217,12 @@ lit.fn @different_param_name<["a"]param, |>() {
   hlcf.return
 }
 
+// CHECK-LABEL: lit.fn @refined_accesses<origin: origin<true>>(%arg: index)
+// CHECK-SAME: accesses[mut *(0,0): [muttoimm *(0,0)]]
+lit.fn @refined_accesses<origin: origin<true>>(%arg: index) accesses[mut origin: [muttoimm origin]] {
+  hlcf.return
+}
+
 // CHECK-LABEL: lit.fn @lifetime_set
 lit.fn @lifetime_set<set: origin.set>[mut lt]() {
   // CHECK-NEXT: f0: !lit.generator<:set:() -> ()> = <*?>

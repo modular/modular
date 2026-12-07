@@ -108,8 +108,8 @@ def run_case(q_len: Int, cache_len: Int, extra: Int, ctx: DeviceContext) raises:
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var collection = Collection(

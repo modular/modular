@@ -53,6 +53,12 @@ A tiled matrix multiplication that demonstrates block-level and warp-level
 synchronization, accompanying [GPU block and warp operations and
 synchronization](https://max.modular.com/gpu/block-and-warp/).
 
+## [GPU tensor cores](gpu-tensor-cores/)
+
+A weight-only int4 matrix multiplication that dequantizes 4-bit weights in
+registers and multiplies them on NVIDIA tensor cores, accompanying [Tensor cores
+and matrix engines](https://max.modular.com/gpu/tensor-cores/).
+
 ## [Music generation](music_generation/)
 
 Rendering a full-length song from a caption and lyrics with MiniMax-Music3,

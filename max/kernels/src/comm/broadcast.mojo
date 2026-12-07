@@ -43,7 +43,7 @@ from .allreduce import allreduce_tuning_table
 from std.utils import StaticTuple
 
 # On AMD Systems, loads from GLOBAL addressspace give better performance.
-comptime _target_address_space = AddressSpace.GLOBAL if is_amd_gpu() else AddressSpace.GENERIC
+comptime _target_address_space = AddressSpace.global if is_amd_gpu() else AddressSpace.generic
 
 
 @__llvm_metadata(
@@ -60,7 +60,7 @@ def broadcast_multimem_kernel[
     simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
 ](
     output: TileTensor[dtype, Layout, MutAnyOrigin, Engine=out_engine],
-    input: TileTensor[dtype, Layout, ImmutAnyOrigin, Engine=in_engine],
+    input: TileTensor[dtype, Layout, ImmAnyOrigin, Engine=in_engine],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     my_rank: Int32,
     root: Int32,
@@ -107,7 +107,9 @@ def broadcast_multimem_kernel[
             comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
             # Get multicast output pointer and input pointer
-            var out_ptr = output.ptr.unsafe_address_space_cast[.GLOBAL]()
+            var out_ptr = output.unsafe_ptr().unsafe_address_space_cast[
+                .global
+            ]()
             var in_tensor = input.address_space_cast[
                 _target_address_space
             ]().reshape(row_major(num_elements))
@@ -183,7 +185,7 @@ def broadcast_pull_1stage_kernel[
     simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
 ](
     output: TileTensor[dtype, layout, MutAnyOrigin, Engine=out_engine],
-    input: TileTensor[dtype, layout, ImmutAnyOrigin, Engine=in_engine],
+    input: TileTensor[dtype, layout, ImmAnyOrigin, Engine=in_engine],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     my_rank: Int32,
 ):
@@ -257,6 +259,7 @@ def broadcast_pull_1stage_kernel[
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(BLOCK_SIZE))
 )
 @__name(t"broadcast_pull_2stage_{dtype}")
+@__allow_legacy_any_origin_fields
 def broadcast_pull_2stage_kernel[
     dtype: DType,
     OutputLayout: TensorLayout,
@@ -267,9 +270,7 @@ def broadcast_pull_2stage_kernel[
     BLOCK_SIZE: Int,
 ](
     result: TileTensor[dtype, OutputLayout, MutAnyOrigin, Engine=result_engine],
-    root_input: TileTensor[
-        dtype, OutputLayout, ImmutAnyOrigin, Engine=in_engine
-    ],
+    root_input: TileTensor[dtype, OutputLayout, ImmAnyOrigin, Engine=in_engine],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     num_elements: Int32,
     my_rank: Int32,
@@ -437,7 +438,7 @@ def broadcast_pull_2stage_kernel[
 
         # Root: copy all elements from input to result (after Stage 2)
         # Skip if in-place (input and result point to same memory)
-        var is_inplace = in_tile.ptr == result_tt.ptr
+        var is_inplace = in_tile.unsafe_ptr() == result_tt.unsafe_ptr()
         if is_root and not is_inplace:
             var num_simd_vectors = _num_elements // simd_width
             for idx in range(global_tid, num_simd_vectors, stride):

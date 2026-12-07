@@ -178,93 +178,60 @@ button.tensorCell {
 }
 
 
-.placementControl {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  align-items: center;
-  padding-top: 1rem;
-  margin-bottom: 1rem;
-}
-
-.placementLabel {
-  color: var(--ifm-heading-color);
+.sceneHeading {
+  margin: 0 0 8px;
   font-size: 0.8125rem;
-  font-weight: 500;
+
+  code {
+    padding: 0;
+    color: var(--ifm-heading-color);
+    background: transparent;
+    border: 0;
+  }
 }
 
 .reshardScene {
-  width: min(100%, 520px);
+  padding: 0.75rem 0 0;
 }
 
-.reshardDevices {
+.meshScene {
+  padding: 0.75rem 0 0;
+}
+
+.twoSides {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 88px minmax(0, 1fr);
-  gap: 12px;
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
 }
 
-.gatherCue {
+.side {
+  min-width: 0;
+}
+
+.sideHeading {
+  margin: 0 0 8px;
+  color: var(--ifm-heading-color);
+  font-family: var(--roboto, var(--ifm-font-family-monospace));
+  font-size: 0.8125rem;
+}
+
+.sideCue {
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 2px;
+  align-self: center;
   color: var(--viz-muted);
   font-family: var(--roboto, var(--ifm-font-family-monospace));
   font-size: 0.75rem;
+  white-space: nowrap;
 }
 
-.gatherCueHidden {
-  visibility: hidden;
-}
-
-.gatherArrow {
+.sideCueArrow {
   color: var(--color-mod-blue);
   font-size: 1.125rem;
-}
-
-.placementToggle {
-  display: inline-flex;
-  max-width: 100%;
-  gap: 2px;
-  padding: 3px;
-  background: var(--ifm-color-emphasis-100);
-  border: 1px solid var(--viz-border);
-  border-radius: 8px;
-}
-
-.placementOption {
-  min-height: 34px;
-  padding: 6px 12px;
-  color: var(--viz-muted);
-  font-family: var(--roboto, var(--ifm-font-family-monospace));
-  font-size: 0.75rem;
-  line-height: 1.4;
-  white-space: nowrap;
-  background: transparent;
-  border: 0;
-  border-radius: 5px;
-  cursor: pointer;
-  transition:
-    color 160ms ease,
-    background 160ms ease,
-    box-shadow 160ms ease;
-
-  &:hover {
-    color: var(--ifm-heading-color);
-  }
-
-  &:focus-visible {
-    z-index: 1;
-    outline: 2px solid var(--color-mod-blue);
-    outline-offset: 2px;
-  }
-}
-
-.placementOptionActive {
-  color: var(--ifm-heading-color);
-  font-weight: 600;
-  background: var(--viz-surface);
-  box-shadow: 0 2px 6px var(--ifm-color-emphasis-300);
+  line-height: 1;
 }
 
 .mapping {
@@ -327,6 +294,22 @@ button.tensorCell {
     width: min(100%, 520px);
     margin: 0 auto;
   }
+
+  .twoSides {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .sideCue {
+    flex-direction: row;
+    gap: 8px;
+    align-items: center;
+    margin: 0 auto;
+  }
+
+  .sideCueArrow {
+    transform: rotate(90deg);
+  }
 }
 
 @media (max-width: 560px) {
@@ -342,12 +325,8 @@ button.tensorCell {
     gap: 12px;
   }
 
-  .reshardDevices {
-    grid-template-columns: minmax(0, 1fr) 40px minmax(0, 1fr);
-  }
-
-  .gatherCue > span:first-child {
-    display: none;
+  .twoSides {
+    gap: 8px;
   }
 
   .panelHeading {

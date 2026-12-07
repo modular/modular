@@ -45,6 +45,43 @@ custom_op_example_py_binary(
 )
 
 custom_op_example_py_binary(
+    name = "torch-grayscale",
+    srcs = ["torch-grayscale.py"],
+    # TODO(GEX-3151): Investigate and enable on macOS
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/experimental/torch",
+        "//max/python/max/graph",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+custom_op_example_py_binary(
+    name = "test_fused_attention",
+    srcs = ["test_fused_attention.py"],
+    extra_data = [
+        ":operations",
+    ],
+    tags = ["gpu"],
+    # TODO(GEX-3151): Investigate and enable on macOS
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//:amd_gpu": ["@platforms//:incompatible"],
+        "//:asan": ["@platforms//:incompatible"],  # Too slow with ASAN
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max/experimental/torch",
+        requirement("torch"),
+    ],
+)
+
+custom_op_example_py_binary(
     name = "whisper",
     srcs = ["whisper.py"],
     create_test = False,

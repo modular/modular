@@ -32,12 +32,24 @@ All TMA loads are non-multicast. `cta_group=2` on the K/V TMAs (inside
 accumulate bytes from both CTAs. Only the leader CTA calls
 `expect_bytes` and waits.
 
+Every KV fill must carry bytes from BOTH CTAs, issued after each CTA's own
+`producer_acquire` of that slot. The peer CTA never waits on the leader's
+full barrier, so its only check that a slot is free is a parity wait on its
+own copy of the consumer barrier. If the leader's bytes alone could complete
+a fill, the MMA could consume and release that slot before the peer reached
+its acquire; the peer's parity wait would then see two phase flips instead
+of one and block forever, while the MMA waits on the peer's next fill. On a
+partial last tile the peer's K half can hold no valid page, so the partial K
+loads zero-fill the missing pages out of bounds (as V does) instead of
+skipping them.
+
 Mask computations use PairBM (BM*2) so both CTAs make identical skip
 decisions. If one CTA skips a tile and the other doesn't, barriers desync.
 """
 
 from std.math import ceildiv
-from std.sys import size_of
+from std.sys import get_defined_int, size_of
+from std.time import sleep
 from layout import Coord, TileTensor
 from layout.layout import row_major as tt_row_major
 from layout.tma_async import TMATensorTile
@@ -62,6 +74,14 @@ from nn.attention.mha_mask import MHAMask, TileMaskStatus
 from nn.attention.mha_operand import MHAOperand
 from nn.attention.gpu.nvidia.mha_tile_scheduler import SeqInfo
 from nn.attention.mha_utils import OptionallyStaticInt, _is_decoding
+
+# Test-only schedule knob: the peer CTA's load warp sleeps this long before
+# the partial last KV tile, so the leader's loads and the MMA run ahead of
+# it. Regression tests set it to force the pair-CTA K ring hand-off that
+# used to deadlock; 0 (the default) compiles the sleep out.
+comptime D512_PEER_LAST_TILE_DELAY_NS = get_defined_int[
+    "D512_PEER_LAST_TILE_DELAY_NS", 0
+]()
 
 
 @inline(.always)
@@ -208,20 +228,18 @@ def depth512_load[
     # ---- TileTensor types for TMA destinations ------------------------------
     # TMA only uses .ptr — flat row_major TileTensor is sufficient.
 
-    comptime q_elems = type_of(q_tma_op).tile_shape.element_types[
+    comptime q_elems = type_of(q_tma_op).tile_shape.Ts[
         0
-    ].static_value * type_of(q_tma_op).tile_shape.element_types[
-        1
-    ].static_value * type_of(
+    ].static_value * type_of(q_tma_op).tile_shape.Ts[1].static_value * type_of(
         q_tma_op
-    ).tile_shape.element_types[
+    ).tile_shape.Ts[
         2
     ].static_value
     comptime QType = TileTensor[
         KVLUTType.dtype,
         type_of(tt_row_major[q_elems]()),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     # kv_elems: per-stage SMEM element count, used for pipeline stage indexing.
@@ -253,13 +271,10 @@ def depth512_load[
     comptime k_needs_partial = page_size > 0 and page_size < BN
     comptime v_needs_partial = page_size > 0 and page_size < BN
     comptime needs_partial = k_needs_partial or v_needs_partial
-    # Per-page byte sizes for partial expect_bytes. Use the TMA tile's
-    # row count per sub-tile (= min(BK1, page_size)), which matches
-    # what `tma_copy_k` / `tma_copy_v` issue per TMA.
+    # TMA box rows per issue (= min(BK1, page_size)), which matches what
+    # `tma_copy_k` / `tma_copy_v` issue per TMA.
     comptime k_tma_tile_rows = kv_sub_tile_rows(BN // 2, page_size)
     comptime v_tma_tile_rows = kv_sub_tile_rows(BK1, page_size)
-    comptime k_bytes_pp = BK0 * k_tma_tile_rows * qkv_size
-    comptime v_bytes_pp = config.v_cols_per_cta * v_tma_tile_rows * qkv_size
 
     # Depth-chunk TMA fold (SM100). MUST match `mha_sm100_depth512_dispatch`
     # which builds `k_tma_op` / `v_tma_op` with the same `kv_tma_fold_chunks`
@@ -403,6 +418,7 @@ def depth512_load[
     # ---- V load helper (peeled + loop share this) ----------------------------
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def _load_v_stage[
         pv_stage: Int
     ](
@@ -451,6 +467,7 @@ def depth512_load[
     # ---- K load helper (peeled-first, main, peeled-last share this) ---------
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def _produce_k[
         partial: Bool,
         qk_stage: Int = 0,
@@ -478,12 +495,16 @@ def depth512_load[
             Caller hoists the populate ABOVE the qk_stage loop and passes
             the result to every helper call in the loop.
 
-        `kv_nvp_0`, `kv_nvp_1`: per-CTA-half valid-page counts. Used for
-            `expect_bytes_pred` when partial=True (sum) and for the
-            per-CTA `k_num_valid_pages` (selected by `is_leader`).
+        `kv_nvp_0`, `kv_nvp_1`: per-CTA-half valid-page counts, used
+            for the per-CTA `k_num_valid_pages` (selected by `is_leader`).
             Defaults to 0, fine for partial=False since both are unused
-            (full-tile bytes from `k_expect_bytes`; TMA loop is
-            comptime-unrolled).
+            (TMA loop is comptime-unrolled).
+
+        The leader always expects the full `k_expect_bytes`: on the
+        partial path both CTAs zero-fill their invalid pages with
+        out-of-bounds TMAs (`oob_fill_pages`), so the peer contributes
+        bytes to every K fill even when its half of the tile is past
+        `num_keys`. See the module docstring for the hang this prevents.
         """
         comptime d_idx = qk_stage * BK0
         comptime if not with_q:
@@ -494,16 +515,14 @@ def depth512_load[
             var bytes: Int32 = Int32(
                 cta_group * q_stage_bytes
             ) if with_q else Int32(0)
-            comptime if partial:
-                bytes += Int32(k_bytes_pp) * Int32(kv_nvp_0 + kv_nvp_1)
-            else:
-                bytes += Int32(k_expect_bytes)
+            bytes += Int32(k_expect_bytes)
             expect_bytes_pred(mbar, bytes, e)
 
         var k_nvp = kv_nvp_0 if is_leader else kv_nvp_1
         paged_rows.tma_copy_k[
             needs_partial=partial,
             smem_BN=BN // 2,
+            oob_fill_pages=partial,
             fold_chunks=k_fold_chunks,
         ](
             k_tma_op,
@@ -663,6 +682,8 @@ def depth512_load[
 
     comptime if needs_partial:
         if iter_count > 0:
+            comptime if not is_leader and D512_PEER_LAST_TILE_DELAY_NS > 0:
+                sleep(Float64(D512_PEER_LAST_TILE_DELAY_NS) * 1e-9)
             kv_row += UInt32(BN)
             var _skip_last = False
             comptime if check_mask:

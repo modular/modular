@@ -24,6 +24,24 @@ kgen.func @two_overlapping(%arg0: index, %arg1: index) -> (index, index) {
   hlcf.return %v0, %v1 : index, index
 }
 
+// CHECK-LABEL: @load_through_reused_copy
+kgen.func @load_through_reused_copy(%arg: index) -> index {
+  // CHECK-NEXT: %[[ORIGINAL:.*]] = pop.stack_allocation
+  // CHECK-NOT: pop.stack_allocation
+  %original = pop.stack_allocation 1 x index
+  %copy = pop.stack_allocation 1 x index
+  %next = pop.stack_allocation 1 x index
+  pop.store %arg, %original : !kgen.pointer<index>
+  pop.store %arg, %copy : !kgen.pointer<index>
+  %v = pop.load %copy : !kgen.pointer<index>
+  pop.store %v, %next : !kgen.pointer<index>
+  // CHECK: pop.load %[[ORIGINAL]]
+  // CHECK: %[[RESULT:.*]] = pop.load %[[ORIGINAL]]
+  %result = pop.load %next : !kgen.pointer<index>
+  // CHECK-NEXT: return %[[RESULT]]
+  hlcf.return %result : index
+}
+
 // CHECK-LABEL: @control_flow_if
 kgen.func @control_flow_if(%arg0: index, %arg1: index, %arg2: !kgen.scalar<bool>) -> index {
   // CHECK-NEXT: %[[S0:.*]] = pop.stack_allocation

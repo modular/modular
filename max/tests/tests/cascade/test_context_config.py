@@ -60,6 +60,10 @@ from max.experimental.cascade.pipelines.dummy_textgen import (
     build_dummy_textgen_pipeline,
 )
 
+_RUST_RUNTIME_MODULE = (
+    "max.experimental.cascade.rust_runtime.local_rust_runtime"
+)
+
 
 class _PidWorker(Worker):
     """Worker that reports the OS PID of the process it runs in."""
@@ -163,9 +167,9 @@ async def test_rust_pool_runs_rust_workers_in_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``rust_pool`` adds a ``rust`` pool built from ``local_rust_runtime``."""
-    stub = types.ModuleType("local_rust_runtime")
+    stub = types.ModuleType(_RUST_RUNTIME_MODULE)
     monkeypatch.setattr(stub, "RustRuntime", LocalRuntime, raising=False)
-    monkeypatch.setitem(sys.modules, "local_rust_runtime", stub)
+    monkeypatch.setitem(sys.modules, _RUST_RUNTIME_MODULE, stub)
     config = ContextConfig(local_cpu_workers=0)
     async with (
         config.open_context(rust_pool=True) as runtime,

@@ -14,6 +14,7 @@
 #include "GraphCompiler/MODialect/MODevices.h"
 #include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MODialect/Patterns/Fusion.h"
+#include "GraphCompiler/MOGGDialect/Analysis/MojoRegistry.h"
 #include "GraphCompiler/MOGGDialect/MOGGDialect.h"
 #include "GraphCompiler/MOGGDialect/MOGGPasses.h"
 #include "GraphCompiler/MOGGDialect/Support/SplitSlicePatterns.h"
@@ -45,12 +46,16 @@ struct PatternFusionPass : public impl::PatternFusionBase<PatternFusionPass> {
                            : M::DeviceRefAttr::get(ctx, targetDevice.getValue(),
                                                    targetDeviceId.getValue());
 
+    MojoRegistry registry(getOperation()->getParentOfType<mlir::ModuleOp>());
+
     llvm::SmallVector<MO::AllReduceSumOp> allReduceOps;
     getOperation()->walk([&](MO::AllReduceSumOp allReduceSumOp) {
       allReduceOps.push_back(allReduceSumOp);
     });
-    for (auto allReduceOp : allReduceOps)
+    for (auto allReduceOp : allReduceOps) {
       MO::applyFuseAllReduceAddRMSNormQuantFP8(allReduceOp, targetDeviceRef);
+      MO::applyFuseAllReduceRMSNormFusedResidualAdd(allReduceOp, registry);
+    }
 
     // Parallel-region analog: fuse `mo.parallel { mo.bundled.allreduce.sum }`
     // and the per-device add + rms_norm + quantize_fp8 chains after it.
@@ -85,7 +90,7 @@ struct PatternFusionPass : public impl::PatternFusionBase<PatternFusionPass> {
     RewritePatternSet patterns{ctx};
     // Register SwiGLU before the split-to-slice lowering below.
     MO::populateFusionPatterns(patterns, cache, targetDeviceRef,
-                               deviceInfoMapping);
+                               deviceInfoMapping, registry);
 
     if (failed(applyPatternsGreedily(graphOp, std::move(patterns))))
       return signalPassFailure();

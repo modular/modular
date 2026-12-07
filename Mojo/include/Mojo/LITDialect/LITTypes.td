@@ -433,6 +433,10 @@ def LIT_OriginType : LITType<"Origin", "origin",
     /// Remove any OriginMutCast and Rebind if present.
     static TypedAttr stripMutCastAndRebind(TypedAttr origin);
 
+    /// Return the base of a field or element projection, or null if `origin`
+    /// is not a projection.
+    static TypedAttr getProjectionBase(TypedAttr origin);
+
     /// Returns true when `wider` is at least as wide as `narrower`, i.e.
     /// `union(wider, mutcast(narrower, wider's mutability))` collapses to
     /// `wider`; this compares origin sets, not mutability.
@@ -580,7 +584,7 @@ def LIT_RefPackType : LITType<"RefPack", "ref.pack",
     parser, the "variadic" will be a parametric list of types (e.g.
     `[f32, String]`) that is only expandable after elaboration, and this pack's
     runtime representation is semantically
-    `!kgen.struct<[!lit.ref<f32, lt>, !lit.ref<String, lt>]> isParamPack>`.
+    `!kgen.struct<(!lit.ref<f32, lt>, !lit.ref<String, lt>)>`.
 
     In addition to the variadic, this also takes the origin of the references,
     which indicates mutability of the references.

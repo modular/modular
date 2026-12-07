@@ -17,9 +17,12 @@
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/TransformUtils/SCCUtils.h"
 #include "Support/AssertStream.h"
+#include "Support/CacheLog.h"
 #include "Support/HashUtils.h"
 
 #include "mlir/Bytecode/BytecodeWriter.h"
+
+#include <optional>
 
 using namespace M;
 
@@ -40,8 +43,6 @@ enum class State {
 State nextState(State state) {
   return (State)std::min((int)State::Done, (int)state + 1);
 }
-
-bool isAfter(State lhs, State rhs) { return (int)lhs > (int)rhs; }
 
 struct Node
     : public KGEN::SCCNode<Node, KGEN::GeneratorOpInterface, KGEN::CallOp> {
@@ -75,6 +76,17 @@ struct Node
   StringAttr totalHash;
 
   State state{State::SetGenerator};
+
+  /// Per-SCC state, carried on the SCC's first node. `SCCGraph::doAnalysis`
+  /// gives one SCC to one thread, so these need no synchronization.
+  ///
+  /// How many members have computed their generator hash. Replaces an O(n)
+  /// scan of the SCC on every visit of every member.
+  unsigned sccGeneratorsHashed = 0;
+  /// The SCC-member renaming every member's generator hash applies. The map
+  /// is the same for all of them, so it is built once rather than n times.
+  /// Empty until the SCC's first member builds it.
+  std::optional<llvm::SmallDenseMap<SymbolRefAttr, SymbolRefAttr>> sccRenaming;
 };
 
 struct Graph : public KGEN::SCCGraph<Graph, Node> {
@@ -87,9 +99,13 @@ struct Graph : public KGEN::SCCGraph<Graph, Node> {
   bool setInputsHash(Node *node);
   bool setFinalHash(Node *node);
   bool setSccHash(Node *node);
+
+  const SymbolTable *symtab = nullptr;
 };
 
 void Graph::build(ModuleOp module, const SymbolTable &symtab) {
+  this->symtab = &symtab;
+
   // Overrides CallGraphBase::build, whose edges are call ops: before
   // elaboration, KGEN IR can refer to functions through FlatSymbolRefAttrs in
   // arbitrary attributes and types, so every such reference is an edge. The
@@ -135,21 +151,21 @@ void Graph::build(ModuleOp module, const SymbolTable &symtab) {
 bool Graph::setGeneratorHash(Node *node) {
   node->hasher = std::make_unique<raw_xxhash128_stream>();
 
-  ModuleOp module = node->func->getParentOfType<ModuleOp>();
-  ASSERT_STREAM(module, "generator must live under a module");
-  SymbolTable symtab(module);
-
   auto ctx = node->func.getContext();
   Builder builder(ctx);
 
   // Erasing names works for SCC inputs only because setInputsHash incorporates
   // each callsite; map references to SCC members to unique numbers instead.
-  llvm::SmallDenseMap<SymbolRefAttr, SymbolRefAttr> attrMap;
-  for (auto [index, sccNode] : llvm::enumerate(node->scc->nodes)) {
-    auto name = FlatSymbolRefAttr::get(sccNode->functionName);
-    attrMap[name] =
-        FlatSymbolRefAttr::get(builder.getStringAttr(std::to_string(index)));
+  Node *rep = node->scc->nodes.front();
+  if (!rep->sccRenaming) {
+    auto &renaming = rep->sccRenaming.emplace();
+    for (auto [index, sccNode] : llvm::enumerate(node->scc->nodes)) {
+      auto name = FlatSymbolRefAttr::get(sccNode->functionName);
+      renaming[name] =
+          FlatSymbolRefAttr::get(builder.getStringAttr(std::to_string(index)));
+    }
   }
+  const auto &attrMap = *rep->sccRenaming;
 
   auto emptyString = FlatSymbolRefAttr::get(builder.getStringAttr(""));
   auto unknownLoc = UnknownLoc::get(ctx);
@@ -163,7 +179,7 @@ bool Graph::setGeneratorHash(Node *node) {
     // their hash is incorporated via setInputsHash. Non-GeneratorOpInterface
     // refs (e.g., trait symbol refs from TypeConformsToTraitAttr) must be
     // preserved so they contribute to the bytecode hash.
-    if (auto *op = symtab.lookup(symbol.getAttr()))
+    if (auto *op = symtab->lookup(symbol.getAttr()))
       if (isa<KGEN::GeneratorOpInterface>(op))
         return emptyString;
     return symbol;
@@ -185,6 +201,7 @@ bool Graph::setGeneratorHash(Node *node) {
   (void)mlir::writeBytecodeToFile(*clone, *node->hasher);
 
   node->generatorHash = builder.getStringAttr(node->hasher->hashString());
+  ++rep->sccGeneratorsHashed;
   return true;
 }
 
@@ -204,9 +221,7 @@ bool Graph::setInputsHash(Node *node) {
 
 bool Graph::setSccHash(Node *node) {
   // Can only proceed if all nodes in the SCC have their generator hashes set.
-  if (!llvm::all_of(node->scc->nodes, [&](Node *sccNode) {
-        return isAfter(sccNode->state, State::SetGenerator);
-      }))
+  if (node->scc->nodes.front()->sccGeneratorsHashed != node->scc->nodes.size())
     return false;
 
   for (auto sccNode : node->scc->nodes)
@@ -265,18 +280,17 @@ void Graph::doRewrite(const Node *node) {
 
 } // end namespace
 
-void M::MOGG::hashModuleContents(mlir::ModuleOp module) {
-  SymbolTable symtab(module);
-  hashModuleContents(module, symtab);
-}
-
 void M::MOGG::hashModuleContents(mlir::ModuleOp module,
                                  const mlir::SymbolTable &symtab) {
+  ASSERT_STREAM(symtab.getOp() == module,
+                "the symbol table must be the one for this module");
   AsyncRT::CPUDevice &cpuDevice =
       *loadContext(module.getContext())->get<AsyncRT::CPUDevice>();
 
   Graph graph;
   graph.build(module, symtab);
+  MODULAR_CACHE_LOG("mogg")
+      << "hashModuleContents: generators=" << graph.nodes.size() << "\n";
   graph.run(cpuDevice);
 }
 

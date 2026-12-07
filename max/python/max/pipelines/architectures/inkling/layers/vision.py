@@ -20,28 +20,26 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections import OrderedDict
 from collections.abc import Sequence
 
+from max import functional as F
 from max.dtype import DType
-from max.graph import DeviceRef, TensorType, TensorValue, ops
-from max.nn.legacy.graph_groups import (
-    VisionEmbeddings,
-    VisionRows,
-    vision_outputs,
-)
-from max.nn.legacy.layer import LayerList, Module
-from max.nn.legacy.linear import Linear
-from max.nn.legacy.norm import RMSNorm
+from max.graph import DeviceRef, TensorType
+from max.nn import Module
+from max.nn.linear import Linear
+from max.nn.norm import RMSNorm
+from max.nn.sequential import ModuleList
+from max.tensor import Tensor
 
-from ..model_config import InklingVisionConfig
-
-# The reference rounds every intermediate width up to a multiple of this.
-_WIDTH_GRANULARITY = 64
+from ..arch_config import InklingVisionConfig
 
 # The vision config carries no epsilon of its own, and the reference never
 # reads the text config's.
 _NORM_EPS = 1e-6
+
+
+# The reference rounds every intermediate width up to a multiple of this.
+_WIDTH_GRANULARITY = 64
 
 
 def _prime_factors(value: int) -> list[int]:
@@ -116,13 +114,12 @@ def plan_folds(config: InklingVisionConfig) -> list[tuple[int, int, int]]:
     return folds
 
 
-def fold_timespace_to_depth(
-    x: TensorValue, t_fold: int, hw_fold: int
-) -> TensorValue:
-    """Folds a spatiotemporal neighborhood into the channels.
+def fold_timespace_to_depth(x: Tensor, t_fold: int, hw_fold: int) -> Tensor:
+    """Merges a spatial neighborhood into the channel dimension.
 
-    ``t_fold x hw_fold x hw_fold`` of ``[patches, t, h, w, c]`` moves into the
-    channel axis, ordered frame, row, column, channel.
+    Folds a ``t_fold x hw_fold x hw_fold`` neighborhood of
+    ``[patches, t, h, w, c]`` into the channels, ordered frame, row, column,
+    channel.
     """
     if t_fold == 1 and hw_fold == 1:
         return x
@@ -144,7 +141,7 @@ def fold_timespace_to_depth(
             c,
         ]
     )
-    return ops.permute(split, [0, 1, 3, 5, 2, 4, 6, 7]).reshape(
+    return F.permute(split, [0, 1, 3, 5, 2, 4, 6, 7]).reshape(
         [
             patches,
             t // t_fold,
@@ -155,22 +152,26 @@ def fold_timespace_to_depth(
     )
 
 
-class InklingVisionModel(Module):
+class InklingVisionModel(Module[[Tensor], Tensor]):
     """Encodes image patches into one decoder-width token per patch."""
 
     def __init__(
         self,
         config: InklingVisionConfig,
         dtype: DType,
-        device: DeviceRef,
         *,
         image_mean: Sequence[float],
         image_std: Sequence[float],
     ) -> None:
-        super().__init__()
+        """Stores the vision config and builds the patch-merging projections.
+
+        Quantizes the image mean and standard deviation to tuples, plans the
+        fold schedule, and builds one bias-free ``Linear`` per fold, an
+        ``RMSNorm`` between consecutive folds, and a final norm when the config
+        asks for one.
+        """
         self.config = config
         self.dtype = dtype
-        self.device = device
         self.image_mean = tuple(image_mean)
         self.image_std = tuple(image_std)
         self.folds = plan_folds(config)
@@ -180,56 +181,35 @@ class InklingVisionModel(Module):
         in_dim = config.n_channels
         for index, (t_fold, hw_fold, out_dim) in enumerate(self.folds):
             linears.append(
-                Linear(
-                    in_dim=in_dim * t_fold * hw_fold * hw_fold,
-                    out_dim=out_dim,
-                    dtype=dtype,
-                    device=device,
-                    has_bias=False,
-                )
+                Linear(in_dim * t_fold * hw_fold * hw_fold, out_dim, bias=False)
             )
             if index < len(self.folds) - 1:
-                norms.append(
-                    RMSNorm(
-                        out_dim,
-                        dtype,
-                        eps=_NORM_EPS,
-                        multiply_before_cast=False,
-                    )
-                )
+                norms.append(RMSNorm(out_dim, eps=_NORM_EPS))
             in_dim = out_dim
-        self.linears = LayerList(linears)
-        self.norms = LayerList(norms)
-
+        self.linears = ModuleList(linears)
+        self.norms = ModuleList(norms)
         self.final_norm = (
-            RMSNorm(
-                config.decoder_dmodel,
-                dtype,
-                eps=_NORM_EPS,
-                multiply_before_cast=False,
-            )
+            RMSNorm(config.decoder_dmodel, eps=_NORM_EPS)
             if config.use_vision_norm
             else None
         )
 
-    def normalize(self, pixels: TensorValue) -> TensorValue:
-        """Turns raw pixels into the tower's input frames.
+    def normalize(self, pixels: Tensor) -> Tensor:
+        """Reshapes raw pixels to the tower's input frames.
 
-        ``[patches, patch, patch, channels]`` becomes ``[patches,
-        temporal_patch_size, patch, patch, channels]``. The scale runs in
-        float32 in the reference's order, then the one image frame is repeated
+        Takes ``[patches, patch, patch, channels]`` and returns
+        ``[patches, temporal_patch_size, patch, patch, channels]``. Normalizes
+        in float32 in the reference's order, then repeats the one image frame
         across the temporal axis.
-
-        Normalizes in float32 in the reference's order, then repeats the one
-        image frame across the temporal axis.
         """
         f32 = DType.float32
+        device = pixels.device
         x = (
-            pixels.cast(f32) * ops.constant(1.0 / 255.0, f32, self.device)
-            - ops.constant(self.image_mean, f32, self.device)
-        ) / ops.constant(self.image_std, f32, self.device)
-        frames = ops.unsqueeze(x.cast(self.dtype), 1)
-        return ops.broadcast_to(
+            pixels.cast(f32) * F.constant(1.0 / 255.0, f32, device)
+            - F.constant(self.image_mean, f32, device)
+        ) / F.constant(self.image_std, f32, device)
+        frames = F.unsqueeze(x.cast(self.dtype), 1)
+        return F.broadcast_to(
             frames,
             [
                 pixels.shape[0],
@@ -238,37 +218,27 @@ class InklingVisionModel(Module):
             ],
         )
 
-    def __call__(
-        self, patches: TensorValue
-    ) -> OrderedDict[str, VisionEmbeddings]:
-        """Runs the vision tower over the patches."""
-        x = self.normalize(patches)
+    def forward(self, pixels: Tensor) -> Tensor:
+        """Encodes raw patches into one decoder-width token each."""
+        x = self.normalize(pixels)
         for index, (t_fold, hw_fold, _) in enumerate(self.folds):
             x = fold_timespace_to_depth(x, t_fold, hw_fold)
             x = self.linears[index](x)
             if index < len(self.norms):
-                x = ops.gelu(self.norms[index](x))
+                x = F.gelu(self.norms[index](x))
         if self.final_norm is not None:
             x = self.final_norm(x)
-        return vision_outputs(
-            (x.reshape([x.shape[0], self.config.decoder_dmodel]),)
-        )
+        return x.reshape([x.shape[0], self.config.decoder_dmodel])
 
-    def input_tree(self) -> OrderedDict[str, object]:
-        """Groups the raw patches as rows the vision batcher concatenates."""
-        return OrderedDict(patches=VisionRows(pixels=self.input_types()[0]))
-
-    def input_types(self) -> tuple[TensorType, ...]:
+    def patch_type(self, device: DeviceRef) -> TensorType:
         """One block of raw patches, as the image processor emits them."""
-        return (
-            TensorType(
-                DType.int32,
-                shape=[
-                    "total_patches",
-                    self.config.patch_size,
-                    self.config.patch_size,
-                    self.config.n_channels,
-                ],
-                device=self.device,
-            ),
+        return TensorType(
+            DType.int16,
+            shape=[
+                "total_patches",
+                self.config.patch_size,
+                self.config.patch_size,
+                self.config.n_channels,
+            ],
+            device=device,
         )

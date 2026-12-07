@@ -54,7 +54,7 @@ create a project.
    </ConditionalVersionDocs>
    <ConditionalVersionDocs version="stable">
    <CodeBlock language="sh">
-   {`pixi add "max-all==26.7"`}
+   {`pixi add "max-all==26.8"`}
    </CodeBlock>
    </ConditionalVersionDocs>
 
@@ -250,7 +250,7 @@ If the server reports `GPU ran out of memory during model execution`, reduce
 the benchmark input length using the option for your dataset
 (`--sonnet-input-len` or `--random-input-len`). If the error persists, restart
 `max serve` with a lower `--device-memory-utilization` value, such as `0.5`
-(the default is `0.9`).
+(the default is `0.95`).
 
 :::
 

@@ -48,7 +48,7 @@ def test_take_while_basic() raises:
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)  # 5 fails predicate
 
 
@@ -61,7 +61,7 @@ def test_take_while_stops_at_first_failure() raises:
     assert_equal(next(it), 2)
     assert_equal(next(it), 4)
     assert_equal(next(it), 6)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)  # 7 is odd, stops
 
 
@@ -74,7 +74,7 @@ def test_take_while_all_pass() raises:
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)  # exhausted
 
 
@@ -83,7 +83,7 @@ def test_take_while_none_pass() raises:
     var nums = [5, 6, 7, 8]
     var it = take_while(nums, less_than_5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)  # first element fails
 
 
@@ -92,7 +92,7 @@ def test_take_while_empty() raises:
     var empty = List[Int]()
     var it = take_while(empty, less_than_5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -102,7 +102,7 @@ def test_take_while_single_pass() raises:
     var it = take_while(nums, less_than_5)
 
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -111,7 +111,7 @@ def test_take_while_single_fail() raises:
     var nums = [10]
     var it = take_while(nums, less_than_5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -138,7 +138,7 @@ def test_take_while_always_true() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -147,7 +147,7 @@ def test_take_while_always_false() raises:
     var nums = [1, 2, 3]
     var it = take_while(nums, always_false)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -159,7 +159,7 @@ def test_take_while_is_positive() raises:
     assert_equal(next(it), 5)
     assert_equal(next(it), 3)
     assert_equal(next(it), 1)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)  # 0 is not positive
 
 
@@ -172,7 +172,7 @@ def test_take_while_from_range() raises:
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -183,11 +183,11 @@ def test_take_while_exhausted_stays_exhausted() raises:
 
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)  # 10 fails
 
     # Should still be exhausted
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -198,7 +198,7 @@ def test_take_while_owned() raises:
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -210,7 +210,7 @@ def test_take_while_capturing() raises:
     var copied = it.copy()
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
     assert_equal(next(copied), 1)
 

@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# C reference: c_abi_test_nested_structs.c
 # RUN: mkdir -p %t.dir
 # RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_nested
 # RUN: %t.dir/test_nested | FileCheck %s %if x86_64-linux %{--check-prefixes=CHECK,X86%}
@@ -20,11 +19,8 @@ from std.ffi import external_call
 from std.sys import CompilationTarget
 
 
-# ============================================================================
-# Nested float struct: Outer { Inner {f32, f32}, f32 } (12 bytes)
 # ABI (x86-64): SSEPair(f64, f32) — eightbyte 0 is two f32s → SSE,
 #               eightbyte 1 is one f32 → SSE.
-# ============================================================================
 @fieldwise_init
 struct Inner(TrivialRegisterPassable):
     var x: Float32
@@ -46,10 +42,7 @@ def test_nested_float_12byte():
 # CHECK: nested_float_12byte: 2.0 3.0 4.0
 
 
-# ============================================================================
-# Vector and nested struct: VecInner { SIMD[int32, 2], Inner } (16 bytes)
 # ABI (x86-64): SSEPair(f64, f64) — a 64-bit vector is SSE.
-# ============================================================================
 @fieldwise_init
 struct VecInner(TrivialRegisterPassable):
     var v: SIMD[DType.int32, 2]
@@ -65,10 +58,7 @@ def test_vec_inner_16byte():
 # CHECK: vec_inner_16byte: 2 3 4.0 5.0
 
 
-# ============================================================================
-# Array member: FloatArray3 { Array[Float32, 3] } (12 bytes)
 # ABI (x86-64): SSEPair(f64, f32) — the array is classified per element.
-# ============================================================================
 @fieldwise_init
 struct FloatArray3(Copyable):
     var v: Array[Float32, 3]

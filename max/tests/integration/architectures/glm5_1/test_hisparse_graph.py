@@ -42,13 +42,11 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn._graph_ops import HiSparseParams
 from max.nn.legacy.graph_groups import BatchContext
 from max.nn.legacy.quant_config import QuantConfig
-from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
-    hisparse_gather_groups,
-    resolve_indexer_types,
-)
 from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
 from max.pipelines.architectures.glm5_1_modulev3.model_config import (
     Glm5_1Config,
+    hisparse_gather_groups,
+    resolve_indexer_types,
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.lib.module_registration import (
@@ -146,6 +144,7 @@ def _config(
     pipeline_config = Mock()
     pipeline_config.model.data_parallel_degree = data_parallel_degree
     pipeline_config.model.decode_context_parallel_degree = 1
+    pipeline_config.model.pipeline_stage = None
     pipeline_config.speculative = None
     config = Glm5_1Config(
         dtype=cache_dtype,

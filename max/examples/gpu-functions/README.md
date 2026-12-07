@@ -118,9 +118,15 @@ addition of each element in two vectors. Here's how it works in our
 
     ```mojo
     def vector_addition(
-        lhs_tensor: TileTensor[float_dtype, type_of(layout), MutAnyOrigin],
-        rhs_tensor: TileTensor[float_dtype, type_of(layout), MutAnyOrigin],
-        out_tensor: TileTensor[float_dtype, type_of(layout), MutAnyOrigin],
+        lhs_tensor: ImmTileTensor[
+            float_dtype, type_of(layout), ImmUntrackedOrigin
+        ],
+        rhs_tensor: ImmTileTensor[
+            float_dtype, type_of(layout), ImmUntrackedOrigin
+        ],
+        out_tensor: MutTileTensor[
+            float_dtype, type_of(layout), MutUntrackedOrigin
+        ],
         size_dev: Int32,
     ):
         var size = Int(size_dev)
@@ -181,8 +187,8 @@ addition of each element in two vectors. Here's how it works in our
     var grid_dim = ceildiv(VECTOR_WIDTH, BLOCK_SIZE)
 
     ctx.enqueue_function[vector_addition](
-        lhs_tensor,
-        rhs_tensor,
+        lhs_tensor.as_imm(),
+        rhs_tensor.as_imm(),
         out_tensor,
         Int32(VECTOR_WIDTH),
         grid_dim=grid_dim,
@@ -193,12 +199,17 @@ addition of each element in two vectors. Here's how it works in our
 1. Return the results.
 
     Finally, the results of the calculation are mapped from the GPU back to the
-    host to be examined:
+    host to be examined. Mojo destroys a value right after its last use, so the
+    example then uses the input buffers once more to keep them alive until the
+    queued work no longer needs them:
 
     ```mojo
     with out_buffer.map_to_host() as host_buffer:
         var host_tensor = TileTensor(host_buffer, layout)
         print("Resulting vector:", host_tensor)
+
+    _ = lhs_buffer^
+    _ = rhs_buffer^
     ```
 
 To try out this example yourself, run it using the following command:
@@ -229,8 +240,12 @@ And here is the per-thread function to perform this on the GPU:
 
 ```mojo
 def color_to_grayscale(
-    rgb_tensor: TileTensor[int_dtype, type_of(rgb_layout), MutAnyOrigin],
-    gray_tensor: TileTensor[int_dtype, type_of(gray_layout), MutAnyOrigin],
+    rgb_tensor: ImmTileTensor[
+        int_dtype, type_of(rgb_layout), ImmUntrackedOrigin
+    ],
+    gray_tensor: MutTileTensor[
+        int_dtype, type_of(gray_layout), MutUntrackedOrigin
+    ],
 ):
     var row = global_idx.y
     var col = global_idx.x
@@ -255,7 +270,7 @@ var num_col_blocks = ceildiv(WIDTH, BLOCK_SIZE)
 var num_row_blocks = ceildiv(HEIGHT, BLOCK_SIZE)
 
 ctx.enqueue_function[color_to_grayscale](
-    rgb_tensor,
+    rgb_tensor.as_imm(),
     gray_tensor,
     grid_dim=(num_col_blocks, num_row_blocks),
     block_dim=(BLOCK_SIZE, BLOCK_SIZE),
@@ -280,9 +295,9 @@ The GPU function for this looks like the following:
 
 ```mojo
 def naive_matrix_multiplication(
-    m: TileTensor[float_dtype, type_of(m_layout), MutAnyOrigin],
-    n: TileTensor[float_dtype, type_of(n_layout), MutAnyOrigin],
-    p: TileTensor[float_dtype, type_of(p_layout), MutAnyOrigin],
+    m: ImmTileTensor[float_dtype, type_of(m_layout), ImmUntrackedOrigin],
+    n: ImmTileTensor[float_dtype, type_of(n_layout), ImmUntrackedOrigin],
+    p: MutTileTensor[float_dtype, type_of(p_layout), MutUntrackedOrigin],
 ):
     var row = global_idx.y
     var col = global_idx.x
@@ -322,7 +337,7 @@ The per-thread GPU function for this is as follows:
 
 ```mojo
 def mandelbrot(
-    tensor: TileTensor[int_dtype, type_of(layout), MutAnyOrigin],
+    tensor: MutTileTensor[int_dtype, type_of(layout), MutUntrackedOrigin],
 ):
     var row = global_idx.y
     var col = global_idx.x

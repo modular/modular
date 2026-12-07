@@ -56,6 +56,7 @@
 #include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/Dialect/Index/IR/IndexOps.h"
 #include "mlir/IR/Location.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -68,6 +69,8 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/SourceMgr.h"
+#include <array>
+#include <iterator>
 #include <string>
 
 #define DEBUG_TYPE "mojo-parser"
@@ -340,8 +343,10 @@ struct SharedState::Impl {
   /// The parser configuration used when loading bytecode.
   mlir::ParserConfig bytecodeParserContext;
 
-  /// The decl corresponding to the universal parametric closure trait.
-  ASTDecl *parametricClosureTrait = nullptr;
+  /// The decls corresponding to the universal parametric closure traits, in the
+  /// same order as `closureSelfConventions`. Populated lazily.
+  std::array<ASTDecl *, std::size(LIT::closureSelfConventions)>
+      parametricClosureTraits{};
 
   /// The capture values and decls associated with their enclosing nested
   /// function. This data structure is populated during the parsing of the FnOp
@@ -526,6 +531,20 @@ MojoInflightDiag SharedState::emitError(Location loc, const Twine &message) {
 /// Emit an error through the parser's logic.
 MojoInflightDiag SharedState::emitError(llvm::SMLoc loc, const Twine &message) {
   return diags.emitError(loc, message);
+}
+
+bool SharedState::checkExprTooDeep(llvm::SMLoc loc) {
+  if (exprNestingDepth <= frontendOptions.maxExprNestingDepth)
+    return false;
+  if (!exprTooDeepDiagnosed) {
+    auto diag = emitError(loc, "expression is nested too deeply; split it into "
+                               "smaller expressions");
+    diag.attachNote(loc) << "the nesting limit is "
+                         << size_t(frontendOptions.maxExprNestingDepth)
+                         << "; raise it with --max-expr-nesting-depth";
+  }
+  exprTooDeepDiagnosed = true;
+  return true;
 }
 
 /// Emit a warning.
@@ -1120,6 +1139,10 @@ ASTType SharedState::getStandardCollectionType(llvm::SMLoc loc,
 
 ASTType SharedState::getBuiltinSliceType(llvm::SMLoc loc, StringRef name) {
   return getCachedBuiltinType({"std", "builtin", "builtin_slice"}, name, loc);
+}
+
+ASTType SharedState::getBuiltinEnumType(llvm::SMLoc loc, StringRef name) {
+  return getCachedBuiltinType({"std", "builtin", "_enum"}, name, loc);
 }
 
 ASTType SharedState::getBuiltinStubsMLIRType(llvm::SMLoc loc) {
@@ -1849,18 +1872,43 @@ static void adjustTokenEndPoint(SharedState &shared, SMLoc &loc) {
   loc = SMLoc::getFromPointer(loc.getPointer() + tokenSize);
 }
 
-TraitASTDecl *SharedState::getUniversalParametricClosureTrait() {
-  if (!impl->parametricClosureTrait) {
-    auto *closureTrait = IREmitter::createParametricClosureTrait(*this);
+/// Returns the slot `convention` occupies in `parametricClosureTraits`.
+static size_t closureTraitSlot(ArgConvention convention) {
+  auto it = llvm::find(closureSelfConventions, convention);
+  assert(it != std::end(closureSelfConventions) &&
+         "not a convention a closure's `self` may take");
+  return it - std::begin(closureSelfConventions);
+}
+
+TraitASTDecl *SharedState::getClosureTrait(ArgConvention convention) {
+  auto &slot = impl->parametricClosureTraits[closureTraitSlot(convention)];
+  if (!slot) {
+    auto *closureTrait =
+        IREmitter::createParametricClosureTrait(*this, convention);
     assert(closureTrait && "internal error: failed to create closure trait");
-    impl->parametricClosureTrait = closureTrait;
+    slot = closureTrait;
   }
 
-  return cast<TraitASTDecl>(impl->parametricClosureTrait);
+  return cast<TraitASTDecl>(slot);
+}
+
+/// Returns the convention of the existing closure trait decl that `symbol`
+/// names, or `nullopt` if it names something else.
+std::optional<ArgConvention>
+SharedState::getClosureTraitConvention(TraitSymbolAttr symbol) {
+  for (auto [slot, convention] : llvm::enumerate(closureSelfConventions)) {
+    if (ASTDecl *trait = impl->parametricClosureTraits[slot];
+        trait && trait->getSymbolRef() == symbol.getSymbol())
+      return convention;
+  }
+  return std::nullopt;
 }
 
 FnTypeGeneratorType SharedState::getClosureFnSig(TraitSymbolAttr closureInst) {
-  TraitASTDecl *traitDecl = getUniversalParametricClosureTrait();
+  std::optional<ArgConvention> convention =
+      getClosureTraitConvention(closureInst);
+  assert(convention && "internal error: unknown closure trait instance");
+  TraitASTDecl *traitDecl = getClosureTrait(*convention);
   ParameterEvaluator evaluator =
       *populateTraitBindingEvaluator(closureInst, traitDecl->getOp());
 
@@ -1876,12 +1924,13 @@ SharedState::getClosureFnSigWithoutSelf(TraitSymbolAttr closureInst) {
 }
 
 bool SharedState::isUniversalParametricClosureTrait(TraitSymbolAttr symbol) {
-  return getUniversalParametricClosureTrait()->getSymbolRef() ==
-         symbol.getSymbol();
+  return getClosureTraitConvention(symbol).has_value();
 }
 
 bool SharedState::isUniversalParametricClosureTrait(ASTDecl *trait) {
-  return trait == getUniversalParametricClosureTrait();
+  if (!trait)
+    return false;
+  return llvm::is_contained(impl->parametricClosureTraits, trait);
 }
 
 FnOp SharedState::getOrCreateFunctionThunk(Attribute key, CreateThunkFn create,

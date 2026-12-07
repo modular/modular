@@ -232,8 +232,8 @@ def _allgather_naive[
         device_buffers.append(
             DeviceBuffer(
                 rctx,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-                    input_buffers[i].ptr
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+                    input_buffers[i].unsafe_ptr()
                 ),
                 input_buffers[i].num_elements(),
                 owning=False,
@@ -244,7 +244,7 @@ def _allgather_naive[
         var output_device_buffer = DeviceBuffer(
             ctx,
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
-                output_buffers[input_idx].ptr
+                output_buffers[input_idx].unsafe_ptr()
             ),
             output_buffers[input_idx].num_elements(),
             owning=False,
@@ -260,6 +260,7 @@ def _allgather_naive[
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(BLOCK_SIZE))
 )
 @__name(t"allgather_p2p_{dtype}")
+@__allow_legacy_any_origin_fields
 def _allgather_p2p_kernel[
     dtype: DType,
     rank: Int,
@@ -293,10 +294,10 @@ def _allgather_p2p_kernel[
     var _my_rank = Int(my_rank)
     var my_sig = rank_sigs[_my_rank]
 
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var src_ptrs_rr = Array[_, ngpus](
         fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: rebind[SrcPtrType](
-            src_tensors[circular_add[ngpus](_my_rank, i)].ptr
+            src_tensors[circular_add[ngpus](_my_rank, i)].unsafe_ptr()
         )
     )
 
@@ -410,7 +411,7 @@ def _allgather_tma_kernel[
     var my_sig = rank_sigs[_my_rank]
 
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var mbar_base = smem_base.unsafe_offset(
         NUM_WARPS * BYTES_PER_COPY
@@ -429,13 +430,14 @@ def _allgather_tma_kernel[
 
     var src_g = (
         src_tensors[my_src_idx]
-        .ptr.unsafe_bitcast[UInt8]()
-        .unsafe_address_space_cast[.GLOBAL]()
+        .unsafe_ptr()
+        .unsafe_bitcast[UInt8]()
+        .unsafe_address_space_cast[.global]()
     )
     var dst_g = (
         outputs[my_src_idx]
         .unsafe_bitcast[UInt8]()
-        .unsafe_address_space_cast[.GLOBAL]()
+        .unsafe_address_space_cast[.global]()
     )
     var nbytes = Int(lengths[my_src_idx]) * size_of[dtype]()
     var smem = smem_base.unsafe_offset(warp * BYTES_PER_COPY)
@@ -555,6 +557,7 @@ def _allgather_p2p_tma[
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(BLOCK_SIZE))
 )
 @__name(t"allgather_relay_{dtype}")
+@__allow_legacy_any_origin_fields
 def _allgather_relay_kernel[
     dtype: DType,
     ngpus: Int,
@@ -864,6 +867,7 @@ def _allgather_p2p_relay[
 
 
 @inline(.always)
+@__allow_legacy_any_origin_fields
 def _allgather_p2p[
     dtype: DType,
     rank: Int,
@@ -927,7 +931,7 @@ def _allgather_p2p[
     comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
     var output_ptrs = Array[_, group_size](
         fill_with_unrolled=lambda [i: Int]() -> OutPtrType: rebind[OutPtrType](
-            output_buffers[my_rank * group_size + i].ptr
+            output_buffers[my_rank * group_size + i].unsafe_ptr()
         )
     )
 
@@ -979,7 +983,7 @@ def _allgather_p2p[
             ](
                 output_buffers[
                     (peer_start + k // group_size) * group_size + k % group_size
-                ].ptr
+                ].unsafe_ptr()
             )
         )
 
@@ -1357,7 +1361,9 @@ def allgather_rows_slice[
     var windows = Array[InTileType, ngpus](
         fill_with_unrolled=lambda [j: Int]() -> InTileType: rebind[InTileType](
             TileTensor(
-                input_buffers[j].ptr.unsafe_offset(my_rank * slice_elems),
+                input_buffers[j]
+                .unsafe_ptr()
+                .unsafe_offset(my_rank * slice_elems),
                 row_major(slice_elems),
             )
         )

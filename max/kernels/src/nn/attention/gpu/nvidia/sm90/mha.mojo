@@ -84,7 +84,7 @@ from nn.attention.gpu.nvidia.sm90.attention import (
     q_tma_fused,
     q_tma_prefill,
 )
-from nn.attention.mha_mask import MHAMask, TileMaskStatus
+from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.mha_operand import MHAOperand
 from nn.attention.gpu.nvidia.mha_tile_scheduler import (
     MHASchedulerSynchronization,
@@ -285,8 +285,7 @@ def mha_sm90_dispatch[
             comptime SchedulerType = TransientScheduler[
                 UInt32(scheduler_tile_shape),
                 UInt32(num_scheduler_heads),
-                flip_prompt_idx=not decoding
-                and MaskType.get_type_name() == "CausalMask",
+                flip_prompt_idx=not decoding and MaskType == CausalMask,
             ]
             var scheduler: SchedulerType = SchedulerType()
             _mha_sm90_sink_dispatch[
@@ -436,8 +435,7 @@ def mha_sm90_dispatch[
             comptime SchedulerType = TransientScheduler[
                 UInt32(scheduler_tile_shape),
                 UInt32(num_scheduler_heads),
-                flip_prompt_idx=not decoding
-                and MaskType.get_type_name() == "CausalMask",
+                flip_prompt_idx=not decoding and MaskType == CausalMask,
             ]
             var scheduler: SchedulerType = SchedulerType()
             _mha_sm90_sink_dispatch[
@@ -630,7 +628,7 @@ def _mha_sm90_sink_dispatch[
 ) raises:
     comptime if sink:
         comptime SinkType = NonNullPointer[KVLUTType.dtype]
-        var sink_ptr: SinkType = {sink_weights.value().ptr}
+        var sink_ptr: SinkType = {sink_weights.value().unsafe_ptr()}
         _mha_sm90_kv_input_row_offset_dispatch[
             q_tile_shape,
             q_desc_shape,
@@ -759,8 +757,10 @@ def _mha_sm90_kv_input_row_offset_dispatch[
 ) raises:
     comptime KVRowOffsetsNonNull = NonNullPointer[.uint32]
     comptime KVRowOffsetsNull = NullPointer[.uint32]
-    if case .Some(kv_input_row_offsets) = kv_input_row_offsets:
-        var kv_row_offsets: KVRowOffsetsNonNull = {kv_input_row_offsets.ptr}
+    if case .some(kv_input_row_offsets) = kv_input_row_offsets:
+        var kv_row_offsets: KVRowOffsetsNonNull = {
+            kv_input_row_offsets.unsafe_ptr()
+        }
         _mha_sm90_valid_length_dispatch[
             q_tile_shape,
             q_desc_shape,
@@ -1196,7 +1196,7 @@ def _mha_sm90[
     comptime q_smem_size = 2 * q_size if persistent else q_size
     var q_smem = external_memory[
         Scalar[kv_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="mha_dynamic_shared_memory",
     ]()
@@ -1299,12 +1299,10 @@ def _mha_sm90[
     comptime mma_thread_shape = coord[8, 4]
 
     # Handle sink_weights
-    var sink_weights_ptr = Optional[
-        ImmPointer[Scalar[kv_type], ImmutAnyOrigin]
-    ]()
+    var sink_weights_ptr = Optional[ImmPointer[Scalar[kv_type], ImmAnyOrigin]]()
 
     comptime if not SinkType.is_null:
-        sink_weights_ptr = rebind[ImmPointer[Scalar[kv_type], ImmutAnyOrigin]](
+        sink_weights_ptr = rebind[ImmPointer[Scalar[kv_type], ImmAnyOrigin]](
             sink_weights.value()
         )
 
@@ -1371,7 +1369,7 @@ def _mha_sm90[
         if not initial_seq_info.is_valid():
             comptime if persistent:
                 var seq_info = advance[True, MHASchedulerSynchronization.ALL](1)
-                if case .Some(seq_info) = seq_info:
+                if case .some(seq_info) = seq_info:
                     initial_seq_info = seq_info
                 else:
                     return
@@ -1395,12 +1393,12 @@ def _mha_sm90[
             kv_type,
             type_of(k_smem_layout),
             MutUnsafeAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=.int32,
         ],
     ) {imm}:
         comptime sz = BN * config.padded_depth
-        k_smem = TileTensor[address_space=.SHARED, linear_idx_type=.int32](
+        k_smem = TileTensor[address_space=.shared, linear_idx_type=.int32](
             kv_smem.unsafe_offset(UInt32(sz) * idx).as_unsafe_any_origin(),
             k_smem_layout,
         )
@@ -1412,12 +1410,12 @@ def _mha_sm90[
             kv_type,
             type_of(v_smem_layout),
             MutUnsafeAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=.int32,
         ],
     ) {imm}:
         comptime sz = BN * config.padded_depth
-        v_smem = TileTensor[address_space=.SHARED, linear_idx_type=.int32](
+        v_smem = TileTensor[address_space=.shared, linear_idx_type=.int32](
             kv_smem.unsafe_offset(UInt32(sz) * idx).as_unsafe_any_origin(),
             v_smem_layout,
         )
@@ -1501,11 +1499,11 @@ def _mha_sm90[
             kv_type,
             type_of(q_smem_layout_consumer),
             MutUnsafeAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=.int32,
         ]:
             # Preserve the full parent Q layout and its pitch across warp groups.
-            return TileTensor[address_space=.SHARED, linear_idx_type=.int32](
+            return TileTensor[address_space=.shared, linear_idx_type=.int32](
                 q_smem.unsafe_offset(
                     UInt32(q_size) * q_idx
                 ).as_unsafe_any_origin(),
@@ -1522,11 +1520,11 @@ def _mha_sm90[
             num_m_mmas * num_n_mmas, o_frag_size
         ]()
         var p_reg_tile = stack_allocation[
-            dtype=accum_type, address_space=.LOCAL, alignment=4
+            dtype=accum_type, address_space=.local, alignment=4
         ](s_reg_tile_layout)
         var output_reg_buffer = stack_allocation[
             dtype=accum_type,
-            address_space=.LOCAL,
+            address_space=.local,
             alignment=align_of[accum_type](),
         ](o_reg_tile_layout)
         var output_reg_tile = output_reg_buffer.as_unsafe_any_origin().fill(0)
@@ -1535,7 +1533,7 @@ def _mha_sm90[
         ]()
         var p_frag_buffer = stack_allocation[
             dtype=kv_type,
-            address_space=.LOCAL,
+            address_space=.local,
             alignment=align_of[kv_type](),
         ](p_reg_tile_layout)
         var p_frag = p_frag_buffer.as_unsafe_any_origin()
@@ -1553,14 +1551,14 @@ def _mha_sm90[
                     ComptimeInt[num_m_mmas],
                 ],
                 Coord[ComptimeInt[p_frag_cols], ComptimeInt[num_n_mmas]],
-            ].element_types,
+            ].Ts,
             Coord[
                 Coord[ComptimeInt[frag_simdwidth], ComptimeInt[p_frag_size]],
                 Coord[
                     ComptimeInt[num_row_blocks_per_mma * frag_simdwidth],
                     ComptimeInt[num_m_mmas * p_frag_size],
                 ],
-            ].element_types,
+            ].Ts,
         ]
         comptime _OVecTTLayout = TTLayout[
             Coord[
@@ -1569,27 +1567,27 @@ def _mha_sm90[
                     ComptimeInt[num_m_mmas],
                 ],
                 Coord[ComptimeInt[o_frag_cols], ComptimeInt[num_n_mmas]],
-            ].element_types,
+            ].Ts,
             Coord[
                 Coord[ComptimeInt[frag_simdwidth], ComptimeInt[o_frag_size]],
                 Coord[
                     ComptimeInt[num_row_blocks_per_mma * frag_simdwidth],
                     ComptimeInt[num_m_mmas * o_frag_size],
                 ],
-            ].element_types,
+            ].Ts,
         ]
         comptime VecPType = TileTensor[
             accum_type,
             _PVecTTLayout,
             MutAnyOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
             Engine=DefaultEngine[element_width=frag_simdwidth],
         ]
         comptime VecOType = TileTensor[
             accum_type,
             _OVecTTLayout,
             MutAnyOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
             Engine=DefaultEngine[element_width=frag_simdwidth],
         ]
 
@@ -1602,9 +1600,9 @@ def _mha_sm90[
                     Pointer[
                         SIMD[accum_type, frag_simdwidth],
                         MutAnyOrigin,
-                        address_space=.LOCAL,
+                        address_space=.local,
                     ]
-                ](p_reg_tile.ptr.unsafe_origin_cast[MutAnyOrigin]()),
+                ](p_reg_tile.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()),
                 _PVecTTLayout(),
             }
 
@@ -1617,21 +1615,25 @@ def _mha_sm90[
                     Pointer[
                         SIMD[accum_type, frag_simdwidth],
                         MutAnyOrigin,
-                        address_space=.LOCAL,
+                        address_space=.local,
                     ]
-                ](output_reg_buffer.ptr.unsafe_origin_cast[MutAnyOrigin]()),
+                ](
+                    output_reg_buffer.unsafe_ptr().unsafe_origin_cast[
+                        MutAnyOrigin
+                    ]()
+                ),
                 _OVecTTLayout(),
             }
 
         var rowmax_buffer = stack_allocation[
             dtype=accum_type,
-            address_space=.LOCAL,
+            address_space=.local,
             alignment=align_of[accum_type](),
         ](row_major[num_rows_per_warp]())
         var rowmax = rowmax_buffer.as_unsafe_any_origin()
         var rowsum_buffer = stack_allocation[
             dtype=accum_type,
-            address_space=.LOCAL,
+            address_space=.local,
             alignment=align_of[accum_type](),
         ](row_major[num_rows_per_warp]())
         var rowsum = rowsum_buffer.as_unsafe_any_origin()
@@ -1669,6 +1671,7 @@ def _mha_sm90[
             warpgroup_fence(p_reg_tile)
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def p_mul_v(read_idx: UInt32, read_phase: UInt32) {imm}:
             var v_smem_sub = v_tile(read_idx)
             produced_mbar_kv[read_idx].wait(read_phase)
@@ -1748,6 +1751,7 @@ def _mha_sm90[
                 old_rowsum[Coord(Idx[row])] = new
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def write_output(
             position: PositionType,
             q_idx: UInt32,
@@ -2093,7 +2097,7 @@ def _mha_sm90[
                 q_pipeline_state.step()
                 produced_mbar_q[q_idx_old].wait(q_phase_old)
                 var docontinue = advance[False](q_idx_old)
-                if case .Some(seq_info) = docontinue:
+                if case .some(seq_info) = docontinue:
                     position = get_position(seq_info)
                 else:
                     break

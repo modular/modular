@@ -72,8 +72,8 @@ def _collection[
     KVCacheStaticParams(num_heads=1, head_size=HEAD_DIM, is_mla=True),
     page,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutUntrackedOrigin,
 ]:
     return PagedKVCacheCollection[
@@ -81,8 +81,8 @@ def _collection[
         KVCacheStaticParams(num_heads=1, head_size=HEAD_DIM, is_mla=True),
         page,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutUntrackedOrigin,
     ](
         TileTensor(
@@ -277,6 +277,7 @@ def run_shape[
     ]
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_slow(
         launch_ctx: DeviceContext[],
     ) raises {
@@ -318,6 +319,7 @@ def run_shape[
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_pbf16(
         launch_ctx: DeviceContext[],
     ) raises {
@@ -359,6 +361,7 @@ def run_shape[
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_fast(
         launch_ctx: DeviceContext[],
     ) raises {
@@ -376,6 +379,7 @@ def run_shape[
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_nosplit(
         launch_ctx: DeviceContext[],
     ) raises {

@@ -184,10 +184,6 @@ struct RoutedRowsFinalizeArgs[out_dtype: DType = DType.float32](
     ):
         encoder.encode_fields[Self](self, target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "RoutedRowsFinalizeArgs"
-
 
 comptime _RED = 0
 comptime _BARS[top_k: Int] = 2 * WORK_WARPS * top_k * 4
@@ -209,7 +205,7 @@ def smem_bytes[top_k: Int, stages: Int]() -> Int:
 def _routed_rows_finalize[
     top_k: Int, stages: Int, poison: Int, out_dtype: DType
 ](a: RoutedRowsFinalizeArgs[out_dtype]):
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=128]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=128]()
     var red = smem.unsafe_offset(_RED).unsafe_bitcast[Float32]()
     var bars = smem.unsafe_offset(_BARS[top_k]).unsafe_bitcast[
         SharedMemBarrier

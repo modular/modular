@@ -38,6 +38,7 @@ class FuncTypeGeneratorType;
 namespace M::KGEN::LIT {
 struct ParsedArgument;
 struct ParsedConstraint;
+struct ParsedOriginAccess;
 enum class CaptureConvention : uint8_t;
 class SRValue;
 
@@ -805,12 +806,17 @@ struct FunctionTypeNode final : public ExprNode {
                    ArrayRef<ParsedArgument> parsedArgs,
                    const ParsedArgument &resultArg, FnEffects effects,
                    bool isThin, const ExprNode *thrownTypeExpr,
+                   NestedOriginAccess nestedOriginAccess,
+                   ArrayRef<ParsedOriginAccess> refinedAccesses,
                    const ExprNode *originExpr,
-
+                   std::optional<ArgConvention> closureConvention,
                    ArrayRef<ParsedConstraint> parsedConstraints, SMLoc endLoc)
       : ExprNode(kFunctionType), baseLoc(baseLoc), parsedParams(parsedParams),
         parsedArgs(parsedArgs), resultArg(resultArg), effects(effects),
-        isThin(isThin), thrownTypeExpr(thrownTypeExpr), originExpr(originExpr),
+        isThin(isThin), thrownTypeExpr(thrownTypeExpr),
+        nestedOriginAccess(nestedOriginAccess),
+        refinedAccesses(refinedAccesses), originExpr(originExpr),
+        closureConvention(closureConvention),
         parsedConstraints(parsedConstraints), endLoc(endLoc) {}
 
   SMLoc baseLoc;
@@ -820,7 +826,10 @@ struct FunctionTypeNode final : public ExprNode {
   FnEffects effects;
   bool isThin;
   const ExprNode *thrownTypeExpr;
+  NestedOriginAccess nestedOriginAccess;
+  ArrayRef<ParsedOriginAccess> refinedAccesses;
   const ExprNode *originExpr;
+  std::optional<ArgConvention> closureConvention;
   ArrayRef<ParsedConstraint> parsedConstraints; // Trailing body constraints
   SMLoc endLoc;
 

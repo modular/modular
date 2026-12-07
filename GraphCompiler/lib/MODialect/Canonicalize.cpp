@@ -415,17 +415,50 @@ OpFoldResult AssertOp::fold(FoldAdaptor adaptor) {
 }
 
 //===----------------------------------------------------------------------===//
-// ArgMaxOp
+// ArgMaxOp / ArgMinOp
 //===----------------------------------------------------------------------===//
-LogicalResult ArgMaxOp::canonicalize(ArgMaxOp op, PatternRewriter &rewriter) {
-  return canonicalizeStaticNegativeIndicesInPlace(op, 1, rewriter);
+
+// An arg_max or arg_min over a length-1 axis is 0 everywhere:
+//   arg_max(x : [M, 1]) [axis = 1]  =>  static.broadcast_to(0 : [1]) : [M, 1]
+// Its reduced dimension stays 1, which a generated rowwise kernel can't
+// express as a per-row output. A static broadcast can't produce an unknown
+// (`?`) dimension, so those results keep the op.
+template <typename Op>
+LogicalResult replaceUnitAxisArgExtremumWithZeros(Op op,
+                                                  PatternRewriter &rewriter) {
+  std::optional<int64_t> axis = op.getReductionAxis();
+  TensorType inputTy = op.getInput().getType();
+  TensorType resultTy = op.getResult().getType();
+  MOSH::ShapeAttr resultShape = resultTy.getShape();
+  if (!axis || inputTy.getShape().getIntDim(*axis) != 1 ||
+      !op.getOutputParamDecls().empty() ||
+      !resultTy.getElementType().isInteger() ||
+      llvm::any_of(llvm::seq<int64_t>(0, resultShape.getRank()),
+                   [&](int64_t dim) {
+                     return isa<KGEN::UnknownAttr>(resultShape[dim]);
+                   }))
+    return failure();
+  Type elementType = resultTy.getElementType();
+  SmallVector<uint8_t> zeroBytes(elementType.getIntOrFloatBitWidth() / 8, 0);
+  auto zero = ConstantOp::create(
+      rewriter, op.getLoc(),
+      resultTy.cloneWith(
+          MOSH::ShapeAttr::get({1}, MOSH::ShapeType::get(op.getContext()))),
+      ArrayElementsAttr::get(zeroBytes, ArrayType::get(1, elementType)));
+  rewriter.replaceOpWithNewOp<Static::BroadcastToOp>(op, resultTy, zero);
+  return success();
 }
 
-//===----------------------------------------------------------------------===//
-// ArgMinOp
-//===----------------------------------------------------------------------===//
+LogicalResult ArgMaxOp::canonicalize(ArgMaxOp op, PatternRewriter &rewriter) {
+  if (succeeded(canonicalizeStaticNegativeIndicesInPlace(op, 1, rewriter)))
+    return success();
+  return replaceUnitAxisArgExtremumWithZeros(op, rewriter);
+}
+
 LogicalResult ArgMinOp::canonicalize(ArgMinOp op, PatternRewriter &rewriter) {
-  return canonicalizeStaticNegativeIndicesInPlace(op, 1, rewriter);
+  if (succeeded(canonicalizeStaticNegativeIndicesInPlace(op, 1, rewriter)))
+    return success();
+  return replaceUnitAxisArgExtremumWithZeros(op, rewriter);
 }
 
 //===----------------------------------------------------------------------===//

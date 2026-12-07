@@ -154,7 +154,7 @@ from layout import (
 )
 from layout.layout import row_major as tt_row_major
 from nn.attention.gpu.nvidia.common import NullPointer, OptionalPointer
-from nn.attention.mha_mask import MHAMask
+from nn.attention.mha_mask import CausalMask, MHAMask, NullMask
 from nn.attention.mha_operand import MHAOperand
 from std.utils.numerics import get_accum_type, min_or_neg_inf
 from std.utils.static_tuple import StaticTuple
@@ -271,7 +271,7 @@ def _wait_parity_word(word: UInt32):
 
 @inline(.always)
 def _tmem_base(
-    ptr_tmem_addr: Pointer[mut=True, UInt32, _, address_space=.SHARED],
+    ptr_tmem_addr: Pointer[mut=True, UInt32, _, address_space=.shared],
 ) -> UInt32:
     """Returns the TMEM base the roles address."""
     return ptr_tmem_addr[0]
@@ -380,7 +380,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         and Self.config.BN_QK == 64
         and Self.sparse_row_parts == 2
         and not Self.has_extra_kv
-        and Self.MaskType.get_type_name() == "CausalMask"
+        and Self.MaskType == CausalMask
     )
     # Q and P are stored as column blocks of 64 columns: SW64 for FP8, SW128
     # for a 2-byte operand.
@@ -883,9 +883,8 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         A separate entry point because the cluster dimension is function
         metadata, and the unpaired forms launch without a cluster.
         """
-        comptime _mask_type_name: String = Self.MaskType.get_type_name()
         comptime assert (
-            _mask_type_name == "NullMask" or _mask_type_name == "CausalMask"
+            Self.MaskType == NullMask or Self.MaskType == CausalMask
         ), (
             "MLA_SM100_Decode_Sparse_QKV_FP8 supports NullMask and CausalMask"
             " only. Sliding-window is not yet wired for sparse."
@@ -1011,8 +1010,8 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             rebind[
                 Pointer[
                     Scalar[Self.ValidLengthType.dtype],
-                    ImmutAnyOrigin,
-                    address_space=.GENERIC,
+                    ImmAnyOrigin,
+                    address_space=.generic,
                 ]
             ](valid_length.value()),
             q_max_seq_len,
@@ -1030,7 +1029,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 not Self.fold_shared_index
             ), "skip_masked_tiles bounds one token per CTA"
             offset_position.skip_masked_tiles[
-                causal=Self.MaskType.get_type_name() == "CausalMask"
+                causal=Self.MaskType == CausalMask
             ](num_partitions, topk_stride, topk_lengths)
 
         var extra_topk: Int = 0
@@ -1088,7 +1087,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         stamp_cta_event(CTA_OFFSETS)
         var q_smem = external_memory[
             Scalar[Self.mma_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]()
@@ -1362,7 +1361,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                         DType.float32
                     ]() * Float32(log2e)
 
-            comptime if Self.MaskType.get_type_name() == "CausalMask" and not Self.fold_shared_index:
+            comptime if Self.MaskType == CausalMask and not Self.fold_shared_index:
                 if not logical_indices:
                     offset_position.assert_row_packed[Self.sparse_row](
                         d_indices, indices_stride, selection_lag
@@ -1639,9 +1638,8 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         selection_lag_dev: Int32,
         stamp_addr: UInt64,
     ):
-        comptime _mask_type_name: String = Self.MaskType.get_type_name()
         comptime assert (
-            _mask_type_name == "NullMask" or _mask_type_name == "CausalMask"
+            Self.MaskType == NullMask or Self.MaskType == CausalMask
         ), (
             "MLA_SM100_Decode_Sparse_QKV_FP8 supports NullMask and CausalMask"
             " only. Sliding-window is not yet wired for sparse."
@@ -1775,8 +1773,8 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             rebind[
                 Pointer[
                     Scalar[Self.ValidLengthType.dtype],
-                    ImmutAnyOrigin,
-                    address_space=.GENERIC,
+                    ImmAnyOrigin,
+                    address_space=.generic,
                 ]
             ](valid_length.value()),
             q_max_seq_len,
@@ -1794,7 +1792,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 not Self.fold_shared_index
             ), "skip_masked_tiles bounds one token per CTA"
             offset_position.skip_masked_tiles[
-                causal=Self.MaskType.get_type_name() == "CausalMask"
+                causal=Self.MaskType == CausalMask
             ](num_partitions, indices_stride, topk_lengths)
 
         var extra_topk: Int = 0
@@ -1858,8 +1856,8 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     rebind[
                         Pointer[
                             Scalar[Self.ValidLengthType.dtype],
-                            ImmutAnyOrigin,
-                            address_space=.GENERIC,
+                            ImmAnyOrigin,
+                            address_space=.generic,
                         ]
                     ](valid_length.value()),
                     q_max_seq_len,
@@ -1874,9 +1872,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     role_block_z=_role_block_z(),
                 )
                 comptime if Self.skip_masked_tiles:
-                    pos.skip_masked_tiles[
-                        causal=Self.MaskType.get_type_name() == "CausalMask"
-                    ](role_np, role_stride, topk_lengths)
+                    pos.skip_masked_tiles[causal=Self.MaskType == CausalMask](
+                        role_np, role_stride, topk_lengths
+                    )
                 return pos
 
         var num_orig_blocks = ceildiv(topk, Self.config.BN_QK)
@@ -1922,7 +1920,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         stamp_cta_event(CTA_OFFSETS)
         var q_smem = external_memory[
             Scalar[Self.mma_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]()
@@ -2180,7 +2178,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                         DType.float32
                     ]() * Float32(log2e)
 
-            comptime if Self.MaskType.get_type_name() == "CausalMask" and not Self.fold_shared_index:
+            comptime if Self.MaskType == CausalMask and not Self.fold_shared_index:
                 if not logical_indices:
                     role_position.assert_row_packed[Self.sparse_row](
                         d_indices, indices_stride, selection_lag
@@ -2989,17 +2987,15 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             elect_mask,
         )
         if is_leader:
-            comptime q_elems = type_of(q_tma).tile_shape.element_types[
+            comptime q_elems = type_of(q_tma).tile_shape.Ts[
                 0
-            ].static_value * type_of(q_tma).tile_shape.element_types[
-                1
-            ].static_value
+            ].static_value * type_of(q_tma).tile_shape.Ts[1].static_value
             comptime q_tt_layout = tt_row_major[q_elems]()
             var q_smem_tensor = TileTensor[
                 Self.mma_type,
                 type_of(q_tt_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](q_smem.unsafe_bitcast[Scalar[Self.mma_type]](), q_tt_layout)
             q_tma.async_copy(q_smem_tensor, mbar_q[], (0, row))
 
@@ -3113,17 +3109,15 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 elect_mask,
             )
         if elect_mask != 0:
-            comptime q_elems = type_of(q_tma).tile_shape.element_types[
+            comptime q_elems = type_of(q_tma).tile_shape.Ts[
                 0
-            ].static_value * type_of(q_tma).tile_shape.element_types[
-                1
-            ].static_value
+            ].static_value * type_of(q_tma).tile_shape.Ts[1].static_value
             comptime q_tt_layout = tt_row_major[q_elems]()
             var q_smem_tensor = TileTensor[
                 Self.mma_type,
                 type_of(q_tt_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](q_smem.unsafe_bitcast[Scalar[Self.mma_type]](), q_tt_layout)
             q_tma.async_copy[cta_group=2](q_smem_tensor, mbar_q[], (0, row))
 
@@ -3487,7 +3481,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                         (Int(bitcast[DType.uint32, 1](sf_row)) if live else 0)
                         * 32
                         + (tid % 2) * 16
-                    ).unsafe_address_space_cast[.GLOBAL](),
+                    ).unsafe_address_space_cast[.global](),
                     src.unsafe_offset(Z_PACKED + row * 32 + (tid % 2) * 16),
                     src_size=Int32(16) if live else Int32(0),
                 )
@@ -3585,7 +3579,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                             * 32
                             + atom * 16
                             + v_rank * 8
-                        ).unsafe_address_space_cast[.GLOBAL](),
+                        ).unsafe_address_space_cast[.global](),
                         src.unsafe_offset(V_PACKED + atom * 128 * 8 + tid * 8),
                         src_size=Int32(8) if live else Int32(0),
                     )
@@ -4279,7 +4273,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 r * Self.nvfp4_sf_row_bytes + half * 16
             )
             async_copy[16, fill=UInt8(0)](
-                src.unsafe_address_space_cast[.GLOBAL](),
+                src.unsafe_address_space_cast[.global](),
                 dst,
                 src_size=Int32(16) if live else Int32(0),
             )
@@ -5312,17 +5306,15 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             elect_mask,
         )
         if elect_mask != 0:
-            comptime q_elems = type_of(q_tma).tile_shape.element_types[
+            comptime q_elems = type_of(q_tma).tile_shape.Ts[
                 0
-            ].static_value * type_of(q_tma).tile_shape.element_types[
-                1
-            ].static_value
+            ].static_value * type_of(q_tma).tile_shape.Ts[1].static_value
             comptime q_tt_layout = tt_row_major[q_elems]()
             var q_smem_tensor = TileTensor[
                 Self.mma_type,
                 type_of(q_tt_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](q_smem.unsafe_bitcast[Scalar[Self.mma_type]](), q_tt_layout)
             q_tma.async_copy(q_smem_tensor, mbar_q[], (0, row))
 

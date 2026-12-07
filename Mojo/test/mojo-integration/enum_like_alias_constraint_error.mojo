@@ -23,8 +23,8 @@ from std.builtin.variadics import ParameterList, TypeList
 
 
 struct Name(EnumLike, TrivialRegisterPassable):
-    comptime _enum_case_names = ParameterList.of["A".value].values
-    comptime _enum_case_types = TypeList.of[NoneType].values
+    comptime _enum_case_names = ParameterList.Of["A".value].values
+    comptime _enum_case_types = TypeList.Of[NoneType].values
     var tag: Int
 
     def __init__(out self, tag: Int):

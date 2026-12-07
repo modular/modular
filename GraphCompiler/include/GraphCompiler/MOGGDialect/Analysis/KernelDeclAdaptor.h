@@ -28,6 +28,8 @@
 #include "Mojo/LITDialect/LITUtils.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -71,7 +73,7 @@ enum class TensorArgAccess {
   none,
   load,
   store,
-  transform,
+  legacyCompute,
   legacyTileStore,
   legacyTileTransform,
 };
@@ -89,7 +91,7 @@ inline unsigned bit(TensorArgAccess access) {
     return 1u << 0;
   case TensorArgAccess::store:
     return 1u << 1;
-  case TensorArgAccess::transform:
+  case TensorArgAccess::legacyCompute:
     return 1u << 2;
   case TensorArgAccess::legacyTileStore:
     return 1u << 3;
@@ -130,7 +132,7 @@ struct TensorArgContract {
     assert(accessCount() == 1 && "soleAccess requires exactly one access form");
     for (TensorArgAccess a :
          {TensorArgAccess::load, TensorArgAccess::store,
-          TensorArgAccess::transform, TensorArgAccess::legacyTileStore,
+          TensorArgAccess::legacyCompute, TensorArgAccess::legacyTileStore,
           TensorArgAccess::legacyTileTransform})
       if (hasAccess(a))
         return a;
@@ -292,40 +294,37 @@ struct KernelDeclTileTensorAdaptor {
   bool operator==(const KernelDeclTileTensorAdaptor &) const { return true; }
 };
 
-struct KernelDeclContextPtrAdaptor {
-  bool operator==(const KernelDeclContextPtrAdaptor &) const { return true; }
+struct KernelDeclContextAdaptor {
+  bool operator==(const KernelDeclContextAdaptor &) const { return true; }
 };
 
-struct KernelDeclContextPtrListAdaptor {
-  bool operator==(const KernelDeclContextPtrListAdaptor &) const {
-    return true;
-  }
+struct KernelDeclContextArrayAdaptor {
+  bool operator==(const KernelDeclContextArrayAdaptor &) const { return true; }
 };
 
 struct KernelDeclGraphBuilderAdaptor {
   bool operator==(const KernelDeclGraphBuilderAdaptor &) const { return true; }
 };
 
-struct KernelDeclUnsupportedAdaptor {
-  bool operator==(const KernelDeclUnsupportedAdaptor &) const { return false; }
+struct KernelDeclWorkspaceAdaptor {
+  bool operator==(const KernelDeclWorkspaceAdaptor &) const { return true; }
 };
 
-/// Opaque argument type; its name is owned by the MLIR context via StringAttr.
-struct KernelDeclOpaqueAdaptor {
+/// An argument or result no graph value can bind to. `typeName` is the
+/// dotted Mojo name of an unrecognized struct (e.g. "std.String"), kept for
+/// diagnostics, and null for any other type.
+struct KernelDeclUnsupportedAdaptor {
   mlir::StringAttr typeName;
-  bool operator==(const KernelDeclOpaqueAdaptor &o) const {
-    if (typeName == o.typeName)
-      return true;
-    llvm::StringRef a = typeName.strref(), b = o.typeName.strref();
-    return a.ends_with(b) || b.ends_with(a);
+  bool operator==(const KernelDeclUnsupportedAdaptor &o) const {
+    return typeName && typeName == o.typeName;
   }
 };
 
 using KernelDeclOperandVariant =
     std::variant<KernelDeclTensorAdaptor, KernelDeclVariadicTensorAdaptor,
                  KernelDeclScalarAdaptor, KernelDeclTileTensorAdaptor,
-                 KernelDeclOpaqueAdaptor, KernelDeclContextPtrAdaptor,
-                 KernelDeclContextPtrListAdaptor, KernelDeclGraphBuilderAdaptor,
+                 KernelDeclContextAdaptor, KernelDeclContextArrayAdaptor,
+                 KernelDeclGraphBuilderAdaptor, KernelDeclWorkspaceAdaptor,
                  KernelDeclUnsupportedAdaptor>;
 
 /// One argument decoded from a kernel's stored LIT signature.
@@ -422,19 +421,14 @@ struct KernelDeclOperandAdaptor {
     return std::holds_alternative<KernelDeclTileTensorAdaptor>(underlyingType);
   }
 
-  bool isOpaqueType() const {
-    return std::holds_alternative<KernelDeclOpaqueAdaptor>(underlyingType);
-  }
-
   bool isContextType() const {
-    return std::holds_alternative<KernelDeclContextPtrAdaptor>(
-               underlyingType) ||
-           std::holds_alternative<KernelDeclContextPtrListAdaptor>(
+    return std::holds_alternative<KernelDeclContextAdaptor>(underlyingType) ||
+           std::holds_alternative<KernelDeclContextArrayAdaptor>(
                underlyingType);
   }
 
   bool isVariadicContextType() const {
-    return std::holds_alternative<KernelDeclContextPtrListAdaptor>(
+    return std::holds_alternative<KernelDeclContextArrayAdaptor>(
         underlyingType);
   }
 
@@ -443,23 +437,36 @@ struct KernelDeclOperandAdaptor {
         underlyingType);
   }
 
+  bool isWorkspaceType() const {
+    return std::holds_alternative<KernelDeclWorkspaceAdaptor>(underlyingType);
+  }
+
   /// The trailing "where to run" argument (a DeviceContext[Array], or a
   /// DeviceGraphBuilder for `build_graph`). Must appear last and is skipped
   /// when aligning inputs across function variants.
   bool isLaunchArgument() const { return isContextType() || isBuilderType(); }
 
+  /// Whether the argument takes one of the op's operands. The graph compiler
+  /// supplies a launch argument and a workspace buffer itself, so they are
+  /// skipped when aligning inputs across function variants.
+  bool isOperand() const { return !isLaunchArgument() && !isWorkspaceType(); }
+
   bool isUnsupportedType() const {
     return std::holds_alternative<KernelDeclUnsupportedAdaptor>(underlyingType);
   }
 
-  bool isOpaqueWithTypeName(llvm::StringRef name) const {
-    const auto *o = std::get_if<KernelDeclOpaqueAdaptor>(&underlyingType);
-    if (!o)
-      return false;
-    // Strict equality: `name` must use buildOpaqueSymbol's
-    // "root[.intermediate...]::leaf" form (e.g.
-    // kMojoInternalDpsIndexListTypeQualifiedName).
-    return o->typeName.strref() == name;
+  /// The dotted name of an unrecognized struct type, or null.
+  mlir::StringAttr getUnsupportedTypeName() const {
+    const auto *u = std::get_if<KernelDeclUnsupportedAdaptor>(&underlyingType);
+    return u ? u->typeName : mlir::StringAttr();
+  }
+
+  /// Whether the type is the unrecognized struct `name`, spelled in the dotted
+  /// form `buildStructTypeName` produces (e.g.
+  /// kMojoInternalDpsCoordTypeQualifiedName).
+  bool isUnsupportedStructNamed(llvm::StringRef name) const {
+    mlir::StringAttr typeName = getUnsupportedTypeName();
+    return typeName && typeName.strref() == name;
   }
 
   bool operator==(const KernelDeclOperandAdaptor &other) const {
@@ -500,17 +507,38 @@ struct KernelDeclFunctionAdaptor {
   KernelDeclFunctionAdaptor(ShapeFunctionDeclOp shapeDecl);
 
   /// Build an execute-compatible adaptor from an elementwise signature:
-  /// promotes SIMD arguments to fused tensors, strips a trailing IndexList
-  /// argument, and injects a synthetic fused-output tensor.
+  /// promotes SIMD arguments to fused tensors, strips a trailing `Coord`
+  /// index argument, and injects a synthetic fused-output tensor.
   static KernelDeclFunctionAdaptor
   synthesizeExecuteFromElementwise(KGEN::LIT::FnTypeGeneratorType sig);
 
-  /// Whether the last input is the element's `IndexList`, which an
+  /// Whether the last input is the element's `Coord` index, which an
   /// elementwise function takes when its result depends on the position.
-  bool takesIndexList() const {
+  bool takesIndex() const {
     return !inputArguments.empty() &&
-           inputArguments.back().isOpaqueWithTypeName(
-               kMojoInternalDpsIndexListTypeQualifiedName);
+           inputArguments.back().isUnsupportedStructNamed(
+               kMojoInternalDpsCoordTypeQualifiedName);
+  }
+
+  /// Whether the function takes a `Workspace` argument, the last input the
+  /// graph compiler passes it.
+  bool hasWorkspaceArgument() const {
+    return llvm::any_of(inputArguments, [](const KernelDeclOperandAdaptor &a) {
+      return a.isWorkspaceType();
+    });
+  }
+
+  /// Returns the input of a call to this function that its `Workspace`
+  /// argument takes, or null if it takes none.
+  mlir::Value getWorkspaceInput(mlir::ValueRange callInputs) const {
+    return hasWorkspaceArgument() ? callInputs.back() : mlir::Value();
+  }
+
+  /// Returns the inputs of a call to this function other than the workspace,
+  /// which binds no operand of the kernel.
+  template <typename RangeT>
+  RangeT dropWorkspaceInput(RangeT callInputs) const {
+    return hasWorkspaceArgument() ? callInputs.drop_back() : callInputs;
   }
 
   template <typename StreamType>
@@ -542,6 +570,7 @@ struct KernelDeclAdaptor {
   std::optional<KernelDeclFunctionAdaptor> buildGraphFunction;
   std::optional<KernelDeclFunctionAdaptor> executeDeviceFunction;
   std::optional<KernelDeclFunctionAdaptor> executeConfigurationFunction;
+  std::optional<KernelDeclFunctionAdaptor> workspaceSizeFunction;
   /// Set for a `ReduceOp` monoid.
   std::optional<KernelReductionAttr> reduction;
   /// Struct-level ParamDeclAttrs shared by all functions (e.g. `dtype`).
@@ -597,17 +626,18 @@ StreamType &operator<<(StreamType &os, const KernelDeclOperandVariant &var) {
              << (v.stable ? ", stable" : "") << "]";
         } else if constexpr (std::is_same_v<T, KernelDeclScalarAdaptor>) {
           os << "Scalar";
-        } else if constexpr (std::is_same_v<T, KernelDeclOpaqueAdaptor>) {
-          os << "<" << v.typeName.strref() << ">";
-        } else if constexpr (std::is_same_v<T, KernelDeclContextPtrAdaptor>) {
+        } else if constexpr (std::is_same_v<T, KernelDeclContextAdaptor>) {
           os << "Context";
-        } else if constexpr (std::is_same_v<T,
-                                            KernelDeclContextPtrListAdaptor>) {
+        } else if constexpr (std::is_same_v<T, KernelDeclContextArrayAdaptor>) {
           os << "*Context";
         } else if constexpr (std::is_same_v<T, KernelDeclGraphBuilderAdaptor>) {
           os << "GraphBuilder";
+        } else if constexpr (std::is_same_v<T, KernelDeclWorkspaceAdaptor>) {
+          os << "Workspace";
         } else if constexpr (std::is_same_v<T, KernelDeclUnsupportedAdaptor>) {
           os << "Unsupported";
+          if (v.typeName)
+            os << "<" << v.typeName.strref() << ">";
         }
       },
       var);

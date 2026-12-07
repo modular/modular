@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections.string.string_span import _to_string_list
-from std.hash import default_comp_time_hasher, default_hasher
+from std.hash import DefaultComptimeHasher, DefaultHasher
 from std.os import abort
 from std.pathlib import _dir_of_current_file
 from std.sys import stderr
@@ -598,7 +598,7 @@ def bench_dict_init_with_long_keys[file_name: String](mut b: Bencher) raises:
 
     @inline(.always)
     def call_fn() {imm}:
-        var d = Dict[String, Int, default_hasher]()
+        var d = Dict[String, Int]()
         for i, key in enumerate(keys):
             d[key] = i
         keep(d._table._ctrl)

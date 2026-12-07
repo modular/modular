@@ -62,6 +62,7 @@ from .sync import (
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(BLOCK_SIZE))
 )
 @__name(t"all_to_all_p2p_{dtype}_{simd_width}")
+@__allow_legacy_any_origin_fields
 def _all_to_all_p2p_kernel[
     dtype: DType,
     ngpus: Int,
@@ -71,7 +72,7 @@ def _all_to_all_p2p_kernel[
     domain_id: Int = 0,
 ](
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
-    srcs: Array[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
+    srcs: Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     chunk_len: Int64,
     in_inner: Int64,
@@ -92,7 +93,7 @@ def _all_to_all_p2p_kernel[
     var my_sig = rank_sigs[_my_rank]
 
     # Peers in round-robin order from this rank, to spread the link traffic.
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var srcs_rr = Array[_, ngpus](
         fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: srcs[
             circular_add[ngpus](_my_rank, i)
@@ -148,7 +149,7 @@ def _launch_all_to_all[
     domain_id: Int,
 ](
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
-    group_srcs: Array[ImmPointer[Scalar[dtype], ImmutAnyOrigin], group_size],
+    group_srcs: Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], group_size],
     group_sigs: Array[MutPointer[Signal, MutAnyOrigin], group_size],
     chunk_len: Int,
     in_inner: Int,
@@ -187,13 +188,14 @@ def _launch_all_to_all[
 
 
 @inline(.always)
+@__allow_legacy_any_origin_fields
 def all_to_all[
     dtype: DType,
     ngpus: Int,
     *,
     group_size: Int = ngpus,
 ](
-    input_ptrs: Array[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
+    input_ptrs: Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus],
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
     num_elements: Int,
     in_inner: Int,
@@ -292,7 +294,7 @@ def all_to_all[
     if not is_p2p_enabled():
         raise Error("all_to_all requires P2P access between GPUs")
 
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var group_srcs = Array[_, group_size](
         fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: input_ptrs[
             group_start + i

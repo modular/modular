@@ -14,8 +14,6 @@
 from max.gpu import thread_idx, warp_id, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from max.gpu.primitives.warp import shuffle_down
 from std.random import random_float64
 from std.math import abs
@@ -58,11 +56,9 @@ def warp_level_sum_reduction_kernel(
         output: Output scalar for the sum result.
     """
     # Allocate shared memory
-    var input_s = unsafe_stack_allocation[
-        BLOCK_DIM,
-        Float32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var input_s_storage = Array[Float32, BLOCK_DIM](uninitialized=True)
+    var input_s = input_s_storage.unsafe_ptr()
 
     var t = thread_idx.x
     # Load data into shared memory with initial reduction
@@ -114,9 +110,9 @@ def main() raises:
     comptime N = BLOCK_DIM * 2
 
     # Host memory allocation
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](1)
-    var h_ref = unsafe_alloc[Float32](1)
+    var h_input = List(length=N, fill=Float32(0))
+    var h_output = List(length=1, fill=Float32(0))
+    var h_ref = List(length=1, fill=Float32(0))
 
     # Initialize input with random values
     for i in range(N):
@@ -153,7 +149,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_sum(h_input, h_ref, N)
+    cpu_sum(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var diff = abs(h_ref[0] - h_output[0])
@@ -172,8 +168,3 @@ def main() raises:
         )
     else:
         print("SUCCESS: CPU=", h_ref[0], ", GPU=", h_output[0], "match!")
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()

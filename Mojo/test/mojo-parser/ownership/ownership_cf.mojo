@@ -796,23 +796,50 @@ def make_optional_movable() -> Optional[MyStringReturningCtx]:
 # the payload and require a copy.
 def extract_temporary_optional_payload() -> MyStringReturningCtx:
     match make_optional_movable():
-        case .Some(var x):
+        case .some(var x):
             return x^
-        case .None:
+        case .none:
             abort()
+
+
+# A transferred guard subject remains owned so a `var` pattern can move a
+# generic payload that is not implicitly copyable.
+def extract_guard_optional_payload[T: Movable](
+    var optional: Optional[T],
+) where conforms_to(T, Deinitable):
+    guard case .some(var payload) = optional^ else:
+        return
+    _ = payload^
 
 
 # The enum payload reference is tied to the temporary returned by
 # `make_optional_string()`.
 def match_temporary_optional_payload():
     match make_optional_string():
-    case .Some(payload):
+    case .some(payload):
         use(payload)
-    case .None:
+    case .none:
         pass
 
     match make_optional_string():
-    case .Some(payload):
+    case .some(payload):
         _ = payload
-    case .None:
+    case .none:
         pass
+
+
+# Keep bindings from dependent guard clauses valid in the guard continuation.
+struct GuardSearchable:
+    def find(self, start: Int = 0) -> Optional[Int]:
+        return Optional[Int](start)
+
+    def slice(self, start: Int, end: Int) -> String:
+        return String()
+
+
+def guard_dependent_bindings(searchable: GuardSearchable):
+    guard case .some(directive_idx) = searchable.find();
+      case .some(line_end) = searchable.find(directive_idx) else:
+        return
+    var line = searchable.slice(directive_idx, line_end)
+    _ = line

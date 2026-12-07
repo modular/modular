@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Provides layer normalization for experimental tensors."""
+"""Provides layer normalization for :class:`~max.tensor.Tensor` inputs."""
 
 from __future__ import annotations
 

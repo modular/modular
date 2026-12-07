@@ -34,8 +34,7 @@ from .rotary_embedding import RotaryEmbedding
 class AttentionWithRope(Module[..., Tensor]):
     """Implementation of attention that uses Rotary Position Embedding (RoPE).
 
-    This is a ModuleV3 port of the legacy AttentionWithRope class. The Q/K/V
-    projection is a fused
+    The Q/K/V projection is a fused
     :class:`~max.nn.common_layers.linear.QKVLinear` ``qkv_proj``
     submodule that handles both checkpoint layouts: separate q/k/v weights (the
     default, name-transparent) and a pre-fused ``qkv_proj`` weight

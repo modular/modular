@@ -168,7 +168,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
 
 
 # Each literal segment's length is stored in a single byte.
-comptime _MAX_LITERAL_SEGMENT_LENGTH = Int(Byte.MAX)
+comptime _max_literal_segment_length = Int(Byte.max)
 
 
 @inline(.always)
@@ -205,7 +205,7 @@ def __make_tstring[
     comptime too_long_segment = counted[1]
     comptime assert too_long_segment is None, String(
         "t-string literal segment is too long; at most ",
-        _MAX_LITERAL_SEGMENT_LENGTH,
+        _max_literal_segment_length,
         (
             " bytes of literal text are supported without a replacement field"
             ' in between: "'
@@ -316,7 +316,7 @@ def _encode_format_string(
     empty (a single length byte of 0). Likewise if the format string ends
     with `{}`, the last literal segment is empty.
 
-    A literal segment longer than `_MAX_LITERAL_SEGMENT_LENGTH` bytes does
+    A literal segment longer than `_max_literal_segment_length` bytes does
     not fit in its length byte. Encoding stops at such a segment and
     returns it, and `__make_tstring` rejects the template at compile time.
 
@@ -343,7 +343,7 @@ def _encode_format_string(
             fixed-size buffer.
 
     Returns:
-        The first literal segment longer than `_MAX_LITERAL_SEGMENT_LENGTH`
+        The first literal segment longer than `_max_literal_segment_length`
         bytes, as written in `format`, or `None` if every segment fits.
     """
     comptime LBRACE = Byte(123)  # '{'
@@ -364,7 +364,7 @@ def _encode_format_string(
         )
 
     var first_segment, first_length, _ = _literal_segment(format, 0)
-    if first_length > _MAX_LITERAL_SEGMENT_LENGTH:
+    if first_length > _max_literal_segment_length:
         return first_segment
     f(Byte(first_length))
 
@@ -379,7 +379,7 @@ def _encode_format_string(
                 var next_segment, next_length, _ = _literal_segment(
                     format, i + 2
                 )
-                if next_length > _MAX_LITERAL_SEGMENT_LENGTH:
+                if next_length > _max_literal_segment_length:
                     return next_segment
                 f(Byte(next_length))
             else:

@@ -207,6 +207,7 @@ static LogicalResult signatureResolveDefaultTraitFnStubs(
     OverloadSet ov(name, structDefinesMethods, std::move(bindings),
                    CallSyntax::kMethodCallSynthetic,
                    /*contextualType=*/structSelfType);
+    ov.isConformanceWitness = true;
     // This runs in the struct's scope, not the conformance's, so the
     // conformance `where` clause is not among the scope's own assumptions and
     // has to be handed over explicitly.
@@ -595,6 +596,7 @@ checkConformanceMember(ConformanceWitnessASTDecl &member,
     OverloadSet ov(name, decls, std::move(bindings),
                    CallSyntax::kMethodCallSynthetic,
                    /*contextualType=*/selfType);
+    ov.isConformanceWitness = true;
     auto emitError = [&](SMLoc loc) -> MojoInflightDiag & {
       // `attachNote(decl)` also appends the requirement's synthesized
       // signature, redundant with the "no candidates have type" note below;
@@ -851,6 +853,40 @@ LogicalResult LIT::resolveConformanceMember(ConformanceASTDecl &conformanceDecl,
   if (memberDecls.empty())
     return success();
   return resolver.resolveBody(*memberDecls.front(), loc);
+}
+
+std::pair<StringAttr, FnOp>
+LIT::synthesizeDefaultTraitMethod(StructASTDecl &structDecl,
+                                  TraitSymbolAttr traitSymbol, StringAttr name,
+                                  StringRef wrapperName) {
+  DeclResolver &resolver = structDecl.getShared().getDeclResolver();
+  SMLoc loc = structDecl.getLoc();
+  ASTDecl &traitDecl = resolver.getDeclForTypeSymbol(traitSymbol.getSymbol());
+  if (failed(resolver.resolveSignature(traitDecl, loc)))
+    return {};
+  ArrayRef<ASTDecl *> traitFnDecls = traitDecl.lookupInCurrentScope(name);
+  assert(traitFnDecls.size() == 1 && "expected one default trait method");
+  auto *traitFnDecl = cast<DefASTDecl>(traitFnDecls.front());
+  if (failed(resolver.resolveSignature(*traitFnDecl, loc)))
+    return {};
+  FnOp traitFn = traitFnDecl->getOp();
+  FnTypeGeneratorType wrapperSignature =
+      getTraitFunctionSignature(structDecl, traitFn.getFullSignature(),
+                                structDecl.getSelfType(), traitSymbol);
+
+  auto &wrapperDecl = cast<DefASTDecl>(resolver.addDecl(
+      traitFn, loc, /*baseName=*/nullptr, &structDecl, {}, {}, -1));
+  StructDeclOp structDeclOp = structDecl.getOp();
+  ImplicitLocOpBuilder builder = ImplicitLocOpBuilder::atBlockEnd(
+      structDeclOp.getLoc(), &structDeclOp.getFields().front());
+  StructEmitter structEmitter(structDecl);
+  FnOp wrapper = structEmitter.synthesizeDefaultTraitMethodWrapper(
+      wrapperDecl, wrapperName, wrapperSignature, traitFn, traitFnDecl, builder,
+      traitSymbol.getSymbol().getLeafReference().strref());
+  if (!wrapper ||
+      failed(structEmitter.populateDefaultedTraitFunction(wrapperDecl)))
+    return {};
+  return {traitFn.getSymNameAttr(), wrapper};
 }
 
 static TraitType getDeclProvidedTrait(ASTDecl *decl) {
@@ -1221,21 +1257,8 @@ SmallVector<ConstraintAttr> LIT::canonicalizeTraitSymbolsAndConstraints(
 
   // Canonicalize the symbols first.
   canonicalizeTraitCompositionSymbols(shared, symbols);
-  if (constraintMap.empty())
-    return {};
-
-  // fill in the missing constraints if we have an non-empty map.
-  SmallVector<ConstraintAttr> constraints;
-  constraints.reserve(symbols.size());
-  for (TraitSymbolAttr symbol : symbols) {
-    if (auto it = constraintMap.find(symbol); it != constraintMap.end()) {
-      constraints.push_back(it->second);
-    } else {
-      // FIXME(MOCO-4250): `True` is wrong, should be inherited from parents.
-      constraints.push_back(getUnconditionalConstraint(shared.getContext()));
-    }
-  }
-  return constraints;
+  return getTraitConstraintsInSymbolOrder(shared.getContext(), symbols,
+                                          constraintMap);
 }
 
 static std::pair<TraitType, StructDeclOp> extractTraitBound(SharedState &shared,

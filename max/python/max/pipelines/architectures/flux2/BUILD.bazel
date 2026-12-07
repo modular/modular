@@ -27,7 +27,7 @@ modular_py_library(
         "//max/python/max/pipelines/architectures/autoencoders",
         "//max/python/max/pipelines/architectures/autoencoders_modulev3",
         "//max/python/max/pipelines/architectures/mistral3",
-        "//max/python/max/pipelines/architectures/qwen3",
+        "//max/python/max/pipelines/architectures/qwen3_common",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/diffusion",
         "//max/python/max/pipelines/lib",

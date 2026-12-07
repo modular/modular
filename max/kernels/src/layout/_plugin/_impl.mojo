@@ -53,13 +53,13 @@ comptime CurrentLayoutPlugin: LayoutPluginHooks = LayoutPluginForTarget[
 """The `layout` backend selected for the current target."""
 
 comptime CurrentTensorEngine[
-    L: TensorLayout, A: AddressSpace = AddressSpace.GENERIC
+    L: TensorLayout, A: AddressSpace = AddressSpace.generic
 ]: TensorEngine = CurrentLayoutPlugin.TensorEngineFor[L, A]
 """The `TensorEngine` backing a tile of layout `L` in address space `A` for the
 current target."""
 
 comptime TensorEngineForTarget[
-    Target: _TargetType, L: TensorLayout, A: AddressSpace = AddressSpace.GENERIC
+    Target: _TargetType, L: TensorLayout, A: AddressSpace = AddressSpace.generic
 ]: TensorEngine = LayoutPluginForTarget[Target].TensorEngineFor[L, A]
 """The `TensorEngine` backing a tile of layout `L` in address space `A` for
 `Target`."""
@@ -69,7 +69,7 @@ comptime _device_target: _TargetType = _gpu_mlir_target[_accelerator_arch()]()
 
 
 comptime DeviceTensorEngine[
-    L: TensorLayout, A: AddressSpace = AddressSpace.GENERIC
+    L: TensorLayout, A: AddressSpace = AddressSpace.generic
 ]: TensorEngine = TensorEngineForTarget[_device_target, L, A]
 """The `TensorEngine` backing a tile of layout `L` in address space `A` on the
 accelerator, for host code that spells a kernel's argument types."""

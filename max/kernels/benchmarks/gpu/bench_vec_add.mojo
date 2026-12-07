@@ -29,8 +29,8 @@ from std.testing import assert_equal
 
 
 def vec_func(
-    in0: ImmPointer[Float32, ImmutAnyOrigin],
-    in1: ImmPointer[Float32, ImmutAnyOrigin],
+    in0: ImmPointer[Float32, ImmAnyOrigin],
+    in1: ImmPointer[Float32, ImmAnyOrigin],
     output: MutPointer[Float32, MutAnyOrigin],
     len: Int32,
 ):

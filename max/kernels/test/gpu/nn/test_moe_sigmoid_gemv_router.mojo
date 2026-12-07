@@ -170,7 +170,7 @@ def test_sigmoid_gemv_router_no_tokens(ctx: DeviceContext) raises:
     ctx.synchronize()
     for i in range(topk):
         indices_host[i] = -1
-        weights_host[i] = Float32.MAX
+        weights_host[i] = Float32.max
     var hidden_dev = ctx.enqueue_create_buffer[.bfloat16](hidden_size)
     var weight_dev = ctx.enqueue_create_buffer[.float32](
         n_experts * hidden_size
@@ -195,7 +195,7 @@ def test_sigmoid_gemv_router_no_tokens(ctx: DeviceContext) raises:
     ctx.synchronize()
     for i in range(topk):
         assert_equal(indices_host[i], -1)
-        assert_equal(weights_host[i], Float32.MAX)
+        assert_equal(weights_host[i], Float32.max)
 
 
 def test_sigmoid_gemv_router_bf16_weight[
@@ -305,7 +305,7 @@ def test_sigmoid_gemv_group_limited_router[
         TileTensor(bias_dev, row_major[n_experts]()).as_imm(),
         routed_scaling_factor,
         ctx,
-        packed_t.ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+        packed_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
     )
     ctx.enqueue_copy(indices_host, indices_dev)
     ctx.enqueue_copy(weights_host, weights_dev)
@@ -406,6 +406,9 @@ def main() raises:
         test_sigmoid_gemv_router[128, 288, 8, 4096, .bfloat16](ctx)
         test_sigmoid_gemv_router[130, 288, 8, 4096, .bfloat16](ctx)
         test_sigmoid_gemv_router[5, 288, 8, 4096, .bfloat16, ties=True](ctx)
+        # Hy4-flash's bf16 gate: 512 experts, 16 a lane, top-16, hidden 3072.
+        test_sigmoid_gemv_router[1, 512, 16, 3072, .bfloat16](ctx)
+        test_sigmoid_gemv_router[32, 512, 16, 3072, .bfloat16](ctx)
         # A hidden size the tensor-core slices do not divide keeps the
         # CUDA-core split-K GEMV, accumulating the bf16 gate in float32: one
         # warp a split up to 16 rows, shared-memory tiles above.

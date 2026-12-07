@@ -32,18 +32,18 @@ def _ulp_diff[
 ) -> Int where dtype.is_floating_point():
     """Counts the floats between `got` and `want`. Bit-identical values give
     0, as do two NaNs of any payload or sign; a NaN against a non-NaN, an
-    infinity, or differing signs (other than +0 and -0) give `Int.MAX`."""
+    infinity, or differing signs (other than +0 and -0) give `Int.max`."""
     comptime sign = UInt64(1) << UInt64(bit_width_of[dtype]() - 1)
     var a = got.to_bits().cast[.uint64]()
     var b = want.to_bits().cast[.uint64]()
     if a == b or (isnan(got) and isnan(want)):
         return 0
     if isnan(got) or isnan(want) or isinf(got) or isinf(want):
-        return Int.MAX
+        return Int.max
     var ma = a & (sign - 1)
     var mb = b & (sign - 1)
     if ((a ^ b) & sign) != 0:
-        return Int(ma + mb) if ma == 0 or mb == 0 else Int.MAX
+        return Int(ma + mb) if ma == 0 or mb == 0 else Int.max
     return Int(max(ma, mb) - min(ma, mb))
 
 
@@ -84,8 +84,8 @@ def _inputs[
     xs.append(T(-1))
     xs.append(T(-2))
     xs.append(T(1))
-    xs.append(T.MAX_FINITE)
-    xs.append(T.MIN_FINITE)
+    xs.append(T.max_finite)
+    xs.append(T.min_finite)
     return xs^
 
 

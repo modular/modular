@@ -66,13 +66,6 @@ def graph_testdata() -> Path:
 
 
 @pytest.fixture
-def counter_mojoc() -> Path:
-    path = os.getenv("MODULAR_COUNTER_OPS_PATH")
-    assert path is not None, "Test couldn't find `MODULAR_COUNTER_OPS_PATH` env"
-    return Path(path)
-
-
-@pytest.fixture
 def custom_ops_mojoc() -> Path:
     path = os.getenv("CUSTOM_OPS_PATH")
     assert path is not None, "Test couldn't find `CUSTOM_OPS_PATH` env"

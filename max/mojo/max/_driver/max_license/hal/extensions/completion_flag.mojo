@@ -10,22 +10,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.collections import OptionalReg
-from std.ffi import _DLHandle
 from std.memory import MaybeUninit
 
-from ..plugin import RawDriver
+from ..plugin import RawDriver, raise_on_error
 from ..plugins import (
     ContextHandle,
     DeviceHandle,
     FlagHandle,
     HALFunction,
+    HALSymbolGroup,
     OutParam,
     PluginResultCode,
     QueueHandle,
-    RawPluginComponent,
 )
-from ..status import STATUS_SUCCESS, STATUS_UNKNOWN_SYMBOL, HALError
+from ..status import HALError
 
 
 __enum FlagCondition(Equatable, ImplicitlyCopyable):
@@ -93,7 +91,7 @@ trait CompletionFlagV1(TrivialRegisterPassable):
     """A 64-bit flag the host signals and a queue waits on.
 
     A flag starts at 0 and never decreases without a reset. A wait with a
-    condition the plugin doesn't report fails with `STATUS_UNIMPLEMENTED`.
+    condition the plugin doesn't report fails with `STATUS_UNSUPPORTED`.
     """
 
     # Status messages are driver-scoped, hence the `RawDriver` argument.
@@ -157,44 +155,11 @@ trait CompletionFlagV1(TrivialRegisterPassable):
         ...
 
 
-def _raise_on_error(
-    driver: RawDriver, status: PluginResultCode, what: StaticString
-) raises HALError:
-    if status != STATUS_SUCCESS:
-        var err = driver.get_status_message(status)
-        raise HALError(
-            err.status, message=String(t"failed to {what}: {err.message}")
-        )
-
-
-def load_optional[
-    T: RawPluginComponent
-](lib: _DLHandle, so_path: StringSpan) raises HALError -> OptionalReg[T]:
-    """Resolves a capability group, or None when `lib` lacks any of its symbols.
-
-    Parameters:
-        T: The group.
-
-    Args:
-        lib: The plugin library.
-        so_path: The plugin's path, for error messages.
-
-    Returns:
-        The group, or None.
-
-    Raises:
-        If loading fails for a reason other than a missing symbol.
-    """
-    try:
-        return T(lib, so_path)
-    except e:
-        if e.status == STATUS_UNKNOWN_SYMBOL:
-            return None
-        raise e^
-
-
-struct RawPluginCompletionFlag(CompletionFlagV1, RawPluginComponent):
+struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
     """Core entry points of `M_driver_flag.h`, shared by CUDA, HIP and Metal."""
+
+    comptime manifest_group = "completion_flag"
+    comptime manifest_required = False
 
     var flag_create: HALFunction[
         "M_driver_flag_create",
@@ -244,7 +209,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, RawPluginComponent):
         self, driver: RawDriver, context: ContextHandle
     ) raises HALError -> FlagHandle:
         var flag = MaybeUninit[FlagHandle]()
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_create.get()(context, OutParam[FlagHandle](to=flag)),
             "create completion flag",
@@ -254,7 +219,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, RawPluginComponent):
     def destroy(
         self, driver: RawDriver, context: ContextHandle, flag: FlagHandle
     ) raises HALError:
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_destroy.get()(context, flag),
             "destroy completion flag",
@@ -263,7 +228,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, RawPluginComponent):
     def signal(
         self, driver: RawDriver, flag: FlagHandle, value: UInt64
     ) raises HALError:
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_signal.get()(flag, value),
             "signal completion flag",
@@ -273,7 +238,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, RawPluginComponent):
         self, driver: RawDriver, flag: FlagHandle
     ) raises HALError -> UInt64:
         var value = MaybeUninit[UInt64]()
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_load.get()(flag, OutParam[UInt64](to=value)),
             "load completion flag",
@@ -284,7 +249,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, RawPluginComponent):
         self, driver: RawDriver, device: DeviceHandle
     ) raises HALError -> FlagConditionSet:
         var mask = MaybeUninit[UInt32]()
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_conditions.get()(device, OutParam[UInt32](to=mask)),
             "query completion flag conditions",
@@ -299,7 +264,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, RawPluginComponent):
         value: UInt64,
         cond: FlagCondition,
     ) raises HALError:
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.queue_wait_flag.get()(queue, flag, value, cond.bit()),
             "wait on completion flag",
@@ -346,8 +311,11 @@ trait CompletionFlagAddressV1(TrivialRegisterPassable):
         ...
 
 
-struct RawPluginCompletionFlagReset(CompletionFlagResetV1, RawPluginComponent):
+struct RawPluginCompletionFlagReset(CompletionFlagResetV1, HALSymbolGroup):
     """`M_driver_flag_reset` (CUDA, HIP, Metal)."""
+
+    comptime manifest_group = "completion_flag_reset"
+    comptime manifest_required = False
 
     var flag_reset: HALFunction[
         "M_driver_flag_reset",
@@ -356,15 +324,16 @@ struct RawPluginCompletionFlagReset(CompletionFlagResetV1, RawPluginComponent):
     ]
 
     def reset(self, driver: RawDriver, flag: FlagHandle) raises HALError:
-        _raise_on_error(
+        raise_on_error(
             driver, self.flag_reset.get()(flag), "reset completion flag"
         )
 
 
-struct RawPluginCompletionFlagAddress(
-    CompletionFlagAddressV1, RawPluginComponent
-):
+struct RawPluginCompletionFlagAddress(CompletionFlagAddressV1, HALSymbolGroup):
     """`M_driver_flag_device_address` (CUDA, HIP)."""
+
+    comptime manifest_group = "completion_flag_address"
+    comptime manifest_required = False
 
     var flag_device_address: HALFunction[
         "M_driver_flag_device_address",
@@ -378,7 +347,7 @@ struct RawPluginCompletionFlagAddress(
         self, driver: RawDriver, flag: FlagHandle
     ) raises HALError -> UInt64:
         var address = MaybeUninit[UInt64]()
-        _raise_on_error(
+        raise_on_error(
             driver,
             self.flag_device_address.get()(flag, OutParam[UInt64](to=address)),
             "get completion flag address",

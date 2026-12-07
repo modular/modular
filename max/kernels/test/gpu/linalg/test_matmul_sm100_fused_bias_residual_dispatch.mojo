@@ -38,7 +38,6 @@ from max.gpu import global_idx
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.primitives.grid_controls import PDLLevel, launch_dependent_grids
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from internal_utils import Table, assert_almost_equal
 from std.math import ceildiv, nan
 from std.sys.intrinsics import llvm_intrinsic
@@ -63,24 +62,22 @@ from linalg.matmul.gpu.sm100_structured.default.tuning_configs import (
 )
 from linalg.matmul.vendor.matmul import matmul as matmul_vendor
 
-comptime EpilogueTile = TileTensor[
-    _, RowMajorLayout[Int64, Int64], ImmutAnyOrigin
-]
+comptime EpilogueTile = TileTensor[_, RowMajorLayout[Int64, Int64], _]
 
 
 @inline(.always)
 def _make_epilogue[
     c_type: DType, //
-](resid_dev_buf: DeviceBuffer[c_type], epi_m: Int, epi_n: Int) -> EpilogueTile[
-    c_type
-]:
+](
+    ref resid_dev_buf: DeviceBuffer[c_type], epi_m: Int, epi_n: Int
+) -> EpilogueTile[c_type, ImmOrigin(origin_of(resid_dev_buf))]:
     """Wrap the residual/bias buffer as the dispatcher's immutable epilogue tile.
 
     Mirrors `FusedMatmulAdd.execute`: a 2D residual has `epi_m=M, epi_n=N`; a 1D
     bias has `epi_m=1, epi_n=N`. The layout uses `Int64` extents to match
     `RowMajorLayout[Int64, Int64]`.
     """
-    return rebind[EpilogueTile[c_type]](
+    return rebind[EpilogueTile[c_type, ImmOrigin(origin_of(resid_dev_buf))]](
         TileTensor(
             resid_dev_buf.unsafe_ptr(),
             row_major(Int64(epi_m), Int64(epi_n)),
@@ -92,9 +89,9 @@ def _make_epilogue[
 def _add_residual_and_assert[
     c_type: DType, //
 ](
-    c_host_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
-    c_ref_host_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
-    resid_host_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
+    c_host_ptr: MutPointer[Scalar[c_type], _],
+    c_ref_host_ptr: MutPointer[Scalar[c_type], _],
+    resid_host_ptr: MutPointer[Scalar[c_type], _],
     M: Int,
     N: Int,
     epilogue_is_1d: Bool,
@@ -155,11 +152,11 @@ def run_case[
     var c_size = M * N
     var resid_size = N if epilogue_is_1d else (M * N)
 
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
-    var b_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
-    var c_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var c_ref_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var resid_host_ptr = unsafe_alloc[Scalar[c_type]](resid_size)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
+    var b_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
+    var c_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var c_ref_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var resid_host_ptr = List(length=resid_size, fill=Scalar[c_type](0))
 
     var a_dev = ctx.enqueue_create_buffer[a_type](a_size)
     var b_dev = ctx.enqueue_create_buffer[b_type](b_size)
@@ -167,9 +164,9 @@ def run_case[
     var c_ref_dev = ctx.enqueue_create_buffer[c_type](c_size)
     var resid_dev = ctx.enqueue_create_buffer[c_type](resid_size)
 
-    rand(a_host_ptr, a_size, min=-1.0, max=1.0)
-    rand(b_host_ptr, b_size, min=-1.0, max=1.0)
-    rand(resid_host_ptr, resid_size, min=-2.0, max=2.0)
+    rand(a_host_ptr, min=-1.0, max=1.0)
+    rand(b_host_ptr, min=-1.0, max=1.0)
+    rand(resid_host_ptr, min=-2.0, max=2.0)
 
     ctx.enqueue_copy(a_dev, a_host_ptr)
     ctx.enqueue_copy(b_dev, b_host_ptr)
@@ -272,9 +269,9 @@ def run_case[
     ctx.synchronize()
 
     _add_residual_and_assert(
-        c_host_ptr.unsafe_origin_cast[MutAnyOrigin](),
-        c_ref_host_ptr.unsafe_origin_cast[MutAnyOrigin](),
-        resid_host_ptr.unsafe_origin_cast[MutAnyOrigin](),
+        c_host_ptr.unsafe_ptr(),
+        c_ref_host_ptr.unsafe_ptr(),
+        resid_host_ptr.unsafe_ptr(),
         M,
         N,
         epilogue_is_1d,
@@ -282,11 +279,8 @@ def run_case[
         rtol,
     )
 
-    a_host_ptr.unsafe_free()
-    b_host_ptr.unsafe_free()
-    c_host_ptr.unsafe_free()
-    c_ref_host_ptr.unsafe_free()
-    resid_host_ptr.unsafe_free()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
     _ = a_dev^
     _ = b_dev^
     _ = c_dev^
@@ -306,8 +300,8 @@ def _pdl_val(idx: Int, salt: Int, seed: Int) -> Float32:
 def _pdl_producer_kernel[
     dtype: DType
 ](
-    a: MutPointer[Scalar[dtype], MutAnyOrigin],
-    resid: MutPointer[Scalar[dtype], MutAnyOrigin],
+    a: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    resid: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     a_len: Int32,
     resid_len: Int32,
     seed: Int32,
@@ -384,8 +378,8 @@ def run_pdl_case[
 
     var resid_size = N if epilogue_is_1d else M * N
 
-    var b_host_ptr = unsafe_alloc[Scalar[bf16]](N * K)
-    rand(b_host_ptr, N * K, min=-1.0, max=1.0)
+    var b_host_ptr = List(length=N * K, fill=Scalar[bf16](0))
+    rand(b_host_ptr, min=-1.0, max=1.0)
     var b_dev = ctx.enqueue_create_buffer[bf16](N * K)
     ctx.enqueue_copy(b_dev, b_host_ptr)
 
@@ -425,8 +419,8 @@ def run_pdl_case[
         )
     ctx.synchronize()
 
-    var pdl_host = unsafe_alloc[Scalar[bf16]](M * N)
-    var ref_host = unsafe_alloc[Scalar[bf16]](M * N)
+    var pdl_host = List(length=M * N, fill=Scalar[bf16](0))
+    var ref_host = List(length=M * N, fill=Scalar[bf16](0))
     for i in range(iters):
         ctx.enqueue_copy(pdl_host, c_pdl_devs[i])
         ctx.enqueue_copy(ref_host, c_ref_devs[i])
@@ -448,9 +442,7 @@ def run_pdl_case[
             )
     print("    PASS")
 
-    pdl_host.unsafe_free()
-    ref_host.unsafe_free()
-    b_host_ptr.unsafe_free()
+    _ = b_host_ptr^
 
 
 comptime PLAIN = 0
@@ -548,8 +540,8 @@ def run_pdl_small_mn_case[
             ),
         )
 
-    var b_host_ptr = unsafe_alloc[Scalar[bf16]](N * K)
-    rand(b_host_ptr, N * K, min=-1.0, max=1.0)
+    var b_host_ptr = List(length=N * K, fill=Scalar[bf16](0))
+    rand(b_host_ptr, min=-1.0, max=1.0)
     var scratch = ctx.enqueue_create_buffer[bf16](M * N)
 
     var a_devs = List[DeviceBuffer[bf16]]()
@@ -589,8 +581,8 @@ def run_pdl_small_mn_case[
         )
     ctx.synchronize()
 
-    var pdl_host = unsafe_alloc[Scalar[bf16]](M * N)
-    var ref_host = unsafe_alloc[Scalar[bf16]](M * N)
+    var pdl_host = List(length=M * N, fill=Scalar[bf16](0))
+    var ref_host = List(length=M * N, fill=Scalar[bf16](0))
     for i in range(iters):
         ctx.enqueue_copy(pdl_host, out_pdl[i])
         ctx.enqueue_copy(ref_host, out_ref[i])
@@ -612,9 +604,7 @@ def run_pdl_small_mn_case[
             )
     print("    PASS")
 
-    pdl_host.unsafe_free()
-    ref_host.unsafe_free()
-    b_host_ptr.unsafe_free()
+    _ = b_host_ptr^
 
 
 def main() raises:

@@ -22,7 +22,9 @@ comptime num_elements = 20
 
 
 def scalar_add(
-    vector: Pointer[Float32, MutAnyOrigin], size: Int32, scalar: Float32
+    vector: MutPointer[Float32, MutUntrackedOrigin],
+    size: Int32,
+    scalar: Float32,
 ):
     """
     Kernel function to add a scalar to all elements of a vector.
@@ -103,6 +105,9 @@ def main() raises:
 
         # Wait for all GPU operations to complete.
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using the device buffer
+        # here keeps it alive until the queued work no longer needs it.
+        _ = device_buffer^
 
         # Display the final results after GPU computation.
         print("Modified host buffer:", host_buffer)

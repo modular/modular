@@ -7,16 +7,19 @@ modular_py_binary(
     name = "logit_comparison",
     srcs = ["logit_comparison.py"],
     # The registry imports every architecture registered as Qwen3ForCausalLM
-    # when it resolves the model by name.
+    # when it resolves the model by name: the community text architecture, the
+    # built-in embeddings architecture, and its newer registration.
     ignore_extra_deps = [
-        "//max/python/max/pipelines/architectures/qwen3",
+        "//max/contrib/python/max_contrib",
         "//max/python/max/pipelines/architectures/qwen3_embedding",
+        "//max/python/max/pipelines/architectures/qwen3_embedding_modulev3",
     ],
     imports = ["."],
     deps = [
+        "//max/contrib/python/max_contrib",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/qwen3",
         "//max/python/max/pipelines/architectures/qwen3_embedding",
+        "//max/python/max/pipelines/architectures/qwen3_embedding_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",

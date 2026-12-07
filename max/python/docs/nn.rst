@@ -17,6 +17,8 @@ Submodules
 .. autosummary::
    :nosignatures:
 
+   max.nn.ep
+   max.nn.kernels
    max.nn.kv_cache
    max.nn.legacy
    max.nn.norm
@@ -26,6 +28,8 @@ Submodules
    :maxdepth: 1
    :hidden:
 
+   nn.ep
+   nn.kernels
    nn.kv_cache
    nn.legacy
    nn.norm
@@ -40,6 +44,7 @@ Base classes
    :template: autosummary/class.rst
 
    Module
+   ModuleDict
    ModuleList
    PinnedDeviceTensor
    Sequential
@@ -53,9 +58,20 @@ Linear layers
    :toctree: generated
    :template: autosummary/class.rst
 
+   ~max.nn.common_layers.linear.ColumnParallelLinear
    Conv2d
    Embedding
    Linear
+   ~max.nn.common_layers.linear.QKVLinear
+   ~max.nn.common_layers.linear.RowParallelLinear
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   ~max.nn.common_layers.linear.col_parallel
+   ~max.nn.common_layers.linear.row_parallel
 
 Attention and rotary embeddings
 -------------------------------
@@ -116,9 +132,80 @@ Mesh axes
    :toctree: generated
    :template: autosummary/data.rst
 
+   ~max.nn.common_layers.mesh_axis.DCP
    ~max.nn.common_layers.mesh_axis.DP
    ~max.nn.common_layers.mesh_axis.EP
    ~max.nn.common_layers.mesh_axis.TP
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   ~max.nn.common_layers.mesh_axis.dcp_axis
+
+Context parallelism
+-------------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/data.rst
+
+   ~max.nn.common_layers.context_parallel.PCP_MAX_BATCH_CONTEXT
+   ~max.nn.common_layers.context_parallel.PCP_MIN_ROWS_PER_REQUEST
+   ~max.nn.common_layers.context_parallel.PCP_MIN_STEP_TOKENS
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   ~max.nn.common_layers.context_parallel.check_dcp_mesh
+   ~max.nn.common_layers.context_parallel.combine_partial_attention
+   ~max.nn.common_layers.context_parallel.dcp_group_heads
+   ~max.nn.common_layers.context_parallel.dcp_rank_tensor
+   ~max.nn.common_layers.context_parallel.dcp_ranks
+   ~max.nn.common_layers.context_parallel.dcp_view
+   ~max.nn.common_layers.context_parallel.gather_columns
+   ~max.nn.common_layers.context_parallel.merge_topk
+   ~max.nn.common_layers.context_parallel.split_selection
+   ~max.nn.common_layers.context_parallel.to_dcp_mesh
+
+Mixture of experts
+------------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   ~max.nn.common_layers.moe_exchange.SumsOverDevices
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   ~max.nn.common_layers.moe_exchange.moe_forward
+
+Quantized tensors
+-----------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   ~max.nn.common_layers.quant_tensor.FP8BlockActivation
+   ~max.nn.common_layers.quant_tensor.FP8BlockTensor
+   ~max.nn.common_layers.quant_tensor.MXFP4Tensor
+   ~max.nn.common_layers.quant_tensor.MXFP8Activation
+   ~max.nn.common_layers.quant_tensor.MXFP8Tensor
+   ~max.nn.common_layers.quant_tensor.NVFP4Activation
+   ~max.nn.common_layers.quant_tensor.NVFP4Tensor
+   ~max.nn.common_layers.quant_tensor.QTensor
+   ~max.nn.common_layers.quant_tensor.QuantAwareTensor
 
 KV cache inputs
 ---------------

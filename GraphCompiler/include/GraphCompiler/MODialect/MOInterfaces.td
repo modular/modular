@@ -358,7 +358,14 @@ def MO_Reduction : MO_TensorOpInterfaceBase<"Reduction",
       "reads its axis from the shapes",
       "void", "setAxisAttribute", (ins "int64_t":$axis)>,
     InterfaceMethod<"Get result tensor as a TypedValue",
-      "TensorValue", "getResult", (ins)>
+      "TensorValue", "getResult", (ins)>,
+    InterfaceMethod<[{
+      Get the element types of the monoid output fields the reduction folds
+      the input into, in the monoid's order. The results are the last
+      fields; the fields before them are state the op does not return.
+    }], "::llvm::SmallVector<::mlir::Type>", "getFoldTypes", (ins), [{}], [{
+      return {$_op.getResult().getType().getElementType()};
+    }]>
   ];
 
   let verify = [{ return Impl::verifyReduction(cast<Reduction>($_op)); }];

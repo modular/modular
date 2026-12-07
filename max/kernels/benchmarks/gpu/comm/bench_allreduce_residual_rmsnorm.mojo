@@ -145,14 +145,14 @@ def _verify_results[
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
     comptime InTensorType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
         fill_with=lambda (i: Int) -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
             row_major(Coord(num_rows, num_cols)),
@@ -367,7 +367,7 @@ def _verify_add_results[
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
     comptime InTensorType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
@@ -376,7 +376,7 @@ def _verify_add_results[
         fill_with=lambda (i: Int) {
             ref cb_inputs, imm num_rows
         } -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
             row_major(Coord(num_rows, num_cols)),
@@ -616,14 +616,14 @@ def _verify_noquant_results[
     var gamma_tensor = TileTensor(gamma_dev, row_major(Coord(num_cols)))
 
     comptime InTensorType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
         fill_with=lambda (i: Int) -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
             row_major(Coord(num_rows, num_cols)),
@@ -839,14 +839,14 @@ def bench_allreduce_rmsnorm_fp8[
 
     # TileTensor views for allreduce.
     comptime InTensorType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
         fill_with=lambda (i: Int) -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].unsafe_ptr()
             ),
             row_major(Coord(num_rows, num_cols)),
@@ -1009,6 +1009,7 @@ def bench_allreduce_rmsnorm_fp8[
     # ===== Benchmark 1: allreduce only =====
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_allreduce_iter(
         mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut in_tensors, imm}:
@@ -1018,7 +1019,7 @@ def bench_allreduce_rmsnorm_fp8[
         ) raises {mut in_tensors, imm}:
             comptime for _j in range(ngpus):
                 in_tensors[_j] = TileTensor(
-                    rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                         cb_inputs[_j].offset_ptr(cache_iter)
                     ),
                     row_major(Coord(num_rows, num_cols)),
@@ -1044,6 +1045,7 @@ def bench_allreduce_rmsnorm_fp8[
     comptime if quantize:
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def bench_ar_fused_iter(
             mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
         ) raises {mut in_tensors, imm}:
@@ -1053,7 +1055,7 @@ def bench_allreduce_rmsnorm_fp8[
             ) raises {mut in_tensors, imm}:
                 comptime for _j in range(ngpus):
                     in_tensors[_j] = TileTensor(
-                        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                             cb_inputs[_j].offset_ptr(cache_iter)
                         ),
                         row_major(Coord(num_rows, num_cols)),
@@ -1117,6 +1119,7 @@ def bench_allreduce_rmsnorm_fp8[
     comptime if not quantize:
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def bench_ar_norm_iter(
             mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
         ) raises {mut in_tensors, imm}:
@@ -1126,7 +1129,7 @@ def bench_allreduce_rmsnorm_fp8[
             ) raises {mut in_tensors, imm}:
                 comptime for _j in range(ngpus):
                     in_tensors[_j] = TileTensor(
-                        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                             cb_inputs[_j].offset_ptr(cache_iter)
                         ),
                         row_major(Coord(num_rows, num_cols)),
@@ -1162,6 +1165,7 @@ def bench_allreduce_rmsnorm_fp8[
     # ===== Benchmark 3: fully fused allreduce+RMSNorm (single kernel) =====
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_fully_fused_iter(
         mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut in_tensors, imm}:
@@ -1171,7 +1175,7 @@ def bench_allreduce_rmsnorm_fp8[
         ) raises {mut in_tensors, imm}:
             comptime for _j in range(ngpus):
                 in_tensors[_j] = TileTensor(
-                    rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                         cb_inputs[_j].offset_ptr(cache_iter)
                     ),
                     row_major(Coord(num_rows, num_cols)),
@@ -1216,6 +1220,7 @@ def bench_allreduce_rmsnorm_fp8[
     comptime if quantize:
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def bench_ar_add_fused_iter(
             mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
         ) raises {mut in_tensors, mut ar_out_dev, imm}:
@@ -1225,7 +1230,7 @@ def bench_allreduce_rmsnorm_fp8[
             ) raises {mut in_tensors, mut ar_out_dev, imm}:
                 comptime for _j in range(ngpus):
                     in_tensors[_j] = TileTensor(
-                        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                             cb_inputs[_j].offset_ptr(cache_iter)
                         ),
                         row_major(Coord(num_rows, num_cols)),
@@ -1311,6 +1316,7 @@ def bench_allreduce_rmsnorm_fp8[
     # ===== Benchmark 5: fused allreduce+add+RMSNorm (single kernel) =====
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_fused_add_iter(
         mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut in_tensors, imm}:
@@ -1320,7 +1326,7 @@ def bench_allreduce_rmsnorm_fp8[
         ) raises {mut in_tensors, imm}:
             comptime for _j in range(ngpus):
                 in_tensors[_j] = TileTensor(
-                    rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                         cb_inputs[_j].offset_ptr(cache_iter)
                     ),
                     row_major(Coord(num_rows, num_cols)),

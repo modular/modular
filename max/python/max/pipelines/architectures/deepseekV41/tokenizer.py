@@ -10,13 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""DeepSeek-V4.1 tokenizer rendering prompts with the checkpoint's encoder."""
+"""Text and image tokenization with the DeepSeek-V4.1 prompt encoder."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -27,17 +27,15 @@ from max.pipelines.context import (
     TokenBuffer,
 )
 from max.pipelines.context.exceptions import InputError, PromptTooLongError
+from max.pipelines.lib import PipelineConfig
 from max.pipelines.lib.tokenizer import (
     ReasoningDelimitersMixin,
-    TextAndVisionTokenizer,
+    TextTokenizer,
     _render_custom_chat_template,
-    checked_token_ids,
     encode_dkv_cache_hint,
     max_tokens_to_generate,
     open_image,
     replace_unpaired_surrogates,
-    resolve_eos_token_ids,
-    resolve_token_id_bound,
     run_with_default_executor,
 )
 from max.pipelines.modeling.types import (
@@ -50,21 +48,26 @@ from max.pipelines.modeling.types import (
 from max.support.image import hash_image
 from PIL import Image
 from tokenizers import Encoding
-from transformers import AutoTokenizer, PreTrainedTokenizerFast
+from transformers import PreTrainedTokenizerFast
 
-from .batch_vision_inputs import IMAGE_GRIDS
-from .encoding_dsv41 import IMAGE_PLACEHOLDER, ImageSlot, encode_messages
+from .encoding_dsv41 import (
+    IMAGE_PLACEHOLDER,
+    ImageSlot,
+    encode_messages,
+)
 from .image_processor import (
     DeepseekV41ImageProcessor,
     ImageGrid,
     expand_image_spans,
 )
-from .model_config import MAX_IMAGES_PER_REQUEST, max_images_per_request
+from .interface import has_vision_tower
+from .model_config import (
+    MAX_IMAGES_PER_REQUEST,
+    max_images_per_request,
+    vision_config,
+)
 from .reasoning_effort import resolve_reasoning_effort
-
-if TYPE_CHECKING:
-    from max.pipelines.lib.config import PipelineConfig
-
+from .vision_inputs import IMAGE_GRIDS
 
 # The encoder only needs an image block to have a source; the pixels come
 # from the request's images, in the same order.
@@ -169,11 +172,11 @@ def _encode_conversation(
         raise InputError(f"DeepSeek-V4.1 prompt encoding failed: {e}") from e
 
 
-def render_prompt(
+def render_prompt_with_image_slots(
     messages: Sequence[Mapping[str, Any]],
     tools: Sequence[TextGenerationRequestTool] | None,
     chat_template_options: Mapping[str, Any],
-) -> str:
+) -> tuple[str, list[ImageSlot]]:
     """Renders an OpenAI-style conversation into a DeepSeek-V4.1 prompt.
 
     Thinking is on by default, with the default reasoning-effort budget.
@@ -188,42 +191,27 @@ def render_prompt(
             ``drop_thinking``.
 
     Returns:
-        The prompt string, BOS included.
+        The prompt, BOS included, and the slot of each placeholder the
+        encoder inserted for an image block, in prompt order. A slot's
+        ``image_index`` counts the image blocks in message order, as the
+        request lists its images.
 
     Raises:
         InputError: If ``reasoning_effort`` is not ``None``, ``"none"``, an
             int in [1, 100], or a named effort, or if the encoder rejects
             the conversation.
     """
-    prompt, _ = _encode_conversation(messages, tools, chat_template_options)
-    return prompt
-
-
-def render_prompt_with_image_slots(
-    messages: Sequence[Mapping[str, Any]],
-    tools: Sequence[TextGenerationRequestTool] | None,
-    chat_template_options: Mapping[str, Any],
-) -> tuple[str, list[ImageSlot]]:
-    """Renders a prompt as :func:`render_prompt` does, with its image slots.
-
-    Returns:
-        The prompt and the slot of each placeholder the encoder inserted for
-        an image block, in prompt order. A slot's ``image_index`` counts the
-        image blocks in message order, as the request lists its images.
-
-    Raises:
-        InputError: As :func:`render_prompt` does.
-    """
     prompt, media = _encode_conversation(messages, tools, chat_template_options)
     return prompt, media["image_slots"]
 
 
-class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
-    """Tokenizer for DeepSeek-V4.1 that renders chat with the V4.1 encoder.
+class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextTokenizer):
+    """Renders chat with the V4.1 encoder and grows each image into its span.
 
     A custom ``--chat-template``, when given, replaces the encoder for
     text-only requests. Each image placeholder the encoder inserts grows into
-    the image's span; a placeholder from caller text stays text.
+    the image's span; a placeholder from caller text stays text. A
+    ``--tokenizer-impl`` chat encoder encodes the text-only chats.
     """
 
     def __init__(
@@ -237,34 +225,32 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
         chat_template: str | None = None,
         **unused_kwargs,
     ) -> None:
-        # Not the base initializer: the checkpoint ships no AutoProcessor.
-        self.model_path = model_path
-        self.delegate = AutoTokenizer.from_pretrained(
+        super().__init__(
             model_path,
+            pipeline_config,
             revision=revision,
+            max_length=max_length,
             trust_remote_code=trust_remote_code,
-            model_max_length=max_length,
-        )
-        self.max_length = max_length or self.delegate.model_max_length
-        self._eos_token_ids = resolve_eos_token_ids(
-            self.delegate.eos_token_id, pipeline_config
+            chat_template=chat_template,
         )
         # The Engram token map has one entry per tokenizer id, so an id past
         # the tokenizer has no entry even where the embedding has a row.
-        self._token_id_bound = min(
-            len(self.delegate),
-            resolve_token_id_bound(self.delegate, pipeline_config),
-        )
-        self._chat_template = chat_template
+        self._token_id_bound = min(len(self.delegate), self._token_id_bound)
         self._resolve_reasoning_delimiters(self.delegate)
         config = pipeline_config.model.huggingface_config
-        self.image_token_id = int(config.image_token_id)
-        self.image_processor = DeepseekV41ImageProcessor(config.vision_config)
+        token = getattr(config, "image_token_id", None)
+        self.image_token_id = None if token is None else int(token)
+        self.vision_token_ids = (
+            [] if self.image_token_id is None else [self.image_token_id]
+        )
+        self.image_processor: DeepseekV41ImageProcessor | None = None
         # The router reads this to reject requests over the cap.
+        self.max_images_per_request: int | None = 0
+        if not has_vision_tower(config):
+            return
         self.max_images_per_request = max_images_per_request(pipeline_config)
-        overrides = pipeline_config.model.vision_config_overrides
         if (
-            overrides.get(MAX_IMAGES_PER_REQUEST) == 0
+            self.max_images_per_request == 0
             and pipeline_config.runtime.vision_cache_utilization > 0
         ):
             raise ValueError(
@@ -272,6 +258,20 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
                 "--vision-cache-utilization 0 so no KV memory is reserved "
                 "for a vision encoder cache that is never filled."
             )
+        if vision_config(pipeline_config) is None:
+            self.max_images_per_request = 0
+        else:
+            self.image_processor = DeepseekV41ImageProcessor(
+                config.vision_config
+            )
+
+    @property
+    def expects_content_wrapping(self) -> bool:
+        """Whether request messages arrive as typed content parts.
+
+        They do: the encoder renders each image part as an image block.
+        """
+        return True
 
     def apply_chat_template(
         self,
@@ -337,8 +337,10 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
             PromptTooLongError: If the prompt is longer than the context.
         """
         if not isinstance(prompt, str):
-            ids = checked_token_ids(prompt, self._token_id_bound)
-            if np.any(ids == self.image_token_id):
+            ids = await super().encode(prompt, add_special_tokens)
+            if self.image_token_id is not None and np.any(
+                ids == self.image_token_id
+            ):
                 raise InputError(
                     f"The prompt holds the image token {self.image_token_id};"
                     " images can only be given in chat messages."
@@ -359,16 +361,21 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
         image_positions: Sequence[int],
     ) -> tuple[npt.NDArray[np.int64], list[ImageMetadata], list[ImageGrid]]:
         opened = [open_image(image) for image in images]
+        processor = self.image_processor
+        assert not opened or processor is not None
         # Checked before patchifying: images below min_pixels are upscaled,
         # so many tiny ones would take gigabytes before a later check.
         length = len(token_ids) + sum(
-            self.image_processor.plan(image.width, image.height)[0].num_tokens
-            - 1
+            processor.plan(image.width, image.height)[0].num_tokens - 1
             for image in opened
+            if processor is not None
         )
         if self.max_length and length > self.max_length:
             raise PromptTooLongError(length, self.max_length)
-        processed = [self.image_processor(image) for image in opened]
+        if processor is None or not opened:
+            return np.asarray(token_ids, dtype=np.int64), [], []
+        assert self.image_token_id is not None
+        processed = [processor(image) for image in opened]
         expanded, starts = expand_image_spans(
             token_ids.tolist(),
             [grid for _, grid in processed],
@@ -380,8 +387,8 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
                 start_idx=start,
                 end_idx=start + grid.num_tokens,
                 pixel_values=patches,
-                # Prefix caching and the vision encoder cache both key on
-                # it; equal patch arrays can come from different grids.
+                # The vision encoder cache keys on it; equal patch arrays
+                # can come from different grids.
                 image_hash=hash(
                     (hash_image(patches), grid.n_vit_h, grid.n_vit_w)
                 ),
@@ -396,13 +403,19 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
         """Builds the context, expanding every image into its span.
 
         Raises:
-            InputError: If the request carries a video, an image cannot be
-                decoded, the image count differs from the messages' image
-                parts, or images come with a custom chat template.
+            InputError: If the request carries a video, carries an image this
+                deployment does not serve, an image cannot be decoded, the
+                image count differs from the messages' image parts, or images
+                come with a custom chat template.
         """
         if request.videos:
             raise InputError("DeepSeek-V4.1 does not support video inputs.")
         images = request.images_for_processing()
+        if images and self.image_processor is None:
+            raise InputError(
+                "This DeepSeek-V4.1 deployment serves text only: it has no "
+                "vision encoder, or caps images at 0."
+            )
         image_positions: list[int] = []
         if request.prompt is not None:
             text_ids = await self.encode(request.prompt)
@@ -421,11 +434,18 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
                     f" {len(images)} image(s) were given."
                 )
             images = [images[slot.image_index] for slot in slots]
-            text_ids, image_positions = await run_with_default_executor(
-                self._encode_chat_prompt,
-                prompt,
-                [slot.offset for slot in slots],
-            )
+            if slots:
+                text_ids, image_positions = await run_with_default_executor(
+                    self._encode_image_prompt,
+                    prompt,
+                    [slot.offset for slot in slots],
+                )
+            elif IMAGE_PLACEHOLDER in prompt:
+                # A chat encoder makes the placeholder in caller text the
+                # image token; HuggingFace keeps it text.
+                text_ids = await self.encode(prompt, add_special_tokens=False)
+            else:
+                text_ids = await self._encode_chat_prompt(prompt)
         else:
             raise ValueError(f"{request} does not provide messages or prompt.")
         token_ids, image_metadata, grids = await run_with_default_executor(
@@ -438,15 +458,7 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
             request.sampling_params.max_new_tokens,
         )
         extra_model_args: dict[str, npt.NDArray[Any]] = {}
-        if image_metadata:
-            # Only the image spans scatter image features; a placeholder from
-            # caller text stays a text token.
-            extra_model_args["image_token_indices"] = np.concatenate(
-                [
-                    np.arange(image.start_idx, image.end_idx, dtype=np.int64)
-                    for image in image_metadata
-                ]
-            )
+        if grids:
             extra_model_args[IMAGE_GRIDS] = np.array(
                 [(grid.n_vit_h, grid.n_vit_w) for grid in grids], np.int64
             )
@@ -474,11 +486,11 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             cache_salt=request.cache_salt,
             images=image_metadata,
-            vision_token_ids=[self.image_token_id],
+            vision_token_ids=self.vision_token_ids,
             extra_model_args=extra_model_args,
         )
 
-    def _encode_chat_prompt(
+    def _encode_image_prompt(
         self, prompt: str, image_offsets: Sequence[int]
     ) -> tuple[npt.NDArray[np.int64], list[int]]:
         """Encodes a prompt with the image token only at ``image_offsets``.
@@ -490,6 +502,7 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
         positions: list[int] = []
         cursor = 0
         for offset in image_offsets:
+            assert self.image_token_id is not None
             ids += encode_literal_text(
                 self.delegate, prompt[cursor:offset], add_special_tokens=False
             )

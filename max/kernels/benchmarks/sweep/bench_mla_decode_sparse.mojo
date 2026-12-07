@@ -194,11 +194,11 @@ def _decode_with[
     //,
     kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[q_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[q_dtype, address_space=.generic, ...],
     cache: cache_t,
-    row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    scalars: TileTensor[.int64, address_space=.GENERIC, ...],
+    row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    scalars: TileTensor[.int64, address_space=.generic, ...],
     indices: MutPointer[Int32, MutAnyOrigin],
     top_k: Int,
     logical: OptionalReg[MutPointer[Int32, MutAnyOrigin]],
@@ -235,11 +235,11 @@ def _decode[
     q_dtype: DType,
     //,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[q_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[q_dtype, address_space=.generic, ...],
     cache: cache_t,
-    row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
-    scalars: TileTensor[.int64, address_space=.GENERIC, ...],
+    row_offsets: TileTensor[.uint32, address_space=.generic, ...],
+    scalars: TileTensor[.int64, address_space=.generic, ...],
     indices: MutPointer[Int32, MutAnyOrigin],
     top_k: Int,
     logical: OptionalReg[MutPointer[Int32, MutAnyOrigin]],
@@ -314,8 +314,8 @@ def run_config[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var tokens = batch_size * seq_len
@@ -438,6 +438,7 @@ def run_config[
     h.timer.lap("config_setup")
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def kernel_launch(
         launch_ctx: DeviceContext[], copy: Int
     ) raises {mut out_tt, imm}:

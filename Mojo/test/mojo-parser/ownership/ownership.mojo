@@ -36,6 +36,11 @@ struct MemExample(ImplicitlyCopyable, Copyable):
 
 def consume(var a: MemExample): pass
 
+def no_access(a: MemExample) __accesses(none a): pass
+
+@__unsafe_nested_origins_read_none
+def no_nested_access[origin: Origin](ptr: Pointer[MemExample, origin]): pass
+
 struct MemPair(Movable where False):
   var a: MemExample
   var b: MemExample
@@ -69,6 +74,29 @@ struct RegExample(ImplicitlyCopyable, RegisterPassable):
     pass
 
 def consume(var a: RegExample): pass
+
+# CHECK-LABEL: lit.fn @"no_access_is_not_a_lifetime_use
+def no_access_is_not_a_lifetime_use():
+  # expected-warning @+1 {{assignment to 'value' was never used}}
+  var value = MemExample()
+  # CHECK: %value = lit.var.decl
+  # CHECK: lit.call {{.*}}MemExample::@"__init__{{.*}}(%value)
+  # CHECK-NEXT: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%value)
+  # CHECK-NEXT: lit.var.lifetime.end %value
+  # CHECK-NEXT: [[IMM:%.*]] = lit.ref.immut %value
+  # CHECK-NEXT: lit.call {{.*}}no_access{{.*}}([[IMM]])
+  no_access(value)
+
+# CHECK-LABEL: lit.fn @"nested_no_access_is_not_a_lifetime_use
+def nested_no_access_is_not_a_lifetime_use():
+  var value = MemExample()
+  # CHECK: %value = lit.var.decl
+  # CHECK: lit.call {{.*}}MemExample::@"__init__{{.*}}(%value)
+  var ptr = Pointer(to=value)
+  # CHECK: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%value)
+  # CHECK-NEXT: lit.var.lifetime.end %value
+  # CHECK: lit.call {{.*}}no_nested_access{{.*}}({{.*}})
+  no_nested_access(ptr)
 
 # CHECK-LABEL: lit.fn @"destructors
 # CHECK-SAME: (%arg0: !lit.ref<!MemExample, mut {{.*}}> owned_in_mem)
@@ -181,17 +209,17 @@ struct Complicated(Movable where False):
 # pointer magically from memory.
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned1
 def testTakePointeeAsOwned1(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`]):
-  # This should run the destructor.
-  # CHECK-NEXT: [[REF1:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit :
+  # Each conversion introduces a separate lifetime, even for the same raw
+  # pointer. This is a compile-only test; executing it would destroy twice.
+  # CHECK-NEXT: [[REF1:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit : {{.*}}"pointee`
   # CHECK-NEXT: lit.ownership.use [[REF1]]
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF1]])
   _ = __get_address_as_owned_value(ptr)
 
-  # This should run the destructor and not get omitted.
-  # CHECK-NEXT: [[REF2:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit :
+  # CHECK-NEXT: [[REF2:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit : {{.*}}"pointee`
   # CHECK-NEXT: lit.ownership.use [[REF2]]
-  _ = __get_address_as_owned_value(ptr)
   # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF2]])
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF1]])
+  _ = __get_address_as_owned_value(ptr)
 
 
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned2
@@ -220,7 +248,7 @@ def testTakePointeeAsOwned2(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`],
 def testGetAsUninitializedObject(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`]):
    # Overwriting the value in a __get_address_as_uninit_lvalue does not destroy
   # the memory, because it is uninit.
-  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" start_uninit :
+  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" start_uninit : {{.*}}"pointee`
   # CHECK-NEXT: lit.call {{.*}}__init__{{.*}}([[REF]])
   __get_address_as_uninit_lvalue(ptr) = MemExample()
 
@@ -1116,10 +1144,10 @@ def test_ref_field(var mem: MemPair):
   # Pointer comparison doesn't access the pointee so the value is already deleted.
 
   # CHECK: lit.ref.load %r
-  # CHECK: lit.ref.load %r
-  # CHECK: lit.call {{.*}}__eq__
-  _ = r == r
+  # CHECK-NEXT: lit.ref.load %r
   # CHECK-NEXT: lit.call {{.*}}MemPair::@"__deinit__
+  _ = r == r
+  # CHECK: lit.call {{.*}}__eq__
 
 def get_inner_ptr(s: String) -> Pointer[UInt8, AnyOrigin[mut=True]]:
   return {}
@@ -1505,7 +1533,7 @@ struct OccasionallyTrivial[a: Int](Movable where False):
     def __deinit__(deinit self):
         pass
 
-    comptime __del__is_trivial: Bool = Self.a == 0
+    comptime __unsafe_is_trivially_deinitable: Bool = Self.a == 0
 
     def use(ref self): pass
 

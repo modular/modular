@@ -61,11 +61,11 @@ struct S1[X: Int](R1, R1Child, R2, TrivialRegisterPassable):
 
     # CHECK: kgen.conformance @{{.*}}Deinitable
     # CHECK-NEXT: kgen.witness "__deinit__{{.*}}" : {{.*}} = {{.*}}@S1::@"__deinit__{{.*}}"<:!Int X>
-    # CHECK-NEXT: kgen.witness "__del__is_trivial" : !Bool = {:scalar<bool> true}
+    # CHECK-NEXT: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = {:scalar<bool> true}
 
     # CHECK: kgen.conformance @{{.*}}Movable
     # CHECK-NEXT: kgen.witness "__init__{{.*}}(*, "move":{{.*}} = {{.*}}@S1::@"__init__{{.*}}"{{.*}}<:!Int X>
-    # CHECK-NEXT: kgen.witness "__move_ctor_is_trivial" : !Bool = {:scalar<bool> true}
+    # CHECK-NEXT: kgen.witness "__unsafe_is_trivially_movable" : !Bool = {:scalar<bool> true}
 
     # CHECK: kgen.conformance [[R1_REF:@[^ ]*R1]] {
     # CHECK-NEXT: kgen.witness "N" : !alias_Int1 = rebind(:!Int X)

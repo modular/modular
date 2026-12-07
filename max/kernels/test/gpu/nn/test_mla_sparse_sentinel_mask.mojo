@@ -62,15 +62,15 @@ def _run(stride: Int, ctx: DeviceContext) raises:
         for j in range(32):
             var value: Int32 = -1
             if pattern == 1:
-                value = Int32.MAX if j & 1 else Int32(0)
+                value = Int32.max if j & 1 else Int32(0)
             elif pattern == 2 and j % 2 == 0:
                 value = Int32(j)
             elif pattern == 3 and j != 31:
-                value = Int32.MAX
+                value = Int32.max
             elif pattern == 4 and j == 17:
                 value = 0
             elif pattern == 5:
-                value = Int32.MIN if j % 3 == 0 else Int32(j * 104729)
+                value = Int32.min if j % 3 == 0 else Int32(j * 104729)
             host[row + j] = value
 
     var indices = ctx.enqueue_create_buffer[.int32](CASES * stride)

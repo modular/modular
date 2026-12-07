@@ -23,11 +23,16 @@ from std.ffi import (
     c_long,
     c_size_t,
     c_pid_t,
+    c_uint,
+    c_ulong,
     external_call,
     CStringSpan,
 )
+from std.memory import MaybeUninit
 from std.sys import CompilationTarget
 from std.sys.info import platform_map
+from std.testing._ffi import CField
+from std.utils import StaticTuple
 
 # ===-----------------------------------------------------------------------===#
 # stdlib.h — core C standard library operations
@@ -72,21 +77,21 @@ def exit(status: c_int) -> Never:
 # stdio.h — input/output operations
 # ===-----------------------------------------------------------------------===#
 
-comptime FILE_ptr = Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+comptime FilePtr = Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
 
 
 @inline(.always)
-def fdopen(fd: c_int, mode: CStringSpan[_]) -> FILE_ptr:
-    return external_call["fdopen", FILE_ptr](fd, mode)
+def fdopen(fd: c_int, mode: CStringSpan[_]) -> FilePtr:
+    return external_call["fdopen", FilePtr](fd, mode)
 
 
 @inline(.always)
-def fclose(stream: FILE_ptr) -> c_int:
+def fclose(stream: FilePtr) -> c_int:
     return external_call["fclose", c_int](stream)
 
 
 @inline(.always)
-def fflush(stream: FILE_ptr) -> c_int:
+def fflush(stream: FilePtr) -> c_int:
     return external_call["fflush", c_int](stream)
 
 
@@ -94,18 +99,18 @@ def fflush(stream: FILE_ptr) -> c_int:
 def popen(
     command: CStringSpan[_],
     type: CStringSpan[_],
-) -> FILE_ptr:
-    return external_call["popen", FILE_ptr](command, type)
+) -> FilePtr:
+    return external_call["popen", FilePtr](command, type)
 
 
 @inline(.always)
-def pclose(stream: FILE_ptr) -> c_int:
+def pclose(stream: FilePtr) -> c_int:
     return external_call["pclose", c_int](stream)
 
 
 @inline(.always)
 def setvbuf(
-    stream: FILE_ptr,
+    stream: FilePtr,
     buffer: Optional[Pointer[c_char, MutUntrackedOrigin]],
     mode: c_int,
     size: c_size_t,
@@ -139,9 +144,7 @@ def posix_spawnp[
     pid: MutPointer[c_pid_t, _],
     file: CStringSpan[_],
     argv: Pointer[Optional[CStringSpan[argv_origin]], _],
-    envp: Optional[
-        Pointer[Optional[CStringSpan[ImmutAnyOrigin]], ImmutAnyOrigin]
-    ],
+    envp: Optional[Pointer[Optional[CStringSpan[ImmAnyOrigin]], ImmAnyOrigin]],
 ) -> c_int:
     """[`posix_spawn`](https://pubs.opengroup.org/onlinepubs/007904975/functions/posix_spawn.html)
     — function creates a new process (child process) from the specified process image.
@@ -166,7 +169,7 @@ def posix_spawnp[
 
 @inline(.always)
 def _get_environ() -> (
-    Optional[Pointer[Optional[CStringSpan[ImmutAnyOrigin]], ImmutAnyOrigin]]
+    Optional[Pointer[Optional[CStringSpan[ImmAnyOrigin]], ImmAnyOrigin]]
 ):
     """Returns the process environment pointer (POSIX `environ`).
 
@@ -175,7 +178,7 @@ def _get_environ() -> (
         suitable for passing as the `envp` argument to `posix_spawnp`.
     """
     comptime _EnvpType = Optional[
-        Pointer[Optional[CStringSpan[ImmutAnyOrigin]], ImmutAnyOrigin]
+        Pointer[Optional[CStringSpan[ImmAnyOrigin]], ImmAnyOrigin]
     ]
     comptime if CompilationTarget.is_macos():
         # _NSGetEnviron() from <crt_externs.h> returns char ***,
@@ -235,14 +238,30 @@ def vfork() -> c_int:
     return external_call["vfork", c_int]()
 
 
+@inline(.always)
+def fork() -> c_pid_t:
+    """[`fork()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html)
+    — create a new process.
+    """
+    return external_call["fork", c_pid_t]()
+
+
+@inline(.always)
+def _exit(status: c_int) -> Never:
+    """[`_exit()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/_exit.html)
+    — terminate the process without running atexit handlers or flushing stdio.
+    """
+    external_call["_exit", Never](status)
+
+
 struct SignalCodes:
-    comptime HUP = 1  # (hang up)
-    comptime INT = 2  # (interrupt)
-    comptime QUIT = 3  # (quit)
-    comptime ABRT = 6  # (abort)
-    comptime KILL = 9  # (non-catchable, non-ignorable kill)
-    comptime ALRM = 14  # (alarm clock)
-    comptime TERM = 15  # (software termination signal)
+    comptime hup = 1  # (hang up)
+    comptime int = 2  # (interrupt)
+    comptime quit = 3  # (quit)
+    comptime abrt = 6  # (abort)
+    comptime kill = 9  # (non-catchable, non-ignorable kill)
+    comptime alrm = 14  # (alarm clock)
+    comptime term = 15  # (software termination signal)
 
 
 @inline(.always)
@@ -300,6 +319,53 @@ def waitpid(
 
 
 # ===-----------------------------------------------------------------------===#
+# sys/resource.h — resource limits
+# ===-----------------------------------------------------------------------===#
+
+comptime RLIMIT_CORE: c_int = 4
+"""The largest core dump the process may write, in bytes."""
+
+comptime rlim_t = UInt64
+"""C `rlim_t`: a resource limit; 64 bits on both Linux and macOS."""
+
+
+@fieldwise_init
+struct rlimit(TrivialRegisterPassable):
+    """C `struct rlimit`: the soft and hard limits of a resource."""
+
+    var rlim_cur: rlim_t
+    var rlim_max: rlim_t
+
+
+@inline(.always)
+def setrlimit(resource: c_int, rlim: ImmPointer[rlimit, _]) -> c_int:
+    """[`setrlimit()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/getrlimit.html)
+    — control maximum resource consumption.
+    """
+    return external_call["setrlimit", c_int](resource, rlim)
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/prctl.h — process control
+# ===-----------------------------------------------------------------------===#
+
+comptime PR_SET_DUMPABLE: c_int = platform_map[
+    T=c_int, "PR_SET_DUMPABLE", linux=c_int(4)
+]()
+"""Set whether the process can write a core dump or be attached to with
+`ptrace`. Linux only."""
+
+
+@inline(.always)
+def prctl(option: c_int, arg2: c_ulong) -> c_int:
+    """[`prctl()`](https://man7.org/linux/man-pages/man2/prctl.2.html)
+    — operations on a process or thread. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "prctl is Linux-only"
+    return external_call["prctl", c_int, num_fixed_args=1](option, arg2)
+
+
+# ===-----------------------------------------------------------------------===#
 # fcntl.h - Control over file descriptors
 # ===-----------------------------------------------------------------------===#
 
@@ -317,11 +383,35 @@ struct FcntlFDFlags:
 
 
 @inline(.always)
-def fcntl[*types: Intable](fd: c_int, cmd: c_int, *args: *types) -> c_int:
+def fcntl[*Ts: Intable](fd: c_int, cmd: c_int, *args: *Ts) -> c_int:
     """[`fcntl()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fcntl.html)
     — file control.
     """
     return external_call["fcntl", c_int, num_fixed_args=2](fd, cmd, *args)
+
+
+comptime AT_FDCWD: c_int = platform_map[
+    T=c_int, "AT_FDCWD", linux=c_int(-100), macos=c_int(-2)
+]()
+"""The directory descriptor that makes an `*at` call resolve a relative path
+from the current directory."""
+comptime AT_SYMLINK_NOFOLLOW: c_int = platform_map[
+    T=c_int, "AT_SYMLINK_NOFOLLOW", linux=c_int(0x100), macos=c_int(0x20)
+]()
+"""Act on a symbolic link itself, not on its target."""
+comptime AT_REMOVEDIR: c_int = platform_map[
+    T=c_int, "AT_REMOVEDIR", linux=c_int(0x200), macos=c_int(0x80)
+]()
+"""Make `unlinkat` remove a directory."""
+comptime AT_SYMLINK_FOLLOW: c_int = platform_map[
+    T=c_int, "AT_SYMLINK_FOLLOW", linux=c_int(0x400), macos=c_int(0x40)
+]()
+"""Make `linkat` follow a symbolic link."""
+comptime AT_EMPTY_PATH: c_int = platform_map[
+    T=c_int, "AT_EMPTY_PATH", linux=c_int(0x1000)
+]()
+"""Act on the directory descriptor itself when the path is empty. Linux only.
+"""
 
 
 # ===-----------------------------------------------------------------------===#
@@ -352,11 +442,11 @@ def dlclose(handle: Optional[MutPointer[NoneType, _]]) -> c_int:
 @inline(.always)
 def dlsym[
     # Default `dlsym` result is an OpaquePointer.
-    result_type: AnyType = NoneType
+    T: AnyType = NoneType
 ](
     handle: Optional[Pointer[NoneType, _]],
     name: ImmPointer[c_char, _],
-    out result: Optional[Pointer[result_type, MutUntrackedOrigin]],
+    out result: Optional[Pointer[T, MutUntrackedOrigin]],
 ):
     result = external_call["dlsym", type_of(result)](handle, name)
 
@@ -415,12 +505,180 @@ struct timespec(TrivialRegisterPassable, Writable):
     var tv_nsec: c_long
 
 
+comptime clockid_t = c_int
+"""C `clockid_t`: the ID of a clock."""
+
+comptime CLOCK_REALTIME: clockid_t = platform_map[
+    T=clockid_t, "CLOCK_REALTIME", linux=clockid_t(0)
+]()
+"""The wall-clock time, which jumps when the system time is set. Linux only."""
+comptime CLOCK_MONOTONIC: clockid_t = platform_map[
+    T=clockid_t, "CLOCK_MONOTONIC", linux=clockid_t(1)
+]()
+"""A clock that never jumps and stops while the system is suspended. Linux
+only."""
+comptime CLOCK_BOOTTIME: clockid_t = platform_map[
+    T=clockid_t, "CLOCK_BOOTTIME", linux=clockid_t(7)
+]()
+"""Like `CLOCK_MONOTONIC`, but it runs while the system is suspended. Linux
+only."""
+
+
+@fieldwise_init
+struct itimerspec(TrivialRegisterPassable, Writable):
+    """C `struct itimerspec`: a timer's interval and its next expiration.
+    Linux only."""
+
+    var it_interval: timespec
+    var it_value: timespec
+
+
 # ===-----------------------------------------------------------------------===#
 # sys/types.h — system data types
 # ===-----------------------------------------------------------------------===#
 
 comptime off_t = c_long
 """C `off_t`: a file size or offset, in bytes."""
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/stat.h — file status
+# ===-----------------------------------------------------------------------===#
+
+
+struct statx_timestamp(TrivialRegisterPassable, Writable):
+    """C `struct statx_timestamp`: a file time. Linux only."""
+
+    var tv_sec: Int64
+    var tv_nsec: UInt32
+
+    @__annotation(CField(rename="__reserved"))
+    var _reserved: Int32
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer, so all-zero bytes are a valid
+        # value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+
+# TODO: Newer kernel headers name parts of `__spare2` and `__spare3`, starting
+# with `stx_dio_mem_align` and `stx_dio_offset_align` in place of `__spare2`.
+# Once the ABI suite checks against them, add those fields.
+struct statx(TrivialRegisterPassable, Writable):
+    """C `struct statx`: the file status that `statx` returns. Linux only."""
+
+    var stx_mask: UInt32
+    var stx_blksize: UInt32
+    var stx_attributes: UInt64
+    var stx_nlink: UInt32
+    var stx_uid: UInt32
+    var stx_gid: UInt32
+    var stx_mode: UInt16
+
+    @__annotation(CField(rename="__spare0", c_type=.array("__u16", 1)))
+    var _spare0: StaticTuple[UInt16, 1]
+
+    var stx_ino: UInt64
+    var stx_size: UInt64
+    var stx_blocks: UInt64
+    var stx_attributes_mask: UInt64
+    var stx_atime: statx_timestamp
+    var stx_btime: statx_timestamp
+    var stx_ctime: statx_timestamp
+    var stx_mtime: statx_timestamp
+    var stx_rdev_major: UInt32
+    var stx_rdev_minor: UInt32
+    var stx_dev_major: UInt32
+    var stx_dev_minor: UInt32
+    var stx_mnt_id: UInt64
+
+    @__annotation(CField(rename="__spare2"))
+    var _spare2: UInt64
+
+    @__annotation(CField(rename="__spare3", c_type=.array("__u64", 12)))
+    var _spare3: StaticTuple[UInt64, 12]
+
+    def __init__(out self):
+        # SAFETY: Every field is an integer or a struct of integers, so
+        # all-zero bytes are a valid value.
+        self = MaybeUninit[Self].zeroed().unsafe_assume_init()
+
+
+comptime STATX_TYPE: UInt32 = platform_map[
+    T=UInt32, "STATX_TYPE", linux=UInt32(0x1)
+]()
+"""Request the file type in `stx_mode`. Linux only."""
+comptime STATX_MODE: UInt32 = platform_map[
+    T=UInt32, "STATX_MODE", linux=UInt32(0x2)
+]()
+"""Request the permission bits in `stx_mode`. Linux only."""
+comptime STATX_NLINK: UInt32 = platform_map[
+    T=UInt32, "STATX_NLINK", linux=UInt32(0x4)
+]()
+"""Request `stx_nlink`. Linux only."""
+comptime STATX_UID: UInt32 = platform_map[
+    T=UInt32, "STATX_UID", linux=UInt32(0x8)
+]()
+"""Request `stx_uid`. Linux only."""
+comptime STATX_GID: UInt32 = platform_map[
+    T=UInt32, "STATX_GID", linux=UInt32(0x10)
+]()
+"""Request `stx_gid`. Linux only."""
+comptime STATX_ATIME: UInt32 = platform_map[
+    T=UInt32, "STATX_ATIME", linux=UInt32(0x20)
+]()
+"""Request `stx_atime`. Linux only."""
+comptime STATX_MTIME: UInt32 = platform_map[
+    T=UInt32, "STATX_MTIME", linux=UInt32(0x40)
+]()
+"""Request `stx_mtime`. Linux only."""
+comptime STATX_CTIME: UInt32 = platform_map[
+    T=UInt32, "STATX_CTIME", linux=UInt32(0x80)
+]()
+"""Request `stx_ctime`. Linux only."""
+comptime STATX_INO: UInt32 = platform_map[
+    T=UInt32, "STATX_INO", linux=UInt32(0x100)
+]()
+"""Request `stx_ino`. Linux only."""
+comptime STATX_SIZE: UInt32 = platform_map[
+    T=UInt32, "STATX_SIZE", linux=UInt32(0x200)
+]()
+"""Request `stx_size`. Linux only."""
+comptime STATX_BLOCKS: UInt32 = platform_map[
+    T=UInt32, "STATX_BLOCKS", linux=UInt32(0x400)
+]()
+"""Request `stx_blocks`. Linux only."""
+comptime STATX_BASIC_STATS: UInt32 = platform_map[
+    T=UInt32, "STATX_BASIC_STATS", linux=UInt32(0x7FF)
+]()
+"""Request everything `stat` returns: `STATX_TYPE` through `STATX_BLOCKS`.
+Linux only."""
+comptime STATX_BTIME: UInt32 = platform_map[
+    T=UInt32, "STATX_BTIME", linux=UInt32(0x800)
+]()
+"""Request `stx_btime`, the creation time. Linux only."""
+comptime STATX_MNT_ID: UInt32 = platform_map[
+    T=UInt32, "STATX_MNT_ID", linux=UInt32(0x1000)
+]()
+"""Request `stx_mnt_id`, which the kernel returns even when not requested.
+Linux only."""
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/uio.h — vectored I/O
+# ===-----------------------------------------------------------------------===#
+
+
+@fieldwise_init
+struct iovec(TrivialRegisterPassable, Writable):
+    """C `struct iovec`: one buffer of a vectored read or write. `iov_base` is
+    the buffer's address as an integer."""
+
+    @__annotation(CField(c_type="void *"))
+    var iov_base: uintptr_t
+
+    @__annotation(CField(c_type="size_t"))
+    var iov_len: c_size_t
 
 
 # ===-----------------------------------------------------------------------===#
@@ -494,3 +752,91 @@ def munmap(addr: MutPointer[NoneType, _], length: c_size_t) -> c_int:
     — unmap pages of memory.
     """
     return external_call["munmap", c_int](addr, length)
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/eventfd.h — event notification
+# ===-----------------------------------------------------------------------===#
+
+comptime EFD_SEMAPHORE: c_int = platform_map[
+    T=c_int, "EFD_SEMAPHORE", linux=c_int(0o1)
+]()
+"""Each read takes 1 from the counter, rather than all of it. Linux only."""
+comptime EFD_CLOEXEC: c_int = platform_map[
+    T=c_int, "EFD_CLOEXEC", linux=c_int(0o2000000)
+]()
+"""Set close-on-exec on the new descriptor. Linux only."""
+comptime EFD_NONBLOCK: c_int = platform_map[
+    T=c_int, "EFD_NONBLOCK", linux=c_int(0o4000)
+]()
+"""Make the new descriptor non-blocking. Linux only."""
+
+
+@inline(.always)
+def eventfd(initval: c_uint, flags: c_int) -> c_int:
+    """[`eventfd()`](https://man7.org/linux/man-pages/man2/eventfd.2.html)
+    — create a descriptor that holds a 64-bit counter. A write adds to the
+    counter, and a read returns it and resets it to 0. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "eventfd is Linux-only"
+    return external_call["eventfd", c_int](initval, flags)
+
+
+# ===-----------------------------------------------------------------------===#
+# sys/timerfd.h — timer notification
+# ===-----------------------------------------------------------------------===#
+
+comptime TFD_CLOEXEC: c_int = platform_map[
+    T=c_int, "TFD_CLOEXEC", linux=c_int(0o2000000)
+]()
+"""Set close-on-exec on the new descriptor. Linux only."""
+comptime TFD_NONBLOCK: c_int = platform_map[
+    T=c_int, "TFD_NONBLOCK", linux=c_int(0o4000)
+]()
+"""Make the new descriptor non-blocking. Linux only."""
+
+comptime TFD_TIMER_ABSTIME: c_int = platform_map[
+    T=c_int, "TFD_TIMER_ABSTIME", linux=c_int(1 << 0)
+]()
+"""`it_value` is a time on the timer's clock, not a delay. Linux only."""
+comptime TFD_TIMER_CANCEL_ON_SET: c_int = platform_map[
+    T=c_int, "TFD_TIMER_CANCEL_ON_SET", linux=c_int(1 << 1)
+]()
+"""Fail reads of an absolute `CLOCK_REALTIME` timer with `ECANCELED` when the
+clock is set. Linux only."""
+
+
+@inline(.always)
+def timerfd_create(clockid: clockid_t, flags: c_int) -> c_int:
+    """[`timerfd_create()`](https://man7.org/linux/man-pages/man2/timerfd_create.2.html)
+    — create a timer that reports its expirations through a descriptor. A
+    read returns the number of expirations since the last read, as a
+    `UInt64`. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "timerfd is Linux-only"
+    return external_call["timerfd_create", c_int](clockid, flags)
+
+
+@inline(.always)
+def timerfd_settime(
+    fd: c_int,
+    flags: c_int,
+    new_value: ImmPointer[itimerspec, _],
+    old_value: Optional[MutPointer[itimerspec, _]],
+) -> c_int:
+    """[`timerfd_settime()`](https://man7.org/linux/man-pages/man2/timerfd_settime.2.html)
+    — arm a timer, or disarm it with an `it_value` of 0. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "timerfd is Linux-only"
+    return external_call["timerfd_settime", c_int](
+        fd, flags, new_value, old_value
+    )
+
+
+@inline(.always)
+def timerfd_gettime(fd: c_int, curr_value: MutPointer[itimerspec, _]) -> c_int:
+    """[`timerfd_gettime()`](https://man7.org/linux/man-pages/man2/timerfd_gettime.2.html)
+    — get the time left until a timer expires, and its interval. Linux only.
+    """
+    comptime assert CompilationTarget.is_linux(), "timerfd is Linux-only"
+    return external_call["timerfd_gettime", c_int](fd, curr_value)

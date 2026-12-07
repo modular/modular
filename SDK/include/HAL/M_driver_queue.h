@@ -321,8 +321,8 @@ typedef M_driver_status_t (*M_driver_queue_is_stream_func_ptr_t)(
  *   uint64 (a raw handle value, not an assigned id; used as the DLPack
  *   ``__dlpack__(stream=...)`` handle).
  * @return Standard Status Protocol,
- * - M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME if the property name is not valid,
- *   or M_DRIVER_STATUS_UNIMPLEMENTED if the plugin exposes no native handle.
+ * - M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME if the property name is not valid
+ *   or the plugin exposes no native handle.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_queue_property(M_driver_queue_t queue,
@@ -342,8 +342,10 @@ typedef M_driver_status_t (*M_driver_queue_property_func_ptr_t)(
  * @param[in] queue The queue to enqueue the callback on.
  * @param[in] fn The callback function.
  * @param[in] user_data Opaque pointer passed through to `fn` when it runs.
- * @return Standard Status Protocol. Backends without host-callback support
- *         report a non-success status.
+ * Optional: the `host_func` group. A plugin whose backend cannot run host
+ * code in queue order does not export it.
+ *
+ * @return Standard Status Protocol.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_queue_launch_host_func(M_driver_queue_t queue,

@@ -21,11 +21,12 @@ roll back by different mechanisms:
   Once acceptance is known, :func:`fold_state_pools` applies the accepted
   records to the live pool in one launch per device.
 - **Conv.** The window is the last ``kernel_size - 1`` raw inputs, so the
-  verify leaves it unwritten and :func:`replay_conv_pools` re-runs the conv
-  kernel over the accepted rows of the copy the verify keeps of its input,
-  one verify-window (``K + 1``) slot per row.
-  Every op feeding it is causal or pointwise, so those rows are bit-identical
-  to what a forward over the accepted prefix alone would have produced.
+  verify leaves it unwritten and :func:`replay_conv_pools` rewrites it from
+  the accepted rows of the copy the verify keeps of its input, one
+  verify-window (``K + 1``) slot per row, in one launch per device.
+  Every op feeding the copy is causal or pointwise, so those rows are
+  bit-identical to what a forward over the accepted prefix alone would have
+  produced.
 
 A window with no drafts has nothing to roll back, so at a verify width of zero
 the verify's forward lands both leaves on the live pools and every rollback op
@@ -42,12 +43,12 @@ engine supplies both for the live leaves and the ring alike.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from max.dtype import DType
-from max.graph import BufferValue, DeviceRef, Dim, TensorValue, ops
+from max.graph import BufferValue, DeviceRef, Dim, DimLike, TensorValue, ops
 from max.nn._graph_ops.state_space import (
-    gated_delta_conv1d_verify_fwd,
     gated_delta_state_fold,
 )
 
@@ -55,10 +56,12 @@ from .ragged_token_merger import _shape_to_scalar
 
 __all__ = [
     "ConvReplayInputs",
+    "ReplicaAcceptInputs",
     "accepted_lengths",
     "accepted_row_plan",
     "fold_state_pools",
     "replay_conv_pools",
+    "replica_accept_inputs",
     "ring_accepted_lengths",
     "window_row_plan",
 ]
@@ -68,7 +71,8 @@ class ConvReplayInputs(Protocol):
     """What the conv replay reads from one layer's captured verify inputs.
 
     Any linear-attention layer that runs ``gated_delta_conv1d_fwd`` captures
-    these, whatever its recurrence.
+    a window copy, whatever its recurrence; the window write reads nothing
+    else.
     """
 
     @property
@@ -76,17 +80,14 @@ class ConvReplayInputs(Protocol):
         """The verify's copy of its conv input, or ``None`` outside a verify."""
         ...
 
-    @property
-    def conv_weight(self) -> TensorValue:
-        """``[conv_dim, kernel_size]`` float32 depthwise weights."""
-        ...
 
-
-def _window_lengths(merged_offsets: TensorValue) -> TensorValue:
+def _window_lengths(
+    merged_offsets: TensorValue, batch_dim: DimLike = "batch_size"
+) -> TensorValue:
     """Returns the ``[batch]`` row lengths of the verified sequence."""
     offsets = merged_offsets.cast(DType.int64)
-    return ops.rebind(offsets[1:], ["batch_size"]) - ops.rebind(
-        offsets[:-1], ["batch_size"]
+    return ops.rebind(offsets[1:], [batch_dim]) - ops.rebind(
+        offsets[:-1], [batch_dim]
     )
 
 
@@ -94,6 +95,8 @@ def accepted_lengths(
     merged_offsets: TensorValue,
     num_accepted: TensorValue,
     num_draft_tokens: TensorValue,
+    *,
+    batch_dim: DimLike = "batch_size",
 ) -> TensorValue:
     """Returns the ``[batch]`` rows of the verify window each request keeps.
 
@@ -104,14 +107,17 @@ def accepted_lengths(
         merged_offsets: ``[batch + 1]`` offsets of the verified sequence.
         num_accepted: ``[batch]`` accepted draft tokens per request.
         num_draft_tokens: Scalar ``K``, zero on a prefill.
+        batch_dim: The batch's dimension: ``batch_size`` for the whole
+            batch, a replica's own under data parallelism
+            (:func:`replica_accept_inputs`).
 
     Returns:
         ``[batch]`` int64 accepted row counts.
     """
     return (
-        _window_lengths(merged_offsets)
+        _window_lengths(merged_offsets, batch_dim)
         - num_draft_tokens
-        + num_accepted.cast(DType.int64).rebind(["batch_size"])
+        + num_accepted.cast(DType.int64).rebind([batch_dim])
     )
 
 
@@ -156,6 +162,7 @@ def accepted_row_plan(
     device: DeviceRef,
     *,
     plan_rows: Dim | None = None,
+    batch_dim: DimLike = "batch_size",
 ) -> tuple[TensorValue, TensorValue]:
     """Plans the replay's gather indices and ragged offsets.
 
@@ -181,13 +188,16 @@ def accepted_row_plan(
         device: Device the plan is built on.
         plan_rows: Length of the index vector, at least the accepted total.
             Defaults to ``total_rows``.
+        batch_dim: The batch's dimension, as :func:`accepted_lengths`.
 
     Returns:
         ``(row_indices, replay_offsets)``: which row of the verify's per-token
         tensors feeds each replay row, and the ragged offsets over them.
     """
-    starts = ops.rebind(merged_offsets.cast(DType.int64)[:-1], ["batch_size"])
-    accepted = accepted_lengths(merged_offsets, num_accepted, num_draft_tokens)
+    starts = ops.rebind(merged_offsets.cast(DType.int64)[:-1], [batch_dim])
+    accepted = accepted_lengths(
+        merged_offsets, num_accepted, num_draft_tokens, batch_dim=batch_dim
+    )
     return _row_plan(
         starts,
         None,
@@ -195,6 +205,7 @@ def accepted_row_plan(
         total_rows,
         plan_rows if plan_rows is not None else total_rows,
         device,
+        batch_dim,
     )
 
 
@@ -240,6 +251,7 @@ def _row_plan(
     total_rows: Dim,
     out_rows: Dim,
     device: DeviceRef,
+    batch_dim: DimLike = "batch_size",
 ) -> tuple[TensorValue, TensorValue]:
     """Returns the replay rows of ``accepted`` and their ragged offsets."""
     replay_offsets = ops.concat(
@@ -251,7 +263,13 @@ def _row_plan(
     )
     return (
         _ragged_source_rows(
-            starts, stride, replay_offsets, total_rows, out_rows, device
+            starts,
+            stride,
+            replay_offsets,
+            total_rows,
+            out_rows,
+            device,
+            batch_dim,
         ),
         replay_offsets,
     )
@@ -264,6 +282,7 @@ def _ragged_source_rows(
     total_rows: Dim,
     out_rows: Dim,
     device: DeviceRef,
+    batch_dim: DimLike = "batch_size",
 ) -> TensorValue:
     """Returns the source row of each of ``out_rows`` ragged output rows.
 
@@ -280,6 +299,7 @@ def _ragged_source_rows(
         stride: When given, each request's rows are one ``stride + 1``
             slot apart, so request ``r`` starts at ``r * (stride + 1)``
             and ``starts`` must be ``None``.
+        batch_dim: The batch's dimension, as :func:`accepted_lengths`.
 
     Returns:
         ``[out_rows]`` int64 source rows.
@@ -302,7 +322,7 @@ def _ragged_source_rows(
         ops.constant(1, DType.int64, device=device), ends.shape
     )
     ends_per_pos = ops.scatter_add(pos * 0, ones, ends, axis=0)
-    last_row = _shape_to_scalar(Dim("batch_size"), device) - 1
+    last_row = _shape_to_scalar(Dim(batch_dim), device) - 1
     row_of_pos = ops.min(
         ops.rebind(ops.cumsum(ends_per_pos, axis=0)[:-1], [out_rows]),
         last_row,
@@ -333,9 +353,9 @@ def replay_conv_pools(
 ) -> None:
     """Writes each conv window at the accepted length.
 
-    Re-runs the conv kernel over the accepted rows of the verify pass's copy
-    of its input, carrying forward from the pre-verify window still in the
-    pool.
+    One launch per device covers every layer, reading the verify's copy
+    of its conv input and carrying forward from the pre-verify window
+    still in the pool.
 
     Args:
         captures: Per-device, per-layer inputs captured by the verify pass.
@@ -363,18 +383,53 @@ def replay_conv_pools(
         offsets = offsets_per_dev[device_idx].cast(DType.uint32)
         conv_pool = live_conv_pools[device_idx]
         conv_row_id = conv_row_ids[device_idx].cast(DType.uint32)
-        for layer_idx, capture in enumerate(device_captures):
+        assert device_captures, "a replay needs at least one layer"
+        windows: list[TensorValue] = []
+        for capture in device_captures:
             assert capture.qkv_window is not None, "a replay needs a verify"
-            # No resume row: the live rows still hold the pre-verify window.
-            gated_delta_conv1d_verify_fwd(
-                qkv_input_ragged=ops.gather(capture.qkv_window, rows, axis=0),
-                conv_weight=capture.conv_weight,
-                conv_state=conv_pool,
-                slot_idx=conv_row_id[layer_idx],
-                input_row_offsets=offsets,
-                verify_width=verify_width,
-                rollback=True,
-            )
+            windows.append(capture.qkv_window)
+        _replay_conv_windows(
+            windows,
+            conv_pool,
+            conv_row_id,
+            rows,
+            offsets,
+            verify_width,
+        )
+
+
+def _replay_conv_windows(
+    windows: Sequence[TensorValue],
+    conv_pool: BufferValue,
+    conv_row_id: TensorValue,
+    row_indices: TensorValue,
+    replay_offsets: TensorValue,
+    verify_width: TensorValue,
+) -> None:
+    """Lands every layer's conv window at the accepted length, one launch.
+
+    Args:
+        windows: Each layer's copy of the verify's conv input, one
+            verify-window slot per request.
+        conv_pool: The conv pool, still pre-verify.
+        conv_row_id: ``[num_layers, batch_size]`` conv rows.
+        row_indices: Rows of the window copies the replay consumes.
+        replay_offsets: ``[batch + 1]`` ragged offsets over those rows.
+        verify_width: The verify's width operand, which skips the launch
+            at width zero.
+    """
+    ops.inplace_custom(
+        "gated_delta_conv_replay",
+        conv_pool.device,
+        [
+            conv_pool,
+            conv_row_id,
+            row_indices.cast(DType.uint32),
+            replay_offsets.cast(DType.uint32),
+            verify_width,
+            *windows,
+        ],
+    )
 
 
 def fold_state_pools(
@@ -428,3 +483,102 @@ def fold_state_pools(
             num_accepted=accepted_per_dev[device_idx],
             verify_width=verify_width,
         )
+
+
+@dataclass(frozen=True)
+class ReplicaAcceptInputs:
+    """One data-parallel replica's share of a verify's accept.
+
+    Under data parallelism each replica verifies only its own requests, so
+    each rolls its own state back over its own rows. These are the batch-wide
+    accept inputs cut to the replica's requests, rebased and placed on its
+    device, ready for :func:`accepted_lengths` and :func:`accepted_row_plan`
+    with ``batch_dim``.
+    """
+
+    merged_offsets: TensorValue
+    """The ``int64`` verify offsets of the replica's requests, one more
+    entry than :attr:`batch_dim`, rebased so the first entry is 0."""
+
+    num_accepted: TensorValue
+    """The accepted draft-token count of each of the replica's requests,
+    shape ``[batch_dim]``, in batch order."""
+
+    num_draft_tokens: TensorValue
+    """The verify's draft width ``K``, an ``int64`` scalar on
+    :attr:`device`."""
+
+    batch_dim: Dim
+    """The symbolic dimension of the replica's request count, named
+    ``{prefix}_batch_{i}`` for replica ``i``."""
+
+    device: DeviceRef
+    """The device of the replica's ``merged_offsets_per_dev`` entry, which
+    is also where :attr:`num_draft_tokens` is placed."""
+
+
+def replica_accept_inputs(
+    merged_offsets_per_dev: Sequence[TensorValue],
+    num_accepted_per_dev: Sequence[TensorValue],
+    num_draft_tokens: Dim,
+    data_parallel_splits: TensorValue,
+    prefix: str = "rollback",
+) -> list[ReplicaAcceptInputs]:
+    """Cuts a verify's batch-wide accept into each replica's.
+
+    Device ``i`` is replica ``i``, one attention replica per device. Each
+    device slices its own copy of the batch-wide tensors at bounds read from
+    the host ``data_parallel_splits``, so the cut adds no device sync and
+    no device-to-device copy.
+
+    Args:
+        merged_offsets_per_dev: The batch's ``[batch + 1]`` verify offsets,
+            one copy per device.
+        num_accepted_per_dev: The batch's ``[batch]`` accepted draft-token
+            counts, in batch order, one copy per device.
+        num_draft_tokens: The verify's draft width ``K``.
+        data_parallel_splits: An ``int64`` host tensor of shape
+            ``[replicas + 1]``: the first request of each replica, then the
+            batch size.
+        prefix: The prefix of the per-replica dimension names. Every
+            rollback in one graph that cuts the batch needs its own.
+            Defaults to ``"rollback"``.
+
+    Returns:
+        One :class:`ReplicaAcceptInputs` per device, in device order.
+
+    Raises:
+        ValueError: If ``merged_offsets_per_dev`` and
+            ``num_accepted_per_dev`` have different lengths.
+    """
+    if len(merged_offsets_per_dev) != len(num_accepted_per_dev):
+        raise ValueError(
+            f"{len(merged_offsets_per_dev)} offset tensors and"
+            f" {len(num_accepted_per_dev)} accepted counts: a replica rollback"
+            " takes both on every device"
+        )
+    per_replica = []
+    for replica, (offsets, num_accepted) in enumerate(
+        zip(merged_offsets_per_dev, num_accepted_per_dev, strict=True)
+    ):
+        device = offsets.device
+        first = data_parallel_splits[replica]
+        last = data_parallel_splits[replica + 1]
+        batch_dim = Dim(f"{prefix}_batch_{replica}")
+        offsets = ops.slice_tensor(
+            offsets.cast(DType.int64),
+            [(slice(first, last + 1), f"{prefix}_offsets_{replica}")],
+        )
+        accepted = ops.slice_tensor(
+            num_accepted, [(slice(first, last), batch_dim)]
+        )
+        per_replica.append(
+            ReplicaAcceptInputs(
+                merged_offsets=offsets - offsets[0],
+                num_accepted=accepted,
+                num_draft_tokens=_shape_to_scalar(num_draft_tokens, device),
+                batch_dim=batch_dim,
+                device=device,
+            )
+        )
+    return per_replica

@@ -12,10 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Block spec-decode adapters for a ModuleV3 MiMo-V2 target.
 
-It also holds the DFlash drafter's proposer. The target verifies through :class:`~.mimo_v2.MiMoV2Decoder`'s own pass.
-The drafter embeds and projects through the target's embedding and head, so
-its proposer lives here, beside the target it reads. Both run on ``Tensor``
-values.
+The target verifies through :class:`~.mimo_v2.MiMoV2Decoder`'s own pass.
+The DFlash proposer lives with its drafter, under :mod:`.dflash`; this module
+only binds that proposer to the live target, which it reads for its embedding
+and head. Both run on ``Tensor`` values.
 
 Mach's block-spec executor binds this pairing's export and the graph-API
 pairing's through one slot map, so the graph takes its signal buffers where
@@ -28,24 +28,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from max import functional as F
-from max.graph import TensorValue, ops
-from max.nn.common_layers.mesh_axis import DP
-from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.nn.legacy.comm.ep import EPCommBuffers
+from max.graph import TensorValue
+from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
 )
-from max.pipelines.speculative.block_driver import (
-    Accepted,
-    BlockBatch,
-    DraftSampler,
-    block_kv_with_dispatch,
-    local_row_offsets,
-)
-from max.pipelines.speculative.driver import SequentialBatch, TensorAdapter
+from max.pipelines.speculative.block_driver import BlockBatch
+from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
@@ -53,15 +44,9 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
 from max.pipelines.speculative.spec_target import Verified
 from max.pipelines.speculative.unified_graph_ops import mask_padded_tail
 from max.tensor import Tensor
-from max.tensor.realization_context import ensure_context
-from max.tensor.sharding import (
-    DeviceMapping,
-    DeviceMesh,
-    Replicated,
-    Sharded,
-)
 
-from ..dflash_mimo_v2_modulev3 import DFlashMiMoV2
+from .dflash import DFlashMiMoV2
+from .dflash.proposer import DFlashMiMoV2Proposer
 from .mimo_v2 import MiMoV2Decoder
 from .model_config import FULL, SLIDING
 
@@ -70,10 +55,9 @@ if TYPE_CHECKING:
     from max.pipelines.speculative.config import SpeculativeConfig
     from max.pipelines.speculative.spec_adapters import VerifyFn
 
-__all__ = ["ADAPTER", "DFlashMiMoV2Proposer", "MiMoV2BlockTarget"]
+__all__ = ["ADAPTER", "MiMoV2BlockTarget"]
 
 _Batch = BlockBatch[Tensor, Tensor, Tensor]
-_Caches = list[KVCacheInputsPerDevice[Tensor, Tensor]]
 
 _SIGNAL_BUFFER_INDEX = 3
 """After ``tokens``, ``input_row_offsets`` and ``return_n_logits``, before
@@ -116,14 +100,15 @@ class MiMoV2BlockTarget:
         # The paged-cache kernels take the same cache leaves as graph values,
         # so the buffers the kernels write in place stay buffers through the
         # round trip.
-        comm_buffers: EPCommBuffers | None = None
-        ep_batch_manager = self.target.ep_batch_manager
-        if ep_batch_manager is not None:
-            assert batch.ep_inputs is not None, (
-                "a target built with an EP batch manager must get the"
-                " graph's EP input buffers"
-            )
-            comm_buffers = ep_batch_manager.comm_buffers(batch.ep_inputs)
+        assert self.target.ep_config is None or batch.ep_inputs is not None, (
+            "a target built with an EP config must get the graph's EP input"
+            " buffers"
+        )
+        ep = ep_init.flat_buffers(
+            self.target.ep_config,
+            batch.ep_inputs or (),
+            self.target.norm.weight.mesh,
+        )
         logits, taps = self.target.verify(
             batch.merged_tokens,
             batch.return_n_logits,
@@ -132,7 +117,7 @@ class MiMoV2BlockTarget:
                 FULL: as_graph_values(list(batch.kv_collections)),
                 SLIDING: as_graph_values(list(batch.passthrough_kv[SLIDING])),
             },
-            comm=comm_buffers,
+            ep=ep,
             host_merged_offsets=batch.host_merged_offsets,
             data_parallel_splits=batch.data_parallel_splits,
         )
@@ -156,240 +141,6 @@ class MiMoV2BlockTarget:
             ),
             hidden=list(hidden),
         )
-
-
-class DFlashMiMoV2Proposer(TensorAdapter):
-    """The DFlash block drafter, reusing the target's embedding and head.
-
-    The block is always ``block_size`` wide, its trained width; the head
-    reads the first ``num_speculative_tokens`` slots after the anchor.
-
-    Under data parallelism each one-device replica holds the full drafter
-    and drafts its own rows: the taps, the anchors and the block offsets
-    arrive replica-local, and the head gathers the replicas' proposals back
-    onto the whole batch -- the DSpark proposer's layout, over ModuleV3
-    tensors.
-    """
-
-    samples_from_anchor = False
-    supports_zero_draft_rows = False
-    # The drafter's own lengths place its context, as they do in an engine
-    # that sizes each group's claim separately.
-    ctx_at_draft_cache_length = True
-
-    def __init__(
-        self,
-        drafter: DFlashMiMoV2,
-        target: MiMoV2Decoder,
-        *,
-        num_speculative_tokens: int,
-        sampleable_vocab_size: int,
-    ) -> None:
-        self.drafter = drafter
-        self.target = target
-        self.block_size = drafter.config.block_size
-        self.mask_token_id = drafter.config.mask_token_id
-        self.num_speculative_tokens = num_speculative_tokens
-        self.sampleable_vocab_size = sampleable_vocab_size
-        self.mesh: DeviceMesh = target.norm.weight.mesh
-
-    def materialize(
-        self,
-        batch: _Batch,
-        target_hidden: list[Tensor],
-        ctx_kv: _Caches,
-    ) -> None:
-        """Writes the context KV the drafter reads."""
-        self.drafter.write_context(
-            self._taps(target_hidden, batch),
-            self._ctx_offsets(batch),
-            as_graph_values(list(ctx_kv)),
-        )
-
-    def embed_block(self, batch: _Batch, block_ids: Tensor) -> list[Tensor]:
-        """Embeds each block's anchor and returns the block embeddings."""
-        # The mask slots take the drafter's trained embedding; only the
-        # anchor is a token.
-        anchors = block_ids.reshape((-1, self.block_size))[:, 0]
-        # A broadcast over the mesh, not a GPU-to-GPU transfer, which
-        # device graph capture cannot record.
-        embeds = self.target.embed_tokens(self._replicate(anchors))
-        if batch.data_parallel_degree > 1:
-            embeds = self._replica_anchors(embeds, batch)
-        block = self.drafter.block_embeddings(embeds)
-        return [block.local_shards[d] for d in range(self.mesh.num_devices)]
-
-    def forward_block(
-        self,
-        batch: _Batch,
-        embeds: list[Tensor],
-        offsets: list[Tensor],
-        block_kv: _Caches,
-    ) -> list[Tensor]:
-        """Runs the drafter over one block and returns its hidden states."""
-        if batch.data_parallel_degree > 1:
-            # The driver already hands each replica's block rows and their
-            # rebased offsets; the drafter runs them as one sharded batch.
-            block_embeds = Tensor.from_shard_values(
-                list(embeds), self._batch_mapping()
-            )
-            block_offsets = Tensor.from_shard_values(
-                list(offsets), self._batch_mapping()
-            )
-        else:
-            block_embeds = self._replicated(embeds)
-            block_offsets = self._replicated(offsets)
-        hidden = self.drafter.forward_block(
-            block_embeds,
-            block_kv_with_dispatch(
-                as_graph_values(list(block_kv)), self.block_size
-            ),
-            block_offsets,
-        )
-        return [hidden.local_shards[d] for d in range(self.mesh.num_devices)]
-
-    def head(
-        self,
-        batch: _Batch,
-        block_hs: list[Tensor],
-        accepted: Accepted,
-        sampler: DraftSampler,
-    ) -> Tensor:
-        """Samples each block's drafts from the drafter's hidden states."""
-        del accepted
-        block, drafts = self.block_size, self.num_speculative_tokens
-        hidden_size = self.drafter.config.hidden_size
-        # Drop the anchor slot per shard, before the gather: it carries the
-        # committed token, not a draft, so the gather moves only the rows
-        # the head scores -- the generic `_drafted`'s order, a `block /
-        # drafts`-share of the traffic.
-        with ensure_context():
-
-            def _drafted(h: TensorValue) -> TensorValue:
-                rows = h.reshape((-1, block, hidden_size))
-                return rows[:, 1 : 1 + drafts, :].reshape((-1, hidden_size))
-
-            shards = [
-                Tensor.from_graph_value(_drafted(TensorValue(h)))
-                for h in block_hs
-            ]
-        if batch.data_parallel_degree > 1:
-            # Each replica's drafted rows gather onto the whole batch, as
-            # the verify logits do, so the head scores every row once.
-            whole = F.allgather(
-                Tensor.from_shard_values(shards, self._batch_mapping())
-            )
-        else:
-            whole = self._replicated(shards)
-        logits = self.target.draft_logits(whole)
-        vocab = int(logits.shape[-1])
-        # A padding id could never be accepted, so it would waste a slot.
-        base = mask_padded_tail(
-            TensorValue(logits.local_shards[0]),
-            vocab,
-            self.sampleable_vocab_size,
-        )
-        tokens = sampler.sample_all(
-            base.reshape([-1, drafts, vocab]).rebind(
-                ["batch_size", drafts, vocab]
-            )
-        )
-        return Tensor.from_graph_value(tokens)
-
-    def _batch_mapping(self) -> DeviceMapping:
-        """The placement of a batch-sharded tensor on the drafter's mesh."""
-        return DeviceMapping(
-            self.mesh,
-            tuple(
-                Sharded(0) if name == DP else Replicated()
-                for name in self.mesh.axis_names
-            ),
-        )
-
-    def _ctx_offsets(self, batch: _Batch) -> Tensor:
-        """The merged offsets: replicated, or rebased per replica."""
-        if batch.data_parallel_degree == 1:
-            return self._replicated(batch.merged_offsets_per_dev)
-        splits = batch.data_parallel_splits
-        assert splits is not None
-        with ensure_context():
-            bounds = TensorValue(splits)
-            shards = [
-                Tensor.from_graph_value(
-                    local_row_offsets(
-                        TensorValue(batch.merged_offsets_per_dev[i]),
-                        bounds,
-                        replica,
-                        f"dflash_ctx_offset_split_{i}",
-                    )
-                )
-                for i, replica in enumerate(batch.replica_of)
-            ]
-        return Tensor.from_shard_values(shards, self._batch_mapping())
-
-    def _replica_anchors(self, embeds: Tensor, batch: _Batch) -> Tensor:
-        """Each replica's anchor embeddings, sliced from the broadcast.
-
-        Every device holds the whole batch after the broadcast; each replica
-        keeps its own rows out of its copy, the split the DSpark drafter's
-        embeds take under data parallelism.
-        """
-        splits = batch.data_parallel_splits
-        assert splits is not None
-        with ensure_context():
-            bounds = TensorValue(splits)
-            shards = [
-                Tensor.from_graph_value(
-                    ops.slice_tensor(
-                        TensorValue(embeds.local_shards[i]),
-                        [
-                            (
-                                slice(
-                                    bounds[replica],
-                                    bounds[replica + 1],
-                                ),
-                                f"dflash_anchor_split_{i}",
-                            )
-                        ],
-                    )
-                )
-                for i, replica in enumerate(batch.replica_of)
-            ]
-        return Tensor.from_shard_values(shards, self._batch_mapping())
-
-    def _taps(self, hidden: list[Tensor], batch: _Batch) -> list[Tensor]:
-        """One tensor per tap, from the device-major copies.
-
-        Replicated over tensor parallelism; under data parallelism each
-        device's copy is its own replica's rows, so the taps shard over the
-        batch axis instead.
-        """
-        n_devices = batch.n_devs
-        per_device = len(hidden) // n_devices
-        mapping = (
-            self._batch_mapping()
-            if batch.data_parallel_degree > 1
-            else DeviceMapping.replicated(self.mesh)
-        )
-        return [
-            Tensor.from_shard_values(
-                [hidden[d * per_device + t] for d in range(n_devices)],
-                mapping,
-            )
-            for t in range(per_device)
-        ]
-
-    def _replicated(self, values: list[Tensor]) -> Tensor:
-        """One replicated tensor from each device's copy."""
-        return Tensor.from_shard_values(
-            list(values), DeviceMapping.replicated(self.mesh)
-        )
-
-    def _replicate(self, value: Tensor) -> Tensor:
-        """Places a single-device tensor on every device of the mesh."""
-        if self.mesh.num_devices > 1:
-            return F.distributed_broadcast(value, self.mesh)
-        return value.to(self.mesh)
 
 
 def verify(
@@ -420,9 +171,9 @@ def verify(
 def ep_input_tree(target: Any) -> object | None:
     """Returns the group that names the target's EP buffers, if EP is on."""
     assert isinstance(target, MiMoV2Decoder)
-    if target.ep_batch_manager is None:
+    if target.ep_config is None:
         return None
-    return target.ep_batch_manager.input_tree()
+    return ep_init.payload_types(target.ep_config)
 
 
 def block_proposer(

@@ -80,21 +80,39 @@ def full(
     dtype: DType | None = None,
     device: Device | DeviceMapping | DeviceMesh | DeviceRef | None = None,
 ) -> Tensor:
-    """Creates a tensor filled with a single value.
+    """Returns a tensor of the given shape with every element set to one value.
 
-    When ``device`` is a
-    :class:`~max.tensor.sharding.DeviceMapping`, the result is
-    distributed across that mesh according to its placements.
+    Pass a :class:`~max.tensor.sharding.DeviceMapping` as ``device`` to
+    create a distributed tensor. Each device then holds the shard that the
+    mapping's placements give it. Create a ``2x3`` tensor of sevens on the
+    CPU:
+
+    .. code-block:: python
+
+        from max import functional as F
+        from max.driver import CPU
+        from max.dtype import DType
+
+        x = F.full([2, 3], 7.0, dtype=DType.float32, device=CPU())
+        # x is [[7.0, 7.0, 7.0], [7.0, 7.0, 7.0]].
+
+    .. invisible-code-block: python
+
+        import numpy as np
+
+        np.testing.assert_allclose(x.to_numpy(), np.full((2, 3), 7.0))
 
     Args:
         shape: The shape of the resulting tensor.
         value: The fill value.
-        dtype: The data type of the tensor. Defaults to ``float32`` on
+        dtype: The data type of the tensor. Defaults to the dtype that
+            :func:`~max.tensor.default_dtype` sets, or else ``float32`` on
             CPU or ``bfloat16`` on accelerators.
-        device: A single device or a
-            :class:`~max.tensor.sharding.DeviceMapping` for
-            distributed placement. Defaults to the current realization
-            context's device.
+        device: A single device, or a
+            :class:`~max.tensor.sharding.DeviceMapping` for a distributed
+            tensor. Defaults to the device that
+            :func:`~max.tensor.default_device` sets, or else an
+            accelerator if one is available, or else the CPU.
 
     Returns:
         A tensor of the requested shape, dtype, and placement with
@@ -138,15 +156,20 @@ def ones(
     dtype: DType | None = None,
     device: Device | DeviceMapping | DeviceMesh | DeviceRef | None = None,
 ) -> Tensor:
-    """Creates a tensor filled with ones.
+    """Returns a tensor of the given shape with every element set to ``1``.
+
+    Calls :func:`full` with a fill value of ``1``.
 
     Args:
         shape: The shape of the resulting tensor.
-        dtype: The data type. Defaults to ``float32`` on CPU or
-            ``bfloat16`` on accelerators.
-        device: A single device or a
-            :class:`~max.tensor.sharding.DeviceMapping` for
-            distributed placement.
+        dtype: The data type of the tensor. Defaults to the dtype that
+            :func:`~max.tensor.default_dtype` sets, or else ``float32`` on
+            CPU or ``bfloat16`` on accelerators.
+        device: A single device, or a
+            :class:`~max.tensor.sharding.DeviceMapping` for a distributed
+            tensor. Defaults to the device that
+            :func:`~max.tensor.default_device` sets, or else an
+            accelerator if one is available, or else the CPU.
 
     Returns:
         A tensor of the requested shape, dtype, and placement with every
@@ -161,15 +184,20 @@ def zeros(
     dtype: DType | None = None,
     device: Device | DeviceMapping | DeviceMesh | DeviceRef | None = None,
 ) -> Tensor:
-    """Creates a tensor filled with zeros.
+    """Returns a tensor of the given shape with every element set to ``0``.
+
+    Calls :func:`full` with a fill value of ``0``.
 
     Args:
         shape: The shape of the resulting tensor.
-        dtype: The data type. Defaults to ``float32`` on CPU or
-            ``bfloat16`` on accelerators.
-        device: A single device or a
-            :class:`~max.tensor.sharding.DeviceMapping` for
-            distributed placement.
+        dtype: The data type of the tensor. Defaults to the dtype that
+            :func:`~max.tensor.default_dtype` sets, or else ``float32`` on
+            CPU or ``bfloat16`` on accelerators.
+        device: A single device, or a
+            :class:`~max.tensor.sharding.DeviceMapping` for a distributed
+            tensor. Defaults to the device that
+            :func:`~max.tensor.default_device` sets, or else an
+            accelerator if one is available, or else the CPU.
 
     Returns:
         A tensor of the requested shape, dtype, and placement with every
@@ -179,7 +207,7 @@ def zeros(
 
 
 def full_like(like: Tensor, value: Number) -> Tensor:
-    """Creates a tensor filled with a single value, matching another tensor's shape and dtype.
+    """Returns a tensor shaped and placed like ``like``, filled with one value.
 
     Args:
         like: The tensor whose shape, dtype, and placement are copied.
@@ -209,7 +237,7 @@ def full_like(like: Tensor, value: Number) -> Tensor:
 
 
 def ones_like(like: Tensor) -> Tensor:
-    """Creates a tensor filled with ones, matching another tensor's shape and dtype.
+    """Returns a tensor shaped and placed like ``like``, filled with ``1``.
 
     Args:
         like: The tensor whose shape, dtype, and placement are copied.
@@ -222,7 +250,7 @@ def ones_like(like: Tensor) -> Tensor:
 
 
 def zeros_like(like: Tensor) -> Tensor:
-    """Creates a tensor filled with zeros, matching another tensor's shape and dtype.
+    """Returns a tensor shaped and placed like ``like``, filled with ``0``.
 
     Args:
         like: The tensor whose shape, dtype, and placement are copied.
@@ -333,10 +361,14 @@ def uniform(
         shape: The shape of the resulting tensor.
         range: A ``(low, high)`` pair giving the half-open interval to
             sample from. Defaults to ``(0, 1)``.
-        dtype: The data type of the tensor.
-        device: A single device or a
-            :class:`~max.tensor.sharding.DeviceMapping` for
-            distributed placement.
+        dtype: The data type of the tensor. Defaults to the dtype that
+            :func:`~max.tensor.default_dtype` sets, or else ``float32`` on
+            CPU or ``bfloat16`` on accelerators.
+        device: A single device, or a
+            :class:`~max.tensor.sharding.DeviceMapping` for a distributed
+            tensor. Defaults to the device that
+            :func:`~max.tensor.default_device` sets, or else an
+            accelerator if one is available, or else the CPU.
 
     Returns:
         A ``Tensor`` of the requested shape, dtype, and placement with
@@ -380,10 +412,14 @@ def gaussian(
         mean: The mean of the distribution. Defaults to ``0.0``.
         std: The standard deviation of the distribution. Defaults to
             ``1.0``.
-        dtype: The data type of the tensor.
-        device: A single device or a
-            :class:`~max.tensor.sharding.DeviceMapping` for
-            distributed placement.
+        dtype: The data type of the tensor. Defaults to the dtype that
+            :func:`~max.tensor.default_dtype` sets, or else ``float32`` on
+            CPU or ``bfloat16`` on accelerators.
+        device: A single device, or a
+            :class:`~max.tensor.sharding.DeviceMapping` for a distributed
+            tensor. Defaults to the device that
+            :func:`~max.tensor.default_device` sets, or else an
+            accelerator if one is available, or else the CPU.
 
     Returns:
         A ``Tensor`` of the requested shape, dtype, and placement with
@@ -408,7 +444,7 @@ def uniform_like(
     like: Tensor,
     range: tuple[float, float] = (0, 1),
 ) -> Tensor:
-    """Samples uniform values matching another tensor's shape and dtype.
+    """Returns a tensor shaped and placed like ``like``, with uniform samples.
 
     Args:
         like: The tensor whose shape, dtype, and placement are copied.
@@ -432,7 +468,7 @@ def gaussian_like(
     mean: float = 0.0,
     std: float = 1.0,
 ) -> Tensor:
-    """Samples Gaussian values matching another tensor's shape and dtype.
+    """Returns a tensor shaped and placed like ``like``, with Gaussian samples.
 
     Args:
         like: The tensor whose shape, dtype, and placement are copied.

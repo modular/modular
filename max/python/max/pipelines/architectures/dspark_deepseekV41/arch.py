@@ -10,26 +10,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Supported architecture entry for the dSpark DeepSeek-V4.1 drafter."""
+
+"""Supported architecture entry for the ModuleV3 dSpark V4.1 drafter."""
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextAndVisionContext
-from max.pipelines.lib import SupportedArchitecture, TextTokenizer
+from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
-from ..deepseekV41 import weight_adapters
 from ..deepseekV41.model_config import DeepseekV41Config, dspark_draft_width
-from .model import DSparkDeepseekV41DraftArchConfig
-
-__all__ = ["dspark_deepseekV41_draft_arch"]
+from ..deepseekV41.weight_adapters import dspark_v41_weight_rules
+from .model import (
+    DSparkDeepseekV41Draft,
+    DSparkDeepseekV41DraftArchConfigBase,
+    convert_dspark_safetensor_state_dict,
+    dspark_draft_registration,
+)
 
 # The stages ship in the trunk's checkpoint, which has no config of their
-# own, so spec decoding names this architecture from the target's. It has
-# no pipeline model of its own.
+# own, so spec decoding names this architecture from the target's. They are
+# a registered draft, named as the ModuleV3 stages name their weights, and
+# capture with the trunk.
 dspark_deepseekV41_draft_arch = SupportedArchitecture(
     name="DSparkDeepseekV41DraftModel",
     task=PipelineTask.TEXT_GENERATION,
-    example_repo_ids=["nvidia/DeepSeek-V4.1-Flash-NVFP4"],
+    example_repo_ids=[
+        "nvidia/DeepSeek-V4.1-Flash-NVFP4",
+        "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4",
+    ],
+    # The stages read the trunk's checkpoint, so they take its encodings.
     default_encoding=DeepseekV41Config.DEFAULT_ENCODING,
     supported_encodings=DeepseekV41Config.SUPPORTED_ENCODINGS,
     # Split over the trunk's devices, as the trunk is.
@@ -40,9 +49,14 @@ dspark_deepseekV41_draft_arch = SupportedArchitecture(
     context_type=TextAndVisionContext,
     default_weights_format=WeightsFormat.safetensors,
     weight_adapters={
-        WeightsFormat.safetensors: weight_adapters.convert_dspark_safetensor_state_dict,
+        WeightsFormat.safetensors: convert_dspark_safetensor_state_dict,
     },
-    config=DSparkDeepseekV41DraftArchConfig,
+    config=DSparkDeepseekV41DraftArchConfigBase,
+    modules={GraphRole.DRAFT: DSparkDeepseekV41Draft},
+    draft=dspark_draft_registration,
+    weight_rules=dspark_v41_weight_rules,
+    use_weight_rules=True,
+    weight_rules_for_artifacts_only=True,
     checkpoint_draft_width=dspark_draft_width,
     # One captured graph per (batch size, verification width, cache-length
     # bucket); every input, including the pinned Engram tables, is bound as

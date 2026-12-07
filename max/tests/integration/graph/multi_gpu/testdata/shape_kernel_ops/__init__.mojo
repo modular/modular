@@ -44,7 +44,7 @@ def _shape_kernel[
     n_dev: Int32,
 ):
     var smem = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]().unsafe_bitcast[Float32]()
     var n = Int(n_dev)
     var tid = global_idx.x
@@ -69,8 +69,10 @@ def _launch[
 ) raises:
     var n = Int(input.dim[0]()) * Int(input.dim[1]())
     ctx.enqueue_function[_shape_kernel[variant, salt]](
-        output.ptr.unsafe_origin_cast[MutAnyOrigin](),
-        input.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin](),
+        output.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+        input.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
         Int32(n),
         grid_dim=ceildiv(n, BLOCK_THREADS),
         block_dim=BLOCK_THREADS,

@@ -361,9 +361,9 @@ def test_pressure_counts_free_pages_in_every_leaf_huge_block() -> None:
     params = MultiKVCacheParams.from_params(
         {f"leaf{heads}": make_leaf(n_kv_heads=heads) for heads in (3, 2, 1)}
     )
-    mgr = create_manager(params, num_huge_blocks=13, max_batch_size=64)
+    mgr = create_manager(params, num_huge_blocks=12, max_batch_size=64)
     held = []
-    for _ in range(12):
+    for _ in range(11):
         ctx = make_ctx(num_tokens=1)
         mgr.claim(ctx)
         mgr.alloc(ctx)
@@ -372,11 +372,11 @@ def test_pressure_counts_free_pages_in_every_leaf_huge_block() -> None:
         mgr.release(ctx)
 
     # Every huge block is still claimed, so the smallest leaf, owning 2 of
-    # 12, reads full by its own pages. Each leaf has room for 6 more pages
-    # of the 12 a pristine pool holds.
+    # 12, reads full by its own pages. Each leaf has room for 5 more pages
+    # of the 11 a pristine pool holds beside its null block.
     assert mgr.block_count().free == 0
     assert max(c.used_pct for c in mgr.little_block_count().values()) > 90.0
-    assert mgr.pressure_pct() == pytest.approx(50.0)
+    assert mgr.pressure_pct() == pytest.approx(100 * (1 - 5 / 11))
 
     while True:
         ctx = make_ctx(num_tokens=1)
@@ -445,7 +445,7 @@ def test_pressure_closes_the_gate_before_admission_fails(
     Released pages are reused in release order, so later passes touch more
     huge blocks.
     """
-    mgr = make_three_leaf_manager(num_huge_blocks=12)
+    mgr = make_three_leaf_manager(num_huge_blocks=11)
     for pass_idx in range(4):
         held = []
         for _ in range(31):
@@ -455,7 +455,7 @@ def test_pressure_closes_the_gate_before_admission_fails(
             held.append(ctx)
 
         assert mgr.pressure_pct() <= 90.0, f"pass {pass_idx}"
-        assert mgr.block_count().used_pct > 90.0, f"pass {pass_idx}"
+        assert mgr.block_count().free <= 1, f"pass {pass_idx}"
 
         # Interleave each leaf's free pages across its huge blocks.
         for ctx in held[::2] + held[1::2]:
@@ -500,6 +500,57 @@ def test_a_padding_dummy_runs_on_the_null_page() -> None:
     mgr.release(dummy)
 
     assert mgr.block_count(1).free == mgr.block_count(1).total
+
+
+def test_each_leaf_pins_its_own_null_block() -> None:
+    """Leaves of different page sizes must not read each other's null bytes,
+    so each pins a huge block whose first page is its null block. Dummy and
+    DP-padding rows point there, and no other leaf ever gets those bytes."""
+    params = MultiKVCacheParams.from_params(
+        {
+            SLIDING: make_leaf(
+                n_kv_heads=1, window_size=4, data_parallel_degree=2
+            ),
+            FULL: make_leaf(n_kv_heads=3, data_parallel_degree=2),
+        }
+    )
+    mgr = create_manager(params, num_huge_blocks=8, max_batch_size=8)
+    pool = mgr.pools[1]
+    ratios = pool.cache_ratios
+    sliding_id, full_id = ratios
+    nulls = {
+        leaf_id: block.bid for leaf_id, block in pool.null_little_blocks.items()
+    }
+    # Leaf i pins huge block i, from the low end.
+    assert nulls == {
+        leaf_id: i * ratios[leaf_id] for i, leaf_id in enumerate(ratios)
+    }
+
+    dummy = TextContext.new_padding_context(max_length=4096, model_name="test")
+    dummy.update(0)
+    mgr.alloc_dummy(dummy, replica_idx=1)
+    rows = mgr.get_req_blocks_per_leaf(dummy)
+    assert {leaf_id: set(row) for leaf_id, row in rows.items()} == {
+        leaf_id: {bid} for leaf_id, bid in nulls.items()
+    }
+    mgr.release(dummy)
+
+    # Exhausting one leaf never reaches the other's pinned huge block, and
+    # freeing everything parks neither pinned huge block.
+    held = []
+    with pytest.raises(InsufficientBlocksError):
+        while True:
+            held.append(mgr.allocate_block(1, full_id))
+    assert nulls[sliding_id] // ratios[sliding_id] not in {
+        block.bid // ratios[full_id] for block in held
+    }
+    for block in held:
+        pool.free_block(block)
+    assert pool.num_free_huge_blocks == pool.num_huge_blocks - 2
+    assert all(
+        block.is_null and block.ref_cnt == 1
+        for block in pool.null_little_blocks.values()
+    )
 
 
 def test_metrics_are_reported_and_reset() -> None:
@@ -1260,9 +1311,12 @@ def test_retyping_wipes_whole_huge_block_on_every_replica_shard(
     manager = create_manager(params, 3, 1, max_seq_len=1)
     leaves = list(params.leaves())
     old_leaf, new_leaf = leaves
-    # Occupy every allocatable huge block so the next leaf must retype one.
+    # Occupy the rest of the new leaf's pinned huge block and the one huge
+    # block left, so the next new-leaf page must retype it.
     for replica, pool in enumerate(manager.pools):
-        old = [manager.allocate_block(replica, old_leaf) for _ in range(2)]
+        for _ in range(pool.cache_ratios[new_leaf] - 1):
+            manager.allocate_block(replica, new_leaf)
+        old = [manager.allocate_block(replica, old_leaf)]
         buffers = (
             manager.get_device_buffer(replica).to_memory()[old_leaf].buffers
         )
@@ -1322,7 +1376,7 @@ def test_every_coordinator_initializes_retyped_memory(kind: str) -> None:
         )
     else:
         manager = create_manager(
-            make_budget_params(caching=True), 4, 1, max_seq_len=1
+            make_budget_params(caching=True), 5, 1, max_seq_len=1
         )
         target = next(
             g
@@ -1337,12 +1391,14 @@ def test_every_coordinator_initializes_retyped_memory(kind: str) -> None:
     old_leaf = next(
         leaf for leaf in pool.cache_ratios if leaf != target.leaf_id
     )
-    old = [
-        manager.allocate_block(0, old_leaf)
-        for _ in range(
-            pool.num_allocatable_huge_blocks * pool.cache_ratios[old_leaf]
-        )
-    ]
+    # Hold the rest of the target's pinned huge block, so its next page has to
+    # come from a huge block the old leaf held.
+    for _ in range(pool.cache_ratios[target.leaf_id] - 1):
+        manager.allocate_block(0, target.leaf_id)
+    old = []
+    with pytest.raises(InsufficientBlocksError):
+        while True:
+            old.append(manager.allocate_block(0, old_leaf))
     for slab in manager._replica_slabs[0]:
         slab.memset(0x7F)
     for block in old:

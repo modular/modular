@@ -26,16 +26,6 @@ from max.graph import DeviceRef, Graph, TensorType
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.outputs import ReturnLogits
-from max.pipelines.architectures.gemma4.batch_vision_inputs import (
-    VisionRawInputs,
-)
-from max.pipelines.architectures.gemma4.context import Gemma4Context
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-)
-from max.pipelines.architectures.gemma4.weight_adapters import (
-    gemma4_weight_entry,
-)
 from max.pipelines.context import ImageMetadata
 from max.pipelines.lib import (
     CheckpointRole,
@@ -59,9 +49,13 @@ from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
 
 from .batch_processor import Gemma4ModuleV3BatchProcessor
+from .batch_vision_inputs import VisionRawInputs
+from .context import Gemma4Context
 from .gemma4 import Gemma4, Gemma4TextModel
 from .inputs import Gemma4Inputs
+from .model_config import Gemma4ForConditionalGenerationConfig
 from .vision_model.vision_model import Gemma4VisionModel
+from .weight_adapters import gemma4_weight_entry
 
 
 def _to_buffer(t: Tensor) -> Buffer:
@@ -255,13 +249,17 @@ class Gemma4Model(
         )
         n_devices = len(model_config.devices)
         text_config = model_config.text_config
-        if n_devices > 1 and (
-            text_config.num_key_value_heads % n_devices
-            or text_config.num_global_key_value_heads % n_devices
+        if n_devices > 1 and any(
+            heads % n_devices and n_devices % heads
+            for heads in (
+                text_config.num_key_value_heads,
+                text_config.num_global_key_value_heads,
+            )
         ):
             raise ValueError(
                 "Gemma4 ModuleV3 tensor parallelism requires the device"
-                f" count ({n_devices}) to divide both num_key_value_heads"
+                f" count ({n_devices}) to divide, or be a multiple of, both"
+                " num_key_value_heads"
                 f" ({text_config.num_key_value_heads}) and"
                 " num_global_key_value_heads"
                 f" ({text_config.num_global_key_value_heads})."

@@ -13,10 +13,10 @@
 """MiMo-V2 attention on ModuleV3.
 
 It fuses chunk-order QKV and applies partial RoPE, sliding-window
-attention and attention sinks. The paged-cache kernels run through the experimental functional wrappers,
-which own the ``Tensor``-to-``TensorValue`` conversion at the call boundary;
-the per-device loop stays because each device's chunks carry their own
-layout math.
+attention and attention sinks. The paged-cache kernels run through the
+:mod:`max.nn.kernels` wrappers, which own the ``Tensor``-to-``TensorValue``
+conversion at the call boundary; the per-device loop stays because each
+device's chunks carry their own layout math.
 """
 
 from __future__ import annotations

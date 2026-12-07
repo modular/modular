@@ -129,7 +129,7 @@ struct Inner_matmul_vnni[saturated_vnni: Bool](InnerMatmulKernel, Movable):
             dtype=a.dtype, address_space=a.address_space
         ](row_major[kernel_rows * 4]())
         var a_base_ptr = a.ptr_at_offset(Coord(global_offset.M, global_k))
-        var a_ptr = a_local.ptr if (
+        var a_ptr = a_local.unsafe_ptr() if (
             is_tail
             and not CompilationTarget.has_avx512f()
             # This origin cast is not ideal since we give up

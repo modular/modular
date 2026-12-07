@@ -18,7 +18,6 @@ from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 from layout import row_major, stack_allocation
 from std.testing import assert_equal
 
@@ -65,21 +64,21 @@ def mm_tiled_kernel_double_buffer(
     var tRow = tile_x * tM
     var tCol = tile_y * tN
 
-    var dst_reg = stack_allocation[dtype, address_space=.LOCAL](
+    var dst_reg = stack_allocation[dtype, address_space=.local](
         row_major[tM, tN]()
     )
     _ = dst_reg.fill(0)
 
-    var a_smem_0 = stack_allocation[dtype, address_space=.SHARED](
+    var a_smem_0 = stack_allocation[dtype, address_space=.shared](
         row_major[bM, bK]()
     )
-    var a_smem_1 = stack_allocation[dtype, address_space=.SHARED](
+    var a_smem_1 = stack_allocation[dtype, address_space=.shared](
         row_major[bM, bK]()
     )
-    var b_smem_0 = stack_allocation[dtype, address_space=.SHARED](
+    var b_smem_0 = stack_allocation[dtype, address_space=.shared](
         row_major[bK, bN]()
     )
-    var b_smem_1 = stack_allocation[dtype, address_space=.SHARED](
+    var b_smem_1 = stack_allocation[dtype, address_space=.shared](
         row_major[bK, bN]()
     )
 
@@ -265,19 +264,17 @@ def main() raises:
     print("Using TileTensor for shared/local memory management")
 
     # Allocate host memory
-    var h_A = unsafe_alloc[Float32](M * K)
-    var h_B = unsafe_alloc[Float32](K * N)
-    var h_C_gpu = unsafe_alloc[Float32](M * N)
-    var h_C_cpu = unsafe_alloc[Float32](M * N)
+    var h_C_gpu = List(length=M * N, fill=Float32(0))
+    var h_C_cpu = List(length=M * N, fill=Float32(0))
 
     # Initialize matrices
     print("Initializing matrices...")
-    for i in range(M * K):
-        h_A[i] = Float32(i + 1)
-    for i in range(K * N):
-        h_B[i] = Float32(i + 1)
-    for i in range(M * N):
-        h_C_gpu[i] = 0.0
+    var h_A = List(
+        length=M * K, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
+    )
+    var h_B = List(
+        length=K * N, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
+    )
 
     # GPU computation
     with DeviceContext() as ctx:
@@ -324,7 +321,7 @@ def main() raises:
 
     # CPU verification
     print("Running CPU verification...")
-    cpu_mm(h_A, h_B, h_C_cpu, M, N, K)
+    cpu_mm(h_A.unsafe_ptr(), h_B.unsafe_ptr(), h_C_cpu.unsafe_ptr(), M, N, K)
     print("CPU computation complete")
 
     # Verify results
@@ -376,9 +373,3 @@ def main() raises:
         print("✗ FAILED: Results do not match!")
 
     assert_equal(num_errors, 0, "Double-buffered matmul disagrees with CPU")
-
-    # Cleanup
-    h_A.unsafe_free()
-    h_B.unsafe_free()
-    h_C_gpu.unsafe_free()
-    h_C_cpu.unsafe_free()

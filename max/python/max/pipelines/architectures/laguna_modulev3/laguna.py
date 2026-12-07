@@ -41,7 +41,7 @@ from max.nn.kv_cache import (
 from max.nn.linear import Linear
 from max.nn.rope_scaling import YarnScalingParams
 from max.nn.sequential import ModuleList
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
+from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
     ProportionalScalingParams,
 )
 from max.pipelines.architectures.laguna.model_config import LagunaConfig

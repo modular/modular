@@ -106,7 +106,7 @@ comptime P5_SEND_MBX_INTS = 32
 comptime P5_SEND_MBX_STRIDE = 4
 
 comptime P5SendMailboxPtr = MutPointer[
-    Int32, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+    Int32, MutUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 
@@ -1226,7 +1226,7 @@ struct TileWriter[
             Scalar[Self.epilogue_dtype], Self.rep_frag_size
         ],
         c_smem_tile: TileTensor[
-            Self.c_type, c_tile_layout, MutAnyOrigin, address_space=.SHARED
+            Self.c_type, c_tile_layout, MutAnyOrigin, address_space=.shared
         ],
         warp_id: UInt32,
         lane: UInt32,
@@ -1260,7 +1260,7 @@ struct TileWriter[
     ](
         self,
         c_smem_tile: TileTensor[
-            Self.c_type, c_tile_layout, MutAnyOrigin, address_space=.SHARED
+            Self.c_type, c_tile_layout, MutAnyOrigin, address_space=.shared
         ],
         c_coord: Tuple[UInt32, UInt32],
         batch_idx: UInt32,
@@ -1875,9 +1875,11 @@ struct TileWriter[
                             + p3_vec_chunkM_idx
                         ) * UInt32(p3_simd_size)
                         (
-                            p3_unswiz.ptr.unsafe_offset(
+                            p3_unswiz.unsafe_ptr()
+                            .unsafe_offset(
                                 p3_n_idx * UInt32(Self.stage_contiguous_size)
-                            ).unsafe_offset(p3_local_col)
+                            )
+                            .unsafe_offset(p3_local_col)
                         ).unsafe_store[alignment=p3_smem_alignment](p3_val_vec)
 
                     WarpGroupBarrier[Self.num_output_warps * WARP_SIZE].sync()
@@ -2038,7 +2040,7 @@ struct TileWriter[
                                     cp_async_bulk_global_shared_cta(
                                         p3_dst_ptr,
                                         (
-                                            p3_unswiz.ptr.unsafe_offset(
+                                            p3_unswiz.unsafe_ptr().unsafe_offset(
                                                 UInt32(p3_tid)
                                                 * UInt32(
                                                     Self.stage_contiguous_size
@@ -2477,7 +2479,7 @@ struct TileWriter[
         c_tensor_engine: TensorEngine,
     ](
         c_smem_tile: TileTensor[
-            Self.c_type, c_smem_layout, MutAnyOrigin, address_space=.SHARED
+            Self.c_type, c_smem_layout, MutAnyOrigin, address_space=.shared
         ],
         c_tensor: TileTensor[
             mut=True,
@@ -2598,7 +2600,7 @@ struct TileWriter[
         c_tensor_engine: TensorEngine,
         output_threads: Int = Self.num_output_warps * WARP_SIZE,
     ](
-        c_smem_ptr: Pointer[Scalar[Self.c_type], _, address_space=.SHARED],
+        c_smem_ptr: Pointer[Scalar[Self.c_type], _, address_space=.shared],
         c_tensor: TileTensor[
             mut=True,
             Self.c_type,
@@ -3015,7 +3017,7 @@ struct TileWriter[
         c_tiles: Self.CTileArray,
         output_stage: Self.Stage,
         epilogue_tile: TileTensor[
-            Self.c_type, epilogue_layout, MutAnyOrigin, address_space=.SHARED
+            Self.c_type, epilogue_layout, MutAnyOrigin, address_space=.shared
         ],
         tile_coord: Tuple[UInt32, UInt32, UInt32],
         c_shape: Tuple[UInt32, UInt32],
@@ -3291,7 +3293,7 @@ struct TileWriter[
         c_tiles: Self.CTileArray,
         output_stage: Self.Stage,
         epilogue_tile: TileTensor[
-            Self.c_type, epilogue_layout, MutAnyOrigin, address_space=.SHARED
+            Self.c_type, epilogue_layout, MutAnyOrigin, address_space=.shared
         ],
         tile_coord: Tuple[UInt32, UInt32, UInt32],
         c_shape: Tuple[UInt32, UInt32],
@@ -3497,7 +3499,7 @@ struct TileWriter[
         output_stage: Self.Stage,
         mut epilogue_pipeline: ProducerConsumerPipeline[num_epi_stages],
         epilogue_tiles_base: MutPointer[
-            Scalar[Self.c_type], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.c_type], MutAnyOrigin, address_space=.shared
         ],
         epilogue_tile_elems: Int,
         tile_coord: Tuple[UInt32, UInt32, UInt32],

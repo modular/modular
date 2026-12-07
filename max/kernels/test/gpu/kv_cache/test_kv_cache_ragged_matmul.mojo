@@ -32,7 +32,6 @@ from layout._fillers import random
 from layout._host_device_tile_tensor import HostDeviceTileTensor
 from linalg.matmul.gpu import _matmul_gpu
 from std.memory import unsafe_memcpy
-from std.memory.alloc import unsafe_alloc
 from nn.kv_cache_ragged import (
     _fused_qkv_matmul_kv_cache_ragged_impl,
     _matmul_k_cache_ragged_impl,
@@ -85,7 +84,9 @@ def _initialize_ragged_inputs[
 
     # Initialize ragged hidden state.
     var ragged_size = total_length * hidden_size
-    var hidden_state_ragged_host_ptr = unsafe_alloc[Scalar[dtype]](ragged_size)
+    var hidden_state_ragged_host_ptr = List(
+        length=ragged_size, fill=Scalar[dtype](0)
+    )
     var hidden_state_ragged_host = TileTensor(
         hidden_state_ragged_host_ptr,
         row_major(total_length, Idx[hidden_size]),
@@ -99,7 +100,9 @@ def _initialize_ragged_inputs[
 
     # Initialize padded hidden state.
     var padded_size = batch_size * max_seq_length_batch * hidden_size
-    var hidden_state_padded_host_ptr = unsafe_alloc[Scalar[dtype]](padded_size)
+    var hidden_state_padded_host_ptr = List(
+        length=padded_size, fill=Scalar[dtype](0)
+    )
 
     # Copy over the ragged values to the padded tensor.
     # Only the unpadded rows are checked against the reference output.
@@ -107,11 +110,15 @@ def _initialize_ragged_inputs[
         var unpadded_seq_len = prompt_lens[bs]
         var ragged_start_idx = Int(input_row_offsets_host_ptr[bs])
         for s in range(unpadded_seq_len):
-            var padded_ptr = hidden_state_padded_host_ptr.unsafe_offset(
-                (bs * max_seq_length_batch + s) * hidden_size
+            var padded_ptr = (
+                hidden_state_padded_host_ptr.unsafe_ptr().unsafe_offset(
+                    (bs * max_seq_length_batch + s) * hidden_size
+                )
             )
-            var ragged_ptr = hidden_state_ragged_host_ptr.unsafe_offset(
-                (ragged_start_idx + s) * hidden_size
+            var ragged_ptr = (
+                hidden_state_ragged_host_ptr.unsafe_ptr().unsafe_offset(
+                    (ragged_start_idx + s) * hidden_size
+                )
             )
             unsafe_memcpy(dest=padded_ptr, src=ragged_ptr, count=hidden_size)
 
@@ -123,8 +130,8 @@ def _initialize_ragged_inputs[
     # Sync here so that HtoD transfers complete prior to host buffer dtor.
     ctx.synchronize()
 
-    hidden_state_ragged_host_ptr.unsafe_free()
-    hidden_state_padded_host_ptr.unsafe_free()
+    _ = hidden_state_ragged_host_ptr^
+    _ = hidden_state_padded_host_ptr^
 
     return (
         input_row_offsets_device,
@@ -160,7 +167,7 @@ def execute_matmul_kv_cache_ragged[
     comptime num_blocks = 32
 
     comptime CollectionType = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
 
     assert len(prompt_lens) == len(cache_sizes), (
@@ -180,9 +187,9 @@ def execute_matmul_kv_cache_ragged[
     )
 
     # Initialize input row offsets and hidden states.
-    var input_row_offsets_host_ptr = unsafe_alloc[UInt32](batch_size + 1)
+    var input_row_offsets_host_ptr = List(length=batch_size + 1, fill=UInt32(0))
     var init_result = _initialize_ragged_inputs[dtype, hidden_size](
-        input_row_offsets_host_ptr, batch_size, prompt_lens, ctx
+        input_row_offsets_host_ptr.unsafe_ptr(), batch_size, prompt_lens, ctx
     )
     var input_row_offsets_device = init_result[0]
     var hidden_state_ragged_device = init_result[1]
@@ -192,7 +199,7 @@ def execute_matmul_kv_cache_ragged[
 
     # Initialize the weights.
     var weight_size = 2 * kv_hidden_size * hidden_size
-    var weight_host_ptr = unsafe_alloc[Scalar[dtype]](weight_size)
+    var weight_host_ptr = List(length=weight_size, fill=Scalar[dtype](0))
     var weight_shape = (2 * kv_hidden_size, hidden_size)
     var weight_host = TileTensor(
         weight_host_ptr,
@@ -206,7 +213,9 @@ def execute_matmul_kv_cache_ragged[
     # Initialize reference output.
     var padded_batch_dim = batch_size * max_seq_length_batch
     var ref_output_size = padded_batch_dim * 2 * kv_hidden_size
-    var ref_output_host_ptr = unsafe_alloc[Scalar[dtype]](ref_output_size)
+    var ref_output_host_ptr = List(
+        length=ref_output_size, fill=Scalar[dtype](0)
+    )
     var ref_output_shape = (padded_batch_dim, 2 * kv_hidden_size)
     var ref_output_host = TileTensor(
         ref_output_host_ptr,
@@ -378,10 +387,8 @@ def execute_matmul_kv_cache_ragged[
                     rtol=rtol,
                 )
 
-    # Cleanup host memory
-    input_row_offsets_host_ptr.unsafe_free()
-    weight_host_ptr.unsafe_free()
-    ref_output_host_ptr.unsafe_free()
+    # Keep the weights alive until their async upload completes.
+    _ = weight_host_ptr^
 
     # Cleanup device buffers
     _ = hidden_state_ragged_device^
@@ -414,8 +421,8 @@ def execute_matmul_k_cache_ragged[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var batch_size = len(prompt_lens)
@@ -492,9 +499,9 @@ def execute_matmul_k_cache_ragged[
     var k_cache_host = kv_collection_host.get_key_cache(layer_idx)
 
     # Initialize input row offsets and hidden states.
-    var input_row_offsets_host_ptr = unsafe_alloc[UInt32](batch_size + 1)
+    var input_row_offsets_host_ptr = List(length=batch_size + 1, fill=UInt32(0))
     var init_result = _initialize_ragged_inputs[dtype, hidden_size](
-        input_row_offsets_host_ptr, batch_size, prompt_lens, ctx
+        input_row_offsets_host_ptr.unsafe_ptr(), batch_size, prompt_lens, ctx
     )
     var input_row_offsets_device = init_result[0]
     var hidden_state_ragged_device = init_result[1]
@@ -505,7 +512,7 @@ def execute_matmul_k_cache_ragged[
     # Initialize the weights.
     var weight_size = kv_hidden_size * hidden_size
     var weight_shape = (kv_hidden_size, hidden_size)
-    var weight_host_ptr = unsafe_alloc[Scalar[dtype]](weight_size)
+    var weight_host_ptr = List(length=weight_size, fill=Scalar[dtype](0))
     var weight_host = TileTensor(
         weight_host_ptr, row_major(Idx[kv_hidden_size], Idx[hidden_size])
     )
@@ -519,7 +526,9 @@ def execute_matmul_k_cache_ragged[
     max_seq_length_batch = init_max_seq_length_batch
     var ref_output_size = padded_batch_dim * kv_hidden_size
     var ref_output_shape = (padded_batch_dim, kv_hidden_size)
-    var ref_output_host_ptr = unsafe_alloc[Scalar[dtype]](ref_output_size)
+    var ref_output_host_ptr = List(
+        length=ref_output_size, fill=Scalar[dtype](0)
+    )
     var ref_output_host = TileTensor(
         ref_output_host_ptr,
         row_major(padded_batch_dim, Idx[kv_hidden_size]),
@@ -582,10 +591,8 @@ def execute_matmul_k_cache_ragged[
                     rtol=rtol,
                 )
 
-    # Cleanup host memory
-    input_row_offsets_host_ptr.unsafe_free()
-    weight_host_ptr.unsafe_free()
-    ref_output_host_ptr.unsafe_free()
+    # Keep the weights alive until their async upload completes.
+    _ = weight_host_ptr^
 
     # Cleanup device buffers
     _ = hidden_state_ragged_device^
@@ -620,14 +627,18 @@ def generic_assert_output_equals[
 
     # Allocate host memory and copy from device
     var ref_output_size = ref_output_shape[0] * ref_output_shape[1]
-    var ref_output_host_ptr = unsafe_alloc[Scalar[dtype]](ref_output_size)
+    var ref_output_host_ptr = List(
+        length=ref_output_size, fill=Scalar[dtype](0)
+    )
     var ref_output_host = TileTensor(
         ref_output_host_ptr,
         row_major(ref_output_shape[0], Idx[fused_hidden_size]),
     )
 
     var test_output_size = test_output_shape[0] * test_output_shape[1]
-    var test_output_host_ptr = unsafe_alloc[Scalar[dtype]](test_output_size)
+    var test_output_host_ptr = List(
+        length=test_output_size, fill=Scalar[dtype](0)
+    )
     var test_output_host = TileTensor(
         test_output_host_ptr,
         row_major(test_output_shape[0], Idx[hidden_size]),
@@ -699,18 +710,7 @@ def generic_assert_output_equals[
 
         ragged_offset += prompt_len
 
-    # Cleanup host memory
-    ref_output_host_ptr.unsafe_free()
-    test_output_host_ptr.unsafe_free()
 
-
-# HACK: `k_cache` and `v_cache` use disjoint regions within each block
-# (kv_idx 0 vs 1), but share the collection's mutable origins. They are
-# only ever stored to at disjoint offsets, but the exclusivity checker cannot
-# prove that and rejects passing both as separately-writable arguments. Disable
-# the nested-origin exclusivity check as a stopgap; the proper fix is to give the
-# k/v views provably-disjoint origins instead of sharing the collection's.
-@__unsafe_nested_origins_read_only
 def generic_execute_fused_qkv_cache_ragged[
     cache_t: KVCacheT,
     //,
@@ -757,9 +757,9 @@ def generic_execute_fused_qkv_cache_ragged[
     )
 
     # Initialize input row offsets and hidden states.
-    var input_row_offsets_host_ptr = unsafe_alloc[UInt32](batch_size + 1)
+    var input_row_offsets_host_ptr = List(length=batch_size + 1, fill=UInt32(0))
     var init_result = _initialize_ragged_inputs[dtype, hidden_size](
-        input_row_offsets_host_ptr, batch_size, prompt_lens, ctx
+        input_row_offsets_host_ptr.unsafe_ptr(), batch_size, prompt_lens, ctx
     )
     var input_row_offsets_device = init_result[0]
     var hidden_state_ragged_device = init_result[1]
@@ -770,7 +770,7 @@ def generic_execute_fused_qkv_cache_ragged[
     # Initialize the weights
     var weight_size = fused_hidden_size * hidden_size
     var weight_shape = (fused_hidden_size, hidden_size)
-    var weight_host_ptr = unsafe_alloc[Scalar[dtype]](weight_size)
+    var weight_host_ptr = List(length=weight_size, fill=Scalar[dtype](0))
     var weight_host = TileTensor(
         weight_host_ptr,
         row_major(Idx[fused_hidden_size], Idx[hidden_size]),
@@ -833,9 +833,10 @@ def generic_execute_fused_qkv_cache_ragged[
         ctx,
     )
 
-    # Cleanup host memory
-    input_row_offsets_host_ptr.unsafe_free()
-    weight_host_ptr.unsafe_free()
+    # The weight upload reads `weight_host_ptr` asynchronously, and nothing
+    # else in this function waits for it.
+    ctx.synchronize()
+    _ = weight_host_ptr^
 
     # Cleanup device buffers that are no longer needed
     _ = hidden_state_ragged_device^
@@ -871,8 +872,8 @@ def execute_paged_fused_qkv_matmul[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -880,8 +881,6 @@ def execute_paged_fused_qkv_matmul[
     assert len(prompt_lens) == len(
         cache_sizes
     ), "expected prompt_lens and cache_sizes size to be equal"
-
-    var cache_lengths_host_ptr = unsafe_alloc[UInt32](batch_size)
 
     var kv_block_size = (
         num_paged_blocks
@@ -939,8 +938,14 @@ def execute_paged_fused_qkv_matmul[
         UInt32(max_full_context_length),
     )
 
-    var k_cache_device = kv_collection_device.get_key_cache(layer_idx)
-    var v_cache_device = kv_collection_device.get_value_cache(layer_idx)
+    # FIXME: K/V are disjoint planes of one allocation, but origin tracking
+    # cannot express that fact.
+    var k_cache_device = kv_collection_device.get_key_cache(
+        layer_idx
+    ).unsafe_origin_cast()
+    var v_cache_device = kv_collection_device.get_value_cache(
+        layer_idx
+    ).unsafe_origin_cast()
 
     var kv_collection_host = CollectionType(
         kv_block.host_tensor().as_unsafe_any_origin(),
@@ -1001,7 +1006,7 @@ def execute_cont_batch_fused_qkv_matmul[
 ) raises:
     comptime num_blocks = 32
     comptime CollectionType = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
 
     assert len(prompt_lens) == len(cache_sizes), (
@@ -1011,7 +1016,7 @@ def execute_cont_batch_fused_qkv_matmul[
 
     # Initialize our KVCache
     var batch_size = len(cache_sizes)
-    var cache_lengths_host_ptr = unsafe_alloc[UInt32](batch_size)
+    var cache_lengths_host_ptr = List(length=batch_size, fill=UInt32(0))
     var max_seq_length_batch = -1
     var max_context_length = 0
 
@@ -1042,17 +1047,19 @@ def execute_cont_batch_fused_qkv_matmul[
         kv_params.num_heads,
         kv_params.head_size,
     )
-    var kv_block_host_ptr = unsafe_alloc[Scalar[dtype]](kv_block_size)
+    var kv_block_host_ptr = List(length=kv_block_size, fill=Scalar[dtype](0))
     var kv_block_device = ctx.enqueue_create_buffer[dtype](kv_block_size)
-
-    var lookup_table_host_ptr = unsafe_alloc[UInt32](batch_size)
 
     # Assign each batch entry a distinct block. `random_ui64` is inclusive, so
     # the original draw range `[0, num_blocks - 1]` is a population of
     # `num_blocks` blocks.
     var lut_blocks = random_distinct(num_blocks, batch_size)
-    for idx in range(batch_size):
-        lookup_table_host_ptr[idx] = UInt32(lut_blocks[idx])
+    var lookup_table_host_ptr = List(
+        length=batch_size,
+        fill_with=lambda (idx: Int) {imm lut_blocks} -> UInt32: UInt32(
+            lut_blocks[idx]
+        ),
+    )
 
     var lookup_table_device = ctx.enqueue_create_buffer[.uint32](batch_size)
     ctx.enqueue_copy(lookup_table_device, lookup_table_host_ptr)
@@ -1096,8 +1103,14 @@ def execute_cont_batch_fused_qkv_matmul[
         UInt32(max_context_length),
     )
 
-    var k_cache_device = kv_collection_device.get_key_cache(layer_idx)
-    var v_cache_device = kv_collection_device.get_value_cache(layer_idx)
+    # FIXME: K/V are disjoint planes of one allocation, but origin tracking
+    # cannot express that fact.
+    var k_cache_device = kv_collection_device.get_key_cache(
+        layer_idx
+    ).unsafe_origin_cast()
+    var v_cache_device = kv_collection_device.get_value_cache(
+        layer_idx
+    ).unsafe_origin_cast()
 
     var kv_blocks_host_view = TileTensor(kv_block_host_ptr, blocks_layout)
     var cache_lengths_host_view = TileTensor(
@@ -1142,9 +1155,10 @@ def execute_cont_batch_fused_qkv_matmul[
     )
 
     # Cleanup host memory
-    cache_lengths_host_ptr.unsafe_free()
-    kv_block_host_ptr.unsafe_free()
-    lookup_table_host_ptr.unsafe_free()
+    # kv_collection_host (k_cache_host/v_cache_host) holds untracked pointers.
+    _ = cache_lengths_host_ptr^
+    _ = kv_block_host_ptr^
+    _ = lookup_table_host_ptr^
 
     # Cleanup device buffers
     _ = kv_block_device^

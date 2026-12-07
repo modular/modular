@@ -251,7 +251,7 @@ struct EventAttributes[message_origin: ImmOrigin](TrivialRegisterPassable):
     ):
         comptime ASCII = 1
         var resolved_color: Color
-        if case .Some(color) = color:
+        if case .some(color) = color:
             resolved_color = color
         else:
             resolved_color = color_from_category(category)
@@ -285,7 +285,7 @@ struct _dylib_function[fn_name: StaticString, fn_type: TrivialRegisterPassable](
 comptime _nvtxMarkEx = _dylib_function[
     "nvtxMarkEx",
     def(
-        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmutAnyOrigin]
+        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmAnyOrigin]
     ) thin -> NoneType,
 ]
 
@@ -293,7 +293,7 @@ comptime _nvtxMarkEx = _dylib_function[
 comptime _nvtxRangeStartEx = _dylib_function[
     "nvtxRangeStartEx",
     def(
-        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmutAnyOrigin]
+        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmAnyOrigin]
     ) thin -> RangeID,
 ]
 
@@ -309,13 +309,13 @@ comptime _nvtxRangeEnd = _dylib_function[
 
 # ROCTX_API void roctxMarkA(const char* message) ROCTX_VERSION_4_1;
 comptime _roctxMarkA = _dylib_function[
-    "roctxMarkA", def(CStringSpan[ImmutAnyOrigin]) thin -> NoneType
+    "roctxMarkA", def(CStringSpan[ImmAnyOrigin]) thin -> NoneType
 ]
 
 # ROCTX_API roctx_range_id_t roctxRangeStartA(const char* message)
 comptime _roctxRangeStartA = _dylib_function[
     "roctxRangeStartA",
-    def(CStringSpan[ImmutAnyOrigin]) thin -> RangeID,
+    def(CStringSpan[ImmAnyOrigin]) thin -> RangeID,
 ]
 
 # ROCTX_API void roctxRangeStop(roctx_range_id_t id) ROCTX_VERSION_4_1;

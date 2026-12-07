@@ -16,20 +16,21 @@
 from std.collections import OptionalReg
 
 
-@fieldwise_init
 struct SparseRowLayout(TrivialRegisterPassable):
     """Describes how a sparse index producer packs one token's row.
 
     Every producer packs its valid entries first and pads with `-1`, so the
     number of valid entries is a closed-form function of how many keys the
     token sees. The decode mask uses it to keep `-1` slots out of the
-    softmax without reading the indices.
+    softmax without reading the indices. The SM100 decode also bounds each
+    row by its first `-1`, found by a search that relies on this packing.
 
     A k-pool producer (`kpool_expand_topk_kernel`) selects up to
     `pool_topk` pools of `kpool` keys, then, with `select_tail`, the
-    `visible % kpool` keys no complete pool covers yet. `kpool = 1` is a
-    plain top-k row; `pool_topk = 0` leaves its length unbounded, since the
-    kernel's slot count already caps it.
+    `visible % kpool` keys no complete pool covers yet. With `own_group` the
+    pools are those strictly before the query's own group and the tail is that
+    group, query included. `kpool = 1` is a plain top-k row; `pool_topk = 0`
+    leaves its length unbounded, since the kernel's slot count already caps it.
     """
 
     var kpool: Int
@@ -38,12 +39,36 @@ struct SparseRowLayout(TrivialRegisterPassable):
     """Maximum number of selected pools; 0 for no bound."""
     var select_tail: Bool
     """Whether the row appends the incomplete trailing pool."""
+    var own_group: Bool
+    """Whether the row selects pools before the query's own group and appends
+    the group itself (`kpool_expand_topk_kernel`'s `own_group`)."""
+
+    def __init__(
+        out self,
+        kpool: Int,
+        pool_topk: Int,
+        select_tail: Bool,
+        own_group: Bool = False,
+    ):
+        """Creates a k-pool layout.
+
+        Args:
+            kpool: Keys per selected pool.
+            pool_topk: Maximum number of selected pools.
+            select_tail: Whether the row appends the incomplete trailing pool.
+            own_group: Whether the row is the own-group selection.
+        """
+        self.kpool = kpool
+        self.pool_topk = pool_topk
+        self.select_tail = select_tail
+        self.own_group = own_group
 
     def __init__(out self):
         """Creates the plain top-k layout, which adds no bound."""
         self.kpool = 1
         self.pool_topk = 0
         self.select_tail = True
+        self.own_group = False
 
     def is_bounded(self) -> Bool:
         """Returns whether `valid_len` can be shorter than its argument.
@@ -68,6 +93,11 @@ struct SparseRowLayout(TrivialRegisterPassable):
             if self.pool_topk == 0:
                 return visible
             return min(visible, self.pool_topk)
+        if self.own_group:
+            if visible <= 0:
+                return 0
+            var pools, offset = divmod(visible - 1, self.kpool)
+            return self.kpool * min(pools, self.pool_topk) + offset + 1
         var pools, tail = divmod(visible, self.kpool)
         var n = self.kpool * min(pools, self.pool_topk)
         if self.select_tail:
@@ -84,10 +114,10 @@ struct SparseRowLayout(TrivialRegisterPassable):
                 for and the reading token.
 
         Returns:
-            The row's valid length, or `Int.MAX` when nothing bounds it.
+            The row's valid length, or `Int.max` when nothing bounds it.
         """
         if not (self.is_bounded() or selection_lag != 0):
-            return Int.MAX
+            return Int.max
         return self.valid_len(max(visible - selection_lag, 0))
 
 
@@ -104,7 +134,7 @@ def _sparse_row_packed[
 ) -> Bool:
     var n = sparse_row.row_limit(visible, selection_lag)
     match d_indices:
-        case .Some(indices) if n != Int.MAX:
+        case .some(indices) if n != Int.max:
             var row = indices.unsafe_offset(q_token_idx * indices_stride)
             if min(n, sparse_topk) > 0 and row[min(n, sparse_topk) - 1] < 0:
                 return False

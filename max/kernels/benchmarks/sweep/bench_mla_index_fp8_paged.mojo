@@ -287,8 +287,8 @@ def run_config[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,
@@ -388,6 +388,7 @@ def run_config[
         comptime for arm in range(_NUM_ARMS):
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def kernel_launch(
                 launch_ctx: DeviceContext[], copy: Int
             ) raises {mut o_tile, imm}:

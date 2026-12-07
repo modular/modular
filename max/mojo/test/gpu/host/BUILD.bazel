@@ -2,6 +2,8 @@ load("//bazel:api.bzl", "lit_tests", "mojo_test")
 
 package(default_visibility = ["//max:consumers"])
 
+exports_files(["test_device_buffer_host_ptr.mojo"])
+
 mojo_test(
     name = "test_device_type_encoder_target.mojo.test",
     srcs = ["test_device_type_encoder_target.mojo"],
@@ -33,11 +35,50 @@ mojo_test(
 # `get_gpu_info()` at compile time, which fails the
 # "Unknown GPU architecture" constraint on CPU-only platforms (e.g. Graviton).
 # `//:has_gpu` keeps it vendor-agnostic while excluding CPU-only build configs.
+# Under the HAL `DeviceContext` on Apple GPUs, capture goes through the Metal
+# HAL extension, which needs the Metal plugin named.
 mojo_test(
     name = "test_metal_capture.mojo.test",
     srcs = ["test_metal_capture.mojo"],
+    data = select({
+        ":hal_apple_gpu": ["//Target:MetalPlugin.so"],
+        "//conditions:default": [],
+    }),
+    env = select({
+        ":hal_apple_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "Metal@$(rootpath //Target:MetalPlugin.so)",
+        },
+        "//conditions:default": {},
+    }),
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+# The same test launched with `MTL_CAPTURE_ENABLED=1`, which Metal reads only at
+# process start, so the capture round trip runs and must pass.
+mojo_test(
+    name = "test_metal_capture.mojo.capture_enabled.test",
+    srcs = ["test_metal_capture.mojo"],
+    data = select({
+        ":hal_apple_gpu": ["//Target:MetalPlugin.so"],
+        "//conditions:default": [],
+    }),
+    env = select({
+        ":hal_apple_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "Metal@$(rootpath //Target:MetalPlugin.so)",
+            "MTL_CAPTURE_ENABLED": "1",
+        },
+        "//conditions:default": {"MTL_CAPTURE_ENABLED": "1"},
+    }),
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "//:apple_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
         "//max:max_mojo",
         "@mojo//:std",
@@ -58,6 +99,46 @@ mojo_test(
         "@mojo//:std",
     ],
 )
+
+# Kernel dumps. Only `test_kernel_dumps.mojo` launches; the other two compile
+# for named GPU targets on the host. Like the codegen tests, they time out
+# under asan and need the prebuilt GPU compiler backends.
+mojo_test(
+    name = "test_kernel_dumps.mojo.test",
+    srcs = ["test_kernel_dumps.mojo"],
+    tags = ["gpu"],
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+[
+    mojo_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = copts,
+        target_compatible_with = select({
+            "//:oss_source_only_build": ["@platforms//:incompatible"],
+            "//:asan": ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
+        deps = [
+            "//max:max_mojo",
+            "@mojo//:std",
+        ],
+    )
+    for src, copts in {
+        "test_dump_forms.mojo": [],
+        "test_dump_defines.mojo": [
+            "-D",
+            "DUMP_GPU_LLVM=False",
+            "-D",
+            "DUMP_GPU_ASM=./define.s",
+        ],
+    }.items()
+]
 
 # `//:has_gpu` excludes CPU-only build configs, where `DeviceContext` fails the
 # compile-time GPU-arch constraint.

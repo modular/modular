@@ -255,7 +255,9 @@ class PipelineArgs(ConfigFileModel):
         description=(
             "Import path of an alternative tokenizer implementation, as "
             "``'module.path:ClassName'``. Left unset, uses the HuggingFace "
-            "tokenizer."
+            "tokenizer, except that with ``--cascade`` and "
+            "``model_worker_impl`` also unset, a build that carries Mach "
+            "uses the Mach fast tokenizer."
         ),
     )
 
@@ -263,8 +265,11 @@ class PipelineArgs(ConfigFileModel):
         default=None,
         description=(
             "[--cascade] Import path of an alternative model worker "
-            "implementation, as ``'module.path:ClassName'``. Left unset, uses "
-            "the MAX Serve model worker."
+            "implementation, as ``'module.path:ClassName'``. When this and "
+            "``tokenizer_impl`` are both unset, a build that carries Mach "
+            "serves on the Mach model worker and fast tokenizer. A Mach-only "
+            "architecture takes the Mach model worker whenever this is "
+            "unset. Otherwise an unset value uses the MAX Serve model worker."
         ),
     )
 
@@ -513,6 +518,59 @@ class PipelineArgs(ConfigFileModel):
     lora: Annotated[LoRAConfig | None, Parameter(name="*")] = Field(
         default=None,
         description="The LoRA config.",
+    )
+
+    # ------------------------------------------------------------------ #
+    # On-the-fly quantization (assembled into QuantConfig in from_args)
+    # ------------------------------------------------------------------ #
+
+    quantization_format: str | None = Field(
+        default=None,
+        description=(
+            "On-the-fly quantizer format, such as ``nvfp4``. When set with "
+            "``targets``, :class:`~max.pipelines.lib.PipelineConfig` carries "
+            "a :class:`~max.nn.quant_config.QuantConfig` with "
+            "``source=QUANTIZE``."
+        ),
+    )
+
+    targets: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Regexes searched for in each linear layer's module path, such as "
+            "``language_model.layers.0.mlp.down_proj``. Matching layers are "
+            "quantized. Required when ``quantization_format`` is set."
+        ),
+    )
+
+    error_report_dir: Path | None = Field(
+        default=None,
+        description=(
+            "Directory for per-weight quantization error dumps from "
+            "on-the-fly quantizers."
+        ),
+    )
+
+    verbose: bool = Field(
+        default=False,
+        description="Print the patched module before the quantizer count.",
+    )
+
+    mse_sweep_scales: bool = Field(
+        default=False,
+        description=(
+            "For NVFP4 on-the-fly quantizers, search multipliers of each "
+            "block's abs-max and keep the scale with the smallest "
+            "quantization MSE. Other formats ignore it."
+        ),
+    )
+
+    source_format: str | None = Field(
+        default=None,
+        description=(
+            "Assert that every targeted weight is stored as ``bf16`` or "
+            "``fp8``. When unset, each weight's own format decides."
+        ),
     )
 
     speculative: Annotated[SpeculativeConfig | None, Parameter(name="*")] = (

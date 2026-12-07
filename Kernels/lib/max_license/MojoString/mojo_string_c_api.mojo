@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """C API for creating Mojo String from C strings."""
 
-from std.memory import alloc
+from std.memory import alloc, Allocation, Layout, dealloc
 from std.collections import Span
 
 
@@ -33,13 +33,13 @@ def create_mojo_string(
     # Create the Mojo String by copying the UTF-8 data
     var s = String()
 
-    if case .Some(bytes) = data:
+    if case .some(bytes) = data:
         if size > 0:
             var byte_span = Span(unsafe_ptr=bytes, length=size)
             s = String(unsafe_from_utf8=byte_span)
 
     # Allocate and initialize the pointer
-    var ptr = alloc[String]({length = 1}).unsafe_leak()
+    var ptr = alloc(Layout[String].single()).unsafe_leak()
     ptr.unsafe_write(s^)
 
     return ptr
@@ -55,7 +55,7 @@ def destroy_mojo_string(
         ptr: The pointer to free.
     """
     ptr.unsafe_deinit_pointee()
-    ptr.unsafe_free()
+    dealloc(Allocation(unsafe_owned_ptr=ptr, layout=Layout[String].single()))
 
 
 @export
@@ -74,7 +74,7 @@ def concat_mojo_strings(
     """
     var result = prefix[] + end[]
 
-    var ptr = alloc[String]({length = 1}).unsafe_leak()
+    var ptr = alloc(Layout[String].single()).unsafe_leak()
     ptr.unsafe_write(result^)
 
     return ptr

@@ -19,6 +19,7 @@ type TensorGridProps = {
   onSelect?: (cell: Cell) => void;
   label: string;
   describedBy?: string;
+  cellValue?: string;
 };
 
 const ARROW_OFFSETS: Record<string, [number, number]> = {
@@ -44,6 +45,7 @@ export function TensorGrid({
   onSelect,
   label,
   describedBy,
+  cellValue = '1.0',
 }: TensorGridProps) {
   const cellRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -90,12 +92,12 @@ export function TensorGrid({
               ? `(${localRow},${column})`
               : `(${row},${column})`;
           } else {
-            displayValue = '1.0';
+            displayValue = cellValue;
           }
         }
         const accessibleValue = showCoordinates
           ? `x[${row}, ${column}]`
-          : `x[${row}, ${column}] = 1.0`;
+          : `x[${row}, ${column}] = ${cellValue}`;
         const className = clsx(
           styles.tensorCell,
           colored && styles[`device${cellDevice}`],

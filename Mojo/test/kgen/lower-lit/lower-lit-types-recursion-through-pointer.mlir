@@ -17,7 +17,7 @@
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // Checked in full rather than just for the pointer, because this is also
 // the smallest case that pins where each half comes from. `@Ptr`'s argument is
@@ -35,17 +35,31 @@ lit.struct.decl @Node {
 
 // -----
 
+// A stored reference also breaks the cycle, including through a generic
+// wrapper whose parameter is the pointee type.
+lit.struct.decl @Ref<ty: type> register_passable {
+  lit.struct.field address : !lit.ref<!kgen.param<ty>, imm #lit.any.origin>
+} <transparentWrapper>
+
+// CHECK-LABEL: kgen.struct.generator @RefNode
+// CHECK-SAME: pointer<none>
+lit.struct.decl @RefNode {
+  lit.struct.field next : !lit.struct<@Ref<:type !lit.struct<@RefNode>>>
+}
+
+// -----
+
 //===----------------------------------------------------------------------===//
 // A non-parametric wrapper behind an aggregate.
 //===----------------------------------------------------------------------===//
 
 lit.struct.decl @PtrToNode register_passable {
   lit.struct.field address : !kgen.pointer<:type !lit.struct<@Node>>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Wrap<ty: type> register_passable {
   lit.struct.field x : !kgen.struct<(ty)>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    pointer<none>
@@ -62,11 +76,11 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Box<ty: type> register_passable {
   lit.struct.field val : !kgen.param<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    pointer<none>
@@ -84,7 +98,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    pointer<none>
@@ -100,7 +114,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Box<ty: type> {
   lit.struct.field val : !kgen.param<ty>
@@ -129,7 +143,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Aligned register_passable {
   lit.struct.field a : !kgen.scalar<index>
@@ -179,11 +193,11 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Wrap<ty: type> register_passable {
   lit.struct.field x : !kgen.struct<(ty)>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    , struct<(pointer<none>)>]) memoryOnly>
@@ -195,9 +209,7 @@ lit.struct.decl @Node {
 // -----
 
 //===----------------------------------------------------------------------===//
-// Tuple stores `!kgen.struct<: <type values> isParamPack>`, and param
-// packs deliberately opt out of `normalizeVariadicForUniquing` (see #84445),
-// which is what keeps ordinary structs from reaching this. Mojo equivalent:
+// Tuple stores `!kgen.struct<: <type values>>`. Mojo equivalent:
 // struct Node: var next: Tuple[Pointer[Node, MutUntrackedOrigin]]
 //===----------------------------------------------------------------------===//
 
@@ -205,14 +217,14 @@ lit.trait.decl @AnyType {}
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Tup<Ts: !kgen.param_list<!lit.trait<@AnyType>>> register_passable {
-  lit.struct.field storage : !kgen.struct<:!kgen.param_list<!lit.trait<@AnyType>> Ts isParamPack>
-}
+  lit.struct.field storage : !kgen.struct<:!kgen.param_list<!lit.trait<@AnyType>> Ts>
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
-// CHECK-SAME:    , pointer<none>]]>>>, struct<(pointer<none>) isParamPack>]) memoryOnly>
+// CHECK-SAME:    , pointer<none>]]>>>, struct<(pointer<none>)>]) memoryOnly>
 lit.struct.decl @Node {
   lit.struct.field next : !lit.struct<@Tup<:param_list<trait<@AnyType>>
       [!lit.struct<@Ptr<:type !lit.struct<@Node>>>]>>
@@ -229,7 +241,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    (next: variant<pointer<none>, scalar<index>>) memoryOnly>
@@ -246,11 +258,11 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @VarStorage<Ts: !kgen.param_list<!kgen.type>> register_passable {
   lit.struct.field impl : !kgen.variant<[rebind(:!kgen.param_list<!kgen.type> Ts)]>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    , variant<pointer<none>>]) memoryOnly>
@@ -268,7 +280,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // COM: `(...)` is a layout, so the field's type value keeps only the layout.
 // CHECK-LABEL: kgen.struct.generator @Node =
@@ -308,7 +320,7 @@ lit.struct.decl @NodeValue {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Rec
 // CHECK-SAME:    (next: struct<(pointer<none>)>) memoryOnly>
@@ -330,7 +342,7 @@ lit.struct.decl @Rec<ty: type> {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Rec
 // CHECK-SAME:    (next: [typevalue<#kgen.genref<@Ptr<:type

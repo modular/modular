@@ -40,6 +40,8 @@ from max.experimental.cascade.workers.max_model_worker import (
 from max.experimental.cascade.workers.max_tokenizer import (
     make_tokenizer_worker,
 )
+from max.experimental.cascade.workers.model_worker import ModelWorker
+from max.experimental.cascade.workers.tokenizer_worker import TokenizerWorker
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.pipeline_runtime_config import DISABLE_PARSER_SENTINEL
 from max.pipelines.lib.reasoning import get_parser_cls as reasoning_parser_cls
@@ -95,21 +97,21 @@ class CommonTextGenPipeline(GenAIPipeline):
     def __init__(
         self,
         config: PipelineConfig,
-        tokenizer_impl: str | None = None,
-        model_worker_impl: str | None = None,
+        tokenizer_impl: str | type[TokenizerWorker] | None = None,
+        model_worker_impl: str | type[ModelWorker] | None = None,
     ) -> None:
-        """Build the pipeline for *config*.
+        """Builds the pipeline for *config*.
 
         Args:
             config: Fully-specified ``PipelineConfig``. Its ``model_path``
                 seeds the tokenizer worker and the whole config drives the
                 model worker.
-            tokenizer_impl: Import path (``"module.path:ClassName"``) of the
-                ``TokenizerWorker`` subclass to construct, or ``None`` to use
-                the HuggingFace tokenizer.
-            model_worker_impl: Import path (``"module.path:ClassName"``) of
-                the ``ModelWorker`` subclass to construct, or ``None`` to use
-                the MAX Serve model worker.
+            tokenizer_impl: The ``TokenizerWorker`` subclass to construct,
+                as the class or as a ``"module.path:ClassName"`` import path,
+                or ``None`` to use the HuggingFace tokenizer.
+            model_worker_impl: The ``ModelWorker`` subclass to construct, as
+                the class or as a ``"module.path:ClassName"`` import path, or
+                ``None`` to use the MAX Serve model worker.
         """
         self.tokenizer = make_tokenizer_worker(
             config.model.model_path, tokenizer_impl
@@ -137,8 +139,10 @@ class CommonTextGenPipeline(GenAIPipeline):
         token doing per-chunk RPCs.
         """
         tokens = await self.tokenizer.encode(req.messages)
-        gen_tokens = await self.model.decode(req.text, tokens)
+        gen_tokens = await self.model.decode(
+            req.text.model_copy(update={"stop": None}), tokens
+        )
         text = await self.tokenizer.decode_stream(gen_tokens, True)
         return await self.parser.parse_stream(
-            text, req.tools_enabled, req.tool_schemas()
+            text, req.tools_enabled, req.tool_schemas(), req.text.stop
         )

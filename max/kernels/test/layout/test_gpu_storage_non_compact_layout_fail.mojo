@@ -24,4 +24,4 @@ def main():
     var padded = Layout(Coord(Idx[2], Idx[4]), Coord(Idx[6], Idx[1]))
 
     # CHECK: GPUStorage requires a compact layout
-    _ = OwnedGPUTensor[.float32, .SHARED](padded)
+    _ = OwnedGPUTensor[.float32, .shared](padded)

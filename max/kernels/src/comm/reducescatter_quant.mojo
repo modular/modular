@@ -45,7 +45,7 @@ from std.utils import StaticTuple
 from .reducescatter import ReduceScatterConfig
 from .sync import MAX_NUM_BLOCKS_UPPER_BOUND, Signal, _multi_gpu_barrier
 
-comptime _target_address_space = AddressSpace.GLOBAL if is_amd_gpu() else AddressSpace.GENERIC
+comptime _target_address_space = AddressSpace.global if is_amd_gpu() else AddressSpace.generic
 
 comptime RS_QUANT_GROUP = 32
 comptime _RS_QUANT_VEC = 8
@@ -161,9 +161,9 @@ def _reducescatter_quant_kernel[
     BLOCK_SIZE: Int,
     has_residual: Bool,
 ](
-    input: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    input: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
-    residual: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    residual: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     rows: Int32,
     cols: Int32,
@@ -304,9 +304,9 @@ def reducescatter_quant[
     quant_bits: Int,
     has_residual: Bool = False,
 ](
-    input: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    input: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
-    residual: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    residual: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rows: Int,
     cols: Int,
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
@@ -343,7 +343,10 @@ def reducescatter_quant[
         raise Error("reducescatter_quant needs cols to be a multiple of 32")
     if rows == 0:
         return
-    var grid = min(ceildiv(rows, ngpus), MAX_NUM_BLOCKS_UPPER_BOUND // 2)
+    var shard_rows = ceildiv(rows, ngpus)
+    var grid = min(shard_rows, MAX_NUM_BLOCKS_UPPER_BOUND // 2)
+    comptime if ctx.target.is_amd_gpu():
+        grid = min(grid, 128 if shard_rows <= 2048 else 256)
     comptime kernel = _reducescatter_quant_kernel[
         dtype, ngpus, quant_bits, _RS_QUANT_BLOCK, has_residual
     ]

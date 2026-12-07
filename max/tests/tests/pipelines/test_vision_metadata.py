@@ -37,8 +37,7 @@ from max._artifact.export import model_artifact
 from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.value_types import ArtifactFile
 from max._artifact.vision import DeepseekV41Letterbox, VisionMetadata
-from max.pipelines.architectures.deepseekV41_modulev3.registration import (
-    DeepseekV41VisionEncoder,
+from max.pipelines.architectures.deepseekV41.registration import (
     deepseek_v41_vision_metadata,
 )
 from max.pipelines.architectures.gemma4.image_processor import (
@@ -49,6 +48,15 @@ from max.pipelines.architectures.gemma4.video_processor import (
 )
 from max.pipelines.architectures.gemma4.vision_model.vision_spec import (
     gemma4_vision_metadata,
+)
+from max.pipelines.architectures.glm5_next.vision.artifact import (
+    glm5_next_media_layout,
+)
+from max.pipelines.architectures.hy_v4.image_processor import (
+    HYV4VLImageProcessor,
+)
+from max.pipelines.architectures.hy_v4.vision_preprocess import (
+    vision_metadata as hy_v4_vl_vision_metadata,
 )
 from max.pipelines.architectures.muse_glimmer.image_processor import (
     MuseGlimmerImageProcessor,
@@ -100,6 +108,40 @@ def _qwen3_5() -> VisionMetadata | None:
     )
 
 
+# `zai-org/GLM-5.3-Flash`'s `processor_config.json`, the keys MAX reads.
+_GLM5_NEXT_PROCESSOR_CONFIG = {
+    section: {
+        "merge_size": 2,
+        "temporal_patch_size": 2,
+        "patch_size": 14,
+        "min_image_tokens": 16,
+        "max_image_tokens": tokens,
+        "image_mean": [0.48145466, 0.4578275, 0.40821073],
+        "image_std": [0.26862954, 0.26130258, 0.27577711],
+    }
+    for section, tokens in (
+        ("image_processor", 8000),
+        ("video_processor", 240000),
+    )
+}
+
+
+def _glm5_next() -> VisionMetadata:
+    """The ids `zai-org/GLM-5.3-Flash`'s `config.json` states, at the
+    serving default of 8192 batch input tokens."""
+    return glm5_next_media_layout(
+        _config(
+            image_token_id=154_854,
+            image_start_token_id=154_830,
+            image_end_token_id=154_831,
+            video_start_token_id=154_832,
+            video_end_token_id=154_833,
+        ),
+        _GLM5_NEXT_PROCESSOR_CONFIG,
+        8192,
+    )
+
+
 def _muse_glimmer() -> VisionMetadata | None:
     """The ids and processor block `meta-models/Muse-Glimmer-30B` states."""
     return muse_glimmer_vision_metadata(
@@ -137,11 +179,37 @@ def _deepseek_v41() -> VisionMetadata | None:
     )
 
 
+def _hy_v4_vl() -> VisionMetadata | None:
+    """The ids and processor block `tencent/Hy4-FP8` states."""
+    return hy_v4_vl_vision_metadata(
+        _config(
+            model=_config(
+                huggingface_config=_config(
+                    image_token_id=120_120,
+                    image_start_token_id=120_118,
+                    image_end_token_id=120_119,
+                )
+            )
+        ),
+        HYV4VLImageProcessor(
+            patch_size=16,
+            merge_size=2,
+            min_pixels=4096,
+            max_pixels=4_194_304,
+            image_mean=(0.5, 0.5, 0.5),
+            image_std=(0.5, 0.5, 0.5),
+            rescale_factor=0.00392156862745098,
+        ),
+    )
+
+
 _CASES: dict[str, Callable[[], VisionMetadata | None]] = {
     "gemma4": _gemma4_31b,
+    "glm5_next": _glm5_next,
     "muse_glimmer": _muse_glimmer,
     "qwen3_5": _qwen3_5,
     "deepseek_v41": _deepseek_v41,
+    "hy_v4_vl": _hy_v4_vl,
 }
 
 
@@ -221,10 +289,10 @@ def test_the_deepseek_v41_letterbox_refuses_what_mach_refuses(
         DeepseekV41Letterbox(**fields)
 
 
-def test_export_refuses_the_deepseek_v41_layout_without_preprocessing() -> None:
-    """V4.1 declares its image layout but no ``vision_preprocess`` graph, so
-    ``max export`` refuses its vision graph."""
-    assert not hasattr(DeepseekV41VisionEncoder, "vision_preprocess_spec")
+def test_export_refuses_a_declared_layout_without_preprocessing() -> None:
+    """A model that declares V4.1's image layout but returns no
+    ``vision_preprocess`` graph has its vision graph refused by
+    ``max export``."""
     pipeline_model = _config(
         vision_metadata=_deepseek_v41,
         vision_preprocess_spec=lambda: None,

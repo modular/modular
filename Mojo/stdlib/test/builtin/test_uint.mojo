@@ -85,11 +85,11 @@ def test_inequality() raises:
 
 
 def test_properties() raises:
-    assert_equal(UInt.MIN, UInt(0))
+    assert_equal(UInt.min, UInt(0))
     if bit_width_of[DType.int]() == 32:
-        assert_equal(UInt.MAX, (1 << 32) - 1)
+        assert_equal(UInt.max, (1 << 32) - 1)
     else:
-        assert_equal(UInt.MAX, (1 << 64) - 1)
+        assert_equal(UInt.max, (1 << 64) - 1)
 
 
 def test_add() raises:

@@ -19,7 +19,7 @@ from std.testing import assert_equal, assert_raises
 from std.testing import TestSuite
 
 comptime error_message_linux: List[Tuple[ErrNo, String]] = [
-    (ErrNo.SUCCESS, "Success"),
+    (ErrNo.success, "Success"),
     (ErrNo.EPERM, "Operation not permitted"),
     (ErrNo.ENOENT, "No such file or directory"),
     (ErrNo.ESRCH, "No such process"),
@@ -275,7 +275,7 @@ def _test_errno_message[error_message: List[Tuple[ErrNo, String]]]() raises:
         set_errno(errno)
         assert_equal(get_errno(), errno)
         assert_equal(String(errno), entry[1])
-    set_errno(ErrNo.SUCCESS)
+    set_errno(ErrNo.success)
 
 
 def test_errno_message() raises:
@@ -297,8 +297,8 @@ def test_errno() raises:
     assert_equal(String(ErrNo.ENOENT), "No such file or directory")
 
     # test that errno can be reset to success
-    set_errno(ErrNo.SUCCESS)
-    assert_equal(get_errno(), ErrNo.SUCCESS)
+    set_errno(ErrNo.success)
+    assert_equal(get_errno(), ErrNo.success)
 
     # Make sure we can set errno to a different value
     set_errno(ErrNo.EPERM)

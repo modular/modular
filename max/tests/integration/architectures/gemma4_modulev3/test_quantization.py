@@ -29,17 +29,17 @@ from max.graph.weights import SafetensorWeights
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
 from max.nn.outputs import ReturnLogits
 from max.nn.quant_config import QuantConfig
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
+from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
+from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
     ProportionalScalingParams,
 )
-from max.pipelines.architectures.gemma4.model_config import (
+from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4ForConditionalGenerationConfig,
     Gemma4TextConfig,
 )
-from max.pipelines.architectures.gemma4.weight_adapters import (
+from max.pipelines.architectures.gemma4_modulev3.weight_adapters import (
     GEMMA4_WEIGHT_RULES,
 )
-from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
 from max.pipelines.lib import WeightRenaming, WeightTransform
 from max.pipelines.weights.quant import parse_quant_config
 from max.tensor import default_device, default_dtype

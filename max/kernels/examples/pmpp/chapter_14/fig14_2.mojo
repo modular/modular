@@ -16,7 +16,6 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.random import random_ui64
 
 
@@ -100,8 +99,8 @@ def main() raises:
     var N = 10000
 
     # Allocate host memory
-    var h_data = unsafe_alloc[UInt32](N)
-    var h_ref = unsafe_alloc[UInt32](N)
+    var h_data = List(length=N, fill=UInt32(0))
+    var h_ref = List(length=N, fill=UInt32(0))
 
     # Initialize with random data
     print("Initializing array with", N, "random elements")
@@ -146,7 +145,7 @@ def main() raises:
     # Odd-even sort main loop
     var iteration = 0
     var max_iterations = N
-    var h_hasChanged = unsafe_alloc[UInt32](1)
+    var h_hasChanged = List(length=1, fill=UInt32(0))
 
     while iteration < max_iterations:
         # Reset hasChanged flag
@@ -199,14 +198,14 @@ def main() raises:
     print("...")
 
     # Verify GPU result is sorted
-    if verify_sorted(h_data, N):
+    if verify_sorted(h_data.unsafe_ptr(), N):
         print("SUCCESS: GPU array is correctly sorted!")
     else:
         print("ERROR: GPU array is not sorted correctly!")
 
     # Run CPU reference for comparison
     print("\nRunning CPU reference implementation...")
-    cpu_odd_even_sort(h_ref, N)
+    cpu_odd_even_sort(h_ref.unsafe_ptr(), N)
     print("CPU sorting completed")
 
     # Verify CPU result matches GPU result
@@ -228,8 +227,3 @@ def main() raises:
         print("SUCCESS: GPU and CPU results match!")
     else:
         print("ERROR: Found", errors, "mismatches between GPU and CPU")
-
-    # Cleanup
-    h_data.unsafe_free()
-    h_ref.unsafe_free()
-    h_hasChanged.unsafe_free()

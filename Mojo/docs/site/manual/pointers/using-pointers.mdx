@@ -411,7 +411,7 @@ struct Pointer[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ]
 ```
 
@@ -500,8 +500,7 @@ To check whether an optional pointer is null and unwrap it, use
 [`if case`](/docs/manual/control-flow/#matching-optional-values):
 
 ```mojo
-if case .Some(p) = ptr:
-    # ptr is not None — safe to unwrap
+if case .some(p) = ptr:
     print(p[])
 ```
 
@@ -513,7 +512,7 @@ var ptr = Pointer[Int, MutUntrackedOrigin].unsafe_dangling()
 ```
 
 For a practical example of optional pointers in a data structure, see
-[Self-referential structs](/docs/manual/structs/reference/).
+[Self-referential structs](/docs/manual/pointers/reference/).
 
 ## More memory allocation patterns
 

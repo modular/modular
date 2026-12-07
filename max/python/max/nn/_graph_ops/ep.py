@@ -76,7 +76,15 @@ def _reject_dyn_global_scales(config: EPConfig, caller: str) -> None:
         )
 
 
-def _uses_block_scaled_nv_ep_layout(config: EPConfig) -> bool:
+def uses_block_scaled_nv_ep_layout(config: EPConfig) -> bool:
+    """Whether dispatch uses the NVIDIA block-scaled token layout.
+
+    NVFP4 and MXFP8 take it on cuda. It pads each local expert's scales to
+    whole tiles and returns their offsets beside the scales.
+
+    Args:
+        config: Supplies the dispatch quantization config.
+    """
     quant_config = config.dispatch_quant_config
     return (
         quant_config is not None
@@ -92,9 +100,9 @@ def _is_legacy_float8_dispatch(config: EPConfig) -> bool:
         and config.dispatch_dtype.is_float8()
         # MXFP8 is block-scaled, never legacy per-tensor float8. Without this it
         # would silently take the legacy path on AMD, where
-        # `_uses_block_scaled_nv_ep_layout` is cuda-only.
+        # `uses_block_scaled_nv_ep_layout` is cuda-only.
         and not quant_config.is_mxfp8
-        and not _uses_block_scaled_nv_ep_layout(config)
+        and not uses_block_scaled_nv_ep_layout(config)
     )
 
 
@@ -123,7 +131,7 @@ def uses_mx_ep_token_format(
         return False
     return (
         quant_config.is_mxfp4 or quant_config.is_mxfp6 or quant_config.is_mxfp8
-    ) and not _uses_block_scaled_nv_ep_layout(config)
+    ) and not uses_block_scaled_nv_ep_layout(config)
 
 
 _MX_FORMAT_NAME: Final[dict[DType, str]] = {
@@ -206,7 +214,7 @@ def _ep_dispatch_output_types(
     if config.dispatch_quant_config is not None:
         quant_config = config.dispatch_quant_config
 
-        if _uses_block_scaled_nv_ep_layout(config):
+        if uses_block_scaled_nv_ep_layout(config):
             # NVIDIA block-scaled formats produce padded 5D scale tiles plus
             # offsets mapping each expert's token rows to those padded tiles.
             scales_offsets_type = TensorType(
@@ -327,7 +335,7 @@ def _ep_dispatch_format_parameters(
         "dispatch_dtype": config.dispatch_dtype
     }
     if config.dispatch_quant_config is not None:
-        if _uses_block_scaled_nv_ep_layout(config):
+        if uses_block_scaled_nv_ep_layout(config):
             parameters.update(
                 _block_scaled_nv_format_parameters(
                     config.dispatch_quant_config.is_nvfp4
@@ -463,7 +471,7 @@ def call_ep_dispatch_async(
 
     if config.dispatch_quant_config is not None:
         quant_config = config.dispatch_quant_config
-        if _uses_block_scaled_nv_ep_layout(config):
+        if uses_block_scaled_nv_ep_layout(config):
             if quant_config.is_nvfp4 and input_scales is None:
                 raise ValueError(
                     "input_scales must be provided when using NVFP4 dispatch"
@@ -587,7 +595,7 @@ def call_ep_dispatch_wait(
     if config.dispatch_quant_config is not None:
         quant_config = config.dispatch_quant_config
 
-        if _uses_block_scaled_nv_ep_layout(config):
+        if uses_block_scaled_nv_ep_layout(config):
             op_name += ".block.scaled.nv"
             if config.fused_shared_expert and quant_config.is_nvfp4:
                 raise ValueError(
@@ -1215,7 +1223,7 @@ def call_ep_dispatch(
     if config.dispatch_quant_config is not None:
         quant_config = config.dispatch_quant_config
 
-        if _uses_block_scaled_nv_ep_layout(config):
+        if uses_block_scaled_nv_ep_layout(config):
             if (
                 quant_config.is_nvfp4
                 and not config.nvfp4_dyn_global_scales
@@ -1287,7 +1295,7 @@ def call_distributed_ep_dispatch(
 
     quant_config = config.dispatch_quant_config
     uses_nvidia_block_scaled = (
-        quant_config is not None and _uses_block_scaled_nv_ep_layout(config)
+        quant_config is not None and uses_block_scaled_nv_ep_layout(config)
     )
     # Covers MXFP8 too; otherwise it would silently fall through to bf16.
     is_mx_token_format = uses_mx_ep_token_format(config)
@@ -1567,31 +1575,39 @@ def fused_silu(
     activation: GatedActivation | None = None,
     interleaved: bool = False,
 ) -> TensorValue:
-    """Performs the fused SILU operation for the EP MoE module's MLPs.
+    """Applies a gated activation to the tokens an EP dispatch received.
 
-    After the EP dispatch phase, the host does not know how many tokens
-    were actually received, so this op reads the row offsets to determine
-    the received token count and applies the SILU operation only to the
-    received tokens.
+    An expert-parallel (EP) dispatch sends each token to the device that
+    holds its routed expert. Each row of ``input`` holds a token's gate
+    values and up values. The op applies the gated activation to each
+    ``(gate, up)`` pair, which is ``silu(gate) * up`` by default, and
+    returns half as many columns.
+
+    The op reads the received token count from ``row_offsets[-1]`` on the
+    device. It writes the output rows below that count and leaves the rest
+    unwritten. The op requires a GPU.
 
     Args:
-        input: The input tokens to apply the SILU operation to. Shape:
-            ``[max_recv_tokens, hidden_size]``.
-        row_offsets: The row offsets that determine the actual number of
-            received tokens in the input tensor. Shape:
-            ``[n_local_experts + 1]``.
-        activation: The gated activation applied to each ``(gate, up)``
-            pair: :class:`~max.nn.legacy.activation.GatedActivation`'s
-            ``fused_activation`` with its ``alpha`` and ``limit``. Defaults to
-            plain SiLU. It must not set ``gated_activation_fn``, which no
-            kernel fuses.
-        interleaved: Whether each ``input`` row holds the pairs interleaved,
-            ``[gate_0, up_0, gate_1, up_1, ...]``, rather than as
+        input: The received tokens, ``[max_recv_tokens, hidden_size]``, with
+            a static ``hidden_size``.
+        row_offsets: The uint32 row offsets of each local expert's tokens,
+            ``[n_local_experts + 1]``. The last entry is the received token
+            count.
+        activation: The gated activation to apply: the ``fused_activation``
+            of a ``GatedActivation`` and its parameters. Defaults to
+            ``None``, which applies SiLU.
+        interleaved: Whether each ``input`` row interleaves the pairs,
+            ``[gate_0, up_0, gate_1, up_1, ...]``. When ``False``, each row is
             ``[gate | up]``. Defaults to ``False``.
 
     Returns:
-        The output tokens after the SILU operation. Shape:
-        ``[max_recv_tokens, hidden_size // 2]``.
+        The activated tokens, ``[max_recv_tokens, hidden_size // 2]``, in
+        the dtype of ``input``.
+
+    Raises:
+        ValueError: If ``input`` is not rank 2.
+        ValueError: If the second dimension of ``input`` is not static.
+        ValueError: If ``activation`` sets ``gated_activation_fn``.
 
     The following example applies the fused SILU on a GPU to a buffer of
     eight token slots, of which two local experts received five tokens:
@@ -1710,47 +1726,69 @@ def fused_silu_quantized(
     max_padded_M: int = 0,
     activation: GatedActivation | None = None,
 ) -> tuple[TensorValue, TensorValue]:
-    """Perform fused SILU operation for all the MLPs in the EP MoE module.
+    """Applies a gated activation to EP tokens and quantizes the result.
 
-    We need to manually implement the custom operation here is because after
-    the EP dispatch phase, the actual number of received tokens is not known to
-    the host. This kernel will read the row offsets to determine the actual
-    number of received tokens in the input tensor, and then only perform the
-    SILU operation on the received tokens. Once the SILU operation is performed,
-    the output will be quantized to the NVFP4, MXFP4, MXFP6 or MXFP8 format.
-    Block-scaled FP8 (group size 128) has no kernel here: apply the gated
-    activation and call :func:`~max.nn._graph_ops.quantize_dynamic_scaled_float8`
-    with ``row_offsets``, which the graph compiler fuses into one kernel.
+    Like :func:`fused_silu`, but returns the activated tokens in a
+    block-scaled format: NVFP4, MXFP4, MXFP6, or MXFP8. ``quant_config``
+    selects the format. The op reads the received token count from
+    ``row_offsets[-1]`` on the device and processes only the rows below it.
+    The op requires a GPU.
+
+    For block-scaled FP8 with 128-element groups, apply the activation with
+    :func:`fused_silu`, then quantize with
+    :func:`quantize_dynamic_scaled_float8` and its ``row_offsets``
+    argument.
 
     Args:
-        input: Input tokens to perform the SILU operation.
-            Shape: (max_recv_tokens, hidden_size)
-        row_offsets: Row offsets to determine the actual number of received
-            tokens in the input tensor.
-            Shape: (n_local_experts + 1,)
-        quant_config: Quantization configuration.
-        out_type: Output dtype.
-        input_scales: Optional input scales tensor. Needed by NVFP4.
-        scales_offsets: Optional scales offsets tensor. Needed by NVFP4.
-        max_padded_M: Per-expert slot stride in rows, required for the MX
-            formats, whose kernels write the E8M0 activation scale directly
-            into the grouped-matmul per-expert slot layout. A positive multiple
-            of 32, at least ``align_up(max_recv_tokens_per_expert, 32)``, and
-            the stride the matmul reads with (``a_scales_max_padded_m``). The
-            output scales tensor then has shape
-            ``[n_local_experts * max_padded_M, K_SCALES]``.
-        activation: The gated activation applied to each ``(gate, up)``
-            pair: :class:`~max.nn.legacy.activation.GatedActivation`'s
-            ``fused_activation`` with its ``alpha`` and ``limit``. Defaults to
-            plain SiLU. It must not set ``gated_activation_fn``, which no
-            kernel fuses.
+        input: The received tokens, ``[max_recv_tokens, hidden_size]``, with
+            a static ``hidden_size``. Each row holds gate values and up
+            values.
+        row_offsets: The uint32 row offsets of each local expert's tokens,
+            ``[n_local_experts + 1]``. The last entry is the received token
+            count.
+        quant_config: The quantization configuration, whose format selects
+            the output format.
+        out_type: The dtype of the quantized tokens.
+        input_scales: The float32 input scales, required for NVFP4. Defaults
+            to ``None``.
+        scales_offsets: The uint32 offsets of each expert into the padded
+            scales, required for NVFP4. Defaults to ``None``.
+        max_padded_M: The row stride of each expert's slot in the output
+            scales, required for the MX formats. It must be a positive
+            multiple of 32 and at least
+            ``align_up(max_recv_tokens_per_expert, 32)``. It must equal the
+            ``a_scales_max_padded_m`` the grouped matmul reads the scales
+            with. Defaults to ``0``.
+        activation: The gated activation to apply: the ``fused_activation``
+            of a ``GatedActivation`` and its parameters. Defaults to
+            ``None``, which applies SiLU.
 
     Returns:
-        A tuple containing:
-        - output_tokens: Output tokens after the SILU operation.
-            Shape: (max_recv_tokens, hidden_size)
-        - output_scales: Output scales after the SILU operation. Shape depends
-            on the quantization format.
+        A tuple of the following tensors, where ``D`` is
+        ``hidden_size // 2``:
+
+        - output_tokens: The quantized tokens in ``out_type``,
+          ``[max_recv_tokens, D // 2]`` for NVFP4 and MXFP4,
+          ``[max_recv_tokens, D * 3 // 4]`` for MXFP6, and
+          ``[max_recv_tokens, D]`` for MXFP8.
+        - output_scales: The block scales. For NVFP4, a rank-5
+          ``float8_e4m3fn`` tensor over ``max_recv_tokens + 128 *
+          n_local_experts`` padded rows. For the MX formats,
+          ``float8_e8m0fnu`` scales, one per 32-element block, over
+          ``n_local_experts * max_padded_M`` rows.
+
+    Raises:
+        ValueError: If ``input`` is not rank 2.
+        ValueError: If the second dimension of ``input`` is not static.
+        ValueError: If ``quant_config`` names a format other than NVFP4,
+            MXFP4, MXFP6, or MXFP8.
+        ValueError: If ``max_padded_M`` is not a positive multiple of 32 for
+            an MX format.
+        ValueError: If the host's accelerator API has no scale layout for
+            the format.
+        ValueError: If ``activation`` sets ``gated_activation_fn``.
+        AssertionError: If NVFP4 arrives without ``input_scales`` or
+            ``scales_offsets``.
     """
     if input.rank != 2:
         raise ValueError("input_tokens must be rank 2 tensor")

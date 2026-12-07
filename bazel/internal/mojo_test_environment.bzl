@@ -7,7 +7,7 @@ load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain", "use_c
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_mojo//mojo:providers.bzl", "MojoInfo")
-load("@rules_mojo//mojo/private:utils.bzl", "collect_mojoinfo")  # buildifier: disable=bzl-visibility
+load("@rules_mojo//mojo/private:utils.bzl", "collect_mojoinfo", "resolve_env")  # buildifier: disable=bzl-visibility
 load("@rules_python//python:py_info.bzl", "PyInfo")
 
 def _extract_linker_variables(ctx):
@@ -81,10 +81,10 @@ def _mojo_test_environment_implementation(ctx):
 
     # The driver plugins Mojo tests get from the toolchain, so Python tests on
     # the same platform load the same ones.
-    driver_plugins = getattr(toolchain, "runtime_env", {}).get("MODULAR_DRIVER_PLUGINS", "")
-    driver_plugin_runfiles = ctx.runfiles(files = getattr(toolchain, "extra_runfiles", []))
+    driver_plugins = resolve_env(mojo_toolchain.preprocessed_runtime_env, is_runtime = True).get("MODULAR_DRIVER_PLUGINS", "")
+    driver_plugin_runfiles = ctx.runfiles(files = mojo_toolchain.extra_runfiles)
 
-    _, transitive_mojodeps, data_ccdeps = collect_mojoinfo(ctx.attr.data)
+    dep_import_paths, transitive_mojodeps, data_ccdeps = collect_mojoinfo(ctx.attr.data)
     if not transitive_mojodeps:
         return [
             CcInfo(),  # Requirement of py_test
@@ -103,19 +103,21 @@ def _mojo_test_environment_implementation(ctx):
         ]
 
     # The import_paths when used as runfiles like this differs from the standard ones
+    # `import_path` is the package's root relative to its own directory, so a
+    # namespace package, whose name is the directory holding it, resolves from
+    # the directory above. Taking the dirname alone would hide it.
     import_paths = sets.make()
-    for pkg in transitive_mojodeps.to_list():
-        if ctx.attr.short_path:
-            sets.insert(import_paths, paths.dirname(pkg.short_path))
-        else:
-            sets.insert(import_paths, paths.dirname(pkg.path))
+    for entry in dep_import_paths.to_list():
+        pkg = entry.package
+        directory = paths.dirname(pkg.short_path if ctx.attr.short_path else pkg.path)
+        sets.insert(import_paths, paths.normalize(paths.join(directory, entry.import_path)))
 
     transitive_runfiles = []
     for target in ctx.attr.data:
         transitive_runfiles.append(target[DefaultInfo].default_runfiles)
 
     shared_libs = []
-    transitive_files = [depset([mojo_toolchain.lld])] + mojo_toolchain.all_tools
+    transitive_files = [depset([mojo_toolchain.lld])] + mojo_toolchain.build_tools
     compilerrt = None
     cc_deps = mojo_toolchain.implicit_deps + ([ctx.attr._link_extra_lib] if ctx.attr._link_extra_lib else [])
     for lib in cc_deps:

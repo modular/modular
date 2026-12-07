@@ -22,8 +22,8 @@ from std.testing import assert_equal, assert_true
 def test_constant_memory_compile(ctx: DeviceContext) raises:
     def _alloc[
         n: Int
-    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.CONSTANT]:
-        return unsafe_stack_allocation[n, Float32, address_space=.CONSTANT]()
+    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.constant]:
+        return unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
     assert_true(".const .align 4 .b8 " in _compile_code[_alloc[20]]())
     assert_true(
@@ -37,8 +37,8 @@ def test_constant_mem(ctx: DeviceContext) raises:
 
     def _fill_impl[
         n: Int
-    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.CONSTANT]:
-        var ptr = unsafe_stack_allocation[n, Float32, address_space=.CONSTANT]()
+    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.constant]:
+        var ptr = unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
         comptime for i in range(n):
             ptr[i] = Float32(i)
@@ -66,8 +66,8 @@ def test_constant_mem_via_func(ctx: DeviceContext) raises:
 
     def _fill_impl[
         n: Int
-    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.CONSTANT]:
-        var ptr = unsafe_stack_allocation[n, Float32, address_space=.CONSTANT]()
+    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.constant]:
+        var ptr = unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
         comptime for i in range(n):
             ptr[i] = Float32(i)
@@ -75,7 +75,7 @@ def test_constant_mem_via_func(ctx: DeviceContext) raises:
 
     def static_constant_kernel[
         get_constant_memory: def() thin -> MutPointer[
-            Float32, MutUntrackedOrigin, address_space=.CONSTANT
+            Float32, MutUntrackedOrigin, address_space=.constant
         ],
         data_origin: MutOrigin,
     ](data: MutPointer[Float32, data_origin]):
@@ -105,7 +105,7 @@ def test_external_constant_mem(ctx: DeviceContext) raises:
             16,
             Float32,
             name=StaticString("static_constant"),
-            address_space=.CONSTANT,
+            address_space=.constant,
             alignment=8,
         ]()
         data[thread_idx.x] = static_constant[thread_idx.x]

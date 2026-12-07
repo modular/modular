@@ -1745,7 +1745,7 @@ static std::optional<int64_t> findAddressSpace(Type type) {
   });
   // Only the canonical form of sugar carries meaning: the sugared form
   // records how a value was spelled, and some of its parts are not values
-  // at all, such as the type in `AddressSpace.LOCAL`. Registered last, so
+  // at all, such as the type in `AddressSpace.local`. Registered last, so
   // it runs before the callbacks above see the sugar.
   walker.addWalk([&](KGEN::SugarAttr sugar) -> WalkResult {
     if (walker.walk<mlir::WalkOrder::PreOrder>(sugar.getCanonical())

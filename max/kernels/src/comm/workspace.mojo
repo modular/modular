@@ -96,7 +96,7 @@ def staging_workspace[
 
     var slot: Optional[Pointer[StagingSlot, MutUntrackedOrigin]]
     var grown = needed
-    if case .Some(cached) = _get_global_or_null(name):
+    if case .some(cached) = _get_global_or_null(name):
         var published = cached.unsafe_bitcast[StagingSlot]()
         if Int(published[].bytes) >= needed:
             return MutPointer[Scalar[dtype], MutUntrackedOrigin](
@@ -122,7 +122,7 @@ def staging_workspace[
     # handle is parked where no destructor reaches it.
     var park = alloc(AllocLayout[DeviceBuffer[dtype]].single()).unsafe_leak()
     park.unsafe_write(buf^)
-    if case .Some(published) = slot:
+    if case .some(published) = slot:
         published[].address = address
         published[].bytes = grown_elements * size_of[dtype]()
     return MutPointer[Scalar[dtype], MutUntrackedOrigin](

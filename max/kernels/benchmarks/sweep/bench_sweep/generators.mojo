@@ -25,7 +25,6 @@ offload functions ahead of time drops the kernels entirely with
 """
 
 from std.math import ceildiv, fma, min
-from std.memory.alloc import unsafe_alloc
 from std.random import rand
 from std.sys import get_defined_int
 
@@ -121,14 +120,10 @@ def _device_to_host[
 ]:
     """Returns a copy of `buf`'s contents, through the same device-to-host
     transfer as `_copy_to_device`."""
-    var host = unsafe_alloc[Scalar[dtype]](len(buf))
+    var host = List(length=len(buf), fill=Scalar[dtype](0))
     ctx.enqueue_copy(host, buf)
     ctx.synchronize()
-    var out = List[Scalar[dtype]](capacity=len(buf))
-    for i in range(len(buf)):
-        out.append(host[unsafe_offset=i])
-    host.unsafe_free()
-    return out^
+    return host^
 
 
 # ===----------------------------------------------------------------------=== #
@@ -519,7 +514,7 @@ def distinct_stride(m: Int, window: Int, count: Int) -> Int:
 
 @inline(.always)
 def sparse_slot(
-    lut: Pointer[UInt32, ImmutAnyOrigin],
+    lut: Pointer[UInt32, ImmAnyOrigin],
     lut_cols: Int,
     page_size: Int,
     pad_invalid: Bool,
@@ -556,7 +551,7 @@ def sparse_slot(
 
 def _sparse_indices_kernel(
     dst: Pointer[Int32, MutAnyOrigin],
-    lut: Pointer[UInt32, ImmutAnyOrigin],
+    lut: Pointer[UInt32, ImmAnyOrigin],
     lut_cols: Int64,
     page_size: Int64,
     pad_invalid: Int64,
@@ -747,7 +742,7 @@ def linear_grade_host(n: Int, lo: Int, hi: Int) -> List[UInt32]:
 
 @inline(.always)
 def lut_view_at(
-    src: Pointer[UInt32, ImmutAnyOrigin],
+    src: Pointer[UInt32, ImmAnyOrigin],
     src_cols: Int,
     cols: Int,
     used_cols: Int,
@@ -767,7 +762,7 @@ def lut_view_at(
 
 def _fill_lut_view_kernel(
     dst: Pointer[UInt32, MutAnyOrigin],
-    src: Pointer[UInt32, ImmutAnyOrigin],
+    src: Pointer[UInt32, ImmAnyOrigin],
     n: Int64,
     src_cols: Int64,
     cols: Int64,

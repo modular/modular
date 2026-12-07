@@ -127,6 +127,7 @@ def test_concat_4_inputs_rank5[
     var output_any = output_dyn.as_unsafe_any_origin()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def epilogue_plus_one[
         c_type: DType, width: SIMDLength, *, alignment: Int
     ](coord: Coord, val: SIMD[c_type, width]) {var output_any}:
@@ -138,7 +139,7 @@ def test_concat_4_inputs_rank5[
         output_origin=MutAnyOrigin,
         OutputEngine=output_dyn.Engine,
         InputLayoutType=input_0_dyn.LayoutType,
-        input_origin=ImmutAnyOrigin,
+        input_origin=ImmAnyOrigin,
         InputEngine=input_0_dyn.Engine,
         dtype=dtype,
         num_inputs=4,
@@ -342,7 +343,7 @@ def test_inner_most_single_dim_static_vs_dynamic(ctx: DeviceContext[]) raises:
         output_origin=MutAnyOrigin,
         OutputEngine=out_static.Engine,
         InputLayoutType=StaticInLayout,
-        input_origin=ImmutAnyOrigin,
+        input_origin=ImmAnyOrigin,
         InputEngine=StaticInTile.Engine,
         dtype=dtype,
         num_inputs=num_inputs,
@@ -384,7 +385,7 @@ def test_inner_most_single_dim_static_vs_dynamic(ctx: DeviceContext[]) raises:
         output_origin=MutAnyOrigin,
         OutputEngine=out_dynamic.Engine,
         InputLayoutType=DynInLayout,
-        input_origin=ImmutAnyOrigin,
+        input_origin=ImmAnyOrigin,
         InputEngine=DynInTile.Engine,
         dtype=dtype,
         num_inputs=num_inputs,

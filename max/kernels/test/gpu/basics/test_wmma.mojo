@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.random import random_si64
 
 from max.gpu import block_idx
@@ -247,12 +246,12 @@ def run_mma_fp32_tf32(
 ) raises:
     print("== run_matmul fp32.tf32 tensor core kernel")
 
-    var a_host = unsafe_alloc[Float32](M * K)
-    var b_host = unsafe_alloc[Float32](K * N)
-    var c_host = unsafe_alloc[Float32](M * N)
-    var a_host_ref = unsafe_alloc[Float32](M * K)
-    var b_host_ref = unsafe_alloc[Float32](K * N)
-    var c_host_ref = unsafe_alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=Float32(0))
+    var b_host = List(length=K * N, fill=Float32(0))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
@@ -263,10 +262,6 @@ def run_mma_fp32_tf32(
         var val = random_si64(rand_min, rand_max)
         b_host[i] = val.cast[.float32]()
         b_host_ref[i] = val.cast[.float32]()
-
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
 
     var a_device = ctx.enqueue_create_buffer[.float32](M * K)
     var b_device = ctx.enqueue_create_buffer[.float32](K * N)
@@ -322,25 +317,13 @@ def run_mma_fp32_tf32(
     comptime BLOCK_DIM = 16
 
     # Create TileTensors for the naive kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects (enqueue_function
-    # requires exact type matches).
+    # matmul_kernel_naive takes immutable a/b.
     var c_tt = TileTensor(
         c_device_ref,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
     @inline(.always)
     def run_func_naive(ctx: DeviceContext[]) raises {imm}:
@@ -404,12 +387,11 @@ def run_mma_fp32_tf32(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def run_mma_fp32_bf16(
@@ -424,12 +406,12 @@ def run_mma_fp32_bf16(
 ) raises:
     print("== run_matmul fp32.bf16 1688 tensor core kernel")
 
-    var a_host = unsafe_alloc[BFloat16](M * K)
-    var b_host = unsafe_alloc[BFloat16](K * N)
-    var c_host = unsafe_alloc[Float32](M * N)
-    var a_host_ref = unsafe_alloc[Float32](M * K)
-    var b_host_ref = unsafe_alloc[Float32](K * N)
-    var c_host_ref = unsafe_alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=BFloat16(0))
+    var b_host = List(length=K * N, fill=BFloat16(0))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
@@ -440,10 +422,6 @@ def run_mma_fp32_bf16(
         var val = random_si64(rand_min, rand_max)
         b_host[i] = val.cast[.bfloat16]()
         b_host_ref[i] = val.cast[.float32]()
-
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
 
     var a_device = ctx.enqueue_create_buffer[.bfloat16](M * K)
     var b_device = ctx.enqueue_create_buffer[.bfloat16](K * N)
@@ -503,18 +481,8 @@ def run_mma_fp32_bf16(
         c_device_ref,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
     @inline(.always)
     def run_func_naive(ctx: DeviceContext[]) raises {imm}:
@@ -577,12 +545,10 @@ def run_mma_fp32_bf16(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def run_mma_fp32_bf16_2(
@@ -597,12 +563,12 @@ def run_mma_fp32_bf16_2(
 ) raises:
     print("== run_matmul fp32.bf16 16816 tensor core kernel")
 
-    var a_host = unsafe_alloc[BFloat16](M * K)
-    var b_host = unsafe_alloc[BFloat16](K * N)
-    var c_host = unsafe_alloc[Float32](M * N)
-    var a_host_ref = unsafe_alloc[Float32](M * K)
-    var b_host_ref = unsafe_alloc[Float32](K * N)
-    var c_host_ref = unsafe_alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=BFloat16(0))
+    var b_host = List(length=K * N, fill=BFloat16(0))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
@@ -613,10 +579,6 @@ def run_mma_fp32_bf16_2(
         var val = random_si64(rand_min, rand_max)
         b_host[i] = val.cast[.bfloat16]()
         b_host_ref[i] = val.cast[.float32]()
-
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
 
     var a_device = ctx.enqueue_create_buffer[.bfloat16](M * K)
     var b_device = ctx.enqueue_create_buffer[.bfloat16](K * N)
@@ -676,18 +638,8 @@ def run_mma_fp32_bf16_2(
         c_device_ref,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
     @inline(.always)
     def run_func_naive(ctx: DeviceContext[]) raises {imm}:
@@ -750,12 +702,10 @@ def run_mma_fp32_bf16_2(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def run_mma_fp32_fp16(
@@ -770,12 +720,12 @@ def run_mma_fp32_fp16(
 ) raises:
     print("== run_matmul fp32.fp16 tensor core kernel")
 
-    var a_host = unsafe_alloc[Float16](M * K)
-    var b_host = unsafe_alloc[Float16](K * N)
-    var c_host = unsafe_alloc[Float32](M * N)
-    var a_host_ref = unsafe_alloc[Float32](M * K)
-    var b_host_ref = unsafe_alloc[Float32](K * N)
-    var c_host_ref = unsafe_alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=Float16(0))
+    var b_host = List(length=K * N, fill=Float16(0))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
@@ -786,10 +736,6 @@ def run_mma_fp32_fp16(
         var val = random_si64(rand_min, rand_max)
         b_host[i] = val.cast[.float16]()
         b_host_ref[i] = val.cast[.float32]()
-
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
 
     var a_device = ctx.enqueue_create_buffer[.float16](M * K)
     var b_device = ctx.enqueue_create_buffer[.float16](K * N)
@@ -849,18 +795,8 @@ def run_mma_fp32_fp16(
         c_device_ref,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
     @inline(.always)
     def run_func_naive(ctx: DeviceContext[]) raises {imm}:
@@ -923,12 +859,10 @@ def run_mma_fp32_fp16(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def run_mma_fp16_fp16(
@@ -943,12 +877,12 @@ def run_mma_fp16_fp16(
 ) raises:
     print("== run_matmul fp16.fp16 tensor core kernel")
 
-    var a_host = unsafe_alloc[Float16](M * K)
-    var b_host = unsafe_alloc[Float16](K * N)
-    var c_host = unsafe_alloc[Float16](M * N)
-    var a_host_ref = unsafe_alloc[Float32](M * K)
-    var b_host_ref = unsafe_alloc[Float32](K * N)
-    var c_host_ref = unsafe_alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=Float16(0))
+    var b_host = List(length=K * N, fill=Float16(0))
+    var c_host = List(length=M * N, fill=Float16(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
@@ -959,10 +893,6 @@ def run_mma_fp16_fp16(
         var val = random_si64(rand_min, rand_max)
         b_host[i] = val.cast[.float16]()
         b_host_ref[i] = val.cast[.float32]()
-
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
 
     var a_device = ctx.enqueue_create_buffer[.float16](M * K)
     var b_device = ctx.enqueue_create_buffer[.float16](K * N)
@@ -1022,18 +952,8 @@ def run_mma_fp16_fp16(
         c_device_ref,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
     @inline(.always)
     def run_func_naive(ctx: DeviceContext[]) raises {imm}:
@@ -1097,12 +1017,10 @@ def run_mma_fp16_fp16(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def main() raises:

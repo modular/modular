@@ -25,6 +25,7 @@ import math
 from collections import OrderedDict
 
 import numpy as np
+import numpy.typing as npt
 from max.dtype import DType
 from max.graph import DeviceRef, Dim, TensorValue, ops
 from max.nn.legacy.graph_groups import (
@@ -144,17 +145,17 @@ class MuseGlimmerImagePreprocess(Module):
         self.window = vision.window_size_patches
         self.side = vision.pos_emb_height
         half = vision.head_dim // 2
-        self.inv_freq = 1.0 / vision.rope_theta ** (
+        # A subclass may round the table to float32, as its reference does.
+        self.inv_freq: npt.NDArray[np.floating] = 1.0 / vision.rope_theta ** (
             np.arange(0, half, 2) / half
         )
         self.dtype = dtype
 
-    def __call__(
+    def pixels_stage(
         self, image: TensorValue, size: TensorValue
-    ) -> OrderedDict[str, object]:
-        """Returns the tower's input tree for one image."""
+    ) -> tuple[TensorValue, Dim, Dim]:
+        """Returns the resized, normalized patches and their grid sides."""
         cpu = DeviceRef.CPU()
-        f64, i64 = DType.float64, DType.int64
         patch, merge = self.patch_size, self.merge_size
         size = size.reshape([2])
 
@@ -177,13 +178,11 @@ class MuseGlimmerImagePreprocess(Module):
         normalized = ops.gather(
             table, pixels.cast(DType.int32) * 3 + channel, axis=0
         )
-        blocks_h, blocks_w = height // (patch * merge), width // (patch * merge)
-        grid_h, grid_w = blocks_h * merge, blocks_w * merge
-        seq = grid_h * grid_w
         # Rows run over the patches in raster order, each flattened
         # (temporal, channel, py, px); a still image fills every temporal
         # slot.
         temporal = self.temporal_patch_size
+        _, _, grid_h, grid_w, seq = self._grid_dims(height, width)
         patches = normalized.reshape([grid_h, patch, grid_w, patch, 3]).permute(
             [0, 2, 4, 1, 3]
         )
@@ -194,11 +193,43 @@ class MuseGlimmerImagePreprocess(Module):
         pixel_values = patches.reshape(
             [seq, temporal * 3 * patch * patch]
         ).cast(self.dtype)
+        return pixel_values, height, width
 
+    def _grid_dims(
+        self, height: Dim, width: Dim
+    ) -> tuple[Dim, Dim, Dim, Dim, Dim]:
+        """Returns the merge-block counts, grid sides and patch-row count."""
+        patch, merge = self.patch_size, self.merge_size
+        blocks_h, blocks_w = height // (patch * merge), width // (patch * merge)
+        grid_h, grid_w = blocks_h * merge, blocks_w * merge
+        return blocks_h, blocks_w, grid_h, grid_w, grid_h * grid_w
+
+    def _grid_vectors(
+        self, height: Dim, width: Dim
+    ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+        """Returns the grid's shape tensors and raster coordinate vectors."""
+        cpu = DeviceRef.CPU()
+        i64 = DType.int64
+        _, _, grid_h, grid_w, _ = self._grid_dims(height, width)
         h = ops.shape_to_tensor([grid_h])[0]
         w = ops.shape_to_tensor([grid_w])[0]
         rows = ops.range(0, grid_h, 1, dtype=i64, device=cpu)
         cols = ops.range(0, grid_w, 1, dtype=i64, device=cpu)
+        return h, w, rows, cols
+
+    def taps_stage(
+        self,
+        height: Dim,
+        width: Dim,
+        h: TensorValue,
+        w: TensorValue,
+        rows: TensorValue,
+        cols: TensorValue,
+    ) -> tuple[TensorValue, TensorValue]:
+        """Returns the bilinear taps into the position table and weights."""
+        cpu = DeviceRef.CPU()
+        f64, i64 = DType.float64, DType.int64
+        _, _, grid_h, grid_w, seq = self._grid_dims(height, width)
 
         # Bilinear taps into the position table, zero outside it.
         side = self.side
@@ -234,6 +265,22 @@ class MuseGlimmerImagePreprocess(Module):
             .reshape([seq, 4])
             .cast(DType.float32)
         )
+        return interp_idx, interp_w
+
+    def window_stage(
+        self,
+        height: Dim,
+        width: Dim,
+        h: TensorValue,
+        w: TensorValue,
+        rows: TensorValue,
+        cols: TensorValue,
+    ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+        """Returns the window order, its inverse gathers and patch position."""
+        cpu = DeviceRef.CPU()
+        i64 = DType.int64
+        merge = self.merge_size
+        blocks_h, blocks_w, grid_h, grid_w, seq = self._grid_dims(height, width)
 
         # Windows of window x window patches, row-major over the image and
         # clipped at its edge, each in raster order. For each window-major
@@ -276,6 +323,14 @@ class MuseGlimmerImagePreprocess(Module):
             + inner.reshape([1, 1, 1, merge]),
             [blocks_h, blocks_w, merge, merge],
         ).reshape([seq])
+        return window_index, reverse_index, pixel_shuffle_index, row, col
+
+    def rotary_stage(
+        self, row: TensorValue, col: TensorValue, seq: Dim
+    ) -> tuple[TensorValue, TensorValue]:
+        """Returns the axial rotary cos and sin tables, window-major."""
+        cpu = DeviceRef.CPU()
+        f64 = DType.float64
 
         # Axial rotary angles at (col + 1, row + 1), in window-major order.
         positions = ops.stack([col + 1, row + 1], axis=1).cast(f64)
@@ -286,8 +341,22 @@ class MuseGlimmerImagePreprocess(Module):
         angles = ops.concat([angles, angles], axis=1)
         rot_cos = ops.cos(angles).cast(DType.float32)
         rot_sin = ops.sin(angles).cast(DType.float32)
+        return rot_cos, rot_sin
+
+    def segments_stage(
+        self,
+        height: Dim,
+        width: Dim,
+        h: TensorValue,
+        w: TensorValue,
+    ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+        """Returns the window lengths and both segment bounds."""
+        cpu = DeviceRef.CPU()
+        i64 = DType.int64
+        _, _, _, _, seq = self._grid_dims(height, width)
 
         # Window lengths, row-major.
+        win = self.window
         bands = ops.range(
             0,
             (h + win - 1) // win,
@@ -313,10 +382,36 @@ class MuseGlimmerImagePreprocess(Module):
             ]
         ).cast(DType.uint32)
         max_window_seqlen = ops.min(h, win) * ops.min(w, win)
+        cu_seqlens = ops.shape_to_tensor([0, seq]).cast(DType.uint32)
+        max_seqlen = ops.shape_to_tensor([seq]).reshape([]).cast(DType.uint32)
+        return cu_seqlens, cu_window_seqlens, max_seqlen, max_window_seqlen
+
+    def __call__(
+        self, image: TensorValue, size: TensorValue
+    ) -> OrderedDict[str, object]:
+        """Returns the tower's input tree for one image."""
+        pixels, height, width = self.pixels_stage(image, size)
+        h, w, rows, cols = self._grid_vectors(height, width)
+        interp_idx, interp_w = self.taps_stage(height, width, h, w, rows, cols)
+        (
+            window_index,
+            reverse_index,
+            pixel_shuffle_index,
+            row,
+            col,
+        ) = self.window_stage(height, width, h, w, rows, cols)
+        _, _, _, _, seq = self._grid_dims(height, width)
+        rot_cos, rot_sin = self.rotary_stage(row, col, seq)
+        (
+            cu_seqlens,
+            cu_window_seqlens,
+            max_seqlen,
+            max_window_seqlen,
+        ) = self.segments_stage(height, width, h, w)
 
         return OrderedDict(
             patches=VisionRows(
-                pixel_values=pixel_values,
+                pixel_values=pixels,
                 interp_idx=interp_idx,
                 interp_w=interp_w,
             ),
@@ -327,13 +422,11 @@ class MuseGlimmerImagePreprocess(Module):
             ),
             rotary=VisionRows(rot_cos=rot_cos, rot_sin=rot_sin),
             segments=VisionSegments(
-                cu_seqlens=ops.shape_to_tensor([0, seq]).cast(DType.uint32),
+                cu_seqlens=cu_seqlens,
                 cu_window_seqlens=cu_window_seqlens,
             ),
             segment_bound=VisionHostMax(
-                max_seqlen=ops.shape_to_tensor([seq])
-                .reshape([])
-                .cast(DType.uint32),
+                max_seqlen=max_seqlen,
                 max_window_seqlen=max_window_seqlen.reshape([]).cast(
                     DType.uint32
                 ),

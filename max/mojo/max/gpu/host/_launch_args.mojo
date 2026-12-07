@@ -47,6 +47,28 @@ struct DenseArgs[addrs_origin: Origin, length: Int]:
         )
         self.sizes = Array[UInt64, Self.length](fill=0)
 
+    # TODO: Should this be restricted to TrivialRegisterPassable?
+    @inline(.always)
+    def __init__[
+        *Ts: AnyType
+    ](*args: *Ts, out self: DenseArgs[args.origin, Ts.length]):
+        """Initializes the slots from a variadic pack of launch arguments.
+
+        Parameters:
+            Ts: The types of the launch arguments.
+
+        Args:
+            args: The launch arguments.
+        """
+        self = DenseArgs[args.origin, Ts.length]()
+
+        comptime for i in range(Ts.length):
+            self.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
+                NoneType
+            ]()
+
+            self.sizes.unsafe_get(i) = UInt64(size_of[Ts[i]]())
+
 
 trait DeviceFunctionWrapper:
     """Selects the function that `DeviceFunction` compiles for a user kernel.
@@ -186,7 +208,7 @@ def _fields_slot[
         var align = 1
         comptime for i in range(a_fields.length):
             comptime field = _declared_slot[a_fields[i], d_fields[i], target]()
-            comptime __guard case .Some(slot) = field else:
+            comptime guard case .some(slot) = field else:
                 return None
             size = align_up(size, slot.align) + slot.size
             align = max(align, slot.align)
@@ -317,7 +339,7 @@ def check_encodable_argument[
     # The kernel reads the slot as `declared_arg_type`, but the bytes
     # written are `actual_arg_type.device_type`. Field-wise encodability
     # compares field types, not layouts, so check the layouts agree.
-    comptime if case .Some(declared) = declared_slot:
+    comptime if case .some(declared) = declared_slot:
         comptime host_args_hint = (
             ". If the argument's host bytes are already valid on the"
             " device, pass it via `host_args=` to skip encoding"

@@ -126,4 +126,8 @@ struct M_driver_context {
   NS::SharedPtr<MTL::ComputePipelineState> patternFill;
 };
 
+// Stops the Metal capture `context` started, if any, so the process-wide
+// capture never outlives its owner. Defined in Capture.cpp.
+void stopCaptureOwnedBy(M_driver_context_t context);
+
 #endif // TARGET_LIB_METAL_CONTEXT_H

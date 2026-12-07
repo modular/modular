@@ -29,10 +29,6 @@ struct TwoS(DevicePassable, TrivialRegisterPassable):
     ):
         encoder.encode(self, target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "TwoS"
-
     var s0: S
     var s1: S
 
@@ -49,10 +45,6 @@ struct OneS(DevicePassable):
     ):
         encoder.encode(TwoS(self.s), target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "OneS"
-
     var s: S
 
     def __init__(out self, s: S):
@@ -60,8 +52,8 @@ struct OneS(DevicePassable):
 
 
 def vec_func(
-    in0: Pointer[S, ImmutAnyOrigin],
-    in1: Pointer[S, ImmutAnyOrigin],
+    in0: Pointer[S, ImmAnyOrigin],
+    in1: Pointer[S, ImmAnyOrigin],
     output: Pointer[S, MutAnyOrigin],
     s: TwoS,
     len_dev: Int32,

@@ -51,6 +51,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -66,19 +67,16 @@ from max.driver import (
 )
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
-from max.nn.legacy.comm.ep import EPBatchManager
+from max.nn._weight_utils import valued_parameters
 from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.deepseekV3_modulev3.batch_processor import (
-    DeepseekV3ModuleV3BatchProcessor,
-)
-from max.pipelines.architectures.deepseekV3_modulev3.inputs import (
-    DeepseekV3Inputs,
-)
 from max.pipelines.architectures.mistral_large4_modulev3 import (
     model as ml4_model,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.arch import (
     mistral_large4_modulev3_arch,
+)
+from max.pipelines.architectures.mistral_large4_modulev3.batch_processor import (
+    MistralLarge4BatchProcessor,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.config import (
     MistralLarge4Config,
@@ -86,6 +84,9 @@ from max.pipelines.architectures.mistral_large4_modulev3.config import (
 )
 from max.pipelines.architectures.mistral_large4_modulev3.context import (
     MistralLarge4VisionContext,
+)
+from max.pipelines.architectures.mistral_large4_modulev3.inputs import (
+    MistralLarge4Inputs,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
     MistralLarge4,
@@ -116,7 +117,10 @@ from max.pipelines.lib.graph_specs import GraphRole, GraphSpec
 from max.pipelines.lib.interfaces import arch_has_vision_tower
 from max.pipelines.lib.interfaces.batch_processor import BatchProcessorRuntime
 from max.pipelines.lib.memory_plan import _vision_row, vision_cache_plan
-from max.pipelines.lib.registration_runtime import ModuleRuntime
+from max.pipelines.lib.registration_runtime import (
+    ExpertParallelInputs,
+    ModuleRuntime,
+)
 from max.pipelines.lib.vision_encoder_cache import (
     SupportsVisionEncoding,
     VisionEncoderCache,
@@ -576,10 +580,6 @@ def _seeded_model(
         ),
     )
     model.kv_params = kv_params
-    ep_config = getattr(config, "ep_config", None)
-    model._ep_batch_manager = (
-        EPBatchManager(ep_config) if ep_config is not None else None
-    )
     # graph_specs sets this through the distributed-runtime init; the
     # ABI-boundary test reads the input types directly.
     model._modulev3_extra_input_types = []
@@ -592,7 +592,7 @@ def _seeded_model(
         planned_max_length=256, planned_max_batch_total_tokens=None
     )
     model._lora_manager = None
-    model._batch_processor = DeepseekV3ModuleV3BatchProcessor(
+    model._batch_processor = MistralLarge4BatchProcessor(
         config,
         BatchProcessorRuntime(
             pipeline_config=model.pipeline_config,
@@ -608,16 +608,15 @@ def _seeded_model(
         default_device(config.mesh),
         default_dtype(DType.bfloat16),
     ):
-        text_module = MistralLarge4(
-            config, kv_params, cast(Any, model)._ep_batch_manager
-        )
+        text_module = MistralLarge4(config, kv_params, config.ep_config)
         vision_module = MistralLarge4Vision(VISION_CONFIG)
-    # The modules' own lazy weights stand in for the parsed checkpoint: the
-    # production names, no allocation, exactly what a ModuleV3 graph stages
-    # with when it is handed no weights of its own.
+    # The modules' own weights stand in for the parsed checkpoint: the
+    # production names, exactly what a ModuleV3 graph stages with when it is
+    # handed no weights of its own. Valued, because a module built to be
+    # compiled declares its parameters, and a declaration holds no data.
     model._checkpoint = {
-        **dict(cast(Any, text_module).parameters),
-        **dict(cast(Any, vision_module).parameters),
+        **valued_parameters(cast(Any, text_module).parameters),
+        **valued_parameters(cast(Any, vision_module).parameters),
     }
     return cast(MistralLarge4Model, model), config
 
@@ -809,19 +808,18 @@ def test_ml4_reserves_a_vision_encoder_cache() -> None:
     assert cache.enabled
 
 
-def test_the_shared_inputs_pack_the_text_only_buffers_unchanged() -> None:
-    """``DeepseekV3Inputs.buffers`` is the pre-vision layout without the pair.
+def test_the_inputs_pack_the_vision_pair_only_when_set() -> None:
+    """``MistralLarge4Inputs.buffers`` is the text-only layout without the pair.
 
     The vision fields default empty and only the pipeline's vision seam
-    sets them, so a text-only architecture packs exactly the buffers it
-    always did -- the shared file's blast radius stops at an unset field.
-    With the pair set, the ABI tail appends the device-0 element of each.
+    sets them, so a batch without them packs the text-only ABI. With the
+    pair set, the ABI tail appends the device-0 element of each.
     """
     tokens = Buffer.from_numpy(np.zeros(4, np.int64))
     return_n_logits = Buffer.from_numpy(np.array([1], np.int32))
     offsets = Buffer.from_numpy(np.array([0, 4], np.uint32))
     context_length = Buffer.from_numpy(np.array([128], np.int32))
-    inputs = DeepseekV3Inputs(
+    inputs = MistralLarge4Inputs(
         tokens=tokens,
         input_row_offsets=offsets,
         return_n_logits=return_n_logits,
@@ -948,6 +946,13 @@ def test_graph_specs_stages_the_tp_pair_on_a_two_device_mesh(
     set_virtual_device_count(2)
     try:
         model, config = _seeded_model(n_devices=2)
+        # The trace needs only the EP inputs, not the compiled init graph.
+        monkeypatch.setattr(
+            ExpertParallelInputs,
+            "initialize",
+            lambda self, session, ep, mesh: (ep, None, {}),
+        )
+        model._session = Mock()
         specs = model.graph_specs(config)
         assert set(specs) == {GraphRole.DECODER, GraphRole.VISION}
 

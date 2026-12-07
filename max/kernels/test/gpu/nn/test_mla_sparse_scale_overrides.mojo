@@ -37,8 +37,8 @@ comptime Collection = PagedKVCacheCollection[
     KVCacheStaticParams(num_heads=1, head_size=DEPTH, is_mla=True),
     PAGE,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
     scale_dtype_=DType.float32,
     quantization_granularity_=SCALE_BLOCK,
@@ -52,14 +52,15 @@ def run_case[
 ](
     ctx: DeviceContext,
     cache: cache_t,
-    q: TileTensor[address_space=.GENERIC, ...],
+    q: TileTensor[address_space=.generic, ...],
     indices: MutPointer[Int32, MutAnyOrigin],
-    lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     external_scales: MutPointer[Float32, MutAnyOrigin],
 ) raises:
     var output = ctx.enqueue_create_buffer[.bfloat16](TOKENS * HEADS * V_DEPTH)
     var out = TileTensor(output, row_major(TOKENS, Idx[HEADS], Idx[V_DEPTH]))
 
+    @__allow_legacy_any_origin_fields
     def launch(launch_ctx: DeviceContext) raises {imm}:
         mla_sparse_attention[
             num_heads=HEADS,

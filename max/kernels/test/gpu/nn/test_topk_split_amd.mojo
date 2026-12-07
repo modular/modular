@@ -140,7 +140,7 @@ def _run_old[
     in_dtype: DType
 ](
     ctx: DeviceContext,
-    scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     dst: MutPointer[Int32, MutAnyOrigin],
     N: Int,
     K: Int,
@@ -213,11 +213,11 @@ def _case[
     old_dev.enqueue_fill(Int32(-2))
     new_dev.enqueue_fill(Int32(-2))
 
-    var sp = rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+    var sp = rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
         scores_dev.unsafe_ptr()
     )
     var rb = RowBoundsPtr(
-        rebind[ImmPointer[Int32, ImmutAnyOrigin]](bounds_dev.unsafe_ptr())
+        rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
     )
     var old_p = rebind[MutPointer[Int32, MutAnyOrigin]](old_dev.unsafe_ptr())
     var new_p = rebind[MutPointer[Int32, MutAnyOrigin]](new_dev.unsafe_ptr())
@@ -242,6 +242,7 @@ def _case[
     if graph:
         replays = 2
 
+        @__allow_legacy_any_origin_fields
         def build(mut builder: DeviceGraphBuilder) raises {imm}:
             _histsel_split_topk(
                 builder.recording_context(),

@@ -272,8 +272,8 @@ def bench_fused_qkv_index_rms_norm_rope[
         main_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime main_layout = main_collection.blocks_tt_layout
@@ -292,8 +292,8 @@ def bench_fused_qkv_index_rms_norm_rope[
         index_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime index_layout = index_collection.blocks_tt_layout

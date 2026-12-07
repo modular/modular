@@ -63,7 +63,7 @@ grt.testcase @test_result {
 
 // CHECK-LABEL: --- Running 'errors_driver'
 mef.callable @errors() -> (si32, si32, si32) {
-  // expected-error @+1 {{something bad happened}}
+  // expected-error @+1 @times(2) {{something bad happened}}
   %a = "test.fail"() : () -> si32
   // expected-error @+1 {{something partially bad happened}}
   %b, %c = "test.partial_fail"() : () -> (si32, si32)

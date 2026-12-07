@@ -13,7 +13,7 @@ description: >-
      (NoneType is a struct), builtin/builtin_slice.mojo (Slice fields),
      collections/string/string_span.mojo (StaticString, StringSpan),
      memory/span.mojo (non-owning view), collections/optional.mojo
-     (__bool__ is presence, or_else(), .Some/.None cases),
+     (__bool__ is presence, or_else(), .some/.none cases),
      collections/array.mojo, utils/variant.mojo (isa), os/os.mojo
      (abort -> Never). Set and Variant are NOT in the prelude.
      Compiler verified: 2026-11-09, repo build at 8b35b569
@@ -150,13 +150,13 @@ cases:
 ```mojo
 var maybe: Optional[Int] = 5
 
-if case .Some(value) = maybe:
+if case .some(value) = maybe:
     print(value)  # 5
 
 match maybe:
-    case .Some(value):
+    case .some(value):
         print(value)  # 5
-    case .None:
+    case .none:
         print("maybe doesn't have a value")  # Or provide a default
 ```
 

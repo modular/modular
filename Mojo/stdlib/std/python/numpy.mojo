@@ -34,8 +34,8 @@ from std.utils.coord import Coord, CoordLike, DynamicCoord
 from .python import Python
 from .python_object import PythonObject
 
-comptime _PY_C_CONTIGUOUS = "C_CONTIGUOUS"
-comptime _PY_WRITEABLE = "WRITEABLE"
+comptime _py_c_contiguous = "C_CONTIGUOUS"
+comptime _py_writeable = "WRITEABLE"
 
 
 def _numpy_dtype_name[dtype: DType]() -> Optional[StaticString]:
@@ -144,10 +144,8 @@ def copy_to_numpy_array[
 
 
 def copy_to_numpy_tensor[
-    dtype: DType, origin: ImmOrigin, *shape_types: CoordLike
-](
-    data: Span[Scalar[dtype], origin], shape: Coord[*shape_types]
-) raises -> PythonObject:
+    dtype: DType, origin: ImmOrigin, *Ts: CoordLike
+](data: Span[Scalar[dtype], origin], shape: Coord[*Ts]) raises -> PythonObject:
     """Builds an N-D NumPy array from a Mojo `Span` of scalars and a shape.
 
     The span supplies the elements in C order (last axis varying fastest) and
@@ -173,7 +171,7 @@ def copy_to_numpy_tensor[
     Parameters:
         dtype: The element dtype of the span (inferred).
         origin: The origin of the span (inferred).
-        shape_types: The per-dimension types of `shape` (inferred).
+        Ts: The per-dimension types of `shape` (inferred).
 
     Args:
         data: The scalars to copy into a NumPy array, in C order.
@@ -312,11 +310,11 @@ def _check_borrowable[
             t" '{expected_dtype}' was requested"
         )
 
-    if not Bool(py=array.flags[_PY_C_CONTIGUOUS]):
+    if not Bool(py=array.flags[_py_c_contiguous]):
         raise Error(t"{name}: array must be C-contiguous")
 
     comptime if mut:
-        if not Bool(py=array.flags[_PY_WRITEABLE]):
+        if not Bool(py=array.flags[_py_writeable]):
             raise Error(
                 t"{name}: a mutable borrow requires a writable array (bind"
                 t" `array` as a `read` argument to borrow a read-only array)"

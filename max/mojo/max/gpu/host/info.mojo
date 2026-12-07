@@ -26,7 +26,7 @@ from std.sys.info import _TargetType, _accelerator_arch, _current_target
 from std._gpu.host.info import (
     AcceleratorArchitectureFamily,
     GPUInfo,
-    NoGPU,
+    no_gpu,
     TargetAccelerator,
     is_accelerator,
     is_cpu,
@@ -208,7 +208,7 @@ def get_gpu_target[
 # can't fold while types are parsed; inlining it would embed the whole
 # accelerator table in every type and symbol name that mentions the target.
 def _gpu_mlir_target[target_arch: StaticString]() -> _TargetType:
-    return TargetAccelerator.from_arch[target_arch, TARGETS].mlir_target
+    return TargetAccelerator.FromArch[target_arch, TARGETS].mlir_target
 
 
 def get_gpu_info[target_arch: StaticString = _accelerator_arch()]() -> GPUInfo:
@@ -223,7 +223,7 @@ def get_gpu_info[target_arch: StaticString = _accelerator_arch()]() -> GPUInfo:
     Returns:
         `GPUInfo` instance for the specified target architecture.
     """
-    comptime result = TargetAccelerator.from_arch[target_arch, TARGETS]
+    comptime result = TargetAccelerator.FromArch[target_arch, TARGETS]
 
     return materialize[result.gpu_info]()
 
@@ -271,28 +271,19 @@ def _target_accelerator_values[
 # ===----------------------------------------------------------------------=== #
 
 
-comptime _encodes_with_host_layout[C: TargetAcceleratorCollection]: Bool = (
-    C.encode_device_types_with_host_layout
-)
-
-# TODO(DRIV-154): Decide this per target rather than for the whole build.
-comptime _encode_device_types_with_host_layout: Bool = TARGETS.any[
-    _encodes_with_host_layout
-]()
-
-
 @inline(.always)
-def _device_type_encoder_target() -> _TargetType:
-    """Returns the target a `DeviceTypeEncoder` encodes for.
+def _encoder_target_for[target: CompilationTarget]() -> _TargetType:
+    """Returns the target a `DeviceTypeEncoder` encodes `target`'s arguments for.
 
     Encoded field offsets have to match the layout the device reads them with.
+
+    Parameters:
+        target: The target the arguments are encoded for.
 
     Returns:
         The target to compute device type layout with.
     """
-    comptime if _accelerator_arch() == "":
-        return _current_target()
-    elif _encode_device_types_with_host_layout:
+    comptime if target.stdlib_plugin.encode_device_types_with_host_layout:
         return _current_target()
     else:
-        return get_gpu_target()._mlir_value
+        return target._mlir_value

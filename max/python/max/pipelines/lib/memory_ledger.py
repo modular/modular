@@ -968,8 +968,11 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
     else:
         unmeasured = None
     if unmeasured is not None:
-        # What the weights left, less the fixed transient reserve.
-        cache_bytes = unmeasured_budget(devices, utilization)
+        # What the weights left, less the fixed transient reserve. The null
+        # slab is still allocated, but the real cache takes its place.
+        cache_bytes = unmeasured_budget(devices, utilization) + (
+            null_slab_bytes * len(devices)
+        )
         logger.warning(
             "memory ledger: %s, so the KV cache is sized with a fixed %s "
             "transient reserve per GPU",

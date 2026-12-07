@@ -51,12 +51,16 @@ from max.nn.legacy.transformer.distributed_transformer import (
     DistributedLogitsPostprocessMixin,
 )
 from max.nn.rope_scaling import Llama3RopeScalingParams
-from max.pipelines.architectures.gemma3.layers.attention import Gemma3Attention
-from max.pipelines.architectures.gemma3.layers.rms_norm import Gemma3RMSNorm
-from max.pipelines.architectures.gemma3.layers.scaled_word_embedding import (
+from max.pipelines.architectures.gemma_common.layers.attention import (
+    Gemma3Attention,
+)
+from max.pipelines.architectures.gemma_common.layers.rms_norm import (
+    Gemma3RMSNorm,
+)
+from max.pipelines.architectures.gemma_common.layers.scaled_word_embedding import (
     ScaledWordEmbedding,
 )
-from max.pipelines.architectures.gemma3.layers.transformer_block import (
+from max.pipelines.architectures.gemma_common.layers.transformer_block import (
     Gemma3TransformerBlock,
 )
 from max.pipelines.lib.interfaces.batch_processor import (

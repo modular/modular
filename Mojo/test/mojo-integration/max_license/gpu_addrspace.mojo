@@ -20,5 +20,5 @@ from std.ffi import external_call
 @export
 def local_stack_allocation() abi("Mojo"):
     # CHECK: .local .align 4 .b8 __local_depot0[128]
-    var ptr = stack_allocation[32, Float32, address_space=.LOCAL]()
+    var ptr = stack_allocation[32, Float32, address_space=.local]()
     external_call["keep", NoneType](ptr)

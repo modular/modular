@@ -42,18 +42,18 @@ from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 # The pairing resolves its target and drafter by name through the
 # registry, which this import populates.
 from max.pipelines import PIPELINE_REGISTRY  # noqa: F401
-from max.pipelines.architectures.dflash_mimo_v2_modulev3 import DFlashMiMoV2
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.drafter import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash import DFlashMiMoV2
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.drafter import (
     DFlashMiMoV2DraftConfig,
 )
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.model_config import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.model_config import (
     DFlashMiMoV2Config,
 )
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.weight_adapters import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.weight_adapters import (
     MASK_EMBEDDING,
     drafter_tensor_shapes,
 )
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.weight_adapters import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.weight_adapters import (
     convert_safetensor_state_dict as draft_convert,
 )
 from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import (

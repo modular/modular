@@ -1410,11 +1410,11 @@ def test_list_can_infer_iterable_element_type() raises:
     assert_equal(
         l,
         [
-            Codepoint.ord("M"),
-            Codepoint.ord("o"),
-            Codepoint.ord("j"),
-            Codepoint.ord("o"),
-            Codepoint.ord("🔥"),
+            Codepoint("M"),
+            Codepoint("o"),
+            Codepoint("j"),
+            Codepoint("o"),
+            Codepoint("🔥"),
         ],
     )
 
@@ -1530,7 +1530,7 @@ def test_list_non_movable() raises:
 
 def test_list_niche() raises:
     comptime ListType = List[String]
-    assert_equal(ListType.niche_count(), Int.MAX)
+    assert_equal(ListType.niche_count(), Int.max)
     assert_equal(size_of[Optional[ListType]](), size_of[ListType]())
     check_niches[ListType]()
 

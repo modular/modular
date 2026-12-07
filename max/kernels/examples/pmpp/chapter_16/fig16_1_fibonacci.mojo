@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory.alloc import unsafe_alloc
 
 # Figure 16.1: Top-down and bottom-up Mojo implementations of Fibonacci series
 
@@ -32,7 +31,7 @@ def fibonacci_bottomup(n: Int) -> Int:
         return n
 
     # Allocate table
-    var table = unsafe_alloc[Int](n + 1)
+    var table = List(length=n + 1, fill=0)
 
     # Initialize table
     table[0] = 0
@@ -43,7 +42,6 @@ def fibonacci_bottomup(n: Int) -> Int:
         table[i] = table[i - 1] + table[i - 2]
 
     var result = table[n]
-    table.unsafe_free()
     return result
 
 
@@ -84,12 +82,9 @@ def fibonacci_topdown(n: Int) -> Int:
         The nth Fibonacci number.
     """
     # Allocate hash_table (memoization array), initialize to -1
-    var hash_table = unsafe_alloc[Int](n + 1)
-    for i in range(n + 1):
-        hash_table[i] = -1
+    var hash_table = List(length=n + 1, fill=-1)
 
-    var result = fibonacci_topdown_helper(n, hash_table)
-    hash_table.unsafe_free()
+    var result = fibonacci_topdown_helper(n, hash_table.unsafe_ptr())
     return result
 
 
@@ -101,27 +96,9 @@ def test_fibonacci() raises:
     print("Testing Fibonacci implementations...")
 
     # Test cases
-    var test_values = unsafe_alloc[Int](9)
-    test_values[0] = 0
-    test_values[1] = 1
-    test_values[2] = 2
-    test_values[3] = 3
-    test_values[4] = 4
-    test_values[5] = 5
-    test_values[6] = 10
-    test_values[7] = 15
-    test_values[8] = 20
+    var test_values: List[Int] = [0, 1, 2, 3, 4, 5, 10, 15, 20]
 
-    var expected = unsafe_alloc[Int](9)
-    expected[0] = 0
-    expected[1] = 1
-    expected[2] = 1
-    expected[3] = 2
-    expected[4] = 3
-    expected[5] = 5
-    expected[6] = 55
-    expected[7] = 610
-    expected[8] = 6765
+    var expected: List[Int] = [0, 1, 1, 2, 3, 5, 55, 610, 6765]
 
     for i in range(9):
         var n = test_values[i]
@@ -144,9 +121,6 @@ def test_fibonacci() raises:
         print(t"fib({n}) = {result_topdown} (top-down: ✓, bottom-up: ✓)")
 
     print("\nAll tests passed! ✓")
-
-    test_values.unsafe_free()
-    expected.unsafe_free()
 
 
 def main() raises:

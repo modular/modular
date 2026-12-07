@@ -72,19 +72,25 @@ def _boundary_type(crossing: Type[Any]) -> TensorType:
 
 
 def raise_stage_traced(boundary_types: Tree[Type[Any]]) -> NoReturn:
-    """Ends a stage that only traces, with what it hands the next stage.
+    """Ends a trace-only stage's build with the types it hands the next stage.
 
     :func:`stage_outputs` calls this for a model that builds through
-    :func:`stage_graph`. A model whose graph is traced for it calls it on a
-    stage that only traces, with the types of what its decoder returned.
+    :func:`stage_graph`. A model whose graph is traced from its input types
+    calls it after tracing a stage whose
+    :attr:`~max.pipelines.lib.pipeline_parallel.PipelineStage.trace_only` is
+    set, with the types of what its decoder returned.
 
     Args:
-        boundary_types: The types of what the stage's decoder returned.
+        boundary_types: The types of what the stage's decoder returned, in
+            the tree it returned them.
 
     Raises:
-        StageTraced: Always, carrying ``boundary_types``.
-        ValueError: If something crossing the cut is not a tensor, or has an
-            algebraic dim.
+        StageTraced: When every leaf of ``boundary_types`` is valid, carrying
+            ``boundary_types`` as
+            :attr:`StageTraced.boundary_types`.
+        ValueError: If a leaf of ``boundary_types`` is not a
+            :class:`~max.graph.TensorType`, or has a dimension that is
+            neither static nor symbolic.
     """
     raise StageTraced(tree.map(_boundary_type, boundary_types))
 
@@ -114,7 +120,14 @@ def stage_input_types(
 
     Args:
         stage: The stage to build, or ``None`` for the whole model.
-        input_types: The model's input types, the same on every stage.
+        input_types: The model's input types or type trees, the same on
+            every stage.
+
+    Returns:
+        ``input_types`` as a tuple when ``stage`` is ``None`` or the first
+        stage. On a later stage, the same tuple with the stage's
+        :attr:`~max.pipelines.lib.pipeline_parallel.PipelineStage.boundary_types`
+        tree appended as one last element.
 
     Raises:
         ValueError: If a stage after the first has no boundary types.
@@ -144,20 +157,25 @@ def stage_graph(
 ) -> Iterator[tuple[Graph, Sequence[Value[Any]], Any]]:
     """Builds a model's graph, or one pipeline stage's part of it.
 
-    Yields the graph, the values of ``input_types`` and the boundary inputs.
     A stage after the first takes what the previous stage's decoder returned
     as its last graph inputs, typed by its
-    :attr:`~max.pipelines.lib.pipeline_stage.PipelineStage.boundary_types`.
-    The boundary inputs are those values in the tree the decoder returned
-    them, or ``None`` on the first stage. The model calls its decoder with the
-    boundary inputs and outputs what :func:`stage_outputs` returns. Without a
-    stage this is the plain graph.
+    :attr:`~max.pipelines.lib.pipeline_parallel.PipelineStage.boundary_types`.
+    The model calls its decoder with the boundary inputs and outputs what
+    :func:`stage_outputs` returns. Without a stage, the graph takes
+    ``input_types`` alone.
 
     Args:
         stage: The stage to build, or ``None`` for the whole model.
         name: The graph's name.
         input_types: The model's graph input types, the same on every stage.
         graph_kwargs: Passed to :class:`~max.graph.Graph`.
+
+    Yields:
+        A tuple of the open :class:`~max.graph.Graph`, the graph input
+        values for ``input_types`` in order, and the boundary inputs. The
+        boundary inputs are the remaining graph input values in the tree
+        the previous stage's decoder returned them, or ``None`` when
+        ``stage`` is ``None`` or the first stage.
 
     Raises:
         ValueError: If a stage after the first has no boundary types.
@@ -179,18 +197,24 @@ def stage_graph(
 def stage_outputs(stage: PipelineStage | None, outputs: Any) -> Any:
     """Returns what a stage graph outputs, from what its decoder returned.
 
-    On the last stage, and without a stage, that is ``outputs``. A stage
-    before the last outputs the leaves of what its decoder returned, as its
-    ``hidden_states.stage_boundary``.
-
     Args:
         stage: The stage being built, or ``None`` for the whole model.
         outputs: What the decoder returned.
 
+    Returns:
+        ``outputs`` unchanged on the last stage or when ``stage`` is
+        ``None``. On an earlier stage, a
+        :class:`~max.nn.legacy.graph_groups.DecoderOutputs` whose
+        ``hidden_states.stage_boundary`` is a tuple of the leaves of
+        ``outputs``.
+
     Raises:
-        StageTraced: On a stage that only traces, carrying the types of
-            ``outputs``.
-        ValueError: If a tensor crossing the cut has an algebraic dim.
+        StageTraced: On a stage before the last whose
+            :attr:`~max.pipelines.lib.pipeline_parallel.PipelineStage.trace_only`
+            is set, carrying the types of ``outputs``.
+        ValueError: On such a trace-only stage, if a leaf of ``outputs`` is
+            not a tensor, or has a dimension that is neither static nor
+            symbolic.
     """
     if stage is None or stage.is_last:
         return outputs

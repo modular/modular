@@ -37,7 +37,6 @@ class MO_CompositeOp<string mnemonic, list<Trait> traits = []>
 def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
   AllDTypesMatch<["input", "result"]>,
   AllShapeAttrsMatch<["input", "result"]>,
-  MO_ParamDeclaration,
   MO_SingleDevice,
   Pure,
 ]> {
@@ -73,15 +72,58 @@ def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
     MO_Tensor:$weight,
     MO_F32ScalarAttr:$epsilon,
     MO_F32ScalarAttr:$weight_offset,
-    BoolAttr:$multiply_before_cast,
-    MO_ParamDecls:$outputParamDecls
+    BoolAttr:$multiply_before_cast
   );
   let results = (outs MO_Tensor:$result);
   let hasVerifier = 1;
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `(` operands `)`
     `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// ReduceLayerNormOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_ReduceLayerNormOp : MO_CompositeOp<"reduce.layer_norm", [
+  AllDTypesMatch<["input", "result"]>,
+  AllShapeAttrsMatch<["input", "result"]>,
+  MO_SingleDeviceWithHostOperands<["epsilon"]>,
+  Pure,
+]> {
+  let summary = "Layer normalization operation";
+  let description = [{
+    Normalizes over the last dimension of `input`; `gamma` and `beta` have
+    shape [channels], the size of that dimension:
+
+      result = (input - mean(input)) / sqrt(var(input) + epsilon) * gamma + beta
+
+    A composite: MO patterns fuse it with its neighbors (RoPE). A target that
+    registers a kernel for it runs that kernel; elsewhere
+    `mo-tmp-decompose-composites` replaces it with the ops it is made of.
+
+    Example:
+
+    ```mlir
+      %res = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+        (!mo.tensor<[2, 3], f32>, !mo.tensor<[3], f32>, !mo.tensor<[3], f32>,
+         !mo.tensor<[], f32>) -> !mo.tensor<[2, 3], f32>
+    ```
+  }];
+
+  let arguments = (ins
+    MO_Tensor:$input,
+    MO_Tensor:$gamma,
+    MO_Tensor:$beta,
+    MO_Tensor:$epsilon
+  );
+  let results = (outs MO_Tensor:$result);
+  let hasVerifier = 1;
+  let assemblyFormat = [{
+    `(` operands `)` attr-dict `:`
     functional-type(operands, results)
   }];
 }
@@ -93,7 +135,6 @@ def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
 def MOComposite_ReduceSoftmaxOp : MO_CompositeOp<"reduce.softmax", [
   AllDTypesMatch<["input", "result"]>,
   AllShapeAttrsMatch<["input", "result"]>,
-  MO_ParamDeclaration,
   MO_SingleDevice,
   Pure,
 ]> {
@@ -118,56 +159,6 @@ def MOComposite_ReduceSoftmaxOp : MO_CompositeOp<"reduce.softmax", [
   let assemblyFormat = [{
     `(` $input `)` `[` `axis` `=` $axis `]` attr-dict `:`
     functional-type($input, results)
-  }];
-}
-
-//===----------------------------------------------------------------------===//
-// ReduceRMSNormRoPEOp
-//===----------------------------------------------------------------------===//
-
-def MOComposite_ReduceRMSNormRoPEOp : MO_CompositeOp<"rms_norm_rope", [
-  Pure,
-  MO_SingleDevice,
-  MO_ParamDeclaration,
-]> {
-  let hasVerifier = 1;
-  let summary = "Fused RMS normalization with Rotary Position Embedding";
-  let description = [{
-      normed = rms_norm(input, weight, epsilon, weight_offset)
-      x1, x2 = split(normed, axis=-1)
-      rotated = concat(-x2, x1, axis=-1)
-      result = normed * cos_vals + rotated * sin_vals
-
-    Example:
-
-    ```mlir
-      %result = mo.composite.rms_norm_rope(%input, %weight, %cos_vals,
-                                           %sin_vals)
-        {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>,
-         weight_offset = #M.dense_array<0.0> : tensor<f32>,
-         multiply_before_cast = false} :
-        (!mo.tensor<[2, 3, 128], bf16, gpu:0>, !mo.tensor<[128], bf16, gpu:0>,
-         !mo.tensor<[2, 3, 128], f32, gpu:0>, !mo.tensor<[2, 3, 128], f32, gpu:0>)
-        -> !mo.tensor<[2, 3, 128], bf16, gpu:0>
-    ```
-  }];
-
-  let arguments = (ins
-    MO_Tensor:$input,
-    MO_Tensor:$weight,
-    MO_Tensor:$cosVals,
-    MO_Tensor:$sinVals,
-    MO_F32ScalarAttr:$epsilon,
-    MO_F32ScalarAttr:$weight_offset,
-    BoolAttr:$multiply_before_cast,
-    MO_ParamDecls:$outputParamDecls
-  );
-  let results = (outs MO_Tensor:$result);
-  let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
-    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
-    `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
-    functional-type(operands, results)
   }];
 }
 
@@ -226,7 +217,6 @@ def MOComposite_RopeRaggedOp : MO_CompositeOp<"rope.ragged", [
 def MOComposite_LayerNormRopeRaggedOp : MO_CompositeOp<"layer_norm_rope_ragged", [
   Pure,
   MO_SingleDeviceWithHostOperands<["epsilon"]>,
-  MO_ParamDeclaration,
 ]> {
   let summary = "Fused LayerNorm with partial ragged Rotary Position Embedding";
   let description = [{
@@ -260,12 +250,11 @@ def MOComposite_LayerNormRopeRaggedOp : MO_CompositeOp<"layer_norm_rope_ragged",
     MO_Tensor:$inputRowOffsets,
     MO_Tensor:$startPos,
     MO_Tensor:$freqsCis,
-    BoolAttr:$interleaved,
-    MO_ParamDecls:$outputParamDecls
+    BoolAttr:$interleaved
   );
   let results = (outs MO_Tensor:$result);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `(` operands `)`
     `{` `interleaved` `=` $interleaved `}` attr-dict `:`
     functional-type(operands, results)
   }];
@@ -278,7 +267,6 @@ def MOComposite_LayerNormRopeRaggedOp : MO_CompositeOp<"layer_norm_rope_ragged",
 def MOComposite_RMSNormResidualAddOp : MO_CompositeOp<"rms_norm_residual_add", [
   Pure,
   MO_SingleDevice,
-  MO_ParamDeclaration,
 ]> {
   let summary = "Fused single-norm residual add + RMS norm operation";
   let description = [{
@@ -306,12 +294,11 @@ def MOComposite_RMSNormResidualAddOp : MO_CompositeOp<"rms_norm_residual_add", [
     MO_Tensor:$gamma,
     MO_F32ScalarAttr:$epsilon,
     MO_F32ScalarAttr:$weight_offset,
-    BoolAttr:$multiply_before_cast,
-    MO_ParamDecls:$outputParamDecls
+    BoolAttr:$multiply_before_cast
   );
   let results = (outs MO_Tensor:$output, MO_Tensor:$intermediate);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `(` operands `)`
     `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
     functional-type(operands, results)
@@ -461,6 +448,104 @@ def MOComposite_AllReduceAddRMSNormQuantFP8Op : MO_DistributedOp<"composite.dist
 }
 
 //===----------------------------------------------------------------------===//
+// AllReduceRMSNormFusedScaledResidualAddOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm_fused_scaled_residual_add", [
+  MO_MultiDevice,
+  MO_CompositeOpTrait
+]> {
+  string cppNamespace = MODialect.cppNamespace # "::Composite";
+  let summary = "Fused AllreduceSum + scaled sandwich norm across N devices.";
+  let description = [{
+    Sum-reduces same-shaped per-device inputs, then on every device:
+
+      intermediate = (rms_norm(summed, gamma1) + residual) * scale
+      output       = rms_norm(intermediate, gamma2)
+
+    `scale` holds one element, broadcast over `intermediate`. Returns `output`
+    and, as `outResidual`, `intermediate`.
+
+    The first norm takes `epsilon1` and the second `epsilon2`.
+    Both take `weight_offset` and `multiply_before_cast`.
+    All four are as `mo.composite.reduce.rms_norm` defines them.
+  }];
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    Variadic<MO_Tensor>:$residual,
+    Variadic<MO_Tensor>:$gamma1,
+    Variadic<MO_Tensor>:$gamma2,
+    Variadic<MO_Tensor>:$scale,
+    F32Attr:$epsilon1,
+    F32Attr:$epsilon2,
+    F32Attr:$weight_offset,
+    BoolAttr:$multiply_before_cast,
+    MO_Chain:$inChain
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$output,
+    Variadic<MO_Tensor>:$outResidual,
+    MO_Chain:$outChain
+  );
+  let assemblyFormat = [{
+    `(` operands `)`
+    `{` `epsilon1` `=` $epsilon1 `,` `epsilon2` `=` $epsilon2 `,`
+    `weight_offset` `=` $weight_offset `,`
+    `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// AllReduceRMSNormFusedResidualAddOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm_fused_residual_add", [
+  MO_MultiDevice,
+  MO_CompositeOpTrait
+]> {
+  string cppNamespace = MODialect.cppNamespace # "::Composite";
+  let summary = "Fused AllreduceSum + sandwich norm across N devices.";
+  let description = [{
+    Sum-reduces same-shaped per-device inputs, then on every device:
+
+      intermediate = rms_norm(summed, gamma1) + residual
+      output       = rms_norm(intermediate, gamma2)
+
+    Returns `output` and, as `outResidual`, `intermediate`.
+
+    The first norm takes `epsilon1` and the second `epsilon2`.
+    Both take `weight_offset` and `multiply_before_cast`.
+    All four are as `mo.composite.reduce.rms_norm` defines them.
+  }];
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    Variadic<MO_Tensor>:$residual,
+    Variadic<MO_Tensor>:$gamma1,
+    Variadic<MO_Tensor>:$gamma2,
+    F32Attr:$epsilon1,
+    F32Attr:$epsilon2,
+    F32Attr:$weight_offset,
+    BoolAttr:$multiply_before_cast,
+    MO_Chain:$inChain
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$output,
+    Variadic<MO_Tensor>:$outResidual,
+    MO_Chain:$outChain
+  );
+  let assemblyFormat = [{
+    `(` operands `)`
+    `{` `epsilon1` `=` $epsilon1 `,` `epsilon2` `=` $epsilon2 `,`
+    `weight_offset` `=` $weight_offset `,`
+    `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // BundledAllReduceAddRMSNormQuantFP8Op
 //===----------------------------------------------------------------------===//
 
@@ -556,7 +641,9 @@ def MOComposite_RMSNormFusedQuantizeDynamicScaledFP8Op
                  {multiply_before_cast = true}
       output, scale = quantize_dynamic_scaled_float8(normed, scale_ub)
 
-    `scale` is per-token. GPU only.
+    `scale` is per-token. GPU only. A target that registers a kernel for it
+    runs that kernel; elsewhere `mo-tmp-decompose-composites` replaces it
+    with the ops it is made of.
   }];
 
   let arguments = (ins

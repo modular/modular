@@ -61,7 +61,6 @@ PINS = {
     "flashinfer-python": "flashinfer-python@multiple",
     "flask": "flask@3.0.3",
     "flask-compress": "flask-compress@1.24",
-    "gguf": "gguf@0.17.1",
     "google-auth": "google-auth@2.48.0",
     "google-cloud-bigquery": "google-cloud-bigquery@3.40.1",
     "google-cloud-core": "google-cloud-core@2.4.1",
@@ -150,6 +149,7 @@ PINS = {
     "slack-sdk": "slack-sdk@3.40.1",
     "sphinx": "sphinx@8.1.3",
     "sqlalchemy": "sqlalchemy@2.0.44",
+    "sqlglot": "sqlglot@30.34.0",
     "sse-starlette": "sse-starlette@multiple",
     "starlette": "starlette@1.3.1",
     "sybil": "sybil@10.0.1",
@@ -5991,9 +5991,58 @@ def targets():
 
     _gguf_0_17_1_deps = [
         ":numpy@multiple",
-        ":pyyaml@6.0.3",
         ":tqdm@multiple",
-    ]
+    ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.10_x86_64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.11_x86_64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.12_x86_64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.13_x86_64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.14_x86_64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.15_x86_64-unknown-linux-gnu": [
+            ":pyyaml@6.0.3",
+        ],
+        ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded": [
+            ":pyyaml@6.0.3",
+        ],
+        "//conditions:default": [],
+    })
 
     native.alias(
         name = "_wheel_gguf@0.17.1",
@@ -16895,6 +16944,17 @@ def targets():
         deps = _sqlalchemy_2_0_44_deps,
         wheel = ":_wheel_sqlalchemy@2.0.44",
         testonly = "sqlalchemy" in _TESTONLY_DEPS,
+    )
+
+    native.alias(
+        name = "_wheel_sqlglot@30.34.0",
+        actual = "@pycross_lock_file_wheel_sqlglot_30.34.0_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "sqlglot@30.34.0",
+        wheel = ":_wheel_sqlglot@30.34.0",
+        testonly = "sqlglot" in _TESTONLY_DEPS,
     )
 
     _sqlitedict_2_1_0_build_deps = [
@@ -38066,6 +38126,16 @@ def repositories():
         ],
         sha256 = "19de7ca1246fbef9f9d1bff8f1ab25641569df226364a0e40457dc5457c54b05",
         downloaded_file_path = "sqlalchemy-2.0.44-py3-none-any.whl",
+    )
+
+    maybe(
+        http_file,
+        name = "pycross_lock_file_wheel_sqlglot_30.34.0_py3_none_any",
+        urls = [
+            "https://files.pythonhosted.org/packages/c1/6b/c3750c331888e1ad3a84f59280e41660239a5b9a8268679dcbe9dda2b813/sqlglot-30.34.0-py3-none-any.whl",
+        ],
+        sha256 = "5ce4763ac98c6b24422a3c062b6e63f30ec4e6be9a81333c8dfa74adc9fb07bf",
+        downloaded_file_path = "sqlglot-30.34.0-py3-none-any.whl",
     )
 
     maybe(

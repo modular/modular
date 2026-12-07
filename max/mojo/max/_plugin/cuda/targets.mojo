@@ -20,14 +20,14 @@ from std._gpu.host.info import (
     TargetAccelerator,
     TargetAcceleratorCollection,
     TargetAcceleratorType,
-    _K,
-    _KB,
+    _k,
+    _kb,
 )
 from std._plugin.cuda import CUDAPlugin
 
 from . import CudaMaxPlugin
 
-comptime CUDA_PLUGINS = TypeList.of[CUDAPlugin, CudaMaxPlugin]().values
+comptime CUDA_PLUGINS = TypeList.Of[CUDAPlugin, CudaMaxPlugin]().values
 """The `opaque_plugin` payload of every NVIDIA target."""
 
 
@@ -37,7 +37,7 @@ struct CudaTargets(TargetAcceleratorCollection):
     comptime vendor_name: String = "NVIDIA"
 
     # fmt: off
-    comptime RAW_TARGETS = TypeList.of[
+    comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
         # FIXME: GTX1060 and GTX1080Ti share `sm_61` but have different
         # `sm_count`; target resolution should differentiate them at compile time.
@@ -109,27 +109,27 @@ struct CudaTargets(TargetAcceleratorCollection):
 comptime NvidiaMaxwellFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=96 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=96 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Maxwell architecture family (sm_50-sm_53)."""
 
 comptime NvidiaPascalFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=64 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=64 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Pascal architecture family (sm_60-sm_62)."""
 
 comptime NvidiaTuringFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=64 * _KB,
-    max_registers_per_block=32 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=64 * _kb,
+    max_registers_per_block=32 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Turing architecture family (sm_75)."""
 
@@ -141,63 +141,63 @@ comptime NvidiaTuringFamily = AcceleratorArchitectureFamily(
 comptime NvidiaAmpereDatacenterFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=164 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=164 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Ampere datacenter architecture family (sm_80)."""
 
 comptime NvidiaAmpereWorkstationFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=48 * 32,
-    shared_memory_per_multiprocessor=100 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=100 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Ampere workstation architecture family (sm_86)."""
 
 comptime NvidiaAmpereEmbeddedFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=48 * 32,
-    shared_memory_per_multiprocessor=164 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=164 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Ampere embedded architecture family (sm_87)."""
 
 comptime NvidiaAdaFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=48 * 32,
-    shared_memory_per_multiprocessor=100 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=100 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Ada Lovelace architecture family (sm_89)."""
 
 comptime NvidiaHopperFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=228 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=228 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Hopper architecture family (sm_90)."""
 
 comptime NvidiaBlackwellFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=228 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=228 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Blackwell datacenter architecture family (sm_100)."""
 
 comptime NvidiaBlackwellConsumerFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=48 * 32,
-    shared_memory_per_multiprocessor=100 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=100 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """NVIDIA Blackwell consumer architecture family (sm_120)."""
 
@@ -819,7 +819,7 @@ comptime _gtx1080ti_target = CompilationTarget[
         CUDA_PLUGINS,
         `,`,
         `arch = "sm_61", `,
-        `features = "+ptx50,+sm_61", `,
+        `features = "+ptx63,+sm_61", `,
         `simd_bit_width = 128`,
         `> : !kgen.target`,
     ]
@@ -855,7 +855,7 @@ comptime _gtx1060_target = CompilationTarget[
         CUDA_PLUGINS,
         `,`,
         `arch = "sm_61", `,
-        `features = "+ptx50,+sm_61", `,
+        `features = "+ptx63,+sm_61", `,
         `tune_cpu = "sm_61", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-i64:64-i128:128-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
@@ -896,7 +896,7 @@ comptime _gtx970_target = CompilationTarget[
         CUDA_PLUGINS,
         `,`,
         `arch = "sm_52", `,
-        `features = "+ptx50,+sm_52", `,
+        `features = "+ptx63,+sm_52", `,
         `simd_bit_width = 128`,
         `> : !kgen.target`,
     ]
@@ -932,7 +932,7 @@ comptime _teslap100_target = CompilationTarget[
         CUDA_PLUGINS,
         `,`,
         `arch = "sm_60", `,
-        `features = "+ptx50,+sm_60", `,
+        `features = "+ptx63,+sm_60", `,
         `tune_cpu = "sm_60", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,

@@ -29,8 +29,6 @@ from max.gpu.sync import (
     cp_async_bulk_commit_group,
     cp_async_bulk_wait_group,
 )
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal
 
 from layout.tma_async import SharedMemBarrier
@@ -46,12 +44,12 @@ def kernel_bulk_g2s[
 ](src: ImmPointer[Float32, src_origin], dst: MutPointer[Float32, dst_origin],):
     comptime BYTES = NUM_ELEMS * size_of[Float32]()
 
-    var smem = unsafe_stack_allocation[
-        NUM_ELEMS, Float32, address_space=.SHARED
-    ]()
-    var mbar = unsafe_stack_allocation[
-        1, SharedMemBarrier, address_space=.SHARED
-    ]()
+    @__address_space(.shared)
+    var smem_storage = Array[Float32, NUM_ELEMS](uninitialized=True)
+    var smem = smem_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var mbar_storage = Array[SharedMemBarrier, 1](uninitialized=True)
+    var mbar = mbar_storage.unsafe_ptr()
 
     var tid = thread_idx.x
 
@@ -72,12 +70,10 @@ def kernel_bulk_g2s[
 
 
 def test_bulk_g2s[NUM_ELEMS: Int](ctx: DeviceContext) raises:
-    var in_host = unsafe_alloc[Float32](NUM_ELEMS)
-    var out_host = unsafe_alloc[Float32](NUM_ELEMS)
-
-    for i in range(NUM_ELEMS):
-        in_host[i] = Float32(i + 1)
-        out_host[i] = 0
+    var in_host = List(
+        length=NUM_ELEMS, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
+    )
+    var out_host = List(length=NUM_ELEMS, fill=Float32(0))
 
     var in_dev = ctx.enqueue_create_buffer[.float32](NUM_ELEMS)
     var out_dev = ctx.enqueue_create_buffer[.float32](NUM_ELEMS)
@@ -102,8 +98,8 @@ def test_bulk_g2s[NUM_ELEMS: Int](ctx: DeviceContext) raises:
     for i in range(NUM_ELEMS):
         assert_equal(out_host[i], Float32(i + 1))
 
-    in_host.unsafe_free()
-    out_host.unsafe_free()
+    # Keep `in_host` alive until its async copy completes.
+    _ = in_host^
 
 
 # ---------------------------------------------------------------------------
@@ -116,9 +112,9 @@ def kernel_bulk_s2g[
 ](dst: MutPointer[Float32, dst_origin],):
     comptime BYTES = NUM_ELEMS * size_of[Float32]()
 
-    var smem = unsafe_stack_allocation[
-        NUM_ELEMS, Float32, address_space=.SHARED
-    ]()
+    @__address_space(.shared)
+    var smem_storage = Array[Float32, NUM_ELEMS](uninitialized=True)
+    var smem = smem_storage.unsafe_ptr()
 
     var tid = thread_idx.x
     smem[tid] = Float32(tid + 1)
@@ -132,9 +128,7 @@ def kernel_bulk_s2g[
 
 
 def test_bulk_s2g[NUM_ELEMS: Int](ctx: DeviceContext) raises:
-    var out_host = unsafe_alloc[Float32](NUM_ELEMS)
-    for i in range(NUM_ELEMS):
-        out_host[i] = 0
+    var out_host = List(length=NUM_ELEMS, fill=Float32(0))
 
     var out_dev = ctx.enqueue_create_buffer[.float32](NUM_ELEMS)
     ctx.enqueue_copy(out_dev, out_host)
@@ -151,8 +145,6 @@ def test_bulk_s2g[NUM_ELEMS: Int](ctx: DeviceContext) raises:
     for i in range(NUM_ELEMS):
         assert_equal(out_host[i], Float32(i + 1))
 
-    out_host.unsafe_free()
-
 
 # ---------------------------------------------------------------------------
 # Test: shared::cta -> global reduce-add  (bulk_group completion)
@@ -164,9 +156,9 @@ def kernel_bulk_reduce_s2g[
 ](dst: MutPointer[Float32, dst_origin],):
     comptime BYTES = NUM_ELEMS * size_of[Float32]()
 
-    var smem = unsafe_stack_allocation[
-        NUM_ELEMS, Float32, address_space=.SHARED
-    ]()
+    @__address_space(.shared)
+    var smem_storage = Array[Float32, NUM_ELEMS](uninitialized=True)
+    var smem = smem_storage.unsafe_ptr()
 
     var tid = thread_idx.x
     smem[tid] = Float32(tid + 1)
@@ -186,9 +178,7 @@ def test_bulk_reduce_s2g[NUM_ELEMS: Int](ctx: DeviceContext) raises:
     # reduce-add.
     comptime init = Float32(100.0)
 
-    var out_host = unsafe_alloc[Float32](NUM_ELEMS)
-    for i in range(NUM_ELEMS):
-        out_host[i] = init
+    var out_host = List(length=NUM_ELEMS, fill=init)
 
     var out_dev = ctx.enqueue_create_buffer[.float32](NUM_ELEMS)
     ctx.enqueue_copy(out_dev, out_host)
@@ -204,8 +194,6 @@ def test_bulk_reduce_s2g[NUM_ELEMS: Int](ctx: DeviceContext) raises:
 
     for i in range(NUM_ELEMS):
         assert_equal(out_host[i], init + Float32(i + 1))
-
-    out_host.unsafe_free()
 
 
 # ---------------------------------------------------------------------------

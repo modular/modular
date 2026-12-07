@@ -19,7 +19,7 @@ from std.collections import Deque
 from std.collections.deque import _DequeIter
 from std.collections.dict import _DictEntryIter, _DictKeyIter, _DictValueIter
 from std.collections.array import _ArrayIter
-from std.hash import Hasher
+from std.hash import Hasher, HasherBuilder
 
 from std.collections.span import Span, _SpanIter
 
@@ -85,7 +85,6 @@ def reversed[T: ReversibleRange](value: T) -> T.ReversedType:
 # Without this, a call with a mutable list counts as a write to the list and
 # invalidates its existing pointers and views. This is safe because creating
 # a reverse iterator does not change the list or its elements.
-@__unsafe_nested_origins_read_only
 def reversed[T: Copyable](ref value: List[T]) -> type_of(value.__reversed__()):
     """Returns an iterator over the list's elements in reverse order.
 
@@ -147,14 +146,14 @@ def reversed[
 def reversed[
     K: KeyElement & Copyable,
     V: Copyable,
-    H: Hasher & Defaultable & Deinitable,
-](ref value: Dict[K, V, H],) -> _DictKeyIter[K, V, H, origin_of(value), False]:
+    S: HasherBuilder,
+](ref value: Dict[K, V, S],) -> _DictKeyIter[K, V, S, origin_of(value), False]:
     """Returns an iterator over the dict's keys in reverse order.
 
     Parameters:
         K: The key type of the dict.
         V: The value type of the dict.
-        H: The hasher type of the dict.
+        S: The hasher state type of the dict.
 
     Args:
         value: The dict to iterate in reverse.
@@ -178,10 +177,10 @@ def reversed[
     //,
     K: KeyElement & Copyable,
     V: Copyable,
-    H: Hasher & Defaultable & Deinitable,
+    S: HasherBuilder,
     dict_origin: Origin[mut=dict_mutability],
-](ref value: _DictValueIter[K, V, H, dict_origin]) -> _DictValueIter[
-    K, V, H, dict_origin, False
+](ref value: _DictValueIter[K, V, S, dict_origin]) -> _DictValueIter[
+    K, V, S, dict_origin, False
 ]:
     """Returns an iterator over the dict values in reverse order.
 
@@ -192,7 +191,7 @@ def reversed[
             Inferred; it can't be set at the call site.
         K: The key type of the dict.
         V: The value type of the dict.
-        H: The hasher type of the dict.
+        S: The hasher state type of the dict.
         dict_origin: The origin of the dict values. Inferred.
 
     Args:
@@ -209,10 +208,10 @@ def reversed[
     //,
     K: KeyElement & Copyable,
     V: Copyable,
-    H: Hasher & Defaultable & Deinitable,
+    S: HasherBuilder,
     dict_origin: Origin[mut=dict_mutability],
-](ref value: _DictEntryIter[K, V, H, dict_origin]) -> _DictEntryIter[
-    K, V, H, dict_origin, False
+](ref value: _DictEntryIter[K, V, S, dict_origin]) -> _DictEntryIter[
+    K, V, S, dict_origin, False
 ]:
     """Returns an iterator over the dict entries in reverse order.
 
@@ -223,7 +222,7 @@ def reversed[
             Inferred; it can't be set at the call site.
         K: The key type of the dict.
         V: The value type of the dict.
-        H: The hasher type of the dict.
+        S: The hasher state type of the dict.
         dict_origin: The origin of the dict items. Inferred.
 
     Args:
@@ -233,7 +232,7 @@ def reversed[
         An iterator over the dict items in reverse order.
     """
     var src = value.src
-    return _DictEntryIter[K, V, H, dict_origin, False](
+    return _DictEntryIter[K, V, S, dict_origin, False](
         len(src[]._order) - 1, 0, src
     )
 

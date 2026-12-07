@@ -49,7 +49,7 @@ def test_drop_while_basic() raises:
     assert_equal(next(it), 6)
     assert_equal(next(it), 1)  # Yields even after predicate would be true
     assert_equal(next(it), 2)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -64,7 +64,7 @@ def test_drop_while_yields_after_first_failure() raises:
     assert_equal(next(it), 8)  # Still yields even numbers after
     assert_equal(next(it), 10)
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -79,7 +79,7 @@ def test_drop_while_none_dropped() raises:
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -89,7 +89,7 @@ def test_drop_while_all_dropped() raises:
     var it = drop_while(nums, less_than_5)
 
     # All elements satisfy less_than_5
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -98,7 +98,7 @@ def test_drop_while_empty() raises:
     var empty = List[Int]()
     var it = drop_while(empty, less_than_5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -107,7 +107,7 @@ def test_drop_while_single_dropped() raises:
     var nums = [3]
     var it = drop_while(nums, less_than_5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -117,7 +117,7 @@ def test_drop_while_single_kept() raises:
     var it = drop_while(nums, less_than_5)
 
     assert_equal(next(it), 10)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -141,7 +141,7 @@ def test_drop_while_always_true() raises:
     var it = drop_while(nums, always_true)
 
     # All elements dropped
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -154,7 +154,7 @@ def test_drop_while_always_false() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -168,7 +168,7 @@ def test_drop_while_from_range() raises:
     assert_equal(next(it), 7)
     assert_equal(next(it), 8)
     assert_equal(next(it), 9)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -182,7 +182,7 @@ def test_drop_while_negative_numbers() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), -5)  # Yields negative after dropping phase
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -200,7 +200,7 @@ def test_drop_while_only_yields_once_triggered() raises:
     assert_equal(next(it), 0)  # Still yields zeros after
     assert_equal(next(it), 0)
     assert_equal(next(it), 0)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -211,7 +211,7 @@ def test_drop_while_owned() raises:
     assert_equal(next(it), 6)
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -224,7 +224,7 @@ def test_drop_while_capturing() raises:
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
     assert_equal(next(it), 1)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
     assert_equal(next(copied), 3)
 

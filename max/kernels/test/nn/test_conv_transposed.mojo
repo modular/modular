@@ -16,7 +16,6 @@ from std.random import rand
 from std.sys.info import simd_width_of
 
 from std.algorithm.functional import vectorize
-from std.memory.alloc import unsafe_alloc
 from layout import Coord, TileTensor, row_major
 from nn.conv.conv_transpose import (
     ConvTransposedPacked,
@@ -212,10 +211,10 @@ def test_conv_transposed[
         row_major(Coord(extend_shape_5d(output_dims, N, F))),
     )
 
-    # Bias for epilogue. Kept as raw alloc because it's copy-captured by
-    # closures, which requires ImplicitlyCopyable.
-    var bias_ptr = unsafe_alloc[Scalar[dtype]](F)
-    rand(bias_ptr, F)
+    # Bias for epilogue.
+    var bias = List(length=F, fill=Scalar[dtype](0))
+    rand(bias)
+    var bias_ptr = bias.unsafe_ptr()
 
     pack_filter(filter, packed_filter, num_groups)
 
@@ -256,19 +255,24 @@ def test_conv_transposed[
 
     # Test.
     comptime conv_attr = ConvInfoStatic[rank]()
+    # FIXME: The epilogue captures output while the convolution also takes it
+    # mutably; each row is read only after convolution writes it.
+    var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
 
     # Test epilogue
     @inline(.always)
-    def epilogue(coords: Coord, f_size: Int) {var output, var bias_ptr}:
+    def epilogue(
+        coords: Coord, f_size: Int
+    ) {var output_untracked, var bias_ptr}:
         @inline(.always)
         def body1[width: Int](idx: Int) {var}:
             var f = Int(coords[rank + 1]) + idx
             var curr_coords = coords
             curr_coords.replace_dynamic[rank + 1](f)
 
-            var vec = output.load[width=width](curr_coords)
+            var vec = output_untracked.load[width=width](curr_coords)
 
-            output.store(
+            output_untracked.store(
                 curr_coords, 10.0 * (vec + bias_ptr.unsafe_load[width=width](f))
             )
 
@@ -277,7 +281,7 @@ def test_conv_transposed[
     ConvTransposedPacked[
         input.origin,
         packed_filter.origin,
-        output.origin,
+        output_untracked.origin,
         dtype,
         dtype,
         dtype,
@@ -285,7 +289,7 @@ def test_conv_transposed[
         True,
         type_of(epilogue),
     ].run(
-        output,
+        output_untracked,
         input,
         packed_filter,
         rebind[ConvShape[rank]](conv_shape),
@@ -310,12 +314,10 @@ def test_conv_transposed[
             print("flat output index:", i)
             print("Golden value: ", output_ref_flat[i])
             print("Actual value: ", output_flat[i])
-            bias_ptr.unsafe_free()
             return
 
     # CHECK: Succeed
     print("Succeed")
-    bias_ptr.unsafe_free()
     _ = output_ref_ptr^
     _ = output_ptr^
     _ = packed_filter_ptr^

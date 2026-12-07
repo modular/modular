@@ -22,7 +22,7 @@ from std.testing import TestSuite
 
 def vec_reduce[
     N: Int, dtype: DType
-](x: Pointer[Scalar[dtype], ImmutAnyOrigin]) -> Scalar[dtype]:
+](x: Pointer[Scalar[dtype], ImmAnyOrigin]) -> Scalar[dtype]:
     var total: Scalar[dtype] = 0
     for i in range(N):
         total += x[unsafe_offset=i]
@@ -33,7 +33,7 @@ def vec_add[
     N: Int, dtype: DType
 ](
     x: Pointer[Scalar[dtype], MutAnyOrigin],
-    y: Pointer[Scalar[dtype], ImmutAnyOrigin],
+    y: Pointer[Scalar[dtype], ImmAnyOrigin],
 ) -> Pointer[Scalar[dtype], MutAnyOrigin]:
     for i in range(N):
         x[unsafe_offset=i] += y[unsafe_offset=i]

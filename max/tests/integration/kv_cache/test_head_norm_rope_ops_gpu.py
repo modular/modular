@@ -53,6 +53,7 @@ def _bf16(arr: np.ndarray, device: Accelerator) -> Buffer:
 
 
 def _bits(buf: Buffer) -> np.ndarray:
+    buf.device.synchronize()
     return buf.copy(device=CPU()).view(DType.uint16).to_numpy()
 
 
@@ -227,6 +228,7 @@ G_QKV_WIDTH = 2 * G_Q_DIM + 2 * G_KV_DIM
 
 def _raw_bits(buf: Buffer) -> np.ndarray:
     uint = DType.uint8 if buf.dtype.size_in_bytes == 1 else DType.uint16
+    buf.device.synchronize()
     return buf.copy(device=CPU()).view(uint).to_numpy()
 
 

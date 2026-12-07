@@ -71,7 +71,7 @@ struct MaskName(EnumLike, Equatable, Writable):
     # `MaskName` accepts arbitrary strings, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NULL".value,
         "CAUSAL".value,
         "CHUNKED".value,
@@ -85,7 +85,7 @@ struct MaskName(EnumLike, Equatable, Writable):
         "RELATIVE_LOGITS".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -634,7 +634,7 @@ trait MHAMask(Copyable, DevicePassable, TrivialRegisterPassable):
 
 comptime LoadView[T: LoadAccess] = downcast[
     downcast[T, UnsafeFusedView].FusedViewType,
-    Loadable & TrivialRegisterPassable,
+    Loadable & Tensor & TrivialRegisterPassable,
 ]
 """The device view a mask stores for a graph operand of type `T`."""
 
@@ -660,7 +660,7 @@ def load_view[T: LoadAccess](operand: T) -> LoadView[T]:
 
 
 @fieldwise_init
-struct NoView(Loadable, TrivialRegisterPassable):
+struct NoView(Loadable, Tensor, TrivialRegisterPassable):
     """Stands in for a mask's operand views before the operands are known.
 
     A mask with operands defaults its view parameters to `NoView`, so a caller
@@ -729,10 +729,6 @@ struct CausalMask(Defaultable, MHAMask, TrivialRegisterPassable):
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "CausalMask"
 
     @staticmethod
     def name() -> String:
@@ -926,10 +922,6 @@ struct NullMask(Defaultable, MHAMask, TrivialRegisterPassable):
         encoder.encode_fields[Self](self, target)
 
     @staticmethod
-    def get_type_name() -> String:
-        return "NullMask"
-
-    @staticmethod
     def name() -> String:
         return "NullMask"
 
@@ -1086,10 +1078,6 @@ struct ChunkedMask[local_window_size: Int](
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "ChunkedMask"
 
     @staticmethod
     def name() -> String:
@@ -1387,10 +1375,6 @@ struct SlidingWindowCausalMask[window_size: Int](
         encoder.encode_fields[Self](self, target)
 
     @staticmethod
-    def get_type_name() -> String:
-        return "SlidingWindowCausalMask"
-
-    @staticmethod
     def name() -> String:
         return String(t"SlidingWindowCausalMask[{Self.window_size}]")
 
@@ -1682,10 +1666,6 @@ struct SlidingWindowNonCausalMask[window_size: Int](
         encoder.encode_fields[Self](self, target)
 
     @staticmethod
-    def get_type_name() -> String:
-        return "SlidingWindowNonCausalMask"
-
-    @staticmethod
     def name() -> String:
         return String(t"SlidingWindowNonCausalMask[{Self.window_size}]")
 
@@ -1896,10 +1876,6 @@ struct CausalPaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
         encoder.encode_fields[Self](self, target)
 
     @staticmethod
-    def get_type_name() -> String:
-        return "CausalPaddingMask"
-
-    @staticmethod
     def name() -> String:
         return "CausalPaddingMask"
 
@@ -2098,10 +2074,6 @@ struct PaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
         encoder.encode_fields[Self](self, target)
 
     @staticmethod
-    def get_type_name() -> String:
-        return "PaddingMask"
-
-    @staticmethod
     def name() -> String:
         return "PaddingMask"
 
@@ -2263,10 +2235,6 @@ struct SparseRowsDecodeMask[base_t: MHAOperand, //, row_width: Int](
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "SparseRowsDecodeMask"
 
     @staticmethod
     def name() -> String:
@@ -2507,7 +2475,7 @@ struct MaterializedMask[
 
     @__allow_legacy_any_origin_fields
     var start_pos: OptionalReg[
-        ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmutAnyOrigin]
+        ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin]
     ]
     var is_multiple_of_2: Bool
 
@@ -2521,10 +2489,6 @@ struct MaterializedMask[
         encoder.encode_fields[Self](self, target)
 
     @staticmethod
-    def get_type_name() -> String:
-        return "MaterializedMask"
-
-    @staticmethod
     def name() -> String:
         return "MaterializedMask"
 
@@ -2532,7 +2496,7 @@ struct MaterializedMask[
         out self,
         mask_tensor: ImmTileTensor[Self.dtype_, Self.layout_, Self.origin_],
         start_pos: OptionalReg[
-            ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmutAnyOrigin]
+            ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin]
         ] = None,
     ):
         comptime assert Self.layout_.rank in (
@@ -2547,7 +2511,7 @@ struct MaterializedMask[
 
     @inline(.always)
     def get_start_pos(self, batch_idx: Int) -> Int:
-        if case .Some(start_pos) = self.start_pos:
+        if case .some(start_pos) = self.start_pos:
             return Int(start_pos[batch_idx])
         else:
             return Int(self.mask_tensor.dim[Self.layout_.rank - 1]()) - Int(
@@ -2818,10 +2782,6 @@ struct AndMask[T: MHAMask, S: MHAMask, //, lhs: T, rhs: S](
         encoder.encode_fields[Self](self, target)
 
     @staticmethod
-    def get_type_name() -> String:
-        return "AndMask"
-
-    @staticmethod
     def name() -> String:
         return "AndMask[" + Self.T.name() + ", " + Self.S.name() + "]"
 
@@ -2988,10 +2948,6 @@ struct OrMask[T: MHAMask, S: MHAMask, //, lhs: T, rhs: S](
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "OrMask"
 
     @staticmethod
     def name() -> String:

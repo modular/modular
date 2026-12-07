@@ -58,12 +58,17 @@ struct BenchMetric(ImplicitlyCopyable, Writable):
     )
     """Metric for measuring theoretical floating point operations per second."""
 
-    comptime DEFAULTS: List[BenchMetric] = [
+    comptime defaults: List[BenchMetric] = [
         Self.elements,
         Self.bytes,
         Self.flops,
     ]
     """Default set of benchmark metrics."""
+
+    @doc_hidden
+    @deprecated(use=defaults)
+    comptime DEFAULTS = Self.defaults
+    """Alias for `defaults`."""
 
     def write_to(self, mut writer: Some[Writer]):
         """Formats this BenchMetric to the provided Writer.
@@ -170,7 +175,7 @@ struct ThroughputMeasure(ImplicitlyCopyable, Writable):
         out self,
         name: String,
         value: Int,
-        reference: List[BenchMetric] = BenchMetric.DEFAULTS,
+        reference: List[BenchMetric] = BenchMetric.defaults,
     ) raises:
         """Creates a `ThroughputMeasure` based on metric's name.
 
@@ -180,11 +185,11 @@ struct ThroughputMeasure(ImplicitlyCopyable, Writable):
             reference: List of BenchMetrics that contains this metric.
 
         Example:
-            For the default bench metrics `BenchMetric.DEFAULTS` the
+            For the default bench metrics `BenchMetric.defaults` the
             following are equivalent:
                 - `ThroughputMeasure(BenchMetric.fmas, 1024)`
                 - `ThroughputMeasure("fmas", 1024)`
-                - `ThroughputMeasure("fmas", 1024, BenchMetric.DEFAULTS)`
+                - `ThroughputMeasure("fmas", 1024, BenchMetric.defaults)`
 
         Raises:
             If the operation fails.
@@ -338,13 +343,18 @@ struct BenchConfig(Copyable):
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime VERBOSE_TIMING_LABELS: List[String] = [
+    comptime verbose_timing_labels: List[String] = [
         "min (ms)",
         "mean (ms)",
         "max (ms)",
         "duration (ms)",
     ]
     """Labels to print verbose timing results."""
+
+    @doc_hidden
+    @deprecated(use=verbose_timing_labels)
+    comptime VERBOSE_TIMING_LABELS = Self.verbose_timing_labels
+    """Alias for `verbose_timing_labels`."""
 
     # TODO: to add median and stddev to verbose-timing
 
@@ -527,11 +537,13 @@ struct Mode(ImplicitlyCopyable):
     comptime test = Mode(1)
     """Mode for running tests."""
 
+    @deprecated(use=benchmark)
     comptime Benchmark = Self.benchmark
-    """Alias for `benchmark`."""
+    """Deprecated: The former name of `benchmark`."""
 
+    @deprecated(use=test)
     comptime Test = Self.test
-    """Alias for `test`."""
+    """Deprecated: The former name of `test`."""
 
     def __eq__(self, other: Self) -> Bool:
         """Check if its Benchmark mode or test mode.
@@ -630,7 +642,7 @@ struct Bench(Writable):
     def __init__(
         out self,
         config: Optional[BenchConfig] = None,
-        mode: Mode = Mode.Benchmark,
+        mode: Mode = .benchmark,
     ) raises:
         """Constructs a Benchmark object based on specific configuration and mode.
 
@@ -642,7 +654,7 @@ struct Bench(Writable):
             If the operation fails.
         """
 
-        if case .Some(config) = config:
+        if case .some(config) = config:
             self.config = config.copy()
         else:
             self.config = BenchConfig()
@@ -655,7 +667,7 @@ struct Bench(Writable):
             var args = argv()
             for i in range(len(args)):
                 if args[i] == "-t":
-                    self.mode = Mode.Test
+                    self.mode = .test
 
         argparse()
 
@@ -686,7 +698,7 @@ struct Bench(Writable):
         Args:
             suffix: Suffix string to append to output file name.
         """
-        if case .Some(out_file) = self.config.out_file:
+        if case .some(out_file) = self.config.out_file:
             var stem = String(out_file)
             var current_suffix = String("")
             var split = stem.split(".")
@@ -849,10 +861,10 @@ struct Bench(Writable):
             If the operation fails.
         """
 
-        if self.mode == Mode.Benchmark:
+        if self.mode == .benchmark:
             for _ in range(self.config.num_repetitions):
                 self._bench(func, bench_id, measures.copy(), fixed_iterations)
-        elif self.mode == Mode.Test:
+        elif self.mode == .test:
             self._test(func)
 
     def _test[
@@ -917,7 +929,7 @@ struct Bench(Writable):
             return b.elapsed
 
         var full_name = bench_id.func_name
-        if case .Some(input_id) = bench_id.input_id:
+        if case .some(input_id) = bench_id.input_id:
             full_name.write("/input_id:", input_id)
 
         if self.config.show_progress:
@@ -927,7 +939,7 @@ struct Bench(Writable):
 
         var res: Report
 
-        if case .Some(fixed_iterations) = fixed_iterations:
+        if case .some(fixed_iterations) = fixed_iterations:
             res = _run_impl_fixed(benchmark_fn, fixed_iterations)
         else:
             res = _run_impl(
@@ -960,7 +972,7 @@ struct Bench(Writable):
         """
         print(self)
 
-        if case .Some(out_file) = self.config.out_file:
+        if case .some(out_file) = self.config.out_file:
             var orig_format = self.config.format
             self.config.format = self.config.out_file_format
             with open(out_file, "w") as f:
@@ -1048,7 +1060,7 @@ struct Bench(Writable):
         # Write the timing labels
         if self.config.verbose_timing:
             var labels = materialize[
-                type_of(self.config).VERBOSE_TIMING_LABELS
+                type_of(self.config).verbose_timing_labels
             ]()
             # skip the met label
             for i in range(len(labels)):
@@ -1071,7 +1083,7 @@ struct Bench(Writable):
 
             if self.config.verbose_timing:
                 var labels = materialize[
-                    type_of(self.config).VERBOSE_TIMING_LABELS
+                    type_of(self.config).verbose_timing_labels
                 ]()
                 # skip the met label
                 for i in range(len(labels)):
@@ -1192,11 +1204,11 @@ struct Bench(Writable):
         # If label is larger than any value, will pad to the label length
 
         var max_met = met_label.byte_length()
-        comptime byte_length[idx: Int] = BenchConfig.VERBOSE_TIMING_LABELS[
+        comptime byte_length[idx: Int] = BenchConfig.verbose_timing_labels[
             idx
         ].byte_length()
         # NOTE: We insert an explicit materialization for Int here to avoid
-        # materializing a more expensive `VERBOSE_TIMING_LABELS[]` object.
+        # materializing a more expensive `verbose_timing_labels[]` object.
         var max_min = materialize[byte_length[0]]()
         var max_mean = materialize[byte_length[1]]()
         var max_max = materialize[byte_length[2]]()

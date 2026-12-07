@@ -19,7 +19,6 @@ from std.math import ceildiv
 from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
@@ -202,25 +201,35 @@ def main() raises:
     var c6 = Float32(1.0)
 
     # Allocate host memory
-    var h_in = unsafe_alloc[Float32](total_elements)
-    var h_out = unsafe_alloc[Float32](total_elements)
-    var h_ref = unsafe_alloc[Float32](total_elements)
+    var h_in = List(length=total_elements, fill=Float32(0))
+    var h_out = List(length=total_elements, fill=Float32(0))
+    var h_ref = List(length=total_elements, fill=Float32(0))
 
     # Initialize input with random values
     for i in range(total_elements):
         h_in[i] = random_float64().cast[.float32]()
 
-    # Initialize output to zero
-    for i in range(total_elements):
-        h_out[i] = 0.0
-
     # Run GPU stencil
     print("Launching 3D stencil kernel on", N, "x", N, "x", N, "volume")
     with DeviceContext() as ctx:
-        stencil_3d(h_in, h_out, N, c0, c1, c2, c3, c4, c5, c6, ctx)
+        stencil_3d(
+            h_in.unsafe_ptr(),
+            h_out.unsafe_ptr(),
+            N,
+            c0,
+            c1,
+            c2,
+            c3,
+            c4,
+            c5,
+            c6,
+            ctx,
+        )
 
     # Run CPU reference
-    cpu_3d_stencil(h_in, h_ref, N, c0, c1, c2, c3, c4, c5, c6)
+    cpu_3d_stencil(
+        h_in.unsafe_ptr(), h_ref.unsafe_ptr(), N, c0, c1, c2, c3, c4, c5, c6
+    )
 
     # Verify results
     var errors = 0
@@ -250,8 +259,3 @@ def main() raises:
         print("FAILED: Total errors:", errors)
     else:
         print("SUCCESS: All values match!")
-
-    # Cleanup
-    h_in.unsafe_free()
-    h_out.unsafe_free()
-    h_ref.unsafe_free()

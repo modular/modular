@@ -34,10 +34,6 @@ struct _HostBuffer(DevicePassable, TrivialRegisterPassable):
     ):
         encoder.encode(self, target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "_HostBuffer"
-
 
 # Accepts a `_HostBuffer` but claims a slot wider than the 8 bytes it encodes.
 struct _WideView(DeviceArgAcceptor, TrivialRegisterPassable):
@@ -59,6 +55,6 @@ def main():
     # CHECK: argument #0 of type '_HostBuffer' encodes to 8 bytes but the declared function argument type '{{.*}}_WideView' is 16 bytes
     _ = _validate_encodable_arguments[
         CompilationTarget(),
-        DeclaredArgTypes=TypeList.of[Trait=AnyType, _WideView](),
-        ActualArgTypes=TypeList.of[Trait=DevicePassable, _HostBuffer](),
+        DeclaredArgTypes=TypeList.Of[Trait=AnyType, _WideView](),
+        ActualArgTypes=TypeList.Of[Trait=DevicePassable, _HostBuffer](),
     ]()

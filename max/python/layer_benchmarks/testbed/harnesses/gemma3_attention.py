@@ -48,7 +48,9 @@ from max.dtype import DType
 from max.graph import DeviceRef, Graph, TensorType
 from max.nn.kv_cache import MHAKVCacheParams
 from max.nn.legacy.rotary_embedding import Llama3RotaryEmbedding
-from max.pipelines.architectures.gemma3.layers.attention import Gemma3Attention
+from max.pipelines.architectures.gemma_common.layers.attention import (
+    Gemma3Attention,
+)
 from transformers.models.gemma3.configuration_gemma3 import Gemma3TextConfig
 from transformers.models.gemma3.modeling_gemma3 import (
     Gemma3Attention as HFGemma3Attention,

@@ -2,12 +2,12 @@
 
 // Recursive expansions.
 
-// expected-note @below {{function instantiation failed}}
+// expected-note @below @times(129) {{function instantiation failed}}
 // expected-note-re @below {{elaborator expansion is {{[0-9]+}} levels deep - infinite recursion?}}
-// expected-note-re @below {{error recurses {{[0-9]+}} times}}
-// expected-note @below {{remaining errors after}}
+// expected-note-re @below @times(128) {{error recurses {{[0-9]+}} times}}
+// expected-note @below @times(128) {{remaining errors after}}
 kgen.generator @genItf3<x>() {
-  // expected-note @+1 {{call expansion failed}}
+  // expected-note @+1 @times(128) {{call expansion failed}}
   kgen.call @genItf3<add(x, 1)>() : () -> ()
   hlcf.return
 }
@@ -584,4 +584,19 @@ kgen.generator @shift_out_of_range_shr_index_32bit() {
   %0 = kgen.param.constant: !kgen.scalar<index> = <shr(1, 32)>
   hlcf.return
 }
+}
+
+// -----
+
+// `get_source_name` on a symbol that names no generator reports an error.
+
+kgen.func @concrete() {
+  hlcf.return
+}
+
+// expected-error @below {{function instantiation failed}}
+kgen.generator @get_source_name_of_concrete_func() {
+  // expected-note @below {{'get_source_name' function argument does not name a function generator}}
+  %0 = kgen.param.constant: string = <#kgen.get_source_name<#kgen.gen<#kgen.func.symbol<@concrete>> : !kgen.generator<() -> ()>>>
+  hlcf.return
 }

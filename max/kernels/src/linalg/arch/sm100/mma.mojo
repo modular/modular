@@ -36,7 +36,7 @@ from linalg.fp4_utils import (
 
 def _create_mma_desc_k_major[
     dtype: DType, swizzle_mode: TensorMapSwizzle
-](ptr: Pointer[Scalar[dtype], address_space=.SHARED, ...]) -> MMASmemDescriptor:
+](ptr: Pointer[Scalar[dtype], address_space=.shared, ...]) -> MMASmemDescriptor:
     """Creates an MMA descriptor for K-major layout directly from swizzle mode.
 
     Bypasses the legacy Layout pipeline by computing SBO/LBO from swizzle
@@ -129,7 +129,7 @@ def smem_descriptor[
     is_k_major: Bool,
     page_dense: Bool = False,
 ](
-    ptr: Pointer[Scalar[dtype], address_space=.SHARED, ...]
+    ptr: Pointer[Scalar[dtype], address_space=.shared, ...]
 ) -> MMASmemDescriptorPair:
     """Creates an MMASmemDescriptorPair for an SM100 MMA operand tile in shared memory.
 
@@ -290,7 +290,7 @@ struct MmaOpSM100_SS[
     @inline(.always)
     def make_a_desc(
         self,
-        a: TileTensor[address_space=.SHARED, ...],
+        a: TileTensor[address_space=.shared, ...],
     ) -> MMASmemDescriptor:
         """Build the K-major MMA descriptor for an A operand tile.
 
@@ -305,12 +305,12 @@ struct MmaOpSM100_SS[
         Returns:
             The K-major MMA shared-memory descriptor for `a`.
         """
-        return _create_mma_desc_k_major[a.dtype, Self.a_swizzle](a.ptr)
+        return _create_mma_desc_k_major[a.dtype, Self.a_swizzle](a.unsafe_ptr())
 
     @inline(.always)
     def make_b_desc(
         self,
-        b: TileTensor[address_space=.SHARED, ...],
+        b: TileTensor[address_space=.shared, ...],
     ) -> MMASmemDescriptor:
         """Build the K-major MMA descriptor for a B operand tile.
 
@@ -322,13 +322,13 @@ struct MmaOpSM100_SS[
         Returns:
             The K-major MMA shared-memory descriptor for `b`.
         """
-        return _create_mma_desc_k_major[b.dtype, Self.b_swizzle](b.ptr)
+        return _create_mma_desc_k_major[b.dtype, Self.b_swizzle](b.unsafe_ptr())
 
     @inline(.always)
     def mma(
         self,
-        a: TileTensor[address_space=.SHARED, ...],
-        b: TileTensor[address_space=.SHARED, ...],
+        a: TileTensor[address_space=.shared, ...],
+        b: TileTensor[address_space=.shared, ...],
         c_tmem: UInt32,
         init_c: Bool,
     ):
@@ -396,7 +396,7 @@ struct MmaOpSM100_SS[
     @inline(.always)
     def commit(
         self,
-        ptr_mbar: Pointer[address_space=.SHARED, ...],
+        ptr_mbar: Pointer[address_space=.shared, ...],
     ):
         comptime if product(Self.cluster_shape) == 1:
             mma_arrive[Self.cta_group](ptr_mbar)
@@ -551,10 +551,10 @@ struct MmaOpSM100_BlockScaled_SS[
     @inline(.always)
     def mma(
         self,
-        a: TileTensor[address_space=.SHARED, ...],
-        b: TileTensor[address_space=.SHARED, ...],
-        sfa_smem: TileTensor[address_space=.SHARED, ...],
-        sfb_smem: TileTensor[address_space=.SHARED, ...],
+        a: TileTensor[address_space=.shared, ...],
+        b: TileTensor[address_space=.shared, ...],
+        sfa_smem: TileTensor[address_space=.shared, ...],
+        sfb_smem: TileTensor[address_space=.shared, ...],
         c_tmem: UInt32,
         sfa_tmem: UInt32,
         sfb_tmem: UInt32,
@@ -567,8 +567,12 @@ struct MmaOpSM100_BlockScaled_SS[
         """
 
         # A/B descriptors: compute directly from swizzle mode (no legacy Layout).
-        var a_desc = _create_mma_desc_k_major[a.dtype, Self.a_swizzle](a.ptr)
-        var b_desc = _create_mma_desc_k_major[b.dtype, Self.b_swizzle](b.ptr)
+        var a_desc = _create_mma_desc_k_major[a.dtype, Self.a_swizzle](
+            a.unsafe_ptr()
+        )
+        var b_desc = _create_mma_desc_k_major[b.dtype, Self.b_swizzle](
+            b.unsafe_ptr()
+        )
 
         comptime assert (
             Self.block_tile_shape[2] == 128 and Self.mma_shape[2] == 32
@@ -746,7 +750,7 @@ struct MmaOpSM100_BlockScaled_SS[
     @inline(.always)
     def commit(
         self,
-        ptr_mbar: Pointer[address_space=.SHARED, ...],
+        ptr_mbar: Pointer[address_space=.shared, ...],
     ):
         comptime if product(Self.cluster_shape) == 1:
             mma_arrive[Self.cta_group](ptr_mbar)
@@ -763,7 +767,7 @@ struct MmaOpSM100_BlockScaled_SS[
         SFLayoutType: TensorLayout,
         TILE_MN: Int,
         tile_k_idx: Int,
-    ](self, sf_smem: TileTensor[address_space=.SHARED, ...], sf_tmem: UInt32,):
+    ](self, sf_smem: TileTensor[address_space=.shared, ...], sf_tmem: UInt32,):
         """TileTensor overload for copying scale factors to TMEM via tcgen05_cp.
 
         Only valid for MMA_N % 64 == 0.  For smaller MMA_N, the caller
@@ -789,7 +793,7 @@ struct MmaOpSM100_BlockScaled_SS[
             )
             var sf_desc = MMASmemDescriptor.create[
                 8 * 16, 0, TensorMapSwizzle.SWIZZLE_NONE
-            ](sf_smem.ptr.unsafe_offset(sf_offset))
+            ](sf_smem.unsafe_ptr().unsafe_offset(sf_offset))
             tcgen05_cp[
                 cta_group=Int32(Self.cta_group),
                 datapaths=32,

@@ -66,9 +66,9 @@ struct TiledMmaOp[
     def mma[
         swap_a_b: Bool = False
     ](
-        a: TileTensor[_, _, address_space=.LOCAL, ...],
-        b: TileTensor[_, _, address_space=.LOCAL, ...],
-        c: TileTensor[mut=True, _, _, address_space=.LOCAL, ...],
+        a: TileTensor[_, _, address_space=.local, ...],
+        b: TileTensor[_, _, address_space=.local, ...],
+        c: TileTensor[mut=True, _, _, address_space=.local, ...],
     ):
         """Perform MMA on TileTensor operands.
 
@@ -126,9 +126,9 @@ struct TiledMmaOp[
     def load_b[
         swizzle: Optional[Swizzle] = None,
     ](
-        warp_tile: TileTensor[Self.in_type, _, _, address_space=.SHARED, ...],
+        warp_tile: TileTensor[Self.in_type, _, _, address_space=.shared, ...],
         reg_tile: TileTensor[
-            mut=True, Self.in_type, _, _, address_space=.LOCAL, ...
+            mut=True, Self.in_type, _, _, address_space=.local, ...
         ],
         k_group_idx: Int = 0,
     ):
@@ -178,9 +178,9 @@ struct TiledMmaOp[
     def load_a[
         swizzle: Optional[Swizzle] = None,
     ](
-        warp_tile: TileTensor[Self.in_type, _, _, address_space=.SHARED, ...],
+        warp_tile: TileTensor[Self.in_type, _, _, address_space=.shared, ...],
         reg_tile: TileTensor[
-            mut=True, Self.in_type, _, _, address_space=.LOCAL, ...
+            mut=True, Self.in_type, _, _, address_space=.local, ...
         ],
         k_group_idx: Int = 0,
     ):
@@ -265,12 +265,12 @@ struct KVMmaOp[
         Self.in_type,
         type_of(Self._reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @inline(.always)
     def __init__(out self):
-        self.reg_tile = stack_allocation[Self.in_type, address_space=.LOCAL](
+        self.reg_tile = stack_allocation[Self.in_type, address_space=.local](
             Self._reg_layout
         )
 
@@ -279,7 +279,7 @@ struct KVMmaOp[
         bk_tile: Int
     ](
         self,
-        warp_smem: TileTensor[Self.in_type, _, _, address_space=.SHARED, ...],
+        warp_smem: TileTensor[Self.in_type, _, _, address_space=.shared, ...],
     ):
         """Load the `bk_tile`-th BK strip of K fragments from SMEM.
 
@@ -315,10 +315,10 @@ struct KVMmaOp[
     ](
         self,
         warp_smem_lo: TileTensor[
-            Self.in_type, _, _, address_space=.SHARED, ...
+            Self.in_type, _, _, address_space=.shared, ...
         ],
         warp_smem_hi: TileTensor[
-            Self.in_type, _, _, address_space=.SHARED, ...
+            Self.in_type, _, _, address_space=.shared, ...
         ],
     ):
         """Load the `bk_tile`-th MMA K=128 strip composed of two
@@ -403,7 +403,7 @@ struct KVMmaOp[
         Self.in_type,
         type_of(row_major[Self.num_mmas, Self.input_frag_size]()),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]:
         """Sub-view of the reg tile for a given (bk_tile, k-group) pair.
 
@@ -425,7 +425,7 @@ struct KVMmaOp[
     ](
         self,
         smem_base: MutPointer[
-            Scalar[Self.in_type], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.in_type], MutAnyOrigin, address_space=.shared
         ],
     ):
         """Load the `bk_tile`-th BK strip of BF16 V fragments from SMEM.
@@ -451,10 +451,8 @@ struct KVMmaOp[
         comptime assert Self.in_type == .bfloat16, "load_v_bf16 is bf16 only"
 
         comptime _MmaTileLayout = MixedLayout[
-            Coord[
-                ComptimeInt[Self.MMA_K], ComptimeInt[Self.MMA_M]
-            ].element_types,
-            Coord[ComptimeInt[Self.BK], ComptimeInt[1]].element_types,
+            Coord[ComptimeInt[Self.MMA_K], ComptimeInt[Self.MMA_M]].Ts,
+            Coord[ComptimeInt[Self.BK], ComptimeInt[1]].Ts,
         ]
 
         # mla_kv_alias mode: V reads from K's swizzled SMEM, so V's
@@ -466,7 +464,7 @@ struct KVMmaOp[
         # `ds_read_tr16_b64` intrinsic with a swizzled per-lane address.
         # Mirrors `load_v_fp8_strip`'s swizzle path. No-swizzle case
         # keeps the original helper-based load.
-        comptime if case .Some(swizzle) = Self.swizzle:
+        comptime if case .some(swizzle) = Self.swizzle:
             # Per-lane element offset within a (4, 16) shared_b_tile
             # (inside a (16, 16) half of the (MMA_K, MMA_N) sub-tile).
             # Stride along the K-dim of the tile is `BK` elements.
@@ -490,6 +488,7 @@ struct KVMmaOp[
                         Self.MMA_K, Self.MMA_M, Self.BN, Self.BK
                     ](bk_tile, Int(k), Int(i))
 
+                    @__allow_legacy_any_origin_fields
                     def _read_half[
                         half_idx: Int
                     ]() {imm} -> SIMD[Self.in_type, 4]:
@@ -531,7 +530,7 @@ struct KVMmaOp[
                         Self.in_type,
                         _MmaTileLayout,
                         MutAnyOrigin,
-                        address_space=.SHARED,
+                        address_space=.shared,
                     ](smem_base.unsafe_offset(offset), _MmaTileLayout())
                     var frag = TiledMmaLoader[
                         Self.in_type, Self.mma_shape
@@ -550,7 +549,7 @@ struct KVMmaOp[
     ](
         self,
         smem_base: MutPointer[
-            Scalar[Self.in_type], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.in_type], MutAnyOrigin, address_space=.shared
         ],
         rel_key: Int,
         hw_key_shift: Int,
@@ -607,8 +606,8 @@ struct KVMmaOp[
         swap_a_b: Bool = False,
     ](
         self,
-        a: TileTensor[_, _, address_space=.LOCAL, ...],
-        c: TileTensor[mut=True, _, _, address_space=.LOCAL, ...],
+        a: TileTensor[_, _, address_space=.local, ...],
+        c: TileTensor[mut=True, _, _, address_space=.local, ...],
         bk_tile: Int,
         kg: Int,
     ):

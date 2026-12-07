@@ -79,7 +79,7 @@ class MuseSparkBatchProcessor(DecoderBatchProcessor):
         assert self._vision_model is not None, (
             "the vision graph was not bound before encoding images"
         )
-        embeddings = self._vision_model(*packed).local_shards[0].driver_tensor
+        embeddings = self._vision_model.execute_raw(*packed)[0]
         return VisionEncodeResult(embeddings=embeddings.to(devices))
 
     def empty_vision_embeddings(self, devices: list[Device]) -> list[Buffer]:

@@ -11,9 +11,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.ffi import c_int
 from std.io import IOError
 from std.net import IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6
-from std.net.tcp import TCPListener, TCPSocket, TCPStream
+from std.net.blocking import TCPListener, TCPSocket, TCPStream
 from std.net.tcp.option import KeepAlive, NoDelay, ReuseAddress, ReusePort
 from std.testing import (
     TestSuite,
@@ -23,16 +24,8 @@ from std.testing import (
     assert_raises,
     assert_true,
 )
-
-
-def or_raise[
-    T: Movable & Deinitable
-](var o: Optional[T], error: Error) raises -> T:
-    # TODO(https://github.com/modular/modular/issues/7418): `match o^` with
-    # `case .Some(var value)` destroys the value it moves out.
-    if not o:
-        raise error
-    return o.take()
+from test_utils.mmap import ZeroedMmap
+from std.time import sleep
 
 
 def loopback_addr() -> SocketAddr:
@@ -132,25 +125,29 @@ def test_listen_keeps_socket_options() raises:
     assert_true(socket^.listen().get_option[ReuseAddress]())
 
 
+def test_listen_backlog_out_of_range_raises() raises:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .invalid_input
+    ):
+        _ = TCPSocket.v4().listen(backlog=Int(c_int.max) + 1)
+
+
 def test_bind_address_in_use_raises() raises:
     var listener = TCPListener(bind=loopback_addr())
     var addr = listener.local_addr()
-    var error: Optional[IOError] = None
-    try:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .address_in_use
+    ):
         _ = TCPListener(bind=addr)
-    except e:
-        error = e^
     # Keeps the first listener open until the second bind has failed.
     _ = listener^
-    var e = or_raise(error^, "the second bind succeeded")
-    assert_equal(e.kind(), .address_in_use)
 
 
 def test_bind_wrong_version_raises() raises:
     # The error's kind varies by OS and sandbox.
-    with assert_raises():
+    with assert_raises[IOError]():
         TCPSocket.v4().bind(ipv6_loopback_addr())
-    with assert_raises():
+    with assert_raises[IOError]():
         TCPSocket.v6().bind(loopback_addr())
 
 
@@ -163,13 +160,10 @@ def test_listener_bind_reuses_an_address_connections_hold() raises:
 
     # `server` still holds `addr`, so binding it needs `ReuseAddress`, which
     # only `TCPListener(bind=)` turns on.
-    var error: Optional[IOError] = None
-    try:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .address_in_use
+    ):
         TCPSocket.v4().bind(addr)
-    except e:
-        error = e^
-    var e = or_raise(error^, "the bind without `ReuseAddress` succeeded")
-    assert_equal(e.kind(), .address_in_use)
     assert_equal(TCPListener(bind=addr).local_addr(), addr)
 
     _ = server^
@@ -222,6 +216,30 @@ def test_write_then_read() raises:
     assert_equal(read_string(client, 4), "pong")
 
 
+def test_read_over_int_max() raises:
+    var listener = TCPListener(bind=loopback_addr())
+    var client = TCPStream(connect=listener.local_addr())
+    var server, _ = listener.accept()
+    client.write_all("ping".as_bytes())
+    # More bytes than macOS will read in a single call.
+    var mapping = ZeroedMmap[mut=True](Int(c_int.max) + 1)
+    var buffer = mapping.as_bytes()
+    var n = 0
+    while n < 4:
+        n += server.read(buffer[n:])
+    assert_equal(String(from_utf8_lossy=buffer[:n]), "ping")
+
+
+def test_read_into_empty_buffer_returns_zero() raises:
+    var listener = TCPListener(bind=loopback_addr())
+    var client = TCPStream(connect=listener.local_addr())
+    var server, _ = listener.accept()
+    var buffer = List[Byte]()
+    # Nothing has been sent, so the read can't return 0 for end of stream.
+    assert_equal(client.read(buffer), 0)
+    _ = server^
+
+
 def test_read_after_peer_closes_returns_zero() raises:
     var listener = TCPListener(bind=loopback_addr())
     var client = TCPStream(connect=listener.local_addr())
@@ -242,13 +260,27 @@ def test_read_after_peer_resets_raises() raises:
     var buffer = List[Byte](length=1, fill=0)
     assert_equal(server.read(buffer), 1)
     server^.close()
-    var error: Optional[IOError] = None
-    try:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .connection_reset
+    ):
         _ = client.read(buffer)
-    except e:
-        error = e^
-    var e = or_raise(error^, "the read after the reset succeeded")
-    assert_equal(e.kind(), .connection_reset)
+
+
+def test_write_after_peer_closes_raises() raises:
+    var listener = TCPListener(bind=loopback_addr())
+    var client = TCPStream(connect=listener.local_addr())
+    var server, _ = listener.accept()
+    server^.close()
+
+    # The peer answers the first write with a reset, so a later write raises
+    # once the reset arrives.
+    def is_closed(e: IOError) -> Bool:
+        return e.kind() == .broken_pipe or e.kind() == .connection_reset
+
+    with assert_raises(check=is_closed):
+        for _ in range(100):
+            client.write_all("ping".as_bytes())
+            sleep(0.01)
 
 
 def test_destroying_a_stream_closes_it() raises:
@@ -263,20 +295,17 @@ def test_connect_to_closed_port_raises() raises:
     # The listener is destroyed, and so closed, right after `local_addr()`,
     # its last use, which leaves a port that nothing listens on.
     var addr = TCPListener(bind=loopback_addr()).local_addr()
-    var error: Optional[IOError] = None
-    try:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .connection_refused
+    ):
         _ = TCPStream(connect=addr)
-    except e:
-        error = e^
-    var e = or_raise(error^, "the connect succeeded")
-    assert_equal(e.kind(), .connection_refused)
 
 
 def test_connect_wrong_version_raises() raises:
     # A listener at the address, so the connect can only fail on the version.
     # The error's kind varies by OS and sandbox.
     var listener = TCPListener(bind=loopback_addr())
-    with assert_raises():
+    with assert_raises[IOError]():
         _ = TCPSocket.v6().connect(listener.local_addr())
     _ = listener^
 

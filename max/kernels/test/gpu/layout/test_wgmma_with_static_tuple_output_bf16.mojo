@@ -67,11 +67,11 @@ def wgmma_kernel_ss[
     comptime assert type_of(b_gmem).LayoutType.shape_known
     comptime assert c_gmem.rank == c_gmem.flat_rank == 2
     var a_smem_tile = stack_allocation[
-        dtype=.bfloat16, address_space=.SHARED, alignment=128
+        dtype=.bfloat16, address_space=.shared, alignment=128
     ](a_smem_layout)
 
     var b_smem_tile = stack_allocation[
-        dtype=.bfloat16, address_space=.SHARED, alignment=128
+        dtype=.bfloat16, address_space=.shared, alignment=128
     ](b_smem_layout)
 
     comptime num_output_regs = WMMA_M * WMMA_N // 128

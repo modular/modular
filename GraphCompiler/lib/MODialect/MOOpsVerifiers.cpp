@@ -171,6 +171,27 @@ LogicalResult GraphOp::verify() {
         "Expressions are not (currently) allowed in function signatures");
   }
 
+  // `$` is reserved for names that `ParamExprBuilder` mints during result type
+  // inference; a declared parameter with such a name could collide with one.
+  auto checkName = [&](StringRef name, Operation *at) -> LogicalResult {
+    if (!name.starts_with("$"))
+      return success();
+    return at->emitError("parameter name '")
+           << name
+           << "' uses the '$' prefix reserved for names created during result "
+              "type inference";
+  };
+  for (ParamDeclAttr param : getAllParams())
+    if (failed(checkName(param.getName().getValue(), getOperation())))
+      return failure();
+  WalkResult walked = getBody().walk([&](KGEN::ParamDeclareOp declare) {
+    return failed(checkName(declare.getName().getValue(), declare))
+               ? WalkResult::interrupt()
+               : WalkResult::advance();
+  });
+  if (walked.wasInterrupted())
+    return failure();
+
   return useDefGraph.verify(nullptr, cache);
 }
 
@@ -760,6 +781,18 @@ static ErrorOrSuccess verifyMatchingSplitShapes(ArrayRef<TensorValue> outputs,
         "sum of output shapes along split axis must match input shape");
   }
 
+  return success();
+}
+
+// A reduction over no axis would need `count` and `m2` as constants, so it's
+// rejected rather than folded. `count` is exact only in f32 or f64.
+LogicalResult ReduceMeanVarOp::verify() {
+  ErrorOr<int64_t> axis = getReductionAxis(getInput(), getResultTypes());
+  if (axis.isError())
+    return emitOpError() << axis.getError();
+  DType dtype = getInput().getType().getDtype();
+  if (dtype != DType::f32 && dtype != DType::f64)
+    return emitOpError("results must be f32 or f64");
   return success();
 }
 
@@ -2534,15 +2567,24 @@ LogicalResult Composite::ReduceRMSNormOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
-// ReduceRMSNormRoPEOp
+// ReduceLayerNormOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult Composite::ReduceRMSNormRoPEOp::verify() {
+LogicalResult Composite::ReduceLayerNormOp::verify() {
   auto inputTy = cast<TensorType>(getInput().getType());
-  if (!inputTy.getDeviceRef())
-    return emitOpError("input must be on a device");
-  if (inputTy.getDeviceRef().getLabel() != M::kGPULabel)
-    return emitOpError("mo.composite.rms_norm_rope is only supported on GPU");
+  if (inputTy.getRank() < 1)
+    return emitOpError("input must have a row to normalize");
+  if (!inputTy.getDtype().isFloat())
+    return emitOpError("input must be a float tensor");
+  TypedAttr cols = inputTy.getDim(inputTy.getRank() - 1);
+  for (auto [name, weight] :
+       {std::pair{"gamma", getGamma()}, std::pair{"beta", getBeta()}}) {
+    auto weightTy = cast<TensorType>(weight.getType());
+    if (weightTy.getRank() != 1)
+      return emitOpError() << name << " must be rank 1";
+    if (weightTy.getDim(0) != cols)
+      return emitOpError() << name << " must have the input's last dimension";
+  }
   return success();
 }
 
