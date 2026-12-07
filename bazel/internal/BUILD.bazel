@@ -5,6 +5,7 @@ load("@rules_mojo//mojo:toolchain.bzl", "mojo_copts_toolchain")
 load("@rules_mypy//mypy:mypy.bzl", "mypy_cli")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_rust//extensions/pyo3:defs.bzl", "rust_pyo3_toolchain")
+load("@rules_rust//rust:defs.bzl", "rust_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:api.bzl", "modular_cc_binary", "modular_cc_library", "modular_py_binary", "modular_py_library", "modular_py_test", "requirement")
@@ -46,6 +47,34 @@ filegroup(
     name = "mojo-filecheck-test",
     testonly = True,
     srcs = ["mojo-filecheck-test.sh"],
+)
+
+filegroup(
+    name = "run_rust_test",
+    testonly = True,
+    srcs = ["run_rust_test.sh"],
+)
+
+# Its tests fail on purpose, so only test_run_rust_test runs it.
+rust_test(
+    name = "run_rust_test_fixture",
+    srcs = ["run_rust_test_fixture.rs"],
+    edition = "2021",
+    tags = ["manual"],
+)
+
+modular_py_test(
+    name = "test_run_rust_test",
+    size = "small",
+    srcs = ["test_run_rust_test.py"],
+    data = [
+        "run_rust_test.sh",
+        ":run_rust_test_fixture",
+    ],
+    env = {
+        "RUN_RUST_TEST": "$(rootpath run_rust_test.sh)",
+        "RUN_RUST_TEST_FIXTURE": "$(rootpath :run_rust_test_fixture)",
+    },
 )
 
 filegroup(
