@@ -1007,6 +1007,88 @@ Operation *InterpreterMemoryConverter::getOrCreateGlobal(Location loc,
   return global;
 }
 
+Operation *
+InterpreterMemoryConverter::MaterializationScope::getOrCreateStaticBlob(
+    Location loc, MemorySpaceAttr space, size_t index) {
+  const MemoryBlobAttr &blob = space[index];
+  if (isGlobalBlob(blob))
+    return imc.getOrCreateGlobal(loc, blob);
+  if (Operation *global = staticBlobs.lookup({space, index}))
+    return global;
+
+  OpBuilder b(loc.getContext());
+  auto ptrType = LLVM::LLVMPointerType::get(b.getContext());
+  auto bytesType = [&](int64_t size) {
+    return LLVM::LLVMArrayType::get(b.getI8Type(), size);
+  };
+  MemoryHandleAttr hdl = blob.getHandle();
+  ArrayRef<char> data = hdl.getMemory().data;
+  ArrayRef<PointerRegion> regions = blob.getPointerRegions();
+  int64_t pointerSize = imc.tc.getTarget().getDataLayout().getPointerSize();
+
+  // Lay the blob out as a packed struct of byte runs and pointers, so the
+  // pointers can be relocations in a constant initializer.
+  SmallVector<Type> fields;
+  int64_t pos = 0;
+  for (const PointerRegion &region : regions) {
+    if (region.offset > pos)
+      fields.push_back(bytesType(region.offset - pos));
+    fields.push_back(ptrType);
+    pos = region.offset + pointerSize;
+  }
+  if (pos < static_cast<int64_t>(data.size()))
+    fields.push_back(bytesType(data.size() - pos));
+  Type type = regions.empty() ? Type(bytesType(data.size()))
+                              : LLVM::LLVMStructType::getLiteral(
+                                    b.getContext(), fields, /*isPacked=*/true);
+
+  auto global = LLVM::GlobalOp::create(
+      b, loc, type, /*isConstant=*/false, LLVM::Linkage::Internal,
+      "materialized_blob", /*value=*/Attribute(), hdl.getAlign(),
+      blob.getAddressSpace());
+  imc.symtab.insert(global);
+  // Register before building the initializer: the blob may reach itself.
+  staticBlobs.try_emplace({space, index}, global);
+
+  global.getBodyRegion().push_back(new Block);
+  ImplicitLocOpBuilder ib(loc, b.getContext());
+  ib.setInsertionPointToStart(global.getBody());
+  auto bytes = [&](int64_t start, int64_t size) -> Value {
+    return LLVM::ConstantOp::create(
+        ib, bytesType(size),
+        ib.getStringAttr(StringRef(data.data() + start, size)));
+  };
+
+  Value init;
+  if (regions.empty()) {
+    init = bytes(0, data.size());
+  } else {
+    init = LLVM::UndefOp::create(ib, type);
+    int64_t field = 0;
+    pos = 0;
+    for (const PointerRegion &region : regions) {
+      if (region.offset > pos) {
+        init = LLVM::InsertValueOp::create(ib, init,
+                                           bytes(pos, region.offset - pos),
+                                           ArrayRef<int64_t>{field++});
+      }
+      MaterializedBlob target =
+          getOrCreateStaticBlob(loc, space, region.blobIndex);
+      Value ptr = getBlobPointer(ib, ptrType, target, region.blobIndex,
+                                 region.blobOffset);
+      init = LLVM::InsertValueOp::create(ib, init, ptr,
+                                         ArrayRef<int64_t>{field++});
+      pos = region.offset + pointerSize;
+    }
+    if (pos < static_cast<int64_t>(data.size())) {
+      init = LLVM::InsertValueOp::create(
+          ib, init, bytes(pos, data.size() - pos), ArrayRef<int64_t>{field++});
+    }
+  }
+  LLVM::ReturnOp::create(ib, init);
+  return global;
+}
+
 /// Store `size` worth of data to offset `idx` into `ptr`, reading from `data`.
 /// Use vector stores, and progressively smaller ones if `size` is not a
 /// multiple of 2.
@@ -1121,6 +1203,17 @@ InterpreterMemoryConverter::MaterializationScope::getOrMaterialize(
 
   // Get the current blob for the memref.
   const MemoryBlobAttr &blob = space[refIndex];
+
+  // A stack blob is an interpreter temporary the value borrows: nothing at
+  // runtime owns it and the value can outlive this frame, so it is static.
+  if (blob.getKind() == MemoryKind::Stack) {
+    MaterializedBlobs &spaceBlobs = blobs[space];
+    auto [it, inserted] = spaceBlobs.try_emplace(refIndex);
+    if (inserted)
+      it->second = getOrCreateStaticBlob(b.getLoc(), space, refIndex);
+    return it->second;
+  }
+
   // Materialize the blob
   materializeBlob(blob, refIndex);
   // Materialize pointer region blobs and recurse to

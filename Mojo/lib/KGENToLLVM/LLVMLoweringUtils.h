@@ -296,12 +296,18 @@ public:
     static Value getBlobPointer(ImplicitLocOpBuilder &b, Type ptrType,
                                 MaterializedBlob &value, int64_t index,
                                 int64_t offset);
+    /// Get or create a global holding the blob, with its pointer regions
+    /// resolved in the initializer to globals for the blobs they reach.
+    Operation *getOrCreateStaticBlob(Location loc, MemorySpaceAttr space,
+                                     size_t index);
 
     /// The interpreter memory converter.
     InterpreterMemoryConverter &imc;
 
     /// Lazily materialized memory spaces.
     DenseMap<MemorySpaceAttr, MaterializedBlobs> blobs;
+    /// Globals created by `getOrCreateStaticBlob`.
+    DenseMap<std::pair<MemorySpaceAttr, size_t>, Operation *> staticBlobs;
 
     friend class InterpreterMemoryConverter;
   };

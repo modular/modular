@@ -10,8 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# see MSTDL-1901
-# XFAIL: asan
 # RUN: %mojo %s | FileCheck %s
 
 from std.collections import Dict
