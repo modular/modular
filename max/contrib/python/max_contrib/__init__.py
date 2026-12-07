@@ -53,10 +53,10 @@ MAX records these with
 model code is imported only when a request resolves that architecture. Each
 name must match the ``SupportedArchitecture.name`` the symbol resolves to.
 
-Qwen3 text generation registers under the base name only: the built-in Qwen3
-embeddings architecture holds the newer name for the embeddings task, and a
-lookup for the text task does not accept a declaration registered for another
-task, so it resolves the base name.
+Qwen3 text generation registers under the base name, which the built-in Qwen3
+embeddings architecture also holds for the embeddings task. A lookup does not
+accept a declaration registered for another task, so the task selects one of
+the two.
 """
 
 

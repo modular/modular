@@ -66,8 +66,9 @@ def test_default_serving_resolves_community_text_architectures() -> None:
     """A no-flag ``max serve`` resolves the community architecture.
 
     MAX asks for the newer architecture name first. Qwen3 text has one
-    implementation, and the built-in embeddings architecture holds that name,
-    so its text lookup falls back to the base name. Gemma 3's newer
+    implementation, under the base name, so its text lookup falls back to the
+    base name, where the task sets it apart from the built-in embeddings
+    architecture of the same name. Gemma 3's newer
     implementation stays in the built-in tree, so default serving selects it
     and the community declaration answers the base name.
     """

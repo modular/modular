@@ -107,9 +107,9 @@ names a task accepts only a declaration registered for that task. When neither
 name serves the task, the lookup raises an error naming the architecture the
 caller asked for instead of running another task's implementation.
 
-Qwen3 text relies on the fallback. The built-in embeddings architecture
-registers under the newer name for the embeddings task, so a text lookup finds
-nothing registered for its task there and resolves `Qwen3ForCausalLM`.
+Qwen3 text relies on the fallback: nothing registers the newer name, so a text
+lookup resolves `Qwen3ForCausalLM`. Qwen3 text generation shares that name with
+the built-in Qwen3 embeddings architecture, so MAX tells the two apart by task.
 
 See [Serve your custom model](/develop/serve-custom-model-architectures/) for
 the fields of a `SupportedArchitecture` and

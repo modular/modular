@@ -118,7 +118,7 @@ class ArchitectureTaskMismatch(ValueError):
 
     Raised by :meth:`ArchLookup.resolve` so a caller never runs another task's
     implementation, such as a text-generation request answered by an
-    embeddings declaration that holds the newer architecture name.
+    embeddings declaration that holds the same architecture name.
     """
 
     def __init__(

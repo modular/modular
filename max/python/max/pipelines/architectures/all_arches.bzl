@@ -109,7 +109,6 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/qwen3_5",
     "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
     "//max/python/max/pipelines/architectures/qwen3_embedding",
-    "//max/python/max/pipelines/architectures/qwen3_embedding_modulev3",
     "//max/python/max/pipelines/architectures/qwen3_modulev3",
     "//max/python/max/pipelines/architectures/qwen3vl_moe",
     "//max/python/max/pipelines/architectures/qwen_image",
