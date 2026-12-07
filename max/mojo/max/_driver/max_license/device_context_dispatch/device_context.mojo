@@ -3577,10 +3577,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
 
 @fieldwise_init
-struct _HALDeviceContextScope(Movable):
+struct _HALDeviceContextScope[target: CompilationTarget](Movable):
     """The state of a `_DeviceContextScope` on the HAL backend."""
 
-    var _device_context: DeviceContext.Unknown
+    var _device_context: DeviceContext[Self.target]
     # Driver-context handle to restore on exit; only meaningful when `_active`
     # (any value, including zero, can be a live handle).
     var _prev_driver_ctx: Int
@@ -3591,7 +3591,7 @@ struct _DeviceContextScope[target: CompilationTarget]:
     """Makes a device's driver context current for a `with` block."""
 
     comptime _Legacy = _LegacyDeviceContextScope[Self.target]
-    comptime _HAL = _HALDeviceContextScope
+    comptime _HAL = _HALDeviceContextScope[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
 
     var _impl: Self._Impl
@@ -3605,7 +3605,7 @@ struct _DeviceContextScope[target: CompilationTarget]:
         comptime if use_legacy_backend():
             self._impl = Self._Legacy(ctx._impl)
         else:
-            self._impl = Self._HAL(ctx.copy().into_unknown_target(), 0, False)
+            self._impl = Self._HAL(ctx.copy(), 0, False)
 
     def __enter__(mut self) raises -> DeviceContext[Self.target]:
         """Makes the driver context current.
@@ -3624,9 +3624,7 @@ struct _DeviceContextScope[target: CompilationTarget]:
             )
             self._impl._device_context._impl._context[].set_current()
             self._impl._active = True
-            return rebind_var[DeviceContext[Self.target]](
-                self._impl._device_context.copy()
-            )
+            return self._impl._device_context.copy()
 
     def __exit__(mut self) raises:
         """Restores the previous driver context.
