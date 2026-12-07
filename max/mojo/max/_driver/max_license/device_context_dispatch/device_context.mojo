@@ -263,6 +263,68 @@ def _accelerator_api_and_arch(device_id: Int) raises -> Tuple[String, String]:
     return (api, device[].arch())
 
 
+def _open_cpu_driver_and_device_core() raises -> (
+    Tuple[ArcPointer[Driver], ArcPointer[_DeviceCore]]
+):
+    """Opens the CPU plugin's driver and its device 0 core."""
+    # `_open_cpu_plugin` only loads a plugin that satisfies "cpu", so the
+    # driver needs no api check here.
+    var maybe_plugin = _CPU_PLUGIN.get_or_create_ptr()
+    guard case .some(plugin) = maybe_plugin[] else:
+        # The cached load drops its error; load again to raise it.
+        _ = _open_cpu_plugin()
+        raise Error("failed to load the CPU plugin")
+    return (plugin.driver.copy(), plugin.device_core.copy())
+
+
+def _open_accelerator_driver_and_device_core(
+    api: String, device_id: Int
+) raises -> Tuple[ArcPointer[Driver], ArcPointer[_DeviceCore]]:
+    """Opens the accelerator driver and the core of one of its devices."""
+    var chosen = _plugin_spec_entry(api)
+    # Shared so peer calls get both contexts from one driver.
+    var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
+    guard case .some(driver) = maybe_driver[] else:
+        # `_Global` init drops the load error; reload to raise it.
+        _ = Driver.create(chosen)
+        raise Error(String(t"failed to load accelerator plugin '{chosen}'"))
+    var driver_name = driver[].name()
+    if not _driver_satisfies_api(String(driver_name), api):
+        raise Error(
+            String(t"Requested API {api} not supported by driver {driver_name}")
+        )
+    var count = Int(driver[].device_count())
+    if device_id < 0 or device_id >= count:
+        raise Error(String(t"device_id {device_id} out of range [0, {count})"))
+    return (
+        driver.copy(),
+        ArcPointer(_DeviceCore(driver[], Int64(device_id))),
+    )
+
+
+def _open_driver_and_device_core[
+    is_cpu: Optional[Bool] = None
+](api: String, device_id: Int) raises -> Tuple[
+    ArcPointer[Driver], ArcPointer[_DeviceCore]
+]:
+    """Opens the driver and device core that serve `api`.
+
+    Parameters:
+        is_cpu: Whether `api` is "cpu", if the caller knows at compile time.
+            Then only the matching branch is compiled, which cuts compile time
+            for CPU-only code by leaving out the accelerator path.
+    """
+    comptime if is_cpu:
+        comptime if is_cpu.value():
+            return _open_cpu_driver_and_device_core()
+        else:
+            return _open_accelerator_driver_and_device_core(api, device_id)
+    else:
+        if api.lower() == "cpu":
+            return _open_cpu_driver_and_device_core()
+        return _open_accelerator_driver_and_device_core(api, device_id)
+
+
 struct _PeerState(Movable):
     """Process-wide peer-access state, as in the legacy C++ `canAccessPeer_`.
 
@@ -670,62 +732,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     )
                 )
 
-            var hal_driver: ArcPointer[Driver]
-            var hal_device: _HALDevice[Self.target]
-            # `_api_matches_target` above pairs a CPU target with the "cpu" api,
-            # so the branch is known at compile time. Choosing it here keeps
-            # the accelerator path out of CPU-only code. The CPU branch also
-            # skips parsing `MODULAR_DRIVER_PLUGINS`, which the cached load
-            # already did.
-            comptime if Self.target.is_cpu():
-                # `_open_cpu_plugin` only loads a plugin that satisfies "cpu",
-                # so the driver needs no api check here.
-                var maybe_plugin = _CPU_PLUGIN.get_or_create_ptr()
+            var hal_driver, hal_device_core = _open_driver_and_device_core[
+                Self.target.is_cpu()
+            ](api, device_id)
 
-                guard case .some(plugin) = maybe_plugin[] else:
-                    # The cached load drops its error; load again to raise it.
-                    _ = _open_cpu_plugin()
-                    raise Error("failed to load the CPU plugin")
-                hal_driver = plugin.driver
-                hal_device = _HALDevice[Self.target](
-                    unchecked_from_core=plugin.device_core
-                )
-            else:
-                # Load the first plugin whose name satisfies the requested api:
-                # its concrete vendor name, or the generic accelerator alias
-                # "gpu".
-                var chosen = _plugin_spec_entry(api)
-                # Shared so peer calls get both contexts from one driver.
-                var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
-                if case .some(driver) = maybe_driver[]:
-                    hal_driver = driver
-                else:
-                    # `_Global` init drops the load error; reload to raise it.
-                    _ = Driver.create(chosen)
-                    raise Error(
-                        String(t"failed to load accelerator plugin '{chosen}'")
-                    )
-                var driver_name = hal_driver[].name()
-                if not _driver_satisfies_api(String(driver_name), api):
-                    raise Error(
-                        String(
-                            t"Requested API {api} not supported by driver"
-                            t" {driver_name}"
-                        )
-                    )
-                var count = Int(hal_driver[].device_count())
-                if device_id < 0 or device_id >= count:
-                    raise Error(
-                        String(
-                            t"device_id {device_id} out of range [0, {count})"
-                        )
-                    )
-                var hal_device_core = ArcPointer(
-                    _DeviceCore(hal_driver[], Int64(device_id))
-                )
-                hal_device = _HALDevice[Self.target](
-                    unchecked_from_core=hal_device_core
-                )
+            var hal_device = _HALDevice[Self.target](
+                unchecked_from_core=hal_device_core
+            )
+
             var hal_context = hal_device[].get_context()
             var hal_stream = ArcPointer(hal_context[].create_stream())
             self._impl = Self._HAL(
