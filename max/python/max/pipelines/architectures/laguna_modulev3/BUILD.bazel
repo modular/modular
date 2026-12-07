@@ -25,7 +25,6 @@ modular_py_library(
         # Its spec adapters run the DFlash drafter, which embeds and scores
         # through this target.
         "//max/python/max/pipelines/architectures/dflash_laguna_modulev3",
-        "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/laguna",
         "//max/python/max/pipelines/context",

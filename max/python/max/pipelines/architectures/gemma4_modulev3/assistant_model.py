@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from max import functional as F
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.pipelines.lib import CheckpointRole, WeightEntry, WeightTransform
@@ -21,11 +23,30 @@ from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
-from ..gemma4_assistant.model import Gemma4AssistantDraftConfig
-from ..gemma4_assistant.model_config import Gemma4AssistantConfig
-from .gemma4_assistant_modulev3 import Gemma4AssistantModuleV3
+from .assistant_config import Gemma4AssistantConfig
+from .gemma4_assistant import Gemma4AssistantModuleV3
 
-__all__ = ["Gemma4AssistantModuleV3DraftArchConfig"]
+__all__ = [
+    "Gemma4AssistantDraftConfig",
+    "Gemma4AssistantModuleV3DraftArchConfig",
+]
+
+
+@dataclass(frozen=True)
+class Gemma4AssistantDraftConfig:
+    """The assistant's module config, and what the pairing reads beside it."""
+
+    module: Gemma4AssistantConfig
+
+    @property
+    def hidden_size(self) -> int:
+        """Returns the target's hidden size, which the assistant drafts in."""
+        return self.module.backbone_hidden_size
+
+    @property
+    def vocab_size(self) -> int:
+        """Returns the vocabulary the assistant's head scores."""
+        return self.module.vocab_size
 
 
 class Gemma4AssistantModuleV3DraftArchConfig(Gemma4AssistantConfig):
@@ -63,7 +84,6 @@ class Gemma4AssistantModuleV3DraftArchConfig(Gemma4AssistantConfig):
         config = Gemma4AssistantConfig.from_huggingface_config(
             draft_model.huggingface_config,
             backbone_hidden_size=target_text.hidden_size,
-            devices=list(sliding.devices),
         )
         devices = [ref.to_device() for ref in sliding.devices]
         mesh = DeviceMesh(tuple(devices), (len(devices),), ("tp",))

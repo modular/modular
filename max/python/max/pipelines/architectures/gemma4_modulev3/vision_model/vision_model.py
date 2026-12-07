@@ -18,18 +18,16 @@ from __future__ import annotations
 from max import functional as F
 from max.graph import DeviceRef
 from max.nn import Module
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    compute_vision_freqs_cis as _compute_vision_freqs_cis,
-)
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-)
 from max.tensor import Tensor
 
+from ..model_config import Gemma4ForConditionalGenerationConfig
 from .embedding import Gemma4VisionPatchEmbedder
 from .encoding import Gemma4VisionEncoder
 from .multimodal_embedder import Gemma4MultimodalEmbedder
 from .pooling import Gemma4VisionPooler
+from .rotary_embedding import (
+    compute_vision_freqs_cis as _compute_vision_freqs_cis,
+)
 
 # The 2-D RoPE frequency helper is gemma4-specific, so it is wrapped here
 # instead of being registered in common_layers/functional_kernels.py.

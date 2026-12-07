@@ -27,10 +27,6 @@ from max.nn.legacy.graph_groups import (
     VisionRows,
     VisionSegments,
 )
-from max.pipelines.architectures.gemma4.vision_model.vision_spec import (
-    gemma4_checkpoint_vision_metadata,
-    gemma4_vision_preprocess_spec,
-)
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.pipelines.lib.role_contracts import (
@@ -44,6 +40,10 @@ from max.tensor.sharding import DeviceMesh
 from .gemma4 import Gemma4
 from .model_config import Gemma4Config
 from .vision_model.vision_model import Gemma4VisionModel
+from .vision_model.vision_spec import (
+    gemma4_checkpoint_vision_metadata,
+    gemma4_vision_preprocess_spec,
+)
 
 
 class Gemma4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):

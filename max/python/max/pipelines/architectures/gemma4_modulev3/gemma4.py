@@ -35,12 +35,6 @@ from max.nn.kv_cache import (
 )
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.architectures.gemma3_modulev3.layers.scaled_word_embedding import (
-    ScaledEmbedding,
-)
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.driver import gather_variable_rows
 from max.tensor import Tensor
@@ -50,7 +44,9 @@ from .layers.attention import Gemma4Attention
 from .layers.moe import Gemma4MoE
 from .layers.rms_norm import Gemma4RMSNorm
 from .layers.rotary_embedding import ProportionalRotaryEmbedding
+from .layers.scaled_word_embedding import ScaledEmbedding
 from .layers.transformer_block import Gemma4TransformerBlock
+from .model_config import Gemma4ForConditionalGenerationConfig
 
 
 class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):

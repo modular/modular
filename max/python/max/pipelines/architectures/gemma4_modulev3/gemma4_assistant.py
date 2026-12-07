@@ -13,9 +13,7 @@
 
 """The Gemma4 Assistant (MTP draft) model, on the ModuleV3 API.
 
-A ModuleV3 port of
-``max.pipelines.architectures.gemma4_assistant.gemma4_assistant``: a small
-stack of Q-only cross-attention decoder layers that draft against the
+A small stack of Q-only cross-attention decoder layers that draft against the
 target's KV caches (``DraftCache.TARGET`` — the draft keeps no cache of its
 own).
 
@@ -46,20 +44,14 @@ from max.nn.kernels import rope_ragged
 from max.nn.kv_cache import KVCacheParams
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.architectures.gemma3_modulev3.layers.scaled_word_embedding import (
-    ScaledEmbedding,
-)
-from max.pipelines.architectures.gemma4_modulev3.layers.rms_norm import (
-    Gemma4RMSNorm,
-)
-from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
-    ProportionalRotaryEmbedding,
-)
 from max.pipelines.speculative.driver import gather_variable_rows
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated
 
-from ..gemma4_assistant.model_config import Gemma4AssistantConfig
+from .assistant_config import Gemma4AssistantConfig
+from .layers.rms_norm import Gemma4RMSNorm
+from .layers.rotary_embedding import ProportionalRotaryEmbedding
+from .layers.scaled_word_embedding import ScaledEmbedding
 
 # `cross_attention_ragged` has no pre-wrapped ModuleV3 binding, so it gets
 # one here: without a sharding rule the op runs per device, which is what

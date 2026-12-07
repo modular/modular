@@ -251,7 +251,7 @@ def register_all_models() -> None:
         ),
         _LazyArch(
             "Gemma4AssistantForCausalLM_ModuleV3",
-            ".gemma4_assistant_modulev3",
+            ".gemma4_modulev3",
             "gemma4_assistant_modulev3_arch",
         ),
         _LazyArch(

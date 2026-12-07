@@ -33,11 +33,10 @@ from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.gemma4 import Gemma3_MultiModalModel
 from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-    Gemma4TextConfig,
+    Gemma4ForConditionalGenerationConfig as GraphGemma4Config,
 )
 from max.pipelines.architectures.gemma4.vision_model.preprocess_graph import (
-    Gemma4ImagePreprocess,
+    Gemma4ImagePreprocess as GraphGemma4ImagePreprocess,
 )
 from max.pipelines.architectures.gemma4.vision_model.vision_model import (
     Gemma4VisionModel,
@@ -50,6 +49,8 @@ from max.pipelines.architectures.gemma4_modulev3 import (
 from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
 from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4Config,
+    Gemma4ForConditionalGenerationConfig,
+    Gemma4TextConfig,
 )
 from max.pipelines.architectures.gemma4_modulev3.modules import (
     Gemma4Decoder,
@@ -57,6 +58,9 @@ from max.pipelines.architectures.gemma4_modulev3.modules import (
 )
 from max.pipelines.architectures.gemma4_modulev3.registered_batch_processor import (
     _Gemma4Inputs,
+)
+from max.pipelines.architectures.gemma4_modulev3.vision_model.preprocess_graph import (
+    Gemma4ImagePreprocess,
 )
 from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
@@ -343,9 +347,7 @@ def test_export_records_the_graph_api_vision_preprocessing(
     pipeline_config = _pipeline_config(tmp_path)
     config = _vision_model_config(monkeypatch, NonCallableMock())
     pipeline_model = _registered(gemma4_modulev3_arch)
-    graph_api_config: Any = Gemma4ForConditionalGenerationConfig.__new__(
-        Gemma4ForConditionalGenerationConfig
-    )
+    graph_api_config: Any = GraphGemma4Config.__new__(GraphGemma4Config)
     graph_api_config.vision_config = object()
     graph_api_config.unquantized_dtype = DType.float16
 
@@ -358,7 +360,7 @@ def test_export_records_the_graph_api_vision_preprocessing(
     assert spec.input_types == expected.input_types
     assert spec.weights == {}
     assert isinstance(spec.module, Gemma4ImagePreprocess)
-    assert isinstance(expected.module, Gemma4ImagePreprocess)
+    assert isinstance(expected.module, GraphGemma4ImagePreprocess)
     assert spec.module.dtype == expected.module.dtype == DType.float16
     metadata = pipeline_model.vision_metadata_for(pipeline_config, config)
     assert metadata is not None
