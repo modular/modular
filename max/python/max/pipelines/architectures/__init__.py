@@ -531,11 +531,6 @@ def register_all_models() -> None:
             "Qwen3ForCausalLM", ".qwen3_embedding", "qwen3_embedding_arch"
         ),
         _LazyArch(
-            "Qwen3ForCausalLM_ModuleV3",
-            ".qwen3_embedding_modulev3",
-            "qwen3_embedding_modulev3_arch",
-        ),
-        _LazyArch(
             "Qwen3VLForConditionalGeneration", ".qwen3vl_moe", "qwen3vl_arch"
         ),
         _LazyArch(
