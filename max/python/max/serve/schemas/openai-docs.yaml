@@ -29,7 +29,8 @@ paths:
         Keep `openai` in the list, or the server doesn't serve the OpenAI
         routes, such as `/v1/models` and `/v1/chat/completions`.
 
-        This endpoint doesn't support streaming.
+        This endpoint doesn't support streaming. If you set `stream` to
+        `true`, the server returns a `422` error.
 
         For detailed usage examples, see the
         [image generation guide](/serve/image-generation), the
@@ -95,6 +96,12 @@ paths:
                                   description: |
                                     Text prompt or transformation instruction.
                                     Required when `type` is `input_text`.
+                seed:
+                  type: integer
+                  description: |
+                    The seed for the random noise that generation starts from.
+                    To reproduce an output, use the same seed and options. If
+                    you omit it, the server picks a random seed.
                 provider_options:
                   type: object
                   description: |
@@ -290,6 +297,16 @@ paths:
                             time `t_norm` exceeds this value.
                           default: 1.0
                           exclusiveMinimum: 0.0
+                        flow_shift:
+                          type: number
+                          description: |
+                            The shift of the flow-matching noise schedule.
+                            Higher values push the schedule toward later
+                            timesteps, which tends to give smoother motion in
+                            long videos. Lower values weight early timesteps
+                            more. If you omit it, the model uses its default.
+                            Only Wan models read this field.
+                          exclusiveMinimum: 0.0
                         response_format:
                           type: string
                           description: |
@@ -432,7 +449,7 @@ paths:
                     description: Model used to generate the response.
                   status:
                     type: string
-                    description: Completion status of the response.
+                    description: Always `completed`.
                   output:
                     type: array
                     description: |
@@ -441,9 +458,17 @@ paths:
                     items:
                       type: object
                       properties:
+                        id:
+                          type: string
+                          description: |
+                            The message ID, in the form
+                            `msg_<request_id>_0`.
                         role:
                           type: string
                           description: Always `assistant`.
+                        status:
+                          type: string
+                          description: Always `completed`.
                         content:
                           type: array
                           items:
@@ -485,7 +510,18 @@ paths:
                               audio_url:
                                 type: string
                                 description: |
-                                  URL to download the generated audio.
+                                  URL to download the generated audio. The
+                                  server always returns audio as a URL that
+                                  points to
+                                  `GET /v1/audio/{audio_id}/content`.
+                              frames_per_second:
+                                type: integer
+                                description: |
+                                  Frame rate of the generated video.
+                              num_frames:
+                                type: integer
+                                description: |
+                                  Number of frames in the generated video.
                               format:
                                 type: string
                                 description: |
@@ -505,9 +541,11 @@ paths:
                   usage:
                     type: object
                     description: |
-                      Token and resource usage for the response. For image
-                      generation, token counts are 0; see
-                      `image_generation_details` for image-specific metadata.
+                      Token and resource usage for the response. For images
+                      and audio, the token counts are `0`, and
+                      `image_generation_details` or `audio_generation_details`
+                      describes the output. Video responses don't include
+                      `usage`.
                     properties:
                       input_tokens:
                         type: integer
@@ -518,12 +556,6 @@ paths:
                       total_tokens:
                         type: integer
                         description: The total number of input and output tokens.
-                      input_tokens_details:
-                        type: object
-                        description: Detailed breakdown of input token counts.
-                      output_tokens_details:
-                        type: object
-                        description: Detailed breakdown of output token counts.
                       image_generation_details:
                         type: object
                         description: |
@@ -605,8 +637,160 @@ paths:
         '507':
           description: |
             The server's storage for generated media is full.
-            `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` sets the limit, which defaults
-            to 512 MB.
+            `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` sets the limit, which
+            defaults to 512 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/images/{image_id}/content:
+    get:
+      operationId: getImageContent
+      summary: Download a generated image
+      description: |
+        Downloads an image that
+        [`POST /v1/responses`](/rest-api/create-response) generated. The
+        `image_url` field of that response holds the full URL of this
+        endpoint. This endpoint requires the `responses` API type.
+
+        The file format matches `provider_options.image.output_format` in
+        the request. If the request sets
+        `provider_options.image.response_format` to `b64_json`, the response
+        contains the image and the server doesn't store it.
+
+        The server keeps generated files on local disk until it shuts
+        down. When the stored files exceed the limit that
+        `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` sets (512 MiB by default),
+        the server deletes the least recently downloaded files first.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl -o output.jpg \
+              http://localhost:8000/v1/images/<image_id>/content
+      parameters:
+        - name: image_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: |
+            The ID from the `image_url` that
+            `POST /v1/responses` returned.
+      responses:
+        '200':
+          description: |
+            The image file. The `Content-Disposition` header names the file
+            after the image ID.
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: |
+            The ID is unknown, or the server has already deleted the file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/videos/{video_id}/content:
+    get:
+      operationId: getVideoContent
+      summary: Download a generated video
+      description: |
+        Downloads a video that
+        [`POST /v1/responses`](/rest-api/create-response) generated. The
+        `video_url` field of that response holds the full URL of this
+        endpoint. This endpoint requires the `responses` API type.
+
+        If the request sets `provider_options.video.response_format` to
+        `b64_json`, the response contains the video and the server doesn't
+        store it.
+
+        The server keeps generated files on local disk until it shuts
+        down. When the stored files exceed the limit that
+        `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` sets (512 MiB by default),
+        the server deletes the least recently downloaded files first.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl -o output.mp4 \
+              http://localhost:8000/v1/videos/<video_id>/content
+      parameters:
+        - name: video_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: |
+            The ID from the `video_url` that
+            `POST /v1/responses` returned.
+      responses:
+        '200':
+          description: |
+            The MP4 file. The `Content-Disposition` header names the file
+            after the video ID.
+          content:
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: |
+            The ID is unknown, or the server has already deleted the file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/audio/{audio_id}/content:
+    get:
+      operationId: getAudioContent
+      summary: Download generated audio
+      description: |
+        Downloads audio that
+        [`POST /v1/responses`](/rest-api/create-response) generated. The
+        `audio_url` field of that response holds the full URL of this
+        endpoint. This endpoint requires the `responses` API type.
+
+        The server keeps generated files on local disk until it shuts
+        down. When the stored files exceed the limit that
+        `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` sets (512 MiB by default),
+        the server deletes the least recently downloaded files first.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl -o output.wav \
+              http://localhost:8000/v1/audio/<audio_id>/content
+      parameters:
+        - name: audio_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: |
+            The ID from the `audio_url` that
+            `POST /v1/responses` returned.
+      responses:
+        '200':
+          description: |
+            The WAV file. The `Content-Disposition` header names the file
+            after the audio ID.
+          content:
+            audio/wav:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: |
+            The ID is unknown, or the server has already deleted the file.
           content:
             application/json:
               schema:
@@ -619,6 +803,9 @@ paths:
         Creates a completion for the chat message. MAX supports streaming and
         a subset of OpenAI's chat completion parameters. MAX returns one
         choice for each request, so `choices` always has one item.
+
+        When `stream` is `true`, the response is a stream of server-sent
+        events that each hold a `chat.completion.chunk` object.
       x-codeSamples:
         - lang: Python
           source: |
@@ -813,6 +1000,20 @@ paths:
                         cached_tokens: 0
                       completion_tokens_details:
                         reasoning_tokens: 0
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/CreateChatCompletionChunk'
+              examples:
+                streaming:
+                  summary: Streamed chunks for a five-token answer, with `stream_options.include_usage` set to `true`
+                  value: |
+                    data: {"id":"899d64c5324b4e44acd055135803e295","choices":[{"delta":{"content":"A","role":"assistant"},"index":0}],"created":1796333950,"model":"Qwen/Qwen3.5-2B","object":"chat.completion.chunk"}
+
+                    data: {"id":"899d64c5324b4e44acd055135803e295","choices":[{"delta":{"content":" mirror made of light","role":"assistant"},"index":0,"finish_reason":"length"}],"created":1796333950,"model":"Qwen/Qwen3.5-2B","object":"chat.completion.chunk"}
+
+                    data: {"id":"899d64c5324b4e44acd055135803e295","choices":[],"created":1796333950,"model":"Qwen/Qwen3.5-2B","object":"chat.completion.chunk","moderation":null,"obfuscation":null,"service_tier":null,"system_fingerprint":null,"usage":{"completion_tokens":5,"prompt_tokens":19,"total_tokens":24,"completion_tokens_details":{"accepted_prediction_tokens":null,"audio_tokens":null,"reasoning_tokens":0,"rejected_prediction_tokens":null,"text_tokens":null},"prompt_tokens_details":{"audio_tokens":null,"cache_write_tokens":null,"cached_tokens":0,"image_tokens":null,"text_tokens":null}}}
+
+                    data: [DONE]
         '400':
           description: Bad request
           content:
@@ -824,8 +1025,11 @@ paths:
       operationId: createCompletion
       summary: Create completion
       description: |
-        Creates a completion for the provided prompt.
-        MAX supports a subset of OpenAI's completion parameters.
+        Completes the provided prompt. MAX supports streaming
+        and a subset of OpenAI's completion parameters.
+
+        When `stream` is `true`, the response is a stream of server-sent
+        events that each hold a `text_completion` object.
       x-codeSamples:
         - lang: Python
           source: |
@@ -944,6 +1148,9 @@ paths:
                         cached_tokens: 0
                       completion_tokens_details:
                         reasoning_tokens: 0
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/CreateCompletionChunk'
         '400':
           description: Bad request
           content:
@@ -1144,11 +1351,19 @@ paths:
             model ID is unknown, an answer label isn't a single token, a
             prompt exceeds the context length, or the server uses speculative
             decoding, LoRA, or variable logits.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: |
             The request body doesn't match the schema. For example, a question
             type is unknown, a question has too many options or levels, or the
             request has more than 64 questions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /v1/audio/speech:
     post:
@@ -1260,6 +1475,19 @@ paths:
                     and the same prompt reproduce the same audio. If you omit
                     this field, the model uses its own default. For
                     MiniMax-Music3, the default is 0.
+                speed:
+                  type: number
+                  description: |
+                    Accepted for OpenAI compatibility. Any value other than
+                    `1.0` returns a `400` error. To control the length of the
+                    audio, use `audio_duration`.
+                stream_format:
+                  type: string
+                  enum: [audio, sse]
+                  description: |
+                    Accepted for OpenAI compatibility. `sse` returns a `400`
+                    error because the model generates the whole waveform at
+                    once.
             examples:
               musicGeneration:
                 summary: Music generation from a caption and lyrics
@@ -1279,9 +1507,20 @@ paths:
                 format: binary
                 description: |
                   The generated audio as 16-bit PCM WAV at the model's own
-                  sample rate.
+                  sample rate. The `Content-Disposition` header names the
+                  file `speech.wav`.
         '400':
-          description: Bad request
+          description: |
+            The request is missing a required value or asks for something the
+            server doesn't support. For example, `instructions` is missing or
+            empty, `response_format` isn't `wav`, `speed` isn't `1.0`, `stream_format` is `sse`, or
+            `model` isn't the served model.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The server isn't serving an audio generation model.
           content:
             application/json:
               schema:
@@ -1474,6 +1713,58 @@ paths:
                         max_model_len: 262144
                       }
                     ]
+  /v1/models/{model_id}:
+    get:
+      operationId: retrieveModel
+      summary: Retrieve a model
+      description: |
+        Returns the model that the server is serving.
+      x-codeSamples:
+        - lang: Python
+          source: |
+            from openai import OpenAI
+
+            client = OpenAI(
+                base_url="http://localhost:8000/v1",
+                api_key="EMPTY",
+            )
+
+            model = client.models.retrieve("Qwen3.8-27B")
+            print(model.max_model_len)
+        - lang: curl
+          source: |
+            curl http://localhost:8000/v1/models/Qwen3.8-27B
+      parameters:
+        - name: model_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: |
+            The part of the model ID after the last `/`, or the whole ID if
+            it has no `/`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+              examples:
+                model:
+                  summary: Model response
+                  value:
+                    id: "Qwen/Qwen3.8-27B"
+                    object: "model"
+                    created: 1796318572
+                    owned_by: ""
+                    max_model_len: 262144
+        '404':
+          description: The server isn't serving a model with this ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /health:
     get:
       operationId: health
@@ -1483,6 +1774,8 @@ paths:
         doesn't accept connections until the model has loaded, so a `200`
         response means the server is ready. Tools such as lm-eval use this
         endpoint to wait for the server.
+
+        `GET /v1/health` returns the same response.
       x-codeSamples:
         - lang: curl
           source: |
@@ -1490,6 +1783,57 @@ paths:
       responses:
         '200':
           description: The server is ready. The response body is empty.
+  /version:
+    get:
+      operationId: getVersion
+      summary: Get version
+      description: |
+        Returns the version of the `max` package that runs the server.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl http://localhost:8000/version
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version:
+                    type: string
+                    description: |
+                      The `max` package version, or `unknown` if the server
+                      can't find the package.
+              examples:
+                version:
+                  summary: Version response
+                  value:
+                    version: "26.8.0.dev2026120305"
+  /reset_prefix_cache:
+    post:
+      operationId: resetPrefixCache
+      summary: Reset prefix cache
+      description: |
+        Clears the [prefix cache](/serve/prefix-caching), so later requests
+        don't reuse cached prompt tokens. The request has no body. The
+        server queues the reset and responds before the cache is clear.
+        Responses are plain text.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl -X POST http://localhost:8000/reset_prefix_cache
+      responses:
+        '200':
+          description: The server queued the reset. The body is `Success`.
+        '400':
+          description: |
+            The server didn't reset the cache. The body is
+            `Prefix caching is not enabled. Ignoring request` when the
+            server runs without prefix caching, or
+            `No main model configured (diffusion pipeline). Ignoring request`
+            when it serves a diffusion model.
 components:
   schemas:
     CreateChatCompletionRequest:
@@ -1524,6 +1868,60 @@ components:
             The maximum number of tokens to generate in the chat completion.
             Preferred alias for `max_tokens`. If both are supplied,
             `max_completion_tokens` takes precedence (no error is raised).
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: |
+            The sampling temperature. Higher values make the output more
+            random, and `0` always picks the most likely token. If you omit it, the
+            server falls back to its `--temperature` value, then to the
+            model's `generation_config.json`, then to `1.0`.
+        top_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: |
+            The probability threshold for nucleus sampling. The model samples
+            only from the most likely tokens whose probabilities add up to
+            `top_p`. If you omit it, the
+            server falls back to the model's `generation_config.json`, then to
+            `1.0`.
+        frequency_penalty:
+          type: number
+          minimum: -2
+          maximum: 2
+          default: 0
+          description: |
+            Penalizes each token in proportion to how often it already
+            appears in the output. Positive values reduce repetition. Takes
+            effect only when the server runs with `--enable-penalties`.
+            Otherwise, the server ignores it and logs a warning.
+        presence_penalty:
+          type: number
+          minimum: -2
+          maximum: 2
+          default: 0
+          description: |
+            Penalizes every token that already appears in the output by the
+            same amount. Positive values encourage new topics. Takes effect
+            only when the server runs with `--enable-penalties`. Otherwise,
+            the server ignores it and logs a warning.
+        stop:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+          description: |
+            One or more strings that stop generation. Pass a string or a list
+            of strings.
+            The output doesn't include the matched text.
+        seed:
+          type: integer
+          description: |
+            The seed for random sampling. If you omit it or set it to `0`, the
+            server picks a random seed.
         reasoning_effort:
           type: string
           enum: [none, minimal, low, medium, high, xhigh, max]
@@ -1591,6 +1989,16 @@ components:
             fails with a `400` error, unless the server runs with
             `--allow-unsupported-logprobs`, which ignores this field.
             Speculative decoding doesn't support log probabilities.
+        top_logprobs:
+          type: integer
+          minimum: 0
+          maximum: 7
+          default: 1
+          description: |
+            The number of most likely tokens to return at each position, each
+            with its log probability. If the sampled token isn't one of them,
+            the list also includes the sampled token. Takes effect only when
+            `logprobs` is `true`. `0` returns no log probabilities.
         return_token_ids:
           type: boolean
           default: false
@@ -1606,8 +2014,8 @@ components:
           maxLength: 512
           description: |
             Per-request salt that isolates this prompt's prefix-cache
-            entries in multi-tenant deployments. Requires
-            `MAX_SERVE_USE_CLIENT_CACHE_SALT` to be enabled. If both this
+            entries in multi-tenant deployments. Takes effect only when
+            you enable `MAX_SERVE_USE_CLIENT_CACHE_SALT`. If both this
             field and the `X-Cache-Salt` header are present, the header
             takes precedence. Works with any `kv_cache_hash_algo`.
         response_format:
@@ -1644,7 +2052,25 @@ components:
           type: boolean
           default: false
           description: |
-            If set, partial message deltas will be sent.
+            If `true`, the server streams the response as server-sent events.
+            Each event is a `data:` line that holds a `chat.completion.chunk`
+            object, and the stream ends with `data: [DONE]`. If an error
+            occurs after streaming starts, the server sends a `data:` line that
+            holds an `error` object and ends the stream without
+            `data: [DONE]`.
+        stream_options:
+          type: object
+          description: |
+            Options for a streamed response. The server ignores this field
+            unless `stream` is `true`.
+          properties:
+            include_usage:
+              type: boolean
+              default: false
+              description: |
+                If `true`, the server sends an extra chunk immediately before
+                `data: [DONE]`. That chunk has an empty `choices` array and
+                a `usage` object for the whole request.
         tools:
           type: array
           items:
@@ -1671,7 +2097,149 @@ components:
                     name:
                       type: string
           description: |
-            Controls which (if any) tool is called by the model.
+            Controls whether the model calls a tool:
+
+            - `none`: The model will not call any tools.
+            - `auto`: The model decides whether to call a tool. This is the
+              default when the request includes `tools`.
+            - `required`: The model must call a tool.
+            - An object that names a function: The model must call that
+              function.
+
+            `required` and a named function constrain the output only for
+            models whose tool parser supports grammar-constrained tool calls.
+        top_k:
+          type: integer
+          minimum: -1
+          description: |
+            MAX extension. The model samples only from the `top_k` most likely
+            tokens. A value of `-1` or `0` turns top-k sampling off. If you
+            omit it, the server falls back to its `--top-k` value, then to the
+            model's `generation_config.json`, then to `-1`.
+        min_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0
+          description: |
+            MAX extension. The minimum probability that a token needs for the
+            model to sample it. A value of `0` turns min-p sampling off.
+        repetition_penalty:
+          type: number
+          exclusiveMinimum: 0
+          description: |
+            MAX extension. Divides the logits of tokens that have already
+            appeared, so values greater than `1` reduce repetition. If you
+            omit it, the server falls back to the model's
+            `generation_config.json`, then to `1.0`. Takes effect only when
+            the server runs with `--enable-penalties`, which turns on
+            automatically when the model's `generation_config.json` sets a
+            repetition penalty.
+        min_tokens:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            MAX extension. The minimum number of tokens to generate before
+            the model can stop. Takes effect only when the server runs with
+            `--enable-min-tokens`. Otherwise, the server ignores it and logs a
+            warning. The prompt length plus `min_tokens` can't exceed the
+            model's maximum length.
+        ignore_eos:
+          type: boolean
+          default: false
+          description: |
+            MAX extension. If `true`, generation doesn't stop at the model's
+            end-of-sequence tokens or at `stop_token_ids`. Instead, it stops at
+            `max_completion_tokens` or at a `stop` string.
+        stop_token_ids:
+          type: array
+          items:
+            type: integer
+          description: |
+            MAX extension. Token IDs that end generation, in addition to the
+            model's end-of-sequence tokens.
+        thinking_temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: |
+            MAX extension. The sampling temperature for the model's reasoning.
+            The answer still uses `temperature`. Requires a reasoning parser,
+            either from `--reasoning-parser` or the model's default parser. If you omit it,
+            the server falls back to its `--thinking-temperature` value, then
+            to `temperature`.
+        chat_template_kwargs:
+          type: object
+          additionalProperties: true
+          description: |
+            MAX extension. Extra variables to pass to the model's chat
+            template. Which variables a template reads depends on the model.
+            MAX also adds `reasoning_effort`, `reasoning`, and `thinking` to
+            this object. Keys that you set here take precedence over the
+            ones that MAX adds.
+        reasoning_split:
+          type: boolean
+          default: true
+          description: |
+            MAX extension. Applies only to MiniMax M3 models. If `false`, the
+            server returns the reasoning in `content`, inside
+            `<think></think>` tags, instead of in `reasoning`.
+        prompt_tokens:
+          type: array
+          items:
+            type: integer
+          description: |
+            MAX extension. Token IDs to use as the prompt instead of applying
+            the chat template to `messages`. The request must still include
+            `messages`. A request that includes images or videos in
+            `messages` can't use this field.
+        target_endpoint:
+          type: string
+          description: |
+            MAX extension for [prefill-decode
+            disaggregation](/serve/prefill-decode-disaggregation). The address
+            of the prefill worker for this request. It must start with
+            `tcp://` and include a port, or start with `ipc://`. If the
+            request also has an `X-Target-Endpoint` header, the header takes
+            precedence.
+        n:
+          type: integer
+          description: |
+            Accepted for OpenAI compatibility. MAX ignores it and always
+            returns one choice.
+        user:
+          type: string
+          description: Accepted for OpenAI compatibility. MAX ignores it.
+        logit_bias:
+          type: object
+          description: Accepted for OpenAI compatibility. MAX ignores it.
+        parallel_tool_calls:
+          type: boolean
+          description: Accepted for OpenAI compatibility. MAX ignores it.
+        metadata:
+          type: object
+          description: Accepted for OpenAI compatibility. MAX ignores it.
+        store:
+          type: boolean
+          description: Accepted for OpenAI compatibility. MAX ignores it.
+        service_tier:
+          type: string
+          description: Accepted for OpenAI compatibility. MAX ignores it.
+        functions:
+          type: array
+          deprecated: true
+          description: |
+            Accepted for OpenAI compatibility. MAX ignores it. Use `tools`
+            instead.
+        function_call:
+          deprecated: true
+          oneOf:
+            - type: string
+            - type: object
+          description: |
+            Accepted for OpenAI compatibility. MAX ignores it. Use
+            `tool_choice` instead.
 
     ChatCompletionMessage:
       type: object
@@ -1865,6 +2433,14 @@ components:
         parameters:
           type: object
           description: The parameters the function accepts, described as a JSON Schema object
+        strict:
+          type: boolean
+          default: false
+          description: |
+            If `true`, MAX constrains the call's arguments to match
+            `parameters` as closely as the grammar allows. If `false`, MAX
+            constrains only the structure of the tool call. The server's
+            `--tool-call-policy` setting can override this value.
 
     CreateChatCompletionResponse:
       type: object
@@ -1943,15 +2519,116 @@ components:
           items:
             type: integer
           description: |
-            The generated token IDs. Only returned when the request sets
+            The generated token IDs. Returned only when the request sets
             `return_token_ids` to `true`.
         prompt_token_ids:
           type: array
           items:
             type: integer
           description: |
-            The prompt token IDs. Only returned when the request sets
+            The prompt token IDs. Returned only when the request sets
             `return_token_ids` to `true`.
+
+    CreateChatCompletionChunk:
+      type: object
+      description: |
+        One event in a streamed chat completion. The server omits fields
+        whose value is `null`, except in the final usage chunk.
+      required:
+        - id
+        - object
+        - created
+        - model
+        - choices
+      properties:
+        id:
+          type: string
+          description: |
+            The completion ID. Every chunk in a stream has the same ID.
+        object:
+          type: string
+          enum: [chat.completion.chunk]
+          description: The object type, which is always `chat.completion.chunk`.
+        created:
+          type: integer
+          description: |
+            The Unix timestamp (in seconds) of when the server created the
+            chunk.
+        model:
+          type: string
+          description: The model that generated the completion.
+        choices:
+          type: array
+          description: |
+            Contains one choice. The usage chunk that
+            `stream_options.include_usage` adds has an empty array.
+          items:
+            type: object
+            required:
+              - index
+              - delta
+            properties:
+              index:
+                type: integer
+                description: Always `0`.
+              delta:
+                type: object
+                description: |
+                  The new part of the message. A chunk can't contain both
+                  reasoning text and answer text.
+                properties:
+                  role:
+                    type: string
+                    enum: [assistant]
+                    description: Always `assistant`.
+                  content:
+                    type: string
+                    description: The new answer text.
+                  reasoning:
+                    type: string
+                    description: |
+                      The new reasoning text. Requires a reasoning parser.
+                  tool_calls:
+                    type: array
+                    description: |
+                      Parts of tool calls. Each item has an `index`, and the
+                      first part of a call also has `id`, `type`, and
+                      `function.name`. To get the full arguments, concatenate
+                      the `function.arguments` strings of all parts that have
+                      the same `index`.
+                    items:
+                      type: object
+              finish_reason:
+                type: string
+                enum: [stop, length, tool_calls]
+                description: |
+                  The reason the model stopped generating tokens. The server
+                  sends it only in the last chunk that has a choice.
+              logprobs:
+                type: object
+                description: |
+                  Log probability information for the tokens in this chunk.
+                  Returned only when the request sets `logprobs` to `true`.
+              token_ids:
+                type: array
+                items:
+                  type: integer
+                description: |
+                  The token IDs generated since the previous chunk. Returned
+                  only when the request sets `return_token_ids` to `true`.
+              prompt_token_ids:
+                type: array
+                items:
+                  type: integer
+                description: |
+                  The prompt token IDs, sent once. Returned only when the
+                  request sets `return_token_ids` to `true`.
+        usage:
+          $ref: '#/components/schemas/Usage'
+          description: |
+            Token usage for the whole request. The server sends it only
+            in the final chunk, when the request sets
+            `stream_options.include_usage` to `true`.
 
     CreateCompletionRequest:
       type: object
@@ -1972,8 +2649,17 @@ components:
             - type: array
               items:
                 type: string
+            - type: array
+              items:
+                type: integer
+            - type: array
+              items:
+                type: array
+                items:
+                  type: integer
           description: |
-            The prompt to generate completions for.
+            The prompt to generate completions for. Pass a string, a list of
+            strings, a list of token IDs, or a list of token ID lists.
         echo:
           type: boolean
           default: false
@@ -1988,18 +2674,90 @@ components:
           minimum: 1
           description: |
             The maximum number of tokens to generate in the completion.
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: |
+            The sampling temperature. Higher values make the output more
+            random, and `0` always picks the most likely token. If you omit it, the
+            server falls back to its `--temperature` value, then to the
+            model's `generation_config.json`, then to `1.0`.
+        top_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: |
+            The probability threshold for nucleus sampling. The model samples
+            only from the most likely tokens whose probabilities add up to
+            `top_p`. If you omit it, the
+            server falls back to the model's `generation_config.json`, then to
+            `1.0`.
+        frequency_penalty:
+          type: number
+          minimum: -2
+          maximum: 2
+          default: 0
+          description: |
+            Penalizes each token in proportion to how often it already
+            appears in the output. Positive values reduce repetition. Takes
+            effect only when the server runs with `--enable-penalties`.
+            Otherwise, the server ignores it and logs a warning.
+        presence_penalty:
+          type: number
+          minimum: -2
+          maximum: 2
+          default: 0
+          description: |
+            Penalizes every token that already appears in the output by the
+            same amount. Positive values encourage new topics. Takes effect
+            only when the server runs with `--enable-penalties`. Otherwise,
+            the server ignores it and logs a warning.
+        stop:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+          description: |
+            One or more strings that stop generation. Pass a string or a list
+            of strings.
+            The output doesn't include the matched text.
+        seed:
+          type: integer
+          description: |
+            The seed for random sampling. If you omit it or set it to `0`, the
+            server picks a random seed.
         stream:
           type: boolean
           default: false
           description: |
-            Whether to stream back partial progress.
+            If `true`, the server streams the response as server-sent events.
+            Each event is a `data:` line that holds a `text_completion`
+            object, and the stream ends with `data: [DONE]`. If an error
+            occurs after streaming starts, the server sends a `data:` line
+            that holds an `error` object and ends the stream without
+            `data: [DONE]`. Streaming supports only one prompt.
+        stream_options:
+          type: object
+          description: |
+            Options for a streamed response. The server ignores this field
+            unless `stream` is `true`.
+          properties:
+            include_usage:
+              type: boolean
+              default: false
+              description: |
+                If `true`, the server sends an extra chunk immediately before
+                `data: [DONE]`. That chunk has an empty `choices` array and
+                a `usage` object for the whole request.
         logprobs:
           type: integer
           minimum: 0
           maximum: 7
           description: |
             At each token position, the number of most likely tokens to return
-            log probabilities for.
+            log probabilities for. `0` turns log probabilities off.
             Log probabilities don't work with the overlap scheduler, which
             MAX turns on automatically for some models. To use them, start the
             server with `--no-enable-overlap-scheduler`. Otherwise, the request
@@ -2024,6 +2782,102 @@ components:
             `prompt_token_ids` contains the prompt token IDs. When streaming,
             each chunk's `token_ids` contains only that chunk's new tokens,
             and `prompt_token_ids` appears only once.
+        cache_salt:
+          type: string
+          maxLength: 512
+          description: |
+            Per-request salt that isolates this prompt's prefix-cache
+            entries in multi-tenant deployments. Takes effect only when
+            you enable `MAX_SERVE_USE_CLIENT_CACHE_SALT`. If both this
+            field and the `X-Cache-Salt` header are present, the header
+            takes precedence. Works with any `kv_cache_hash_algo`.
+        top_k:
+          type: integer
+          minimum: -1
+          description: |
+            MAX extension. The model samples only from the `top_k` most likely
+            tokens. A value of `-1` or `0` turns top-k sampling off. If you
+            omit it, the server falls back to its `--top-k` value, then to the
+            model's `generation_config.json`, then to `-1`.
+        min_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0
+          description: |
+            MAX extension. The minimum probability that a token needs for the
+            model to sample it. A value of `0` turns min-p sampling off.
+        repetition_penalty:
+          type: number
+          exclusiveMinimum: 0
+          description: |
+            MAX extension. Divides the logits of tokens that have already
+            appeared, so values greater than `1` reduce repetition. If you
+            omit it, the server falls back to the model's
+            `generation_config.json`, then to `1.0`. Takes effect only when
+            the server runs with `--enable-penalties`, which turns on
+            automatically when the model's `generation_config.json` sets a
+            repetition penalty.
+        min_tokens:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            MAX extension. The minimum number of tokens to generate before
+            the model can stop. Takes effect only when the server runs with
+            `--enable-min-tokens`. Otherwise, the server ignores it and logs a
+            warning. The prompt length plus `min_tokens` can't exceed the
+            model's maximum length.
+        ignore_eos:
+          type: boolean
+          default: false
+          description: |
+            MAX extension. If `true`, generation doesn't stop at the model's
+            end-of-sequence tokens or at `stop_token_ids`. Instead, it stops at
+            `max_tokens` or at a `stop` string.
+        stop_token_ids:
+          type: array
+          items:
+            type: integer
+          description: |
+            MAX extension. Token IDs that end generation, in addition to the
+            model's end-of-sequence tokens.
+        thinking_temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: |
+            MAX extension. The sampling temperature for the model's reasoning.
+            The answer still uses `temperature`. Requires a reasoning parser,
+            either from `--reasoning-parser` or the model's default parser. If you omit it,
+            the server falls back to its `--thinking-temperature` value, then
+            to `temperature`.
+        target_endpoint:
+          type: string
+          description: |
+            MAX extension for [prefill-decode
+            disaggregation](/serve/prefill-decode-disaggregation). The address
+            of the prefill worker for this request. It must start with
+            `tcp://` and include a port, or start with `ipc://`. If the
+            request also has an `X-Target-Endpoint` header, the header takes
+            precedence.
+        n:
+          type: integer
+          description: |
+            Accepted for OpenAI compatibility. MAX ignores it and returns one
+            choice for each prompt.
+        best_of:
+          type: integer
+          description: Accepted for OpenAI compatibility. MAX ignores it.
+        suffix:
+          type: string
+          description: Accepted for OpenAI compatibility. MAX ignores it.
+        user:
+          type: string
+          description: Accepted for OpenAI compatibility. MAX ignores it.
+        logit_bias:
+          type: object
+          description: Accepted for OpenAI compatibility. MAX ignores it.
 
     CreateCompletionResponse:
       type: object
@@ -2051,7 +2905,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CompletionChoice'
-          description: A list of completion choices
+          description: |
+            One choice for each prompt, in the same order as the prompts.
         usage:
           $ref: '#/components/schemas/Usage'
           description: |
@@ -2110,15 +2965,92 @@ components:
           items:
             type: integer
           description: |
-            The generated token IDs. Only returned when the request sets
+            The generated token IDs. Returned only when the request sets
             `return_token_ids` to `true`.
         prompt_token_ids:
           type: array
           items:
             type: integer
           description: |
-            The prompt token IDs. Only returned when the request sets
+            The prompt token IDs. Returned only when the request sets
             `return_token_ids` to `true`.
+
+    CreateCompletionChunk:
+      type: object
+      description: One event in a streamed completion.
+      required:
+        - id
+        - object
+        - created
+        - model
+        - choices
+      properties:
+        id:
+          type: string
+          description: |
+            The completion ID. Every chunk in a stream has the same ID.
+        object:
+          type: string
+          enum: [text_completion]
+          description: The object type, which is always `text_completion`.
+        created:
+          type: integer
+          description: |
+            The Unix timestamp (in seconds) of when the server created the
+            chunk.
+        model:
+          type: string
+          description: The model that generated the completion.
+        choices:
+          type: array
+          description: |
+            Contains one choice. The usage chunk that
+            `stream_options.include_usage` adds has an empty array.
+          items:
+            type: object
+            required:
+              - index
+              - text
+            properties:
+              index:
+                type: integer
+                description: Always `0`.
+              text:
+                type: string
+                description: The text generated since the previous chunk.
+              finish_reason:
+                type: [string, "null"]
+                enum: [stop, length, null]
+                description: |
+                  The reason the model stopped generating tokens. The value is
+                  `null` in every chunk except the last one that has a choice.
+              logprobs:
+                type: object
+                description: |
+                  Log probability information for the tokens in this chunk,
+                  in the same format as a non-streamed choice.
+              token_ids:
+                type: array
+                items:
+                  type: integer
+                description: |
+                  The token IDs generated since the previous chunk. Returned
+                  only when the request sets `return_token_ids` to `true`.
+              prompt_token_ids:
+                type: array
+                items:
+                  type: integer
+                description: |
+                  The prompt token IDs, sent once. Returned only when the
+                  request sets `return_token_ids` to `true`.
+        usage:
+          oneOf:
+            - $ref: '#/components/schemas/Usage'
+            - type: "null"
+          description: |
+            Token usage for the whole request. The value is `null` in every
+            chunk except the final one, which the server sends when the request
+            sets `stream_options.include_usage` to `true`.
 
     CreateEmbeddingRequest:
       type: object
@@ -2411,6 +3343,35 @@ components:
             required: [type, x_label_mass]
             properties:
               type: {type: string, enum: [noul, choice, score]}
+              noul:
+                type: number
+                description: |
+                  The probability of a yes answer. Present only in `noul` answers.
+              choice:
+                type: string
+                description: |
+                  The most likely option name. Present only in `choice` answers.
+              score:
+                type: number
+                description: |
+                  The expected level, weighted by `probabilities`. Present
+                  only in `score` answers.
+              confidence:
+                type: number
+                description: |
+                  How clearly the top answer stands out, from 0 to 1. Present only
+                  in `choice` and `score` answers.
+              probabilities:
+                type: object
+                additionalProperties: {type: number}
+                description: |
+                  The probability of each option or level. Present only in
+                  `choice` and `score` answers.
+              legend:
+                type: object
+                description: |
+                  Maps each level index to its description from the request.
+                  Present only in `score` answers.
               x_label_mass: {type: number}
         usage:
           type: object
@@ -2602,6 +3563,9 @@ components:
         owned_by:
           type: string
           description: Always an empty string.
+        shutdown_date:
+          type: "null"
+          description: Always `null`.
         max_model_len:
           type: [integer, "null"]
           description: |
@@ -2666,16 +3630,29 @@ components:
           properties:
             message:
               type: string
-              description: A human-readable error message
+              description: A description of the error.
             type:
               type: string
-              description: The type of error
+              enum:
+                - invalid_request_error
+                - authentication_error
+                - permission_error
+                - not_found_error
+                - conflict_error
+                - rate_limit_error
+                - api_error
+              description: |
+                The error category, based on the HTTP status code:
+                `authentication_error` for `401`, `permission_error` for `403`,
+                `not_found_error` for `404`, `conflict_error` for `409`,
+                `rate_limit_error` for `429`, and `api_error` for `500` and
+                higher. Other `4xx` codes use `invalid_request_error`.
             code:
               type: string
-              description: A machine-readable error code
+              description: The HTTP status code as a string, such as `"400"`.
             param:
               type: string
-              description: The parameter that caused the error
+              description: Always an empty string.
     LoadLoraAdapterRequest:
       type: object
       description: |
