@@ -730,7 +730,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     Int64(device_id)
                 )
             var hal_context = hal_device[].get_context()
-            var hal_stream = hal_context[].create_stream()
+            var hal_stream = ArcPointer(hal_context[].create_stream())
             self._impl = Self._HAL(
                 hal_driver^, hal_device^, hal_context^, hal_stream^
             )
@@ -1320,7 +1320,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         else:
             return DeviceStream[Self.target](
                 _impl=_HALDeviceStream(
-                    self, self._impl._context[].create_stream()
+                    self, ArcPointer(self._impl._context[].create_stream())
                 )
             )
 

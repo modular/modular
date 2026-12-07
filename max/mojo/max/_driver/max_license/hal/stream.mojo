@@ -69,12 +69,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
 
-    @staticmethod
-    def _create(
-        out _self: ArcPointer[Self], context: Context[Self.target]
-    ) raises HALError:
-        _self = ArcPointer(Self(context))
-
     @doc_hidden
     def __init__(
         out self: Stream[Self.target],

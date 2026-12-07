@@ -142,8 +142,8 @@ def test_completion_flag_round_trip() raises:
         var flag = ext.create_flag(raw[], ctx[].handle())
         assert_equal(flags.load(raw[], flag), 0)
         flags.signal(raw[], flag, 5)
-        flags.wait(raw[], queue[]._handle, flag, 3, FlagCondition.geq)
-        queue[].synchronize()
+        flags.wait(raw[], queue._handle, flag, 3, FlagCondition.geq)
+        queue.synchronize()
         assert_equal(flags.load(raw[], flag), 5)
 
         comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):

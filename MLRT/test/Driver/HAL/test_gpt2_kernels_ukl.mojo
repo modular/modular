@@ -523,8 +523,8 @@ def main() raises:
     var ctx = device[].get_context()
     var queue = ctx[].create_queue()
 
-    test_matmul_bias(ctx[], queue[])
-    test_layer_norm(ctx[], queue[])
-    test_gelu(ctx[], queue[])
-    test_softmax(ctx[], queue[])
-    test_attention(ctx[], queue[])
+    test_matmul_bias(ctx[], queue)
+    test_layer_norm(ctx[], queue)
+    test_gelu(ctx[], queue)
+    test_softmax(ctx[], queue)
+    test_attention(ctx[], queue)

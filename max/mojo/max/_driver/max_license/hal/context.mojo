@@ -478,8 +478,8 @@ struct Context[target: CompilationTarget](
 
     def create_queue(
         self,
-    ) raises HALError -> ArcPointer[Queue[Self.target]]:
-        return Queue[Self.target]._create(self)
+    ) raises HALError -> Queue[Self.target]:
+        return Queue[Self.target](self)
 
     # ===-------------------------------------------------------------------===#
     # Stream operations
@@ -487,8 +487,8 @@ struct Context[target: CompilationTarget](
 
     def create_stream(
         self,
-    ) raises HALError -> ArcPointer[Stream[Self.target]]:
-        return Stream[Self.target]._create(self)
+    ) raises HALError -> Stream[Self.target]:
+        return Stream[Self.target](self)
 
     # ===-------------------------------------------------------------------===#
     # Memory operations

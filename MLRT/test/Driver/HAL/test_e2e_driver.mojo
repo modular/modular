@@ -72,14 +72,14 @@ def do_execute[
     )
     var out_host = List(length=length, fill=Float32(0.0))
 
-    queue[].copy_to_device(
+    queue.copy_to_device(
         in0_dev.view(), in0_host.unsafe_ptr().unsafe_bitcast[UInt8]()
     )
-    queue[].copy_to_device(
+    queue.copy_to_device(
         in1_dev.view(),
         in1_host.unsafe_ptr().unsafe_bitcast[UInt8](),
     )
-    queue[].synchronize()
+    queue.synchronize()
 
     # Get GPU addresses for each buffer.
     var in0_ptr = ctx.memory_get_address(in0_dev)
@@ -109,7 +109,7 @@ def do_execute[
     comptime block_dim = UInt32(256)
     comptime grid_dim = UInt32(length // Int(block_dim))
 
-    queue[].execute_raw_grid_block(
+    queue.execute_raw_grid_block(
         func,
         grid=(grid_dim, UInt32(1), UInt32(1)),
         block=(block_dim, UInt32(1), UInt32(1)),
@@ -121,11 +121,11 @@ def do_execute[
     _ = info
 
     # Copy results back.
-    queue[].copy_from_device(
+    queue.copy_from_device(
         out_host.unsafe_ptr().unsafe_bitcast[UInt8](),
         out_dev.view(),
     )
-    queue[].synchronize()
+    queue.synchronize()
 
     # Verify.
     for i in range(length):
@@ -137,13 +137,13 @@ def do_execute[
     var out_dev_copy = ctx.alloc_sync(UInt64(buf_size))
     var out_host_copy = List(length=length, fill=Float32(0.0))
 
-    queue[].copy_intra_device(out_dev_copy.view(), out_dev.view())
-    queue[].synchronize()
-    queue[].copy_from_device(
+    queue.copy_intra_device(out_dev_copy.view(), out_dev.view())
+    queue.synchronize()
+    queue.copy_from_device(
         out_host_copy.unsafe_ptr().unsafe_bitcast[UInt8](),
         out_dev_copy.view(),
     )
-    queue[].synchronize()
+    queue.synchronize()
 
     for i in range(length):
         assert_equal(out_host_copy[i], out_host[i])
@@ -176,18 +176,18 @@ def do_offset_copy_test[
     var src = List(length=half, fill=UInt8(0xAB))
 
     # Fill the lower half, then write the upper half at byte offset `half`.
-    stream[].set_memory(
+    stream.set_memory(
         device_buffer.view(byte_offset=UInt64(0), byte_size=UInt64(half)),
         value=UInt8(0xCD),
     )
-    stream[].copy_to_device(
+    stream.copy_to_device(
         device_buffer.view(byte_offset=UInt64(half), byte_size=UInt64(half)),
         src.unsafe_ptr(),
     )
 
     var host = List(length=n, fill=UInt8(0))
-    stream[].copy_from_device(host.unsafe_ptr(), device_buffer.view())
-    stream[].synchronize()
+    stream.copy_from_device(host.unsafe_ptr(), device_buffer.view())
+    stream.synchronize()
     for i in range(n):
         assert_equal(host[i], UInt8(0xCD) if i < half else UInt8(0xAB))
 
@@ -206,15 +206,15 @@ def do_fill_test[
     var stream = ctx.create_stream()
     var device_buffer = ctx.alloc_sync(UInt64(n))
 
-    stream[].fill(
+    stream.fill(
         device_buffer.view(),
         value=UInt64(pattern),
         value_size=UInt64(4),
     )
 
     var host = List(length=n, fill=UInt8(0))
-    stream[].copy_from_device(host.unsafe_ptr(), device_buffer.view())
-    stream[].synchronize()
+    stream.copy_from_device(host.unsafe_ptr(), device_buffer.view())
+    stream.synchronize()
 
     # 0xDEADBEEF stored little-endian repeats bytes EF BE AD DE.
     for i in range(n):
@@ -244,9 +244,9 @@ def do_pinned_copy_test[
         out_ptr[unsafe_offset=i] = UInt8(0)
 
     # pinned -> device -> pinned through the queue's unified copy.
-    queue[].copy(dst=dev, src=pinned_in)
-    queue[].copy(dst=pinned_out, src=dev)
-    queue[].synchronize()
+    queue.copy(dst=dev, src=pinned_in)
+    queue.copy(dst=pinned_out, src=dev)
+    queue.synchronize()
     for i in range(n):
         assert_equal(out_ptr[unsafe_offset=i], UInt8(i % 251))
 

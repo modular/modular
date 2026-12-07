@@ -39,4 +39,4 @@ def main() raises:
     var device = driver[].get_device[0]()
     var ctx = device[].get_context()
     var queue = ctx[].create_queue()
-    launch(queue[], ctx[].compile_function_inline[scale]())
+    launch(queue, ctx[].compile_function_inline[scale]())

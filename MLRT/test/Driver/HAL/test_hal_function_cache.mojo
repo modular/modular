@@ -118,13 +118,13 @@ def test_compile_function_inline_launches[
     arg_sizes[unsafe_offset=1] = UInt64(size_of[Int]())
 
     var queue = ctx.create_queue()
-    queue[].execute_raw_grid_block(
+    queue.execute_raw_grid_block(
         func,
         grid=(UInt32(1), UInt32(1), UInt32(1)),
         block=(UInt32(n), UInt32(1), UInt32(1)),
         args=UntypedKernelArgsSpan(args.as_imm(), arg_sizes, 2),
     )
-    queue[].synchronize()
+    queue.synchronize()
 
     var result = SIMD[DType.float32, n](0.0)
     ctx.copy_from_device(Pointer(to=result).unsafe_bitcast[UInt8](), buf.view())
