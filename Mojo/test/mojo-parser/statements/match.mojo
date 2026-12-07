@@ -1114,9 +1114,7 @@ def match_optional_refined_payload(opt: Optional[Int]):
     # CHECK-NEXT:  hlcf.if [[SOME_COND]] {
     # CHECK-NEXT:    [[PAYLOAD_TUPLE:%.*]] = lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}(%opt)
     # CHECK-NEXT:    [[STORAGE:%.*]] = lit.ref.struct.ger [[PAYLOAD_TUPLE]][_mlir_value]
-    # CHECK-NEXT:    [[STORAGE_PTR:%.*]] = lit.ref.to_pointer [[STORAGE]]
-    # CHECK-NEXT:    [[ELEMENT_PTR:%.*]] = kgen.struct.gep [[STORAGE_PTR]][0]
-    # CHECK-NEXT:    [[PAYLOAD:%.*]] = lit.ref.from_kgen_ptr [[ELEMENT_PTR]] : <!Int> -> <!Int,
+    # CHECK-NEXT:    [[PAYLOAD:%.*]] = lit.ref.struct.ger [[STORAGE]][idx 0] : {{.*}} -> <!Int,
     # CHECK-NEXT:    [[VALUE:%.*]] = lit.ref.load [[PAYLOAD]]
     # CHECK-NEXT:    [[ZERO:%.*]] = kgen.param.constant: !Int = <{:scalar<index> 0}>
     # CHECK-NEXT:    [[IS_ZERO:%.*]] = lit.call {{.*}}@"__eq__({{.*}}([[VALUE]], [[ZERO]])
@@ -1168,13 +1166,10 @@ def make_linear_tuple() -> Tuple[SomeLinearType, SomeLinearType]:
 
 # CHECK-LABEL: lit.fn @"match_rvalue_tuple_var_binding
 # CHECK:          [[STORAGE:%.*]] = lit.ref.struct.ger {{.*}}[_mlir_value]
-# CHECK:          [[STORAGE_PTR:%.*]] = lit.ref.to_pointer [[STORAGE]]
-# CHECK:          [[X_PTR:%.*]] = kgen.struct.gep [[STORAGE_PTR]][0]
-# CHECK:          [[X_SOURCE:%.*]] = lit.ref.from_kgen_ptr [[X_PTR]]
+# CHECK-NEXT:     [[X_SOURCE:%.*]] = lit.ref.struct.ger [[STORAGE]][idx 0]
 # CHECK:          [[X:%.*]] = lit.var.decl "anonymous*" synth
 # CHECK:          {{.*}}@"__init__(move{{.*}}([[X_SOURCE]], [[X]]
-# CHECK:          [[UNBOUND_PTR:%.*]] = kgen.struct.gep [[STORAGE_PTR]][1]
-# CHECK:          [[UNBOUND_SOURCE:%.*]] = lit.ref.from_kgen_ptr [[UNBOUND_PTR]]
+# CHECK:          [[UNBOUND_SOURCE:%.*]] = lit.ref.struct.ger [[STORAGE]][idx 1]
 # CHECK:          [[UNBOUND:%.*]] = lit.var.decl "anonymous*" synth
 # CHECK:          {{.*}}@"__init__(move{{.*}}([[UNBOUND_SOURCE]], [[UNBOUND]]
 # CHECK:          lit.ownership.mark_destroyed
@@ -1227,15 +1222,11 @@ def match_rvalue_var_binding(var arg: SomeLinearType, a: SomeLinearType):
 # CHECK-NEXT:      [[PAYLOAD_REF:%.*]] = lit.ref.immut [[SUBJECT]]
 # CHECK-NEXT:      [[PAYLOAD_TUPLE:%.*]] = lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}([[PAYLOAD_REF]])
 # CHECK-NEXT:      [[STORAGE:%.*]] = lit.ref.struct.ger [[PAYLOAD_TUPLE]][_mlir_value]
-# CHECK-NEXT:      [[STORAGE_PTR:%.*]] = lit.ref.to_pointer [[STORAGE]]
-# CHECK-NEXT:      [[ELEMENT_PTR:%.*]] = kgen.struct.gep [[STORAGE_PTR]][0]
-# CHECK-NEXT:      [[PAYLOAD:%.*]] = lit.ref.from_kgen_ptr [[ELEMENT_PTR]]
+# CHECK-NEXT:      {{%.*}} = lit.ref.struct.ger [[STORAGE]][idx 0]
 # CHECK-NEXT:      [[CONSUMING_STORAGE:%.*]] = lit.ref.struct.ger [[PAYLOAD_TUPLE]][_mlir_value]
-# CHECK-NEXT:      [[CONSUMING_STORAGE_PTR:%.*]] = lit.ref.to_pointer [[CONSUMING_STORAGE]]
-# CHECK-NEXT:      [[CONSUMING_ELEMENT_PTR:%.*]] = kgen.struct.gep [[CONSUMING_STORAGE_PTR]][0]
-# CHECK-NEXT:      [[CONSUMING_ELEMENT:%.*]] = lit.ref.from_kgen_ptr [[CONSUMING_ELEMENT_PTR]]
-# CHECK-NEXT:      [[TRANSFER_PTR:%.*]] = lit.ref.to_pointer [[CONSUMING_ELEMENT]]
-# CHECK-NEXT:      [[CONSUMING_PAYLOAD:%.*]] = lit.ref.from_pointer [[TRANSFER_PTR]] "(pattern child)" end_uninit : {{.*}}"pattern_child`
+# CHECK-NEXT:      [[CONSUMING_ELEMENT:%.*]] = lit.ref.struct.ger [[CONSUMING_STORAGE]][idx 0]
+# CHECK-NEXT:      [[CONSUMING_ELEMENT_PTR:%.*]] = lit.ref.to_pointer [[CONSUMING_ELEMENT]]
+# CHECK-NEXT:      [[CONSUMING_PAYLOAD:%.*]] = lit.ref.from_pointer [[CONSUMING_ELEMENT_PTR]] "(pattern child)" end_uninit : {{.*}}"pattern_child`
 # CHECK-NEXT:      [[OWNED_PAYLOAD:%.*]] = lit.var.decl "anonymous*" synth
 # CHECK-NEXT:      {{.*}} = lit.call {{.*}}__init__{{.*}}[[CONSUMING_PAYLOAD]], [[OWNED_PAYLOAD]]
 # CHECK-NEXT:      lit.ownership.mark_consumed [[SUBJECT]]

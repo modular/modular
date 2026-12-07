@@ -1177,25 +1177,32 @@ LogicalResult InferredAttributeRefNode::buildCheckList(
 // PatternCommandList emission
 //===----------------------------------------------------------------------===//
 
-/// Return element `index`, of type `elementType`, of `payload`, a `Tuple`
-/// payload in memory, projected as `Tuple.__getitem_param__` does.
-static CValue emitEnumPayloadElement(IREmitter &emitter, CValue payload,
-                                     size_t index, ASTType elementType,
-                                     const ExprNode *expr) {
+/// Project an element of a memory-backed enum payload, preserving the
+/// payload's origin.
+static Value emitEnumPayloadElementRef(IREmitter &emitter, CValue payload,
+                                       size_t index, ASTType elementType,
+                                       const ExprNode *expr) {
   SyntheticNode payloadNode(expr->getLoc(), payload);
   AttributeRefNode storageRef(&payloadNode, expr->getLoc(), "_mlir_value");
   CValue storage = emitter.emitExprCValue(&storageRef, EC_AttributeRefBase);
   if (!storage)
     return {};
-  Location loc = expr->getLocation(emitter);
-  Value storagePtr = RefToPointerOp::create(*emitter.builder, loc,
-                                            storage.getMValueReference());
-  Value eltPtr =
-      KGEN::StructGEPOp::create(*emitter.builder, loc, storagePtr, index);
+  auto indexAttr =
+      IntegerAttr::get(IndexType::get(emitter.getContext()), index);
   auto eltRefType = cast<RefType>(payload.getMValueReference().getType())
                         .getWithElement(elementType.mlirType);
+  return RefStructGEROp::create(*emitter.builder, expr->getLocation(emitter),
+                                eltRefType, indexAttr,
+                                storage.getMValueReference());
+}
+
+static CValue emitEnumPayloadElement(IREmitter &emitter, CValue payload,
+                                     size_t index, ASTType elementType,
+                                     const ExprNode *expr) {
   Value eltRef =
-      RefFromKgenPtrOp::create(*emitter.builder, loc, eltRefType, eltPtr);
+      emitEnumPayloadElementRef(emitter, payload, index, elementType, expr);
+  if (!eltRef)
+    return {};
   if (payload.getIfMLValue())
     return MLValue(eltRef);
   if (payload.getIfMBPValue())
@@ -1467,16 +1474,19 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
     return success();
   Location loc = expr->getLocation(emitter);
   if (!tupleElements) {
+    CValue payload = getPathValue(emitter, ownerParent, expr);
+    if (!payload)
+      return failure();
     for (const PatternPath &childPath : children) {
-      CValue child = getPathValue(emitter, &childPath, expr);
-      auto childRef = child.getMValueReference();
-      if (!childRef)
+      Value elementRef = emitEnumPayloadElementRef(
+          emitter, payload, childPath.index, childPath.type, expr);
+      if (!elementRef)
         return failure();
+      Value pointer = RefToPointerOp::create(*emitter.builder, loc, elementRef);
 
       // Move the projected value into independent storage before disarming the
       // aggregate. This keeps the result an RValue without tying its physical
       // storage lifetime to the aggregate's temporary.
-      Value pointer = RefToPointerOp::create(*emitter.builder, loc, childRef);
       // Earlier borrows must still resolve to the aggregate's origin even
       // though this temporary owner shares its storage.
       auto originName = emitter.getDeclScope().mangleParamName("pattern_child");

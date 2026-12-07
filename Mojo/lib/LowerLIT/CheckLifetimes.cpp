@@ -1789,9 +1789,12 @@ ValueRef ValueSet::getDirectValueRef(Value value, bool isDeref) const {
   if (it != valueInfoIndex.end())
     return getFullValueRef(it->second);
 
-  // Pure reference projections do not define new tracked storage. Resolve
-  // their origin back to the corresponding range in the owning value.
-  if (isDeref && value.getDefiningOp<RefFromKgenPtrOp>()) {
+  // Tuple elements can project through the backing storage rather than
+  // directly from the tuple. Resolve the element origin against its owner,
+  // not the backing storage's field.
+  auto structGER = value.getDefiningOp<RefStructGEROp>();
+  if (isDeref && (value.getDefiningOp<RefFromKgenPtrOp>() ||
+                  (structGER && structGER.usesIndexAccess()))) {
     auto refType = dyn_cast<RefType>(value.getType());
     if (refType && sugarIsa<OriginElementAttr>(
                        OriginMutCastAttr::strip(refType.getOrigin()))) {
@@ -1807,7 +1810,7 @@ ValueRef ValueSet::getDirectValueRef(Value value, bool isDeref) const {
   if (auto unionCast = value.getDefiningOp<RefUnionCastOp>())
     return getDirectValueRef(unionCast.getContainer(), isDeref);
 
-  if (auto structGER = value.getDefiningOp<RefStructGEROp>()) {
+  if (structGER) {
     // For index access, we can't determine field offset without concrete index.
     // Treat as opaque access to the full container.
     if (!structGER.usesFieldAccess())
@@ -3987,8 +3990,7 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
   }
 
   // Otherwise, we must have an indirect value where some fields are present and
-  // some are missing.  Recursively walk the type and destroy just the fields
-  // that are missing.
+  // some are missing. Recursively destroy just the fields that remain live.
   auto valueType = sugarCast<LIT::StructType>(valueRef.getValueType(value));
   ArrayRef<StructLayout::Element> elements =
       valueSet.getTypeDeclInfo().getElements(valueType);
@@ -4000,19 +4002,17 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
     Value storageRef = RefStructGEROp::create(
         builder, value, storage->field,
         valueSet.getTypeDeclInfo().getEvaluationContext());
-    Value storagePtr = RefToPointerOp::create(builder, storageRef);
     auto valueRefType = cast<RefType>(value.getType());
     unsigned nextBit = 0;
     for (auto [index, element] : llvm::enumerate(elements)) {
-      Value elementPtr = KGEN::StructGEPOp::create(builder, storagePtr, index);
       auto indexAttr =
           IntegerAttr::get(IndexType::get(value.getContext()), index);
       auto elementOrigin =
           OriginElementAttr::get(valueRefType.getOrigin(), indexAttr);
       auto elementRefType = RefType::get(element.type, elementOrigin,
                                          valueRefType.getAddressSpace());
-      Value elementRef =
-          RefFromKgenPtrOp::create(builder, elementRefType, elementPtr);
+      Value elementRef = RefStructGEROp::create(builder, elementRefType,
+                                                indexAttr, storageRef);
       destroyValueIfNeeded(elementRef,
                            valueRef.getSubfield(nextBit, element.numBits),
                            consumedValues, builder);

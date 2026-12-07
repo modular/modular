@@ -5724,14 +5724,9 @@ TupleNode::getConsumedElements(CValue tuple, const ExprNode *expr,
   CValue storage = emitter.emitExprCValue(&storageRef, EC_AttributeRefBase);
   if (!storage)
     return failure();
-  Value storagePtr = RefToPointerOp::create(*emitter.builder, loc,
-                                            storage.getMValueReference());
-
   auto tupleRefType = cast<RefType>(tupleRef.getType());
   for (size_t index = 0, e = tupleElements.getValues().size(); index < e;
        ++index) {
-    Value elementPtr =
-        KGEN::StructGEPOp::create(*emitter.builder, loc, storagePtr, index);
     auto indexAttr =
         IntegerAttr::get(IndexType::get(emitter.getContext()), index);
     TypedAttr elementOrigin =
@@ -5739,8 +5734,9 @@ TupleNode::getConsumedElements(CValue tuple, const ExprNode *expr,
     Type elementType = ASTType(tupleElements.getValues()[index]).mlirType;
     auto ownedSourceType = RefType::get(elementType, elementOrigin,
                                         tupleRefType.getAddressSpace());
-    Value ownedSource = RefFromKgenPtrOp::create(*emitter.builder, loc,
-                                                 ownedSourceType, elementPtr);
+    Value ownedSource =
+        RefStructGEROp::create(*emitter.builder, loc, ownedSourceType,
+                               indexAttr, storage.getMValueReference());
 
     // Its element-sensitive origin lets the lifetime checker consume just
     // this element while sibling elements remain live.
