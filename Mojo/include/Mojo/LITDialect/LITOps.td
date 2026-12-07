@@ -1836,36 +1836,41 @@ def LIT_RefToPointerOp : LITOp<"ref.to_pointer",
 // RefFromPointerOp
 //===----------------------------------------------------------------------===//
 
-def LIT_RefFromPointerOp : LITOp<"ref.from_pointer",
-                                 [RefPointerType<"ref", "ptr">]> {
-  let summary = "Create an immortal reference from a pointer value";
+def LIT_RefFromPointerOp : LITOp<"ref.from_pointer", [
+    RefPointerType<"ref", "ptr">,
+    DeclareOpInterfaceMethods<ParamOpInterface>]>, OneParamDecl {
+  let summary = "Create a reference with a fresh tracking origin";
   let description = [{
-    This op converts a raw pointer to a reference with specified mutability and
-    origin. `startUninit` and `endUninit` describe the referent's liveness
-    immediately before and after the operation, respectively. This represents
-    all four transitions: initialization, ownership transfer, and the two
-    no-op liveness states. The parser uses this for
-    `__get_address_as_uninit_lvalue` and `__get_address_as_owned_value`.
+    This op introduces a mutable reference to a raw pointer's storage. The
+    result's origin is declared by the op and identifies the tracked value,
+    not a unique address. The caller must ensure that the pointer is valid
+    and that no live aliases conflict with this use of the storage.
+
+    `startUninit` specifies whether the pointee is uninitialized when this
+    op executes. `endUninit` specifies whether the pointee must be
+    uninitialized when ownership tracking ends. The parser uses this for
+    `__get_address_as_uninit_lvalue`, `__get_address_as_owned_value`, and
+    consuming enum patterns.
 
     ```mlir
-    lit.ref.from_pointer %0, startUninit=true : !lit.ref<mut @Foo, life>
+    %ref = lit.ref.from_pointer %ptr "pointee" start_uninit : !lit.ref<index, mut pointee>
     ```
   }];
 
   let arguments = (ins PointerType:$ptr, StrAttr:$name, UnitAttr:$startUninit,
-                       UnitAttr:$endUninit);
+                       UnitAttr:$endUninit, KGEN_ParamDeclAttr:$paramDecl);
   let results = (outs LIT_RefType:$ref);
   let assemblyFormat = [{
     $ptr $name (`start_uninit` $startUninit^)? (`end_uninit` $endUninit^)?
-    `:` type($ref) attr-dict
+    `:` custom<VarDeclType>(type($ref), $paramDecl) attr-dict
   }];
 
   let builders = [
-    // Create with a pointer and origin, to infer result type.
-    OpBuilder<(ins "Value":$pointer, "TypedAttr":$origin,
+    OpBuilder<(ins "Value":$pointer, "StringAttr":$originName,
                    "StringAttr":$name, "bool":$startsUninit,
                    "bool":$endsUninit)>,
   ];
+  let hasVerifier = 1;
 }
 
 

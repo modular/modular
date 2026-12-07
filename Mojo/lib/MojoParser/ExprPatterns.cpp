@@ -1477,9 +1477,11 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
       // aggregate. This keeps the result an RValue without tying its physical
       // storage lifetime to the aggregate's temporary.
       Value pointer = RefToPointerOp::create(*emitter.builder, loc, childRef);
+      // Earlier borrows must still resolve to the aggregate's origin even
+      // though this temporary owner shares its storage.
+      auto originName = emitter.getDeclScope().mangleParamName("pattern_child");
       Value ownedSource = RefFromPointerOp::create(
-          *emitter.builder, loc, pointer,
-          cast<RefType>(rootRef.getType()).getOrigin(),
+          *emitter.builder, loc, pointer, originName,
           StringAttr::get(emitter.getContext(), "(pattern child)"),
           /*startsUninit=*/false, /*endsUninit=*/true);
       RValue owned = emitter.emitIndependentRValue({MRValue(ownedSource), expr},

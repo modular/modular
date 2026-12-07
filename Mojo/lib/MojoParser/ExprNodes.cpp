@@ -5291,14 +5291,13 @@ AnyValue MagicFunctionNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
     return {};
   }
 
-  // TODO(references): if we keep these functions, they should take a origin.
-  auto immortal = emitter.builder->getAttr<AnyOriginAttr>(/*isMut=*/true);
+  auto originName = emitter.getDeclScope().mangleParamName("pointee");
   bool startsUninit = kind == ExprNode::kGetAddressAsUninitLValue;
   bool endsUninit = kind == ExprNode::kGetAddressAsOwned;
   StringAttr desc = StringAttr::get(emitter.getContext(), "(reference value)");
   exprVal =
       RefFromPointerOp::create(*emitter.builder, getLocation(emitter), exprVal,
-                               immortal, desc, startsUninit, endsUninit);
+                               originName, desc, startsUninit, endsUninit);
 
   /// __get_address_as_owned_value(ptr) # returns RValue
   if (kind == ExprNode::kGetAddressAsOwned)

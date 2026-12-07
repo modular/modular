@@ -209,17 +209,17 @@ struct Complicated(Movable where False):
 # pointer magically from memory.
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned1
 def testTakePointeeAsOwned1(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`]):
-  # This should run the destructor.
-  # CHECK-NEXT: [[REF1:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit :
+  # Each conversion introduces a separate lifetime, even for the same raw
+  # pointer. This is a compile-only test; executing it would destroy twice.
+  # CHECK-NEXT: [[REF1:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit : {{.*}}"pointee`
   # CHECK-NEXT: lit.ownership.use [[REF1]]
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF1]])
   _ = __get_address_as_owned_value(ptr)
 
-  # This should run the destructor and not get omitted.
-  # CHECK-NEXT: [[REF2:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit :
+  # CHECK-NEXT: [[REF2:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit : {{.*}}"pointee`
   # CHECK-NEXT: lit.ownership.use [[REF2]]
-  _ = __get_address_as_owned_value(ptr)
   # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF2]])
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF1]])
+  _ = __get_address_as_owned_value(ptr)
 
 
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned2
@@ -248,7 +248,7 @@ def testTakePointeeAsOwned2(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`],
 def testGetAsUninitializedObject(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`]):
    # Overwriting the value in a __get_address_as_uninit_lvalue does not destroy
   # the memory, because it is uninit.
-  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" start_uninit :
+  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" start_uninit : {{.*}}"pointee`
   # CHECK-NEXT: lit.call {{.*}}__init__{{.*}}([[REF]])
   __get_address_as_uninit_lvalue(ptr) = MemExample()
 

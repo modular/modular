@@ -2050,16 +2050,52 @@ LogicalResult RefUpcastOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
-// RefFromPointerOp
+// Local reference declarations
 //===----------------------------------------------------------------------===//
 
+static ParseResult parseVarDeclType(AsmParser &p, Type &resultType,
+                                    ParamDeclAttr &originDecl) {
+  if (p.parseType(resultType))
+    return failure();
+  auto refType = dyn_cast<RefType>(resultType);
+  if (!refType || !refType.isMutableKnown(true))
+    return p.emitError(p.getNameLoc(),
+                       "expected a mutable !lit.ref<> result type");
+  auto origin = dyn_cast<ParamDeclRefAttr>(refType.getOrigin());
+  if (!origin)
+    return p.emitError(p.getNameLoc(),
+                       "expected a !lit.ref<> with named origin");
+  originDecl = ParamDeclAttr::get(origin);
+  return success();
+}
+
+static void printVarDeclType(AsmPrinter &p, Operation *op, Type resultType,
+                             ParamDeclAttr decl) {
+  p.printType(resultType);
+}
+
 void RefFromPointerOp::build(OpBuilder &builder, OperationState &result,
-                             Value pointer, TypedAttr origin, StringAttr name,
-                             bool startsUninit, bool endsUninit) {
+                             Value pointer, StringAttr originName,
+                             StringAttr name, bool startsUninit,
+                             bool endsUninit) {
   auto ptr = cast<PointerType>(pointer.getType());
-  auto refType =
-      RefType::get(ptr.getElementType(), origin, ptr.getAddressSpace());
-  build(builder, result, refType, pointer, name, startsUninit, endsUninit);
+  auto decl = ParamDeclAttr::get(originName, builder.getType<OriginType>(true));
+  auto refType = RefType::get(ptr.getElementType(), ParamDeclRefAttr::get(decl),
+                              ptr.getAddressSpace());
+  build(builder, result, refType, pointer, name, startsUninit, endsUninit,
+        decl);
+}
+
+void RefFromPointerOp::walkDefinitions(
+    function_ref<void(ParamDeclAttr, const ParamDefValue &)> walkDef) {
+  walkDef(getParamDecl(), ParamDefValue());
+}
+
+LogicalResult RefFromPointerOp::verify() {
+  if (!getRef().getType().isMutableKnown(true) ||
+      getRef().getType().getOrigin() != ParamDeclRefAttr::get(getParamDecl()))
+    return emitOpError("expected a mutable reference to the declared origin");
+  return success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -2445,29 +2481,6 @@ StringAttr AliasDeclOp::getDeclName() {
 //===----------------------------------------------------------------------===//
 // VarDeclOp
 //===----------------------------------------------------------------------===//
-
-static ParseResult parseVarDeclType(AsmParser &p, Type &resultType,
-                                    ParamDeclAttr &originDecl) {
-  if (p.parseType(resultType))
-    return failure();
-  auto refType = dyn_cast<RefType>(resultType);
-  if (!refType || !refType.isMutableKnown(true))
-    return p.emitError(p.getNameLoc(),
-                       "expected a mutable !lit.ref<> result type");
-  // The origin must be a simple name, which becomes the name we are
-  // declaring.
-  auto origin = dyn_cast<ParamDeclRefAttr>(refType.getOrigin());
-  if (!origin)
-    return p.emitError(p.getNameLoc(),
-                       "expected a !lit.ref<> with named origin");
-  originDecl = ParamDeclAttr::get(origin);
-  return success();
-}
-
-static void printVarDeclType(AsmPrinter &p, Operation *op, Type resultType,
-                             ParamDeclAttr decl) {
-  p.printType(resultType);
-}
 
 void VarDeclOp::getAsmResultNames(
     function_ref<void(Value, StringRef)> setNameFn) {

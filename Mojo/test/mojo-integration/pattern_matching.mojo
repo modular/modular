@@ -503,6 +503,16 @@ def take_if_case_optional_linear_payload() -> Int:
         abort("unreachable")
 
 
+def borrow_then_take_optional(value: Int) -> Int:
+    var optional = Optional(value)
+    var total = 0
+    if case .some(borrowed) = optional:
+        total = borrowed
+    if case .some(var owned) = optional^:
+        total += owned
+    return total
+
+
 def take_if_case_tuple_linear_payload() -> Int:
     if case (var payload, _) = make_linear_payload_pair():
         return payload^.take()
@@ -940,6 +950,8 @@ def test_if_case():
 
     # CHECK: if-case-moved-linear: 42
     print("if-case-moved-linear:", take_if_case_optional_linear_payload())
+    # CHECK: if-case-borrow-then-take: 246
+    print("if-case-borrow-then-take:", borrow_then_take_optional(123))
     # CHECK: if-case-register-payload: 7
     print("if-case-register-payload:", take_if_case_optional_reg())
     # CHECK: if-case-moved-tuple-linear: 17

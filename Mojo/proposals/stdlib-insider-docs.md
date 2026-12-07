@@ -99,8 +99,42 @@ object as being constructed.
 
 ### `lit.ref.from_pointer`
 
-Documenting the soundness preconditions would help anyone writing smart
-pointers or certain types of collections to use this correctly.
+The internal builtins `__get_address_as_owned_value()` and
+`__get_address_as_uninit_lvalue()` take a raw `!kgen.pointer<T>` and use
+`lit.ref.from_pointer` to introduce a tracked value at that address. They do
+not allocate or free storage.
+
+- Use `__get_address_as_owned_value()` only on a fully initialized `T` whose
+  ownership you can take. The result is an owned value. Moving it out or
+  destroying it leaves the original slot uninitialized. Do not read or
+  destroy the pointee again unless you first initialize the slot.
+- Use `__get_address_as_uninit_lvalue()` only on uninitialized storage for a
+  `T`. Assign through the result to initialize the slot. This does not
+  destroy a previous value, so using it to overwrite a live `T` can skip
+  that value's destructor. The caller must arrange for the new value to be
+  moved or destroyed later.
+
+The pointer must be non-null, correctly aligned, and backed by valid storage
+for `T` for as long as the compiler can access the pointee, including during
+destruction. If a Mojo value owns the storage, keep that owner live through
+the last access; lexical scope alone does not keep it alive. Ensure there are
+no outstanding borrows that conflict with initializing, moving, or destroying
+the pointee.
+
+> [!WARNING]
+> A fresh origin identifies a new tracked lifetime, not a distinct address.
+> The compiler does not relate it to other references or pointers to the
+> same storage. For example, taking ownership twice through the same raw
+> pointer can compile and destroy the same value twice. Likewise, taking
+> ownership can invalidate a borrow that the compiler still considers live.
+
+For a borrowed projection, use `lit.ref.from_kgen_ptr` with the existing
+origin instead. It does not introduce a new tracked owner.
+
+Prefer the corresponding `Pointer` methods, such as `unsafe_take_pointee()`,
+`unsafe_deinit_pointee()`, or `unsafe_write()`, when implementing code that
+does not need to operate on raw pointers. The same initialization and
+aliasing preconditions apply to those methods.
 
 ### `pop.call_llvm_intrinsic`/`sys.intrinsics.llvm_intrinsic`
 
