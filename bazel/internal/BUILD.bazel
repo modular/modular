@@ -76,6 +76,13 @@ modular_py_test(
         "RUN_RUST_TEST": "$(rootpath run_rust_test.sh)",
         "RUN_RUST_TEST_FIXTURE": "$(rootpath :run_rust_test_fixture)",
     },
+    # The fixture is a Rust test binary, which can't load the sanitizer
+    # runtime, as in modular_rust_test.
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//:ubsan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
 )
 
 filegroup(
