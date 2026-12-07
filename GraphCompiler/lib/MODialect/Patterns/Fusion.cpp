@@ -1509,14 +1509,15 @@ private:
   // Makes `v` available before the collective, moving its producer and the
   // effect-free ops that producer reads above the collective when needed.
   // Fails when `v` reads the collective's result, or when a producer has
-  // effects or sits in another block. Moving such a producer earlier doesn't
-  // change what it computes, so a later failed match can leave it moved.
+  // effects or sits in a block that neither holds nor encloses the collective.
+  // Moving such a producer earlier doesn't change what it computes, so a later
+  // failed match can leave it moved.
   bool makeAvailableBeforeAllReduce(Value v) {
     Operation *def = v.getDefiningOp();
     if (!def)
       return true;
     if (def->getBlock() != allReduceOp->getBlock())
-      return false;
+      return isBeforeEnclosingOp(def);
     if (def->isBeforeInBlock(allReduceOp))
       return true;
     // A region can capture values the operand walk below doesn't see.
@@ -1528,6 +1529,13 @@ private:
         return false;
     def->moveBefore(allReduceOp);
     return true;
+  }
+
+  // Whether `def` sits in a block that encloses the collective, ahead of the op
+  // there that holds it. Its value is then available at the collective.
+  bool isBeforeEnclosingOp(Operation *def) const {
+    Operation *enclosing = def->getBlock()->findAncestorOpInBlock(*allReduceOp);
+    return enclosing && def->isBeforeInBlock(enclosing);
   }
 
   MO::AllReduceSumOp allReduceOp;
