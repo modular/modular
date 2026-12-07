@@ -40,7 +40,9 @@ fundamentally need to copy values (`copy`, `find`, `get`, `update`, `__or__`,
 See the `Dict` docs for more details.
 """
 
+from std.builtin.error import StackTrace
 from std.builtin.rebind import downcast
+from std.reflection import SourceLocation, call_location
 from std.hash import (
     Hasher,
     HasherBuilder,
@@ -78,13 +80,21 @@ conforms to `Copyable`."""
 struct DictKeyError[K: KeyElement](ImplicitlyCopyable, Writable):
     """A custom error type for Dict lookups that fail.
 
+    When stack trace collection is enabled, failed dictionary indexing also
+    reports the source location of the lookup in the error message.
+
     Parameters:
         K: The key type of the elements in the dictionary.
     """
 
+    var _location: Optional[SourceLocation]
+
     @doc_hidden
-    def __init__(out self):
-        pass
+    def __init__(out self, location: Optional[SourceLocation] = None):
+        if location and StackTrace.collect_if_enabled():
+            self._location = location
+        else:
+            self._location = None
 
     def write_to(self, mut writer: Some[Writer]):
         """Write the error and the key to the writer.
@@ -93,6 +103,9 @@ struct DictKeyError[K: KeyElement](ImplicitlyCopyable, Writable):
             writer: The writer to write to.
         """
         self.write_repr_to(writer)
+        if self._location:
+            writer.write_string(" at ")
+            self._location.value().write_to(writer)
 
     def write_repr_to(self, mut writer: Some[Writer]):
         """Write the error to the writer.
@@ -930,6 +943,7 @@ struct Dict[
     # Operator dunders
     # ===-------------------------------------------------------------------===#
 
+    @inline(.always)
     def __getitem__(
         ref self, ref key: Self.K
     ) raises DictKeyError[Self.K] -> ref[
@@ -1297,6 +1311,7 @@ struct Dict[
             return Optional[Self.V](None)
         return (self._table._slots.unsafe_offset(slot_idx))[].value.copy()
 
+    @inline(.always)
     def _find_ref(
         ref self, ref key: Self.K
     ) raises DictKeyError[Self.K] -> ref[
@@ -1322,7 +1337,7 @@ struct Dict[
                 to=(self._table._slots.unsafe_offset(slot_idx))[].value
             )._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
 
-        raise DictKeyError[Self.K]()
+        raise DictKeyError[Self.K](call_location[inline_count=2]())
 
     def _find_ref_matching(
         ref self, hash: UInt64, key_matches: Some[def(Self.K) -> Bool]
