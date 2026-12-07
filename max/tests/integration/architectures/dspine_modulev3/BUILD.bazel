@@ -420,7 +420,6 @@ _FUSED_GRAPH_DEPS = [
 _GPU_FUSED_FILTER = "'" + " or ".join(
     [
         "test_sampled_proposals_follow_the_emitted_sender",
-        "test_the_pairing_compiles_on_gpu",
         "test_load_model_builds_the_fused_pair",
     ],
 ) + "'"
