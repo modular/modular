@@ -583,6 +583,12 @@ DeviceBufferRef DeviceContext::createBufferOwning(void *ptr, size_t byteSize,
                                                   bool owning) {
   if (device_->isVirtual())
     return DeviceBufferRef();
+  // A wrap of no memory is an empty device buffer, whose pointer is not null,
+  // as a kernel launch requires of a buffer argument.
+  if (ptr == nullptr && byteSize == 0) {
+    ErrorOr<DeviceBufferRef> empty = enqueueCreateBuffer(0);
+    return empty.isError() ? DeviceBufferRef() : empty.takeValue();
+  }
   // A plugin-owning wrap is only valid at the base of the plugin's own
   // allocation, but callers pass `owning` for interior or foreign pointers and
   // then set a destructor (graph outputs, external buffers). Wrap non-owning

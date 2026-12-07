@@ -677,6 +677,31 @@ modular_cc_test(
 )
 
 modular_cc_test(
+    name = "EmptyDeviceBufferTest",
+    size = "small",
+    srcs = ["EmptyDeviceBufferTest.cpp"],
+    # The HAL backend creates even the CPU context through a driver plugin;
+    # the legacy backend ignores the variable.
+    data = ["//Target:CPUPlugin.so"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/DeviceContext",
+        "//MLRT:Driver/Runtime",
+        "//Mojo:CompilerRT",
+    ],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    deps = [
+        ":TestUtils",
+        "//AsyncRT:RuntimeGlobals.static",
+        "//MLRT:Driver/DeviceContext.static",
+        "//Support:Base",
+    ],
+)
+
+modular_cc_test(
     name = "VirtualDeviceContextTest",
     size = "small",
     srcs = [

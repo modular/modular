@@ -178,7 +178,10 @@ struct DeviceBuffer[dtype: DType](
         var byte_size = UInt64(size * size_of[Self.dtype]())
         # Cache the GPU address up front so `unsafe_ptr` is non-raising.
         var buffer = ctx._impl._context[].alloc_sync(byte_size)
-        var addr = UInt64(0)
+        # A launch that checks its buffer arguments rejects a null pointer.
+        # SAFETY: Only an empty buffer keeps this address, and nothing reads
+        # or writes through the pointer of an empty buffer.
+        var addr = UInt64(Int(Self._DevicePtr.unsafe_dangling()))
         if byte_size > 0:
             addr = ctx._impl._context[].memory_get_address(buffer)
         self._impl = Self._HAL(
@@ -227,8 +230,8 @@ struct DeviceBuffer[dtype: DType](
         var byte_size = UInt64(size * size_of[Self.dtype]())
         var addr = UInt64(Int(ptr))
         try:
-            # The plugin rejects wrapping a null address; represent the empty
-            # buffer the way a zero-byte allocation does (null memory handle).
+            # The plugin rejects wrapping a null address; give the empty buffer
+            # the null memory handle that a zero-byte allocation has.
             var buffer = ctx._impl._context[].alloc_sync(
                 0
             ) if addr == 0 else ctx._impl._context[].wrap_memory(
@@ -295,7 +298,8 @@ struct DeviceBuffer[dtype: DType](
             self._impl._to_device_type(encoder, target)
             return
 
-        # An empty buffer has no device pointer, so nothing is encoded.
+        # `device_ptr` raises an error for an empty buffer, so nothing is
+        # encoded.
         try:
             encoder.encode_device_ptr(self.device_ptr(), target)
         except:
