@@ -3246,6 +3246,13 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     return success();
   };
 
+  // Bindings are visible to the guard, but a rejected guard must leave the
+  // subject intact for subsequent cases, even when this cluster has one case.
+  auto getBindingMode = [](const MatchCaseEntry &entry) {
+    return entry.guardExpr ? PatternBindingMode::Borrow
+                           : PatternBindingMode::Consume;
+  };
+
   // A single case with no pattern tests needs no match operation. Emit any
   // bindings and its body directly into the enclosing block.
   if (caseEntries.size() == 1 &&
@@ -3262,9 +3269,8 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     DebugInfo::DIBuilder::ScopeGuard scopeGuard;
     llvm::SaveAndRestore<ASTDecl *> keepDecl(curDeclScope);
     pushChildScope(scopeGuard, keepDecl);
-    // No need to borrow var bindings, because this will be the only case.
     if (failed(materializePatternBindings(emissionState, bindings,
-                                          PatternBindingMode::Consume)))
+                                          getBindingMode(caseEntry))))
       return;
 
     emitCaseBody(caseEntry, inMatchCase, /*needsScope=*/false);
@@ -3333,16 +3339,10 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     llvm::SaveAndRestore<ASTDecl *> keepDecl(curDeclScope);
     pushChildScope(scopeGuard, keepDecl);
 
-    // Materialize pattern bindings before the guard so guards can refer to
-    // them. A guarded `var` binding borrows its value before copying it, so a
-    // failed guard leaves the match subject available to later cases.
     // On failure, treat like a pattern emission error so later cases/statements
     // still parse (recovery), rather than aborting the whole match.
-    PatternBindingMode bindingMode = caseEntry.guardExpr
-                                         ? PatternBindingMode::Borrow
-                                         : PatternBindingMode::Consume;
     if (failed(materializePatternBindings(caseEmissionState, bindings,
-                                          bindingMode)))
+                                          getBindingMode(caseEntry))))
       continue;
 
     // Emit the pattern guard and body of the case. Scope already opened above

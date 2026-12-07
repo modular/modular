@@ -312,6 +312,28 @@ def classify_int(x: Int) -> String:
             return String("other:", n)
 
 
+# After clustering the leading tests, a failed guard must still leave the
+# owned subject available to the fallback case.
+def guarded_owned_tuple(text: String) -> String:
+    match (0, text.copy()):
+        case (0, var value) if value.byte_length() > 5:
+            return String("long:", value)
+        case (1, _):
+            return "one"
+        case (_, var value):
+            return String("other:", value)
+
+
+def guarded_owned_optional(text: String) -> String:
+    match Optional(text.copy()):
+        case .some(var value) if value.byte_length() > 5:
+            return String("long:", value)
+        case .none:
+            return "none"
+        case var remaining:
+            return remaining^.or_else(String("missing"))
+
+
 def classify_point(p: Point) -> String:
     match p:
         case Point(x=0, y=0):
@@ -752,6 +774,15 @@ def test_literals_guards_or():
     print(classify_int(-3))
     # CHECK: other:10
     print(classify_int(10))
+
+    # CHECK: long:long enough
+    # CHECK-NEXT: other:short
+    # CHECK-NEXT: long:long enough
+    # CHECK-NEXT: short
+    print(guarded_owned_tuple("long enough"))
+    print(guarded_owned_tuple("short"))
+    print(guarded_owned_optional("long enough"))
+    print(guarded_owned_optional("short"))
 
 
 def test_tuples_and_structs():
