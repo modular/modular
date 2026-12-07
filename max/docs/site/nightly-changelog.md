@@ -180,8 +180,8 @@ This version is still a work in progress.
   quantizes the linear layers you select with `--targets` to NVFP4, MXFP8, or
   MXFP4 and writes a new checkpoint.
 
-- Added [`max quantize-report`](/cli/quantize-report/), which prints the
-  per-layer quantization error from a run that set `--error-report-dir`.
+- Added per-layer quantization error reporting for runs that set
+  `--error-report-dir`.
 
 ## Python API
 

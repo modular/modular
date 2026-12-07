@@ -66,6 +66,7 @@ from max.pipelines.weights.fp4_quantization import (
     nvfp4_quantization_config,
 )
 from max.tensor import Tensor, compilation
+from max.tensor.support import _session
 
 from .quant_error_report import JSON_NAME, write_report
 
@@ -298,7 +299,10 @@ def _materialize_quantizers(
 
 
 def export_quantized_checkpoint(
-    model: Any, dest: Path, quantization_format: str
+    model: Any,
+    dest: Path,
+    quantization_format: str,
+    error_report_dir: Path | None = None,
 ) -> None:
     """Writes a new sharded checkpoint from the quantizers on ``model``.
 
@@ -307,7 +311,12 @@ def export_quantized_checkpoint(
     cache before the next file is read. Tensors left unquantized are copied
     under their original names. Anything not on the decoder is copied from
     the source shard unchanged.
+
+    With ``error_report_dir``, each quantizer's error dump is written there.
     """
+    # Set once, before the first file compiles: clearing dumps per file would
+    # delete the earlier files' dumps.
+    _enable_error_prints(_session(), error_report_dir)
     module = model.nn_module
     if not isinstance(module, Module):
         raise TypeError(
@@ -435,6 +444,7 @@ def quantize_pipeline(
         pipeline._pipeline_model,
         output,
         pipeline_args.quantization_format,
+        error_report_dir=pipeline_args.error_report_dir,
     )
     if pipeline_args.error_report_dir is not None:
         write_report(pipeline_args.error_report_dir)

@@ -939,23 +939,6 @@ def quantize(
     quantize_pipeline(pipeline_args, output=output)
 
 
-@main.command(name="quantize-report")
-@click.argument(
-    "directory",
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-)
-def quantize_report(directory: Path) -> None:
-    """Rebuild the quantization error report from a finished run.
-
-    Reads the dumps an ``--error-report-dir DIRECTORY`` run left behind,
-    prints the per-layer table and rewrites quant_error_report.json. Needs
-    neither the model nor a GPU.
-    """
-    from max._entrypoints.cli.quant_error_report import write_report
-
-    write_report(directory)
-
-
 @main.command(name="encode", cls=WithLazyPipelineOptions)
 @click.option(
     "--prompt",

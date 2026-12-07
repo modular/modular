@@ -445,6 +445,33 @@ def test_error_prints_drop_stale_dumps(tmp_path: Path) -> None:
     assert calls["output_directory"] == tmp_path
 
 
+def test_export_arms_error_dumps_before_any_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The export creates the dump directory and arms the shared session."""
+    calls: dict[str, Any] = {}
+
+    class _Session:
+        def set_debug_print_options(self, **kwargs: Any) -> None:
+            calls.update(kwargs)
+
+    monkeypatch.setattr(
+        "max._entrypoints.cli.quantize._session", lambda: _Session()
+    )
+
+    class _Host:
+        nn_module: Module[..., Any] = Module()
+        final_state_dict: dict[str, Any] = {}
+
+    errors = tmp_path / "errors"
+    export_quantized_checkpoint(
+        _Host(), tmp_path / "out", "nvfp4", error_report_dir=errors
+    )
+
+    assert errors.is_dir()
+    assert calls["output_directory"] == errors
+
+
 def test_report_error_is_off_by_default() -> None:
     with F.lazy():
         block = _Block()
