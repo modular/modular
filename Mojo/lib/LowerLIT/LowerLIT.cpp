@@ -414,6 +414,7 @@ LITLowerer::lowerStructDecl(StructDeclOp structDecl,
     info.minAlignment =
         IntegerAttr::get(IndexType::get(structDecl.getContext()), 1);
   info.isTransparentWrapper = structDecl.getTransparentWrapper();
+  info.isClosureStorage = structDecl.getSymName().ends_with("::__storage");
   info.loc = structDecl.getLoc();
 
   // Collect the struct fields.
@@ -1526,10 +1527,20 @@ static FailureOr<Type> lowerStructType(StructDecls &decls,
 
   SmallVector<Type> fieldTypes;
   for (Type type : llvm::make_second_range(decl.fields)) {
+    // Neither kind of indirection needs the pointee's layout. Lower field
+    // accesses to the typed pointer separately.
     if (auto ptrType = dyn_cast<PointerType>(type)) {
       fieldTypes.push_back(PointerType::get(
           noneType, evaluator.getReboundAttribute(ptrType.getAddressSpace()),
           ptrType.getIsNonNull()));
+      continue;
+    }
+    // Kernel argument decomposition follows the pointee types of borrowed
+    // closure captures to recover the ABI's leaf arguments.
+    if (auto refType = dyn_cast<RefType>(type);
+        refType && !decl.isClosureStorage) {
+      fieldTypes.push_back(PointerType::get(
+          noneType, evaluator.getReboundAttribute(refType.getAddressSpace())));
       continue;
     }
 

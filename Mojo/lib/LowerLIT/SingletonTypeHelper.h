@@ -38,6 +38,9 @@ struct StructDecl {
   /// struct with its single field.
   bool isTransparentWrapper = false;
 
+  /// Whether this struct is compiler-generated closure capture storage.
+  bool isClosureStorage = false;
+
   /// The un-parameterized SourceNameAttr for the struct decl.
   DebugInfo::SourceNameAttr sourceName;
   /// The struct input parameters.

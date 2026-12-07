@@ -49,6 +49,41 @@ lit.struct.decl @RefNode {
 
 // -----
 
+// A stored reference uses the opaque pointer layout even when the pointee
+// has a concrete, non-recursive layout.
+lit.struct.decl @StoredRef {
+  lit.struct.field address : !lit.ref<!kgen.scalar<si32>, imm #lit.any.origin>
+}
+
+lit.struct.decl @Box<ty: type> {
+  lit.struct.field value : !kgen.param<ty>
+}
+
+// CHECK-LABEL: kgen.struct.generator @Holder
+// CHECK-SAME: [typevalue<#kgen.genref<@StoredRef>>, struct<(pointer<none>) memoryOnly>]
+lit.struct.decl @Holder {
+  lit.struct.field box : !lit.struct<@Box<:type !lit.struct<@StoredRef>>>
+}
+
+// -----
+
+// Closure ABI decomposition needs the pointee type of a borrowed capture.
+lit.struct.decl @"closure$test::__storage" {
+  lit.struct.field capture : !lit.ref<!kgen.scalar<si32>, imm #lit.any.origin>
+}
+
+lit.struct.decl @Box<ty: type> {
+  lit.struct.field value : !kgen.param<ty>
+}
+
+// CHECK-LABEL: kgen.struct.generator @ClosureHolder
+// CHECK-SAME: [typevalue<#kgen.genref<@"closure$test::__storage">>, struct<(pointer<scalar<si32>>) memoryOnly>]
+lit.struct.decl @ClosureHolder {
+  lit.struct.field box : !lit.struct<@Box<:type !lit.struct<@"closure$test::__storage">>>
+}
+
+// -----
+
 //===----------------------------------------------------------------------===//
 // A non-parametric wrapper behind an aggregate.
 //===----------------------------------------------------------------------===//
