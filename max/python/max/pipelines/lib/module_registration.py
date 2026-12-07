@@ -2032,7 +2032,9 @@ class _VisionGraph(
     weight names are the encoder's own.
     """
 
-    def __init__(self, encoder: Module[..., Tensor]) -> None:
+    def __init__(
+        self, encoder: Module[..., Tensor] | Module[..., tuple[Tensor, ...]]
+    ) -> None:
         super().__init__()
         encoder.name_transparent = True
         self.model = encoder
@@ -2040,8 +2042,13 @@ class _VisionGraph(
     def forward(
         self, inputs: Mapping[str, Mapping[str, Tensor]]
     ) -> OrderedDict[str, VisionEmbeddings[Tensor]]:
-        """Passes each field as the encoder's argument of that name."""
-        return vision_outputs((self.model(**group_fields(inputs)),))
+        """Passes each field as the encoder's argument of that name.
+
+        An encoder that copies its embeddings to each device returns them in
+        device order, and the group holds each copy.
+        """
+        out = self.model(**group_fields(inputs))
+        return vision_outputs((out,) if isinstance(out, Tensor) else out)
 
 
 def _build_vision(

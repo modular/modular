@@ -496,6 +496,33 @@ def test_the_vision_graph_records_its_named_trees() -> None:
     )
 
 
+class _EchoPerDevice(Module[..., tuple[Tensor, ...]]):
+    """Takes the Gemma 4 encoder's arguments and returns one copy of its
+    patches per device, as an encoder that replicates its embeddings does."""
+
+    def forward(
+        self,
+        patches_flat: Tensor,
+        pixel_position_ids: Tensor,
+        cu_seqlens: Tensor,
+        pool_gather_index: Tensor,
+        max_seq_len: Tensor,
+    ) -> tuple[Tensor, ...]:
+        return patches_flat, patches_flat
+
+
+def test_the_vision_graph_keeps_each_devices_embeddings() -> None:
+    """An encoder that returns one embeddings tensor per device puts each in
+    the output group, rather than nesting the tuple in one entry."""
+    vision: Any = object.__new__(Gemma4Vision)
+    vision.config = _vision_config(DeviceRef.CPU())
+    staged, _ = _VisionGraph(_EchoPerDevice()).stage(vision.input_types())
+
+    assert treedef_to_json(staged.out_tree) == treedef_to_json(
+        tree.flatten(vision_outputs([object(), object()]))[1]
+    )
+
+
 def test_a_text_only_registration_exports_no_vision_preprocessing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
