@@ -1893,37 +1893,6 @@ def LIT_RefFromPointerREPLOp : LITOp<"ref.from_pointer.repl",
 
 
 //===----------------------------------------------------------------------===//
-// RefToKgenPtrOp
-//===----------------------------------------------------------------------===//
-
-def LIT_RefToKgenPtrOp : LITOp<"ref.to_kgen_ptr", [Pure]> {
-  let summary = "Cast a lit.ref to a kgen.pointer with lowered element type";
-  let description = [{
-    Converts a `lit.ref` to a `kgen.pointer`, lowering the element type from
-    LIT to KGEN (e.g., `lit.struct` → `kgen.struct`). The address space is
-    preserved. Origin information is discarded.
-
-    This enables using `kgen.struct.gep` on LIT references by first converting
-    to a KGEN pointer with a KGEN struct element type.
-
-    Example:
-    ```mlir
-    %ptr = lit.ref.to_kgen_ptr %ref : !lit.ref<!lit.struct<...>, origin>
-                                    -> !kgen.pointer<!kgen.struct<...>>
-    ```
-  }];
-
-  let arguments = (ins LIT_RefType:$ref);
-  let results = (outs PointerType:$result);
-
-  let assemblyFormat = [{
-    $ref attr-dict `:` type($ref) `->` type($result)
-  }];
-
-  let hasVerifier = 1;
-}
-
-//===----------------------------------------------------------------------===//
 // RefFromKgenPtrOp
 //===----------------------------------------------------------------------===//
 

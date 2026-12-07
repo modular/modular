@@ -205,17 +205,6 @@ lit.fn @ref_pointer<life: origin<true>>
   lit.end_fn
 }
 
-lit.fn @ref_kgen_ptr<life: origin<true>, ilife: origin<false>>
-     (%ref1: !lit.ref<@MyStruct, mut life>) {
-  // CHECK: %0 = lit.ref.to_kgen_ptr %ref1 : <!lit.struct<@MyStruct>, mut life> -> <struct<(i64)>>
-  %ptr = lit.ref.to_kgen_ptr %ref1 : !lit.ref<!lit.struct<@MyStruct>, mut life>
-                                   -> !kgen.pointer<!kgen.struct<(i64)>>
-  // CHECK: %1 = lit.ref.from_kgen_ptr %0 : <struct<(i64)>> -> <!lit.struct<@MyStruct>, imm ilife>
-  %ref2 = lit.ref.from_kgen_ptr %ptr : !kgen.pointer<!kgen.struct<(i64)>>
-                                     -> !lit.ref<!lit.struct<@MyStruct>, imm ilife>
-  lit.end_fn
-}
-
 // CHECK-LABEL: @ref_pack_from_pointer_pack
 kgen.generator @ref_pack_from_pointer_pack(
     %pack: !kgen.struct<(pointer<index, 4>, pointer<f32, 4>)>) {

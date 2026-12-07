@@ -5291,6 +5291,10 @@ AnyValue MagicFunctionNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
     return {};
   }
 
+  // These special functions both mint a new origin.  Note that this origin
+  // lives at the same address as the input, so is wildly dangerous to use.
+  // See Mojo/proposals/stdlib-insider-docs.md for more information on how to
+  // use these safely.
   auto originName = emitter.getDeclScope().mangleParamName("pointee");
   bool startsUninit = kind == ExprNode::kGetAddressAsUninitLValue;
   bool endsUninit = kind == ExprNode::kGetAddressAsOwned;

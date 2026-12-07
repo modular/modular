@@ -2196,11 +2196,6 @@ static Value lowerOp(RefFromPointerREPLOp op,
   return adaptor.getPtr();
 }
 
-static Value lowerOp(RefToKgenPtrOp op, RefToKgenPtrOpAdaptor adaptor,
-                     LITTypeLowerer &b) {
-  return adaptor.getRef();
-}
-
 static Value lowerOp(RefFromKgenPtrOp op, RefFromKgenPtrOpAdaptor adaptor,
                      LITTypeLowerer &b) {
   return adaptor.getPointer();
@@ -2441,12 +2436,11 @@ static LogicalResult lowerLITTypes(ModuleOp module, StructDecls &state,
     return llvm::TypeSwitch<Operation *, LogicalResult>(op)
         .Case<MaterializeIntoOp, StructInsertOp, LIT::StructExtractOp,
               RefImmutOp, RefUpcastOp, RefToPointerOp, RefFromPointerOp,
-              RefFromPointerREPLOp, RefToKgenPtrOp, RefFromKgenPtrOp,
-              RefStructGEROp, RefUnionCastOp, RefLoadOp, RefStoreOp, MemcpyOp,
-              RebindOp, RefPackCreateOp, RefPackExtractOp,
-              RefPackFromPointerPackOp, RefPackConcatOp, VarDeclOp,
-              VarLifetimeStartOp, VarLifetimeEndOp, MojoVersionMajorOp,
-              MojoVersionMinorOp, MojoVersionPatchOp>(
+              RefFromPointerREPLOp, RefFromKgenPtrOp, RefStructGEROp,
+              RefUnionCastOp, RefLoadOp, RefStoreOp, MemcpyOp, RebindOp,
+              RefPackCreateOp, RefPackExtractOp, RefPackFromPointerPackOp,
+              RefPackConcatOp, VarDeclOp, VarLifetimeStartOp, VarLifetimeEndOp,
+              MojoVersionMajorOp, MojoVersionMinorOp, MojoVersionPatchOp>(
             [&](auto op) { return b.materializeLowering(op); })
         .Default([&](auto op) { return success(); });
   });

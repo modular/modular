@@ -2099,29 +2099,6 @@ LogicalResult RefFromPointerOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
-// RefToKgenPtrOp
-//===----------------------------------------------------------------------===//
-
-LogicalResult RefToKgenPtrOp::verify() {
-  auto refType = getRef().getType();
-  auto ptrType = getResult().getType();
-
-  // Note: Element type correspondence between lit.ref and kgen.pointer is
-  // intentionally not verified. The kgen element type should be the lowered
-  // form of the lit element type (e.g., lit.struct -> kgen.struct), but this
-  // correspondence is enforced by usage context rather than the verifier.
-  // This flexibility enables using kgen.struct.gep on lit references.
-
-  // Verify address spaces match - this is the critical safety invariant.
-  if (refType.getAddressSpace() != ptrType.getAddressSpace())
-    return emitOpError("address space mismatch: ref has address space ")
-           << refType.getAddressSpace() << " but result has "
-           << ptrType.getAddressSpace();
-
-  return success();
-}
-
-//===----------------------------------------------------------------------===//
 // RefFromKgenPtrOp
 //===----------------------------------------------------------------------===//
 
