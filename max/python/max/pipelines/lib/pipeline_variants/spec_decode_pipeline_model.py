@@ -290,7 +290,7 @@ def _builds_module(
     if role == GraphRole.DRAFT and arch.draft is not None:
         return True
     if role == GraphRole.DECODER and _registered_decoder(arch):
-        return spec_adapters.has_adapter(arch.name)
+        return spec_adapters.has_adapter(_adapter_arch(arch.name, arch))
     builder = _module_builder(arch, role)
     return (
         arch.pipeline_model is None or issubclass(builder, PipelineModel)
@@ -722,11 +722,16 @@ def _adapter_arch(target_arch: str, target: SupportedArchitecture) -> str:
     """Returns the name spec decoding finds the target's call under.
 
     A ModuleV3 target's is its variant's name, since its module calls
-    unlike its graph twin's.
+    unlike its graph twin's. A registered decoder whose class has a call of
+    its own is found by the class's name: architectures of one name can
+    register different decoders.
     """
-    if _builds_modulev3(target):
-        return target.name
-    return target_arch
+    if not _builds_modulev3(target):
+        return target_arch
+    decoder = target.modules.get(GraphRole.DECODER)
+    if decoder is not None and spec_adapters.has_adapter(decoder.__name__):
+        return decoder.__name__
+    return target.name
 
 
 def route_verifies_per_row(
@@ -3065,6 +3070,12 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
             name=_graph_name(self.pairing, call.method),
             signal_buffer_index=call.driver.input_spec.signal_buffer_index,
             signals_group=tp_signals,
+            # The modules' own kernel packages, as a registered decoder's
+            # graph loads them.
+            custom_extensions=[
+                *getattr(modules.target, "custom_extensions", ()),
+                *getattr(modules.draft, "custom_extensions", ()),
+            ],
         )
         if call.input_tree is not None:
             self._batching.bind_input_tree(call.input_tree)
