@@ -521,7 +521,7 @@ struct Pointer[
     """The underlying pointer."""
 
     @always_inline("builtin")
-    def _get_kgen_pointer(self) -> Self._mlir_type:
+    def _get_kgen_pointer(self) -> Self._mlir_type __accesses(none Self.origin):
         """Returns the raw `kgen.pointer` MLIR value backing this pointer."""
         return self._mlir_value
 
@@ -541,7 +541,9 @@ struct Pointer[
 
     @doc_hidden
     @inline(.nodebug)
-    def __init__(out self, *, _mlir_value: Self._mlir_lit_ref):
+    def __init__(
+        out self, *, _mlir_value: Self._mlir_lit_ref
+    ) __accesses(none Self.origin):
         self = Self(_mlir_value=__mlir_op.`lit.ref.to_pointer`(_mlir_value))
 
     @inline(.always)

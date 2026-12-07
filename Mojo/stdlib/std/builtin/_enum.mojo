@@ -152,7 +152,7 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
         # Inactive bytes participate in compile-time value identity. Match
         # variant construction by clearing them before writing the payload.
         __mlir_op.`kgen.untagged_union.init`(
-            Pointer(to=self.untagged_union)._mlir_value
+            Pointer(to=self.untagged_union)._get_kgen_pointer()
         )
 
     @inline(.always)
@@ -348,7 +348,7 @@ trait __Union(EnumLike):
             __get_mvalue_as_litref(result)
         )
         var storage = Pointer(to=result.__get_enum_storage())
-        __get_address_as_uninit_lvalue(storage._mlir_value) = Storage(
+        __get_address_as_uninit_lvalue(storage._get_kgen_pointer()) = Storage(
             unsafe_uninitialized=()
         )
         storage[]._discriminant() = Storage._Discriminant(from_int=id)

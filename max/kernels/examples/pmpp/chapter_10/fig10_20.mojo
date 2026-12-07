@@ -72,10 +72,9 @@ def coarsened_sum_reduction_kernel(
     partial_sum = warp_reduce(partial_sum)
 
     # Allocate shared memory for partial sums from each warp
+    comptime NUM_WARPS = BLOCK_DIM // WARP_SIZE
     @__address_space(.shared)
-    var partial_sums_s_storage = Array[Float32, BLOCK_DIM // WARP_SIZE](
-        uninitialized=True
-    )
+    var partial_sums_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var partial_sums_s = partial_sums_s_storage.unsafe_ptr()
 
     # Store warp results to shared memory
@@ -87,7 +86,10 @@ def coarsened_sum_reduction_kernel(
     # Final warp reduces across warp sums
     var warp_idx = warp_id()
     if warp_idx == 0:
-        partial_sum = partial_sums_s[thread_idx.x]
+        # Lanes without a warp sum still participate in the shuffle.
+        partial_sum = 0
+        if thread_idx.x < NUM_WARPS:
+            partial_sum = partial_sums_s[thread_idx.x]
         partial_sum = warp_reduce(partial_sum)
         if thread_idx.x == 0:
             output[0] = partial_sum
@@ -174,5 +176,6 @@ def main() raises:
             ", rel=",
             rel,
         )
+        raise Error("GPU reduction does not match the CPU reference")
     else:
         print("SUCCESS: CPU=", h_ref[0], ", GPU=", h_output[0], "match!")

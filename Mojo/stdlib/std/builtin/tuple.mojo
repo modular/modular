@@ -199,7 +199,7 @@ struct Tuple[*Ts: AnyType](
             # supports these closure conversions:
             # Pointer(to=self[i]).unsafe_write(init_with=Self.Ts[i].__init__)
             __get_address_as_uninit_lvalue(
-                Pointer(to=self[i])._mlir_value
+                Pointer(to=self[i])._get_kgen_pointer()
             ) = init_with[i]()
 
     def __deinit__(
