@@ -191,6 +191,63 @@ def test_interval_tree() raises:
     assert_equal(Float64(elems[2]), 36.0)
 
 
+def test_interval_tree_search_left_subtree() raises:
+    # (2, 5) ends up below (10, 11) in the left subtree of the root. The
+    # left child (10, 11) doesn't overlap the queries, but (2, 5) does, so
+    # the search must not skip the left subtree based on the child alone.
+    var tree = IntervalTree[Int, Int]()
+    tree.insert((20, 21), 1)
+    tree.insert((10, 11), 2)
+    tree.insert((30, 31), 3)
+    tree.insert((2, 5), 4)
+
+    var elems = tree.search((3, 4))
+    assert_equal(len(elems), 1)
+    assert_equal(elems[0], 4)
+
+    elems = tree.search((3, 6))
+    assert_equal(len(elems), 1)
+    assert_equal(elems[0], 4)
+
+    # Touching intervals don't overlap.
+    elems = tree.search((5, 6))
+    assert_equal(len(elems), 0)
+
+
+def test_interval_tree_right_rotate_max_end() raises:
+    # Inserting (17, 18) triggers a right rotation around (20, 100), which
+    # moves (18, 19) up with (20, 100) as its right child. Its `max_end`
+    # must include (20, 100), or the search skips that subtree.
+    var tree = IntervalTree[Int, Int]()
+    tree.insert((10, 11), 1)
+    tree.insert((5, 6), 2)
+    tree.insert((20, 100), 3)
+    tree.insert((18, 19), 4)
+    tree.insert((17, 18), 5)
+
+    var elems = tree.search((50, 60))
+    assert_equal(len(elems), 1)
+    assert_equal(elems[0], 3)
+
+
+def test_interval_tree_search_right_subtree_left_child() raises:
+    # Root (20, 21) has right child (40, 41), whose left child is (30, 35).
+    # The right child starts after the query ends, but its left child
+    # overlaps, so the right side must be pruned by the current node's start.
+    var tree = IntervalTree[Int, Int]()
+    tree.insert((20, 21), 1)
+    tree.insert((10, 11), 2)
+    tree.insert((40, 41), 3)
+    tree.insert((30, 35), 4)
+
+    var elems = tree.search((25, 32))
+    assert_equal(len(elems), 1)
+    assert_equal(elems[0], 4)
+
+    # The query ends at the root's start, so nothing on the right can overlap.
+    assert_equal(len(tree.search((12, 20))), 0)
+
+
 def test_interval_write_to() raises:
     check_write_to(Interval(1, 10), expected="(1, 10)", is_repr=False)
     check_write_to(Interval(0, 0), expected="(0, 0)", is_repr=False)
