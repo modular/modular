@@ -47,6 +47,37 @@ struct _DeviceCore(Movable):
     var _raw: ArcPointer[RawDriver]
     var id: Int64
 
+    @doc_hidden
+    def __init__(out self, driver: Driver, id: Int64) raises HALError:
+        if id < 0 or id >= driver._device_count:
+            raise HALError(
+                STATUS_INVALID_ARG,
+                message=String(
+                    t"Invalid device ID {id} — range is [0,"
+                    t" {driver._device_count})"
+                ),
+            )
+
+        ref raw = driver._raw[]
+
+        var device_handle = MaybeUninit[DeviceHandle]()
+        var status = raw._raw.base.device_get.get()(
+            raw._driver_handle,
+            id,
+            OutParam[DeviceHandle](to=device_handle),
+        )
+        if status != STATUS_SUCCESS:
+            var err = raw.get_status_message(status)
+            raise HALError(
+                err.status,
+                message=String(t"failed to get device {id}: {err.message}"),
+            )
+
+        self._handle = device_handle.unsafe_assume_init()
+        self._driver = driver._self_ref.try_upgrade().value()
+        self._raw = driver._raw
+        self.id = id
+
 
 @fieldwise_init
 struct Device[target: CompilationTarget](
@@ -91,42 +122,29 @@ struct Device[target: CompilationTarget](
     def __init__(
         out self: Device[Self.target], driver: Driver, id: Int64
     ) raises HALError:
-        if id < 0 or id >= driver._device_count:
-            raise HALError(
-                STATUS_INVALID_ARG,
-                message=String(
-                    t"Invalid device ID {id} — range is [0,"
-                    t" {driver._device_count})"
-                ),
-            )
+        self = Self(unchecked_from_core=ArcPointer(_DeviceCore(driver, id)))
 
-        ref raw = driver._raw[]
+    @doc_hidden
+    def __init__(
+        out self: Device[Self.target],
+        *,
+        unchecked_from_core: ArcPointer[_DeviceCore],
+    ) raises HALError:
+        """Constructs a device from `unchecked_from_core`, without checking
+        its target.
+
+        The runtime device behind the core must exactly match the static
+        `target`.
+
+        Args:
+            unchecked_from_core: The target-independent state of the device.
+        """
+        ref raw = unchecked_from_core[]._raw[]
 
         self._extensions = ArcPointer(
             Self.Extensions(raw._raw._lib, raw._raw.so_path)
         )
-
-        var device_handle = MaybeUninit[DeviceHandle]()
-        var status = raw._raw.base.device_get.get()(
-            raw._driver_handle,
-            id,
-            OutParam[DeviceHandle](to=device_handle),
-        )
-        if status != STATUS_SUCCESS:
-            var err = raw.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(t"failed to get device {id}: {err.message}"),
-            )
-
-        self._core = ArcPointer(
-            _DeviceCore(
-                _handle=device_handle.unsafe_assume_init(),
-                _driver=driver._self_ref.try_upgrade().value(),
-                _raw=driver._raw,
-                id=id,
-            )
-        )
+        self._core = unchecked_from_core
 
     # ===-------------------------------------------------------------------===#
     # Methods

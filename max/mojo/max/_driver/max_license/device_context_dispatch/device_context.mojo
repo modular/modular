@@ -58,6 +58,7 @@ from max._driver.max_license.hal import (
     MEMORY_UNKNOWN,
     Stream,
 )
+from max._driver.max_license.hal.device import _DeviceCore
 from max._driver.max_license.hal.extensions.traits import (
     SupportsPeerAccessV1,
 )
@@ -193,18 +194,14 @@ comptime _GPU_DRIVER = _Global["MODULAR_HAL_GPU_DRIVER", _load_gpu_driver]
 
 
 @fieldwise_init
-struct _CPUPlugin[target: CompilationTarget](
-    Copyable, Movable
-) where target.is_cpu():
+struct _CPUPlugin(Copyable, Movable):
     """The CPU plugin's driver and its device 0."""
 
     var driver: ArcPointer[Driver]
-    var device: _HALDevice[Self.target]
+    var device_core: ArcPointer[_DeviceCore]
 
 
-def _open_cpu_plugin[
-    target: CompilationTarget
-]() raises -> _CPUPlugin[target] where target.is_cpu():
+def _open_cpu_plugin() raises -> _CPUPlugin:
     """Loads the CPU plugin named by `MODULAR_DRIVER_PLUGINS` and opens device 0.
 
     Returns:
@@ -214,20 +211,18 @@ def _open_cpu_plugin[
         If the plugin is not named, does not load, or has no device 0.
     """
     var driver = Driver.create(_plugin_spec_entry("cpu"))
-    var device = driver[].get_device[0, target]()
-    return _CPUPlugin(driver=driver^, device=device^)
+    var device_core = ArcPointer(_DeviceCore(driver[], 0))
+    return _CPUPlugin(driver=driver^, device_core=device_core^)
 
 
-def _load_cpu_plugin[
-    target: CompilationTarget
-]() -> Optional[_CPUPlugin[target]] where target.is_cpu():
+def _load_cpu_plugin() -> Optional[_CPUPlugin]:
     """Opens the CPU plugin; the one-time initializer for `_CPU_PLUGIN`.
 
     It backs a `_Global` initializer, so it must not raise: a missing or
     unloadable plugin is reported as an empty `Optional`.
     """
     try:
-        return Optional(_open_cpu_plugin[target]())
+        return Optional(_open_cpu_plugin())
     except:
         return None
 
@@ -235,9 +230,7 @@ def _load_cpu_plugin[
 # CPU kernels create a CPU context per call (`sync_parallelize` does when it is
 # given none). Loading the plugin per context would put a `dlopen`, and a
 # symbol lookup per entry point and extension, on every CPU kernel launch.
-comptime _CPU_PLUGIN[target: CompilationTarget] where target.is_cpu() = _Global[
-    "MODULAR_HAL_CPU_PLUGIN", _load_cpu_plugin[target]
-]
+comptime _CPU_PLUGIN = _Global["MODULAR_HAL_CPU_PLUGIN", _load_cpu_plugin]
 
 
 def _accelerator_api_and_arch(device_id: Int) raises -> Tuple[String, String]:
@@ -687,13 +680,16 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             comptime if Self.target.is_cpu():
                 # `_open_cpu_plugin` only loads a plugin that satisfies "cpu",
                 # so the driver needs no api check here.
-                var maybe_plugin = _CPU_PLUGIN[Self.target].get_or_create_ptr()
+                var maybe_plugin = _CPU_PLUGIN.get_or_create_ptr()
+
                 guard case .some(plugin) = maybe_plugin[] else:
                     # The cached load drops its error; load again to raise it.
-                    _ = _open_cpu_plugin[Self.target]()
+                    _ = _open_cpu_plugin()
                     raise Error("failed to load the CPU plugin")
                 hal_driver = plugin.driver
-                hal_device = plugin.device
+                hal_device = _HALDevice[Self.target](
+                    unchecked_from_core=plugin.device_core
+                )
             else:
                 # Load the first plugin whose name satisfies the requested api:
                 # its concrete vendor name, or the generic accelerator alias
@@ -724,10 +720,11 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                             t"device_id {device_id} out of range [0, {count})"
                         )
                     )
-                # The spec stays id 0 for typing; the runtime id picks the
-                # device.
-                hal_device = hal_driver[].get_device_dynamic[0, Self.target](
-                    Int64(device_id)
+                var hal_device_core = ArcPointer(
+                    _DeviceCore(hal_driver[], Int64(device_id))
+                )
+                hal_device = _HALDevice[Self.target](
+                    unchecked_from_core=hal_device_core
                 )
             var hal_context = hal_device[].get_context()
             var hal_stream = ArcPointer(hal_context[].create_stream())
