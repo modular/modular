@@ -117,7 +117,15 @@ class EchoTextGenPipeline(GenAIPipeline):
         with the model worker replaced by the echo worker: every stage's stream
         flows worker-to-worker.
         """
-        tokens = await self.tokenizer.encode(req.messages)
+        encode_with_tools = (
+            getattr(self.tokenizer, "encode_with_tools", None)
+            if req.tools_enabled
+            else None
+        )
+        if encode_with_tools is not None:
+            tokens = await encode_with_tools(req.messages, req.tools)
+        else:
+            tokens = await self.tokenizer.encode(req.messages)
         gen_tokens = await self.transformer.decode(
             req.text.model_copy(update={"stop": None}), tokens
         )

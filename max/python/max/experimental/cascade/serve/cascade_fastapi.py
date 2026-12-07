@@ -24,9 +24,8 @@ from collections.abc import (
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from max.experimental.cascade.telemetry import (
     HTTP_INFLIGHT,
     INTER_CHUNK_TIME,
@@ -36,10 +35,59 @@ from max.experimental.cascade.telemetry import (
     Outcome,
     is_measured,
 )
+from max.serve.config import Settings
+from max.serve.schemas.openai import Error, ErrorResponse
+from max.serve.telemetry.metrics import METRICS
+from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _logger = logging.getLogger(__name__)
+
+# Liveness and observability endpoints are not API requests: the standard
+# server excludes them from ``max.request_count``.
+_UNMEASURED_PATHS = frozenset(
+    {"/health", "/v1/health", "/version", METRICS_PATH}
+)
+
+_OPENAI_ERROR_TYPES = {
+    400: "invalid_request_error",
+    401: "authentication_error",
+    403: "permission_error",
+    404: "not_found_error",
+    409: "conflict_error",
+    422: "invalid_request_error",
+    429: "rate_limit_error",
+}
+
+
+async def _http_exception_response(
+    request: Request, exc: Exception
+) -> Response:
+    """Report an HTTP error in the OpenAI ``error`` envelope.
+
+    The standard server answers every route error this way, including a
+    rejected request body or an unknown model.
+    """
+    assert isinstance(exc, HTTPException)
+    envelope = ErrorResponse(
+        error=Error(
+            code=str(exc.status_code),
+            message=str(exc.detail),
+            param="",
+            type=_OPENAI_ERROR_TYPES.get(
+                exc.status_code,
+                "invalid_request_error"
+                if exc.status_code < 500
+                else "api_error",
+            ),
+        )
+    )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=envelope.model_dump(),
+        headers=getattr(exc, "headers", None),
+    )
 
 
 class CascadeFastAPI(FastAPI):
@@ -55,6 +103,7 @@ class CascadeFastAPI(FastAPI):
         self.add_exception_handler(
             RequestValidationError, self._log_validation_error
         )
+        self.add_exception_handler(HTTPException, _http_exception_response)
         self.add_middleware(_HttpMetricsMiddleware)
 
     def streaming_response(
@@ -85,16 +134,47 @@ class CascadeFastAPI(FastAPI):
             exc.errors(),
             body_text,
         )
-        return await request_validation_exception_handler(request, exc)
+        # The standard server reports a malformed body as the same 400 with an
+        # OpenAI ``error`` envelope; FastAPI's default is a 422 ``detail`` list.
+        envelope = ErrorResponse(
+            error=Error(
+                code="400",
+                message=str(exc),
+                param="",
+                type="invalid_request_error",
+            )
+        )
+        return JSONResponse(status_code=400, content=envelope.model_dump())
 
-    async def serve(self, host: str, port: int) -> None:
-        """Serve this FastAPI app."""
+    async def serve(
+        self, host: str, port: int, settings: Settings | None = None
+    ) -> None:
+        """Serve this FastAPI app.
+
+        Args:
+            host: Interface to bind.
+            port: TCP port to bind.
+            settings: The server settings. Their graceful-shutdown and
+                keep-alive timeouts match ``max serve``'s; without them
+                uvicorn waits for in-flight requests forever and closes idle
+                connections after five seconds.
+        """
         config = uvicorn.Config(
             self,
             host=host,
             port=port,
+            log_config=None,
+            loop="uvloop",
             lifespan="off",
             access_log=False,
+            timeout_graceful_shutdown=(
+                settings.graceful_shutdown_timeout_s
+                if settings is not None
+                else None
+            ),
+            timeout_keep_alive=(
+                settings.http_keepalive_timeout_s if settings is not None else 5
+            ),
         )
         server = uvicorn.Server(config)
         await server.serve()
@@ -211,3 +291,13 @@ class _HttpMetricsMiddleware:
                         INTER_CHUNK_TIME.histogram.record(gap, {"route": route})
             if inflight:
                 HTTP_INFLIGHT.add(-1)
+            path = scope.get("path", "")
+            if path not in _UNMEASURED_PATHS:
+                code = status_code or (
+                    499 if outcome is Outcome.CANCELLED else 500
+                )
+                METRICS.request_count(code, path)
+                if outcome is Outcome.CANCELLED:
+                    METRICS.client_disconnect_cancellation(
+                        "during_response" if streamed else "before_response"
+                    )

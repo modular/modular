@@ -62,6 +62,7 @@ from max.experimental.cascade.pipelines import echo_tool_parser  # noqa: F401
 from max.pipelines.lib.tool_parsing import create as resolve_tool_parser
 from max.pipelines.lib.tool_parsing import partial_tag_overlap
 from max.pipelines.modeling.types import ToolParser
+from max.pipelines.sampling import ToolCallPolicy
 from pydantic import BaseModel, StringConstraints
 
 # Every delimiter is a marker the scanner searches for, and an empty needle
@@ -99,6 +100,17 @@ class ChatParserConfig(BaseModel):
 
     starts_in_reasoning: bool = False
     """Whether the response begins inside a reasoning region (no opening tag)."""
+
+    tool_call_policy: ToolCallPolicy = (
+        ToolCallPolicy.DEFAULT_STRICT_FALSE_AND_BEST_EFFORT
+    )
+    """The server's ``--tool-call-policy``.
+
+    The tokenizer resolves each tool's effective ``strict`` flag with it, so a
+    policy that forces strict changes the prompt. Grammar-dependent parts
+    (``force_unconstrained``, ``reject_unsupported``) act where cascade builds
+    tool grammars; the text parser itself needs no change for them.
+    """
 
     tool_parser: str | None = None
     """Name of a registered :class:`~max.pipelines.modeling.types.ToolParser`

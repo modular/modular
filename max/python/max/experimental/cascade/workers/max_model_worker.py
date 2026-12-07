@@ -21,12 +21,13 @@ socket and routes individual outputs to per-request ``asyncio.Queue`` instances.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import importlib
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -45,6 +46,9 @@ from max.pipelines.context import (
 )
 from max.pipelines.lib import PIPELINE_REGISTRY, PipelineConfig
 from max.pipelines.modeling.types import RequestID
+
+if TYPE_CHECKING:
+    from max.serve.config import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +91,11 @@ class MAXModelWorker(ModelWorker):
     response-fan-out task.
     """
 
-    def __init__(self, pipeline_config: PipelineConfig) -> None:
+    def __init__(
+        self,
+        pipeline_config: PipelineConfig,
+        settings: Settings | None = None,
+    ) -> None:
         device_specs = pipeline_config.model.device_specs
         on_cpu = all(spec.device_type == "cpu" for spec in device_specs)
         super().__init__(deploy_hints=["cpu"] if on_cpu else ["gpu"])
@@ -106,7 +114,14 @@ class MAXModelWorker(ModelWorker):
         from max.serve.config import Settings
         from max.serve.worker_interface import ModelWorkerProxy
 
-        self.deploy_timeout = Settings().mw_timeout_s
+        # The server settings the model worker's queue caps, heartbeat, and
+        # telemetry read. ``None`` builds them from the environment.
+        self.settings = settings if settings is not None else Settings()
+        self.deploy_timeout = self.settings.mw_timeout_s
+        # Set when the worker context exits, whether by shutdown or by a crash
+        # or missed heartbeat. The server watches it so a failed worker takes
+        # the process down, as the standard server does.
+        self.closed = asyncio.Event()
         self._proxy: (
             ModelWorkerProxy[
                 TextAndVisionContext | TextContext, TextGenerationOutput
@@ -130,7 +145,6 @@ class MAXModelWorker(ModelWorker):
         """
         # lazy import to avoid circular imports when defining
         # CascadePipelines in model arch.py layers
-        from max.serve.config import MetricRecordingMethod, Settings
         from max.serve.pipelines.model_worker import start_model_worker
         from max.serve.pipelines.telemetry_worker import (
             start_telemetry_consumer,
@@ -161,17 +175,19 @@ class MAXModelWorker(ModelWorker):
         assert issubclass(context_type, TextContext)
         self._context_type = context_type
 
-        settings = Settings(
-            offline_inference=True,
-            disable_telemetry=True,
-            metric_recording=MetricRecordingMethod.NOOP,
-        )
+        # Offline inference only stops ``max.serve`` starting its own API
+        # server; everything else (queue caps, pending-request cap, heartbeat,
+        # telemetry) is the serve settings verbatim, so cascade enforces the
+        # same admission and reports the same ``max_*`` metrics as ``max
+        # serve``.
+        settings = self.settings.model_copy(update={"offline_inference": True})
 
         model_worker_interface = ZmqModelWorkerInterface[
             TextAndVisionContext | TextContext, TextGenerationOutput
         ](
             pipeline_task,
             context_type=context_type,
+            request_queue_size=settings.max_queue_size,
         )
 
         async with contextlib.AsyncExitStack() as exit_stack:
@@ -189,6 +205,17 @@ class MAXModelWorker(ModelWorker):
                     memory_plan=self._memory_plan,
                 )
             )
+            # The managed scope only notices a dead worker when it exits, and
+            # this context stays suspended for the worker's lifetime. Watch
+            # its lifecycle tasks directly so a crash or a missed heartbeat
+            # closes the worker now, which the server observes.
+            for watcher in (
+                getattr(self._proxy, "process_task", None),
+                getattr(self._proxy, "heartbeat_task", None),
+            ):
+                if watcher is not None:
+                    watcher.add_done_callback(lambda _task: self.closed.set())
+
             # The worker sized its KV cache once loaded and may serve a
             # shorter max_length than the plan made here.
             served = self._proxy.memory_plan
@@ -199,6 +226,7 @@ class MAXModelWorker(ModelWorker):
                 yield self
             finally:
                 self._proxy = None
+                self.closed.set()
 
     @worker_method()
     async def decode(
@@ -264,6 +292,7 @@ class MAXModelWorker(ModelWorker):
 def make_model_worker(
     config: PipelineConfig,
     model_worker_impl: str | type[ModelWorker] | None = None,
+    settings: Settings | None = None,
 ) -> ModelWorker:
     """Builds the model worker for *config*.
 
@@ -272,6 +301,8 @@ def make_model_worker(
         model_worker_impl: The ``ModelWorker`` subclass to construct, either
             as the class itself or as a ``"module.path:ClassName"`` import
             path. ``None`` builds :class:`MAXModelWorker`.
+        settings: The server settings :class:`MAXModelWorker` reads for its
+            queue caps, heartbeat, and telemetry.
 
     Raises:
         ValueError: If *model_worker_impl* is a string that is not in
@@ -280,7 +311,7 @@ def make_model_worker(
             subclass.
     """
     if model_worker_impl is None:
-        return MAXModelWorker(config)
+        return MAXModelWorker(config, settings)
     if isinstance(model_worker_impl, str):
         module_path, sep, class_name = model_worker_impl.partition(":")
         if not sep:
@@ -295,4 +326,6 @@ def make_model_worker(
         raise TypeError(
             f"{model_worker_impl} is {cls!r}, expected a ModelWorker subclass"
         )
+    if issubclass(cls, MAXModelWorker):
+        return cls(config, settings)
     return cast(Callable[[PipelineConfig], ModelWorker], cls)(config)

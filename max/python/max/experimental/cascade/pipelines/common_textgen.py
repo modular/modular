@@ -23,6 +23,7 @@ model is loaded.
 from __future__ import annotations
 
 from collections.abc import AsyncIterable
+from typing import TYPE_CHECKING
 
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
@@ -45,6 +46,9 @@ from max.experimental.cascade.workers.tokenizer_worker import TokenizerWorker
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.pipeline_runtime_config import DISABLE_PARSER_SENTINEL
 from max.pipelines.lib.reasoning import get_parser_cls as reasoning_parser_cls
+
+if TYPE_CHECKING:
+    from max.serve.config import Settings
 
 
 def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
@@ -88,6 +92,7 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
         reasoning_start=reasoning_start,
         reasoning_end=reasoning_end,
         tool_parser=config.runtime.tool_parser,
+        tool_call_policy=config.sampling.tool_call_policy,
     )
 
 
@@ -99,6 +104,7 @@ class CommonTextGenPipeline(GenAIPipeline):
         config: PipelineConfig,
         tokenizer_impl: str | type[TokenizerWorker] | None = None,
         model_worker_impl: str | type[ModelWorker] | None = None,
+        settings: Settings | None = None,
     ) -> None:
         """Builds the pipeline for *config*.
 
@@ -112,11 +118,16 @@ class CommonTextGenPipeline(GenAIPipeline):
             model_worker_impl: The ``ModelWorker`` subclass to construct, as
                 the class or as a ``"module.path:ClassName"`` import path, or
                 ``None`` to use the MAX Serve model worker.
+            settings: The server settings the model worker reads for queue
+                caps, heartbeat, and telemetry. ``None`` builds them from the
+                environment.
         """
         self.tokenizer = make_tokenizer_worker(
-            config.model.model_path, tokenizer_impl
+            config.model.model_path,
+            tokenizer_impl,
+            config.sampling.tool_call_policy,
         )
-        self.model = make_model_worker(config, model_worker_impl)
+        self.model = make_model_worker(config, model_worker_impl, settings)
         self.parser = ChatParserWorker(chat_parser_config(config))
 
     def supported_input_modalities(self) -> set[Modality]:
@@ -138,7 +149,15 @@ class CommonTextGenPipeline(GenAIPipeline):
         upstream worker) and the orchestrator never sits in the middle of every
         token doing per-chunk RPCs.
         """
-        tokens = await self.tokenizer.encode(req.messages)
+        encode_with_tools = (
+            getattr(self.tokenizer, "encode_with_tools", None)
+            if req.tools_enabled
+            else None
+        )
+        if encode_with_tools is not None:
+            tokens = await encode_with_tools(req.messages, req.tools)
+        else:
+            tokens = await self.tokenizer.encode(req.messages)
         gen_tokens = await self.model.decode(
             req.text.model_copy(update={"stop": None}), tokens
         )

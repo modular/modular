@@ -28,7 +28,7 @@ import logging
 import sys
 from collections.abc import AsyncIterable, AsyncIterator, Iterator, Sequence
 from types import ModuleType, SimpleNamespace
-from typing import ClassVar, cast
+from typing import ClassVar, Literal, cast
 from unittest.mock import patch
 
 import numpy as np
@@ -39,6 +39,7 @@ from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
     GenAIRequest,
     GenAITextChunk,
+    GenAITool,
     RawTextChunk,
     TextGenOptions,
 )
@@ -78,6 +79,8 @@ from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.reasoning import get_parser_cls as reasoning_parser_cls
 from max.pipelines.lib.reasoning import register as register_reasoning_parser
 from max.pipelines.modeling.types import ParsedReasoningDelta, ReasoningParser
+from max.pipelines.sampling import ToolCallPolicy
+from max.serve.config import Settings
 
 
 class _StubReasoningParser(ReasoningParser):
@@ -167,6 +170,55 @@ class _FixedReplyModelWorker(ModelWorker):
     ) -> AsyncIterator[Int32Array]:
         for char in self.REPLY:
             yield np.array([ord(char)], dtype=np.int32)
+
+
+class _EchoModelWorker(ModelWorker):
+    """Generates the prompt tokens back, so the output shows the prompt."""
+
+    def __init__(self, config: PipelineConfig) -> None:
+        super().__init__(deploy_hints=["gpu"])
+
+    @worker_method()
+    async def decode(
+        self, options: TextGenOptions, tokens: Int32Array
+    ) -> AsyncIterator[Int32Array]:
+        yield tokens
+
+
+class _ToolMenuTokenizer(_CodePointTokenizer):
+    """Prefixes the prompt with a marker when the tool menu is rendered."""
+
+    @worker_method()
+    async def encode_with_tools(
+        self, messages: list[ChatMessage], tools: list[GenAITool]
+    ) -> Int32Array:
+        text = "TOOLS:" + "".join(
+            part.text
+            for message in messages
+            for part in message.content
+            if isinstance(part, GenAITextChunk)
+        )
+        return np.array([ord(char) for char in text], dtype=np.int32)
+
+
+class _SettingsSpyModelWorker(MAXModelWorker):
+    """Records the settings it was built with, without loading a model."""
+
+    def __init__(
+        self, config: PipelineConfig, settings: Settings | None = None
+    ) -> None:
+        ModelWorker.__init__(self, deploy_hints=["gpu"])
+        self.received_settings = settings
+
+
+class _PolicySpyTokenizer(MAXTokenizer):
+    """Records the tool-call policy it was built with."""
+
+    def __init__(
+        self, model_path: str, tool_call_policy: ToolCallPolicy | None = None
+    ) -> None:
+        super().__init__(model_path, tool_call_policy)
+        self.policy = tool_call_policy
 
 
 def _args(
@@ -526,6 +578,58 @@ def test_make_tokenizer_worker_accepts_a_class() -> None:
     worker = make_tokenizer_worker("some-org/some-llm", _CodePointTokenizer)
     assert isinstance(worker, _CodePointTokenizer)
     assert worker.model_path == "some-org/some-llm"
+
+
+@pytest.mark.parametrize(
+    "impl", [_SettingsSpyModelWorker, f"{__name__}:_SettingsSpyModelWorker"]
+)
+def test_explicit_max_model_worker_gets_the_settings(
+    impl: str | type[ModelWorker],
+) -> None:
+    config = PipelineConfig.from_args(_args("some-org/some-llm"))
+    settings = Settings(max_queue_size=3)
+    worker = make_model_worker(config, impl, settings)
+    assert isinstance(worker, _SettingsSpyModelWorker)
+    assert worker.received_settings is settings
+
+
+@pytest.mark.parametrize(
+    "impl", [_PolicySpyTokenizer, f"{__name__}:_PolicySpyTokenizer"]
+)
+def test_explicit_max_tokenizer_gets_the_tool_call_policy(
+    impl: str | type[TokenizerWorker],
+) -> None:
+    policy = ToolCallPolicy.FORCE_STRICT_TRUE_AND_BEST_EFFORT
+    worker = make_tokenizer_worker("some-org/some-llm", impl, policy)
+    assert isinstance(worker, _PolicySpyTokenizer)
+    assert worker.policy is policy
+
+
+@pytest.mark.parametrize(
+    ("tool_choice", "rendered"), [("auto", True), ("none", False)]
+)
+@pytest.mark.asyncio
+async def test_tool_choice_none_keeps_the_tool_menu_out_of_the_prompt(
+    tool_choice: Literal["auto", "none"], rendered: bool
+) -> None:
+    pipeline = CommonTextGenPipeline(
+        PipelineConfig.from_args(_args("some-org/some-llm")),
+        tokenizer_impl=f"{__name__}:_ToolMenuTokenizer",
+        model_worker_impl=f"{__name__}:_EchoModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", "hello")],
+        tools=[GenAITool(name="lookup")],
+        tool_choice=tool_choice,
+        text=TextGenOptions(num_tokens=64),
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+    text = "".join(
+        chunk.text for chunk in chunks if isinstance(chunk, GenAITextChunk)
+    )
+    assert text.startswith("TOOLS:") is rendered
 
 
 def test_make_tokenizer_worker_rejects_a_non_tokenizer_class() -> None:

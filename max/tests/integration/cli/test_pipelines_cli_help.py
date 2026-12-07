@@ -19,7 +19,6 @@ import pytest
 import python.runfiles
 from click.testing import CliRunner
 from max._entrypoints import pipelines
-from max.experimental.cascade.deployment.context_config import ContextConfig
 from max.experimental.cascade.serve import main as cascade_main
 from max.pipelines.lib import PipelineArgs
 
@@ -91,31 +90,40 @@ def test_serve_cascade_flag_published() -> None:
     assert "--no-cascade" in result.output
 
 
-def test_serve_cascade_context_options_published() -> None:
-    # The Cascade deployment knobs (ContextConfig surface) must be exposed on
-    # ``max serve`` so ``max serve --cascade`` can size worker pools / pick a
-    # transport without falling back to the standalone cascade CLI.
+def test_serve_cascade_remote_options_are_hidden() -> None:
+    # The remote pool endpoints are experimental and have no users. They parse,
+    # but they stay out of the user-facing help.
     runner = CliRunner()
     result = runner.invoke(pipelines.main, ["serve", "--help"])
     assert result.exit_code == 0
     for flag in (
-        "--cascade-transport",
-        "--cascade-local-cpu-workers",
-        "--cascade-local-gpu-workers",
         "--cascade-remote-cpu-workers",
         "--cascade-remote-gpu-workers",
     ):
-        assert flag in result.output
+        assert flag not in result.output
+    for removed in (
+        "--cascade-transport",
+        "--cascade-local-cpu-workers",
+        "--cascade-local-gpu-workers",
+    ):
+        assert removed not in result.output
+
+
+def test_serve_cascade_impl_flags_are_hidden() -> None:
+    # Internal builds inject their tokenizer and model workers through these
+    # imports, but they stay out of the user-facing help.
+    runner = CliRunner()
+    result = runner.invoke(pipelines.main, ["serve", "--help"])
+    assert result.exit_code == 0
+    assert "--model-worker-impl" not in result.output
 
 
 @pytest.mark.parametrize(
     "flag",
     [
-        "--cascade-transport=http",
-        "--cascade-local-cpu-workers=1",
-        "--cascade-local-gpu-workers=1",
         "--cascade-remote-cpu-workers=a:9001",
         "--cascade-remote-gpu-workers=a:9001",
+        "--model-worker-impl=pkg.mod:Worker",
     ],
 )
 def test_serve_cascade_only_flags_require_cascade(flag: str) -> None:
@@ -130,34 +138,55 @@ def test_serve_cascade_only_flags_require_cascade(flag: str) -> None:
     assert "requires --cascade" in result.output
 
 
-def test_serve_cascade_only_flags_allowed_with_cascade() -> None:
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--cascade-remote-cpu-workers=a:9001",
+        "--cascade-remote-gpu-workers=b:9001",
+        "--model-worker-impl=pkg.mod:Worker",
+    ],
+)
+def test_serve_cascade_only_flags_allowed_with_cascade(flag: str) -> None:
     # With ``--cascade`` set, the same knobs must parse cleanly (i.e. the
     # guard callbacks do not reject them). The server itself is not started:
     # without ``--model`` the callback stops at the ``No model specified``
     # check, which runs after parsing but before the cascade branch / any
     # worker or network startup.
     runner = CliRunner()
-    result = runner.invoke(
-        pipelines.main,
-        [
-            "serve",
-            "--cascade",
-            "--cascade-transport",
-            "grpc",
-            "--cascade-local-cpu-workers",
-            "1",
-            "--cascade-local-gpu-workers",
-            "0",
-            "--cascade-remote-cpu-workers",
-            "a:1",
-            "--cascade-remote-gpu-workers",
-            "b:1",
-        ],
-    )
+    result = runner.invoke(pipelines.main, ["serve", "--cascade", flag])
     # Parsing passed the guard; the failure (if any) is the missing-model
     # check, never the cascade guard.
     assert "requires --cascade" not in result.output
     assert "No model specified" in result.output
+
+
+def test_serve_cascade_refuses_headless() -> None:
+    result = CliRunner().invoke(
+        pipelines.main,
+        ["serve", "--cascade", "--headless", "--model", "echo:org/model"],
+    )
+    assert result.exit_code == 2
+    assert "--headless is not supported with --cascade" in result.output
+    assert "--no-cascade" in result.output
+
+
+def test_serve_cascade_refuses_eplb_stats(tmp_path: Path) -> None:
+    snapshot = tmp_path / "eplb.json"
+    snapshot.write_text("{}")
+    result = CliRunner().invoke(
+        pipelines.main,
+        [
+            "serve",
+            "--cascade",
+            "--eplb-stats",
+            str(snapshot),
+            "--model",
+            "echo:org/model",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "--eplb-stats is not supported with --cascade" in result.output
+    assert "--no-cascade" in result.output
 
 
 def _write_cascade_recipe(tmp_path: Path) -> Path:
@@ -174,7 +203,7 @@ def test_serve_recipe_enables_cascade(
     async def fake_serve(pipeline_args: PipelineArgs, **kwargs: object) -> None:
         served.append(pipeline_args.model_path)
 
-    monkeypatch.setattr(cascade_main, "_serve_deployed", fake_serve)
+    monkeypatch.setattr(cascade_main, "serve_deployed", fake_serve)
     result = CliRunner().invoke(
         pipelines.main,
         ["serve", "--config-file", str(_write_cascade_recipe(tmp_path))],
@@ -191,7 +220,7 @@ def test_serve_no_cascade_flag_overrides_recipe(
     async def fake_serve(**kwargs: object) -> None:
         served.append("cascade")
 
-    monkeypatch.setattr(cascade_main, "_serve_deployed", fake_serve)
+    monkeypatch.setattr(cascade_main, "serve_deployed", fake_serve)
     CliRunner().invoke(
         pipelines.main,
         [
@@ -202,43 +231,3 @@ def test_serve_no_cascade_flag_overrides_recipe(
         ],
     )
     assert served == []
-
-
-@pytest.mark.parametrize(
-    ("cli_args", "fields_set", "expected"),
-    [
-        # Left unset, the count stays unset so the server can default it from
-        # the pipeline it builds.
-        ([], set(), ContextConfig().local_cpu_workers),
-        (["--cascade-local-cpu-workers", "1"], {"local_cpu_workers"}, 1),
-    ],
-)
-def test_serve_cascade_local_cpu_workers_passthrough(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    cli_args: list[str],
-    fields_set: set[str],
-    expected: int,
-) -> None:
-    configs: list[ContextConfig] = []
-
-    async def fake_serve(
-        context_config: ContextConfig, **kwargs: object
-    ) -> None:
-        configs.append(context_config)
-
-    monkeypatch.setattr(cascade_main, "_serve_deployed", fake_serve)
-    result = CliRunner().invoke(
-        pipelines.main,
-        [
-            "serve",
-            "--cascade",
-            "--config-file",
-            str(_write_cascade_recipe(tmp_path)),
-            *cli_args,
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    (config,) = configs
-    assert config.local_cpu_workers == expected
-    assert config.model_fields_set == fields_set

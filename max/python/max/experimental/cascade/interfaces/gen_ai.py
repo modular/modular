@@ -231,6 +231,13 @@ class GenAITool(BaseModel):
 
     description: str | None = None
 
+    strict: bool | None = None
+    """Whether constrained decoding must enforce ``parameters``.
+
+    ``None`` leaves the decision to the server's tool-call policy, which the
+    standard server defaults to ``False``.
+    """
+
     parameters: dict[str, object] | None = None
     """JSON Schema for the tool's arguments.
 
@@ -359,6 +366,9 @@ class GenAIInterface(ABC):
     every chunk through the orchestrator. :meth:`generate` is the standalone
     entry point, and just wraps the handle in a pipeline scope.
     """
+
+    model_name: str = ""
+    """The model id this pipeline reports, as ``/v1/models`` lists it."""
 
     @abstractmethod
     def supported_input_modalities(self) -> set[Modality]:
