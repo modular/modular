@@ -38,7 +38,7 @@ from layout._fillers import BATCH_SIZE
 from std.sys import prefetch
 from std.sys.intrinsics import PrefetchOptions
 from std.utils import StaticTuple, Variant
-from std.utils.coord import Coord, DynamicCoord, _coerce_dynamic
+from std.utils.coord import Coord, DynamicCoord, _coerce_dynamic, coord
 
 from .swizzle import Swizzle
 
@@ -46,7 +46,6 @@ from .tensor_engine import (
     DeviceArgEngine,
     DevicePointerEngine,
     StaticTileOffset,
-    StorageIO,
     TensorOps,
     TensorEngine,
     TileIO,
@@ -623,6 +622,17 @@ Its rank is the number of slice arguments, since every `Int` argument drops
 its axis. Extents are the sliced subranges and strides are inherited from the
 surviving axes; the element offsets the slices start at live in the view's
 storage handle, not here."""
+
+comptime _static_extent_at[layout: TensorLayout, i: Int] = (
+    layout.static_shape[i]
+)
+"""Tabulator for `ParameterList.Tabulate` that reads static extent `i` of
+`layout`."""
+
+comptime _static_extents[layout: TensorLayout] = ParameterList.Tabulate[
+    layout.rank, _static_extent_at[layout, _]
+]()
+"""The static extents of `layout`, one per dimension."""
 
 comptime ImmTileTensor[
     dtype: DType,
@@ -1341,15 +1351,23 @@ struct TileTensor[
         non_temporal: Bool,
     ](self, offset: Some[Indexer]) -> SIMD[Self.dtype, width]:
         """Loads `width` elements at `offset` through the engine's raw
-        pointer, or through `StorageIO.load` for an engine whose storage has
-        none."""
-        comptime if conforms_to(Self.Engine, StorageIO):
-            return downcast[Self.Engine, StorageIO].load[
-                width=width,
-                alignment=alignment,
-                invariant=invariant,
-                non_temporal=non_temporal,
-            ](self._storage, _index(offset))
+        pointer, or as a `width`-element window through `TileIO.load` for an
+        engine that conforms to it."""
+        comptime if conforms_to(Self.Engine, TileIO):
+            comptime dims = ParameterList.Of[_index(width)]()
+            comptime Value = downcast[Self.Engine, TileIO].TileValueType[
+                Self.dtype, dims, Self.address_space
+            ]
+            comptime assert Value == SIMD[Self.dtype, width], (
+                "TileTensor: the engine has no element access in this"
+                " address space; `load[*dims](at=coord)` loads a window and"
+                " `load()` the whole tile"
+            )
+            return rebind[SIMD[Self.dtype, width]](
+                downcast[Self.Engine, TileIO].load[*dims](
+                    (self._storage, self.layout), Coord(_index(offset))
+                )
+            )
         else:
             return self.unsafe_ptr().unsafe_load[
                 width=width,
@@ -1364,14 +1382,27 @@ struct TileTensor[
         non_temporal: Bool = False,
     ](self, offset: Some[Indexer], value: SIMD[Self.dtype, _]) where Self.mut:
         """Stores `value` at `offset` through the engine's raw pointer, or
-        through `StorageIO.store` for an engine whose storage has none."""
+        as a window of its width through `TileIO.store` for an engine that
+        conforms to it."""
         # `where Self.mut` does not narrow `Self.origin`'s mutability
         # parameter to `True`, so cast to the mutable storage or pointer type
         # `store` requires.
-        comptime if conforms_to(Self.Engine, StorageIO):
-            downcast[Self.Engine, StorageIO].store[
-                alignment=alignment, non_temporal=non_temporal
-            ](self._unsafe_storage_cast[to_mut=True](), _index(offset), value)
+        comptime if conforms_to(Self.Engine, TileIO):
+            comptime width = type_of(value).length
+            comptime dims = ParameterList.Of[_index(width)]()
+            comptime Value = downcast[Self.Engine, TileIO].TileValueType[
+                Self.dtype, dims, Self.address_space
+            ]
+            comptime assert Value == SIMD[Self.dtype, width], (
+                "TileTensor: the engine has no element access in this"
+                " address space; `store[*dims](value, at=coord)` stores a"
+                " window and `store(value)` the whole tile"
+            )
+            downcast[Self.Engine, TileIO].store[*dims](
+                (self._unsafe_storage_cast[to_mut=True](), self.layout),
+                Coord(_index(offset)),
+                rebind[Value](value),
+            )
         else:
             self.unsafe_ptr().unsafe_mut_cast[True]().unsafe_store[
                 alignment=alignment, non_temporal=non_temporal
@@ -2026,38 +2057,111 @@ struct TileTensor[
         )
 
     @inline(.always)
+    def load[
+        *dims: Int
+    ](self, *, at: Coord) -> downcast[Self.Engine, TileIO].TileValueType[
+        Self.dtype, dims, Self.address_space
+    ] where conforms_to(Self.Engine, TileIO):
+        """Loads the window of extents `dims` at `at` into the engine's
+        register value type.
+
+        Only available when the engine conforms to `TileIO`, which decides
+        the windows and offsets it supports. `at` is a keyword argument, so
+        that a call to the element-granular `load(coord)` never selects this
+        overload. The engine receives `at` as written, not the linear index
+        the layout computes from it.
+
+        Parameters:
+            dims: The extents of the window, one per dimension.
+
+        Args:
+            at: The coordinates of the window's first element.
+
+        Returns:
+            The window's contents, as the engine's value type for a window
+            of extents `dims`.
+        """
+        comptime assert (
+            Self.is_compatible_with[at.Ts]
+            or at.rank == Self.flat_rank
+            or at.rank == 1
+        )
+
+        return Self.Engine.load[*dims]((self._storage, self.layout), at)
+
+    @inline(.always)
+    def store[
+        *dims: Int
+    ](
+        self,
+        value: downcast[Self.Engine, TileIO].TileValueType[
+            Self.dtype, dims, Self.address_space
+        ],
+        *,
+        at: Coord,
+    ) where Self.mut and conforms_to(Self.Engine, TileIO):
+        """Stores an engine register value over the window of extents `dims`
+        at `at`.
+
+        Only available when the engine conforms to `TileIO`, which decides
+        the windows and offsets it supports. `at` is a keyword argument, so
+        that a call to the element-granular `store(coord, value)` never
+        selects this overload. The engine receives `at` as written, not the
+        linear index the layout computes from it.
+
+        Parameters:
+            dims: The extents of the window, one per dimension.
+
+        Args:
+            value: The register value to store.
+            at: The coordinates of the window's first element.
+        """
+        comptime assert (
+            Self.is_compatible_with[at.Ts]
+            or at.rank == Self.flat_rank
+            or at.rank == 1
+        )
+
+        Self.Engine.store[*dims](
+            (self._unsafe_storage_cast[to_mut=True](), self.layout), at, value
+        )
+
+    @inline(.always)
     def load(
         self,
     ) -> downcast[Self.Engine, TileIO].TileValueType[
-        Self.dtype
+        Self.dtype, _static_extents[Self.LayoutType], Self.address_space
     ] where conforms_to(Self.Engine, TileIO):
         """Loads the whole tile into the engine's register value type.
 
-        Only available when the engine conforms to `TileIO`. The
-        coordinate-taking `load` overload is the element-granular path and is
-        unaffected.
+        Only available when the engine conforms to `TileIO`.
 
         Returns:
-            The tile's contents as `Engine.TileValueType[dtype]`.
+            The tile's contents, as the engine's value type for a window of
+            the tile's extents.
         """
-        return Self.Engine.load_tile((self._storage, self.layout))
+        return Self.Engine.load[*_static_extents[Self.LayoutType]](
+            (self._storage, self.layout), coord[0]
+        )
 
     @inline(.always)
     def store(
         self,
-        value: downcast[Self.Engine, TileIO].TileValueType[Self.dtype],
+        value: downcast[Self.Engine, TileIO].TileValueType[
+            Self.dtype, _static_extents[Self.LayoutType], Self.address_space
+        ],
     ) where Self.mut and conforms_to(Self.Engine, TileIO):
         """Stores an engine register value over the whole tile.
 
-        Only available when the engine conforms to `TileIO`. The
-        coordinate-taking `store` overload is the element-granular path and
-        is unaffected.
+        Only available when the engine conforms to `TileIO`.
 
         Args:
             value: The register value to store.
         """
-        Self.Engine.store_tile(
-            (self._unsafe_storage_cast[to_mut=True](), self.layout), value
+        Self.Engine.store[*_static_extents[Self.LayoutType]](
+            (self._unsafe_storage_cast[to_mut=True](), self.layout),
+            coord[0],
+            value,
         )
 
     @inline(.nodebug)

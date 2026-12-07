@@ -1962,135 +1962,84 @@ trait StaticTileOffset(TensorEngine):
 
 
 trait TileIO(TensorEngine):
-    """Extends `TensorEngine` with whole-tile loads and stores.
+    """Extends `TensorEngine` with loads and stores of a window of a tile.
 
-    A conforming engine names a register value type that holds a whole tile,
+    A conforming engine names the register value type that holds a window,
     `TileValueType`, and moves storage into and out of it. The layout travels
     with the storage handle, as in `TensorOps`, so an engine whose storage
-    bakes in its extents can check them against the layout. `TileTensor`
-    exposes these as the zero-coordinate `load()` and `store(value)`
-    overloads. `StorageIO` is the element-granular counterpart, for an
-    engine that also has no raw pointer to serve `t[i]`.
+    bakes in its extents can check them against the layout.
+
+    `TileTensor` routes every load and store of a conforming engine through
+    this trait, in place of the raw pointer `unsafe_ptr` returns:
+
+    - `load[*dims](at=coord)` and `store[*dims](value, at=coord)` move the
+      window of extents `dims` whose first element is at `coord`. The engine
+      receives `coord` as the caller wrote it.
+    - `load()` and `store(value)` move the whole tile, the window with the
+      tile's extents at offset zero.
+    - Element access (element indexing, coordinate loads and stores that
+      name no extents, `raw_load` and `raw_store`, and fills) moves a rank-1
+      window of `width` elements, and takes its value as
+      `SIMD[dtype, width]`. An engine that supports element access in an
+      address space names that `SIMD` type as its `TileValueType` there.
+
+    The position of a window reaches the engine as a coordinate, so an
+    engine can use one index per dimension where a caller gave them. The
+    whole tile and element access have only a linear index, as the tile's
+    layout computes it, and pass it as a coordinate of one element. The
+    engine decides which windows and offsets it supports.
     """
 
-    # TODO(HWB-749): Unify with a generic `InlineTensor`.
-    comptime TileValueType[dtype: DType]: TrivialRegisterPassable
-    """The register value holding a whole tile of `dtype` elements.
+    # TODO(HWB-749): Unify with a generic `InlineTensor`, whose rank-1 case
+    # is `SIMD`. The value type then no longer depends on the address space.
+    comptime TileValueType[
+        dtype: DType,
+        dims: ParameterList[T=Int, ...],
+        address_space: AddressSpace,
+    ]: TrivialRegisterPassable
+    """The register value holding a window of `dtype` elements.
 
     Parameters:
-        dtype: The element data type of the tile.
+        dtype: The element data type of the window.
+        dims: The extents of the window, one per dimension.
+        address_space: The address space the storage resides in.
     """
 
-    @staticmethod
-    def load_tile[
-        mut: Bool,
-        dtype: DType,
-        origin: Origin[mut=mut],
-        address_space: AddressSpace,
-        LayoutType: TensorLayout,
-        //,
-    ](
-        storage: Tuple[
-            Self.StorageType[dtype, origin, address_space], LayoutType
-        ],
-    ) -> Self.TileValueType[dtype]:
-        """Loads the whole tile into a register value.
-
-        Parameters:
-            mut: The mutability of the storage, inferred from `origin`.
-            dtype: The element data type of the storage.
-            origin: The origin tracking the lifetime of the storage.
-            address_space: The address space the storage resides in.
-            LayoutType: The layout type of the tile.
-
-        Args:
-            storage: A tuple of the storage handle and its layout.
-
-        Returns:
-            The tile's contents as a `TileValueType[dtype]`.
-        """
-        ...
-
-    @staticmethod
-    def store_tile[
-        dtype: DType,
-        origin: MutOrigin,
-        address_space: AddressSpace,
-        LayoutType: TensorLayout,
-        //,
-    ](
-        storage: Tuple[
-            Self.StorageType[dtype, origin, address_space], LayoutType
-        ],
-        value: Self.TileValueType[dtype],
-    ):
-        """Stores a register value over the whole tile.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            origin: The origin tracking the lifetime of the storage.
-            address_space: The address space the storage resides in.
-            LayoutType: The layout type of the tile.
-
-        Args:
-            storage: A tuple of the storage handle (modified in place) and its
-                layout.
-            value: The register value to store.
-        """
-        ...
-
-
-trait StorageIO(TensorEngine):
-    """Extends `TensorEngine` with element loads and stores that bypass
-    `unsafe_ptr`.
-
-    Element-granular access normally goes through the raw pointer
-    `unsafe_ptr` returns. An engine whose storage has no such pointer, such
-    as a TPU memref, conforms to this trait instead, and `TileTensor` routes
-    every offset-based load and store through it: coordinate loads and
-    stores, element indexing, `raw_load` and `raw_store`, and fills. The
-    engine decides which widths it supports. `TileIO` is the whole-tile
-    counterpart, keyed by call shape rather than by trait: `load()` with no
-    coordinate is `TileIO`, `t[i]` is `StorageIO`.
-    """
-
-    # TODO(HWB-749): Fold into `TileIO` once `InlineTensor` and
-    # `TileValueType` unify: `t[i]` is then `load_tile` with a one-element
-    # layout at offset `i`, and `SIMD` is its rank-1 case.
     @staticmethod
     def load[
         mut: Bool,
         dtype: DType,
         origin: Origin[mut=mut],
         address_space: AddressSpace,
+        LayoutType: TensorLayout,
+        offset_types: TypeList[Trait=CoordLike, ...],
         //,
-        width: SIMDLength,
-        alignment: Int,
-        invariant: Bool = False,
-        non_temporal: Bool = False,
+        *dims: Int,
     ](
-        storage: Self.StorageType[dtype, origin, address_space], offset: Int
-    ) -> SIMD[dtype, width]:
-        """Loads `width` elements starting at linear index `offset`.
+        storage: Tuple[
+            Self.StorageType[dtype, origin, address_space], LayoutType
+        ],
+        offset: Coord[*offset_types],
+    ) -> Self.TileValueType[dtype, dims, address_space]:
+        """Loads the window at `offset` into a register value.
 
         Parameters:
             mut: The mutability of the storage, inferred from `origin`.
             dtype: The element data type of the storage.
             origin: The origin tracking the lifetime of the storage.
             address_space: The address space the storage resides in.
-            width: The number of elements to load.
-            alignment: The alignment of the access, in bytes.
-            invariant: Whether the storage is unchanged for the kernel's
-                lifetime, so the load may be hoisted or cached.
-            non_temporal: Whether the data is not reused soon, so the access
-                may bypass caches.
+            LayoutType: The layout type of the tile.
+            offset_types: The coordinate element types of `offset`.
+            dims: The extents of the window to load, one per dimension.
 
         Args:
-            storage: The storage handle.
-            offset: The linear element index, as the layout computes it.
+            storage: A tuple of the storage handle and its layout.
+            offset: The position of the window's first element: the
+                coordinate a caller gave, or one element holding the linear
+                index the tile's layout computes.
 
         Returns:
-            The `width` elements at `offset`.
+            The window's contents.
         """
         ...
 
@@ -2099,30 +2048,34 @@ trait StorageIO(TensorEngine):
         dtype: DType,
         origin: MutOrigin,
         address_space: AddressSpace,
-        width: SIMDLength,
+        LayoutType: TensorLayout,
+        offset_types: TypeList[Trait=CoordLike, ...],
         //,
-        alignment: Int,
-        non_temporal: Bool = False,
+        *dims: Int,
     ](
-        storage: Self.StorageType[dtype, origin, address_space],
-        offset: Int,
-        value: SIMD[dtype, width],
+        storage: Tuple[
+            Self.StorageType[dtype, origin, address_space], LayoutType
+        ],
+        offset: Coord[*offset_types],
+        value: Self.TileValueType[dtype, dims, address_space],
     ):
-        """Stores `value` starting at linear index `offset`.
+        """Stores a register value over the window at `offset`.
 
         Parameters:
             dtype: The element data type of the storage.
             origin: The origin tracking the lifetime of the storage.
             address_space: The address space the storage resides in.
-            width: The number of elements to store, inferred from `value`.
-            alignment: The alignment of the access, in bytes.
-            non_temporal: Whether the data is not reused soon, so the access
-                may bypass caches.
+            LayoutType: The layout type of the tile.
+            offset_types: The coordinate element types of `offset`.
+            dims: The extents of the window to store, one per dimension.
 
         Args:
-            storage: The storage handle, modified in place.
-            offset: The linear element index, as the layout computes it.
-            value: The elements to store.
+            storage: A tuple of the storage handle (modified in place) and its
+                layout.
+            offset: The position of the window's first element: the
+                coordinate a caller gave, or one element holding the linear
+                index the tile's layout computes.
+            value: The register value to store.
         """
         ...
 
