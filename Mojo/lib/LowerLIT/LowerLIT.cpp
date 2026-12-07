@@ -1134,6 +1134,12 @@ public:
       walk(ptr.getAddressSpace(), indirect);
       return;
     }
+    // A stored reference lowers to a pointer, not an inline pointee.
+    if (auto ref = dyn_cast<RefType>(type)) {
+      walk(ref.getElementType(), /*indirect=*/true);
+      walk(ref.getAddressSpace(), indirect);
+      return;
+    }
     // A function-typed field also lowers to a pointer.
     if (isa<FuncTypeGeneratorType>(type)) {
       walkSubElements(type, /*indirect=*/true);

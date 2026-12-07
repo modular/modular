@@ -35,6 +35,20 @@ lit.struct.decl @Node {
 
 // -----
 
+// A stored reference also breaks the cycle, including through a generic
+// wrapper whose parameter is the pointee type.
+lit.struct.decl @Ref<ty: type> register_passable {
+  lit.struct.field address : !lit.ref<!kgen.param<ty>, imm #lit.any.origin>
+} <transparentWrapper>
+
+// CHECK-LABEL: kgen.struct.generator @RefNode
+// CHECK-SAME: pointer<none>
+lit.struct.decl @RefNode {
+  lit.struct.field next : !lit.struct<@Ref<:type !lit.struct<@RefNode>>>
+}
+
+// -----
+
 //===----------------------------------------------------------------------===//
 // A non-parametric wrapper behind an aggregate.
 //===----------------------------------------------------------------------===//
