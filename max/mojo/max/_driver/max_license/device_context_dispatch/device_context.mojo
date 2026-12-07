@@ -736,15 +736,31 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 Self.target.is_cpu()
             ](api, device_id)
 
-            var hal_device = _HALDevice[Self.target](
-                unchecked_from_core=hal_device_core
-            )
+            self = Self(unchecked_from_core=hal_device_core, driver=hal_driver^)
 
-            var hal_context = hal_device[].get_context()
-            var hal_stream = ArcPointer(hal_context[].create_stream())
-            self._impl = Self._HAL(
-                hal_driver^, hal_device^, hal_context^, hal_stream^
-            )
+    @doc_hidden
+    def __init__(
+        out self,
+        *,
+        unchecked_from_core: ArcPointer[_DeviceCore],
+        var driver: ArcPointer[Driver],
+    ) raises where not use_legacy_backend():
+        """Constructs a HAL `DeviceContext` from a device core, without
+        checking its target or API.
+
+        The runtime device behind the core must exactly match the static
+        `target`.
+
+        Args:
+            unchecked_from_core: The target-independent state of the device.
+            driver: The driver the device belongs to.
+        """
+        var hal_device = _HALDevice[Self.target](
+            unchecked_from_core=unchecked_from_core
+        )
+        var hal_context = hal_device[].get_context()
+        var hal_stream = ArcPointer(hal_context[].create_stream())
+        self._impl = Self._HAL(driver^, hal_device^, hal_context^, hal_stream^)
 
     # ===-------------------------------------------------------------------===#
     # Factory methods

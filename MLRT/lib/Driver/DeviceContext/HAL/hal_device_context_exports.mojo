@@ -53,6 +53,7 @@ from max._driver.max_license.device_context_dispatch.host_types import (
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
     _accelerator_api_and_arch,
+    _open_driver_and_device_core,
 )
 from max.gpu.host import (
     _CString,
@@ -201,21 +202,20 @@ def MojoHAL_DeviceContext_create(
     api: Pointer[mut=False, c_char, ImmUntrackedOrigin],
     device_id: Int32,
 ) abi("C") -> _CString[]:
+    comptime assert not use_legacy_backend(), "HAL backend only"
     try:
         var requested_api = String(unsafe_from_utf8_ptr=api)
+        var driver, device_core = _open_driver_and_device_core(
+            requested_api, Int(device_id)
+        )
         # The C++ side picks the api at runtime, so the boxed context's static
-        # target is not known here. A CPU request is built with the CPU target
-        # (which the constructor requires) and then rebound to the
-        # default-accelerator type that every box currently uses.
+        # target is not known here. Every box currently uses the
+        # default-accelerator type, which the core does not necessarily match.
         # TODO(MSTDL-3329): Box a `DeviceContext.Unknown` instead, which is
-        # agnostic to the static target, and drop this rebind.
-        var ctx: DeviceContext[]
-        if requested_api.lower() == "cpu":
-            ctx = rebind_var[DeviceContext[]](
-                DeviceContext.CPU(Int(device_id), api=requested_api^)
-            )
-        else:
-            ctx = DeviceContext(Int(device_id), api=requested_api^)
+        # agnostic to the static target.
+        var ctx = DeviceContext[](
+            unchecked_from_core=device_core, driver=driver^
+        )
         var boxed = alloc(Layout[DeviceContext[]].single())
         boxed.unsafe_ptr().unsafe_write(ctx^)
         out_ctx[] = boxed^.unsafe_leak()
