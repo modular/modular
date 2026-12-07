@@ -546,6 +546,13 @@
       multiturn sessions, that include `--tools`. A selected session sends
       the tools on every turn. Default: `1.0`.
 
+    - `--tools-count`: Number of tools each selected request or multiturn
+      session sends, as a constant or a distribution string (such as
+      `Cat(8:0.2,24:0.6,40:0.2)`). A session draws once and sends the first
+      k tools of `--tools` on every turn. Must be a constant, `Cat`, `DU`,
+      or `U` distribution within 1 and the number of tools. Requires
+      `--tools`. Default: unset, which sends every tool.
+
     ### Multimodal input
 
     These options mix generated images into the prompts of any

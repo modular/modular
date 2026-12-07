@@ -1204,6 +1204,7 @@ def _sample_for_seed(
             fraction=args.tools_fraction,
             tokenizer=tokenizer,
             seed=seed,
+            count=args.tools_count,
         )
 
     if args.image_fraction > 0:
