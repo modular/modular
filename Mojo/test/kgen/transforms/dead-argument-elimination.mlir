@@ -172,3 +172,40 @@ kgen.func export @calls_dead_end_pure_chain(%arg: index) -> index {
   %0 = kgen.call @dead_end_pure_chain(%arg) : (index) -> index
   hlcf.return %0: index
 }
+
+// -----
+
+// COM: %arg reaches both operands of the call to @two_args, through %1 and %2.
+// COM: Only the second argument of @two_args is used, so the pass keeps %arg.
+// COM: The call to @drops_arg leaves a use of %0 to check when `surveyUse`
+// COM: reaches the call to @two_args through %2. With no use left,
+// COM: `surveyUse` returns at a call before it checks its visited operations.
+// CHECK-LABEL: kgen.func @two_args(%arg0: index) -> index
+kgen.func @two_args(%dead: index, %live: index) -> index {
+  hlcf.return %live : index
+}
+
+// CHECK-LABEL: kgen.func @drops_arg()
+kgen.func @drops_arg(%dead: index) {
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.func @reaches_two_operands(%arg0: index)
+kgen.func @reaches_two_operands(%arg: index) {
+  %c1 = index.constant 1
+  // CHECK: [[V0:%.*]] = index.add %arg0
+  %0 = index.add %arg, %c1
+  %1 = index.add %0, %c1
+  // CHECK: [[V2:%.*]] = index.mul [[V0]]
+  %2 = index.mul %0, %c1
+  // CHECK: kgen.call @two_args([[V2]]) : (index) -> index
+  %3 = kgen.call @two_args(%1, %2) : (index, index) -> index
+  // CHECK: kgen.call @drops_arg() : () -> ()
+  kgen.call @drops_arg(%0) : (index) -> ()
+  hlcf.return
+}
+
+kgen.func export @calls_reaches_two_operands(%arg: index) {
+  kgen.call @reaches_two_operands(%arg) : (index) -> ()
+  hlcf.return
+}
