@@ -46,6 +46,5 @@ mimo_v2_dflash_draft_arch = SupportedArchitecture(
     task=PipelineTask.TEXT_GENERATION,
     config=DFlashMiMoV2ModuleV3DraftArchConfig,
     checkpoint_draft_width=mimo_dflash_draft_width,
-    # MiMo-V2's own graph doesn't support device graph capture either.
     supports_device_graph_capture=False,
 )
