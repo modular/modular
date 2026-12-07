@@ -401,9 +401,13 @@ def _find_safe_grapheme_start(span: ImmSpan[Byte, _], end: Int) -> Int:
         CR × LF case (GB3).
       - The codepoint immediately before `p` has GBP ∈ {Control, CR, LF}
         (GB4), again excluding CR × LF.
+      - The codepoint at `p` is printable ASCII (U+0020..U+007E) and the
+        codepoint before it is not a Prepend. Printable ASCII has GBP
+        `Other`, so only GB9b can join it to the codepoint before it.
 
-    In pathological inputs (e.g., a long run with no Control/CR/LF), this
-    falls back to `0`.
+    The ASCII rule keeps the backward walk short for most text, so reverse
+    iteration stays linear. For a long run with no Control/CR/LF and no
+    printable ASCII (e.g., CJK text without spaces), this falls back to `0`.
 
     Args:
         span: The byte span, valid UTF-8.
@@ -415,6 +419,7 @@ def _find_safe_grapheme_start(span: ImmSpan[Byte, _], end: Int) -> Int:
     """
     var safe = end
     var cur_gbp = gbp_other
+    var cur_ascii = False
     var has_cur = False
     while safe > 0:
         var cp: UInt32
@@ -439,8 +444,12 @@ def _find_safe_grapheme_start(span: ImmSpan[Byte, _], end: Int) -> Int:
                 or cur_gbp == gbp_lf
             ):
                 return safe
-
+            # Printable ASCII can only be joined to what precedes it by GB9b
+            # (Prepend), so anything else is a boundary.
+            if cur_ascii and prev_gbp != gbp_other:
+                return safe
         cur_gbp = prev_gbp
+        cur_ascii = n == 1 and _is_safe_ascii_for_grapheme(span[candidate])
         has_cur = True
         safe = candidate
 
