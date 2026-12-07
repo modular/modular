@@ -583,6 +583,39 @@ struct InlineLevel(ImplicitlyCopyable, TrivialRegisterPassable):
     comptime never = Self(value=4)
 
 
+struct CallingConvention(ImplicitlyCopyable, TrivialRegisterPassable):
+    """The calling conventions the `abi()` function effect accepts."""
+
+    var _value: Int
+
+    @always_inline("builtin")
+    def __init__(out self, *, value: Int):
+        self._value = value
+
+    @implicit
+    @always_inline("builtin")
+    def __init__(out self, _literal: StringLiteral["C".value]):
+        self = Self.c
+
+    @implicit
+    @always_inline("builtin")
+    def __init__(out self, _literal: StringLiteral["Mojo".value]):
+        self = Self.mojo
+
+    @implicit
+    @always_inline("builtin")
+    def __init__(out self, _literal: StringLiteral["c".value]):
+        self = Self.c
+
+    @implicit
+    @always_inline("builtin")
+    def __init__(out self, _literal: StringLiteral["mojo".value]):
+        self = Self.mojo
+
+    comptime mojo = Self(value=0)
+    comptime c = Self(value=1)
+
+
 @always_inline("builtin")
 def _get_kgen_string[
     string: StaticString, *extra: StaticString

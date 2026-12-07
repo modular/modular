@@ -321,6 +321,9 @@ public:
   /// Distinguishes `abi("Mojo")` (no-op on the type, but explicit) from the
   /// absence of any abi annotation.
   bool hasExplicitABI = false;
+  /// The `abi(...)` operand. `TypeCheckedFnSignature` folds it to a
+  /// `CallingConvention`.
+  ExprNode *abiExpr = nullptr;
   ExprNode *thrownTypeExpr = nullptr;
   /// The unchecked access promise for origins nested in argument values.
   NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
@@ -435,6 +438,10 @@ public:
   /// so the caller's downstream use of the name (mangling, the symbol and
   /// source-name attributes) always sees the canonical form.
   void verifyFunctionNameBinding(DefASTDecl &decl, StringAttr &name);
+
+  /// Folds `argList.abiExpr` to a `CallingConvention` and records it in
+  /// `argList.effects`.
+  void resolveABIExpr(IREmitter &typeEmitter);
 
   /// In a method with a self argument, check to make sure it has the correct
   /// type and invariants. "isSelfResult" is true for initializers that return

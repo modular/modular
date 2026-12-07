@@ -5035,6 +5035,7 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   argList.resultArg = resultArg;
   argList.effects = effects;
   argList.thrownTypeExpr = const_cast<ExprNode *>(thrownTypeExpr);
+  argList.abiExpr = const_cast<ExprNode *>(abiExpr);
   argList.isParsingClosure = true;
 
   TypeCheckedFnSignature tcSignature(paramList, argList, /*originExpr=*/nullptr,
@@ -5092,6 +5093,7 @@ AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   argList.isParsingClosure = !isThin;
   argList.closureConvention = closureConvention;
   argList.thrownTypeExpr = const_cast<ExprNode *>(thrownTypeExpr);
+  argList.abiExpr = const_cast<ExprNode *>(abiExpr);
 
   TypeCheckedFnSignature tcSignature(paramList, argList, originExpr,
                                      /*fnDecl=*/nullptr, StringAttr());

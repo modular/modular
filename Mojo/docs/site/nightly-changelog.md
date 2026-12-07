@@ -10,6 +10,14 @@ This version is still a work in progress.
 
 ## Language enhancements
 
+- The `abi()` function effect now takes a `CallingConvention`, so you can
+  write `abi(.c)` or `abi(.mojo)`. The operand can be any compile-time
+  expression that folds to a concrete value, such as a `comptime` alias. It
+  can't depend on a parameter, because the calling convention is part of the
+  function type. `CallingConvention` converts implicitly from the string
+  literals `"C"`, `"c"`, `"Mojo"` and `"mojo"`, so `abi("C")` and
+  `abi("Mojo")` still work.
+
 - `if`, `comptime if`, and `guard` now support semicolon-separated
   condition clauses that mix Boolean conditions and `case` patterns. Clauses
   evaluate left to right, and successful pattern bindings are available to

@@ -56,6 +56,27 @@ def test_named_effect_no_space_already_correct():
     assert_mojo_format(source, expected)
 
 
+def test_named_effect_enum_operand():
+    """Formats `abi()` with a `CallingConvention` operand."""
+    source = (
+        "def foo() abi (.c) -> Int: pass\n"
+        "def bar() abi(CallingConvention.mojo): pass\n"
+        "comptime F = def(Int) thin abi( .c ) -> Int\n"
+    )
+    expected = (
+        "def foo() abi(.c) -> Int:\n"
+        "    pass\n"
+        "\n"
+        "\n"
+        "def bar() abi(CallingConvention.mojo):\n"
+        "    pass\n"
+        "\n"
+        "\n"
+        "comptime F = def(Int) thin abi(.c) -> Int\n"
+    )
+    assert_mojo_format(source, expected)
+
+
 def test_accesses_clause():
     """Formats the experimental accesses clause."""
     source = (
