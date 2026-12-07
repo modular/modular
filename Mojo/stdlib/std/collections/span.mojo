@@ -1451,16 +1451,7 @@ struct Span[
         print(uninit.unsafe_assume_init()) # [1, 2, 3]
         ```
         """
-        # Not `_unsafe_bitcast_span`: `U` is unconstrained, and instantiating
-        # a call against the `MaybeUninit[U]` element type makes the compiler
-        # evaluate `is_trivially_movable[U]`, whose `downcast[U, Movable]` is
-        # not guarded by the `conforms_to` beside it and so hard-errors for a
-        # non-`Movable` `U`. TODO(MOCO-4525): drop the workaround once
-        # `is_trivially_movable` no longer uses `downcast`.
-        return {
-            unsafe_ptr = self._data.unsafe_bitcast[U](),
-            length = len(self),
-        }
+        return self._unsafe_bitcast_span[U]()
 
     @inline(.always)
     @__allow_legacy_custom_self_type
