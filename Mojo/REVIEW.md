@@ -58,12 +58,11 @@ Tasks to complete before asking for a human review.
 
 ### Verify your changes
 
-- Adversarial code review by a fresh agent is **required** to ensure code
-  correctness.
+- Adversarial code review by a fresh agent is required for agentic changes.
   - Run the `code-review` skill without reusing context from the agent that
     implemented it. Review the code review recommendations, and either
     implement or reason why each recommendation is incorrect or inappropriate.
     Escalate significant disagreements into the PR prose for further decision
     making.
-- Run a style check agent to ensure your change adheres to the style guide for
-  the teams and code bases involved.
+  - Ensure that the code review agent checks the changes against the style guide
+    for the teams and code bases involved.
