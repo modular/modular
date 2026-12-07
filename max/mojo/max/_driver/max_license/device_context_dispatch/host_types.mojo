@@ -715,7 +715,7 @@ struct DeviceEvent(ImplicitlyCopyable):
             EVENT_FLAG_CPU_VISIBLE
         ]()
         self._impl = Self._HAL(
-            ctx.into_unknown_target(), ArcPointer(Optional(hal_event^))
+            ctx.copy().into_unknown_target(), ArcPointer(Optional(hal_event^))
         )
 
     def __init__(out self, *, var _impl: Self._Impl):

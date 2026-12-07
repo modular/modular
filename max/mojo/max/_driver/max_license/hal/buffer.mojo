@@ -136,7 +136,7 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
             This buffer, with an unknown target.
         """
         return Self.Unknown(
-            _core=self._core^, _context=self._context.into_unknown_target()
+            _core=self._core^, _context=self._context^.into_unknown_target()
         )
 
     def extensions(

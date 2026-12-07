@@ -124,7 +124,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
                 unsafe_from_address=Int(addr)
             )
         self._impl = Self._HAL(
-            ctx.into_unknown_target(),
+            ctx.copy().into_unknown_target(),
             ArcPointer(
                 _HostBufferInner(buffer^.into_unknown_target(), host_ptr, None)
             ),

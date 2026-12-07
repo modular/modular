@@ -50,7 +50,7 @@ struct CollectiveGate:
     def __init__(out self, ctx: DeviceContext, num_enqueues: Int):
         # Any participating context resolves the same gate: it belongs to the
         # backend's driver, which every device in the collective shares.
-        self._ctx = ctx.into_unknown_target()
+        self._ctx = ctx.copy().into_unknown_target()
         self._remaining = Atomic[Int](num_enqueues)
         self.grant = _Chain()
 
@@ -108,7 +108,7 @@ struct CollectiveEnqueueScope:
     var _ctx: DeviceContext.Unknown
 
     def __init__(out self, ctx: DeviceContext):
-        self._ctx = ctx.into_unknown_target()
+        self._ctx = ctx.copy().into_unknown_target()
 
     def __enter__(self):
         external_call["AsyncRT_KernelLoadGate_beginEnqueue", NoneType](
@@ -134,7 +134,7 @@ struct KernelLoadScope:
     var _ctx: DeviceContext.Unknown
 
     def __init__(out self, ctx: DeviceContext):
-        self._ctx = ctx.into_unknown_target()
+        self._ctx = ctx.copy().into_unknown_target()
 
     def __enter__(self):
         external_call["AsyncRT_KernelLoadGate_beginLoad", NoneType](

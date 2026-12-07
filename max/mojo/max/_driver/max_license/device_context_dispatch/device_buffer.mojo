@@ -186,7 +186,7 @@ struct DeviceBuffer[dtype: DType](
             addr = ctx._impl._context[].memory_get_address(buffer)
         self._impl = Self._HAL(
             Self._DevicePtr(unsafe_from_address=Int(addr)),
-            ctx.into_unknown_target(),
+            ctx.copy().into_unknown_target(),
             ArcPointer(
                 _HALBufferInner(buffer^.into_unknown_target(), addr, None)
             ),
@@ -246,7 +246,7 @@ struct DeviceBuffer[dtype: DType](
                     pass
             self._impl = Self._HAL(
                 Self._DevicePtr(unsafe_from_address=Int(addr)),
-                ctx.into_unknown_target(),
+                ctx.copy().into_unknown_target(),
                 ArcPointer(
                     _HALBufferInner(buffer^.into_unknown_target(), addr, None)
                 ),

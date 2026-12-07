@@ -298,7 +298,7 @@ struct _PeerState(Movable):
 
     def retain(mut self, device_id: Int, context: Context[_]):
         if not self.contexts[device_id]:
-            self.contexts[device_id] = context.into_unknown_target()
+            self.contexts[device_id] = context.copy().into_unknown_target()
 
     def record_enabled(
         mut self,
@@ -816,17 +816,18 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
 
     @inline(.always)
-    def into_unknown_target(self) -> DeviceContext.Unknown:
-        """Erases this DeviceContext's static target.
+    def into_unknown_target(deinit self) -> DeviceContext.Unknown:
+        """Consumes this DeviceContext and erases its static target.
 
         For code that only uses the context's handle, so it neither needs nor
-        should assume a target.
+        should assume a target. Copy the context first to keep using the
+        original.
 
         Returns:
             This device context with an unknown target.
         """
         return DeviceContext.Unknown(
-            _impl=rebind_var[DeviceContext.Unknown._Impl](self._impl.copy())
+            _impl=rebind_var[DeviceContext.Unknown._Impl](self._impl^)
         )
 
     # ===-------------------------------------------------------------------===#
@@ -1361,7 +1362,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         # backing HAL event and let the first `record_event` fill it in.
         return DeviceEvent(
             _impl=DeviceEvent._HAL(
-                self.into_unknown_target(),
+                self.copy().into_unknown_target(),
                 ArcPointer(Optional[Event[EVENT_FLAG_CPU_VISIBLE]](None)),
             )
         )
@@ -3604,7 +3605,7 @@ struct _DeviceContextScope[target: CompilationTarget]:
         comptime if use_legacy_backend():
             self._impl = Self._Legacy(ctx._impl)
         else:
-            self._impl = Self._HAL(ctx.into_unknown_target(), 0, False)
+            self._impl = Self._HAL(ctx.copy().into_unknown_target(), 0, False)
 
     def __enter__(mut self) raises -> DeviceContext[Self.target]:
         """Makes the driver context current.

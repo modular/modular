@@ -268,7 +268,7 @@ struct DeviceFunction[
             info.asm, info.function_name
         )
         self._impl = Self._HAL(
-            ctx.into_unknown_target(),
+            ctx.copy().into_unknown_target(),
             ArcPointer(
                 _DeviceFunctionInner[Self.target](
                     func_handle, ctx._impl._context
@@ -857,7 +857,7 @@ struct DeviceExternalFunction[
             asm, function_name
         )
         self._impl = Self._HAL(
-            ctx.into_unknown_target(),
+            ctx.copy().into_unknown_target(),
             ArcPointer(_ExternalFunctionInner(func_handle)),
         )
 

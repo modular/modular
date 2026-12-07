@@ -238,23 +238,21 @@ struct Context[target: CompilationTarget](
         """
         return self
 
-    def into_unknown_target(self) -> Self.Unknown:
-        """Returns this context with its static target erased.
+    def into_unknown_target(deinit self) -> Self.Unknown:
+        """Consumes this context and returns it with its static target erased.
 
         The erased context shares this context's state, and has an empty
-        extension set.
+        extension set. Copy the context first to keep using the original.
 
         Returns:
             This context, with an unknown target.
         """
-        ref raw = self._core[]._raw[]
         try:
-            return Self.Unknown(
-                self._core,
-                ArcPointer(
-                    Self.Unknown.HALExtensions(raw._raw._lib, raw._raw.so_path)
-                ),
+            ref raw = self._core[]._raw[]
+            var extensions = ArcPointer(
+                Self.Unknown.HALExtensions(raw._raw._lib, raw._raw.so_path)
             )
+            return Self.Unknown(self._core^, extensions^)
         except e:
             abort(t"Context.into_unknown_target: {e}")
 
