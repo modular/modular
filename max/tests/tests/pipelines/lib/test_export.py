@@ -1384,6 +1384,79 @@ def test_a_cli_export_records_its_inputs(
     assert json.loads(json.dumps(inputs)) == inputs
 
 
+def _exported(
+    output: Path, monkeypatch: pytest.MonkeyPatch, flags: Sequence[str]
+) -> Path:
+    run = _run_cli_export(output, monkeypatch, flags)
+    (export,) = run.exports
+    return serialize(ModelArtifact(), output, export_inputs=export["inputs"])
+
+
+@pytest.mark.parametrize(
+    "unrecorded", [[], ["--served-model-name", "chat", "--verbose"]]
+)
+def test_a_cli_export_with_the_recorded_settings_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unrecorded: list[str]
+) -> None:
+    flags = ["--max-batch-size", "16"]
+    dest = _exported(tmp_path / "lfm3", monkeypatch, flags)
+    run = _run_cli_export(tmp_path / "lfm3", monkeypatch, [*flags, *unrecorded])
+    assert run.result.exit_code == 0, run.result.output
+    assert f"{dest} is already exported with these settings" in (
+        run.result.output
+    )
+    assert not run.pipeline_args
+    assert not run.exports
+
+
+def test_a_cli_export_with_other_settings_needs_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = _exported(tmp_path / "lfm3", monkeypatch, ["--max-batch-size", "16"])
+    run = _run_cli_export(
+        tmp_path / "lfm3", monkeypatch, ["--max-batch-size", "15"]
+    )
+    assert run.result.exit_code == 1
+    assert "runtime.max_batch_size: 16 -> 15" in run.result.output
+    assert f"add --overwrite to replace {dest}" in run.result.output
+    assert not run.exports
+
+    run = _run_cli_export(
+        tmp_path / "lfm3",
+        monkeypatch,
+        ["--max-batch-size", "15", "--overwrite"],
+    )
+    assert run.result.exit_code == 0, run.result.output
+    (export,) = run.exports
+    assert export["overwrite"] is True
+
+
+@pytest.mark.parametrize(
+    "key, value, change",
+    [
+        ("max_version", "older-build", "MAX version: older-build -> "),
+        ("export_inputs", None, "it has no record of its settings"),
+    ],
+)
+def test_a_cli_export_refuses_an_artifact_it_cannot_match(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    value: str | None,
+    change: str,
+) -> None:
+    flags = ["--max-batch-size", "16"]
+    dest = _exported(tmp_path / "lfm3", monkeypatch, flags)
+    metadata_file = dest / "metadata.json"
+    metadata = json.loads(metadata_file.read_text())
+    metadata[key] = value
+    metadata_file.write_text(json.dumps(metadata))
+    run = _run_cli_export(tmp_path / "lfm3", monkeypatch, flags)
+    assert run.result.exit_code == 1
+    assert change in run.result.output
+    assert "add --overwrite" in run.result.output
+
+
 def test_the_export_record_ignores_only_pipeline_flags() -> None:
     from max._entrypoints.pipelines import _EXPORT_IGNORED_ARGS
 

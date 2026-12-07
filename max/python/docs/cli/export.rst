@@ -14,10 +14,26 @@ For example, export the pipeline for a Qwen3.8 model:
       --output qwen38
 
 The command adds ``.m`` to the ``--output`` path when it's missing, so this
-example writes ``qwen38.m``. The path must not exist yet. The directory holds
-a subdirectory of compiled graphs for each pipeline role, such as ``decoder``
-and ``sampler``, along with files such as ``artifact.json`` and
-``metadata.json`` and the tokenizer. The model weights stay in the checkpoint.
+example writes ``qwen38.m``. The directory holds a subdirectory of compiled
+graphs for each pipeline role, such as ``decoder`` and ``sampler``, along with
+files such as ``artifact.json`` and ``metadata.json`` and the tokenizer. The
+model weights stay in the checkpoint.
+
+Export again
+------------
+
+``metadata.json`` records the settings the artifact was exported with. When
+you run ``max export`` again with the same ``--output``, the command compares
+them with the new ones:
+
+- If the settings and the MAX version match, the command skips the build and
+  keeps the artifact.
+- If anything differs, the command stops and lists each changed setting. If
+  the change is intentional, run the command again with ``--overwrite`` to
+  rebuild the artifact and replace it.
+
+``--overwrite`` only replaces a pipeline artifact. Any other directory at the
+path stops the command.
 
 Compile for other hardware
 --------------------------

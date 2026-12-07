@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import huggingface_hub
+from max import _core
 from max._kv_cache_ops import (
     ATTN_DISPATCH_UNSET,
     AttnDispatchDesc,
@@ -120,10 +122,9 @@ from .overlap_helpers import (
 )
 from .pipeline_modules import PipelineModules
 from .sampling_defaults import SamplingDefaults
-from .serialization import serialize
+from .serialization import artifact_path, read_metadata, serialize
 from .tokenizer import Tokenizer
 from .value_types import (
-    ARTIFACT_SUFFIX,
     ArtifactError,
     HuggingFaceRef,
     JsonValue,
@@ -1355,6 +1356,55 @@ def _check_batch_context_window(
         )
 
 
+def export_input_changes(
+    path: str | os.PathLike[str], inputs: Mapping[str, JsonValue]
+) -> list[str]:
+    """Lists how the artifact at ``path`` differs from an export of ``inputs``.
+
+    Another MAX version, or no recorded settings, also counts as a difference.
+
+    Args:
+        path: An existing artifact directory.
+        inputs: The settings of the new export, as its artifact records them.
+
+    Returns:
+        The differences, empty when the export would build the same artifact.
+
+    Raises:
+        ArtifactError: If ``path`` is not an artifact.
+    """
+    metadata = read_metadata(path)
+    changes = []
+    if metadata.max_version != _core.__version__:
+        changes.append(
+            f"MAX version: {metadata.max_version} -> {_core.__version__}"
+        )
+    if metadata.export_inputs is None:
+        changes.append("it has no record of its settings")
+        return changes
+    recorded = _flatten(dict(metadata.export_inputs))
+    current = _flatten(json.loads(json.dumps(inputs)))
+    for key in sorted(recorded.keys() | current.keys()):
+        old, new = recorded.get(key), current.get(key)
+        if old != new:
+            name = key.removeprefix("pipeline.")
+            changes.append(f"{name}: {_show(old)} -> {_show(new)}")
+    return changes
+
+
+def _flatten(value: JsonValue, prefix: str = "") -> dict[str, JsonValue]:
+    if not isinstance(value, dict) or not value:
+        return {prefix: value} if prefix else {}
+    flat: dict[str, JsonValue] = {}
+    for key, child in value.items():
+        flat.update(_flatten(child, f"{prefix}.{key}" if prefix else key))
+    return flat
+
+
+def _show(value: JsonValue) -> str:
+    return "unset" if value is None else json.dumps(value)
+
+
 def export_pipeline(
     pipeline_config: PipelineConfig,
     path: str | os.PathLike[str],
@@ -1363,6 +1413,7 @@ def export_pipeline(
     prefill_token_budget: int | None = None,
     prefill_capture_tokens: int = 0,
     inputs: Mapping[str, JsonValue] | None = None,
+    overwrite: bool = False,
 ) -> Path:
     """Builds the pipeline for a config and writes it as a ``.m`` artifact.
 
@@ -1393,20 +1444,22 @@ def export_pipeline(
             prefill step.
         inputs: The settings the export runs with, recorded as given in
             the artifact's metadata.
+        overwrite: Whether to replace an artifact at ``path``.
 
     Returns:
         The path of the written artifact.
 
     Raises:
         ArtifactError: If the pipeline cannot be exported, the destination
-            exists, or the configuration asks for a per-row verify.
+            exists and ``overwrite`` is unset or it is not an artifact, or the
+            configuration asks for a per-row verify.
     """
-    dest = Path(path)
-    if dest.suffix != ARTIFACT_SUFFIX:
-        dest = dest.with_name(dest.name + ARTIFACT_SUFFIX)
+    dest = artifact_path(path)
     # Fail before the build, which can take minutes; serialize checks again.
     if dest.exists():
-        raise ArtifactError(f"artifact destination {dest} already exists")
+        if not overwrite:
+            raise ArtifactError(f"artifact destination {dest} already exists")
+        read_metadata(dest)
     # The artifact boot stages no draft scores, so it refuses a per-row export.
     spec = pipeline_config.speculative
     if spec is not None and spec.per_row_verify:
@@ -1540,7 +1593,9 @@ def export_pipeline(
         if named_graphs
         else None,
     )
-    written = serialize(artifact, dest, export_inputs=inputs)
+    written = serialize(
+        artifact, dest, export_inputs=inputs, overwrite=overwrite
+    )
     assert artifact.model is not None
     logger.info(
         "Exported graphs %s to %s", sorted(artifact.model.roles), written

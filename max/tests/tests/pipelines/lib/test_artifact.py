@@ -417,6 +417,27 @@ def test_existing_destination_rejected(tmp_path: Path) -> None:
         serialize(_artifact(), tmp_path / "a")
 
 
+def test_overwrite_replaces_an_artifact(tmp_path: Path) -> None:
+    def scratch(text: str) -> FakeArtifact:
+        return _artifact(
+            scratch=FakeComponent({"f": ArtifactFile("x.txt", text)})
+        )
+
+    dest = serialize(scratch("old"), tmp_path / "a")
+    serialize(scratch("new"), tmp_path / "a", overwrite=True)
+    assert (dest / "x.txt").read_text() == "new"
+    assert [p.name for p in tmp_path.iterdir()] == ["a.m"]
+
+
+def test_overwrite_replaces_only_an_artifact(tmp_path: Path) -> None:
+    dest = tmp_path / "a.m"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("mine")
+    with pytest.raises(ArtifactError, match="not a model artifact"):
+        serialize(_artifact(), dest, overwrite=True)
+    assert (dest / "keep.txt").read_text() == "mine"
+
+
 def test_failed_export_leaves_nothing(tmp_path: Path) -> None:
     ok = FakeComponent({"f": ArtifactFile("x.txt", "x")})
     bad = FakeComponent({"f": ArtifactFile("x.txt", Path("/nonexistent"))})

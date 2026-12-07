@@ -1042,8 +1042,16 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
     required=True,
     help=(
         "Where to write the pipeline artifact directory. ``.m`` is appended"
-        " if missing. The path must not exist."
+        " if missing. If an artifact exported with the same settings is"
+        " there, the export is skipped. One exported with other settings"
+        " needs --overwrite."
     ),
+)
+@click.option(
+    "--overwrite",
+    is_flag=True,
+    default=False,
+    help="Replace the artifact at --output, whatever settings it has.",
 )
 @click.option(
     "--format-spec",
@@ -1076,6 +1084,7 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
 )
 def cli_export(
     output: Path,
+    overwrite: bool,
     format_spec: Path | None,
     prefill_token_budget: int | None,
     prefill_graph_max_tokens: int,
@@ -1100,7 +1109,8 @@ def cli_export(
     runs.
     """
     from max._artifact import ArtifactError
-    from max._artifact.export import export_pipeline
+    from max._artifact.export import export_input_changes, export_pipeline
+    from max._artifact.serialization import artifact_path
     from max._artifact.value_types import JsonValue, sha256_file
     from max.pipelines import PipelineArgs, PipelineConfig
 
@@ -1158,6 +1168,25 @@ def cli_export(
         "prefill_token_budget": prefill_token_budget,
         "prefill_graph_max_tokens": prefill_graph_max_tokens,
     }
+    dest = artifact_path(output)
+    # Before the config resolves, so a skip is quick.
+    if dest.exists() and not overwrite:
+        try:
+            changes = export_input_changes(dest, inputs)
+        except ArtifactError as e:
+            raise click.ClickException(str(e)) from e
+        if not changes:
+            click.echo(
+                f"{dest} is already exported with these settings. Pass"
+                " --overwrite to export it again."
+            )
+            return
+        listed = "".join(f"\n  {change}" for change in changes)
+        raise click.ClickException(
+            f"{dest} already exists and doesn't match these settings:{listed}"
+            "\nIf this command is intentional, add --overwrite to replace"
+            f" {dest}."
+        )
     pipeline_config = PipelineConfig.from_args(pipeline_args)
     try:
         dest = export_pipeline(
@@ -1167,6 +1196,7 @@ def cli_export(
             prefill_token_budget=prefill_token_budget,
             prefill_capture_tokens=prefill_graph_max_tokens,
             inputs=inputs,
+            overwrite=overwrite,
         )
     except ArtifactError as e:
         raise click.ClickException(str(e)) from e
