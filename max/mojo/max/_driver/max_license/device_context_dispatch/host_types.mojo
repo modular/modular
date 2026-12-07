@@ -460,7 +460,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             return
 
         f._call_with_pack_checked_hal(
-            self._impl._stream,
+            self._impl._stream[],
             *args,
             grid_dim=grid_dim,
             block_dim=block_dim,
@@ -511,7 +511,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             target=Self.target,
         ](self._impl._ctx)
         gpu_f._do_call_with_pack_checked(
-            self._impl._stream,
+            self._impl._stream[],
             execution_config,
             *args,
             location=location.or_else(call_location()),
@@ -551,7 +551,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             " HAL DeviceStream"
         )
         f._do_call_with_pack_checked(
-            self._impl._stream,
+            self._impl._stream[],
             execution_config,
             *args,
             location=location.or_else(call_location()),
@@ -597,7 +597,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
         _hal_enqueue_external["DeviceStream.enqueue_function"](
-            self._impl._stream,
+            self._impl._stream[],
             f,
             *args,
             grid_dim=grid_dim,
@@ -642,7 +642,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
         _hal_enqueue_external["DeviceStream.enqueue_function"](
-            self._impl._stream,
+            self._impl._stream[],
             execution_config,
             f,
             *args,

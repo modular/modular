@@ -349,7 +349,7 @@ struct DeviceFunction[
             )
         else:
             self._call_with_pack_checked_hal(
-                ctx._hal_stream(),
+                ctx._hal_stream()[],
                 *args,
                 host_args=host_args,
                 grid_dim=grid_dim,
@@ -413,7 +413,7 @@ struct DeviceFunction[
             )
         else:
             self._call_with_pack_checked_hal(
-                stream._hal_stream(),
+                stream._hal_stream()[],
                 *args,
                 host_args=host_args,
                 grid_dim=grid_dim,
@@ -433,7 +433,7 @@ struct DeviceFunction[
         *Ts: DevicePassable,
     ](
         imm self,
-        stream: ArcPointer[Stream[Self.target]],
+        mut stream: Stream[Self.target],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
@@ -572,7 +572,7 @@ struct DeviceFunction[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
     ](
         self,
-        stream: ArcPointer[Stream[Self.target]],
+        mut stream: Stream[Self.target],
         closure: FuncType,
         *,
         grid_dim: Dim,
@@ -615,7 +615,7 @@ struct DeviceFunction[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
     ](
         self,
-        stream: ArcPointer[Stream[Self.target]],
+        mut stream: Stream[Self.target],
         execution_config: ExecutionConfigType,
         closure: FuncType,
         location: Optional[SourceLocation],
@@ -644,7 +644,7 @@ struct DeviceFunction[
         *Ts: DevicePassable,
     ](
         self,
-        stream: ArcPointer[Stream[Self.target]],
+        mut stream: Stream[Self.target],
         execution_config: ExecutionConfigType,
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
@@ -668,7 +668,7 @@ struct DeviceFunction[
             var config = Self._MaxPlugin._normalize_config(
                 execution_config, Span(attributes)
             )
-            stream[]._pack_and_launch_chained[
+            stream._pack_and_launch_chained[
                 Self.Wrapper, Self.declared_arg_types
             ](
                 self._impl._inner[]._func_handle,
@@ -959,7 +959,7 @@ struct DeviceExternalFunction[
         *Ts: AnyType,
     ](
         self,
-        stream: ArcPointer[Stream[Self.target]],
+        mut stream: Stream[Self.target],
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
@@ -987,7 +987,7 @@ struct DeviceExternalFunction[
         # Kernels that use `with PDL()` emit `griddepcontrol` instructions
         # and require the launch to be configured with the matching attribute;
         # dropping it faults the launch.
-        stream[].execute_raw_grid_block(
+        stream.execute_raw_grid_block(
             self._impl._inner[]._func_handle,
             grid=(
                 UInt32(grid_dim.x()),
@@ -1015,7 +1015,7 @@ struct DeviceExternalFunction[
         *Ts: AnyType,
     ](
         self,
-        stream: ArcPointer[Stream[Self.target]],
+        mut stream: Stream[Self.target],
         execution_config: ExecutionConfigType,
         *args: *Ts,
         location: Optional[SourceLocation] = None,
@@ -1031,7 +1031,7 @@ struct DeviceExternalFunction[
             execution_config
         )
 
-        stream[].execute_grid_block(
+        stream.execute_grid_block(
             self._impl._inner[]._func_handle,
             gpu_config,
             args=UntypedKernelArgsSpan(

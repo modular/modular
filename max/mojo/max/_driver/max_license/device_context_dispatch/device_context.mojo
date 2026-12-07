@@ -2511,7 +2511,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             return
 
         _hal_enqueue_external["DeviceContext.enqueue_function"](
-            self._impl._stream,
+            self._impl._stream[],
             f,
             *args,
             grid_dim=grid_dim,
@@ -2610,7 +2610,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             return
 
         f._call_with_pack_checked_hal(
-            self._impl._stream,
+            self._impl._stream[],
             *args,
             grid_dim=grid_dim,
             block_dim=block_dim,
@@ -2673,7 +2673,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             " HAL DeviceContext"
         )
         f._do_call_with_pack_checked(
-            self._impl._stream,
+            self._impl._stream[],
             execution_config,
             *args,
             location=location.or_else(call_location()),
@@ -2931,7 +2931,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 HostArgs[idx], encoded_types.length + idx
             ]()
         gpu_kernel._do_call_with_pack_checked(
-            self._impl._stream,
+            self._impl._stream[],
             execution_config,
             *encoded_args,
             host_args=host_args,
@@ -3241,7 +3241,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             self, func_attribute=func_attribute
         )
         gpu_kernel._call_closure_checked(
-            self._impl._stream,
+            self._impl._stream[],
             func,
             grid_dim=grid_dim,
             block_dim=block_dim,
@@ -3291,7 +3291,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         )
 
         gpu_kernel._do_call_closure_checked(
-            self._impl._stream,
+            self._impl._stream[],
             execution_config,
             func,
             location=location.or_else(call_location()),

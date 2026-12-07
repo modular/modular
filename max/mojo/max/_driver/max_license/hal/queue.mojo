@@ -49,7 +49,6 @@ from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
 
-@fieldwise_init
 struct Queue[target: CompilationTarget](Deinitable, Movable):
     """A command queue bound to a context.
 

@@ -39,7 +39,6 @@ from max.gpu.host import (
 from max.gpu.host._launch_args import DeviceFunctionWrapper
 
 
-@fieldwise_init
 struct Stream[target: CompilationTarget](Deinitable, Movable):
     """An in-order command stream bound to a context.
 
