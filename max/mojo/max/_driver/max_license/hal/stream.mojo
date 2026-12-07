@@ -61,7 +61,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     # Fields
     # ===-------------------------------------------------------------------===#
 
-    var _queue: ArcPointer[Queue[Self.target]]
+    var _queue: Queue[Self.target]
     var _chain_event: Optional[Event[EVENT_FLAG_NONE]]
     var _queue_is_stream: Bool
 
@@ -80,14 +80,14 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         out self: Stream[Self.target],
         ref context: Context[Self.target],
     ) raises HALError:
-        self._queue = context.create_queue()
+        self._queue = Queue[Self.target](context)
 
         var is_stream = MaybeUninit[Bool]()
         var status = (
             context._core[]
             ._raw[]
             ._raw.base.queue_is_stream.get()(
-                self._queue[]._handle, OutParam[Bool](to=is_stream)
+                self._queue._handle, OutParam[Bool](to=is_stream)
             )
         )
         if status != STATUS_SUCCESS:
@@ -108,7 +108,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     def extensions(
         imm self,
     ) -> ref[
-        ImmOrigin(origin_of(self._queue[]._context[]._extensions))
+        ImmOrigin(origin_of(self._queue._context[]._extensions))
     ] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
@@ -117,7 +117,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             An immutable ref to the extension carrier.
         """
 
-        return self._queue[].extensions()
+        return self._queue.extensions()
 
     # ===-------------------------------------------------------------------===#
     # Internal helpers
@@ -127,13 +127,13 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         """Waits on the chain event if a previous op has recorded one."""
         if self._queue_is_stream or not self._chain_event:
             return
-        self._queue[].wait_for_events(self._chain_event.value())
+        self._queue.wait_for_events(self._chain_event.value())
 
     def _chain_signal(mut self) raises HALError:
         """Records a fresh chain event after the just-submitted op."""
         if self._queue_is_stream:
             return
-        self._chain_event = Optional(self._queue[].record_event())
+        self._chain_event = Optional(self._queue.record_event())
 
     @inline(.always)
     def _pack_and_launch_chained[
@@ -152,7 +152,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         """Packs and launches as `Queue._pack_and_launch` does, after all
         previous Stream ops."""
         self._chain_wait()
-        self._queue[]._pack_and_launch[Wrapper, declared_arg_types](
+        self._queue._pack_and_launch[Wrapper, declared_arg_types](
             func, execution_config, *args, host_args=host_args
         )
         self._chain_signal()
@@ -197,7 +197,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             If an argument can't be packed or the launch fails.
         """
         self._chain_wait()
-        self._queue[].execute[kernel](
+        self._queue.execute[kernel](
             *args,
             function=function,
             execution_config=execution_config,
@@ -242,7 +242,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             launch fails.
         """
         self._chain_wait()
-        self._queue[].compile_and_execute[kernel](
+        self._queue.compile_and_execute[kernel](
             *args,
             execution_config=execution_config,
             location=location.or_else(call_location()),
@@ -264,7 +264,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""
         self._chain_wait()
-        self._queue[].execute_raw_grid_block(
+        self._queue.execute_raw_grid_block(
             func,
             grid,
             block,
@@ -286,7 +286,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""
         self._chain_wait()
-        self._queue[].execute_grid_block(
+        self._queue.execute_grid_block(
             func,
             execution_config,
             args,
@@ -303,7 +303,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     ) raises HALError:
         """Host-to-device copy. Runs after all previous Stream ops."""
         self._chain_wait()
-        self._queue[].copy_to_device(dst, src)
+        self._queue.copy_to_device(dst, src)
         self._chain_signal()
 
     def copy_from_device(
@@ -313,7 +313,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     ) raises HALError:
         """Device-to-host copy. Runs after all previous Stream ops."""
         self._chain_wait()
-        self._queue[].copy_from_device(dst, src)
+        self._queue.copy_from_device(dst, src)
         self._chain_signal()
 
     def copy_intra_device(
@@ -323,7 +323,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     ) raises HALError:
         """Same-device buffer copy. Runs after all previous Stream ops."""
         self._chain_wait()
-        self._queue[].copy_intra_device(dst, src)
+        self._queue.copy_intra_device(dst, src)
         self._chain_signal()
 
     def copy_inter_device(
@@ -334,7 +334,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     ) raises HALError:
         """Peer copy. Runs after all previous Stream ops, not the source's."""
         self._chain_wait()
-        self._queue[].copy_inter_device(dst, src, src_context)
+        self._queue.copy_inter_device(dst, src, src_context)
         self._chain_signal()
 
     def set_memory(
@@ -345,7 +345,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         """Set every byte of `dst` to `value`. Runs after all previous Stream
         ops."""
         self._chain_wait()
-        self._queue[].set_memory(dst, value)
+        self._queue.set_memory(dst, value)
         self._chain_signal()
 
     def fill(
@@ -358,7 +358,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         previous Stream ops. `value_size` must be one of 1, 2, 4, or 8; a
         `value_size` of 1 is equivalent to `set_memory`."""
         self._chain_wait()
-        self._queue[].fill(dst, value, value_size)
+        self._queue.fill(dst, value, value_size)
         self._chain_signal()
 
     # ===-------------------------------------------------------------------===#
@@ -388,7 +388,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             src: Source buffer.
         """
         self._chain_wait()
-        self._queue[].copy(dst=dst, src=src)
+        self._queue.copy(dst=dst, src=src)
         self._chain_signal()
 
     def wait_flag(
@@ -414,8 +414,8 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             if case .some(flags) = self.extensions().completion_flag():
                 self._chain_wait()
                 flags.wait(
-                    self._queue[]._raw[],
-                    self._queue[]._handle,
+                    self._queue._raw[],
+                    self._queue._handle,
                     flag,
                     value,
                     cond,
@@ -437,7 +437,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
                 only. Pass `EVENT_FLAG_CPU_VISIBLE` to enable host-side
                 synchronization on the returned event.
         """
-        return self._queue[].record_event[flags]()
+        return self._queue.record_event[flags]()
 
     def wait_for_events[
         *EventTypes: Waitable,
@@ -446,7 +446,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
 
         Accepts any combination of events with different flag combos.
         """
-        self._queue[].wait_for_events(*events)
+        self._queue.wait_for_events(*events)
         self._chain_signal()
 
     def enqueue_host_func[
@@ -459,17 +459,17 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         """Enqueues a host function callback. Runs after all previous Stream
         ops."""
         self._chain_wait()
-        self._queue[].launch_host_func(func, user_data)
+        self._queue.launch_host_func(func, user_data)
         self._chain_signal()
 
     def synchronize(self) raises HALError:
         """Blocks the host until all submitted ops on this stream complete."""
-        self._queue[].synchronize()
+        self._queue.synchronize()
 
     def native_handle(self) raises HALError -> OptionalReg[UInt64]:
         """Returns the backend stream/queue handle, or None if the underlying
         queue has none (a device with no OS-level stream object)."""
-        return self._queue[].native_handle()
+        return self._queue.native_handle()
 
 
 def _is_same_stream(
