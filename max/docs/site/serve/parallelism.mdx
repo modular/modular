@@ -11,9 +11,10 @@ GPUs. You might consider parallelism when a model doesn't fit comfortably on a
 single GPU or when distributing work could help meet your throughput or
 concurrency goals.
 
-MAX supports tensor parallelism, data parallelism, and expert parallelism on a
-single node. For certain models, you can combine strategies to match the model
-architecture and available hardware.
+MAX supports tensor parallelism, data parallelism, and expert parallelism
+across the GPUs of a single node. To split a model across multiple nodes, use
+[Modular Cloud](https://docs.modular.com/), which manages distributed
+deployment for you.
 
 ## Supported strategies
 
@@ -45,12 +46,12 @@ information about how to parallelize a model with `max serve` on a single node.
 ### Tensor parallelism
 
 For a model that supports tensor parallelism, use `--devices` to select the GPUs
-you want to shard across. This example serves a model with TP=4:
+you want to shard across. This example serves a model with TP=2:
 
 ```bash
 max serve \
-  --model google/gemma-3-27b-it \
-  --devices gpu:0,1,2,3
+  --model Qwen/Qwen3.8-27B \
+  --devices gpu:0,1
 ```
 
 MAX applies tensor parallelism automatically across the devices you give it.
@@ -60,10 +61,13 @@ MAX applies tensor parallelism automatically across the devices you give it.
 Set `--data-parallel-degree` to the number of replicas you want, combined
 with `--devices` to select which GPUs to use.
 
-For a single-node deployment, `--data-parallel-degree` must be either `1` (the
-default), which serves one replica with tensor parallelism across all the
-devices, or the total GPU count, which serves one replica per device. Values
-in between are not supported.
+For a single-node deployment, `--data-parallel-degree` is usually either `1`
+(the default), which serves one replica with tensor parallelism across all the
+devices, or the total GPU count, which serves one replica per device. Some
+models also accept values in between, which split the devices into replicas
+that each use tensor parallelism. The device count must be a multiple of the
+data parallelism degree, and these layouts also need [expert
+parallelism](#expert-parallelism).
 
 This example serves two independent replicas, one per GPU:
 
@@ -139,17 +143,9 @@ max serve \
   </TabItem>
 </Tabs>
 
-Not every model supports parallelism, and support for the hybrid combinations
-above is added per architecture. To check whether a specific model supports
-multi-GPU execution, see the **Multi-GPU** column in [MAX models](/models).
-
-:::note
-
-The examples on this page cover a single node. For multi-node and large-scale
-workloads, use [Modular Cloud](https://docs.modular.com/), which manages
-distributed deployment for you.
-
-:::
+Not every model supports parallelism. The **Multi-GPU** column in
+[MAX models](/models) shows which models support tensor parallelism. Support
+for data, expert, and hybrid parallelism depends on the architecture.
 
 ## Tune parallelism
 

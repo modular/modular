@@ -13,16 +13,15 @@ supported model coverage may change between releases.
 
 :::
 
-Prefill-decode (P/D) disaggregation splits inference into two specialized
-worker roles: prefill workers that encode the prompt into the KV cache, and
-decode workers that generate tokens. Without disaggregation, a long prefill
-batch delays every in-flight decode step, which shows up as uneven
-inter-token latency. Separating the roles lets you scale and tune each one
-independently: prefill workers optimized for compute-bound prompt processing,
-decode workers optimized for memory-bandwidth-bound token generation.
+Prefill-decode (P/D) disaggregation splits inference across two specialized
+worker roles: prefill workers that process prompts and store them in the KV
+cache, and decode workers that generate tokens. This allows you to scale and
+optimize each phase independently.
 
-On this page, you'll learn how to enable and run a P/D deployment. Sizing
-the prefill and decode worker fleet for your traffic is up to you.
+This guide shows you how to configure and run a P/D deployment on a single host
+or across multiple hosts, configure KV cache transfers, and recover from
+stalled requests. You're responsible for sizing the prefill and decode worker
+fleets for your workload.
 
 ## How disaggregation works
 
@@ -40,7 +39,10 @@ prefill worker to process the prompt. The prefill worker encodes the prompt
 and sends the resulting KV cache to the decode worker, which generates the
 response.
 
-Both workers must serve the same model with compatible KV cache settings.
+Both workers must serve the same model with the same KV cache data type, page
+size, and tensor parallelism degree. P/D only supports models whose KV cache
+uses full attention. Models with sliding-window or recurrent layers fail to
+start with a P/D role.
 
 ## Quickstart
 
@@ -128,6 +130,12 @@ Set these environment variables when running the workers on the same host
    </TabItem>
    </Tabs>
 
+:::note
+
+Every request to the decode worker must name a prefill worker.
+
+:::
+
 When the workers run on different hosts, set `MAX_SERVE_DI_BIND_ADDRESS` on
 the prefill worker to an address reachable from the decode worker (such as
 `tcp://0.0.0.0:5555`). Requests must then set `target_endpoint` to the
@@ -135,15 +143,49 @@ prefill dispatcher address on that host.
 
 ## Configure the KV transfer backend
 
-NIXL moves KV cache blocks between workers over the fastest available
-interconnect. Select the transfer backend with the
-`MODULAR_NIXL_TRANSFER_BACKEND` [environment
-variable](/environment-variables). Supported values are `ucx`, `libfabric`,
-and `uccl`. The default `ucx` backend covers NVIDIA and AMD GPUs, including
-RDMA transports such as RoCE and InfiniBand; the MAX serving container also
-includes libraries for AWS EFA.
+MAX uses NIXL to transfer KV cache blocks from prefill workers to decode
+workers. NIXL selects the fastest available transport based on the hardware and
+network configuration. You can choose a transfer backend with the
+`MODULAR_NIXL_TRANSFER_BACKEND` environment variable. Supported values are
+`ucx`, `libfabric`, and `uccl`.
+
+When using the default `ucx` backend to transfer KV cache blocks between hosts,
+you must configure two UCX environment variables:
+
+- `UCX_NET_DEVICES`: Specifies the network device UCX uses for communication.
+- `UCX_TLS`: Specifies the transports UCX can use.
+
+MAX automatically configures these variables on NVIDIA GPU hosts when an
+InfiniBand device is available locally to the GPU. On other hosts, set both
+variables on the prefill and decode workers. If these variables aren't
+configured, the first KV cache transfer fails with an error identifying the
+missing configuration.
+
+For deployments that use AWS Elastic Fabric Adapter (EFA), select the
+`libfabric` backend instead of the default `ucx` backend. When you use the
+`libfabric` backend, set `FI_EFA_USE_DEVICE_RDMA=1` on both the prefill and
+decode workers to enable GPUDirect RDMA. Without it, MAX logs a warning and KV
+cache transfers between hosts are much slower.
+
+## Recover from stalled requests
+
+By default, a decode worker waits indefinitely for prefill work and KV cache
+transfers. To recover from a prefill worker that stops responding, set these
+options on the decode worker:
+
+- [`--decode-request-ttl-s`](/cli/serve/#--decode-request-ttl-s-decode_request_ttl_s)
+  or the `MODULAR_DECODE_REQUEST_TTL_S` environment variable: the number of
+  seconds a request can wait for its prefill or its KV cache transfer.
+- [`--decode-stall-timeout-s`](/cli/serve/#--decode-stall-timeout-s-decode_stall_timeout_s)
+  or the `MODULAR_DECODE_STALL_TIMEOUT_S` environment variable: the number of
+  seconds the decode worker can have pending requests without running a
+  batch. After that, the worker exits so that an orchestrator, such as
+  Kubernetes, can restart it.
 
 ## Next steps
+
+Now that you can run prefill and decode on separate workers, scale and monitor
+your deployment:
 
 - [Parallelism](/serve/parallelism): Scale each role across multiple GPUs
   with tensor, data, and expert parallelism.
