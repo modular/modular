@@ -63,6 +63,7 @@
 
 #include <optional>
 #include <signal.h>
+#include <unistd.h>
 
 #ifdef __linux__
 #include <sys/prctl.h>
@@ -156,7 +157,13 @@ static ErrorOrSuccess executeMain(const State &state, ExecutionEngine &engine,
   auto runFn = [arguments](void *fnPtr) -> ErrorOrSuccess {
     using FnType = int (*)(int, const char *const *);
 
-    if (int result = ((FnType)fnPtr)(arguments.size(), arguments.data()))
+    pid_t pid = getpid();
+    int result = ((FnType)fnPtr)(arguments.size(), arguments.data());
+    // A forked child has none of this process's threads, so it cannot run the
+    // teardown, which joins them.
+    if (getpid() != pid)
+      _exit(result);
+    if (result)
       return Error("execution exited with a non-zero result: " + Twine(result));
     return M::success();
   };
