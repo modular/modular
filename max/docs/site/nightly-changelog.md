@@ -8,6 +8,10 @@ This version is still a work in progress.
 
 ## Documentation
 
+- Replaced the self-hosted endpoints tutorial with a
+  [cloud GPU deployment guide](/serve/local-to-cloud/) that runs the MAX
+  container on a GPU virtual machine from any cloud provider.
+
 ## Models
 
 - Qwen3 text generation (`Qwen3ForCausalLM`, `Qwen3MoeForCausalLM`) and

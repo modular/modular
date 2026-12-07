@@ -173,9 +173,13 @@ models available in MAX. Behavior and model coverage can change.
 
 ## Next steps
 
+Now that you can serve a model across multiple GPUs, measure and refine your
+configuration:
+
 - [Benchmark MAX on NVIDIA or AMD GPUs](/serve/benchmark): Measure the
   throughput and latency of a parallelism configuration before committing to it.
-- [Prefix caching with PagedAttention](/serve/prefix-caching): Combine
-  parallelism with prefix caching.
-- [Deploy MAX on GPU with self-hosted endpoints](/serve/local-to-cloud): Take a
-  multi-GPU configuration to a cloud deployment.
+- [Metrics](/serve/metrics#data-parallel): Monitor how evenly MAX balances load
+  across data-parallel replicas.
+- [Prefill-decode disaggregation](/serve/prefill-decode-disaggregation): Run
+  prefill and decode on separate workers to tune latency and throughput
+  independently.
