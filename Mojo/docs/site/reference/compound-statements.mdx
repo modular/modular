@@ -159,7 +159,7 @@ for ref item in list:
 print(list) # changed to ["ax", "bx", "cx", "dx"]
 ```
 
-## Loops and else clauses
+### Loops and else clauses
 
 An optional `else` clause runs when the loop exits normally.
 It does not run if the loop exits with `break`:
@@ -175,6 +175,42 @@ else:
 ```
 
 Both `for` and `while` loops support `else`.
+
+## Guard statement
+
+A `guard` statement checks a condition and must exit the current scope if the
+condition is false. It is commonly used to handle early returns and
+maintain cleaner control flow.
+
+```mojo
+from std.random import seed, random_si64
+
+def roll() -> Optional[Int64]:
+    # toss a coin
+    guard random_si64(0, 1) else:
+        return None # fail the toss, return early
+
+    # roll the D6 die
+    return random_si64(1, 6)
+
+def main():
+    seed(); var score: Int64 = 0; var rolls = 8 # turns
+
+    for idx in range(rolls):
+        guard case .some(value) = roll() else:
+            # Failed coin toss
+            continue
+        score += value  # value remains bound
+        print(t"Turn {idx + 1}: rolled {value} (total: {score})")
+```
+
+The body of a guard statement comes after `else:` and must leave scope,
+typically with `return`, `break`, `continue`, or `raise`. If all statements
+made in the guard declaration are true, the else clause does not run and
+execution continues normally.
+
+Any name bound in a guard statement remains bound in the enclosing scope, unlike
+names bound in a loop or a `match` statement.
 
 ## Error handling
 
