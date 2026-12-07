@@ -145,7 +145,7 @@ mojo_toolchain = rule(
         ),
         "implicit_deps": attr.label_list(
             providers = [[CcInfo], [MojoInfo]],
-            mandatory = True,
+            mandatory = False,
             cfg = "target",
             doc = "Implicit dependencies that every target should depend on, providing either CcInfo, or MojoInfo.",
         ),

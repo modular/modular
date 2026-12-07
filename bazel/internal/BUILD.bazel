@@ -198,7 +198,6 @@ mojo_copts_toolchain(
 
 mojo_toolchain(
     name = "mojo_toolchain_target",
-    implicit_deps = [],
     lld = "@llvm-project//lld:lld",
     mojo = "//Mojo/tools/mojo",
     tags = [TOP_LEVEL_TAG],  # Used in oss.MODULE.bazel

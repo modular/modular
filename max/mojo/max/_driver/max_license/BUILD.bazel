@@ -45,5 +45,8 @@ mojo_library(
     ],
     # As with `:std`, the selecting alias lives in a generated external repo.
     visibility = ["//visibility:public"],
-    deps = ["@mojo//:std"],
+    deps = ["@mojo//:std"] + select({
+        "//:hal_device_context_enabled": ["//MLRT:Driver/MojoRuntimeBindings.import"],
+        "//conditions:default": [],
+    }),
 )
