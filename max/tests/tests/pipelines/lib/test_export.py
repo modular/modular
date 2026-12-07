@@ -19,7 +19,7 @@ import json
 import math
 import struct
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -122,6 +122,7 @@ from max.pipelines.lib import (
     MemoryPlan,
     ModelInputs,
     ModelOutputs,
+    PipelineArgs,
     PipelineConfig,
     PipelineModelWithKVCache,
     PipelineRuntimeConfig,
@@ -1304,38 +1305,35 @@ def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
     assert speculative.mixed_verify_width > 0
 
 
-@pytest.mark.parametrize(
-    "flags, mixed",
-    [
-        # Unnamed: the graph's mixed verify width.
-        ([], 7),
-        # Off by name: still the graph's width, which the engine serves or
-        # not by its own flag.
-        (["--no-enable-spec-decode-mixed-batches"], 7),
-    ],
-)
-def test_a_cli_export_records_the_graphs_mixed_width(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    flags: list[str],
-    mixed: int,
-) -> None:
+@dataclass
+class _CliExport:
+    result: Any
+    pipeline_args: list[Any]
+    exports: list[dict[str, Any]]
+
+
+def _run_cli_export(
+    output: Path, monkeypatch: pytest.MonkeyPatch, flags: Sequence[str] = ()
+) -> _CliExport:
     from max._entrypoints.pipelines import cli_export
 
-    args: list[Any] = []
+    run = _CliExport(result=None, pipeline_args=[], exports=[])
 
     def from_args(pipeline_args: Any) -> Any:
-        args.append(pipeline_args)
+        run.pipeline_args.append(pipeline_args)
         return pipeline_args
 
+    def export_pipeline(
+        config: Any, path: Path, *_: Any, **kwargs: Any
+    ) -> Path:
+        run.exports.append(kwargs)
+        return path
+
     monkeypatch.setattr(PipelineConfig, "from_args", staticmethod(from_args))
-    monkeypatch.setattr(
-        export_module,
-        "export_pipeline",
-        lambda config, output, *_, **__: output,
-    )
+    monkeypatch.setattr(export_module, "export_pipeline", export_pipeline)
     # The placeholder repo is never fetched.
     with (
+        patch.object(ModelManifest, "_load_model_index", return_value=None),
         patch("max.pipelines.lib.config.model_config.validate_hf_repo_access"),
         patch("max.pipelines.weights.hf_utils.validate_hf_repo_access"),
         patch(
@@ -1352,18 +1350,65 @@ def test_a_cli_export_records_the_graphs_mixed_width(
             return_value=MagicMock(architectures=None),
         ),
     ):
-        result = CliRunner().invoke(
+        run.result = CliRunner().invoke(
             cli_export,
-            [
-                "--model-path",
-                "org/model",
-                "--output",
-                str(tmp_path / "pipeline"),
-                *flags,
-            ],
+            ["--model-path", "org/model", "--output", str(output), *flags],
         )
-    assert result.exit_code == 0, result.output
-    (pipeline_args,) = args
+    return run
+
+
+def test_a_cli_export_records_its_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _run_cli_export(
+        tmp_path / "pipeline",
+        monkeypatch,
+        [
+            "--max-batch-size",
+            "16",
+            "--prefill-graph-max-tokens",
+            "32",
+            "--served-model-name",
+            "chat",
+        ],
+    )
+    assert run.result.exit_code == 0, run.result.output
+    (export,) = run.exports
+    inputs = export["inputs"]
+    assert inputs["pipeline"]["model_path"] == "org/model"
+    assert "served_model_name" not in inputs["pipeline"]
+    assert inputs["pipeline"]["runtime"]["max_batch_size"] == 16
+    assert inputs["prefill_graph_max_tokens"] == 32
+    assert inputs["target"] is None
+    assert inputs["format_spec_sha256"] is None
+    assert json.loads(json.dumps(inputs)) == inputs
+
+
+def test_the_export_record_ignores_only_pipeline_flags() -> None:
+    from max._entrypoints.pipelines import _EXPORT_IGNORED_ARGS
+
+    assert _EXPORT_IGNORED_ARGS <= PipelineArgs.model_fields.keys()
+
+
+@pytest.mark.parametrize(
+    "flags, mixed",
+    [
+        # Unnamed: the graph's mixed verify width.
+        ([], 7),
+        # Off by name: still the graph's width, which the engine serves or
+        # not by its own flag.
+        (["--no-enable-spec-decode-mixed-batches"], 7),
+    ],
+)
+def test_a_cli_export_records_the_graphs_mixed_width(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+    mixed: int,
+) -> None:
+    run = _run_cli_export(tmp_path / "pipeline", monkeypatch, flags)
+    assert run.result.exit_code == 0, run.result.output
+    (pipeline_args,) = run.pipeline_args
     config = PipelineConfig.model_construct(
         runtime=pipeline_args.runtime,
         models=ModelManifest(

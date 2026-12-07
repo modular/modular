@@ -126,6 +126,7 @@ from .value_types import (
     ARTIFACT_SUFFIX,
     ArtifactError,
     HuggingFaceRef,
+    JsonValue,
     treedef_to_json,
 )
 from .weight_census import CheckpointCensus, WeightCensus
@@ -1361,6 +1362,7 @@ def export_pipeline(
     *,
     prefill_token_budget: int | None = None,
     prefill_capture_tokens: int = 0,
+    inputs: Mapping[str, JsonValue] | None = None,
 ) -> Path:
     """Builds the pipeline for a config and writes it as a ``.m`` artifact.
 
@@ -1389,6 +1391,8 @@ def export_pipeline(
         prefill_capture_tokens: The most tokens a captured prefill step
             holds, capped at the prefill tokens a step takes; 0 captures no
             prefill step.
+        inputs: The settings the export runs with, recorded as given in
+            the artifact's metadata.
 
     Returns:
         The path of the written artifact.
@@ -1536,7 +1540,7 @@ def export_pipeline(
         if named_graphs
         else None,
     )
-    written = serialize(artifact, dest)
+    written = serialize(artifact, dest, export_inputs=inputs)
     assert artifact.model is not None
     logger.info(
         "Exported graphs %s to %s", sorted(artifact.model.roles), written

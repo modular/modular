@@ -15,6 +15,7 @@
 import hashlib
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -97,6 +98,11 @@ def test_export_writes_the_graphs_by_role(tmp_path: Path) -> None:
             }
         ]
     }
+    metadata = json.loads((dest / "metadata.json").read_text())
+    assert metadata["export_inputs"]["pipeline"]["max_length"] == 128
+    assert (
+        metadata["export_inputs"]["pipeline"]["runtime"]["max_batch_size"] == 1
+    )
     loaded = deserialize(dest)
     assert loaded.model is not None
     assert set(loaded.model.roles) == {"decoder", "sampler"}
@@ -206,12 +212,14 @@ def test_export_target_configures_virtual_devices_before_export(
         *,
         prefill_token_budget: int | None,
         prefill_capture_tokens: int,
+        inputs: Mapping[str, object],
     ) -> Path:
         assert driver.is_virtual_device_mode()
         assert len(config.model.device_specs) == 2
         events.append(
             ("export", (prefill_token_budget, prefill_capture_tokens))
         )
+        assert inputs["target"] == "cuda:sm_100a"
         return output.with_suffix(".m")
 
     monkeypatch.setattr(export_module, "export_pipeline", export)

@@ -39,6 +39,20 @@ logger = logging.getLogger("max._entrypoints")
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
+# Pipeline flags that change how max export runs or how a server names the
+# model, never what the artifact holds. Any other flag counts as a change
+# on a rerun, so a flag missing here costs an --overwrite, not a stale
+# artifact.
+_EXPORT_IGNORED_ARGS = {
+    "cascade",
+    "config_file",
+    "force_download",
+    "model_worker_impl",
+    "section_name",
+    "served_model_name",
+    "verbose",
+}
+
 # Subcommands that should not configure/emit telemetry.
 _TELEMETRY_OPT_OUT_COMMANDS = {
     "benchmark",
@@ -1087,6 +1101,7 @@ def cli_export(
     """
     from max._artifact import ArtifactError
     from max._artifact.export import export_pipeline
+    from max._artifact.value_types import JsonValue, sha256_file
     from max.pipelines import PipelineArgs, PipelineConfig
 
     if target:
@@ -1132,6 +1147,17 @@ def cli_export(
     _refuse_eager(config_kwargs.get("eager"), refusal)
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
     _refuse_eager(pipeline_args.runtime.eager, refusal)
+    inputs: dict[str, JsonValue] = {
+        "pipeline": pipeline_args.model_dump(
+            mode="json", exclude=_EXPORT_IGNORED_ARGS
+        ),
+        "target": target,
+        "format_spec_sha256": sha256_file(format_spec)
+        if format_spec is not None
+        else None,
+        "prefill_token_budget": prefill_token_budget,
+        "prefill_graph_max_tokens": prefill_graph_max_tokens,
+    }
     pipeline_config = PipelineConfig.from_args(pipeline_args)
     try:
         dest = export_pipeline(
@@ -1140,6 +1166,7 @@ def cli_export(
             format_spec,
             prefill_token_budget=prefill_token_budget,
             prefill_capture_tokens=prefill_graph_max_tokens,
+            inputs=inputs,
         )
     except ArtifactError as e:
         raise click.ClickException(str(e)) from e

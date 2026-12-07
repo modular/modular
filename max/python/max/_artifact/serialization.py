@@ -50,7 +50,10 @@ A = TypeVar("A", bound=ModelArtifact)
 
 
 def serialize(
-    model_artifact: ModelArtifact, path: str | os.PathLike[str]
+    model_artifact: ModelArtifact,
+    path: str | os.PathLike[str],
+    *,
+    export_inputs: Mapping[str, JsonValue] | None = None,
 ) -> Path:
     """Serializes a model artifact to a ``.m`` directory.
 
@@ -61,6 +64,8 @@ def serialize(
         model_artifact: The artifact to serialize.
         path: The destination. ``.m`` is appended unless it already ends in
             ``.m``.
+        export_inputs: The settings the export was run with, recorded in
+            ``metadata.json``.
 
     Returns:
         The path of the written artifact directory.
@@ -109,6 +114,7 @@ def serialize(
                 name: sha256_file(tmp / name)
                 for name in sorted([*files, ARTIFACT_FILE_NAME])
             },
+            export_inputs=export_inputs,
         )
         (tmp / METADATA_FILE_NAME).write_text(
             json.dumps(metadata.to_dict(), indent=2, sort_keys=True)

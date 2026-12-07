@@ -62,6 +62,9 @@ class ArtifactMetadata:
     files: Mapping[str, str]
     """Maps file names to their hex sha256 checksums."""
 
+    export_inputs: Mapping[str, JsonValue] | None = None
+    """The settings the export ran with, or ``None`` if none were recorded."""
+
     def to_dict(self) -> dict[str, JsonValue]:
         """Returns the JSON form of the metadata."""
         return {
@@ -71,6 +74,9 @@ class ArtifactMetadata:
             "export_time": self.export_time,
             "host": {"system": self.host_system, "machine": self.host_machine},
             "files": dict(self.files),
+            "export_inputs": dict(self.export_inputs)
+            if self.export_inputs is not None
+            else None,
         }
 
     @classmethod
@@ -97,6 +103,9 @@ class ArtifactMetadata:
         files = _expect_dict(data.get("files"), "files")
         if not all(isinstance(v, str) for v in files.values()):
             raise ArtifactError("metadata: file checksums must be strings")
+        export_inputs = data.get("export_inputs")
+        if export_inputs is not None and not isinstance(export_inputs, dict):
+            raise ArtifactError("metadata: export_inputs must be an object")
         return cls(
             artifact_version=artifact_version,
             model_sources=tuple(ref_from_dict(ref) for ref in model_sources),
@@ -105,6 +114,7 @@ class ArtifactMetadata:
             host_system=_expect_str(host, "system"),
             host_machine=_expect_str(host, "machine"),
             files={k: str(v) for k, v in files.items()},
+            export_inputs=export_inputs,
         )
 
 

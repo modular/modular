@@ -60,13 +60,13 @@ from max._artifact.kv_cache import (
     RecurrentStateCache,
     StateRegion,
 )
-from max._artifact.metadata import ARTIFACT_VERSION
+from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
 from max._artifact.model_artifact import ModelArtifact
 from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.sampling_defaults import SamplingDefaults
 from max._artifact.serialization import deserialize, serialize
 from max._artifact.tokenizer import Tokenizer
-from max._artifact.value_types import sha256_file
+from max._artifact.value_types import JsonValue, sha256_file
 from max._artifact.vision import VisionMetadata
 from max._artifact.weight_census import (
     CheckpointCensus,
@@ -272,8 +272,20 @@ def test_metadata(tmp_path: Path) -> None:
         "artifact.json": sha256_file(dest / "artifact.json"),
         "x.txt": sha256_file(dest / "x.txt"),
     }
+    assert metadata["export_inputs"] is None
     sections = json.loads((dest / "artifact.json").read_text())
     assert sections == {"scratch": {"f": {"$file": "x.txt"}}}
+
+
+def test_metadata_records_the_export_inputs(tmp_path: Path) -> None:
+    inputs: dict[str, JsonValue] = {
+        "pipeline": {"max_length": 128},
+        "target": None,
+    }
+    dest = serialize(_artifact(), tmp_path / "a.m", export_inputs=inputs)
+    metadata = json.loads((dest / "metadata.json").read_text())
+    assert metadata["export_inputs"] == inputs
+    assert ArtifactMetadata.from_dict(metadata).export_inputs == inputs
 
 
 def test_weight_naming_round_trip(tmp_path: Path) -> None:
