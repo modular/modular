@@ -91,6 +91,16 @@ getStdlibStructParamNames(mlir::SymbolRefAttr symbol) {
   return {};
 }
 
+/// Whether the shape function `func` returns the stdlib `Coord`.
+static bool returnsCoord(KGEN::LIT::FnOp func) {
+  mlir::Type resultType = func.getUserResultType();
+  if (!resultType)
+    return false;
+  auto structType = KGEN::sugarDynCast<KGEN::LIT::StructType>(resultType);
+  return structType && symbolMatchesRootAndLeaf(structType.getSymbol(),
+                                                kPackageStd, kLeafCoord);
+}
+
 /// Build per-type {struct-slot-name -> bound-value} mappings from `types`.
 /// For each parameterised StructType, produces a DictionaryAttr keyed by the
 /// struct's slot names, from either:
@@ -1160,6 +1170,15 @@ struct ImportPackagesPass
         sf.func.emitError() << "op '" << sf.registration.strref()
                             << "' has multiple shape functions registered; "
                                "only one is allowed per registration";
+        sawFailure = true;
+        continue;
+      }
+      // The graph compiler holds a shape function's result as a `Coord`.
+      // Check it here, where the error names the function.
+      if (!returnsCoord(sf.func)) {
+        sf.func.emitError()
+            << "shape function for '" << sf.registration.strref()
+            << "' must return the output shape as a `Coord`";
         sawFailure = true;
         continue;
       }

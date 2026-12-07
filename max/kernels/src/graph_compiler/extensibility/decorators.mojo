@@ -124,7 +124,9 @@ def register_shape_function(name: StaticString):
     host, without executing the op itself. Tensor arguments must use tensor
     traits: `Some[Tensor]` for shapes, `Some[TileTensorable]` for element values,
     or `TensorTuple` for variadic inputs. `ManagedTensorSlice` and
-    `VariadicTensors` aliases are not accepted.
+    `VariadicTensors` aliases are not accepted. The function returns the
+    output shape as a `Coord`, such as `input.shape()` or a
+    `DynamicCoord[DType.int, rank]`; an `IndexList` result is rejected.
 
     Args:
         name: The name of the op whose output shapes the function computes.

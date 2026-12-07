@@ -3546,8 +3546,8 @@ LogicalResult CallShapeOp::emitMojo(EmitMojoState &state) {
     return emitError() << "Failed to infer all the kernel parameters: "
                        << maybeParams.takeError();
 
-  // A shape function returns a `Coord` or a legacy `IndexList`;
-  // `shape_func_result` gives either the `!mogg.shape_func_result` form.
+  // `shape_func_result` erases the static dims of the shape function's
+  // `Coord` to give the `!mogg.shape_func_result` form.
   MojoValue shapeFn(getCallee());
   MojoValue shape =
       shapeFn[maybeParams->structParameters][maybeParams->functionParameters](

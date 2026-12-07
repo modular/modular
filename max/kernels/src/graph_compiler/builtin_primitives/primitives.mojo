@@ -3671,28 +3671,3 @@ def shape_func_result(
     return rebind[DynamicCoord[DType.int, type_of(shape).rank]](
         shape.make_dynamic[DType.int]()
     )
-
-
-# TODO(GPUA-325): Remove this overload once no shape function returns an
-# `IndexList`.
-@inline(.always)
-def shape_func_result[
-    rank: Int, dtype: DType, //
-](shape: IndexList[rank, element_type=dtype]) -> DynamicCoord[DType.int, rank]:
-    """Returns a shape function's output shape as the graph compiler holds it.
-
-    This overload takes the `IndexList` a legacy shape function returns.
-
-    Parameters:
-        rank: The rank of `shape`.
-        dtype: The element type of `shape`.
-
-    Args:
-        shape: The shape the shape function returned.
-
-    Returns:
-        The dims of `shape`, each a runtime `Scalar[DType.int]`.
-    """
-    return rebind[DynamicCoord[DType.int, rank]](
-        shape_func_result(Coord(shape))
-    )

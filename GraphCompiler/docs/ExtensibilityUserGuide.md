@@ -197,8 +197,10 @@ def convert_e4m3fn_to_e4m3fnuz_shape(
     return input.shape()
 ```
 
-A shape function returns its output shape as a `Coord`, as here, or as an
-`IndexList`. Returning the argument's own `Coord` needs no conversion.
+A shape function returns its output shape as a `Coord`, as here. Returning
+the argument's own `Coord` needs no conversion. A computed shape is a
+`DynamicCoord[DType.int, rank]`. The graph compiler rejects a shape function
+that returns any other type, such as an `IndexList`.
 
 ### **Parameters Supported**
 

@@ -19,6 +19,7 @@
 #
 from std.collections.string import StaticString
 from max.gpu.host import DeviceContext, DeviceGraphBuilder
+from std.utils import IndexList
 from std.utils.coord import DynamicCoord
 
 
@@ -336,6 +337,23 @@ def trait_shape_fn_stable[
     T: Stable & TileTensorable
 ](x: T) -> type_of(x.shape()):
     return x.shape()
+
+
+# Shape functions that return a type other than `Coord`: the graph compiler
+# holds a shape function's result as a `Coord`.
+@extensibility.register_shape_function("indexlist_shape_fn")
+def indexlist_shape_fn(x: Some[Tensor]) -> IndexList[1]:
+    return IndexList[1](0)
+
+
+@extensibility.register_shape_function("int_shape_fn")
+def int_shape_fn(x: Some[Tensor]) -> Int:
+    return 0
+
+
+@extensibility.register_shape_function("raising_indexlist_shape_fn")
+def raising_indexlist_shape_fn(x: Some[Tensor]) raises -> IndexList[1]:
+    return IndexList[1](0)
 
 
 # Unbound IO parameters must not hide a legacy shape-function tensor argument.

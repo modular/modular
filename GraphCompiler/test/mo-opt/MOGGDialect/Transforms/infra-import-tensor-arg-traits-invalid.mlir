@@ -150,3 +150,11 @@ module {}
 // CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of 'VariadicTensors'
 // CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of '_FusedInputVariadicTensors'
 // CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of '_FusedOutputVariadicTensors'
+
+// === Shape-function result ================================================ //
+
+// Shape functions that return a type other than `Coord`
+// (`indexlist_shape_fn`, `int_shape_fn`, `raising_indexlist_shape_fn`).
+// CHECK-DAG: error: shape function for 'indexlist_shape_fn' must return the output shape as a `Coord`
+// CHECK-DAG: error: shape function for 'int_shape_fn' must return the output shape as a `Coord`
+// CHECK-DAG: error: shape function for 'raising_indexlist_shape_fn' must return the output shape as a `Coord`
