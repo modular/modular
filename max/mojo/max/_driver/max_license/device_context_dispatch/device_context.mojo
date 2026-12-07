@@ -127,7 +127,6 @@ from max._driver.max_license.device_context_dispatch.device_buffer import (
 from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
 )
-from ._device_context_extras import *
 
 
 # ===-------------------------------------------------------------------===#
