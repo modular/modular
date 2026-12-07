@@ -891,6 +891,7 @@ class BlockDriver(
         trailing_input_types: Sequence[TensorType | BufferType] = (),
         hisparse_input_types: Sequence[TensorType | BufferType] = (),
         fold_index_glue: bool = False,
+        merged_rows_marker: bool = False,
     ) -> None:
         super().__init__()
         self._verify = verify
@@ -930,6 +931,10 @@ class BlockDriver(
             ),
             include_per_row_verify=speculative_config.per_row_verify,
             num_draft_positions=num_speculative_tokens,
+            # Only a per-row verify reads the width off the merged extent.
+            include_merged_rows_marker=(
+                merged_rows_marker and speculative_config.per_row_verify
+            ),
         )
         self.devices = self._input_spec.devices
         self.data_parallel_degree = self._input_spec.data_parallel_degree

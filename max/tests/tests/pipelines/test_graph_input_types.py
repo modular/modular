@@ -1088,7 +1088,7 @@ def test_every_per_step_dim_has_a_maximum(name: str) -> None:
                             _runtime(), data_parallel_degree=replicas
                         )
                     ),
-                    _verify_width=0,
+                    _verify_rows_per_request=0,
                     _window=128,
                 )
             )

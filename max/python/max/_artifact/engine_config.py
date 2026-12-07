@@ -259,6 +259,8 @@ class EngineSpeculativeConfig:
         adaptive_verify_min_batch_size: The decode batch size the ladder
             waits for before narrowing below K. ``None`` when the
             artifact records no floor.
+        drafter_checkpoint: Whether the drafter's weights live in a
+            checkpoint of their own, outside the artifact.
     """
 
     speculative_method: str
@@ -276,6 +278,7 @@ class EngineSpeculativeConfig:
     per_row_verify: bool = False
     adaptive_verify_widths: tuple[int, ...] | None = None
     adaptive_verify_min_batch_size: int | None = None
+    drafter_checkpoint: bool = False
 
     def __post_init__(self) -> None:
         widths = self.verify_widths
@@ -308,8 +311,8 @@ class EngineSpeculativeConfig:
             raise ArtifactError(
                 f"draft_query_len must be positive, got {self.draft_query_len}"
             )
-        # The sidecar mirrors the registry's adaptive width contract; the
-        # artifact adds that every ladder width is one the export captured.
+        # The sidecar mirrors the registry's ladder contract and adds that
+        # every ladder width is one the export captured.
         ladder = self.adaptive_verify_widths
         floor = self.adaptive_verify_min_batch_size
         if ladder is None:
@@ -348,8 +351,8 @@ class EngineSpeculativeConfig:
                     f" {self.num_speculative_tokens}, the width every step"
                     " drafts"
                 )
-            # A one-width `[K]` ladder never narrows; the writer refuses
-            # it so no export can emit an artifact the engine will not boot.
+            # A one-width `[K]` ladder never narrows, so the writer refuses
+            # it first; the Rust loader would refuse the artifact at boot.
             if len(ladder) == 1:
                 raise ArtifactError(
                     f"adaptive_verify_widths {list(ladder)} never narrows: a"
@@ -403,12 +406,15 @@ class SpecGraphFacts:
             row's boundary token for the draft head.
         draft_query_len: Query rows per request when the graph records its
             MHA query-head count.
+        drafter_checkpoint: Whether the drafter ships as its own
+            checkpoint, which an engine must be pointed at to boot.
     """
 
     verify_takes_prefill_rows: bool
     verify_commits_long_rows: bool
     successor_replay: bool
     draft_query_len: int | None = None
+    drafter_checkpoint: bool = False
 
 
 @dataclass(frozen=True)
@@ -584,6 +590,11 @@ class EngineConfig:
                     {"adaptive_verify_min_batch_size": floor}
                     if (floor := speculative.adaptive_verify_min_batch_size)
                     is not None
+                    else {}
+                ),
+                **(
+                    {"drafter_checkpoint": True}
+                    if speculative.drafter_checkpoint
                     else {}
                 ),
             },
@@ -764,6 +775,7 @@ def _speculative(value: ArtifactType) -> EngineSpeculativeConfig:
         adaptive_verify_min_batch_size=decode_optional(_int)(
             obj.get("adaptive_verify_min_batch_size")
         ),
+        drafter_checkpoint=_bool(obj.get("drafter_checkpoint", False)),
     )
 
 

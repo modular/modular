@@ -24,7 +24,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, Literal, cast
 from unittest.mock import MagicMock, Mock, NonCallableMock, PropertyMock, patch
 
 import huggingface_hub
@@ -160,24 +160,29 @@ from max.pipelines.lib.weight_transform import (
 from max.pipelines.modeling.types import PipelineTask
 from max.pipelines.sampling import SamplingConfig
 from max.pipelines.speculative import SpeculativeConfig, spec_adapters
-from max.pipelines.speculative.config import SpeculativeMethod, VerifyWidthRange
+from max.pipelines.speculative.config import VerifyWidthRange
 from max.tensor.compilation import CompiledCallable
-from max.tensor.sharding.types import TensorLayout, as_layout
-from typing_extensions import Unpack
+from max.tensor.sharding.types import as_layout
+from typing_extensions import TypedDict, Unpack
 
 X = TensorType(DType.float32, ["batch", 4], device=DeviceRef.CPU())
 
 
-class _SpecFields(TypedDict, total=False):
-    speculative_method: SpeculativeMethod
+class _SpecConfigFields(TypedDict, total=False):
+    """The SpeculativeConfig keys the tests' model_construct splats name."""
+
+    speculative_method: Literal["mtp", "dflash2"]
     num_speculative_tokens: int | str
     per_row_verify: bool
     adaptive_speculative_min_batch_size: int
-    draft_proposal: Literal["argmax", "sampled"]
-    num_speculative_tokens_per_batch_size: list[VerifyWidthRange]
+    num_speculative_tokens_per_batch_size: list[VerifyWidthRange] | None
+    num_speculative_tokens_mixed_batch: int | None
+    draft_proposal: Literal["sampled"]
 
 
 class _LadderExpect(TypedDict):
+    """The ladder keys the export records for the recipe's fields."""
+
     k: int
     widths: tuple[int, ...]
     min_batch_size: int | None
@@ -314,7 +319,7 @@ def _export_helpers(
         The compiled helpers, keyed by role, and the name of each graph
         they hold.
     """
-    fields: _SpecFields = {
+    fields: _SpecConfigFields = {
         "speculative_method": "mtp",
         "num_speculative_tokens": 3,
     }
@@ -340,14 +345,11 @@ def _export_helpers_for(
         they hold.
     """
     # A spec decoder that returns int32 next drafts and takes no positions.
-    layouts = [TensorLayout(DType.int32, ["rows"], DeviceRef.CPU())] * 3
-    spec_decoder = CompiledCallable.from_compiled(
-        Mock(),
-        None,
-        [],
-        tree.flatten({})[1],
-        layouts,
-        tree.flatten(None)[1],
+    signature: tuple[list[object], tree.TreeDef] = ([], tree.flatten({})[1])
+    # The fake stands in for a compiled callable the helpers only introspect.
+    spec_decoder: CompiledCallable[..., object] = _fake(
+        out_layouts=[_fake(dtype=DType.int32)] * 3,
+        graph_signature=lambda: signature,
     )
     kv_params = MagicMock(spec=MultiKVCacheParams)
     kv_params.children = {
@@ -1368,13 +1370,13 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
     ],
 )
 def test_engine_config_records_the_verify_widths_of_the_width_policy(
-    fields: dict[str, Any],
+    fields: _SpecConfigFields,
     mixed_batches: bool | None,
     takes_prefill_rows: bool,
     widths: tuple[int, ...],
     mixed: int | None,
 ) -> None:
-    speculative_fields: dict[str, Any] = {
+    speculative_fields: _SpecConfigFields = {
         "speculative_method": "dflash2",
         "num_speculative_tokens": 7,
         "num_speculative_tokens_per_batch_size": None,
@@ -1480,7 +1482,7 @@ def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
     ],
 )
 def test_engine_config_records_the_adaptive_verify_ladder(
-    spec_fields: _SpecFields, expect: _LadderExpect
+    spec_fields: _SpecConfigFields, expect: _LadderExpect
 ) -> None:
     """The export fills the ladder keys from the pipeline's width policy,
     with or without the per-row recipe's marker beside them."""
@@ -1853,9 +1855,13 @@ def test_export_refuses_the_per_row_combinations_no_boot_serves(
     class _Built(Exception):
         pass
 
-    def config(
-        **speculative_fields: Unpack[_SpecFields],
-    ) -> PipelineConfig:
+    class _SpecFields(TypedDict, total=False):
+        speculative_method: Literal["mtp"]
+        num_speculative_tokens: int | str
+        per_row_verify: bool
+        num_speculative_tokens_per_batch_size: list[VerifyWidthRange]
+
+    def config(**speculative_fields: Unpack[_SpecFields]) -> PipelineConfig:
         fields: _SpecFields = {
             "speculative_method": "mtp",
             "num_speculative_tokens": 5,
@@ -2124,7 +2130,7 @@ def _serialized_speculative(per_row_verify: bool | None) -> dict[str, object]:
     The config asks for ``per_row_verify`` when it is not ``None``; ``None``
     leaves the flag at its default, not set by name.
     """
-    fields: _SpecFields = {
+    fields: _SpecConfigFields = {
         "speculative_method": "mtp",
         "num_speculative_tokens": 3,
     }
@@ -2150,11 +2156,38 @@ def test_the_engine_config_ships_the_per_row_marker_only_when_set() -> None:
     assert _serialized_speculative(False) == _serialized_speculative(None)
 
 
+def test_the_engine_config_demands_a_separate_drafter_checkpoint() -> None:
+    """The sidecar records a drafter that ships as its own checkpoint, so
+    the engine refuses to boot the artifact without that checkpoint."""
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method="dspine", verify_widths=3
+        ),
+    )
+    facts = SpecGraphFacts(False, False, False, drafter_checkpoint=True)
+    engine = pipeline_engine_config(config, _PLAN, verify_facts=facts)
+    serialized = engine.__serialize__()["speculative"]
+    assert isinstance(serialized, dict)
+    assert serialized["drafter_checkpoint"] is True
+
+
+def test_the_engine_config_leaves_the_drafter_key_out_by_default() -> None:
+    """The drafter key ships only when the drafter has its own checkpoint:
+    older strict readers reject an unknown key, so a default export's JSON
+    stays byte-identical."""
+    assert "drafter_checkpoint" not in _serialized_speculative(None)
+
+
 def test_verify_facts_read_the_spec_pipeline_model() -> None:
     class _SpecModel(SpecDecodePipelineModel):
         def __init__(self) -> None:
-            # The export reads only the three fact properties.
-            pass
+            self.pipeline_config = _pipeline_config(
+                sampling=SamplingConfig.model_construct(),
+                speculative=SpeculativeConfig.model_construct(
+                    speculative_method="dspine"
+                ),
+            )
 
         @property
         def verify_takes_prefill_rows(self) -> bool:
@@ -2218,11 +2251,18 @@ def test_verify_facts_read_the_spec_pipeline_model() -> None:
         def release(self, request_id: Any) -> None:
             raise NotImplementedError
 
-    assert _verify_facts(_SpecPipeline()) == SpecGraphFacts(
-        verify_takes_prefill_rows=True,
-        verify_commits_long_rows=False,
-        successor_replay=True,
-    )
+    with patch.object(
+        export_module,
+        "method_has_separate_checkpoint_drafter",
+        return_value=True,
+    ) as separate:
+        assert _verify_facts(_SpecPipeline()) == SpecGraphFacts(
+            verify_takes_prefill_rows=True,
+            verify_commits_long_rows=False,
+            successor_replay=True,
+            drafter_checkpoint=True,
+        )
+    separate.assert_called_once_with("dspine")
     # A pipeline whose model is not a fused spec-decode one has no facts.
     assert _verify_facts(_PlainPipeline()) is None
 
@@ -2625,10 +2665,14 @@ def test_export_warns_when_no_cache_splits_the_positions_asked_for(
     assert "ignores the context parallel flags" not in caplog.text
 
 
-def _fused_bounds_processor(target: Any) -> _BatchProcessor:
+def _fused_bounds_processor(
+    target: SimpleNamespace, *, per_row_verify: bool = False
+) -> _BatchProcessor:
     config = _fake(
         speculative=SpeculativeConfig.model_construct(
-            speculative_method="mtp", verify_widths=3
+            speculative_method="mtp",
+            verify_widths=3,
+            per_row_verify=per_row_verify,
         ),
         model=_fake(
             data_parallel_degree=1,
@@ -2669,6 +2713,26 @@ def test_fused_export_bounds_include_the_targets_model_specific_dims() -> None:
         {"merged_total_seq_len": 76, "model_rows": 37}
     )
     target.max_dims.assert_called_once_with(["model_rows"], kv)
+
+
+@pytest.mark.parametrize(
+    ("per_row_verify", "expected"), [(False, 76), (True, 80)]
+)
+def test_spec_decode_max_dims_bounds_merged_rows_marker(
+    per_row_verify: bool, expected: int
+) -> None:
+    processor = _fused_bounds_processor(_fake(), per_row_verify=per_row_verify)
+    kv = _fake(page_size=128, num_draft_tokens=3)
+    model = _fake(batch_processor=processor, kv_params=kv)
+    decoder = _fake(
+        in_layouts=[
+            as_layout(TensorType(DType.uint8, [dim], device=DeviceRef.CPU()))
+            for dim in ("merged_seq_len", "merged_total_seq_len")
+        ]
+    )
+    assert batch_processor_dims(model, decoder) == BatchProcessorDims(
+        {"merged_seq_len": expected, "merged_total_seq_len": expected}
+    )
 
 
 def test_fused_export_preserves_the_targets_unbounded_dim_error() -> None:

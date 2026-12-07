@@ -64,7 +64,7 @@ from max.nn._graph_ops.sampling import (
     _draft_step_seed,
     _reshape_target_logits,
 )
-from max.nn.common_layers.mesh_axis import DP, TP
+from max.nn.common_layers.mesh_axis import DP, replica_size
 from max.nn.kv_cache import KVCacheInputsPerDevice, PagedCacheValues
 from max.nn.legacy.layer import Module
 from max.nn.outputs import ReturnHiddenStates
@@ -86,7 +86,7 @@ from .config import (
     MAGIC_DRAFT_TOKEN_ID,
     SpeculativeConfig,
 )
-from .draft_prefix import merge_draft_prefixes
+from .draft_prefix import merge_draft_prefixes, prefix_row_indices
 from .draft_scores import top_token_logit
 from .ragged_token_merger import (
     RaggedTokenMerger,
@@ -796,8 +796,9 @@ def _gather_prefix_rows(
         # dims do not, so rebind before the elementwise ops.
         ends = ends.rebind(lengths.shape + [1])
         k = ops.cast(ops.unsqueeze(lengths, -1), DType.int64)
-        rows = ends - (k + 1) + ops.min(t_range, k)
-        return ops.gather(h, ops.reshape(rows, (-1,)), axis=0)
+        return ops.gather(
+            h, prefix_row_indices(ends - (k + 1), k, t_range), axis=0
+        )
 
     def _body_live(
         h: TensorValue,
@@ -808,8 +809,9 @@ def _gather_prefix_rows(
         live = ops.cast(ops.unsqueeze(ends, -1), DType.int64)
         live = live.rebind(lengths.shape + [1])
         k = ops.cast(ops.unsqueeze(lengths, -1), DType.int64)
-        rows = live - (k + 1) + ops.min(t_range, k)
-        return ops.gather(h, ops.reshape(rows, (-1,)), axis=0)
+        return ops.gather(
+            h, prefix_row_indices(live - (k + 1), k, t_range), axis=0
+        )
 
     # The rule-less body gathers each device's own rows.
     if live_ends is None:
@@ -853,14 +855,6 @@ def slice_requests(
             )
         )
     return Tensor.from_shard_values(shards, mapping)
-
-
-def replica_size(mesh: DeviceMesh) -> int:
-    """Returns the devices one data-parallel replica spans.
-
-    It is the ``tp`` axis of a ``(dp, tp)`` mesh, else one device.
-    """
-    return mesh.axis_size(TP) if TP in mesh.axis_names else 1
 
 
 def gather_verify_prefix(
@@ -1409,6 +1403,7 @@ class SequentialDriver(
             verify_lengths: TensorValue | None = None
             no_proposals: TensorValue | None = None
             merged_live_ends: TensorValue | None = None
+            anchor_splits: TensorValue | None = None
             packed: Dim | None = None
             if self._input_spec.include_per_row_verify:
                 assert draft_scores is not None
@@ -1452,6 +1447,13 @@ class SequentialDriver(
                     w,
                     data_parallel_splits,
                 )
+                # One replica keeps the compacted merge, so a DP1 graph is
+                # unchanged; more anchor each replica at its mirror slot.
+                anchor_splits = (
+                    data_parallel_splits
+                    if self.data_parallel_degree > 1
+                    else None
+                )
                 merged_tokens, merged_offsets, merged_live_ends = (
                     merge_draft_prefixes(
                         tokens,
@@ -1459,14 +1461,15 @@ class SequentialDriver(
                         draft_tokens,
                         verify_lengths,
                         packed,
+                        anchor_splits,
                     )
                 )
                 merged_tokens = ops.rebind(merged_tokens, ["merged_seq_len"])
                 merged_offsets = ops.rebind(
                     merged_offsets, ["input_row_offsets_len"]
                 )
-                # Each replica's lengths sum to its exact B_r * w, so the
-                # uniform stride serves the mirror's replica boundaries.
+                # Lengths sum to at most B_r * w: anchoring meets the mirror at
+                # each replica boundary; one replica's underspend is a tail.
                 host_merged_offsets = (
                     compute_host_merged_offsets(
                         host_input_row_offsets, return_n_logits[0] - 1
@@ -1620,6 +1623,7 @@ class SequentialDriver(
                 verify_lengths=verify_lengths,
                 packed=packed,
                 host_input_row_offsets=host_input_row_offsets,
+                data_parallel_splits=anchor_splits,
             )
 
             all_draft_tokens, all_draft_dists, all_draft_scores = self._propose(

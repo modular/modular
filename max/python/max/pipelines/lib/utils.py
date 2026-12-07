@@ -36,8 +36,9 @@ from max.graph.weights import WeightData, Weights, WeightsAdapter
 from max.nn._compilation_timer import (  # noqa: F401
     CompilationTimer,
 )
+from max.nn.common_layers.mesh_axis import DP, replica_size
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping
+from max.tensor.sharding import DeviceMapping, Replicated, Sharded
 from max.tensor.sharding.action import PerShard
 from transformers import AutoConfig
 
@@ -46,6 +47,7 @@ from .weight_transform import WeightTransform
 # Break circular import by importing PipelineConfig under TYPE_CHECKING.
 if TYPE_CHECKING:
     from max.pipelines.lib.config import MAXModelConfig, PipelineConfig
+    from max.tensor.sharding import DeviceMesh
 
 logger = logging.getLogger("max.pipelines")
 
@@ -229,6 +231,51 @@ def _split_replicated_row_values(
         values,
         row_offsets,
         PerShard([index // group_size for index in range(num_devices)]),
+    )
+
+
+def _replica_live_ends(
+    live_ends: Tensor,
+    row_offsets: Tensor,
+    data_parallel_splits: Tensor | None,
+    mesh: DeviceMesh,
+    data_parallel_degree: int,
+) -> Tensor:
+    """Places global merged live ends the way the rows' offsets lie.
+
+    Args:
+        live_ends: ``[batch]`` merged live ends in the global frame.
+        row_offsets: The batch's global merged offsets, replicated on
+            the mesh.
+        data_parallel_splits: The host replica row boundaries; required
+            under data parallelism.
+        mesh: The mesh the verify step runs on.
+        data_parallel_degree: The replicas the batch splits across.
+
+    Returns:
+        The live ends on every device, each replica's own rows rebased
+        to its local frame under data parallelism.
+    """
+    if mesh.num_devices > 1:
+        live_ends = F.distributed_broadcast(live_ends, mesh)
+    else:
+        live_ends = live_ends.to(mesh)
+    if data_parallel_degree == 1:
+        return live_ends
+    assert data_parallel_splits is not None
+    return _split_replicated_row_values(
+        live_ends,
+        row_offsets,
+        data_parallel_splits,
+        DeviceMapping(
+            mesh,
+            tuple(
+                Sharded(0) if name == DP else Replicated()
+                for name in mesh.axis_names
+            ),
+        ),
+        group_size=replica_size(mesh),
+        prefix="verify_live_ends",
     )
 
 

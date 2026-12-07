@@ -12,7 +12,11 @@
 # ===----------------------------------------------------------------------=== #
 """Merges prompt tokens with each row's chosen prefix of draft tokens."""
 
-__all__ = ["merge_draft_prefixes", "merged_live_ends"]
+__all__ = [
+    "merge_draft_prefixes",
+    "merged_live_ends",
+    "prefix_row_indices",
+]
 
 from max.dtype import DType
 from max.graph import Dim, DimLike, TensorValue, ops
@@ -20,7 +24,7 @@ from max.nn._graph_ops import merge_ragged_tensors
 
 from .gated_delta_rollback import _row_plan
 from .ragged_token_merger import _shape_to_scalar
-from .verify_budget import replica_first_rows
+from .verify_budget import replica_row_bounds
 
 
 def merged_live_ends(
@@ -33,9 +37,9 @@ def merged_live_ends(
 
     A row's live rows are its prompt rows plus its live drafts, so its
     live end is its merged start plus both counts. An anchored merge can
-    park a replica's unspent budget as filler behind that end, so a
-    consumer that wants a row's last live row must read this tensor, not
-    the span end ``merged_offsets[j + 1]``.
+    pad a row with filler behind that end, so a consumer that wants a
+    row's last live row must read this tensor, not the span end
+    ``merged_offsets[j + 1]``.
 
     Args:
         merged_offsets: ``[batch + 1]`` merged row offsets.
@@ -55,6 +59,28 @@ def merged_live_ends(
     return starts + lengths + drafts
 
 
+def prefix_row_indices(
+    starts: TensorValue, lengths: TensorValue, slots: TensorValue
+) -> TensorValue:
+    """Returns the merged rows of each row's verify prefix, flattened.
+
+    Row r's slot t reads ``starts[r] + min(t, k_r)``: the row's ``k_r + 1``
+    prefix rows in ascending order, with slots past ``k_r`` repeating the
+    last one. ``slots`` must ascend from 0, since a descending range reads
+    each row's window newest first and reverses the verify block.
+
+    Args:
+        starts: ``[rows, 1]`` int64 first prefix row of each row, its end
+            less ``k_r + 1``, in the frame the rows are gathered from.
+        lengths: ``[rows, 1]`` int64 per-row verified draft counts ``k_r``.
+        slots: ``[N]`` int64 slots, ascending from 0.
+
+    Returns:
+        ``[rows * N]`` int64 row indices.
+    """
+    return ops.reshape(starts + ops.min(slots, lengths), (-1,))
+
+
 def merge_draft_prefixes(
     prompt_tokens: TensorValue,
     prompt_offsets: TensorValue,
@@ -72,9 +98,11 @@ def merge_draft_prefixes(
     drafts start at the live sum before it. With the splits the layout
     anchors instead: every replica's first row sits at its mirror slot
     ``first_row * width``, so the merged offsets equal the host mirror at
-    every replica boundary, and each replica's unspent budget stays
-    behind as filler in its last row's span. The filler repeats the last
-    live draft at or before it.
+    every replica boundary. Each replica's unspent budget pads its rows
+    as filler behind their live drafts, earliest rows first, and no row's
+    drafts span more than ``K`` slots, so every decode row stays inside
+    the verify window. The filler repeats the last live draft at or
+    before it.
 
     Args:
         prompt_tokens: The prompt tokens of shape [S].
@@ -83,8 +111,8 @@ def merge_draft_prefixes(
             this dtype.
         verify_lengths: Per-row draft counts of shape [B], int32. Each
             count is in ``0..=K``; each replica's counts sum to at most
-            its packed budget, and without ``data_parallel_splits`` they
-            sum to ``total`` exactly.
+            its packed budget. Without ``data_parallel_splits`` the
+            unspent budget is a tail past the last offset.
         total: The packed draft width. The merged tensor holds this many
             draft rows.
         data_parallel_splits: The CPU int64 ``[dp + 1]`` row boundaries
@@ -112,11 +140,14 @@ def merge_draft_prefixes(
             device,
         )
     else:
-        # Each replica's first row sits at its host mirror slot; the width
-        # derivation holds only while the engine stages total = batch * w.
+        # The anchored plan seats every replica's first row at its mirror
+        # slot; the width derivation below is correct while total = batch * w.
         batch = draft_tokens.shape[0]
         width = _shape_to_scalar(total, device, dtype=DType.int64) // (
             _shape_to_scalar(batch, device, dtype=DType.int64)
+        )
+        first_row, replica_end = replica_row_bounds(
+            batch, data_parallel_splits, device
         )
         rows, draft_offsets = _row_plan(
             None,
@@ -125,8 +156,9 @@ def merge_draft_prefixes(
             flat_drafts.shape[0],
             total,
             device,
-            first_row=replica_first_rows(batch, data_parallel_splits, device),
+            first_row=first_row,
             width=width,
+            replica_end=replica_end,
         )
     packed = ops.gather(flat_drafts, rows, axis=0)
 

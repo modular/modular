@@ -233,8 +233,8 @@ class V41Config:
             decoder_replay=checkpoint_decoder_replay(
                 config,
                 artifact_export=artifact_export,
-                # The planning architecture's own config path: its
-                # checkpoint's missing key resolves here and only here.
+                # This config path is the planning architecture's own, so
+                # its checkpoint's missing key resolves here and only here.
                 arch_plans_replay=True,
             ),
             engram_lookback_history=bool(

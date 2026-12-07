@@ -68,6 +68,9 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
 )
+from max.pipelines.lib.registration_draft import (
+    method_has_separate_checkpoint_drafter,
+)
 from max.pipelines.lib.registry import PIPELINE_REGISTRY
 from max.pipelines.lib.tokenizer import resolve_token_id_bound
 from max.pipelines.lib.weight_transform import (
@@ -80,7 +83,10 @@ from max.pipelines.modeling.types import (
     PipelineTask,
     PipelineTokenizer,
 )
-from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.config import (
+    SpeculativeConfig,
+    SpeculativeMethod,
+)
 from max.pipelines.speculative.decoder_replay import (
     checkpoint_decoder_replay,
     per_row_verify_replay_refusal,
@@ -566,7 +572,9 @@ def per_step_dims(layouts: Sequence[TensorLayout]) -> list[str]:
 
 
 def _verify_facts(
-    pipeline: object, kv_cache: KVCacheLayout | None = None
+    pipeline: object,
+    kv_cache: KVCacheLayout | None = None,
+    speculative_method: SpeculativeMethod | None = None,
 ) -> SpecGraphFacts | None:
     """Returns the fused graph's verify facts off the built pipeline model.
 
@@ -592,11 +600,20 @@ def _verify_facts(
                 "the fused graph has no built input specification"
             )
         draft_query_len = signature.draft_query_len
+    # The model's own config names the method; a spec'd test double or a
+    # model without one falls back to the caller's.
+    speculative = getattr(model, "pipeline_config", None)
+    method = (
+        speculative.speculative.speculative_method
+        if speculative is not None and speculative.speculative is not None
+        else speculative_method
+    )
     return SpecGraphFacts(
         verify_takes_prefill_rows=model.verify_takes_prefill_rows,
         verify_commits_long_rows=model.verify_commits_long_rows,
         successor_replay=model.successor_replay,
         draft_query_len=draft_query_len,
+        drafter_checkpoint=method_has_separate_checkpoint_drafter(method),
     )
 
 
@@ -735,6 +752,7 @@ def pipeline_speculative_config(
             if policy.adaptive is None or policy.adaptive_min_batch_size <= 1
             else policy.adaptive_min_batch_size
         ),
+        drafter_checkpoint=facts.drafter_checkpoint,
     )
 
 
@@ -1468,7 +1486,7 @@ def _check_per_row_verify(pipeline_config: PipelineConfig) -> None:
     if speculative is None or not speculative.per_row_verify:
         return
     # The replay resolves the same way the architecture's own config path
-    # resolves it; only a per-row export pays for the checkpoint lookup.
+    # resolves it; only a per-row export pays the checkpoint lookup.
     arch = PIPELINE_REGISTRY.retrieve_architecture(
         pipeline_config.models.main_architecture_name,
         prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
@@ -1557,7 +1575,7 @@ def export_pipeline(
         update={"artifact_export": True}
     )
     # The per-row combinations no boot serves refuse here too, before the
-    # build they would pay for.
+    # build; the check reads the artifact config, as the build does.
     _check_per_row_verify(pipeline_config)
     architecture = pipeline_config.models.main_architecture_name
     task = PIPELINE_REGISTRY.retrieve_pipeline_task(architecture)
@@ -1650,7 +1668,13 @@ def export_pipeline(
         engine_config=pipeline_engine_config(
             pipeline_config,
             retrieved.memory_plan,
-            verify_facts=_verify_facts(pipeline, kv_cache),
+            verify_facts=_verify_facts(
+                pipeline,
+                kv_cache,
+                pipeline_config.speculative.speculative_method
+                if pipeline_config.speculative is not None
+                else None,
+            ),
             prefix_caching=serves_prefix_caching(checkpoint_arch),
             prefill_token_budget=prefill_token_budget,
             prefill_capture_tokens=prefill_capture_tokens,

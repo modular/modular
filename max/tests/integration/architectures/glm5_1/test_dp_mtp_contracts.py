@@ -149,12 +149,14 @@ def test_verify_preserves_host_offsets_contexts_and_cache_ownership(
         hisparse: object,
         boundary: object,
         verify_lengths: Tensor | None = None,
+        live_ends: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         # The batch carries no HiSparse tables and no stage boundary, so the
         # verify passes neither.
         assert hisparse is None
         assert boundary is None
         assert verify_lengths is None
+        assert live_ends is None
         if dp > 1:
             # Exercise the actual split: uint32 host bounds fail constructing
             # the mixed static/runtime slice indices before a decoder runs.

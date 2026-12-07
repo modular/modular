@@ -186,11 +186,10 @@ def _reference_anchored_merge(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Merges each prompt with its kept drafts at the anchored layout.
 
-    Every replica's first row sits at its mirror slot, so row ``j``'s
-    drafts start at ``first_r(j) * width`` plus the live drafts of its
-    replica before it. Each replica's unspent budget stays behind as
-    filler in its last row's span, repeating the last live draft at or
-    before the gap.
+    Every replica's first row sits at its mirror slot ``first_r(j) *
+    width``. Each replica's unspent budget pads its rows behind their live
+    drafts, earliest rows first, up to ``K`` drafts a row, and the filler
+    repeats the last live draft at or before the gap.
 
     Args:
         prompt_tokens: The prompt tokens, in row order.
@@ -205,16 +204,17 @@ def _reference_anchored_merge(
         ends, as the anchored plan produces them.
     """
     batch = len(prompt_lengths)
+    num_drafts = int(draft_tokens.shape[1])
     prompt_offsets = np.cumsum([0, *prompt_lengths])
-    live_before = np.cumsum([0, *verify_lengths])
-    first_of_row = np.zeros(batch, dtype=np.int64)
+    draft_offsets: list[int] = []
     for start, stop in pairwise(splits):
-        first_of_row[start:stop] = start
-    draft_offsets = [
-        int(first_of_row[j]) * width
-        + int(live_before[j] - live_before[first_of_row[j]])
-        for j in range(batch)
-    ]
+        filler = (stop - start) * width - sum(verify_lengths[start:stop])
+        offset = start * width
+        for j in range(start, stop):
+            draft_offsets.append(offset)
+            pad = min(filler, num_drafts - verify_lengths[j])
+            filler -= pad
+            offset += verify_lengths[j] + pad
     draft_offsets.append(batch * width)
     merged_offsets = prompt_offsets + draft_offsets
     rows: list[np.ndarray] = []
@@ -289,18 +289,33 @@ def _check_anchored_case(
     np.testing.assert_array_equal(got_tokens, want_tokens)
     np.testing.assert_array_equal(got_offsets, want_offsets)
     np.testing.assert_array_equal(got_live_ends, want_live_ends)
+    # A decode row's span must fit the K + 1 verify window.
+    draft_spans = np.diff(got_offsets.astype(np.int64)) - prompt_lengths
+    assert (draft_spans >= lengths).all()
+    assert (draft_spans <= draft_tokens.shape[1]).all()
     return got_offsets, prompt_offsets
 
 
 def check_anchored_dead_leading_rows(merge: AnchoredMergePrefixes) -> None:
     """Checks a replica whose first row keeps no slots.
 
-    The dead row's span is empty and the next row's live drafts start at
-    the replica's anchor, so the case covers the ends trick around an
-    empty span.
+    The dead row takes the replica's filler before any live draft exists
+    to repeat, so its filler reads the first draft slot.
     """
     drafts = np.arange(9, dtype=np.int64).reshape(3, 3) + 200
     _check_anchored_case(merge, [1, 2, 1], drafts, [0, 2, 1], [0, 2, 3], 2)
+
+
+def check_anchored_one_row_without_proposal(
+    merge: AnchoredMergePrefixes, verify_lengths: list[int]
+) -> None:
+    """Checks one replica where one row proposes nothing and one takes K.
+
+    The filler goes to the row without a proposal, so the full row keeps
+    its K live drafts and no span outgrows the window.
+    """
+    drafts = np.arange(6, dtype=np.int64).reshape(2, 3) + 200
+    _check_anchored_case(merge, [1, 1], drafts, verify_lengths, [0, 2], 3)
 
 
 def check_anchored_full_rows_match_existing_merger(

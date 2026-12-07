@@ -385,8 +385,10 @@ class DeepseekV41RequestState(RequestStateStore):
         self._splits: np.ndarray | None = None
         self._return_n_logits = 1
         self._window = config.sliding_window
-        self._verify_width = (
-            config.dspark_block_size if config.dspark_trailing_inputs else 0
+        self._verify_rows_per_request = (
+            runtime.verify_rows_per_request(config.dspark_block_size)
+            if config.dspark_trailing_inputs
+            else 0
         )
 
     def _group(self, values: Sequence[Any]) -> tuple[Any, ...]:
@@ -415,7 +417,7 @@ class DeepseekV41RequestState(RequestStateStore):
         runtime = self.processor.runtime
         batch = runtime.max_global_batch_size
         tokens = runtime.max_batch_active_tokens
-        merged = tokens + batch * self._verify_width
+        merged = tokens + batch * self._verify_rows_per_request
         dims = {
             "replica_0_batch_size": batch,
             "global_batch_rows": batch,
@@ -431,7 +433,7 @@ class DeepseekV41RequestState(RequestStateStore):
         for r in range(max(1, runtime.data_parallel_degree)):
             dims[f"replay_kept_rows_{r}"] = merged
             dims[f"replay_kept_bounds_{r}"] = batch + 1
-            dims[f"replay_longest_{r}"] = tokens + self._verify_width
+            dims[f"replay_longest_{r}"] = tokens + self._verify_rows_per_request
         return dims
 
     def set_layout(

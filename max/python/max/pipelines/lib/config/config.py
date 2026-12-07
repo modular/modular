@@ -48,6 +48,7 @@ from max.pipelines.lib.pipeline_runtime_config import (
     PipelineRuntimeConfig,
 )
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    legacy_spec_pair,
     spec_decode_architecture,
 )
 from max.pipelines.lora import LoRAConfig
@@ -883,25 +884,21 @@ def _apply_speculative_target_architecture(
     if not target_archs:
         # Nothing to rewrite; the lookup below reports the real problem.
         return None
-    if target_archs[0] == "MiniMaxM3SparseForConditionalGeneration":
-        draft_archs = (
-            draft_model.huggingface_config.architectures
-            if draft_model is not None
-            else None
+    draft_archs = (
+        draft_model.huggingface_config.architectures
+        if draft_model is not None
+        else None
+    )
+    draft_arch = draft_archs[0] if draft_archs else None
+    if draft_arch is not None or draft_model is None:
+        pair_arch, required_method = legacy_spec_pair(
+            target_archs[0], speculative.speculative_method, draft_arch
         )
-        if speculative.is_mtp() and models.get("draft") is None:
-            target_archs[0] = (
-                "UnifiedMTPMiniMaxM3SparseForConditionalGeneration"
-            )
-        elif draft_archs and draft_archs[0] == "LlamaForCausalLMEagle3":
-            # M3 target + MHA (Llama-style) Eagle3 draft. The v0 Eagle3
-            # path forbids block-sparse attention.
-            target_archs[0] = "Eagle3MHAMiniMaxM3SparseForConditionalGeneration"
-        elif draft_archs and draft_archs[0] == "DSparkMiniMaxDraftModel":
-            _require_dspark(speculative, draft_archs[0])
-            target_archs[0] = (
-                "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration"
-            )
+        if required_method == "dspark":
+            assert draft_arch is not None
+            _require_dspark(speculative, draft_arch)
+        if pair_arch is not None:
+            target_archs[0] = pair_arch
     # The legacy branches above rewrote the name in place; there is no
     # unified architecture to hand back.
     return None

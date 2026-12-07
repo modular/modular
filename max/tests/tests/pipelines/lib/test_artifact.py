@@ -23,7 +23,7 @@ import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any
 
 import huggingface_hub
 import pytest
@@ -83,7 +83,7 @@ from max.pipelines.lib import (
     WeightRenaming,
     WeightTransform,
 )
-from typing_extensions import Self
+from typing_extensions import Self, TypedDict
 
 MODEL_REVISION = "a" * 40
 MODEL_REF = HuggingFaceRef("org/model", MODEL_REVISION)
@@ -767,6 +767,8 @@ _PCP_RECORD = {
 
 
 class _LadderFields(TypedDict, total=False):
+    """The ladder keys the contract test's dataclasses.replace splat names."""
+
     adaptive_verify_widths: tuple[int, ...]
     adaptive_verify_min_batch_size: int
 
@@ -786,6 +788,7 @@ SPECULATIVE = EngineSpeculativeConfig(
     verify_commits_long_rows=False,
     successor_replay=True,
     per_row_verify=True,
+    drafter_checkpoint=True,
 )
 
 ENGINE_CONFIG = EngineConfig(
@@ -866,6 +869,7 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
                 "verify_commits_long_rows": False,
                 "successor_replay": True,
                 "per_row_verify": True,
+                "drafter_checkpoint": True,
             },
             "prefill_context_parallel": None,
             "prefix_caching": False,
@@ -962,6 +966,25 @@ def test_a_per_row_verify_of_false_serializes_with_no_key(
     assert engine_config is not None
     assert engine_config.speculative is not None
     assert not engine_config.speculative.per_row_verify
+
+
+def test_a_drafter_checkpoint_of_false_serializes_with_no_key(
+    tmp_path: Path,
+) -> None:
+    """Checks that flag-off artifacts omit the drafter key and read it as off."""
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=dataclasses.replace(SPECULATIVE, drafter_checkpoint=False),
+    )
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"][
+        "speculative"
+    ]
+    assert "drafter_checkpoint" not in section
+    engine_config = deserialize(dest).engine_config
+    assert engine_config is not None
+    assert engine_config.speculative is not None
+    assert not engine_config.speculative.drafter_checkpoint
 
 
 def test_adaptive_verify_widths_round_trip(tmp_path: Path) -> None:

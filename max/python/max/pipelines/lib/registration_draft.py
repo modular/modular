@@ -33,6 +33,7 @@ from max.pipelines.speculative import (
 )
 from transformers import AutoConfig
 
+from .arch_lookup import ARCH_LOOKUP
 from .graph_specs import GraphRole
 from .interfaces.pipeline_model import _cast_to_parameter_dtypes
 from .module_registration import construct_module, device_mesh
@@ -54,7 +55,9 @@ __all__ = [
     "RegisteredDraftBuilder",
     "TargetHiddenStates",
     "default_target_hidden_states",
+    "method_has_separate_checkpoint_drafter",
     "method_requires_checkpoint_width",
+    "method_state_pool_dtype",
     "registered_draft",
 ]
 
@@ -241,6 +244,19 @@ class DraftRegistration(Generic[_ModuleT, _ConfigT]):
             setattr(draft, slot, source)
 
 
+def _method_drafts(
+    method: SpeculativeMethod | None,
+) -> list[DraftRegistration[object, object]]:
+    """Returns the drafts registered so far that serve ``method``."""
+    if method is None:
+        return []
+    return [
+        arch.draft
+        for arch in ARCH_LOOKUP.architectures.values()
+        if arch.draft is not None and arch.draft.method == method
+    ]
+
+
 def registered_draft(
     method: SpeculativeMethod | None,
 ) -> DraftRegistration[Any, Any] | None:
@@ -249,16 +265,8 @@ def registered_draft(
     Reads the architectures registered so far; several drafts may serve one
     method, and the first registered answers.
     """
-    # Imported here: drafts register lazily with their architecture, and the
-    # registry module imports this package.
-    from .registry import PIPELINE_REGISTRY
-
-    if method is None:
-        return None
-    for arch in PIPELINE_REGISTRY.architectures.values():
-        if arch.draft is not None and arch.draft.method == method:
-            return arch.draft
-    return None
+    drafts = _method_drafts(method)
+    return drafts[0] if drafts else None
 
 
 def method_requires_checkpoint_width(
@@ -270,18 +278,37 @@ def method_requires_checkpoint_width(
     checkpoint read pays for it. Methods with no such registration cannot
     pair a checkpoint-width draft, whatever their target.
     """
-    # Imported here: drafts register lazily with their architecture, and
-    # the registry module imports this package.
-    from .registry import PIPELINE_REGISTRY
-
-    if method is None:
-        return False
     return any(
-        arch.draft is not None
-        and arch.draft.method == method
-        and arch.draft.export_requires_checkpoint_width
-        for arch in PIPELINE_REGISTRY.architectures.values()
+        draft.export_requires_checkpoint_width
+        for draft in _method_drafts(method)
     )
+
+
+def method_has_separate_checkpoint_drafter(
+    method: SpeculativeMethod | None,
+) -> bool:
+    """Returns whether a draft registered for ``method`` has its own checkpoint.
+
+    The method-level answer assumes its registrations agree on ownership.
+    """
+    return any(
+        draft.separate_checkpoint_drafter for draft in _method_drafts(method)
+    )
+
+
+def method_state_pool_dtype(method: SpeculativeMethod | None) -> DType | None:
+    """Returns the state-pool dtype the drafts serving ``method`` require.
+
+    Raises:
+        ValueError: If registrations disagree on the dtype.
+    """
+    dtypes = {draft.state_pool_dtype for draft in _method_drafts(method)}
+    if len(dtypes) > 1:
+        raise ValueError(
+            f"The drafts registered for {method!r} disagree on the"
+            f" state-pool dtype: {sorted(map(str, dtypes))}."
+        )
+    return next(iter(dtypes), None)
 
 
 @dataclass

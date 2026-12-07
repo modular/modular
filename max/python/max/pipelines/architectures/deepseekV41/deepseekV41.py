@@ -1351,8 +1351,8 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                 gather_last_tokens(normalized, offsets, live_ends)
             )
             return ModuleV3Outputs(next_token_logits=self._compute_logits(last))
-        # A merge that parks filler behind a row's live end must pass the
-        # live ends, or the gather reads a filler row as the last row.
+        # A merge whose layout parks filler behind a row's live end must
+        # pass the live ends, or the gather reads a filler row.
         last_idx = (live_ends if live_ends is not None else offsets[1:]) - 1
         last_raw = F.gather(hidden, last_idx, axis=0)
         hidden = self.norm(hidden)

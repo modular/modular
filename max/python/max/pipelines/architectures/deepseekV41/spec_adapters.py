@@ -495,8 +495,8 @@ class DeepseekV41BlockTarget:
                 as_tensors(batch.return_n_logits),
                 target.mesh,
                 dp,
-                # The anchored merge parks unspent budget as filler behind
-                # the last row's live end, so the gather reads live ends.
+                # The anchored merge parks filler behind its last row's live
+                # end, so the gather must read the live ends, not the span ends.
                 live_ends=b.live_ends,
             )
         elif dp > 1:

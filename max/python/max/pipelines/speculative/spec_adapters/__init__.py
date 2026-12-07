@@ -75,6 +75,7 @@ __all__ = [
     "has_adapter",
     "hisparse_input_types",
     "host_token_domain",
+    "merged_rows_marker",
     "per_row_verify_layout_error",
     "per_row_verify_route_error",
     "prepares_every_batch",
@@ -155,6 +156,12 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
         ".qwen3_5_modulev3.spec_adapters"
     ),
     "Qwen4ExpForConditionalGeneration": "qwen4_exp_spec",
+    "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration": (
+        "minimax_m3_dspark.spec_adapters"
+    ),
+    "UnifiedMTPMiniMaxM3SparseForConditionalGeneration": (
+        "minimax_m3_mtp.target_adapter"
+    ),
 }
 
 
@@ -408,6 +415,28 @@ def verifies_per_row(
         )
         is None
     )
+
+
+def merged_rows_marker(target_arch: str, method: str) -> bool:
+    """Whether the per-row verify pins the merged extent via ``merged_rows``.
+
+    The block driver's per-row width read host-reads ``merged_seq_len``;
+    a signature that leaves the dim unpinned closes a dependency cycle at
+    compile, because the prefix merge consumes the packed count a shape
+    read computes from the merge's own output extent. This is the DSV4.1
+    ``image_token_mask`` pattern extended to a route that does not
+    already carry a pin, so a target that does, as DSV4.1's own strictly
+    validated engine contract records, must not opt in.
+
+    Args:
+        target_arch: The target checkpoint's architecture name.
+        method: The speculative method the pairing runs.
+
+    Returns:
+        Whether the driver declares the marker under ``method``.
+    """
+    adapter = _adapter_if_any(target_arch)
+    return adapter is not None and method in adapter.merged_rows_marker_methods
 
 
 def per_row_verify_layout_error(
