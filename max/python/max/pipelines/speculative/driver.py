@@ -322,6 +322,13 @@ class SequentialBatch(Generic[_T, _B, _V]):
     The selection floors these rows' survival and the accept zeroes
     their count, so both read one flag rather than each recounting."""
 
+    merged_live_ends: _T | None = None
+    """Each row's live end in the merged frame, ``None`` on other exports.
+
+    A merge whose layout parks filler behind a row's live end needs this
+    tensor where a consumer wants the row's last live row, because
+    ``merged_offsets[j + 1]`` then names the span end instead."""
+
     @property
     def drafts_all_rows(self) -> bool:
         """Whether every row in the batch drafts, as it always did."""
@@ -725,6 +732,7 @@ def gather_prefix_rows(
     return_n_logits: Tensor,
     mesh: DeviceMesh,
     data_parallel_degree: int = 1,
+    live_ends: Tensor | None = None,
 ) -> tuple[Tensor, Tensor]:
     """Gathers each row's verify prefix: ``k_r + 1`` rows, ``n`` slots wide.
 
@@ -737,9 +745,14 @@ def gather_prefix_rows(
     placeholder drafts that always reject. Also returns the offsets the
     fixed-width block needs, ``return_n_logits`` apart.
 
+    ``end_r`` is the row's live end, ``live_ends[r]`` when the merge's
+    layout can park filler behind it and the span end
+    ``input_row_offsets[r + 1]`` otherwise.
+
     ``verify_lengths`` must already sit on ``mesh`` (see
     :func:`mesh_verify_lengths`): the rule-less body runs on every
     device, so a single-device tensor is unreadable on the others.
+    ``live_ends``, when given, must sit on ``mesh`` the same way.
 
     Under data parallelism (``data_parallel_degree > 1``), ``h`` holds
     each replica's own rows and ``input_row_offsets`` and
@@ -749,7 +762,12 @@ def gather_prefix_rows(
     cross devices. The offsets then span the joined batch.
     """
     variable_h = _gather_prefix_rows(
-        h, input_row_offsets, verify_lengths, return_n_logits, mesh
+        h,
+        input_row_offsets,
+        verify_lengths,
+        return_n_logits,
+        mesh,
+        live_ends=live_ends,
     )
     return _join_replicas(
         variable_h, return_n_logits, mesh, data_parallel_degree
@@ -762,6 +780,7 @@ def _gather_prefix_rows(
     verify_lengths: Tensor,
     return_n_logits: Tensor,
     mesh: DeviceMesh,
+    live_ends: Tensor | None = None,
 ) -> Tensor:
     n = return_n_logits[0]
     t_range = _mesh_range(0, n, 1, "return_n_logits_range", mesh)
@@ -780,9 +799,25 @@ def _gather_prefix_rows(
         rows = ends - (k + 1) + ops.min(t_range, k)
         return ops.gather(h, ops.reshape(rows, (-1,)), axis=0)
 
+    def _body_live(
+        h: TensorValue,
+        ends: TensorValue,
+        lengths: TensorValue,
+        t_range: TensorValue,
+    ) -> TensorValue:
+        live = ops.cast(ops.unsqueeze(ends, -1), DType.int64)
+        live = live.rebind(lengths.shape + [1])
+        k = ops.cast(ops.unsqueeze(lengths, -1), DType.int64)
+        rows = live - (k + 1) + ops.min(t_range, k)
+        return ops.gather(h, ops.reshape(rows, (-1,)), axis=0)
+
     # The rule-less body gathers each device's own rows.
-    return F.functional(_body)(
-        h, input_row_offsets, verify_lengths, t_range
+    if live_ends is None:
+        return F.functional(_body)(
+            h, input_row_offsets, verify_lengths, t_range
+        ).rebind_mapping(h.mapping)
+    return F.functional(_body_live)(
+        h, live_ends, verify_lengths, t_range
     ).rebind_mapping(h.mapping)
 
 
@@ -836,11 +871,14 @@ def gather_verify_prefix(
     return_n_logits: Tensor,
     mesh: DeviceMesh,
     data_parallel_degree: int,
+    live_ends: Tensor | None = None,
 ) -> tuple[Tensor, Tensor]:
     """Gathers each row's verify prefix from the driver's global lengths.
 
     Places ``verify_lengths`` with :func:`mesh_verify_lengths`, then
-    gathers with :func:`gather_prefix_rows`.
+    gathers with :func:`gather_prefix_rows`. ``live_ends``, when given,
+    must already sit on ``mesh`` in each replica's local frame, like
+    ``input_row_offsets``.
     """
     lengths = mesh_verify_lengths(
         verify_lengths, data_parallel_splits, mesh, data_parallel_degree
@@ -852,6 +890,7 @@ def gather_verify_prefix(
         return_n_logits,
         mesh,
         data_parallel_degree=data_parallel_degree,
+        live_ends=live_ends,
     )
 
 
@@ -1369,6 +1408,7 @@ class SequentialDriver(
             signals = signal_buffers or []
             verify_lengths: TensorValue | None = None
             no_proposals: TensorValue | None = None
+            merged_live_ends: TensorValue | None = None
             packed: Dim | None = None
             if self._input_spec.include_per_row_verify:
                 assert draft_scores is not None
@@ -1412,12 +1452,14 @@ class SequentialDriver(
                     w,
                     data_parallel_splits,
                 )
-                merged_tokens, merged_offsets = merge_draft_prefixes(
-                    tokens,
-                    input_row_offsets,
-                    draft_tokens,
-                    verify_lengths,
-                    packed,
+                merged_tokens, merged_offsets, merged_live_ends = (
+                    merge_draft_prefixes(
+                        tokens,
+                        input_row_offsets,
+                        draft_tokens,
+                        verify_lengths,
+                        packed,
+                    )
                 )
                 merged_tokens = ops.rebind(merged_tokens, ["merged_seq_len"])
                 merged_offsets = ops.rebind(
@@ -1506,6 +1548,7 @@ class SequentialDriver(
                 draft_block_offsets=draft_block_offsets,
                 verify_lengths=verify_lengths,
                 rows_without_proposals=no_proposals,
+                merged_live_ends=merged_live_ends,
             )
 
             verified = self._verify(batch)
@@ -1767,6 +1810,7 @@ class SequentialDriver(
                     n_devs=len(self.devices),
                     device=batch.device0,
                     verify_lengths=batch.verify_lengths,
+                    merged_live_ends=batch.merged_live_ends,
                 )
 
             if prefill.token is not None:

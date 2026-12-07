@@ -25,6 +25,7 @@ from max.experimental.cascade.deployment.routing import HybridRuntime
 from max.experimental.cascade.interfaces.pipeline import CascadePipeline
 from max.experimental.cascade.serve import main
 from max.pipelines.lib import PipelineArgs
+from max.pipelines.lib.pipeline_args import _CycloptsPipelineArgs
 
 _RUST_RUNTIME_MODULE = (
     "max.experimental.cascade.rust_runtime.local_rust_runtime"
@@ -67,7 +68,7 @@ async def test_serve_starts_rust_pool_for_rust_workers(
     monkeypatch.setattr(main, "build_router", build_router)
     with pytest.raises(_Stop):
         await main.serve(
-            PipelineArgs(),
+            _CycloptsPipelineArgs(),
             ContextConfig(local_cpu_workers=0),
         )
 
@@ -106,7 +107,7 @@ async def test_serve_sizes_gpu_workers_only_when_unset_and_needed(
     monkeypatch.setattr(ContextConfig, "export_otlp_endpoint", stop)
     with pytest.raises(_Stop):
         await main.serve(
-            PipelineArgs(),
+            _CycloptsPipelineArgs(),
             ContextConfig(
                 local_cpu_workers=local_cpu_workers,
                 local_gpu_workers=local_gpu_workers,
@@ -146,7 +147,7 @@ async def test_serve_defaults_cpu_workers_from_pipeline(
     monkeypatch.setattr(main, "build_pipeline", build_pipeline)
     monkeypatch.setattr(ContextConfig, "export_otlp_endpoint", stop)
     with pytest.raises(_Stop):
-        await main.serve(PipelineArgs(), context_config)
+        await main.serve(_CycloptsPipelineArgs(), context_config)
 
     (config,) = seen
     assert config.local_cpu_workers == expected

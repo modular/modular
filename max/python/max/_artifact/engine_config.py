@@ -252,6 +252,13 @@ class EngineSpeculativeConfig:
         per_row_verify: Whether the graph verifies a per-row prefix of
             the drafts, so it also takes the previous step's draft scores
             and the calibrator's coefficients.
+        adaptive_verify_widths: The widths an adaptive verify narrows
+            through, strictly ascending from at least 1 to K, each one
+            among ``verify_widths``. ``None`` when the artifact records no
+            ladder.
+        adaptive_verify_min_batch_size: The decode batch size the ladder
+            waits for before narrowing below K. ``None`` when the
+            artifact records no floor.
     """
 
     speculative_method: str
@@ -267,6 +274,8 @@ class EngineSpeculativeConfig:
     verify_commits_long_rows: bool = False
     successor_replay: bool = False
     per_row_verify: bool = False
+    adaptive_verify_widths: tuple[int, ...] | None = None
+    adaptive_verify_min_batch_size: int | None = None
 
     def __post_init__(self) -> None:
         widths = self.verify_widths
@@ -299,6 +308,63 @@ class EngineSpeculativeConfig:
             raise ArtifactError(
                 f"draft_query_len must be positive, got {self.draft_query_len}"
             )
+        # The sidecar mirrors the registry's adaptive width contract; the
+        # artifact adds that every ladder width is one the export captured.
+        ladder = self.adaptive_verify_widths
+        floor = self.adaptive_verify_min_batch_size
+        if ladder is None:
+            if floor is not None:
+                raise ArtifactError(
+                    "adaptive_verify_min_batch_size needs"
+                    " adaptive_verify_widths to name a width ladder; without"
+                    " one every step verifies"
+                    f" {self.num_speculative_tokens}"
+                )
+        else:
+            if not ladder:
+                raise ArtifactError(
+                    "adaptive_verify_widths must name at least one width,"
+                    f" got {list(ladder)}"
+                )
+            if floor is not None and floor < 1:
+                raise ArtifactError(
+                    f"adaptive_verify_min_batch_size {floor} floors nothing;"
+                    " leave the key absent to verify"
+                    f" {self.num_speculative_tokens} at every batch size"
+                )
+            if list(ladder) != sorted(set(ladder)):
+                raise ArtifactError(
+                    "adaptive_verify_widths must be distinct widths,"
+                    f" ascending, got {list(ladder)}"
+                )
+            if ladder[0] < 1:
+                raise ArtifactError(
+                    "adaptive_verify_widths must start at 1 or above, got"
+                    f" {list(ladder)}"
+                )
+            if ladder[-1] != self.num_speculative_tokens:
+                raise ArtifactError(
+                    f"adaptive_verify_widths {list(ladder)} must end at"
+                    f" {self.num_speculative_tokens}, the width every step"
+                    " drafts"
+                )
+            # A one-width `[K]` ladder never narrows; the writer refuses
+            # it so no export can emit an artifact the engine will not boot.
+            if len(ladder) == 1:
+                raise ArtifactError(
+                    f"adaptive_verify_widths {list(ladder)} never narrows: a"
+                    " one-width ladder names only"
+                    f" {self.num_speculative_tokens}, the width every step"
+                    " drafts; leave the key absent to verify"
+                    f" {self.num_speculative_tokens} at every batch size"
+                )
+            if any(width not in widths for width in ladder):
+                raise ArtifactError(
+                    f"adaptive_verify_widths {list(ladder)} names width"
+                    f" {next(w for w in ladder if w not in widths)}, which"
+                    f" verify_widths {list(widths)} does not capture; the"
+                    " ladder must stay within the captured widths"
+                )
 
 
 @dataclass(frozen=True)
@@ -506,6 +572,20 @@ class EngineConfig:
                     if speculative.per_row_verify
                     else {}
                 ),
+                # The ladder ships only when the pipeline declares adaptive
+                # widths, so a default export stays byte-identical.
+                **(
+                    {"adaptive_verify_widths": list(ladder)}
+                    if (ladder := speculative.adaptive_verify_widths)
+                    is not None
+                    else {}
+                ),
+                **(
+                    {"adaptive_verify_min_batch_size": floor}
+                    if (floor := speculative.adaptive_verify_min_batch_size)
+                    is not None
+                    else {}
+                ),
             },
             "prefill_context_parallel": None
             if (pcp := self.prefill_context_parallel) is None
@@ -678,6 +758,12 @@ def _speculative(value: ArtifactType) -> EngineSpeculativeConfig:
         verify_commits_long_rows=_bool(obj["verify_commits_long_rows"]),
         successor_replay=_bool(obj["successor_replay"]),
         per_row_verify=_bool(obj.get("per_row_verify", False)),
+        adaptive_verify_widths=decode_optional(
+            lambda widths: tuple(_int(width) for width in expect(widths, list))
+        )(obj.get("adaptive_verify_widths")),
+        adaptive_verify_min_batch_size=decode_optional(_int)(
+            obj.get("adaptive_verify_min_batch_size")
+        ),
     )
 
 

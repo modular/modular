@@ -2894,6 +2894,48 @@ struct MergeRaggedTensors:
         )
 
 
+@extensibility.register("ragged.merge_ragged_tensors_padded_b")
+struct MergeRaggedTensorsPaddedB:
+    """Registers the `ragged.merge_ragged_tensors_padded_b` graph op with the graph compiler.
+
+    Unlike `ragged.merge_ragged_tensors`, `b` may carry padding rows.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute(
+        output: Some[Output & Tensor],
+        output_row_offsets: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        a_row_offsets: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        b_row_offsets: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(output_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(a_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert conforms_to(type_of(b_row_offsets), TileTensorable)
+        comptime dtype = type_of(output).dtype
+        comptime rank = type_of(output).rank
+        comptime assert type_of(output_row_offsets).rank == 1
+        comptime assert type_of(a).rank == rank
+        comptime assert type_of(a_row_offsets).rank == 1
+        comptime assert type_of(b).rank == rank
+        comptime assert type_of(b_row_offsets).rank == 1
+        merge_ragged_tensors[rank=rank, padded_b=True](
+            output.to_tile_tensor(),
+            output_row_offsets.to_tile_tensor[.uint32](),
+            a.to_tile_tensor[dtype](),
+            a_row_offsets.to_tile_tensor[.uint32](),
+            b.to_tile_tensor[dtype](),
+            b_row_offsets.to_tile_tensor[.uint32](),
+            ctx,
+        )
+
+
 @extensibility.register("matmul.lora_sgmv.ragged")
 struct Struct_lora_sgmv_ragged:
     """Registers the `matmul.lora_sgmv.ragged` graph op with the graph compiler.

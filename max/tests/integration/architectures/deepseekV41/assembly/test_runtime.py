@@ -891,7 +891,7 @@ def test_real_fused_dspark_named_history_virtual_sm100(
         )
         speculative = SpeculativeConfig.model_construct(
             speculative_method="dspark",
-            num_speculative_tokens=5,
+            verify_widths=5,
             draft_proposal="sampled",
             use_greedy_acceptance=False,
             draft_probs_layout="replica" if dp > 1 else "device0",

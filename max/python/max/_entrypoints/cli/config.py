@@ -50,6 +50,7 @@ from max.pipelines.lib import (
     SamplingConfig,
     SpeculativeConfig,
 )
+from max.pipelines.speculative.adaptive_width import parse_verify_widths
 from pydantic import BaseModel
 from typing_extensions import ParamSpec
 
@@ -232,10 +233,23 @@ def get_normalized_flag_names(
     return (f"--{normalized_name}",)
 
 
+def _parse_verify_width_option(
+    ctx: click.Context, param: click.Parameter, value: str | None
+) -> int | tuple[int, ...] | None:
+    if value is None:
+        return None
+    try:
+        return parse_verify_widths(value)
+    except ValueError as err:
+        raise click.BadParameter(str(err), ctx=ctx, param=param) from err
+
+
 def create_click_option(
     help_for_fields: dict[str, str],
     dataclass_field: Any,
     field_type: Any,
+    *,
+    callback: Callable[..., object] | None = None,
 ) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     # Get Help text.
     help_text = help_for_fields.get(dataclass_field.name)
@@ -249,6 +263,7 @@ def create_click_option(
         default=get_default(dataclass_field),
         multiple=is_multiple(field_type),
         type=get_field_type(field_type),
+        callback=callback,
     )
 
 
@@ -275,7 +290,8 @@ def get_fields_from_pydantic_model(
     for field_name, field_info in model_fields.items():
         # Create a simple object that mimics dataclass Field.
         field_obj = SimpleNamespace()
-        field_obj.name = field_name
+        field_obj.name = field_info.alias or field_name
+        field_obj.field_name = field_name
 
         # Extract default value from Pydantic FieldInfo
         # In Pydantic v2, field_info.default is PydanticUndefined if not set,
@@ -367,7 +383,7 @@ def config_to_flag(
     options: list[tuple[str, Callable[..., Any]]] = []
     param_names: set[str] = set()
     help_text = {
-        field_name: field_info.description
+        (field_info.alias or field_name): field_info.description
         for field_name, field_info in cls.model_fields.items()
         if field_info.description
     }
@@ -376,11 +392,24 @@ def config_to_flag(
 
     for _field in get_fields_from_pydantic_model(cls):
         # Skip config fields that are not exposed in CLI.
-        if _field.name in skip_fields:
+        if _field.field_name in skip_fields:
             continue
 
         original_name = _field.name
-        field_type = field_types[original_name]
+        field_type = field_types[_field.field_name]
+        callback = (
+            _parse_verify_width_option
+            if cls is SpeculativeConfig
+            and original_name == "num_speculative_tokens"
+            else None
+        )
+        # Keep text input intact for the model to validate multi-type fields.
+        if (
+            is_optional(field_type)
+            and str in get_args(field_type)
+            and len(get_args(field_type)) > 2
+        ):
+            field_type = str
 
         if prefix:
             # Create a copy of the help text with the prefixed name
@@ -395,12 +424,14 @@ def config_to_flag(
             modified_field = copy(_field)
             modified_field.name = new_name
             new_option = create_click_option(
-                help_text, modified_field, field_type
+                help_text, modified_field, field_type, callback=callback
             )
             param_names.add(new_name)
         else:
             new_name = original_name
-            new_option = create_click_option(help_text, _field, field_type)
+            new_option = create_click_option(
+                help_text, _field, field_type, callback=callback
+            )
             param_names.add(original_name)
         options.append((new_name, new_option))
 

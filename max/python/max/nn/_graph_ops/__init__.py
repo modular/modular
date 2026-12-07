@@ -19753,6 +19753,7 @@ def merge_ragged_tensors(
     a_row_offsets: TensorValue,
     b: TensorValue,
     b_row_offsets: TensorValue,
+    padded_b: bool = False,
 ) -> tuple[TensorValue, TensorValue]:
     """Merges two ragged tensors into a single ragged tensor.
 
@@ -19767,6 +19768,8 @@ def merge_ragged_tensors(
         b: The second ragged tensor of shape [total_b_rows, ...].
         b_row_offsets: The row offsets of the second ragged tensor, indicating
             where each batch starts and ends in `b`.
+        padded_b: Whether `b` may carry padding rows past its live total. They
+            copy after the last batch's rows and the merged offsets skip them.
 
     Returns:
         A tuple of two tensors:
@@ -19815,7 +19818,9 @@ def merge_ragged_tensors(
     c_shape = [a.shape[0] + b.shape[0]] + a.shape[1:]
 
     results = ops.custom(
-        "ragged.merge_ragged_tensors",
+        "ragged.merge_ragged_tensors_padded_b"
+        if padded_b
+        else "ragged.merge_ragged_tensors",
         device=a.device,
         values=[a, a_row_offsets, b, b_row_offsets],
         out_types=[

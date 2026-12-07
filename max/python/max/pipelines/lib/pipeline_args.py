@@ -42,11 +42,13 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.modeling.types.task import PipelineTask
 from max.pipelines.sampling import SamplingConfig
+from max.pipelines.speculative.adaptive_width import parse_verify_widths
 from max.pipelines.speculative.config import SpeculativeConfig
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ModelWrapValidatorHandler,
     PrivateAttr,
     field_validator,
     model_validator,
@@ -88,12 +90,16 @@ def _nest_flat_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     """
     nested = dict(kwargs)
     for path, config_class in _FLAT_KWARG_SUBTREES:
+        names = (
+            field.alias or name
+            for name, field in config_class.model_fields.items()
+        )
         popped = {
-            field: nested.pop(field)
-            for field in config_class.model_fields
-            if field in nested
-            and field not in _SHARED_CONFIG_FIELDS
-            and field not in _SECTION_NAMES
+            name: nested.pop(name)
+            for name in names
+            if name in nested
+            and name not in _SHARED_CONFIG_FIELDS
+            and name not in _SECTION_NAMES
         }
         # ``None`` means "flag not supplied", so dropping it lets the config
         # file (then the field default) win instead of a placeholder.
@@ -160,9 +166,12 @@ def _flatten_set_fields(args: PipelineArgs) -> dict[str, Any]:
         elif name in _SECTION_NAMES and isinstance(value, ConfigModel):
             subtree_set = value.model_fields_set - _SHARED_CONFIG_FIELDS
             for field in subtree_set:
-                flat[field] = _leaf_value(getattr(value, field))
+                alias = type(value).model_fields[field].alias
+                flat[alias or field] = _leaf_value(getattr(value, field))
         else:
             flat[name] = _leaf_value(value)
+    if isinstance(args, _CycloptsPipelineArgs):
+        flat.update(args._speculative_overrides)
     return flat
 
 
@@ -920,3 +929,29 @@ class PipelineArgs(ConfigFileModel):
                     "for draft model"
                 )
                 draft_kwargs["header_only_weights"] = True
+
+
+class _CycloptsPipelineArgs(PipelineArgs):
+    _speculative_overrides: dict[str, object] = PrivateAttr(
+        default_factory=dict
+    )
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _bind_speculative_overrides(
+        cls, data: object, handler: ModelWrapValidatorHandler[Self]
+    ) -> Self:
+        if not isinstance(data, dict) or not isinstance(
+            section := data.get("speculative"), dict
+        ):
+            return handler(data)
+
+        # The recipe can supply the method or width needed for validation.
+        data = dict(data)
+        data.pop("speculative")
+        overrides = dict(section)
+        if (width := overrides.pop("verify_widths", None)) is not None:
+            overrides["num_speculative_tokens"] = parse_verify_widths(width)
+        args = handler(data)
+        args._speculative_overrides = overrides
+        return args

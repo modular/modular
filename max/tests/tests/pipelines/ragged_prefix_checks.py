@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from itertools import pairwise
 
 import numpy as np
 from max.driver import CPU, Buffer
@@ -26,6 +27,11 @@ from max.pipelines.speculative.ragged_token_merger import ragged_token_merger
 MergePrefixes = Callable[
     [np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     tuple[np.ndarray, np.ndarray],
+]
+
+AnchoredMergePrefixes = Callable[
+    [np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int],
+    tuple[np.ndarray, np.ndarray, np.ndarray],
 ]
 
 
@@ -168,3 +174,184 @@ def check_seeded_random_lengths(merge: MergePrefixes) -> None:
     lengths = np.minimum(lengths, 5)
     lengths[0] += 20 - int(lengths.sum())
     _check_case(merge, [3, 1, 2, 1, 4, 2, 1, 1], drafts, lengths.tolist())
+
+
+def _reference_anchored_merge(
+    prompt_tokens: np.ndarray,
+    prompt_lengths: list[int],
+    draft_tokens: np.ndarray,
+    verify_lengths: list[int],
+    splits: list[int],
+    width: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Merges each prompt with its kept drafts at the anchored layout.
+
+    Every replica's first row sits at its mirror slot, so row ``j``'s
+    drafts start at ``first_r(j) * width`` plus the live drafts of its
+    replica before it. Each replica's unspent budget stays behind as
+    filler in its last row's span, repeating the last live draft at or
+    before the gap.
+
+    Args:
+        prompt_tokens: The prompt tokens, in row order.
+        prompt_lengths: The prompt length of each row.
+        draft_tokens: The draft tokens, ``[batch, K]``.
+        verify_lengths: The kept draft count of each row.
+        splits: The first row of each replica, then the batch size.
+        width: The packed draft slots per row, the mirror stride.
+
+    Returns:
+        The merged tokens, the merged row offsets and the merged live
+        ends, as the anchored plan produces them.
+    """
+    batch = len(prompt_lengths)
+    prompt_offsets = np.cumsum([0, *prompt_lengths])
+    live_before = np.cumsum([0, *verify_lengths])
+    first_of_row = np.zeros(batch, dtype=np.int64)
+    for start, stop in pairwise(splits):
+        first_of_row[start:stop] = start
+    draft_offsets = [
+        int(first_of_row[j]) * width
+        + int(live_before[j] - live_before[first_of_row[j]])
+        for j in range(batch)
+    ]
+    draft_offsets.append(batch * width)
+    merged_offsets = prompt_offsets + draft_offsets
+    rows: list[np.ndarray] = []
+    for j in range(batch):
+        rows.append(prompt_tokens[prompt_offsets[j] : prompt_offsets[j + 1]])
+        rows.append(draft_tokens[j, : verify_lengths[j]])
+        gap = draft_offsets[j + 1] - draft_offsets[j] - verify_lengths[j]
+        if gap:
+            # The filler repeats the last live draft at or before the row.
+            live = j
+            while live >= 0 and verify_lengths[live] == 0:
+                live -= 1
+            fill = (
+                draft_tokens[live, verify_lengths[live] - 1]
+                if live >= 0
+                else draft_tokens[0, 0]
+            )
+            rows.append(np.full(gap, fill))
+    merged = (
+        np.concatenate(rows) if rows else np.array([], dtype=draft_tokens.dtype)
+    )
+    live_ends = (
+        merged_offsets[:-1]
+        + (prompt_offsets[1:] - prompt_offsets[:-1])
+        + verify_lengths
+    )
+    return (
+        merged,
+        np.array(merged_offsets, dtype=np.uint32),
+        np.array(live_ends, dtype=np.uint32),
+    )
+
+
+def _check_anchored_case(
+    merge: AnchoredMergePrefixes,
+    prompt_lengths: list[int],
+    draft_tokens: np.ndarray,
+    verify_lengths: list[int],
+    splits: list[int],
+    width: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Checks one anchored case against the layout oracle.
+
+    Args:
+        merge: The anchored merge runner under test.
+        prompt_lengths: The prompt length of each row.
+        draft_tokens: The draft tokens, ``[batch, K]``.
+        verify_lengths: The kept draft count of each row.
+        splits: The first row of each replica, then the batch size.
+        width: The packed draft slots per row, the mirror stride.
+
+    Returns:
+        The merged offsets the runner produced and the prompt offsets.
+    """
+    prompt_tokens = (
+        np.arange(sum(prompt_lengths), dtype=draft_tokens.dtype) + 100
+    )
+    prompt_offsets = np.array(np.cumsum([0, *prompt_lengths]), dtype=np.uint32)
+    lengths = np.array(verify_lengths, dtype=np.int32)
+    row_splits = np.array(splits, dtype=np.int64)
+    got_tokens, got_offsets, got_live_ends = merge(
+        prompt_tokens, prompt_offsets, draft_tokens, lengths, row_splits, width
+    )
+    want_tokens, want_offsets, want_live_ends = _reference_anchored_merge(
+        prompt_tokens,
+        prompt_lengths,
+        draft_tokens,
+        verify_lengths,
+        splits,
+        width,
+    )
+    np.testing.assert_array_equal(got_tokens, want_tokens)
+    np.testing.assert_array_equal(got_offsets, want_offsets)
+    np.testing.assert_array_equal(got_live_ends, want_live_ends)
+    return got_offsets, prompt_offsets
+
+
+def check_anchored_dead_leading_rows(merge: AnchoredMergePrefixes) -> None:
+    """Checks a replica whose first row keeps no slots.
+
+    The dead row's span is empty and the next row's live drafts start at
+    the replica's anchor, so the case covers the ends trick around an
+    empty span.
+    """
+    drafts = np.arange(9, dtype=np.int64).reshape(3, 3) + 200
+    _check_anchored_case(merge, [1, 2, 1], drafts, [0, 2, 1], [0, 2, 3], 2)
+
+
+def check_anchored_full_rows_match_existing_merger(
+    merge: AnchoredMergePrefixes,
+) -> None:
+    """Compares a fully spent anchored merge with the uniform merger.
+
+    Every row spends the whole width, which equals the bound draft count,
+    so the anchored layout is the uniform one and the merged tensors
+    agree with the existing uniform merger.
+    """
+    drafts = np.arange(15, dtype=np.int64).reshape(3, 5) + 200
+    prompt_lengths = [2, 3, 1]
+    prompt_tokens = np.arange(sum(prompt_lengths), dtype=np.int64) + 100
+    prompt_offsets = np.array(np.cumsum([0, *prompt_lengths]), dtype=np.uint32)
+    lengths = np.full(3, 5, dtype=np.int32)
+    row_splits = np.array([0, 2, 3], dtype=np.int64)
+    got_tokens, got_offsets, _ = merge(
+        prompt_tokens, prompt_offsets, drafts, lengths, row_splits, 5
+    )
+    uniform_model = InferenceSession(devices=[CPU()]).load(
+        ragged_token_merger(DeviceRef.CPU())
+    )
+    uniform_tokens, uniform_offsets = merge_outputs(
+        uniform_model, prompt_tokens, prompt_offsets, drafts
+    )
+    np.testing.assert_array_equal(got_tokens, uniform_tokens)
+    np.testing.assert_array_equal(got_offsets, uniform_offsets)
+
+
+def check_anchored_offsets_meet_the_mirror(
+    merge: AnchoredMergePrefixes,
+) -> None:
+    """Checks the twin's device offsets against the host mirror.
+
+    The device offsets must equal the mirror at every replica boundary,
+    and every row's span must stay inside its replica's mirror-sized
+    shard, so the static shard cut reads each rank its own rows.
+    """
+    drafts = np.arange(40, dtype=np.int64).reshape(8, 5) + 200
+    splits = [0, 2, 4, 6, 8]
+    width = 3
+    got_offsets, prompt_offsets = _check_anchored_case(
+        merge, [1] * 8, drafts, [5, 1, 5, 0, 5, 0, 5, 0], splits, width
+    )
+    mirror = prompt_offsets + np.arange(len(prompt_offsets)) * width
+    boundaries = np.array(splits)
+    np.testing.assert_array_equal(got_offsets[boundaries], mirror[boundaries])
+    for start, stop in pairwise(splits):
+        shard_begin, shard_end = int(mirror[start]), int(mirror[stop])
+        assert all(
+            got_offsets[j] >= shard_begin for j in range(start, stop + 1)
+        )
+        assert all(got_offsets[j + 1] <= shard_end for j in range(start, stop))

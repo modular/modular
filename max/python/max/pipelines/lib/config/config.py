@@ -1768,9 +1768,19 @@ class PipelineConfig(ConfigFileModel):
                 if arch is not None and arch.checkpoint_draft_width is not None
                 else None
             )
+            ladder = args.speculative.adaptive_verify_widths
+            if ladder is not None and width is not None and ladder[-1] != width:
+                raise ValueError(
+                    f"--num-speculative-tokens widths must end at the "
+                    f"resolved draft width {width}; got {ladder[-1]}"
+                )
             speculative = _construct_from_user_fields(
                 args.speculative,
-                **({"num_speculative_tokens": width} if width else {}),
+                **(
+                    {"num_speculative_tokens": width}
+                    if width and ladder is None
+                    else {}
+                ),
             )
 
         _check_eager(

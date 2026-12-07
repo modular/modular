@@ -49,6 +49,7 @@ from max.pipelines.lib.model_manifest import ModelManifest
 from max.pipelines.lib.pipeline_args import (
     _FLAT_KWARG_SUBTREES,
     _SHARED_CONFIG_FIELDS,
+    _CycloptsPipelineArgs,
     _flatten_set_fields,
 )
 from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
@@ -78,7 +79,10 @@ def test_every_cli_flag_routes_to_a_known_destination() -> None:
 
     destinations = set(PipelineArgs.model_fields)
     for _path, config_class in _FLAT_KWARG_SUBTREES:
-        destinations |= set(config_class.model_fields)
+        destinations |= {
+            field.alias or name
+            for name, field in config_class.model_fields.items()
+        }
     destinations |= {f"draft_{field}" for field in MAXModelConfig.model_fields}
 
     unroutable = flags - destinations - _CLI_ONLY_FLAGS
@@ -463,16 +467,16 @@ def test_use_dummy_weights_flag_routes_to_header_only_weights(
     }
 
 
-def _cyclopts_probe(argv: list[str]) -> PipelineArgs:
-    """Parses ``argv`` the way the cascade serve CLI binds PipelineArgs."""
+def _cyclopts_probe(argv: list[str]) -> _CycloptsPipelineArgs:
+    """Parses ``argv`` the way the Cascade serve CLI binds its flags."""
     app = cyclopts.App(name="probe", help_formatter="plain")
-    received: list[PipelineArgs] = []
+    received: list[_CycloptsPipelineArgs] = []
 
     @app.default
     def probe(
         pipeline_args: Annotated[
-            PipelineArgs, Parameter(name="*")
-        ] = PipelineArgs(),  # noqa: B008
+            _CycloptsPipelineArgs, Parameter(name="*")
+        ] = _CycloptsPipelineArgs(),  # noqa: B008
     ) -> None:
         received.append(pipeline_args)
 
@@ -506,8 +510,8 @@ def _cyclopts_probe(argv: list[str]) -> PipelineArgs:
                 "4",
             ],
             lambda a: (
-                a.speculative is not None
-                and a.speculative.num_speculative_tokens == 4
+                _flatten_set_fields(a)
+                == {"speculative_method": "eagle", "num_speculative_tokens": 4}
             ),
             id="speculative",
         ),
@@ -557,7 +561,7 @@ def _cyclopts_probe(argv: list[str]) -> PipelineArgs:
     ],
 )
 def test_cyclopts_flat_flags_parse(
-    argv: list[str], check: Callable[[PipelineArgs], bool]
+    argv: list[str], check: Callable[[_CycloptsPipelineArgs], bool]
 ) -> None:
     """Each flattened flag family parses into the right PipelineArgs field.
 
@@ -609,7 +613,8 @@ def test_flatten_set_fields_round_trips_parsed_flags() -> None:
     assert rebuilt.runtime.max_batch_size == 4
 
 
-def test_click_and_cyclopts_paths_agree() -> None:
+@pytest.mark.parametrize("width", ["5", "3,5"])
+def test_click_and_cyclopts_paths_agree(width: str) -> None:
     """The same argv must produce equal PipelineArgs through the click
     ``max serve`` path and the cascade cyclopts path.
 
@@ -628,6 +633,10 @@ def test_click_and_cyclopts_paths_agree() -> None:
         "128",
         "--max-length",
         "4096",
+        "--speculative-method",
+        "mtp",
+        "--num-speculative-tokens",
+        width,
     ]
 
     seen: dict[str, Any] = {}
@@ -650,10 +659,26 @@ def test_click_and_cyclopts_paths_agree() -> None:
     )
 
     assert click_args == cascade_args
+    assert cascade_args.speculative is not None
+    assert cascade_args.speculative.num_speculative_tokens == 5
+    assert cascade_args.speculative.adaptive_verify_widths == (
+        (3, 5) if width == "3,5" else None
+    )
 
 
+@pytest.mark.parametrize(
+    ("spec_flags", "k", "floor"),
+    [
+        ([], 5, 1),
+        (["--num-speculative-tokens", "3,7"], 7, 1),
+        (["--adaptive-speculative-min-batch-size", "2"], 5, 2),
+    ],
+)
 def test_click_and_cyclopts_paths_agree_with_config_file(
     tmp_path: Path,
+    spec_flags: list[str],
+    k: int,
+    floor: int,
 ) -> None:
     """A PipelineConfig-shaped recipe merges identically through both paths.
 
@@ -673,15 +698,16 @@ def test_click_and_cyclopts_paths_agree_with_config_file(
         "runtime": {
             "max_batch_size": 8,
         },
+        "speculative": {
+            "speculative_method": "mtp",
+            "num_speculative_tokens": [5, 3, 3],
+        },
     }
     config_path = tmp_path / "recipe.yaml"
     config_path.write_text(yaml.dump(recipe))
 
-    argv = [
-        f"--config-file={config_path}",
-        "--max-batch-size",
-        "4",  # CLI overrides the recipe's runtime value
-    ]
+    model_flags = ["--max-batch-size", "4", *spec_flags]
+    argv = [f"--config-file={config_path}", *model_flags]
 
     seen: dict[str, Any] = {}
 
@@ -700,9 +726,7 @@ def test_click_and_cyclopts_paths_agree_with_config_file(
     # entrypoint passes config_file into the rebuild.
     cascade_args = PipelineArgs.from_flat_kwargs(
         **{
-            **_flatten_set_fields(
-                _cyclopts_probe(["--max-batch-size", "4", "--cascade"])
-            ),
+            **_flatten_set_fields(_cyclopts_probe([*model_flags, "--cascade"])),
             "config_file": str(config_path),
             "cascade": True,
         }
@@ -712,6 +736,66 @@ def test_click_and_cyclopts_paths_agree_with_config_file(
     assert cascade_args.model_path == "org/config-model"
     assert cascade_args.max_length == 2048
     assert cascade_args.runtime.max_batch_size == 4
+    assert cascade_args.speculative is not None
+    assert cascade_args.speculative.num_speculative_tokens == k
+    assert cascade_args.speculative.adaptive_verify_widths == (3, k)
+    assert cascade_args.speculative.adaptive_speculative_min_batch_size == floor
+
+
+def test_cyclopts_validates_speculative_floor_after_recipe_merge(
+    tmp_path: Path,
+) -> None:
+    bound = _cyclopts_probe(
+        [
+            "--num-speculative-tokens",
+            "5",
+            "--adaptive-speculative-min-batch-size",
+            "2",
+        ]
+    )
+    overrides = _flatten_set_fields(bound)
+    assert (
+        PipelineArgs.from_flat_kwargs(**overrides, cascade=True).speculative
+        is None
+    )
+
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text("speculative:\n  speculative_method: mtp\n")
+    with pytest.raises(ValidationError, match="requires a width list"):
+        PipelineArgs.from_flat_kwargs(
+            **overrides, config_file=str(recipe), cascade=True
+        )
+
+
+def test_speculative_recipe_rejects_internal_width_key(tmp_path: Path) -> None:
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text(
+        "speculative:\n  speculative_method: mtp\n  verify_widths: '3,5'\n"
+    )
+    with pytest.raises(ValidationError, match="verify_widths"):
+        PipelineArgs.from_flat_kwargs(config_file=str(recipe), cascade=True)
+
+
+@pytest.mark.parametrize("width", ["3,5", "nonsense"])
+def test_explicit_click_width_is_validated_without_speculation(
+    width: str,
+) -> None:
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs) -> None:
+        kwargs["cascade"] = True
+        args = PipelineArgs.from_flat_kwargs(**kwargs)
+        assert args.speculative is None
+
+    result = click.testing.CliRunner().invoke(
+        cli, ["--num-speculative-tokens", width]
+    )
+    if width == "nonsense":
+        assert result.exit_code == 2, result.output
+        assert "--num-speculative-tokens" in result.output
+        assert "as a verify width" in result.output
+    else:
+        assert result.exit_code == 0, result.output
 
 
 def test_cascade_knob_aliases_parse() -> None:

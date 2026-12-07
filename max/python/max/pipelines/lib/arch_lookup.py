@@ -421,6 +421,15 @@ class SupportedArchitecture:
     Read only when :attr:`checkpoints_recurrent_state` is set: a graph-API
     recurrent target always turns it off under speculation."""
 
+    plans_decoder_replay: bool = False
+    """Whether the architecture's decoder plans a host-planned kept-row
+    replay at all.
+
+    Only an architecture that plans one resolves a missing
+    ``decoder_replay`` key on under a pipeline artifact export; one
+    without the mechanism serves and exports with no replay, so its
+    per-row verify exports refuse on no replay ground."""
+
     context_validators: list[
         Callable[[TextContext | TextAndVisionContext | PixelContext], None]
     ] = field(default_factory=list)

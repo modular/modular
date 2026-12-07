@@ -164,9 +164,17 @@ modular_py_test(
     deps = [requirement("transformers")],
 )
 
+# The adaptive sidecar fixture the writer tests pin ladder keys against, shared
+# with the Rust reader test; a filegroup, so the lint sees one owner.
+filegroup(
+    name = "adaptive_sidecar_fixture",
+    srcs = ["//max/tests/tests/pipelines:testdata/adaptive_verify_sidecar.json"],
+)
+
 modular_py_test(
     name = "test_artifact",
     srcs = ["test_artifact.py"],
+    data = [":adaptive_sidecar_fixture"],
     deps = [
         "//max/python/max:_core",
         "//max/python/max/_artifact",
@@ -317,6 +325,7 @@ modular_py_test(
 modular_py_test(
     name = "test_export",
     srcs = ["test_export.py"],
+    data = [":adaptive_sidecar_fixture"],
     # The architectures ship the FormatSpec documents the test finds.
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/beam_modulev3",
@@ -337,6 +346,7 @@ modular_py_test(
         "//max/python/max/_artifact",
         "//max/python/max/_artifact:export",
         "//max/python/max/_artifact:model_artifact",
+        "//max/python/max/_artifact:overlap_helpers",
         "//max/python/max/_entrypoints:_pipelines",
         "//max/python/max/driver",
         "//max/python/max/dtype",
@@ -365,6 +375,7 @@ modular_py_test(
         "//max/python/max/pipelines/speculative",
         requirement("huggingface-hub"),
         requirement("click"),
+        requirement("typing-extensions"),
     ],
 )
 

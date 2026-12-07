@@ -281,6 +281,7 @@ def _spy_gather_prefix_rows() -> Callable[..., tuple[Tensor, Tensor]]:
         return_n_logits: Tensor,
         mesh: DeviceMesh,
         data_parallel_degree: int = 1,
+        live_ends: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         assert verify_lengths.mapping.mesh.devices == mesh.devices
         assert verify_lengths.is_distributed == (mesh.num_devices > 1)
@@ -291,6 +292,7 @@ def _spy_gather_prefix_rows() -> Callable[..., tuple[Tensor, Tensor]]:
             return_n_logits,
             mesh,
             data_parallel_degree,
+            live_ends,
         )
 
     return spy

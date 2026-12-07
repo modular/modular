@@ -473,6 +473,11 @@ class DeepseekV41BlockTarget:
                 ops.shape_to_tensor([batch.num_draft_tokens])[0]
             ),
             vision=_vision(batch, target.mesh),
+            live_ends=(
+                as_tensors(batch.merged_live_ends)
+                if batch.merged_live_ends is not None
+                else None
+            ),
         )
         stream, pre = target.embed_stream(b)
         stream, pre, taps = target.run_trunk_with_taps(b, stream, pre)
@@ -490,6 +495,9 @@ class DeepseekV41BlockTarget:
                 as_tensors(batch.return_n_logits),
                 target.mesh,
                 dp,
+                # The anchored merge parks unspent budget as filler behind
+                # the last row's live end, so the gather reads live ends.
+                live_ends=b.live_ends,
             )
         elif dp > 1:
             var_h = _dp_gather_variable_rows(

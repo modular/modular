@@ -70,7 +70,15 @@ def test_speculative_config_model_copy_update() -> None:
     config = SpeculativeConfig(speculative_method="dflash")
     patched = config.model_copy(update={"num_speculative_tokens": 7})
     assert patched.num_speculative_tokens == 7
+    assert patched.model_fields_set == {"speculative_method", "verify_widths"}
+    assert patched.model_dump(exclude_unset=True)["num_speculative_tokens"] == 7
     assert config.num_speculative_tokens is None
+
+    adaptive = patched.model_copy(update={"num_speculative_tokens": [7, 3, 3]})
+    assert adaptive.num_speculative_tokens == 7
+    assert adaptive.adaptive_verify_widths == (3, 7)
+    with pytest.raises(ValueError, match="num_speculative_tokens"):
+        config.model_copy(update={"verify_widths": 7})
 
 
 def test_rejection_sampling_strategy_is_rejected() -> None:

@@ -23,7 +23,7 @@ import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import huggingface_hub
 import pytest
@@ -765,6 +765,12 @@ _PCP_RECORD = {
     "max_batch_context": 262144,
 }
 
+
+class _LadderFields(TypedDict, total=False):
+    adaptive_verify_widths: tuple[int, ...]
+    adaptive_verify_min_batch_size: int
+
+
 SPECULATIVE = EngineSpeculativeConfig(
     speculative_method="mtp",
     num_speculative_tokens=3,
@@ -956,6 +962,114 @@ def test_a_per_row_verify_of_false_serializes_with_no_key(
     assert engine_config is not None
     assert engine_config.speculative is not None
     assert not engine_config.speculative.per_row_verify
+
+
+def test_adaptive_verify_widths_round_trip(tmp_path: Path) -> None:
+    """The ladder and its floor ship under the keys the Rust reader takes."""
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=dataclasses.replace(
+            SPECULATIVE,
+            adaptive_verify_widths=(1, 3),
+            adaptive_verify_min_batch_size=2,
+        ),
+    )
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"][
+        "speculative"
+    ]
+    # The ladder keys are export-time facts pinned against the fixture the Rust
+    # reader's test parses, so a one-sided rename fails a test, never boot.
+    fixture = json.loads(
+        (
+            Path(__file__).parent.parent
+            / "testdata"
+            / "adaptive_verify_sidecar.json"
+        ).read_text()
+    )
+    assert (
+        section["adaptive_verify_widths"] == fixture["adaptive_verify_widths"]
+    )
+    assert (
+        section["adaptive_verify_min_batch_size"]
+        == fixture["adaptive_verify_min_batch_size"]
+    )
+    assert deserialize(dest).engine_config == config
+
+
+def test_a_static_width_speculative_section_serializes_no_adaptive_keys(
+    tmp_path: Path,
+) -> None:
+    """Old engines must keep loading new default exports byte-identically."""
+    dest = serialize(ModelArtifact(engine_config=ENGINE_CONFIG), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"][
+        "speculative"
+    ]
+    assert "adaptive_verify_widths" not in section
+    assert "adaptive_verify_min_batch_size" not in section
+
+
+def test_an_artifact_without_adaptive_keys_reads_no_ladder(
+    tmp_path: Path,
+) -> None:
+    """Fail-closed: an artifact without the keys verifies K at every size."""
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=dataclasses.replace(
+            SPECULATIVE,
+            adaptive_verify_widths=(1, 3),
+            adaptive_verify_min_batch_size=2,
+        ),
+    )
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    del sections["engine_config"]["speculative"]["adaptive_verify_widths"]
+    del sections["engine_config"]["speculative"][
+        "adaptive_verify_min_batch_size"
+    ]
+    _rewrite_sections(dest, sections)
+    engine_config = deserialize(dest).engine_config
+    assert engine_config is not None
+    assert engine_config.speculative is not None
+    assert engine_config.speculative.adaptive_verify_widths is None
+    assert engine_config.speculative.adaptive_verify_min_batch_size is None
+
+
+@pytest.mark.parametrize(
+    "fields, match",
+    [
+        # A ladder names at least one width.
+        ({"adaptive_verify_widths": ()}, "at least one width"),
+        # A ladder ascends.
+        ({"adaptive_verify_widths": (2, 1, 3)}, "ascending"),
+        # A ladder ends at K, the width every step drafts.
+        ({"adaptive_verify_widths": (1, 2)}, "must end at 3"),
+        # A one-width [K] ladder never narrows; the Rust loader refuses
+        # the same value, so the writer refuses it first.
+        ({"adaptive_verify_widths": (3,)}, "never narrows"),
+        # A floor of 0 floors nothing.
+        (
+            {
+                "adaptive_verify_widths": (1, 3),
+                "adaptive_verify_min_batch_size": 0,
+            },
+            "floors nothing",
+        ),
+        # A floor rides a ladder.
+        (
+            {"adaptive_verify_min_batch_size": 2},
+            "needs adaptive_verify_widths",
+        ),
+        # Every ladder width is one the export captured.
+        ({"adaptive_verify_widths": (1, 2, 3)}, "does not capture"),
+    ],
+)
+def test_the_adaptive_ladder_contract_is_enforced(
+    fields: _LadderFields,
+    match: str,
+) -> None:
+    with pytest.raises(ArtifactError, match=match):
+        dataclasses.replace(SPECULATIVE, **fields)
 
 
 def test_the_pcp_record_comes_only_with_pcp_ranks() -> None:

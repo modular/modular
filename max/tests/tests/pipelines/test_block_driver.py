@@ -924,6 +924,52 @@ def test_an_all_magic_row_never_ties_a_real_row(per_row_step: Model) -> None:
     np.testing.assert_array_equal(num_accepted, [0, 0])
 
 
+def test_a_per_row_step_gathers_k_plus_1_slots_whatever_the_staged_width(
+    session: InferenceSession,
+) -> None:
+    """A per-row adapter reads a static K + 1 logit slots per row, so a
+    step staged at width 1 or W + 1 matches the full-width K + 1 step."""
+    model = build_block_step(session, per_row=True, gather_logits=True)
+    prompt_lens = [1, 1]
+    drafts = np.tile(np.array([[7, 11, 13, 15]], dtype=np.int64), (2, 1))
+    # The budget is two slots (w = 1 over two rows): row 0's top two
+    # survivals take both, row 1 keeps none.
+    scores = np.array(
+        [[5.0, 5.0, -5.0, -5.0], [-5.0, -5.0, -5.0, -5.0]],
+        dtype=np.float32,
+    )
+    coeffs = np.array([1.0] + [0.0] * PER_ROW_K, dtype=np.float32)
+    # Row 0's gathered slots match its drafts through k_r, so the
+    # verdict alone would accept past the two-slot budget.
+    argmax = np.tile(drafts[0], PER_ROW_K + 1).astype(np.int64)
+    merged_len = sum(prompt_lens) + 2 * 1
+    full = run_per_row(
+        model,
+        prompt_lens,
+        drafts,
+        scores,
+        coeffs,
+        argmax,
+        merged_len,
+        return_n_logits=PER_ROW_K + 1,
+    )
+    for staged in (1, PER_ROW_W + 1):
+        narrowed = run_per_row(
+            model,
+            prompt_lens,
+            drafts,
+            scores,
+            coeffs,
+            argmax,
+            merged_len,
+            return_n_logits=staged,
+        )
+        for got, want in zip(narrowed, full, strict=True):
+            np.testing.assert_array_equal(got, want)
+    np.testing.assert_array_equal(full[3], [2, 0])
+    np.testing.assert_array_equal(full[0], [2, 0])
+
+
 def test_the_extra_output_count_covers_every_flag() -> None:
     """The count is two under a per-row verify, which adds the scores and
     the lengths, and zero otherwise."""

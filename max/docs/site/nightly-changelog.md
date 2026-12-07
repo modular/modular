@@ -72,6 +72,10 @@ This version is still a work in progress.
 
 ## Inference server
 
+- **Breaking change.** `--num-speculative-tokens` now takes a width list, such
+  as `3,5`, for adaptive verification. The largest width sets the number of
+  drafted tokens. This removes the `--adaptive-speculative-widths` flag.
+
 - `max serve` now sends about ten tokens per streamed chunk instead of one,
   which cuts network traffic and per-chunk overhead without changing time to
   first token. `MAX_SERVE_STREAM_MIN_CHUNK_TOKENS=1` restores the old

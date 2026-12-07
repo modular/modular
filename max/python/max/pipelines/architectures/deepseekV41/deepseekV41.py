@@ -52,7 +52,10 @@ from max.pipelines.lib.data_parallel import (
     replica_rows_mapping,
 )
 from max.pipelines.lib.role_contracts import VisionInputs
-from max.pipelines.lib.utils import split_replicated_batch
+from max.pipelines.lib.utils import (
+    _split_replicated_row_values,
+    split_replicated_batch,
+)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.driver import slice_requests
 from max.tensor import Tensor, default_device, default_dtype
@@ -357,6 +360,12 @@ class Batch:
     draft_width: Tensor | None = None
     replay: ReplayRows | None = None
     vision: VisionInputs[Tensor] | None = None
+    live_ends: Tensor | None = None
+    """Each row's live end in this batch's frame, ``None`` when every row
+    ends at its span end.
+
+    A merge whose layout parks filler behind a row's live end must pass
+    it, so a last-row gather reads the live row, not a filler row."""
 
     @property
     def row_offsets(self) -> Tensor:
@@ -518,6 +527,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         draft_width: Tensor | None = None,
         history: RecurrentLeafInputs[Tensor, Tensor] | None = None,
         vision: VisionInputs[Tensor] | None = None,
+        live_ends: Tensor | None = None,
     ) -> Batch:
         """Stages already-split inputs onto the mesh, as a :class:`Batch`.
 
@@ -530,6 +540,10 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         Under data parallelism (``self.dp > 1``) the DP split inputs are
         required and every per-row/per-request field comes out per rank.
 
+        ``live_ends``, when given, splits per rank the same way, so a
+        last-row gather reads each row's last live row even when the
+        merge's layout parks filler behind it.
+
         Raises:
             ValueError: If ``self.dp > 1`` and either half of the DP split
                 pair is missing.
@@ -537,6 +551,8 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         mesh = self.mesh
         tokens = F.distributed_broadcast(tokens, mesh)
         offsets = F.distributed_broadcast(input_row_offsets, mesh)
+        if live_ends is not None:
+            live_ends = F.distributed_broadcast(live_ends, mesh)
         swa_begin = F.distributed_broadcast(extras["swa_begin"], mesh)
         floor = F.distributed_broadcast(extras["global_write_floor"], mesh)
         image_token_mask = F.distributed_broadcast(
@@ -600,6 +616,13 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                 data_parallel_splits,
                 shard_mapping,
             )
+            if live_ends is not None:
+                live_ends = _split_replicated_row_values(
+                    live_ends,
+                    offsets_full,
+                    data_parallel_splits,
+                    shard_mapping,
+                )
             # The image mask is per step token (the router reads it per
             # row), so it splits with the tokens.
             image_token_mask, _ = split_replicated_batch(
@@ -695,6 +718,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
             draft_width=draft_width,
             replay=replay,
             vision=vision,
+            live_ends=live_ends,
         )
 
     def _rebased(
@@ -1295,10 +1319,16 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         stream, pre = self.embed_stream(b)
         stream, pre, _ = self._run_trunk(b, stream, pre, ())
         hidden = mhc_final_collapse(stream, pre)
-        return self._outputs(hidden, b.row_offsets, return_n_logits)
+        return self._outputs(
+            hidden, b.row_offsets, return_n_logits, live_ends=b.live_ends
+        )
 
     def _outputs(
-        self, hidden: Tensor, offsets: Tensor, return_n_logits: Tensor
+        self,
+        hidden: Tensor,
+        offsets: Tensor,
+        return_n_logits: Tensor,
+        live_ends: Tensor | None = None,
     ) -> ModuleV3Outputs:
         if self.dp > 1:
             # One request's last row lives on its own rank (the offsets are
@@ -1307,11 +1337,16 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
             # construction of the splits -- hands the head every
             # replica's requests.
             normalized = self.norm(hidden)
-            last = gather_replica_rows(gather_last_tokens(normalized, offsets))
+            last = gather_replica_rows(
+                gather_last_tokens(normalized, offsets, live_ends)
+            )
             return ModuleV3Outputs(next_token_logits=self._compute_logits(last))
-        last_raw = F.gather(hidden, offsets[1:] - 1, axis=0)
+        # A merge that parks filler behind a row's live end must pass the
+        # live ends, or the gather reads a filler row as the last row.
+        last_idx = (live_ends if live_ends is not None else offsets[1:]) - 1
+        last_raw = F.gather(hidden, last_idx, axis=0)
         hidden = self.norm(hidden)
-        last = F.gather(hidden, offsets[1:] - 1, axis=0)
+        last = F.gather(hidden, last_idx, axis=0)
         next_logits = self._compute_logits(last)
         logits = None
         logit_offsets = None

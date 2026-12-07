@@ -81,6 +81,9 @@ modular_py_test(
     data = glob(
         ["testdata/*"],
         exclude = [
+            # Claimed by the lib tests through their adaptive_sidecar_fixture
+            # filegroup, so the duplicate-srcs lint sees one owner.
+            "testdata/adaptive_verify_sidecar.json",
             "testdata/block_flag_off_accept_op_sequence.txt",
             "testdata/block_flag_off_step_op_sequence.txt",
             "testdata/flag_off_host_mirror_op_sequence.txt",
@@ -371,13 +374,19 @@ modular_py_test(
     ],
 )
 
-# Mach's engine-batch and engine-rt tests check their graph contracts against these.
+# Mach's engine-batch and engine-rt tests check their graph contracts against
+# these; the adaptive sidecar fixture also feeds the Python writer test.
 exports_files(
     [
+        "testdata/adaptive_verify_sidecar.json",
         "testdata/graph_group_kinds.json",
+        "testdata/spec_decode_input_trees.json",
         "testdata/vision_input_trees.json",
     ],
-    visibility = ["//max/mach:__subpackages__"],
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//max/tests/tests/pipelines/lib:__pkg__",
+    ],
 )
 
 exports_files(

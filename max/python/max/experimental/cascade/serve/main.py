@@ -61,7 +61,10 @@ from max.experimental.cascade.serve.all_routes import build_router
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.experimental.cascade.telemetry import configure_telemetry
 from max.pipelines.lib import PipelineArgs
-from max.pipelines.lib.pipeline_args import _flatten_set_fields
+from max.pipelines.lib.pipeline_args import (
+    _CycloptsPipelineArgs,
+    _flatten_set_fields,
+)
 
 logger = logging.getLogger(__name__)
 cli = cyclopts.App()
@@ -70,8 +73,8 @@ cli = cyclopts.App()
 @cli.default
 async def serve(
     pipeline_args: Annotated[
-        PipelineArgs, Parameter(name="*")
-    ] = PipelineArgs(),  # noqa: B008
+        _CycloptsPipelineArgs, Parameter(name="*")
+    ] = _CycloptsPipelineArgs(),  # noqa: B008
     context_config: Annotated[
         ContextConfig, Parameter(name="*")
     ] = ContextConfig(),  # noqa: B008
@@ -144,7 +147,7 @@ async def serve(
     # probing. Cyclopts constructs PipelineArgs directly, which skips them.
     # ``cascade=True`` skips the HuggingFace manifest probe, which the
     # dummy and echo pipelines must not need.
-    pipeline_args = PipelineArgs.from_flat_kwargs(
+    merged_pipeline_args = PipelineArgs.from_flat_kwargs(
         **{
             **_flatten_set_fields(pipeline_args),
             "config_file": config_file,
@@ -205,7 +208,7 @@ async def serve(
             "no EPLB rebalance step. Remove the flag to serve."
         )
 
-    await _serve_deployed(pipeline_args, context_config, host, port)
+    await _serve_deployed(merged_pipeline_args, context_config, host, port)
 
 
 async def _serve_deployed(

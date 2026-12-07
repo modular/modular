@@ -38,6 +38,7 @@ from max.pipelines.speculative.spec_input_types import (
 )
 from max.pipelines.speculative.unified_graph_ops import (
     broadcast_per_device,
+    gather_accepted_hidden_states,
     merge_tokens_and_host_offsets,
     shift_corrected_tokens,
 )
@@ -240,3 +241,32 @@ def test_only_a_symbolic_merge_names_its_length(
         assert merged.shape[0] == want
         assert shifted.shape[0] == want
         graph.output()
+
+
+def test_the_accepted_gather_takes_live_ends_with_host_counts() -> None:
+    gpu, cpu = DeviceRef.GPU(0), DeviceRef.CPU()
+    types = [
+        TensorType(DType.float32, [2, 4], device=gpu),
+        TensorType(DType.uint32, [3], device=gpu),
+        TensorType(DType.uint32, [3], device=gpu),
+        TensorType(DType.int32, [2], device=cpu),
+    ]
+    with Graph("accepted_gather_host_counts", input_types=types) as graph:
+        hidden, offsets, live_ends, counts = (v.tensor for v in graph.inputs)
+        gathered = gather_accepted_hidden_states(
+            [hidden],
+            merged_offsets=offsets,
+            merged_offsets_per_dev=[offsets],
+            num_accepted=counts,
+            num_draft_tokens=StaticDim(3),
+            batch_size=StaticDim(2),
+            data_parallel_degree=1,
+            data_parallel_splits=None,
+            signal_buffers=[],
+            device=gpu,
+            split_prefix="t",
+            merged_live_ends=live_ends,
+        )
+        assert gathered[0].device == gpu
+        assert [int(d) for d in gathered[0].shape] == [2, 4]
+        graph.output(gathered[0])

@@ -254,12 +254,15 @@ def gather_accepted_hidden_states(
     split_prefix: str,
     verify_lengths: TensorValue | None = None,
     last_accepted_idx_per_dev: Sequence[TensorValue] | None = None,
+    merged_live_ends: TensorValue | None = None,
 ) -> list[TensorValue]:
     """Gather each request's hidden state at its last accepted position.
 
     ``last_accepted_idx_per_dev``, from an earlier call's
     :func:`accepted_index_per_device`, spares a second broadcast of the same
-    indices.
+    indices. When the merge's layout can park filler behind a row's live
+    end, pass ``merged_live_ends``: the last live row then sits at the live
+    end, not at the span end ``merged_offsets[j + 1]``.
     """
     n_devs = len(all_hs)
     if last_accepted_idx_per_dev is None:
@@ -272,6 +275,7 @@ def gather_accepted_hidden_states(
             n_devs=n_devs,
             device=device,
             verify_lengths=verify_lengths,
+            merged_live_ends=merged_live_ends,
         )
 
     return _gather_at_accepted(
@@ -294,9 +298,17 @@ def accepted_index_per_device(
     n_devs: int,
     device: DeviceRef,
     verify_lengths: TensorValue | None = None,
+    merged_live_ends: TensorValue | None = None,
 ) -> list[TensorValue]:
-    """Each request's last accepted row in the merged window, per device."""
-    last_idx = merged_offsets[1:] - 1
+    """Each request's last accepted row in the merged window, per device.
+
+    ``merged_live_ends``, when given, ends each row at its live end rather
+    than at its span end, as :func:`gather_accepted_hidden_states` says.
+    """
+    if merged_live_ends is not None:
+        last_idx = ops.cast(merged_live_ends, DType.int64) - 1
+    else:
+        last_idx = merged_offsets[1:] - 1
     if verify_lengths is not None:
         # A per-row step verifies k_r drafts, so the window's end backs off
         # by each row's own length, not the static draft count.
@@ -574,7 +586,7 @@ def shift_corrected_tokens(
         return eagle_prefill_shift_tokens(
             corrected_merged, corrected_offsets, bonus.reshape((-1,))
         )
-    corrected_merged, corrected_offsets = merge_draft_prefixes(
+    corrected_merged, corrected_offsets, _ = merge_draft_prefixes(
         tokens,
         input_row_offsets,
         recovered,

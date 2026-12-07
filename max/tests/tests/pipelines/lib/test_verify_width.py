@@ -340,9 +340,8 @@ def _config(
 ) -> SpeculativeConfig:
     return SpeculativeConfig(
         speculative_method=cast(Any, method),
-        num_speculative_tokens=configured,
+        num_speculative_tokens=widths if widths is not None else configured,
         num_speculative_tokens_mixed_batch=mixed_width,
-        adaptive_speculative_widths=widths,
         adaptive_speculative_min_batch_size=min_batch_size,
         num_speculative_tokens_per_batch_size=(
             None
@@ -553,7 +552,7 @@ def test_synthesis_refuses_adaptive_widths() -> None:
     with pytest.raises(
         ValueError, match=r"a step verifying \[1, 2\] cannot be served"
     ):
-        _prepare_synthesis(configured=3, widths="all")
+        _prepare_synthesis(configured=3, widths="1-3")
 
 
 @pytest.mark.parametrize(
@@ -589,17 +588,17 @@ def _candidates(
 def test_candidates_are_the_named_widths(
     widths: str, expected: list[int]
 ) -> None:
-    assert _candidates(widths) == expected
+    assert _candidates(widths, configured=5) == expected
 
 
-def test_all_expands_to_every_width_the_drafter_carries() -> None:
-    assert _candidates("all", configured=4) == [1, 2, 3, 4]
+def test_a_range_expands_to_every_width_it_names() -> None:
+    assert _candidates("1-4", configured=4) == [1, 2, 3, 4]
 
 
 @pytest.mark.parametrize(
     ("widths", "schedule"),
-    [(None, None), ("1,3,5", None), ("all", None), (None, SCHEDULE)],
-    ids=["unset", "explicit", "all", "schedule"],
+    [(None, None), ("1,3,7", None), ("1-7", None), (None, SCHEDULE)],
+    ids=["unset", "explicit", "range", "schedule"],
 )
 def test_bitmask_widths_match_the_candidates(
     widths: str | None, schedule: list[tuple[int, int, int]] | None
@@ -641,7 +640,9 @@ def test_the_floor_does_not_shrink_the_bitmask_widths() -> None:
 
 
 def test_a_floor_without_adaptive_widths_is_refused() -> None:
-    with pytest.raises(ValueError, match="requires adaptive_speculative"):
+    with pytest.raises(
+        ValueError, match="requires a width list in --num-speculative-tokens"
+    ):
         _config(None, min_batch_size=4)
 
 
@@ -650,26 +651,71 @@ def test_adaptive_widths_and_a_schedule_are_exclusive() -> None:
         _config(SCHEDULE, widths="1,3")
 
 
-@pytest.mark.parametrize("widths", ["0", "1,0,3", "-1", "1,9"])
-def test_out_of_range_widths_are_refused_at_config_read(widths: str) -> None:
-    with pytest.raises(ValueError, match=r"outside 1\.\.3"):
-        _config(None, widths=widths)
+@pytest.mark.parametrize(
+    ("widths", "message"),
+    [
+        ("0", "verifies 0 drafts"),
+        ("1,0,3", "verifies 0 drafts"),
+        ("-1", "as a verify width"),
+        ("1,three", "as a verify width"),
+        ("3,", "as a verify width"),
+        ("all", "as a verify width"),
+        ("5-3", "starts above its end"),
+        ("1-65", "names 65 widths"),
+        ("1_0", "as a verify width"),
+        ("\uff19", "as a verify width"),
+        ("\x1c5", "as a verify width"),
+        ("2-\x1f3", "as a verify width"),
+        (str(2**64), "as a verify width"),
+        ([], "must name at least one width"),
+        ([0, 3], "use an integer of at least 1"),
+        (["3", 5], "use an integer of at least 1"),
+        ((True, 5), "use an integer of at least 1"),
+        ((3, 2**64), "use an integer of at least 1"),
+    ],
+)
+def test_invalid_verify_widths_are_refused_at_config_read(
+    widths: object, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        SpeculativeConfig.model_validate({"num_speculative_tokens": widths})
 
 
-def test_dflash_checks_the_ceiling_at_pipeline_build() -> None:
-    """dflash reads its ceiling from the checkpoint, after config read."""
-    config = _config(None, method="dflash", widths="1,9", configured=None)
-    with pytest.raises(ValueError, match=r"outside 1\.\.3"):
-        _policy(config, 3)
+@pytest.mark.parametrize(
+    ("widths", "k", "ladder"),
+    [
+        (5, 5, None),
+        ([5], 5, None),
+        ([5, 3, 3], 5, (3, 5)),
+        ((5, 3, 3), 5, (3, 5)),
+        ("5,3,3", 5, (3, 5)),
+        ("5,3-4,3", 5, (3, 4, 5)),
+        ("\x852\xa0-\u202f3,5\u3000", 5, (2, 3, 5)),
+        ("5,5", 5, None),
+    ],
+)
+def test_verify_width_preserves_k_and_ladder_on_config_round_trip(
+    widths: int | str | list[int] | tuple[int, ...],
+    k: int,
+    ladder: tuple[int, ...] | None,
+) -> None:
+    config = SpeculativeConfig.model_validate(
+        {"num_speculative_tokens": widths}
+    )
+    serialized = config.model_dump()
+    assert serialized["num_speculative_tokens"] == (
+        ",".join(map(str, ladder)) if ladder else k
+    )
+    assert "verify_widths" not in serialized
+    restored = SpeculativeConfig.model_validate_json(config.model_dump_json())
+    assert restored.num_speculative_tokens == k
+    assert restored.adaptive_verify_widths == ladder
+    assert restored == config
 
 
-@pytest.mark.parametrize("method", ["eagle", "dflash"])
-def test_a_malformed_list_is_refused_at_config_read(method: str) -> None:
-    configured = None if method == "dflash" else 3
-    with pytest.raises(ValueError, match="as a verify width"):
-        _config(None, method=method, widths="1,three", configured=configured)
-    with pytest.raises(ValueError, match=r"\[0\] are outside 1\.\."):
-        _config(None, method=method, widths="0,3", configured=configured)
+def test_internal_width_field_is_not_a_config_key() -> None:
+    with pytest.raises(ValueError, match="verify_widths"):
+        SpeculativeConfig.model_validate({"verify_widths": "3,5"})
 
 
 def _adaptive_pipeline(
@@ -914,26 +960,23 @@ def _speculative_from_cli(argv: list[str]) -> SpeculativeConfig:
     return spec
 
 
-@pytest.mark.parametrize("widths", ["1,3,5", "all"])
+@pytest.mark.parametrize(
+    ("widths", "ladder"),
+    [("5", None), ("1,3,5", (1, 3, 5)), ("1-5", (1, 2, 3, 4, 5))],
+)
 def test_the_generated_flag_reaches_the_speculative_config(
-    widths: str,
+    widths: str, ladder: tuple[int, ...] | None
 ) -> None:
     spec = _speculative_from_cli(
-        [
-            "--speculative-method",
-            "eagle",
-            "--num-speculative-tokens",
-            "5",
-            "--adaptive-speculative-widths",
-            widths,
-        ]
+        ["--speculative-method", "eagle", "--num-speculative-tokens", widths]
     )
-    assert spec.adaptive_speculative_widths == widths
+    assert spec.num_speculative_tokens == 5
+    assert spec.adaptive_verify_widths == ladder
 
 
 def test_the_flag_is_unset_by_default() -> None:
     spec = _speculative_from_cli(["--speculative-method", "eagle"])
-    assert spec.adaptive_speculative_widths is None
+    assert spec.adaptive_verify_widths is None
     assert spec.adaptive_speculative_min_batch_size == 1
 
 
@@ -943,9 +986,7 @@ def test_the_generated_floor_flag_reaches_the_speculative_config() -> None:
             "--speculative-method",
             "eagle",
             "--num-speculative-tokens",
-            "5",
-            "--adaptive-speculative-widths",
-            "all",
+            "1-5",
             "--adaptive-speculative-min-batch-size",
             "16",
         ]
