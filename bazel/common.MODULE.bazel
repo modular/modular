@@ -45,18 +45,10 @@ bazel_dep(name = "buildifier_prebuilt", version = "8.2.1", dev_dependency = True
 
 archive_override(
     module_name = "rules_mojo",
-    integrity = "sha256-bN6y1u+AB9hHhb+aJpMCLEC2sygMVPae4e/KZJkrQDM=",
-    patch_strip = 1,
-    patches = [
-        # Left as a patch for now since it may not be worth upstreaming.
-        "//bazel/public-patches:rules_mojo_toolchain.patch",
-        # TODO(SDLC-4491): Upstream this to `rules_mojo`.
-        # Lets tools/bazel invalidate the detected GPU set when the host reboots.
-        "//bazel/public-patches:rules_mojo_host_fingerprint.patch",
-    ],
-    strip_prefix = "rules_mojo-3c0f2f26c23877b63e4d56a601571e38e3193d67",
+    integrity = "sha256-01VgV5cGhicDIPon30trZi7wUl8czK/+/jUVew08zjI=",
+    strip_prefix = "rules_mojo-df703fad02bffd73d705c5747f2617f6fa890d50",
     urls = [
-        "https://github.com/modular/rules_mojo/archive/3c0f2f26c23877b63e4d56a601571e38e3193d67.tar.gz",
+        "https://github.com/modular/rules_mojo/archive/df703fad02bffd73d705c5747f2617f6fa890d50.tar.gz",
     ],
 )
 
@@ -796,6 +788,15 @@ genrule(
 )
 
 mojo = use_extension("@rules_mojo//mojo:extensions.bzl", "mojo")
+mojo.toolchain(
+    sha256s = {
+        "linux_aarch64": "963141d97bed5d7afc01eea54dcfc12143b345f02ee8ed91a2f08254da24604c",
+        "linux_x86_64": "6a74919264b34f19b5674587e4ef9b8105241897800316f8aa40c545533fca0f",
+        "macos_arm64": "1a24cdd221274ab7c6aa397c329f36c958ab5dd86a575a343e7963908efbb19f",
+        "mojo_compiler_mojo_libs": "32b44ec09bbe092715bc7e0333bdcf089e24ed74196f1ac62ab489c7977049fc",
+    },
+    version = "1.3.0.dev2026111601",
+)
 mojo.gpu_toolchains(
     # nvidia-smi / amd-smi output -> GPU name, empty string to ignore GPU
     gpu_mapping = {
@@ -879,7 +880,14 @@ mojo.gpu_toolchains(
         "metal4": "metal:4",
     },
 )
-use_repo(mojo, "mojo_gpu_toolchains", "mojo_host_platform")
+use_repo(
+    mojo,
+    "mojo_gpu_toolchains",
+    "mojo_host_platform",
+    "mojo_toolchain_linux_aarch64",
+    "mojo_toolchain_linux_x86_64",
+    "mojo_toolchain_macos_arm64",
+)
 
 http_archive(
     name = "bazel_clang_tidy",

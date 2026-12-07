@@ -11,6 +11,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:api.bzl", "modular_cc_binary", "modular_cc_library", "modular_py_binary", "modular_py_library", "modular_py_test", "requirement")
 load("//bazel:config.bzl", "ASYNCRT_PROFILING_OPTIONS", "TOP_LEVEL_TAG")
 load("//max/python/max:all_deps.bzl", "ALL_MAX_PYTHON_DEPS")
+load(":cc_transition.bzl", "asan_to_production_config_select", "mojo_toolchain_variant")
 load(":gpu_toolchain_alias.bzl", "gpu_toolchain_alias")
 load(":jemalloc.bzl", "jemalloc_with_lg_page")
 load(":mlir_dylib.bzl", "MLIR_DYLIB_LIBS")
@@ -232,6 +233,15 @@ mojo_toolchain(
     tags = [TOP_LEVEL_TAG],  # Used in oss.MODULE.bazel
 )
 
+# `mojo_toolchain_target` built in the `production` config under `--config=asan`,
+# for `use_production_compiler_for_asan`. Not registered.
+mojo_toolchain_variant(
+    name = "mojo_toolchain_production",
+    src = ":mojo_toolchain_target",
+    new_config = asan_to_production_config_select,
+    visibility = ["//visibility:public"],
+)
+
 # SDLC-4549: the source-built Mojo toolchain is now the only one (the prebuilt
 # nightly `@mojo_toolchains` and the `use_prebuilt_mojo_toolchain` flag are gone),
 # so it is registered unconditionally.
@@ -241,6 +251,19 @@ toolchain(
     tags = [TOP_LEVEL_TAG],  # Used in oss.MODULE.bazel
     toolchain = ":mojo_toolchain_target",
     toolchain_type = "@rules_mojo//:toolchain_type",
+)
+
+# A toolchain with a prebuilt compiler and prebuilt `std`, for
+# `mojo_library(override_toolchain = ...)`. Targets using it must not depend on
+# anything compiled against the source-built `std`.
+alias(
+    name = "prebuilt_mojo_toolchain",
+    actual = select({
+        "//:linux_aarch64": "@mojo_toolchain_linux_aarch64//:mojo_toolchain",
+        "//:linux_x86_64": "@mojo_toolchain_linux_x86_64//:mojo_toolchain",
+        "//:macos_arm64": "@mojo_toolchain_macos_arm64//:mojo_toolchain",
+    }),
+    visibility = ["//visibility:public"],
 )
 
 toolchain(
