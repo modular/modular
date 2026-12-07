@@ -104,6 +104,37 @@ LLVMDataLayout::getStructFieldOffsets(LLVM::LLVMStructType type) const {
   return offsets;
 }
 
+void LLVMDataLayout::forEachLeaf(
+    Type type, int64_t offset,
+    llvm::function_ref<void(Type, int64_t)> callback) const {
+  // A type without size is not opened: an empty struct, a zero-length array,
+  // or an array of either.
+  if (getTypeAllocSize(type) == 0) {
+    callback(type, offset);
+    return;
+  }
+
+  if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
+    Type elementType = arrayType.getElementType();
+    int64_t elementSize = getTypeAllocSize(elementType);
+    for (int64_t i = 0, e = arrayType.getNumElements(); i < e; ++i)
+      forEachLeaf(elementType, offset + i * elementSize, callback);
+    return;
+  }
+
+  if (auto structType = dyn_cast<LLVM::LLVMStructType>(type)) {
+    assert(!structType.isPacked() &&
+           "packed structs are not supported; their fields may be unaligned");
+    for (auto [fieldType, fieldOffset] : llvm::zip_equal(
+             structType.getBody(), getStructFieldOffsets(structType))) {
+      forEachLeaf(fieldType, offset + fieldOffset, callback);
+    }
+    return;
+  }
+
+  callback(type, offset);
+}
+
 std::pair<int64_t, Type>
 LLVMDataLayout::getTypeABIAlignAndType(Type type) const {
   if (auto intType = dyn_cast<IntegerType>(type))

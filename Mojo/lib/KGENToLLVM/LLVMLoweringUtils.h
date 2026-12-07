@@ -27,6 +27,7 @@
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/IR/Value.h"
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include <optional>
 #include <string>
@@ -97,6 +98,13 @@ public:
   /// packed struct, each field starts where the field before it ends.
   SmallVector<int64_t>
   getStructFieldOffsets(mlir::LLVM::LLVMStructType type) const;
+  /// Walk the LLVM type `type` as a tree and call `callback` for each leaf
+  /// with its type and byte offset, in field order. `offset` is the byte
+  /// offset of `type`. Leaves are scalars, vectors and types without size.
+  /// Each array element is visited, so bound the size of `type` first. `type`
+  /// must not contain a packed struct, whose fields can be unaligned.
+  void forEachLeaf(Type type, int64_t offset,
+                   llvm::function_ref<void(Type, int64_t)> callback) const;
 
   /// Get the target info.
   TargetInfoAttr getTarget() const { return target; }

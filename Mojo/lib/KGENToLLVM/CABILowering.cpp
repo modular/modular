@@ -286,40 +286,6 @@ int64_t CabiUtils::getStructSize(mlir::LLVM::LLVMStructType type,
 }
 
 void CabiUtils::forEachMember(
-    mlir::Type type, int64_t offset, const LLVMDataLayout &dataLayout,
-    llvm::function_ref<void(mlir::Type, int64_t)> callback) {
-  // A type without size is not opened: an empty struct, a zero-length array,
-  // or an array of either.
-  if (dataLayout.getTypeAllocSize(type) == 0) {
-    callback(type, offset);
-    return;
-  }
-
-  if (auto arrayType = dyn_cast<mlir::LLVM::LLVMArrayType>(type)) {
-    mlir::Type elementType = arrayType.getElementType();
-    int64_t elementSize = dataLayout.getTypeAllocSize(elementType);
-    for (int64_t i = 0, e = arrayType.getNumElements(); i < e; ++i)
-      forEachMember(elementType, offset + i * elementSize, dataLayout,
-                    callback);
-    return;
-  }
-
-  if (auto structType = dyn_cast<mlir::LLVM::LLVMStructType>(type)) {
-    // The classifiers assume aligned fields, and the fields of a packed struct
-    // can be unaligned. Mojo does not emit a packed struct.
-    assert(!structType.isPacked() &&
-           "packed structs are not supported; their fields may be unaligned");
-    for (auto [fieldType, fieldOffset] :
-         llvm::zip_equal(structType.getBody(),
-                         dataLayout.getStructFieldOffsets(structType)))
-      forEachMember(fieldType, offset + fieldOffset, dataLayout, callback);
-    return;
-  }
-
-  callback(type, offset);
-}
-
-void CabiUtils::forEachMember(
     mlir::Type type, int64_t offset,
     const POPToLLVMTypeConverter &typeConverter,
     llvm::function_ref<void(mlir::Type, int64_t)> callback) {
@@ -370,8 +336,7 @@ void CabiUtils::forEachMember(
   // Other types have the same members as their LLVM type.
   mlir::Type llvmType = typeConverter.convertType(type);
   assert(llvmType && "C ABI type must convert to an LLVM type");
-  forEachMember(llvmType, offset,
-                static_cast<const LLVMDataLayout &>(typeConverter), callback);
+  typeConverter.forEachLeaf(llvmType, offset, callback);
 }
 
 mlir::IntegerType CabiUtils::getIntegerTypeForSize(int64_t size,
