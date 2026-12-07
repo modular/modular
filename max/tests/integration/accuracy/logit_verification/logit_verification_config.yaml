@@ -411,6 +411,7 @@ logit_verification_pipelines:
     kl_div_threshold: 2.5e+00
 
   Qwen/Qwen3-Embedding-0.6B-bfloat16:
+    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     pipeline: "Qwen/Qwen3-Embedding-0.6B"
     compatible_with: [gpu]

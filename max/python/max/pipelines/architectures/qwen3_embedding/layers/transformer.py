@@ -14,30 +14,31 @@
 
 from __future__ import annotations
 
-from max import functional as F
 from max.dtype import DType
-from max.nn import Module
-from max.nn.common_layers.mlp import MLP
-from max.nn.embedding import Embedding
-from max.nn.norm import RMSNorm
-from max.nn.sequential import ModuleList
-from max.tensor import Tensor
+from max.graph import DeviceRef, TensorType, TensorValue, TensorValueLike, ops
+from max.nn.legacy.embedding import Embedding
+from max.nn.legacy.layer import LayerList, Module
+from max.nn.legacy.linear import Linear
+from max.nn.legacy.rotary_embedding import RotaryEmbedding
 
-from .attention import Qwen3AttentionNoCache
 from .pooling import last_token_pool, normalize_embeddings
 
 
-class Qwen3EmbeddingTransformerBlock(
-    Module[[Tensor, Tensor], Tensor],
-):
-    """Transformer block for embedding models without KV caching."""
+class Qwen3EmbeddingTransformerBlock(Module):
+    """Transformer block for embedding models without KV caching.
+
+    Similar to the standard TransformerBlock but simplified:
+    - No kv_collection parameter
+    - No freqs_cis parameter (RoPE handled in attention)
+    - Attention layer handles its own position embeddings
+    """
 
     def __init__(
         self,
-        attention: Qwen3AttentionNoCache,
-        mlp: MLP,
-        attention_norm: RMSNorm,
-        mlp_norm: RMSNorm,
+        attention: Module,
+        mlp: Module,
+        attention_norm: Module,
+        mlp_norm: Module,
         residual_multiplier: float = 1.0,
     ) -> None:
         super().__init__()
@@ -47,20 +48,26 @@ class Qwen3EmbeddingTransformerBlock(
         self.post_attention_layernorm = mlp_norm
         self.residual_multiplier = residual_multiplier
 
-    def forward(
+    def __call__(
         self,
-        x: Tensor,
-        input_row_offsets: Tensor,
-    ) -> Tensor:
-        """Runs the block's attention, then its MLP."""
+        x: TensorValue,
+        input_row_offsets: TensorValue,
+    ) -> TensorValue:
+        """Forward pass without KV caching.
+
+        Args:
+            x: Input tensor of shape [total_seq_len, hidden_size]
+            input_row_offsets: Row offsets for ragged tensor
+
+        Returns:
+            Output tensor of shape [total_seq_len, hidden_size]
+        """
         # Attention with pre-normalization
         attn_out = self.self_attn(
             self.input_layernorm(x),
             input_row_offsets,
         )
 
-        # Only allocate the scalar constant when actually needed, since
-        # dtype/device are not available at __init__ time.
         if self.residual_multiplier != 1.0:
             attn_out = attn_out * float(self.residual_multiplier)
 
@@ -75,50 +82,101 @@ class Qwen3EmbeddingTransformerBlock(
         return h + mlp_out
 
 
-class Qwen3EmbeddingTransformer(
-    Module[[Tensor, Tensor, Tensor], tuple[Tensor, ...]],
-):
+class Qwen3EmbeddingTransformer(Module):
     """Transformer model for embedding generation without KV caching.
 
-    Returns hidden states (optionally pooled and normalized) for embedding tasks.
+    This is a simplified transformer that:
+    - Does not use KVCache (no PagedCacheValues)
+    - Designed for single-pass forward (no autoregressive generation)
+    - Returns pooled embeddings or hidden states, not logits
     """
 
     def __init__(
         self,
+        dim: int,
+        n_heads: int,
         layers: list[Qwen3EmbeddingTransformerBlock],
-        norm: RMSNorm,
+        norm: Module,
+        output: Linear,  # Still keep for weight sharing, but won't use
         embedding: Embedding,
-        pool_embeddings: bool = True,
+        rope: RotaryEmbedding,
         embedding_multiplier: float = 1.0,
+        device: DeviceRef = DeviceRef.CPU(),  # noqa: B008
+        pool_embeddings: bool = False,
     ) -> None:
+        """Initialize the embedding transformer.
+
+        Args:
+            dim: Hidden dimension size
+            n_heads: Number of attention heads
+            layers: List of transformer blocks
+            norm: Final normalization layer
+            output: Output projection (for weight sharing with embedding)
+            embedding: Token embedding layer
+            rope: Rotary position embedding
+            embedding_multiplier: Multiplier for embeddings (if applicable)
+            device: Device the model runs on
+            pool_embeddings: Whether to return last-token pooled, normalized
+                embeddings rather than the hidden states
+        """
         super().__init__()
-        self.layers = ModuleList(layers)
+        self.dim = dim
+        self.n_heads = n_heads
+        self.layers = LayerList(layers)
         self.norm = norm
+        self.lm_head = output  # Keep for weight sharing
         self.embed_tokens = embedding
-        self.pool_embeddings = pool_embeddings
         self.embedding_multiplier = embedding_multiplier
+        self.rope = rope
+        self.device = device
+        self.pool_embeddings = pool_embeddings
 
-    def forward(
+    def input_types(self) -> tuple[TensorType, ...]:
+        """Get the input types for the graph.
+
+        Returns:
+            Tuple of (tokens, input_row_offsets, return_n_logits)
+        """
+        return (
+            TensorType(
+                DType.uint32, shape=("total_seq_len",), device=self.device
+            ),
+            TensorType(
+                DType.uint32,
+                shape=("batch_size_plus_1",),
+                device=DeviceRef.CPU(),
+            ),
+            TensorType(DType.uint32, shape=(1,), device=DeviceRef.CPU()),
+        )
+
+    def __call__(
         self,
-        tokens: Tensor,
-        input_row_offsets: Tensor,
-        return_n_logits: Tensor,
-    ) -> tuple[Tensor, ...]:
-        """Runs the encoder stack over the tokens."""
-        h = self.embed_tokens(tokens)
+        tokens: TensorValueLike,
+        input_row_offsets: TensorValue,
+        return_n_logits: TensorValue,  # Kept for interface compatibility
+    ) -> TensorValue:
+        """Forward pass for embedding generation.
 
+        Args:
+            tokens: Input token IDs [total_seq_len]
+            input_row_offsets: Sequence boundaries [batch_size + 1]
+            return_n_logits: Number of logits to return (unused for embeddings)
+
+        Returns:
+            Normalized embeddings [batch_size, hidden_size] if pooling, else
+            float32 hidden states [total_seq_len, hidden_size]
+        """
+        # Embed tokens
+        h = self.embed_tokens(tokens)
         if self.embedding_multiplier != 1.0:
             h = h * float(self.embedding_multiplier)
 
         # Process through transformer layers
-        input_row_offsets_device = input_row_offsets.to(h.device)
+        input_row_offsets_device = input_row_offsets.to(self.device)
         for layer in self.layers:
             h = layer(h, input_row_offsets_device)
         h = self.norm(h)
 
         if self.pool_embeddings:
-            embeddings = last_token_pool(h, input_row_offsets_device)
-            embeddings_normalized = normalize_embeddings(embeddings)
-            return (embeddings_normalized,)
-        else:
-            return (F.cast(h, DType.float32),)
+            return normalize_embeddings(last_token_pool(h, input_row_offsets))
+        return ops.cast(h, DType.float32)
