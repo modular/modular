@@ -195,14 +195,15 @@ def _dp_axis_name(mesh: DeviceMesh) -> str:
 def _host_total_rows(
     splits: TensorValue, row_bounds: TensorValue, *, last: int
 ) -> TensorValue:
-    """The batch's total token rows as a host-resident 0-d int64 scalar.
+    """The first ``last`` replicas' token rows as a host 0-d int64 scalar.
 
-    ``splits[last]`` is the global request count (the DP split pair's last
-    boundary) and ``row_bounds`` holds the cumulative row offsets, so the
-    entry there is the last request's end row: the total every rank's shard
-    rows sum to, without a device read. Both inputs are CPU-resident, which
-    is what makes the grouped-MoE tile-regime estimate host arithmetic the
-    launch reads in place instead of a device-to-host materialization.
+    ``splits[last]`` is those replicas' request count (the global count when
+    ``last`` is the DP degree) and ``row_bounds`` holds the cumulative row
+    offsets, so the entry there is the last request's end row: the total
+    their shard rows sum to, without a device read. Both inputs are
+    CPU-resident, which is what makes the grouped-MoE tile-regime estimate
+    host arithmetic the launch reads in place instead of a device-to-host
+    materialization.
     """
     return row_bounds[splits[last]]
 
@@ -254,11 +255,11 @@ def _replay_decoder_start(config: DeepseekV41Config) -> int:
 def _host_plan_rows(
     splits: TensorValue, host_kept: TensorValue, *, last: int
 ) -> TensorValue:
-    """The kept rows' global count as a host int64 scalar.
+    """The first ``last`` replicas' kept rows as a host int64 scalar.
 
-    ``host_kept`` is the plan's cumulative kept bounds and ``splits[last]`` the
-    global request count, so the entry there is the total, read the way
-    :func:`_host_total_rows` reads the full batch's.
+    ``host_kept`` is the plan's cumulative kept bounds and ``splits[last]``
+    those replicas' request count, so the entry there is their total, read
+    the way :func:`_host_total_rows` reads the batch's rows.
     """
     return host_kept[splits[last]]
 
@@ -414,10 +415,13 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         self.mesh = mesh
         self.dp = data_parallel_degree
         self.ep_config = ep_config
-        if self.dp > 1 and mesh.num_devices != self.dp:
+        # A mesh of fewer devices than replicas holds the first replicas,
+        # one a device: its graph is their share of the data-parallel step.
+        if self.dp > 1 and mesh.num_devices > self.dp:
             raise ValueError(
-                f"data_parallel_degree {self.dp} must equal the mesh size "
-                f"({mesh.num_devices}); DP attention runs TP=1 per rank."
+                f"data_parallel_degree {self.dp} needs at most {self.dp}"
+                f" devices, one replica each, got {mesh.num_devices}; DP"
+                " attention runs TP=1 per rank."
             )
         if self.dp > 1 and ep_config is None:
             # The routed experts shard over the same DP mesh, so a
@@ -812,21 +816,24 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         if artifact:
             # Each replica's share arrives on its own device, so no host
             # index cuts it and a captured step replays any plan.
+            replicas = range(len(rows.offsets.local_shards))
             row_shards = [
-                TensorValue(extras[f"replay.row_indices.{r}"])
-                for r in range(self.dp)
+                TensorValue(extras[f"replay.row_indices.{r}"]) for r in replicas
             ]
             kept_off_shards = [
                 TensorValue(extras[f"replay.kept_offsets.{r}"])
-                for r in range(self.dp)
+                for r in replicas
             ]
             rank_longest = [
                 _host_extent(extras[f"replay.longest_rows.{r}"])
-                for r in range(self.dp)
+                for r in replicas
             ]
         else:
             longest = extras["replay.rank_longest"]
-            rank_longest = [longest[r : r + 1] for r in range(self.dp)]
+            rank_longest = [
+                longest[r : r + 1]
+                for r in range(len(rows.offsets.local_shards))
+            ]
             host_kept = extras["replay.host_kept_offsets"]
             kept_offsets = F.distributed_broadcast(
                 extras["replay.kept_offsets"], mesh
@@ -1000,14 +1007,17 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         rows = self._with_live_positions(b.rows)
         offsets = rows.offsets
         positions = rows.positions
-        # The grouped MoE's tile-regime estimate: the batch's total token
-        # rows read off the CPU DP pair, so the launch needs no
-        # device-to-host materialization. ``None`` without data parallelism.
+        # The grouped MoE's tile-regime estimate: the token rows of the
+        # replicas the mesh holds, read off the CPU DP pair, so the launch
+        # needs no device-to-host materialization. ``None`` without data
+        # parallelism.
         total_rows = (
             None
             if b.data_parallel_splits is None or b.input_row_offsets_i64 is None
             else _host_total_rows_op(
-                b.data_parallel_splits, b.input_row_offsets_i64, last=self.dp
+                b.data_parallel_splits,
+                b.input_row_offsets_i64,
+                last=len(offsets.local_shards),
             )
         )
         y, post, comb = mhc_identity_writeback(stream)
@@ -1027,7 +1037,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                     total_rows = _host_plan_rows_op(
                         b.data_parallel_splits,
                         TensorValue(host_offsets),
-                        last=self.dp,
+                        last=len(offsets.local_shards),
                     )
                 b = self._cut_to_replay(b)
                 rows = self._with_live_positions(b.rows)
