@@ -26,6 +26,8 @@ frees it with `MojoHAL_strfree`.
 """
 
 from std.ffi import c_char, CStringSpan, external_call
+from std.sys import CompilationTarget
+from std.sys.info import _accelerator_arch
 
 # The backend-dispatching wrappers. This file is built only for the HAL
 # backend, where each wrapper holds the HAL implementation.
@@ -55,11 +57,11 @@ from max._driver.max_license.device_context_dispatch.device_context import (
     _accelerator_api_and_arch,
     _open_driver_and_device_core,
 )
+from max.gpu.host.info import try_default_accelerator_succeeds
 from max.gpu.host import (
     _CString,
     DeviceAttribute,
 )
-from max.gpu.host.info import default_accelerator
 from std.memory import (
     alloc,
     ArcPointer,
@@ -81,16 +83,18 @@ from std.memory import (
 # by the create/release protocol across the ABI (Mojo allocates, the C++
 # shim's refcounted wrapper releases), not by Mojo's origin tracking.
 
-comptime _DeviceContextBoxPtr = Pointer[DeviceContext[], MutUntrackedOrigin]
+comptime _DeviceContextBoxPtr = Pointer[
+    DeviceContext.Unknown, MutUntrackedOrigin
+]
 # Buffer handles are layout-punned: `_MmapBox` and `_PinnedBox` keep a
 # `DeviceBuffer[DType.uint8]` as their leading field, so every buffer handle
 # reads as a pointer to that view; the release entries bitcast back to the
 # concrete box type.
 comptime _DeviceBufferBoxPtr = Pointer[DeviceBuffer[.uint8], MutUntrackedOrigin]
-comptime _DeviceStreamBoxPtr = Pointer[DeviceStream[], MutUntrackedOrigin]
+comptime _DeviceStreamBoxPtr = Pointer[DeviceStream.Unknown, MutUntrackedOrigin]
 comptime _DeviceEventBoxPtr = Pointer[DeviceEvent, MutUntrackedOrigin]
 comptime _DeviceContextScopeBoxPtr = Pointer[
-    _DeviceContextScope[default_accelerator()], MutUntrackedOrigin
+    _DeviceContextScope[CompilationTarget._unknown()], MutUntrackedOrigin
 ]
 # The C++ flag holds one reference; Mojo `CompletionFlag`s share the rest.
 comptime _CompletionFlagBoxPtr = Pointer[
@@ -120,6 +124,17 @@ def _alloc_cstr(msg: String) -> Pointer[c_char, MutUntrackedOrigin]:
 
 def _err_cstr(msg: String) -> _CString[]:
     return CStringSpan(unsafe_from_ptr=_alloc_cstr(msg).as_imm())
+
+
+def _unsupported_cstr(operation: StaticString) -> _CString[]:
+    return _err_cstr(
+        String(
+            operation,
+            " is not supported for unknown default accelerator '",
+            _accelerator_arch(),
+            "'",
+        )
+    )
 
 
 @export
@@ -174,11 +189,17 @@ def MojoHAL_DeviceContext_enablePeerAccess(
     ctx: _DeviceContextBoxPtr,
     peer: _DeviceContextBoxPtr,
 ) abi("C") -> _CString[]:
-    try:
-        ctx[].enable_peer_access(peer[])
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime assert not use_legacy_backend(), "HAL backend only"
+    comptime if try_default_accelerator_succeeds():
+        try:
+            DeviceContext[](try_cast_target=ctx[]).enable_peer_access(
+                DeviceContext[](try_cast_target=peer[])
+            )
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _unsupported_cstr("enable_peer_access")
 
 
 @export
@@ -208,15 +229,10 @@ def MojoHAL_DeviceContext_create(
         var driver, device_core = _open_driver_and_device_core(
             requested_api, Int(device_id)
         )
-        # The C++ side picks the api at runtime, so the boxed context's static
-        # target is not known here. Every box currently uses the
-        # default-accelerator type, which the core does not necessarily match.
-        # TODO(MSTDL-3329): Box a `DeviceContext.Unknown` instead, which is
-        # agnostic to the static target.
-        var ctx = DeviceContext[](
+        var ctx = DeviceContext.Unknown(
             unchecked_from_core=device_core, driver=driver^
         )
-        var boxed = alloc(Layout[DeviceContext[]].single())
+        var boxed = alloc(Layout[DeviceContext.Unknown].single())
         boxed.unsafe_ptr().unsafe_write(ctx^)
         out_ctx[] = boxed^.unsafe_leak()
         return None
@@ -230,7 +246,7 @@ def MojoHAL_DeviceContext_copy(
     ctx: _DeviceContextBoxPtr,
 ) abi("C"):
     # The copy shares `ctx`'s HAL context and default stream.
-    var boxed = alloc(Layout[DeviceContext[]].single())
+    var boxed = alloc(Layout[DeviceContext.Unknown].single())
     boxed.unsafe_ptr().unsafe_write(ctx[])
     out_ctx[] = boxed^.unsafe_leak()
 
@@ -241,7 +257,7 @@ def MojoHAL_DeviceContext_release(ctx: _DeviceContextBoxPtr) abi("C"):
     boxed.unsafe_deinit_pointee()
     dealloc(
         ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
-            Layout[DeviceContext[]].single()
+            Layout[DeviceContext.Unknown].single()
         )
     )
 
@@ -587,10 +603,20 @@ def MojoHAL_DeviceContext_canAccess(
     ctx: _DeviceContextBoxPtr,
     peer: _DeviceContextBoxPtr,
 ) abi("C") -> Bool:
+    comptime assert not use_legacy_backend(), "HAL backend only"
     # The C++ signature has no error channel; a failed query is "no".
-    try:
-        return ctx[].device().can_access_peer(peer[].device())
-    except:
+    comptime if try_default_accelerator_succeeds():
+        try:
+            return (
+                DeviceContext[](try_cast_target=ctx[])
+                .device()
+                .can_access_peer(
+                    DeviceContext[](try_cast_target=peer[]).device()
+                )
+            )
+        except:
+            return False
+    else:
         return False
 
 
@@ -648,7 +674,7 @@ def MojoHAL_HostBuffer_createSubBuffer(
         return _err_cstr("offset, len and elem_size are out of range")
     try:
         var view = DeviceBuffer[.uint8](
-            rebind_var[DeviceContext[]](parent_buf.unwrap_hal()._ctx),
+            parent_buf.unwrap_hal()._ctx,
             parent_buf.unsafe_ptr().unsafe_offset(Int(byte_offset)),
             Int(byte_size),
             owning=False,
@@ -682,7 +708,7 @@ def MojoHAL_DeviceBuffer_createSubBuffer(
         return _err_cstr("offset, len and elem_size are out of range")
     try:
         var view = DeviceBuffer[.uint8](
-            rebind_var[DeviceContext[]](parent_buf.unwrap_hal()._ctx),
+            parent_buf.unwrap_hal()._ctx,
             parent_buf.unwrap_hal()._device_ptr.unsafe_offset(Int(byte_offset)),
             Int(byte_size),
             owning=False,
@@ -810,8 +836,10 @@ def MojoHAL_DeviceContext_stream(
 ) abi("C") -> _CString[]:
     comptime assert not use_legacy_backend(), "HAL backend only"
     var hal_ctx = ctx[].unwrap_hal()
-    var stream = DeviceStream[](_impl=_HALDeviceStream(ctx[], hal_ctx._stream))
-    var boxed = alloc(Layout[DeviceStream[]].single())
+    var stream = DeviceStream.Unknown(
+        _impl=_HALDeviceStream(ctx[], hal_ctx._stream)
+    )
+    var boxed = alloc(Layout[DeviceStream.Unknown].single())
     boxed.unsafe_ptr().unsafe_write(stream^)
     out_stream[] = boxed^.unsafe_leak()
     return None
@@ -825,7 +853,7 @@ def MojoHAL_DeviceContext_createStream(
 ) abi("C") -> _CString[]:
     try:
         var stream = ctx[].create_stream(priority=Int(priority))
-        var boxed = alloc(Layout[DeviceStream[]].single())
+        var boxed = alloc(Layout[DeviceStream.Unknown].single())
         boxed.unsafe_ptr().unsafe_write(stream^)
         out_stream[] = boxed^.unsafe_leak()
         return None
@@ -844,8 +872,8 @@ def MojoHAL_DeviceContext_withStream(
     var hal_view = ctx[].unwrap_hal()
     comptime assert not use_legacy_backend(), "HAL backend only"
     hal_view._stream = stream[].unwrap_hal()._stream
-    var boxed = alloc(Layout[DeviceContext[]].single())
-    boxed.unsafe_ptr().unsafe_write(DeviceContext[](_impl=hal_view^))
+    var boxed = alloc(Layout[DeviceContext.Unknown].single())
+    boxed.unsafe_ptr().unsafe_write(DeviceContext.Unknown(_impl=hal_view^))
     out_ctx[] = boxed^.unsafe_leak()
     return None
 
@@ -856,7 +884,7 @@ def MojoHAL_DeviceStream_release(stream: _DeviceStreamBoxPtr) abi("C"):
     boxed.unsafe_deinit_pointee()
     dealloc(
         ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
-            Layout[DeviceStream[]].single()
+            Layout[DeviceStream.Unknown].single()
         )
     )
 
@@ -1010,7 +1038,7 @@ def MojoHAL_DeviceContext_pushContext(
     try:
         var pushed = ctx[].push_context()
         var boxed = alloc(
-            Layout[_DeviceContextScope[default_accelerator()]].single()
+            Layout[_DeviceContextScope[CompilationTarget._unknown()]].single()
         )
         var ptr = boxed.unsafe_ptr()
         ptr.unsafe_write(pushed^)
@@ -1036,7 +1064,7 @@ def MojoHAL_DeviceContextScope_pop(scope: _DeviceContextScopeBoxPtr) abi("C"):
     boxed.unsafe_deinit_pointee()
     dealloc(
         ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
-            Layout[_DeviceContextScope[default_accelerator()]].single()
+            Layout[_DeviceContextScope[CompilationTarget._unknown()]].single()
         )
     )
 
@@ -1067,21 +1095,34 @@ def MojoHAL_DeviceContext_allocateCompletionFlag(
     out_flag: _OutPtr[_CompletionFlagBoxPtr],
     ctx: _DeviceContextBoxPtr,
 ) abi("C") -> _CString[]:
-    try:
-        var flag = ArcPointer(_CompletionFlagBox(ctx[]))
-        var boxed = alloc(Layout[ArcPointer[_CompletionFlagBox]].single())
-        boxed.unsafe_ptr().unsafe_write(flag^)
-        out_flag[] = boxed^.unsafe_leak()
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime assert not use_legacy_backend(), "HAL backend only"
+    comptime if try_default_accelerator_succeeds():
+        try:
+            var flag = ArcPointer(
+                _CompletionFlagBox(DeviceContext[](try_cast_target=ctx[]))
+            )
+            var boxed = alloc(Layout[ArcPointer[_CompletionFlagBox]].single())
+            boxed.unsafe_ptr().unsafe_write(flag^)
+            out_flag[] = boxed^.unsafe_leak()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _unsupported_cstr("allocate_completion_flag")
 
 
 @export
 def MojoHAL_DeviceContext_supportsCompletionFlags(
     ctx: _DeviceContextBoxPtr,
 ) abi("C") -> Bool:
-    return ctx[].supports_flag_wait()
+    comptime assert not use_legacy_backend(), "HAL backend only"
+    comptime if try_default_accelerator_succeeds():
+        try:
+            return DeviceContext[](try_cast_target=ctx[]).supports_flag_wait()
+        except:
+            return False
+    else:
+        return False
 
 
 @export
@@ -1147,8 +1188,14 @@ def MojoHAL_DeviceStream_waitOnFlag(
     flag: _CompletionFlagBoxPtr,
     value: UInt64,
 ) abi("C") -> _CString[]:
-    try:
-        flag[][].wait(stream[].unwrap_hal(), value)
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime assert not use_legacy_backend(), "HAL backend only"
+    comptime if try_default_accelerator_succeeds():
+        try:
+            flag[][].wait(
+                DeviceStream[](try_cast_target=stream[]).unwrap_hal(), value
+            )
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _unsupported_cstr("wait_on_flag")

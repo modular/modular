@@ -16,7 +16,7 @@ from .plugin import OpaquePointer, FunctionHandle, OutParam, ContextHandle
 from max._plugin import MaxPluginForTarget
 from std.collections import OptionalReg
 from .buffer import Buffer, BufferView
-from .context import Context
+from .context import Context, _comptime_assert_known_static_target
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import UntypedKernelArgsSpan
 from .queue import Queue
@@ -402,6 +402,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             `STATUS_UNKNOWN_SYMBOL` if the stream's plugin has no completion
             flags, or the plugin's error if it refuses the wait.
         """
+        _comptime_assert_known_static_target[Self.target]()
         comptime if conforms_to(Self.HALExtensions, SupportsCompletionFlagV1):
             if case .some(flags) = self.extensions().completion_flag():
                 self._chain_wait()

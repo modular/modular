@@ -161,6 +161,13 @@ struct Device[target: CompilationTarget](
         Returns:
             An immutable ref to the extension carrier.
         """
+        comptime assert not Self.target._eq_triple_and_arch[
+            CompilationTarget._unknown()
+        ](), (
+            "extensions() needs a static target, and this one is unknown;"
+            " recover the target first"
+        )
+
         return (
             self._core[]
             ._raw[]

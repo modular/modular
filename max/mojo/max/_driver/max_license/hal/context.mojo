@@ -70,6 +70,12 @@ def _bundle_file_type[target: CompilationTarget]() -> StaticString:
     return "object"
 
 
+def _comptime_assert_known_static_target[target: CompilationTarget]():
+    comptime assert not target._eq_triple_and_arch[
+        CompilationTarget._unknown()
+    ](), "this needs a static target, and this one is unknown"
+
+
 @fieldwise_init
 struct _CachedFunction(Movable):
     """One cached loaded function: the handle and the bundle that defines it.
@@ -274,6 +280,12 @@ struct Context[target: CompilationTarget](
         Returns:
             An immutable ref to the extension carrier.
         """
+        comptime assert not Self.target._eq_triple_and_arch[
+            CompilationTarget._unknown()
+        ](), (
+            "extensions() needs a static target, and this one is unknown;"
+            " recover the target first"
+        )
 
         return (
             self._core[]

@@ -25,8 +25,8 @@ existing `DeviceBuffer` arg-translation path while `DevicePointer` is being
 developed.
 """
 
-from asyncrt_test_utils import create_test_device_context
 from max.gpu import global_idx
+from max.gpu.host import DeviceContext
 from std.testing import TestSuite, assert_equal
 
 
@@ -50,7 +50,7 @@ comptime _BLOCK_DIM = 32
 
 def test_kernel_with_device_pointers() raises:
     """Bind every pointer arg from a `DevicePointer`."""
-    var ctx = create_test_device_context()
+    var ctx = DeviceContext()
 
     var in0 = ctx.enqueue_create_buffer[.float32](_LENGTH)
     var in1 = ctx.enqueue_create_buffer[.float32](_LENGTH)
@@ -89,7 +89,7 @@ def test_kernel_with_device_pointers() raises:
 
 def test_kernel_mixed_buffer_and_device_pointer() raises:
     """Mix `DeviceBuffer` and `DevicePointer` args in a single launch."""
-    var ctx = create_test_device_context()
+    var ctx = DeviceContext()
 
     var in0 = ctx.enqueue_create_buffer[.float32](_LENGTH)
     var in1 = ctx.enqueue_create_buffer[.float32](_LENGTH)
