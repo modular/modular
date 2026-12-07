@@ -45,7 +45,6 @@ from builtin_kernels.conv_filter_layout import (
     layout_transform_conv_transpose_filter_common,
 )
 
-from extensibility import StaticTensorSpec
 from max.gpu.host import (
     CompletionFlag,
     DeviceBuffer,
@@ -186,7 +185,6 @@ from max.runtime.tracing import trace_arg
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     InputVariadicTensors,
     LoadAccess,
     Loadable,
@@ -217,7 +215,6 @@ from std.logger import Logger
 
 comptime logger = Logger()
 
-from std.utils import IndexList
 from std.utils.static_tuple import StaticTuple
 from nn.learnable_2d_interp_pos_emb import learnable_2d_interp_pos_emb
 from nn.spatial_merge import spatial_merge
@@ -1022,62 +1019,6 @@ def random_uniform_shape[
 # ===-----------------------------------------------------------------------===#
 # Concat kernels
 # ===-----------------------------------------------------------------------===#
-
-
-# NOTE: there are a lot of similarities between this and the shape func
-# for mo.concat.
-def concat_from_list_shape_impl[
-    dtype: DType, rank: Int
-](
-    axis0: Int,
-    inputs: List[
-        InputTensor[
-            static_spec=StaticTensorSpec[dtype, rank, ...].get_unknown(),
-        ]
-    ],
-) raises -> IndexList[rank]:
-    """Computes the concatenated output shape for a variadic list of input tensors.
-
-    Parameters:
-        dtype: Element type of the input tensors.
-        rank: Number of dimensions in each input tensor.
-
-    Args:
-        axis0: Axis along which to concatenate; negative values index
-            from the last dimension.
-        inputs: List of input tensors to concatenate, all matching in
-            shape except along the concat axis.
-
-    Returns:
-        The output shape with the concat axis dimension summed across
-        all inputs.
-    """
-    var axis = normalize_neg_index(axis0, rank)
-
-    @inline(.always)
-    def shape_equal_ignore_axis(
-        s1: IndexList[rank], s2: IndexList[rank]
-    ) {imm} -> Bool:
-        for i in range(rank):
-            if i != axis and s1[i] != s2[i]:
-                return False
-        return True
-
-    var concat_axis_dim_sum = 0
-    for i in range(len(inputs)):
-        concat_axis_dim_sum += inputs[i].dim_size(axis)
-        if not shape_equal_ignore_axis(
-            inputs[0].shape(),
-            inputs[i].shape(),
-        ):
-            raise Error(
-                "[concat] input shapes must match except at concat axis"
-            )
-
-    # compute and return the output shape
-    var output_shape = inputs[0].shape()
-    output_shape[axis] = concat_axis_dim_sum
-    return output_shape
 
 
 # ===-----------------------------------------------------------------------===#

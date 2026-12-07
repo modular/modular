@@ -155,7 +155,6 @@ from std.logger import Logger
 
 comptime logger = Logger()
 
-from std.utils import IndexList
 
 # ===-----------------------------------------------------------------------===#
 from builtin_kernels.rowwise_normalization import layer_norm_warp_lane
