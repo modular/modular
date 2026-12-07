@@ -49,9 +49,6 @@ from max.nn.ep.init import payload_types
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.nn.legacy.comm import Signals
-from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
-    DeepseekV3_2Config,
-)
 from max.pipelines.architectures.dspark_mistral_large4_modulev3.arch import (
     dspark_mistral_large4_modulev3_draft_arch,
 )
@@ -295,7 +292,7 @@ def _ep_config(
     arithmetic below is checked against the production decision table rather
     than against a copy of it.
     """
-    return DeepseekV3_2Config.expert_parallel_config(
+    return MistralLarge4Config.expert_parallel_config(
         model_config,
         ModuleRuntime(
             # The table reads the mesh's device count alone, so it is sized

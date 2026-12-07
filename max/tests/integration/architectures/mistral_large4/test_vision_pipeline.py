@@ -69,17 +69,14 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.nn._weight_utils import valued_parameters
 from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.deepseekV3_modulev3.batch_processor import (
-    DeepseekV3ModuleV3BatchProcessor,
-)
-from max.pipelines.architectures.deepseekV3_modulev3.inputs import (
-    DeepseekV3Inputs,
-)
 from max.pipelines.architectures.mistral_large4_modulev3 import (
     model as ml4_model,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.arch import (
     mistral_large4_modulev3_arch,
+)
+from max.pipelines.architectures.mistral_large4_modulev3.batch_processor import (
+    MistralLarge4BatchProcessor,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.config import (
     MistralLarge4Config,
@@ -87,6 +84,9 @@ from max.pipelines.architectures.mistral_large4_modulev3.config import (
 )
 from max.pipelines.architectures.mistral_large4_modulev3.context import (
     MistralLarge4VisionContext,
+)
+from max.pipelines.architectures.mistral_large4_modulev3.inputs import (
+    MistralLarge4Inputs,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
     MistralLarge4,
@@ -592,7 +592,7 @@ def _seeded_model(
         planned_max_length=256, planned_max_batch_total_tokens=None
     )
     model._lora_manager = None
-    model._batch_processor = DeepseekV3ModuleV3BatchProcessor(
+    model._batch_processor = MistralLarge4BatchProcessor(
         config,
         BatchProcessorRuntime(
             pipeline_config=model.pipeline_config,
@@ -808,19 +808,18 @@ def test_ml4_reserves_a_vision_encoder_cache() -> None:
     assert cache.enabled
 
 
-def test_the_shared_inputs_pack_the_text_only_buffers_unchanged() -> None:
-    """``DeepseekV3Inputs.buffers`` is the pre-vision layout without the pair.
+def test_the_inputs_pack_the_vision_pair_only_when_set() -> None:
+    """``MistralLarge4Inputs.buffers`` is the text-only layout without the pair.
 
     The vision fields default empty and only the pipeline's vision seam
-    sets them, so a text-only architecture packs exactly the buffers it
-    always did -- the shared file's blast radius stops at an unset field.
-    With the pair set, the ABI tail appends the device-0 element of each.
+    sets them, so a batch without them packs the text-only ABI. With the
+    pair set, the ABI tail appends the device-0 element of each.
     """
     tokens = Buffer.from_numpy(np.zeros(4, np.int64))
     return_n_logits = Buffer.from_numpy(np.array([1], np.int32))
     offsets = Buffer.from_numpy(np.array([0, 4], np.uint32))
     context_length = Buffer.from_numpy(np.array([128], np.int32))
-    inputs = DeepseekV3Inputs(
+    inputs = MistralLarge4Inputs(
         tokens=tokens,
         input_row_offsets=offsets,
         return_n_logits=return_n_logits,

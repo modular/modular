@@ -16,9 +16,9 @@ An expert-parallel target at one attention replica (Mistral Large 4's TP8
 attention beside EP8 routed experts) declares the collective buffers on an
 undistributed signature, and the batch that feeds it comes from *its own*
 batching rather than the spec-decode one. That batching is the target's, so
-what it carries is the target's too: ``DeepseekV3Inputs`` holds the tokens, the
-offsets, the logit count, the context lengths and the EP buffers, and no signal
-buffers at all, because a ``ModuleV3`` trace appends those itself.
+what it carries is the target's too: ``MistralLarge4Inputs`` holds the tokens,
+the offsets, the logit count, the context lengths and the EP buffers, and no
+signal buffers at all, because a ``ModuleV3`` trace appends those itself.
 
 Both facts are pinned here, against a batch shaped like that one: the runtime's
 signal buffers stand in for the absent field, and a batch that stages a
@@ -123,7 +123,7 @@ def _config(*, ep_tail: bool, arity: int | None = None) -> SpecDecodeArchConfig:
 
 
 def _batch(ep_inputs: tuple[Buffer, ...]) -> Any:
-    """A ``DeepseekV3Inputs``-shaped batch: no ``signal_buffers`` field."""
+    """A ``MistralLarge4Inputs``-shaped batch: no ``signal_buffers`` field."""
     return SimpleNamespace(
         tokens=Buffer.zeros(shape=[3], dtype=DType.int64),
         input_row_offsets=Buffer.zeros(shape=[3], dtype=DType.uint32),
@@ -170,7 +170,7 @@ def _batching(batch: Any) -> Any:
 def test_an_ep_tail_batch_takes_the_runtimes_signal_buffers() -> None:
     """The target's batching holds none, so the runtime's are the ones bound.
 
-    ``DeepseekV3Inputs`` has no ``signal_buffers`` field, and a ``ModuleV3``
+    ``MistralLarge4Inputs`` has no ``signal_buffers`` field, and a ``ModuleV3``
     trace appends the mesh's own; reading the field off the target's inputs
     raised ``AttributeError`` on the first batch of such a pairing.
     """

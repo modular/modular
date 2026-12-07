@@ -19,20 +19,40 @@ from functools import cached_property
 from typing import Any, ClassVar
 
 from max import functional as F
-from max.driver import Buffer, Device
+from max import tree
+from max.driver import Buffer, Device, DeviceSpec
 from max.dtype import DType
+from max.engine.api import InferenceSession
 from max.graph import DeviceRef, TensorType
-from max.graph.weights import SafetensorWeights
+from max.graph.weights import SafetensorWeights, Weights, WeightsAdapter
+from max.nn.common_layers.mesh_axis import DP, TP
+from max.nn.ep import init as ep_init
 from max.nn.kv_cache import (
     KVCacheParamInterface,
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
-from max.nn.legacy.transformer import ReturnLogits
-from max.pipelines.context import ImageMetadata, TextAndVisionContext
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.pipelines.context import (
+    ImageMetadata,
+    TextAndVisionContext,
+    TextContext,
+)
+from max.pipelines.lib import KVCacheConfig, PipelineConfig
+
+# GitHub push protection flags the full base-class name next to this model's
+# name as an API key.
+from max.pipelines.lib import (
+    ModuleV3PipelineModelWithKVCache as ModuleV3KVCacheModel,
+)
 from max.pipelines.lib.graph_specs import GraphRole, GraphSpec
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
-from max.pipelines.lib.registration_runtime import ModuleRuntime
+from max.pipelines.lib.log_probabilities import LogProbabilitiesMixin
+from max.pipelines.lib.memory_plan import MemoryPlan
+from max.pipelines.lib.registration_runtime import (
+    ExpertParallelInputs,
+    ModuleRuntime,
+)
 from max.pipelines.lib.utils import parse_state_dict_from_weights
 from max.pipelines.lib.vision_batching import create_empty_image_embeddings
 from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
@@ -42,7 +62,7 @@ from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
 from typing_extensions import override
 
-from ..deepseekV3_modulev3.model import DeepseekV3Model
+from .batch_processor import MistralLarge4BatchProcessor
 from .config import MistralLarge4Config, latent_cache_dtype
 from .mistral_large4 import MistralLarge4
 from .vision import (
@@ -54,13 +74,15 @@ from .vision_inputs import pack_images
 from .weight_contract import is_vision_name
 
 
-class MistralLarge4Model(DeepseekV3Model):
+class MistralLarge4Model(
+    LogProbabilitiesMixin,
+    ModuleV3KVCacheModel[TextContext, MistralLarge4Config],
+):
     """A Mistral Large 4 text-and-vision model (ModuleV3).
 
-    Inherits the DeepSeek-V3 weight loading, mesh setup and expert-parallel
-    runtime. What it overrides is the config, which selects this checkpoint's
-    mixed quantization from the architecture rather than from a single
-    checkpoint-wide ``quantization_config``: the routed experts are NVFP4 while
+    The config selects this checkpoint's mixed quantization from the
+    architecture rather than from a single checkpoint-wide
+    ``quantization_config``: the routed experts are NVFP4 while
     ``wq``, ``wo``, ``indexer.wq_b``, the shared experts and layer 0 are FP8
     block-scaled and the MLA projections are BF16.
 
@@ -78,6 +100,9 @@ class MistralLarge4Model(DeepseekV3Model):
     """
 
     model_config_cls: ClassVar[type[Any]] = MistralLarge4Config
+    batch_processor_cls: ClassVar[type[MistralLarge4BatchProcessor]] = (
+        MistralLarge4BatchProcessor
+    )
 
     _language_export_includes_vision: ClassVar[bool] = False
     """Whether the MEF language export compiles the vision graph.
@@ -88,6 +113,36 @@ class MistralLarge4Model(DeepseekV3Model):
     warmup with an arity error. MAX serve is unaffected -- it includes
     the tower through ``_include_vision_graph`` whatever this says.
     """
+
+    def __init__(
+        self,
+        pipeline_config: PipelineConfig,
+        session: InferenceSession,
+        devices: list[Device],
+        kv_cache_config: KVCacheConfig,
+        weights: Weights,
+        *,
+        memory_plan: MemoryPlan,
+        adapter: WeightsAdapter | None = None,
+        return_logits: ReturnLogits = ReturnLogits.ALL,
+        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        max_batch_size: int = 1,
+    ) -> None:
+        if pipeline_config.model.device_specs[0] == DeviceSpec.cpu():
+            raise ValueError("Mistral Large 4 currently only supported on gpu.")
+
+        super().__init__(
+            pipeline_config,
+            session,
+            devices,
+            kv_cache_config,
+            weights,
+            adapter=adapter,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
+            max_batch_size=max_batch_size,
+            memory_plan=memory_plan,
+        )
 
     @cached_property
     def _has_vision_tower(self) -> bool:
@@ -219,15 +274,11 @@ class MistralLarge4Model(DeepseekV3Model):
         disjoint name sets, which :meth:`_prepare_state_dict` enforces for
         the decoder at bind time.
 
-        This override replaces three one-line base behaviours, all spelled
-        out here so a base-class change is not silently skipped: the
-        ``DeepseekV2Model`` and ``DeepseekV3Model`` safetensors-only
-        guards, and ``ModuleV3PipelineModelWithKVCache._load_state_dict``'s
-        ``self._checkpoint`` assignment.
+        This override replaces the base class's ``_load_state_dict``, so it
+        keeps that method's ``self._checkpoint`` assignment.
 
         Raises:
-            ValueError: If the checkpoint is not safetensors, the only
-                format the DeepSeek-V3 loader reads.
+            ValueError: If the checkpoint is not safetensors.
         """
         if not isinstance(self.weights, SafetensorWeights):
             raise ValueError(
@@ -257,6 +308,43 @@ class MistralLarge4Model(DeepseekV3Model):
             for name, weight in state_dict.items()
             if not is_vision_name(name)
         }
+
+    def _module_runtime(self) -> ModuleRuntime:
+        """Returns the deployment the expert-parallel buffers are sized for."""
+        runtime = self.pipeline_config.runtime
+        n_devices = len(self.devices)
+        dp_degree = self.pipeline_config.model.data_parallel_degree
+        return ModuleRuntime(
+            mesh=DeviceMesh(
+                tuple(self.devices),
+                (n_devices,),
+                (DP if dp_degree > 1 else TP,),
+            ),
+            data_parallel_degree=dp_degree,
+            max_batch_input_tokens=runtime.max_batch_input_tokens,
+            max_batch_total_tokens=self.planned_max_batch_total_tokens,
+            ep_size=runtime.ep_size,
+            ep_use_allreduce=runtime.ep_use_allreduce,
+        )
+
+    @override
+    def _init_distributed_runtime(self, model_config: Any) -> None:
+        super()._init_distributed_runtime(model_config)
+        if self.pipeline_config.runtime.ep_size > 1:
+            # The decoder takes the exchange's buffers after the KV cache's
+            # leaves, flat in the order ``ep_init.flat_buffers`` reads them.
+            ep, self.ep_comm_initializer, modules = (
+                ExpertParallelInputs().initialize(
+                    self._session,
+                    model_config.expert_parallel_config(self._module_runtime()),
+                    model_config.mesh,
+                )
+            )
+            self.compiled_modules = {**self.compiled_modules, **modules}
+            model_config.ep_config = ep
+            self._modulev3_extra_input_types = tree.leaves(
+                ep_init.payload_types(ep)
+            )
 
     @override
     def _instantiate_module(self, model_config: Any) -> Any:
@@ -314,9 +402,9 @@ class MistralLarge4Model(DeepseekV3Model):
 
         The merge inputs follow the KV cache's leaves and the EP buffers,
         which is where :meth:`.mistral_large4.MistralLarge4.forward` peels
-        them and where ``DeepseekV3Inputs.buffers`` packs them. Only the
-        pipeline's decoder declares them; a caller that built its module
-        without ``encodes_images`` keeps the text-only ABI.
+        them and where :attr:`.inputs.MistralLarge4Inputs.buffers` packs
+        them. Only the pipeline's decoder declares them; a caller that built
+        its module without ``encodes_images`` keeps the text-only ABI.
         """
         input_types = tuple(super()._get_compile_input_types(model_config))
         if not model_config.encodes_images:

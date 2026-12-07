@@ -27,10 +27,8 @@ from max.pipelines.context.context_validators import (
 from max.pipelines.lib import SupportedArchitecture
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
-from ..deepseekV3_modulev3.batch_processor import (
-    DeepseekV3ModuleV3BatchProcessor,
-)
 from . import weight_adapters
+from .batch_processor import MistralLarge4BatchProcessor
 from .config import MistralLarge4Config
 from .context import MistralLarge4VisionContext
 from .model import MistralLarge4Model
@@ -108,7 +106,7 @@ mistral_large4_modulev3_arch = SupportedArchitecture(
     # layout; the attention heads are split 8 per rank.
     multi_gpu_supported=True,
     pipeline_model=MistralLarge4Model,
-    batching=DeepseekV3ModuleV3BatchProcessor,
+    batching=MistralLarge4BatchProcessor,
     # Images ride the chat template's ``[IMG]`` placeholder, which the
     # tokenizer's processor grows into rows of image tokens closed by
     # break tokens and one end token -- the span the vision scatter fills.

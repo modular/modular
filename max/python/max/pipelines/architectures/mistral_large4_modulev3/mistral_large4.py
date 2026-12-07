@@ -30,11 +30,12 @@ import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
 
+import numpy as np
 from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import TensorValue, ops
+from max.graph import DeviceRef, Dim, DimLike, StaticDim, TensorValue, ops
 from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues
@@ -54,14 +55,12 @@ from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
 from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.data_parallel import gather_last_tokens
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.driver import gather_variable_rows
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated, Unknown
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Unknown
 
-from ..deepseekV3_2_modulev3.deepseekV3_2 import project_to_logits
-from ..deepseekV3_modulev3.deepseekV3 import gather_last_tokens
-from ..deepseekV4.layers.ragged import segment_ids
 from .config import (
     INDEXER_GROUP,
     NOPE_MLA_GROUP,
@@ -121,6 +120,71 @@ def _pin_verify_split(
         leaf.sparse_row_invariant_verify = True
 
 
+def host_scalar(value: DimLike) -> TensorValue:
+    """``value`` as an int32 scalar on the host, as ``ops.range`` reads bounds.
+
+    Only shapes: a symbolic dim is read off the shape and a static one is a
+    constant. A bound held in a device tensor would be read back to the host
+    every forward, which no device graph capture can record.
+    """
+    if isinstance(value, str):
+        raise TypeError(f"a dim name ({value!r}) has no value; pass the count")
+    if isinstance(value, StaticDim):
+        value = value.dim
+    elif isinstance(value, Dim):
+        return ops.cast(TensorValue(value), DType.int32)
+    if not isinstance(value, (int, np.integer)):
+        raise TypeError(f"unsupported range bound {value!r}")
+    return ops.constant(int(value), DType.int32, DeviceRef.CPU())
+
+
+def arange_to(
+    stop: DimLike, out_dim: DimLike, device: DeviceRef
+) -> TensorValue:
+    """``[0, stop)`` int32 on ``device`` with length ``out_dim``."""
+    return ops.range(
+        0,
+        host_scalar(stop),
+        1,
+        out_dim=out_dim,
+        device=device,
+        dtype=DType.int32,
+    )
+
+
+def segment_ids(
+    offsets: TensorValue,
+    total: DimLike,
+    device: DeviceRef,
+) -> tuple[TensorValue, TensorValue]:
+    """Which segment each of ``total`` rows falls in, and the row numbers.
+
+    The ids are a prefix sum over segment ends rather than a
+    ``repeat_interleave``, whose GPU kernel takes scalar repeats only.
+
+    Args:
+        offsets: ``[b + 1]`` int32 segment boundaries; row ``r`` belongs to
+            segment ``i`` when ``offsets[i] <= r < offsets[i + 1]``.
+        total: The row count ``offsets[b]`` as a graph dim.
+        device: The device the row-number arange is built on.
+    """
+    b = offsets.shape[0] - 1
+    # A row's segment is the number of segment ends at or before it. Ends at
+    # or past ``total`` land in an extra sink row; zero-length segments
+    # repeat an end, hence the add.
+    pos = arange_to(Dim(total) + 1, Dim(total) + 1, device)
+    ends = ops.gather(offsets, arange_to(b, b, device) + 1, axis=0)
+    ends = ops.min(ends, pos[-1])
+    hist = ops.scatter_add(
+        pos * 0,
+        ops.broadcast_to(ops.constant(1, DType.int32, device), [b]),
+        ends,
+        axis=0,
+    )
+    ids = ops.rebind(ops.cumsum(hist, axis=0)[:-1], [total])
+    return ids, ops.rebind(pos[:-1], [total])
+
+
 def _row_positions(
     tokens: TensorValue,
     input_row_offsets: TensorValue,
@@ -169,6 +233,19 @@ def row_positions(
         cache_lengths: ``[batch]`` tokens already cached per request.
     """
     return _row_positions_op(tokens, input_row_offsets, cache_lengths)
+
+
+def project_to_logits(
+    h: Tensor,
+    norm: Callable[[Tensor], Tensor],
+    lm_head: Callable[[Tensor], Tensor],
+    mesh: DeviceMesh | None,
+) -> Tensor:
+    """Returns the float32 logits of ``h`` on the first device of ``mesh``."""
+    logits = lm_head(norm(h))
+    if mesh is not None:
+        logits = logits.to(mesh.devices[0])
+    return logits.cast(DType.float32)
 
 
 class MistralLarge4TextModel(
@@ -686,8 +763,6 @@ class MistralLarge4TextModel(
                 else self.lm_head
             ),
             self.mesh,
-            self.config.vocab_size,
-            self.config.unpadded_vocab_size,
         )
         # `final_logit_softcapping` is 30, applied once, on the LM head only.
         cap = self.config.final_logit_softcapping

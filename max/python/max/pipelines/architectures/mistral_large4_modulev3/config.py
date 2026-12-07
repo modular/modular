@@ -10,12 +10,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Mistral Large 4 config (ModuleV3), forking the DeepSeek-V3.2 DSA spine.
+"""Mistral Large 4 config (ModuleV3).
 
 Every per-layer decision arrives here as an explicit list read from the
 generated ``config.json`` (see :mod:`.model_config`), so nothing downstream
-re-derives a rope/NoPE or indexer-owner rule with a modulo. On top of the
-DeepSeek-V3.2 fields this adds:
+re-derives a rope/NoPE or indexer-owner rule with a modulo. Beside the MLA and
+MoE geometry this carries:
 
 * ``rope_layers`` -- 54 rope layers, 18 NoPE.
 * ``kv_source_layers`` -- 9 layers (39..71) read layer 35's latent instead of
@@ -38,13 +38,13 @@ from typing import Any, ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
+from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
 from max.nn.kv_cache import (
     KVCacheParamInterface,
     KVCacheParams,
     KVCacheQuantizationConfig,
     MLAKVCacheParams,
     MultiKVCacheParams,
-    spec_decode_cache_slack,
 )
 from max.nn.quant_config import (
     DISABLE_FUSED_SWIGLU_NVFP4_ENV,
@@ -57,19 +57,18 @@ from max.pipelines.lib import (
     PipelineConfig,
 )
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
+from max.pipelines.lib.interfaces.arch_config import ArchConfigWithKVCache
+from max.pipelines.lib.registration_runtime import ModuleRuntime
+from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
 from max.pipelines.speculative.config import SpeculativeMethod
+from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
-from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
-from ..deepseekV3_2_modulev3.model_config import (
-    DeepseekV3_2Config,
-    resolve_indexer_types,
-)
 from .checkpoint import LocalCheckpoint, params_json_candidates
 from .model_config import (
     MistralLarge4NormalizedConfig,
@@ -317,6 +316,15 @@ def latent_cache_dtype(kv_cache_format: str | None) -> DType:
     return cache_dtype_for_encoding(None, kv_cache_format)
 
 
+def sparse_selection_width(kv_params: KVCacheParams, index_topk: int) -> int:
+    """Returns the width of one token's selected cache rows.
+
+    An NVFP4 cache pages its scales apart from its values, so the indexer
+    follows each token's value rows with the matching scale-pool rows.
+    """
+    return 2 * index_topk if kv_params.is_nvfp4_kv_cache else index_topk
+
+
 def build_kv_params(
     *,
     rope_layers: list[bool],
@@ -427,18 +435,73 @@ def build_kv_params(
 
 
 @dataclass(kw_only=True)
-class MistralLarge4Config(DeepseekV3_2Config):
+class MistralLarge4Config(ArchConfigWithKVCache):
     """Configuration for Mistral Large 4 models (ModuleV3)."""
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float4_e2m1fnx2"
-    # The spine's quant configs are built from the architecture, never from this
-    # set: ``from_normalized`` hard-codes NVFP4 routed experts and FP8 block
-    # attention, so a bf16 request would be accepted here and silently ignored.
+    # This config's quant configs are built from the architecture, never from
+    # this set: ``from_normalized`` hard-codes NVFP4 routed experts and FP8
+    # block attention, so a bf16 request would be accepted here and silently
+    # ignored.
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"float4_e2m1fnx2"}
 
+    dtype: DType
     kv_params: KVCacheParamInterface
     """A ``MultiKVCacheParams`` tree: one leaf per latent group and one for
     the indexer's keys."""
+    devices: list[DeviceRef]
+
+    mesh: DeviceMesh | None = None
+    """Device mesh for sharding across multiple devices."""
+
+    ep_config: EPConfig | None = None
+    """Expert-parallel configuration, or ``None`` for replicated/TP experts.
+
+    Set by the pipeline model when ``--ep-size > 1``.
+    """
+
+    data_parallel_degree: int = 1
+    """Number of data-parallel attention replicas. Selects the decoder layer's
+    parallelism mode together with :attr:`ep_config`."""
+
+    vocab_size: int
+    hidden_size: int
+    intermediate_size: int
+    moe_intermediate_size: int
+    num_hidden_layers: int
+    num_attention_heads: int
+    n_shared_experts: int
+    n_routed_experts: int
+    kv_lora_rank: int
+    qk_rope_head_dim: int
+    v_head_dim: int
+    qk_nope_head_dim: int
+    num_experts_per_tok: int
+    hidden_act: str
+
+    max_seq_len: int
+    """Maximum sequence length as defined by the MAX Engine pipeline
+    configuration."""
+
+    rms_norm_eps: float
+    tie_word_embeddings: bool
+    rope_interleave: bool = True
+
+    max_batch_context_length: int = 131072
+    graph_mode: str = "auto"  # "auto" | "prefill" | "decode"
+
+    quant_config: QuantConfig | None = None
+    """The routed experts' NVFP4 config, set by the pipeline model."""
+
+    index_head_dim: int
+    """Width of one indexer key row."""
+    index_n_heads: int
+    """Query heads of the lightning indexer."""
+    index_topk: int
+    """Cache rows the indexer selects per token."""
+    indexer_types: list[str]
+    """One ``"full"`` or ``"shared"`` per layer: a ``full`` layer runs its own
+    indexer, a ``shared`` one reuses the most recent full layer's top-k."""
 
     rope_layers: list[bool] = field(default_factory=list)
     """One flag per layer: true where the layer rotates its query and key."""
@@ -453,8 +516,6 @@ class MistralLarge4Config(DeepseekV3_2Config):
     ``dsa.norm_eps``, which differs from the block-wide ``rms_norm_eps``."""
     yarn: MistralLarge4Yarn | None = None
     """The YaRN geometry the rope table is built from."""
-    q_lora_rank: int | None = None
-    """Null: Mistral Large 4 has no query LoRA."""
     final_logit_softcapping: float = 30.0
     """``softmax_tanh_gating``: ``cap * tanh(logits / cap)``, on the head only."""
     target_layer_ids: list[int] = field(default_factory=list)
@@ -484,12 +545,19 @@ class MistralLarge4Config(DeepseekV3_2Config):
         """Validates the per-layer schedule against the rest of the config.
 
         Raises:
-            ValueError: If a per-layer list does not cover every layer, the
-                YaRN geometry is missing, or the shared-expert count is not the
+            ValueError: If the activation is not SiLU, the embeddings are
+                tied, a per-layer list does not cover every layer, the YaRN
+                geometry is missing, or the shared-expert count is not the
                 single expert the block builds.
         """
-        super().__post_init__()
+        if self.hidden_act != "silu":
+            raise ValueError(
+                "'silu' is the only hidden_act currently supported"
+            )
+        if self.tie_word_embeddings:
+            raise ValueError("tie_word_embeddings is not supported yet")
         for name, values in (
+            ("indexer_types", self.indexer_types),
             ("rope_layers", self.rope_layers),
             ("kv_source_layers", self.kv_source_layers),
             ("moe_layers", self.moe_layers),
@@ -499,6 +567,14 @@ class MistralLarge4Config(DeepseekV3_2Config):
                     f"{name} has {len(values)} entries, expected"
                     f" num_hidden_layers={self.num_hidden_layers}"
                 )
+        # A ``shared`` layer reuses the top-k from the most recent ``full``
+        # layer, so the first layer must be ``full``.
+        if self.indexer_types[0] != "full":
+            raise ValueError(
+                "indexer_types[0] must be 'full': the first layer cannot be "
+                "'shared' because no preceding full indexer layer exists to "
+                f"reuse a top-k selection from (got {self.indexer_types[0]!r})."
+            )
         # A reader attends rows the source layer wrote in this same step, so the
         # source has to own a latent: a chained reader emits none of its own.
         for layer, source in enumerate(self.kv_source_layers):
@@ -640,7 +716,6 @@ class MistralLarge4Config(DeepseekV3_2Config):
         """
         return getattr(huggingface_config, "text_config", huggingface_config)
 
-    @override
     @classmethod
     def calculate_max_seq_len(
         cls,
@@ -649,17 +724,23 @@ class MistralLarge4Config(DeepseekV3_2Config):
     ) -> int:
         """The longest sequence that fits the KV cache.
 
-        The bound is the text config's ``max_position_embeddings``; the
-        DeepSeek spine this forked reads the top-level object, which on this
-        multimodal config carries no such field.
+        The bound is the text config's ``max_position_embeddings``: the top
+        level of this multimodal config carries no such field.
         """
-        return super().calculate_max_seq_len(
-            cls.get_text_config(huggingface_config), model_config
+        return upper_bounded_default(
+            upper_bound=cls.get_text_config(
+                huggingface_config
+            ).max_position_embeddings,
+            default=model_config.max_length,
         )
 
-    @override
-    def get_kv_params(self) -> KVCacheParamInterface:  # type: ignore[override]
+    def get_kv_params(self) -> KVCacheParamInterface:
+        """The KV cache parameters for this config."""
         return self.kv_params
+
+    def get_max_seq_len(self) -> int:
+        """The maximum sequence length the config allows."""
+        return self.max_seq_len
 
     def mla_leaf(self, rope: bool) -> KVCacheParams:
         """Returns the MLA cache leaf a layer with this rope flag uses.
@@ -681,7 +762,7 @@ class MistralLarge4Config(DeepseekV3_2Config):
         return leaf
 
     @staticmethod
-    def construct_kv_params(  # type: ignore[override]
+    def construct_kv_params(
         huggingface_config: AutoConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
@@ -709,9 +790,7 @@ class MistralLarge4Config(DeepseekV3_2Config):
         return build_kv_params(
             rope_layers=[bool(flag) for flag in text_config.no_rope_layers],
             kv_source_layers=list(text_config.kv_source_layers),
-            indexer_types=resolve_indexer_types(
-                text_config, int(text_config.num_hidden_layers)
-            ),
+            indexer_types=list(text_config.indexer_types),
             num_attention_heads=int(text_config.num_attention_heads),
             index_head_dim=int(text_config.index_head_dim),
             index_topk=int(text_config.index_topk),
@@ -721,6 +800,43 @@ class MistralLarge4Config(DeepseekV3_2Config):
             data_parallel_degree=(pipeline_config.model.data_parallel_degree),
             speculative_method=speculative_method,
             num_draft_tokens=num_draft_tokens,
+        )
+
+    def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:
+        """Sizes the expert-parallel buffers for ``runtime``.
+
+        Tokens dispatch in the checkpoint's FP8 or NVFP4 format when it is
+        quantized, else in bf16. The shared expert fuses with the routed ones
+        only when it has their shape and weight layout: a modelopt
+        ``*shared_experts*`` ignore leaves them bf16, which can't be stacked
+        with the packed routed experts.
+        """
+        quant_config = self.quant_config
+        quantized_dispatch = quant_config is not None and (
+            self.dtype.is_float8() or quant_config.is_nvfp4
+        )
+        n_devices = len(runtime.mesh.devices)
+        return EPConfig(
+            dispatch_dtype=self.dtype if quantized_dispatch else DType.bfloat16,
+            dispatch_quant_config=quant_config if quantized_dispatch else None,
+            combine_dtype=DType.bfloat16,
+            hidden_size=self.hidden_size,
+            top_k=self.num_experts_per_tok,
+            n_experts=self.n_routed_experts,
+            max_tokens_per_rank=calculate_ep_max_tokens_per_rank(
+                max_batch_input_tokens=runtime.max_batch_input_tokens,
+                ep_size=runtime.ep_size,
+                data_parallel_degree=runtime.data_parallel_degree,
+                use_allreduce=runtime.ep_use_allreduce,
+            ),
+            n_gpus_per_node=n_devices,
+            n_nodes=runtime.ep_size // n_devices,
+            fused_shared_expert=self.n_shared_experts == 1
+            and (
+                quant_config is None
+                or quant_config.shared_experts_use_quant(self.dtype)
+            ),
+            use_allreduce=runtime.ep_use_allreduce,
         )
 
     @classmethod
@@ -755,32 +871,19 @@ class MistralLarge4Config(DeepseekV3_2Config):
             hidden_size=normalized.hidden_size,
             intermediate_size=normalized.intermediate_size,
             moe_intermediate_size=normalized.moe_intermediate_size,
-            moe_layer_freq=1,
             num_hidden_layers=normalized.n_layers,
             num_attention_heads=normalized.n_heads,
-            num_key_value_heads=normalized.n_kv_heads,
             n_shared_experts=normalized.n_shared_experts,
             n_routed_experts=normalized.n_routed_experts,
-            routed_scaling_factor=normalized.routed_scaling_factor,
             kv_lora_rank=normalized.kv_lora_rank,
-            q_lora_rank=None,
             qk_rope_head_dim=normalized.qk_rope_head_dim,
             v_head_dim=normalized.v_head_dim,
             qk_nope_head_dim=normalized.qk_nope_head_dim,
-            topk_method="",
-            n_group=1,
-            topk_group=1,
             num_experts_per_tok=normalized.num_experts_per_tok,
-            first_k_dense_replace=normalized.first_k_dense_replace,
-            norm_topk_prob=True,
             hidden_act="silu",
-            max_position_embeddings=normalized.max_position_embeddings,
             rms_norm_eps=normalized.rms_norm_eps,
             tie_word_embeddings=normalized.tie_word_embeddings,
             rope_interleave=True,
-            scoring_func="softmax",
-            attention_bias=False,
-            attention_dropout=0.0,
             graph_mode=graph_mode,
             max_batch_context_length=max_batch_context_length,
             data_parallel_degree=1,
@@ -792,7 +895,6 @@ class MistralLarge4Config(DeepseekV3_2Config):
                 for owns in normalized.layers.owns_indexer
             ],
             index_norm_eps=normalized.index_norm_eps,
-            quantization_encoding="float4_e2m1fnx2",
             final_logit_softcapping=normalized.final_logit_softcapping,
             rope_layers=list(normalized.layers.rope),
             kv_source_layers=list(normalized.layers.kv_source),
@@ -868,36 +970,20 @@ class MistralLarge4Config(DeepseekV3_2Config):
             hidden_size=config.hidden_size,
             intermediate_size=config.intermediate_size,
             moe_intermediate_size=config.moe_intermediate_size,
-            moe_layer_freq=1,
             num_hidden_layers=config.num_hidden_layers,
             num_attention_heads=config.num_attention_heads,
-            num_key_value_heads=config.num_key_value_heads,
             n_shared_experts=config.n_shared_experts,
             n_routed_experts=config.n_routed_experts,
-            routed_scaling_factor=getattr(config, "routed_scaling_factor", 1.0),
             kv_lora_rank=config.kv_lora_rank,
-            q_lora_rank=None,
             qk_rope_head_dim=config.qk_rope_head_dim,
             v_head_dim=config.v_head_dim,
             qk_nope_head_dim=config.qk_nope_head_dim,
-            # Mistral's router is a softmax top-k with no groups, no bias
-            # correction and an unconditional renormalization.
-            topk_method="",
-            n_group=1,
-            topk_group=1,
             num_experts_per_tok=config.num_experts_per_tok,
-            first_k_dense_replace=config.first_k_dense_replace,
-            norm_topk_prob=True,
             hidden_act=config.hidden_act,
-            max_position_embeddings=config.max_position_embeddings
-            + spec_decode_cache_slack(kv_params),
             max_seq_len=max_seq_len,
             rms_norm_eps=config.rms_norm_eps,
             tie_word_embeddings=config.tie_word_embeddings,
             rope_interleave=True,
-            scoring_func="softmax",
-            attention_bias=False,
-            attention_dropout=0.0,
             graph_mode=graph_mode,
             max_batch_context_length=131072,
             data_parallel_degree=model_config.data_parallel_degree,
@@ -907,11 +993,8 @@ class MistralLarge4Config(DeepseekV3_2Config):
             index_head_dim=int(config.index_head_dim),
             index_n_heads=int(config.index_n_heads),
             index_topk=int(config.index_topk),
-            indexer_types=resolve_indexer_types(
-                config, int(config.num_hidden_layers)
-            ),
+            indexer_types=list(config.indexer_types),
             index_norm_eps=float(getattr(config, "indexer_norm_eps", 1e-6)),
-            quantization_encoding=quantization_encoding,
             rope_layers=[bool(flag) for flag in config.no_rope_layers],
             kv_source_layers=list(config.kv_source_layers),
             moe_layers=[t == "sparse" for t in config.mlp_layer_types],
